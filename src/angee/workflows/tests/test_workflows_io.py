@@ -5,7 +5,6 @@ from contextlib import contextmanager
 from datetime import timedelta
 
 import pytest
-from celery.exceptions import SoftTimeLimitExceeded
 from django.apps import apps
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import DataError, OperationalError, connection, transaction
@@ -566,25 +565,6 @@ def test_io_settlement_retries_database_failure_without_repeating_body(execution
     assert StepAttempt.system_queryset().filter(step_run__run=run).count() == 1
 
 
-def test_io_soft_limit_records_a_timed_out_attempt(execution, register_step):
-    """The worker's soft time limit keeps its real cause on the attempt."""
-    actor, _ = execution
-
-    class LimitedIO(Echo):
-        mode = StepMode.IO
-
-        def run(self, ctx):
-            raise SoftTimeLimitExceeded()
-
-    register_step(LimitedIO)
-    workflow = load_workflow(document("entry"), key="io_soft_limit", actor=actor)
-    run = WorkflowRun.objects.start(workflow, actor=actor)
-    assert runner.execute(step_row(run).pk)
-    attempt = StepAttempt.system_queryset().get(step_run__run=run)
-    assert attempt.result == "timed_out" and "SoftTimeLimitExceeded" in attempt.stacktrace
-    assert WorkflowRun.system_queryset().get(pk=run.pk).error == ""
-
-
 def test_reaper_retains_missing_implementation_cause_and_requests_operator_help(execution):
     """An expired claim whose class disappeared cannot remain running indefinitely."""
     actor, _ = execution
@@ -721,7 +701,7 @@ def test_failed_fork_preserves_open_siblings_until_retry(execution, register_ste
     terminal = WorkflowRun.system_queryset().get(pk=run.pk)
     assert terminal.status == RunStatus.FAILED
     assert sent[deliveries_before_failure:] == [
-        ("workflows.wake_run", {"kwargs": {"run_id": run.pk}, "queue": None, "expires": None}),
+        ("wake_run", (run.pk,)),
     ]
     assert runner.execute(sibling.pk) is False
     assert runner.tick() == {

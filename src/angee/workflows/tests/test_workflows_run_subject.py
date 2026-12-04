@@ -11,7 +11,7 @@ from rebac import system_context
 from angee.workflows import subjects
 from angee.workflows.signals import run_state_changed
 from angee.workflows.states import RunStatus, StepRunStatus
-from angee.workflows.testing.drivers import load_workflow, run_until
+from angee.workflows.testing.drivers import load_workflow, replay_cancel, run_until
 from angee.workflows.testing.steps import Echo, document
 
 RunSubjectRecord = apps.get_model("workflows_testing", "RunSubjectRecord")
@@ -159,10 +159,9 @@ def test_deleted_subject_stops_its_run(execution, subject):
     actor, sent = execution
     run = WorkflowRun.objects.start(workflow_for(actor), actor=actor, subject=subject)
     RunSubjectRecord.system_queryset().filter(pk=subject.pk).delete()
-    from angee.workflows.tasks import cancel
 
-    payload = next(payload for name, payload in sent if name == "workflows.cancel")
-    cancel(**payload["kwargs"])
+    payload = next(payload for name, payload in sent if name == "cancel")
+    replay_cancel(*payload)
 
     run.refresh_from_db()
     assert run.status == RunStatus.CANCELED

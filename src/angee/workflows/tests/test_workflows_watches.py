@@ -14,13 +14,12 @@ from angee.graphql.testing.schemas import addon_schema
 from angee.iam.testing import create_user
 from angee.knowledge.testing import vault_for
 from angee.workflows import schema as workflow_schema
-from angee.workflows import tasks
-from angee.workflows.delivery import CeleryScheduler
 from angee.workflows.runner import runner
 from angee.workflows.steps import StepMode
 from angee.workflows.testing.drivers import load_workflow, run_until, start_run
+from angee.workflows.testing.scheduling import FakeScheduler
 from angee.workflows.testing.steps import Echo, document
-from angee.workflows.testing.watches import Watch, record_deliveries, start_watcher
+from angee.workflows.testing.watches import Watch, record_wakes, start_watcher
 
 StepAttempt = apps.get_model("workflows", "StepAttempt")
 StepRun = apps.get_model("workflows", "StepRun")
@@ -59,9 +58,12 @@ def test_saved_record_wakes_once_rearms_and_then_settles(watched_source, registe
     with transaction.atomic(), actor_context(actor):
         record.save(update_fields=("name",))
         record.save(update_fields=("name",))
-        assert not record_deliveries(sent)
-    assert len(record_deliveries(sent)) == 2
-    assert [tasks.wake_records(**payload) for payload in record_deliveries(sent)] == [1, 0]
+        assert not record_wakes(sent)
+    assert len(record_wakes(sent)) == 2
+    assert [
+        runner.wake_records(content_type_id=content_type_id, object_id=object_id)
+        for content_type_id, object_id in record_wakes(sent)
+    ] == [1, 0]
     assert not StepWatch.system_queryset().exists()
     run_until(run)
     assert StepWatch.system_queryset().filter(step_run=step, pending=False).count() == 1
@@ -85,14 +87,14 @@ def test_rolled_back_save_does_not_wake_and_tick_recovers_lost_delivery(watched_
     with transaction.atomic(), actor_context(actor):
         record.save()
         transaction.set_rollback(True)
-    assert not record_deliveries(sent)
+    assert not record_wakes(sent)
     assert not StepWatch.system_queryset().filter(pending=True).exists()
     with actor_context(actor):
         record.save()
     sent.clear()  # Simulate a lost broker message; the native pending fact remains.
     assert runner.tick()["records"] == 1
     assert runner.tick()["records"] == 0
-    assert sum(name == "workflows.execute" for name, _ in sent) == 1
+    assert sum(name == "execute" for name, _ in sent) == 1
 
 
 @pytest.mark.django_db(transaction=True)
@@ -110,14 +112,14 @@ def test_watch_capture_logs_enqueue_failure_without_rolling_back_the_source(
         assert transaction.get_connection().in_atomic_block
         raise failure("Watch enqueue interrupted")
 
-    monkeypatch.setattr(CeleryScheduler, "wake_records", fail_wake_registration)
+    monkeypatch.setattr(FakeScheduler, "wake_records", fail_wake_registration)
     with actor_context(actor):
         record.name = "Source write retained"
         record.save(update_fields=["name"])
     record.refresh_from_db()
     assert record.name == "Source write retained"
     assert not StepWatch.system_queryset().filter(step_run=step, pending=True).exists()
-    assert record_deliveries(sent) == []
+    assert record_wakes(sent) == []
     assert "Workflow watch capture failed" in caplog.text and "Watch enqueue interrupted" in caplog.text
 
 

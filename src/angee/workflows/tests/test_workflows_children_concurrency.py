@@ -56,7 +56,7 @@ def test_child_finishes_between_await_read_and_wait_commit(child_graph, monkeypa
     sent.clear()
     assert runner.tick()["runs"] == 1
     assert runner.tick()["runs"] == 0
-    assert [payload["kwargs"]["step_run_id"] for name, payload in sent if name == "workflows.execute"] == [waiter.pk]
+    assert [payload[0] for name, payload in sent if name == "execute"] == [waiter.pk]
     run_until(parent)
     assert parent.status == "succeeded"
     assert StepAttempt.system_queryset().filter(step_run=waiter).count() == 2

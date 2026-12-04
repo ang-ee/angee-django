@@ -21,12 +21,12 @@ from angee.integrate.models import Bridge, IntegrationLifecycle, IntegrationRunt
 from angee.integrate.sync import SyncDispatch
 from angee.integrate.sync_runner import run_bridge_sync_job
 from angee.integrate.testing.records import make_integration
-from angee.workflows import tasks
 from angee.workflows.runner import runner
 from angee.workflows.states import RunStatus, StepRunStatus
 from angee.workflows.steps import StepMode
 from angee.workflows.testing.drivers import load_workflow, run_until
 from angee.workflows.testing.steps import Echo, document
+from angee.workflows_celery import tasks
 from angee.workflows_integrate.steps import StreamStage, StreamStageOutput
 
 StepAttempt = apps.get_model("workflows", "StepAttempt")

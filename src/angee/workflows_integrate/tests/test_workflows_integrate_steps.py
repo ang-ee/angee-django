@@ -44,7 +44,8 @@ from angee.provenance.statements import (
 )
 from angee.workflows.runner import runner
 from angee.workflows.steps import Retryable, Wait
-from angee.workflows.testing.drivers import decide, deliver_decision_wakes, load_workflow, run_until
+from angee.workflows.testing.drivers import decide, load_workflow, run_until
+from angee.workflows_celery.testing import deliver_decision_wakes
 from angee.workflows_integrate import steps
 from angee.workflows_integrate.steps import ConflictReview, CoverageInput, Rescan, StreamStage
 
