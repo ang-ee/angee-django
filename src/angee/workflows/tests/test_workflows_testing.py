@@ -126,31 +126,33 @@ def test_registration_does_not_restore_unrelated_settings(settings, registration
     """Independent fixture stacks may close without nesting their settings changes."""
 
     class TemporaryStep(Step[None, None, None]):
-        """A registration must not capture unrelated worker configuration."""
+        """A registration must not capture unrelated workflow settings."""
 
         key = "temporary_independent_fixture"
 
-    with override_settings(CELERY_TASK_SOFT_TIME_LIMIT=840, CELERY_TASK_TIME_LIMIT=900):
+    with override_settings(ANGEE_WORKFLOW_RETENTION_DAYS=840, ANGEE_WORKFLOW_MAP_CONCURRENCY=900):
         registry = settings.ANGEE_WORKFLOW_STEP_CLASSES
         with ExitStack() as cleanup:
-            worker_settings, registrations = ExitStack(), ExitStack()
-            cleanup.callback(worker_settings.close)
+            workflow_settings, registrations = ExitStack(), ExitStack()
+            cleanup.callback(workflow_settings.close)
             cleanup.callback(registrations.close)
-            worker_settings.enter_context(
+            workflow_settings.enter_context(
                 override_settings(
-                    CELERY_TASK_SOFT_TIME_LIMIT=120,
-                    CELERY_TASK_TIME_LIMIT=180,
+                    ANGEE_WORKFLOW_RETENTION_DAYS=120,
+                    ANGEE_WORKFLOW_MAP_CONCURRENCY=180,
                 )
             )
             registrations.enter_context(drivers.register_steps(TemporaryStep))
             assert resolve_step(TemporaryStep.key) is TemporaryStep
 
-            first, last = (registrations, worker_settings) if registration_first else (worker_settings, registrations)
+            first, last = (registrations, workflow_settings)
+            if not registration_first:
+                first, last = last, first
             first.close()
             last.close()
 
-            assert settings.CELERY_TASK_SOFT_TIME_LIMIT == 840
-            assert settings.CELERY_TASK_TIME_LIMIT == 900
+            assert settings.ANGEE_WORKFLOW_RETENTION_DAYS == 840
+            assert settings.ANGEE_WORKFLOW_MAP_CONCURRENCY == 900
             assert settings.ANGEE_WORKFLOW_STEP_CLASSES is registry
             assert TemporaryStep.key not in registry
             assert not hasattr(sys.modules[__name__], "TemporaryStep")

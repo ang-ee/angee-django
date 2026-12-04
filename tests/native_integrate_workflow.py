@@ -24,6 +24,7 @@ from angee.workflows.testing.drivers import (
     run_until,
     start_run,
 )
+from angee.workflows_celery.testing import deliver_decision_wakes
 from angee.workflows_integrate.archive_steps import (
     ArchiveExecute,
     ArchiveExtractor,
@@ -32,7 +33,6 @@ from angee.workflows_integrate.archive_steps import (
     ArchiveProbeOutput,
     ArchiveProposal,
 )
-from angee.workflows_celery.testing import deliver_decision_wakes
 
 
 class TestFileExtractor(ArchiveExtractor):

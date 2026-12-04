@@ -31,7 +31,7 @@ from angee.timeline.reading import Timeline
 from angee.timeline.testing import read_timeline, timeline_entries
 from angee.workflows.decision_steps import DecisionStep
 from angee.workflows.states import RunStatus, WaitingKind
-from angee.workflows.testing.drivers import decide, replay_decision_wakes, load_workflow, run_until
+from angee.workflows.testing.drivers import decide, load_workflow, replay_decision_wakes, run_until
 from angee.workflows.testing.review import review as review  # noqa: F401 -- shared real review driver
 from angee.workflows.testing.review import start_review
 from angee.workflows.testing.steps import document

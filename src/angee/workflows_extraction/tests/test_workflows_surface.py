@@ -18,7 +18,6 @@ from angee.base.models.derived import DerivedFrom
 from angee.base.models.refs import RecordRefMixin
 from angee.decisions.contracts import DecisionFact, DecisionRecordReference, DecisionRequest
 from angee.provenance.evidence import EvidenceFact, EvidenceReference, FactAuthority, readable_records
-from angee.workflows import delivery, tasks
 from angee.workflows import runner as historical_runner
 from angee.workflows.execution import WorkflowExecutor, executor
 from angee.workflows.managers import PublishResult
@@ -52,8 +51,8 @@ EXPECTED_VERBS = {
     "workflows.StepRun.manager": "record_await retry_step",
     "workflows.StepRun.queryset": (
         "answered_decisions cancel_open changed_records claim collect_map due expire expired "
-        "extend_deadline fail_attempt fenced for_map graph_rows holding item_counts nodes overdue_deliveries "
-        "ready_for_delivery ready_stamps reserve_delivery return_delivery settle terminal_runs "
+        "extend_deadline fail_attempt fenced for_map graph_rows holding in_active_runs item_counts nodes "
+        "overdue_deliveries ready_for_delivery ready_stamps reserve_delivery return_delivery settle terminal_runs "
         "to_ready to_running to_succeeded to_waiting"
     ),
     "workflows.StepWatch.manager": "record_change record_changes register wait_kind",
@@ -95,8 +94,7 @@ EXPECTED_TYPES = {
     "context": "StepContext",
     "maps": "Map MapInput MapItem",
     "decision_steps": "AskDecision DecisionConfig DecisionStep",
-    "delivery": "CeleryScheduler",
-    "scheduling": "ExecutionLimits WorkflowScheduler",
+    "scheduling": "ExecutionLimits MissingWorkflowScheduler WorkflowScheduler",
     "steps": (
         "Ask AttemptRecord Done EmptyOutput Fail NextPage RetryPolicy Retryable Settlement Step StepMode Superseded "
         "Wait"
@@ -105,7 +103,7 @@ EXPECTED_TYPES = {
 
 EXPECTED_RUNNER = tuple(
     f"WorkflowExecutor.{name}" for name in (
-        "advance", "begin_effect", "execute", "heartbeat", "raise_if_canceled", "reap", "record", "recover",
+        "advance", "begin_effect", "cancel", "execute", "heartbeat", "raise_if_canceled", "reap", "record", "recover",
         "redispatch", "tick", "wake", "wake_decisions", "wake_records", "wake_runs",
     )
 )
@@ -113,15 +111,15 @@ EXPECTED_RUNNER = tuple(
 EXPECTED_SETTINGS = {
     "extraction": "ANGEE_EXTRACTION_MAX_BYTES ANGEE_EXTRACTION_PROFILE_CLASSES",
     "workflows": (
-        "ANGEE_WORKFLOW_MAP_CONCURRENCY ANGEE_WORKFLOW_QUEUE ANGEE_WORKFLOW_RETENTION_DAYS "
-        "ANGEE_WORKFLOW_SCHEDULER ANGEE_WORKFLOW_STEP_CLASSES ANGEE_WORKFLOW_TRIGGER_SOURCE_CLASSES"
+        "ANGEE_WORKFLOW_MAP_CONCURRENCY ANGEE_WORKFLOW_RETENTION_DAYS "
+        "ANGEE_WORKFLOW_STEP_CLASSES ANGEE_WORKFLOW_TRIGGER_SOURCE_CLASSES"
     ),
     "workflows_integrate": "ANGEE_WORKFLOW_ARCHIVE_EXTRACTOR_CLASSES",
 }
 
 EXPECTED_TEST_DRIVERS = (
-    "RunFactory", "capture_tasks", "decide", "deliver_decision_wakes", "load_workflow",
-    "publish_draft", "register_steps", "run_until", "start_run",
+    "RunFactory", "decide", "load_workflow", "publish_draft", "register_steps",
+    "replay_cancel", "replay_decision_wakes", "run_until", "start_run",
 )
 
 
@@ -283,10 +281,6 @@ def test_evidence_owner_surface() -> None:
     ]
 
 
-def test_historical_execution_and_task_imports_alias_their_owners() -> None:
+def test_historical_execution_imports_alias_their_owner() -> None:
     assert historical_runner.Runner is WorkflowExecutor
     assert historical_runner.runner is executor
-    for name in ("cancel", "execute", "tick", "wake_decisions", "wake_records", "wake_run"):
-        task = getattr(tasks, name)
-        assert task is getattr(delivery, name)
-        assert task.name == f"workflows.{name}"

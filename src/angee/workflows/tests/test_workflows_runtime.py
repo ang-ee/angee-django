@@ -7,7 +7,6 @@ from unittest.mock import patch
 import hypothesis
 import psycopg.errors
 import pytest
-from celery.exceptions import SoftTimeLimitExceeded
 from django.apps import apps
 from django.core.exceptions import PermissionDenied
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -22,12 +21,10 @@ from rebac.roles import grant as grant_role
 
 from angee.base.models.locks import StaleRevisionError
 from angee.iam.testing import create_user
-from angee.jobs.testing import capture_task_sends
 from angee.workflows import models as models_module
 from angee.workflows import transactions as transactions_module
 from angee.workflows.definition import Definition, DefinitionInvalid
-from angee.workflows.delivery import CeleryScheduler, execute
-from angee.workflows.managers import StepAttemptQuerySet, StepRunQuerySet, WorkflowRunManager
+from angee.workflows.managers import StepAttemptQuerySet, StepRunQuerySet
 from angee.workflows.runner import runner
 from angee.workflows.scheduling import ExecutionLimits
 from angee.workflows.states import RunStatus, StepRunStatus, WaitingKind

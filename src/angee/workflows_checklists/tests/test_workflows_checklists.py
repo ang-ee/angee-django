@@ -45,6 +45,7 @@ from angee.workflows.states import RunOrigin, RunStatus, StepRunStatus
 from angee.workflows.steps import Retryable, RetryPolicy
 from angee.workflows.testing.drivers import decide, run_until
 from angee.workflows.timeline import TimelineSelection
+from angee.workflows_celery.testing import deliver_decision_wakes
 from angee.workflows_checklists import autoconfig
 from angee.workflows_checklists import refresh as refresh_module
 from angee.workflows_checklists import steps as checklist_steps
@@ -60,7 +61,6 @@ from angee.workflows_checklists.subjects import (
 )
 from angee.workflows_checklists.tasks import SWEEP_ALL_SECONDS, SWEEP_ALL_TASK, refresh, sweep, sweep_all
 from angee.workflows_checklists.testing.models import Filing, Permit, Survey
-from angee.workflows_celery.testing import deliver_decision_wakes
 
 ChecklistResult = apps.get_model("checklists", "ChecklistResult")
 ChecklistSweep = apps.get_model("workflows_checklists", "ChecklistSweep")

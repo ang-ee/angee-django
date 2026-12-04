@@ -60,7 +60,10 @@ def test_saved_record_wakes_once_rearms_and_then_settles(watched_source, registe
         record.save(update_fields=("name",))
         assert not record_wakes(sent)
     assert len(record_wakes(sent)) == 2
-    assert [runner.wake_records(content_type_id=payload[0], object_id=payload[1]) for payload in record_wakes(sent)] == [1, 0]
+    assert [
+        runner.wake_records(content_type_id=content_type_id, object_id=object_id)
+        for content_type_id, object_id in record_wakes(sent)
+    ] == [1, 0]
     assert not StepWatch.system_queryset().exists()
     run_until(run)
     assert StepWatch.system_queryset().filter(step_run=step, pending=False).count() == 1

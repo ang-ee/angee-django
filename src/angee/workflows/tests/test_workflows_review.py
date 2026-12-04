@@ -15,7 +15,7 @@ from angee.workflows.context import StepContext
 from angee.workflows.decision_steps import AskDecision, DecisionStep, apply_proposals
 from angee.workflows.runner import runner
 from angee.workflows.steps import Step
-from angee.workflows.testing.drivers import decide, replay_decision_wakes, load_workflow, run_until, start_run
+from angee.workflows.testing.drivers import decide, load_workflow, replay_decision_wakes, run_until, start_run
 from angee.workflows.testing.review import answer, questions, start_review
 
 Decision = apps.get_model("decisions", "Decision")

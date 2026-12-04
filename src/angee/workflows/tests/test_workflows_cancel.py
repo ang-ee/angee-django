@@ -7,7 +7,6 @@ from django.db import IntegrityError, connection, transaction
 from rebac import to_subject_ref
 
 from angee.iam.testing import create_user
-from angee.jobs.enqueue import celery_app
 from angee.workflows.managers import WorkflowRunManager
 from angee.workflows.runner import runner
 from angee.workflows.signals import isolated_run_cleanup, run_stopping

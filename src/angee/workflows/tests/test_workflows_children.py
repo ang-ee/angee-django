@@ -10,12 +10,11 @@ from pydantic import BaseModel
 from rebac import system_context
 
 from angee.iam.testing import create_user
-from angee.jobs.testing import capture_task_sends
 from angee.workflows.managers import WorkflowRunQuerySet
 from angee.workflows.runner import runner
 from angee.workflows.states import RunOrigin
 from angee.workflows.steps import Step, StepMode
-from angee.workflows.testing.drivers import load_workflow, observe, run_until
+from angee.workflows.testing.drivers import load_workflow, run_until
 from angee.workflows.testing.steps import Value, document
 
 StepAttempt = apps.get_model("workflows", "StepAttempt")

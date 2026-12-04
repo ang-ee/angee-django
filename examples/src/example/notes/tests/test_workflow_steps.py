@@ -19,8 +19,8 @@ from angee.workflows.testing.drivers import (
     run_until,
     start_run,
 )
-from example.notes.steps import NotePublicationOutput, PublishNote, ReviewNotePublication, ValidateNotePublication
 from angee.workflows_celery.testing import deliver_decision_wakes
+from example.notes.steps import NotePublicationOutput, PublishNote, ReviewNotePublication, ValidateNotePublication
 
 Note = apps.get_model("notes", "Note")
 StepRun = apps.get_model("workflows", "StepRun")

@@ -29,8 +29,8 @@ from angee.workflows.testing.drivers import (
     run_until,
     start_run,
 )
-from angee.workflows_integrate.archive_steps import ArchiveExecutionReporter
 from angee.workflows_celery.testing import deliver_decision_wakes
+from angee.workflows_integrate.archive_steps import ArchiveExecutionReporter
 
 
 def email_bytes(identity="one", *, parent="", sender="sender@example.test", attachment=False):

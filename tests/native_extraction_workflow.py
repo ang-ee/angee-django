@@ -51,6 +51,7 @@ class ExtractionWorkflowTests(TransactionTestCase):
         self.enterContext(patch("angee.workflows_extraction.steps.recognize_page", side_effect=self.recognize))
         call_command("rebac", "sync", verbosity=0)
         self.enterContext(override_settings(
+            ANGEE_WORKFLOW_SCHEDULER="angee.workflows.testing.scheduling.FakeScheduler",
             ANGEE_EXTRACTION_PROFILE_CLASSES={"plain_text": f"{__name__}.DeterministicProfile"},
         ))
         storage = self.enterContext(TemporaryDirectory(prefix="extraction-composed-"))

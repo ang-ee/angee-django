@@ -6,6 +6,8 @@ from typing import Any
 from angee.jobs.testing import capture_task_sends as capture_tasks
 from angee.workflows_celery.tasks import wake_decisions
 
+__all__ = ["capture_tasks", "deliver_decision_wakes", "record_deliveries"]
+
 
 def deliver_decision_wakes(sent: Sequence[tuple[str, dict[str, Any]]], decision_id: int) -> list[int]:
     """Replay captured decision-wake sends through the actual Celery task."""
