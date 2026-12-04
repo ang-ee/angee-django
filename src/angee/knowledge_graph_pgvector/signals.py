@@ -1,6 +1,8 @@
 """Native migration preparation and commit-deferred passage indexing."""
 
-from typing import Any
+from collections import defaultdict
+from functools import partial
+from typing import Any, cast
 
 from django.apps import apps
 from django.core.exceptions import ImproperlyConfigured
@@ -8,10 +10,12 @@ from django.db import DEFAULT_DB_ALIAS, DatabaseError, connections, transaction
 from django.db.models.signals import pre_delete, pre_save
 from rebac import system_context
 
+from angee.base.querysets import by_key
 from angee.base.signals import ModelChange, change_published, changes_muted, connect_observers
 from angee.jobs.enqueue import enqueue_task
+from angee.knowledge_graph_pgvector.checks import require_database
 from angee.knowledge_graph_pgvector.constants import EMBED_SOURCE_TASK, RECONCILE_SECONDS, RECONCILE_TASK
-from angee.knowledge_graph_pgvector.sources import SourceKey, source_models
+from angee.knowledge_graph_pgvector.sources import SearchSourceMixin, SourceKey, source_models
 from angee.messaging.managers import PartQuerySet
 
 
@@ -40,16 +44,37 @@ def prepare_vector_extension(sender: Any, using: str, **kwargs: Any) -> None:
 def connect() -> None:
     """Observe source views, their write parents, selection owners and native Parts."""
 
-    sources = source_models()
+    models = tuple(apps.get_models())
+    namespaces: dict[str, set[str]] = defaultdict(set)
+    for label, source in source_models().items():
+        citation = apps.get_model(source.search_source.citation_model)
+        watched = source.search_watches()
+        for sender in models:
+            if sender is citation or issubclass(sender, source):
+                connect_observers(sender, include_parents=sender is source)
+                change_published.connect(
+                    partial(observe_source_change, label=label, watched=watched),
+                    sender=sender,
+                    weak=False,
+                    dispatch_uid=("knowledge_graph_pgvector.source_change", label),
+                )
+        if source.search_namespace_model != label:
+            namespaces[source.search_namespace_model].update(source.search_namespace_watches())
+
+    for label, fields in namespaces.items():
+        namespace = apps.get_model(label)
+        watched = frozenset(fields)
+        for sender in models:
+            if issubclass(sender, namespace):
+                connect_observers(sender, include_parents=sender is namespace)
+                change_published.connect(
+                    partial(observe_namespace_change, label=label, watched=watched),
+                    sender=sender,
+                    weak=False,
+                    dispatch_uid=("knowledge_graph_pgvector.namespace_change", label),
+                )
+
     part = apps.get_model("messaging", "Part")
-    parents = {source.search_namespace_model for source in sources.values()}
-    for label in sorted(parents):
-        connect_observers(apps.get_model(label), include_parents=True)
-    for source in sources.values():
-        connect_observers(source, include_parents=True)
-        for child in apps.get_models():
-            if child is not source and issubclass(child, source):
-                connect_observers(child)
     connect_observers(part)
     pre_save.connect(
         remember_previous_message,
@@ -66,7 +91,6 @@ def connect() -> None:
     change_published.connect(
         observe_part_change, sender=part, weak=False, dispatch_uid="knowledge_graph_pgvector.part_change"
     )
-    change_published.connect(observe_change, weak=False, dispatch_uid="knowledge_graph_pgvector.index_change")
 
 
 def remove_channel_passages(sender: Any, instance: Any, using: str, **kwargs: Any) -> None:
@@ -102,15 +126,34 @@ class _CommitWork:
         self.work: set[tuple[str, SourceKey]] = set()
 
     def __call__(self) -> None:
-        for task, key in sorted(self.work - self.sent):
-            kwargs = {"model": key.model, "pk": key.pk}
+        pending = sorted(self.work - self.sent)
+        if not pending:
+            return
+        try:
+            require_database(self.using)
+        except ImproperlyConfigured:
+            return
+        self.sent.update(pending)
+        by_model: dict[str, list[int]] = defaultdict(list)
+        for task, key in pending:
+            if task == EMBED_SOURCE_TASK:
+                by_model[key.model].append(key.pk)
+
+        eligible = set()
+        with system_context(reason="knowledge_graph_pgvector.source_changed"):
+            for label, ids in by_model.items():
+                source = cast(type[SearchSourceMixin], apps.get_model(label))
+                selected = source.search_rows(using=self.using).order_by()
+                for batch in by_key(selected, ids):
+                    eligible.update(SourceKey(label, pk) for pk in batch.values_list("pk", flat=True))
+
+        for task, key in pending:
             if task == RECONCILE_TASK:
                 kwargs = {"namespace_model": key.model, "namespace_id": key.pk}
-            self.sent.add((task, key))
-            if task == EMBED_SOURCE_TASK:
-                with system_context(reason="knowledge_graph_pgvector.source_changed"):
-                    if not source_models()[key.model].search_rows(using=self.using).filter(pk=key.pk).exists():
-                        continue
+            elif key in eligible:
+                kwargs = {"model": key.model, "pk": key.pk}
+            else:
+                continue
             enqueue_task(task, kwargs=kwargs, expires=RECONCILE_SECONDS, robust=True)
 
 
@@ -126,7 +169,6 @@ def _after_commit(using: str, task: str, key: SourceKey) -> None:
                 callback.work.add((task, key))
                 return
             sent = callback.sent
-            break
     callback = _CommitWork(using, sent)
     callback.work.add((task, key))
     transaction.on_commit(callback, using=using, robust=True)
@@ -137,39 +179,31 @@ def observe_part_change(sender: Any, payload: ModelChange, **kwargs: Any) -> Non
 
     row = payload.instance
     using = row._state.db or DEFAULT_DB_ALIAS
-    fields = None if payload.changed_fields is None else {field.removesuffix("_id") for field in payload.changed_fields}
     previous = getattr(row, "_search_previous_message_id", None)
     if previous is not None:
         del row._search_previous_message_id
-    if fields is None or fields.intersection(PartQuerySet.BODY_FIELDS):
+    if _touches(payload, PartQuerySet.BODY_FIELDS):
         for pk in {row.message_id, previous} - {None}:
             _after_commit(using, EMBED_SOURCE_TASK, SourceKey("messaging.message", pk))
 
 
-def observe_change(sender: Any, payload: ModelChange, **kwargs: Any) -> None:
-    """Reload complete committed sources and observe their declared selection owners."""
-
-    if payload.action == "delete":
-        return
-    row = payload.instance
-    label = row._meta.label_lower
-    using = row._state.db or DEFAULT_DB_ALIAS
-    fields = (
-        None
-        if payload.changed_fields is None
-        else {name for field in payload.changed_fields for name in (field, field.removesuffix("_id"))}
+def _touches(payload: ModelChange, watched: frozenset[str]) -> bool:
+    return payload.changed_fields is None or any(
+        field in watched or field.removesuffix("_id") in watched for field in payload.changed_fields
     )
-    sources = source_models()
-    for source_label, source in sources.items():
-        if isinstance(row, source) or label == source.search_source.citation_model:
-            if fields is None or fields.intersection(source.search_watches()):
-                _after_commit(using, EMBED_SOURCE_TASK, SourceKey(source_label, row.pk))
-            return
-    for source in sources.values():
-        if (
-            label == source.search_namespace_model
-            and (fields is None or fields.intersection(source.search_namespace_watches()))
-            and row.search_enabled()
-        ):
-            _after_commit(using, RECONCILE_TASK, SourceKey(label, row.pk))
-            break
+
+
+def observe_source_change(
+    sender: Any, payload: ModelChange, *, label: str, watched: frozenset[str], **kwargs: Any,
+) -> None:
+    if payload.action != "delete" and _touches(payload, watched):
+        row = payload.instance
+        _after_commit(row._state.db or DEFAULT_DB_ALIAS, EMBED_SOURCE_TASK, SourceKey(label, row.pk))
+
+
+def observe_namespace_change(
+    sender: Any, payload: ModelChange, *, label: str, watched: frozenset[str], **kwargs: Any,
+) -> None:
+    row = payload.instance
+    if payload.action != "delete" and _touches(payload, watched) and row.search_enabled():
+        _after_commit(row._state.db or DEFAULT_DB_ALIAS, RECONCILE_TASK, SourceKey(label, row.pk))
