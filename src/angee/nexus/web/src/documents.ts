@@ -25,15 +25,13 @@ export const NexusPartyGraph = graphql(`
   }
 `);
 
-export const NexusGraphParties = graphql(`
-  query NexusGraphParties($limit: Int!) {
-    parties(order_by: [{ display_name: asc }], limit: $limit) {
+export const NexusGraphDefaultRoot = graphql(`
+  query NexusGraphDefaultRoot {
+    parties(order_by: [{ display_name: asc }], limit: 1) {
       id
-      display_name
     }
-    circles(order_by: [{ position: asc }, { name: asc }], limit: $limit) {
+    circles(order_by: [{ position: asc }, { name: asc }], limit: 1) {
       id
-      name
     }
   }
 `);

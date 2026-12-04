@@ -49,10 +49,13 @@ const { Provider, clearClients } = createUiTestProviders({ resources: [party, ha
 const getOne = vi.fn<NonNullable<RefineTestDataProvider["getOne"]>>(async ({ id }) => ({ data: {
   id, display_name: `Bare party ${id}`, notes: "Bare party notes", redacted_fields: [], permissions: ["read"],
 } }));
-const statementWhere = { id: { _eq: "handle-1" }, subject: { _eq: "party-1" } };
+type StatementCondition = { subject?: { _eq?: string }; id?: { _eq?: string } };
+const statementConditions = [{ id: { _eq: "handle-1" } }, { subject: { _eq: "party-1" } }];
 const getList = vi.fn<NonNullable<RefineTestDataProvider["getList"]>>(async ({ meta }) => {
-  const filter = meta?.gqlVariables?.where;
-  if (filter?.subject?._eq !== "party-1" || filter?.id?._eq !== "handle-1") return { data: [], total: 0 };
+  const conditions: StatementCondition[] = meta?.gqlVariables?.where?._and ?? [];
+  if (!conditions.some((term) => term.subject?._eq === "party-1") || !conditions.some((term) => term.id?._eq === "handle-1")) {
+    return { data: [], total: 0 };
+  }
   return {
     data: [{
       id: "handle-1", handle: { value: "retained@example.test", platform: "EMAIL" },
@@ -220,7 +223,9 @@ test("a retained statement opens the bare Party's routed Identity tab and focuse
   expect(await screen.findByText("retained@example.test")).toBeTruthy();
   expect(getList).toHaveBeenCalledWith(expect.objectContaining({
     resource: "party_statements",
-    meta: expect.objectContaining({ gqlVariables: expect.objectContaining({ where: statementWhere }) }),
+    meta: expect.objectContaining({
+      gqlVariables: expect.objectContaining({ where: { _and: expect.arrayContaining(statementConditions) } }),
+    }),
   }));
   expect(screen.getByRole("tab", { name: "Identity" }).getAttribute("aria-selected")).toBe("true");
   expect(router.state.location.search).toEqual({ view: "all", recordTab: "identity", partyStatement: "handle-1" });

@@ -19,6 +19,7 @@ export interface WikilinkTarget {
 export type WikilinkResolver = (target: string, fragment?: string) => WikilinkTarget;
 
 const WikilinkContext = createContext<WikilinkResolver | null>(null);
+const MarkdownFragmentContext = createContext("");
 
 /**
  * Make `[[wikilinks]]` in any descendant `Markdown` clickable by supplying a
@@ -31,14 +32,17 @@ const WikilinkContext = createContext<WikilinkResolver | null>(null);
  */
 export function WikilinkProvider({
   resolve,
+  fragment = "",
   children,
 }: {
   resolve: WikilinkResolver;
+  /** The current location fragment, without the leading hash. */
+  fragment?: string;
   children: ReactNode;
 }): ReactElement {
   return (
     <WikilinkContext.Provider value={resolve}>
-      {children}
+      <MarkdownFragmentContext.Provider value={fragment}>{children}</MarkdownFragmentContext.Provider>
     </WikilinkContext.Provider>
   );
 }
@@ -48,4 +52,9 @@ export function WikilinkProvider({
  */
 export function useWikilinkResolver(): WikilinkResolver | null {
   return useContext(WikilinkContext);
+}
+
+/** @owner WikilinkProvider */
+export function useMarkdownFragment(): string {
+  return useContext(MarkdownFragmentContext);
 }

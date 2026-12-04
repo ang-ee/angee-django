@@ -50,15 +50,22 @@ class MarkdownLinkSpan:
 
 
 def _wiki_rule(state: StateInline, silent: bool) -> bool:
-    match = _WIKI.match(state.src, state.pos, state.posMax)
-    if state.linkLevel or match is None:
+    # Native link labels balance their brackets during the silent pass. A
+    # custom token there would make MarkdownIt reject the enclosing link.
+    if silent:
         return False
-    if not silent:
-        target, _, display = match[1].partition("|")
+    match = _WIKI.match(state.src, state.pos, state.posMax)
+    if match is None:
+        return False
+    target, _, display = match[1].partition("|")
+    target = unescapeAll(target).strip()
+    if state.linkLevel or not target:
+        state.pending += unescapeAll(match[0])
+    else:
         token = state.push("knowledge_wikilink", "", 0)
         token.content = match[0]
         token.meta["span"] = MarkdownLinkSpan(
-            state.pos, match.end(), unescapeAll(target).strip(), True, unescapeAll(display).strip(),
+            state.pos, match.end(), target, True, unescapeAll(display).strip(),
         )
     state.pos = match.end()
     return True

@@ -5,6 +5,7 @@ import {
   WikilinkProvider, errorMessage, useRouteHref, useUiT, type RecordNavigation,
 } from "@angee/ui";
 import { useContainer } from "@angee/ui/runtime";
+import { useLocation } from "@tanstack/react-router";
 
 import { KnowledgePage, PAGE_MODEL, PAGE_READ_MODELS } from "./data/documents";
 import { usePageSubmit } from "./data/use-page-submit";
@@ -35,6 +36,7 @@ export function KnowledgePageView({ pageId, navigation }: KnowledgePageViewProps
   const t = useKnowledgeT();
   const uiT = useUiT();
   const href = useRouteHref();
+  const currentFragment = useLocation({ select: (location) => location.hash });
   const query = useAuthoredQuery(KnowledgePage, { id: pageId }, { models: PAGE_READ_MODELS });
   const submit = usePageSubmit();
   const content = useContainer<ComponentType<KnowledgePageContentProps>>("knowledge#page-content", { models: [PAGE_MODEL] });
@@ -53,7 +55,7 @@ export function KnowledgePageView({ pageId, navigation }: KnowledgePageViewProps
   }
   if (content.length > 1) throw new Error("Multiple Knowledge page content presentations.");
   const Content = !detail.is_trashed ? content[0]?.content : undefined;
-  const render: KnowledgePageContentProps["render"] = (presentation) => <WikilinkProvider resolve={(title, fragment) => {
+  const render: KnowledgePageContentProps["render"] = (presentation) => <WikilinkProvider fragment={currentFragment} resolve={(title, fragment) => {
     const target = detail.wikilinks.find((link) => link.title === title)?.page;
     if (!target) return { broken: true };
     const pageHref = href("knowledge.page", { id: target });
