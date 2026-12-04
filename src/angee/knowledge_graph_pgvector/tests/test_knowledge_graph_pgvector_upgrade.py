@@ -333,79 +333,81 @@ def test_published_page_vault_history_preserves_passages_and_vectors(passage_rec
             # Check their foreign keys without committing the test's temporary schema.
             connection.check_constraints()
 
-            with project_history(tmp_path) as history:
-                history.start(before, *sorted({label for label, _ in before.models}))
-                history.copy(LABEL, retire_page_graph, COPY, PINS, declarations=declared)
-                if not declared:
-                    with pytest.raises(CommandError) as refused:
-                        history.migrate(LABEL, COPY)
-                    assert not history.applied(LABEL, COPY)
-                    assert old.__class__._base_manager.get(pk=old.pk).page_id == page.pk
-                    assert graph_tables <= set(connection.introspection.table_names())
-                    assert "holds data" in str(refused.value)
-                    assert "IntendedRemoveField" in str(refused.value)
-                    return
+            try:
+                with project_history(tmp_path) as history:
+                    history.start(before, *sorted({label for label, _ in before.models}))
+                    history.copy(LABEL, retire_page_graph, COPY, PINS, declarations=declared)
+                    if not declared:
+                        with pytest.raises(CommandError) as refused:
+                            history.migrate(LABEL, COPY)
+                        assert not history.applied(LABEL, COPY)
+                        assert old.__class__._base_manager.get(pk=old.pk).page_id == page.pk
+                        assert graph_tables <= set(connection.introspection.table_names())
+                        assert "holds data" in str(refused.value)
+                        assert "IntendedRemoveField" in str(refused.value)
+                        return
 
-                history.copy(
-                    "knowledge",
-                    vault_upgrade,
-                    COPY,
-                    {"0000_knowledge_leaf": INITIAL, "0000_knowledge_graph_pgvector_retire_extraction": COPY},
+                    history.copy(
+                        "knowledge",
+                        vault_upgrade,
+                        COPY,
+                        {"0000_knowledge_leaf": INITIAL, "0000_knowledge_graph_pgvector_retire_extraction": COPY},
+                    )
+                    # Host-owned additions and the surviving Vault relation metadata are
+                    # generated from the two copied migrations before applying the plan.
+                    call_command(MakeMigrations(), interactive=False, verbosity=0)
+                    executor = MigrationExecutor(connection)
+                    plan = executor.migration_plan(executor.loader.graph.leaf_nodes())
+                    generated = [migration for migration, _ in plan if migration.name != COPY]
+                    assert {migration.app_label for migration in generated} == {"knowledge", "messaging", "parties"}
+                    assert all(
+                        isinstance(operation, (migrations.AddField, migrations.AlterField, migrations.CreateModel))
+                        for migration in generated
+                        for operation in migration.operations
+                    )
+                    for migration, backwards in plan:
+                        assert not backwards
+                        history.migrate(migration.app_label, migration.name)
+                    assert history.applied(LABEL, COPY)
+                    assert history.applied("knowledge", COPY)
+                    call_command(MakeMigrations(), check_changes=True, dry_run=True, interactive=False, verbosity=0)
+
+                    with CaptureQueriesContext(connection) as queries, pytest.raises(IrreversibleError):
+                        MigrationExecutor(connection).migrate([(LABEL, INITIAL)])
+                    assert not any(
+                        query["sql"].lstrip().upper().startswith(("ALTER TABLE", "CREATE TABLE")) for query in queries
+                    )
+                    assert history.applied(LABEL, COPY)
+
+                assert graph_tables.isdisjoint(connection.introspection.table_names())
+                current = Passage.objects.get(pk=old.pk)
+                assert current.source_key == SourceKey("knowledge.markdownpage", page.pk)
+                assert current.namespace_key == SourceKey("knowledge.vault", records.vault.pk)
+                assert current.field == "body"
+                assert (current.source_body_hash, current.text_hash, current.start, current.end, current.search) == (
+                    old.source_body_hash,
+                    old.text_hash,
+                    old.start,
+                    old.end,
+                    old.search,
                 )
-                # Host-owned additions and the surviving Vault relation metadata are
-                # generated from the two copied migrations before applying the plan.
-                call_command(MakeMigrations(), interactive=False, verbosity=0)
-                executor = MigrationExecutor(connection)
-                plan = executor.migration_plan(executor.loader.graph.leaf_nodes())
-                generated = [migration for migration, _ in plan if migration.name != COPY]
-                assert {migration.app_label for migration in generated} == {"knowledge", "messaging", "parties"}
-                assert all(
-                    isinstance(operation, (migrations.AddField, migrations.AlterField, migrations.CreateModel))
-                    for migration in generated
-                    for operation in migration.operations
-                )
-                for migration, backwards in plan:
-                    assert not backwards
-                    history.migrate(migration.app_label, migration.name)
-                assert history.applied(LABEL, COPY)
-                assert history.applied("knowledge", COPY)
-                call_command(MakeMigrations(), check_changes=True, dry_run=True, interactive=False, verbosity=0)
+                assert (current.embedding_model_id, current.embedding_deployment) == (None, "")
+                retained = Embedding.objects.get(pk=vector.pk)
+                assert (retained.passage_id, retained.model_id, retained.deployment) == (old.pk, records.model.pk, "")
+                assert list(retained.embedding) == [0.5, 0.25]
+                assert not Passage.objects.current_readable().filter(pk=old.pk).exists()
 
-                with CaptureQueriesContext(connection) as queries, pytest.raises(IrreversibleError):
-                    MigrationExecutor(connection).migrate([(LABEL, INITIAL)])
-                assert not any(
-                    query["sql"].lstrip().upper().startswith(("ALTER TABLE", "CREATE TABLE")) for query in queries
-                )
-                assert history.applied(LABEL, COPY)
-
-            assert graph_tables.isdisjoint(connection.introspection.table_names())
-            current = Passage.objects.get(pk=old.pk)
-            assert current.source_key == SourceKey("knowledge.markdownpage", page.pk)
-            assert current.namespace_key == SourceKey("knowledge.vault", records.vault.pk)
-            assert current.field == "body"
-            assert (current.source_body_hash, current.text_hash, current.start, current.end, current.search) == (
-                old.source_body_hash,
-                old.text_hash,
-                old.start,
-                old.end,
-                old.search,
-            )
-            assert (current.embedding_model_id, current.embedding_deployment) == (None, "")
-            retained = Embedding.objects.get(pk=vector.pk)
-            assert (retained.passage_id, retained.model_id, retained.deployment) == (old.pk, records.model.pk, "")
-            assert list(retained.embedding) == [0.5, 0.25]
-            assert not Passage.objects.current_readable().filter(pk=old.pk).exists()
-
-            for row in (records.vault, historic_vault):
-                row.refresh_from_db()
-                assert row.embedding_model_id == records.model.pk
-            for row in (page, *historic_pages):
-                row.refresh_from_db()
-                assert {name: getattr(row, name) for name in retry} == retry
-            for row in (channel, party, historic_party):
-                row.refresh_from_db()
-                assert row.search_index_enabled is False
-                assert row.embedding_model_id is None
-            message.refresh_from_db()
-            assert message.index_failure == {}
-            transaction.set_rollback(True)
+                for row in (records.vault, historic_vault):
+                    row.refresh_from_db()
+                    assert row.embedding_model_id == records.model.pk
+                for row in (page, *historic_pages):
+                    row.refresh_from_db()
+                    assert {name: getattr(row, name) for name in retry} == retry
+                for row in (channel, party, historic_party):
+                    row.refresh_from_db()
+                    assert row.search_index_enabled is False
+                    assert row.embedding_model_id is None
+                message.refresh_from_db()
+                assert message.index_failure == {}
+            finally:
+                transaction.set_rollback(True)
