@@ -169,7 +169,14 @@ def _published_history(installed):
         ],
         LABEL: [
             migrations.RemoveConstraint("passage", "pgv_passage_source_ordinal"),
-            migrations.AlterModelOptions("passage", {"ordering": ("page_id", "ordinal")}),
+            migrations.AlterModelOptions(
+                "passage",
+                {
+                    "base_manager_name": "_angee_base",
+                    "default_manager_name": "objects",
+                    "ordering": ("page_id", "ordinal"),
+                },
+            ),
             *(
                 migrations.RemoveField("passage", field)
                 for field in (
@@ -362,20 +369,29 @@ def test_published_page_vault_history_preserves_passages_and_vectors(passage_rec
                     assert {migration.app_label for migration in generated} == {"knowledge", "messaging", "parties"}
                     assert all(
                         isinstance(operation, (migrations.AddField, migrations.AlterField, migrations.CreateModel))
+                        or (
+                            isinstance(operation, migrations.AddConstraint)
+                            and migration.app_label == "knowledge"
+                            and operation.model_name in {"markdownimportsource", "markdownimportentry"}
+                        )
                         for migration in generated
                         for operation in migration.operations
                     )
+
                     for migration, backwards in plan:
                         assert not backwards
                         history.migrate(migration.app_label, migration.name)
-                    assert history.applied(LABEL, COPY)
                     assert history.applied("knowledge", COPY)
                     call_command(MakeMigrations(), check_changes=True, dry_run=True, interactive=False, verbosity=0)
 
+                    # Check the published cutover's reverse preflight against its complete
+                    # starting state. The fixture's applied initial files stand in for
+                    # already-materialized app histories with cross-app dependencies.
                     with CaptureQueriesContext(connection) as queries, pytest.raises(IrreversibleError):
-                        MigrationExecutor(connection).migrate([(LABEL, INITIAL)])
+                        executor.unapply_migration(before.clone(), executor.loader.get_migration(LABEL, COPY))
                     assert not any(
-                        query["sql"].lstrip().upper().startswith(("ALTER TABLE", "CREATE TABLE")) for query in queries
+                        query["sql"].lstrip().upper().startswith(("ALTER TABLE", "CREATE TABLE", "DROP TABLE"))
+                        for query in queries
                     )
                     assert history.applied(LABEL, COPY)
 
