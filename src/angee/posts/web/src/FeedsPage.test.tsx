@@ -155,7 +155,8 @@ describe("FeedsPage", () => {
         "handle.display_name",
         "lifecycle",
         "runtime_status",
-        "sync_stage",
+        "sync_status",
+        "open_failure_count",
         "last_sync_completed_at",
       ]),
     );
