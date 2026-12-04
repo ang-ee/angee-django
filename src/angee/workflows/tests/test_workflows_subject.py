@@ -358,7 +358,7 @@ def test_a_waiting_decision_run_is_about_its_declared_input_from_admission(
     sent.clear()
     with django_capture_on_commit_callbacks(execute=True):
         Vault.system_queryset().filter(pk=named.pk).delete()
-    assert not [name for name, _ in sent if name == "workflows.cancel"]
+    assert not [name for name, _ in sent if name == "cancel"]
     assert WorkflowRun.system_queryset().get(pk=run.pk).status == "waiting"
 
 

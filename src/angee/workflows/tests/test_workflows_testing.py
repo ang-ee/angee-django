@@ -177,7 +177,7 @@ def test_registered_local_step_runs_through_the_production_driver(execution, reg
     drivers.run_until(run)
 
     assert run.output == {"value": 5}
-    assert [name for name, _payload in sent] == ["workflows.execute", "workflows.wake_run"]
+    assert [name for name, _payload in sent] == ["execute", "wake_run"]
 
 
 def test_run_until_drives_a_run_bound_to_an_actor_who_cannot_read_it(execution):

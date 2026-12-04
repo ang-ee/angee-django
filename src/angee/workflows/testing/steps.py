@@ -8,7 +8,7 @@ from pydantic import BaseModel
 
 from angee.workflows.awaits import AwaitRunInput
 from angee.workflows.steps import Retryable, RetryPolicy, Step
-from angee.workflows.testing.drivers import load_workflow
+from angee.workflows.testing.drivers import load_workflow, run_until, start_run
 
 
 class Value(BaseModel):
@@ -165,3 +165,49 @@ def child_graph(execution, register_step):
         return parent, child_workflow
 
     return actor, sent, admitted, build
+
+
+class MapEcho(Step[None, None, None]):
+    """Return each item's JSON through the same contract as a normal body."""
+
+    key = "map_echo"
+
+    def run(self, ctx):
+        return ctx.done(ctx.input)
+
+
+
+@pytest.fixture
+def map_steps(register_step):
+    """Restore the registered fixture body after each test and worker."""
+    register_step(MapEcho)
+
+
+
+def map_document(body=MapEcho.key, *, routed=False, body_input=None):
+    """Declare a map, optionally handling its partial failure through a successor."""
+    nested = {"step": body}
+    if body_input is not None:
+        nested["input"] = body_input
+    node = {"step": "map", "body": nested}
+    nodes = {"items": node}
+    if routed:
+        node["next"] = {"done": "collect", "failed": "collect"}
+        nodes["collect"] = {"step": MapEcho.key}
+    return {"nodes": nodes, "results": [{"from": "collect" if routed else "items"}]}
+
+
+
+def start_map(actor, items, **kwargs):
+    """Reach the real map wait, before any of its body rows execute."""
+    workflow = load_workflow(map_document(**kwargs), actor=actor)
+    run = start_run(workflow, actor=actor, input={"items": items})
+    run_until(run, node="items.body")
+    return run, apps.get_model("workflows", "StepRun").system_queryset().get(run=run, node_key="items")
+
+
+
+def body_rows(run):
+    """Read body identities in the declared item order."""
+    return apps.get_model("workflows", "StepRun").system_queryset().filter(run=run, node_key="items.body").order_by("map_index")
+

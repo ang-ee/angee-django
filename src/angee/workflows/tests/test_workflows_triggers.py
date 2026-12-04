@@ -42,7 +42,7 @@ from angee.workflows.steps import Step
 from angee.workflows.testing.drivers import load_workflow, run_until
 from angee.workflows.testing.steps import Value, document
 from angee.workflows.testing.triggers import capture, restrict_source_grant_to_record
-from angee.workflows.testing.watches import Watch, record_deliveries, start_watcher
+from angee.workflows.testing.watches import Watch, record_wakes, start_watcher
 
 Page = apps.get_model("knowledge", "Page")
 StepAttempt = apps.get_model("workflows", "StepAttempt")
@@ -664,7 +664,7 @@ def test_refined_source_shares_the_one_capture_of_its_bases_event(
     monkeypatch.setattr(models.QuerySet, "select_for_update", lock)
     # Admission and watch capture each enforce their own lock contract.
     assert [kwargs for model, kwargs in locked if model is Vault] == [expected_lock, expected_lock]
-    assert len(record_deliveries(sent)) == 1
+    assert len(record_wakes(sent)) == 1
     assert set(TriggerEvent.system_queryset().values_list("trigger_id", flat=True)) == {trigger.pk, refined.pk}
     assert Trigger.objects.drain() == 2
     assert not TriggerEvent.system_queryset().filter(admitted_at=None).exists()

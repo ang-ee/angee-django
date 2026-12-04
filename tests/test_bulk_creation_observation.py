@@ -11,7 +11,7 @@ from angee.workflows.testing.drivers import load_workflow, run_until
 from angee.workflows.testing.models import StepWatch, Trigger, TriggerEvent
 from angee.workflows.testing.steps import document
 from angee.workflows.testing.triggers import trigger_resource_schema as trigger_resource_schema
-from angee.workflows.testing.watches import Watch, record_deliveries, start_watcher
+from angee.workflows.testing.watches import Watch, record_wakes, start_watcher
 from tests.conftest import Page, Vault
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.usefixtures("workflow_step_classes")]
@@ -78,5 +78,5 @@ def test_clone_native_batch_delivers_all_receivers_triggers_and_new_watches(
     assert StepWatch.system_queryset().using(connection.alias).filter(
         step_run=step, content_type=content_type, object_id__in=copied_keys, pending=True,
     ).count() == batch_size
-    assert len(record_deliveries(sent)) == batch_size
+    assert len(record_wakes(sent)) == batch_size
     assert Page.history.filter(vault_id=copy.pk).count() == batch_size

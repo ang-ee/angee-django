@@ -24,7 +24,7 @@ pytestmark = pytest.mark.django_db(transaction=True)
 def _worker_wake(decision_id: int, url: str, result: multiprocessing.Queue) -> None:
     """Use Celery's fork shape with inherited publisher registrations."""
 
-    from angee.workflows.tasks import wake_decisions
+    from angee.workflows_celery.tasks import wake_decisions
 
     connections.close_all()
     with override_settings(

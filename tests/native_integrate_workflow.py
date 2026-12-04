@@ -20,7 +20,6 @@ from angee.jobs.testing import capture_task_sends
 from angee.workflows.context import StepContext
 from angee.workflows.testing.drivers import (
     decide,
-    deliver_decision_wakes,
     load_workflow,
     run_until,
     start_run,
@@ -33,6 +32,7 @@ from angee.workflows_integrate.archive_steps import (
     ArchiveProbeOutput,
     ArchiveProposal,
 )
+from angee.workflows_celery.testing import deliver_decision_wakes
 
 
 class TestFileExtractor(ArchiveExtractor):
