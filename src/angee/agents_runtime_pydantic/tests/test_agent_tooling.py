@@ -797,6 +797,16 @@ def test_production_reader_grant_path_advertises_and_executes_generated_tool(
     monkeypatch.setattr(GraphQLSchemas, "from_discovery", classmethod(lambda cls: schemas))
     registry = FastMCP(name="production-reader-path")
     register_resource_tools(registry)
+
+    def web_search() -> str:
+        pytest.fail("An unselected open-world shortcut reached the default reader bundle.")
+
+    registry.add_tool(Tool.from_function(
+        web_search,
+        annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=True),
+        meta=ACTOR_EXECUTION_META,
+        tags={ALWAYS_LOADED_TOOL_TAG},
+    ))
     monkeypatch.setattr(agent_models, "mcp_server", lambda: registry)
 
     async def execute_probe(
@@ -820,12 +830,14 @@ def test_production_reader_grant_path_advertises_and_executes_generated_tool(
     monkeypatch.setattr(mcp_graphql, "execute_under_actor", execute_probe)
 
     MCPTool.objects.sync_builtin()
-    assert "query_probes" not in async_to_sync(
+    before = async_to_sync(
         AngeeToolset(
             ToolGrantAccess(agent.principal_subject()),
             str(server.sqid),
         ).get_tools
     )(_native_context())
+    assert "query_probes" not in before
+    assert "web_search" not in before
 
     assert provisioning.provision_agent(agent) == "Provisioned in process."
     native = AngeeToolset(
@@ -834,6 +846,7 @@ def test_production_reader_grant_path_advertises_and_executes_generated_tool(
     )
     advertised = async_to_sync(native.get_tools)(_native_context())
     assert "query_probes" in advertised
+    assert "web_search" not in advertised
     rows = async_to_sync(native.call_tool)(
         "query_probes",
         {},

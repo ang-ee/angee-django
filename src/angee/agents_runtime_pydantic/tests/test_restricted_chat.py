@@ -104,19 +104,23 @@ def test_restricted_tools_use_agent_grants_and_publish_scoped_evidence(
         )
 
     async def forbidden_probe() -> dict[str, Any]:
-        pytest.fail("An unselected or write tool reached the restricted profile.")
+        pytest.fail("An unselected, write, approval, or open-world tool reached the restricted profile.")
 
     registry = FastMCP("restricted chat tests")
     with system_context(reason="tests.restricted_chat.tools"):
         server = MCPServer.objects.builtin(create=True)
-        for name, body, read_only, selected in (
-            ("read_probe", read_probe, True, True),
-            ("write_probe", forbidden_probe, False, True),
-            ("unselected_probe", forbidden_probe, True, False),
-            ("approval_probe", forbidden_probe, True, True),
+        for name, body, read_only, open_world, selected in (
+            ("read_probe", read_probe, True, None, True),
+            ("web_search", forbidden_probe, True, True, True),
+            ("write_probe", forbidden_probe, False, None, True),
+            ("unselected_probe", forbidden_probe, True, None, False),
+            ("approval_probe", forbidden_probe, True, None, True),
         ):
             registry.add_tool(Tool.from_function(
-                body, name=name, annotations=ToolAnnotations(readOnlyHint=read_only), meta=ACTOR_EXECUTION_META,
+                body,
+                name=name,
+                annotations=ToolAnnotations(readOnlyHint=read_only, openWorldHint=open_world),
+                meta=ACTOR_EXECUTION_META,
             ))
             row = MCPTool.objects.create(server=server, name=name, requires_approval=name == "approval_probe")
             if selected:

@@ -20,9 +20,11 @@ selections, and the assistant's customized name and instructions.
 In the general `pydantic` runtime, granted built-in shortcuts appear immediately.
 The model uses tool search for other available tools, independently of the
 generated resource reader bundle. The `pydantic_restricted` runtime exposes
-selected native read tools directly. Both runtimes execute native tools as the
-agent's service user. Remote tools in the general runtime can use the configured
-credential for their MCP server. [Toolset implementation](../agents_runtime_pydantic/toolsets.py)
+selected, approval-free native read tools directly, except tools whose
+`openWorldHint` is `true`; an unset hint is closed-world. Both runtimes execute
+native tools as the agent's service user. Remote tools in the general runtime
+can use the configured credential for their MCP server.
+[Toolset implementation](../agents_runtime_pydantic/toolsets.py)
 
 Home offers setup to people with write access. An active person needs Chat
 access to a running Angee to open a conversation. Angee's owner or a platform
