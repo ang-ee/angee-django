@@ -1155,9 +1155,17 @@ def _declared_aliases(
     return aliases, filters
 
 
+@dataclass(frozen=True)
+class HasuraFilterExpression:
+    """A model-owned computed filter that adapts operands without changing its comparison type."""
+
+    expression: Callable[[models.QuerySet[Any]], BaseExpression]
+    decode_operand: Callable[[Any], Any]
+
+
 def _declared_filter_expressions(
     model: type[models.Model],
-) -> dict[str, Callable[[models.QuerySet[Any]], BaseExpression]]:
+) -> dict[str, Callable[[models.QuerySet[Any]], BaseExpression] | HasuraFilterExpression]:
     """Collect model-owned ``hasura_filter_expressions`` from the model and its extension bases.
 
     Each mapping names filter-only predicates as providers taking the target
@@ -1165,11 +1173,12 @@ def _declared_filter_expressions(
     ``{"requested_by_viewer": requested_by_viewer}`` on an intake base composed
     onto ``projects.Task``. A provider may read the queryset's actor; it owns its
     access rule, because unlike ``hasura_aliases`` its subqueries are not path-
-    checked. Duplicate MRO declarations fail rather than letting one extension
-    replace another's predicate.
+    checked. A :class:`HasuraFilterExpression` can also adapt operands for the
+    native comparison derived from its output field. Duplicate MRO declarations
+    fail rather than letting one extension replace another's predicate.
     """
 
-    expressions: dict[str, Callable[[models.QuerySet[Any]], BaseExpression]] = {}
+    expressions: dict[str, Callable[[models.QuerySet[Any]], BaseExpression] | HasuraFilterExpression] = {}
     for cls in reversed(model.__mro__):
         declaration = cls.__dict__.get("hasura_filter_expressions", {})
         if not isinstance(declaration, Mapping):
@@ -1177,7 +1186,11 @@ def _declared_filter_expressions(
         for name, provider in declaration.items():
             if name in expressions:
                 raise ImproperlyConfigured(f"{model._meta.label} declares duplicate filter expression {name!r}.")
-            if not callable(provider):
+            if isinstance(provider, HasuraFilterExpression):
+                valid = callable(provider.expression) and callable(provider.decode_operand)
+            else:
+                valid = callable(provider)
+            if not valid:
                 raise ImproperlyConfigured(
                     f"{model._meta.label} filter expression {name!r} must be a provider taking the target queryset."
                 )
@@ -1844,7 +1857,15 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
     declared_expressions = _declared_filter_expressions(model)
     if collisions := expressions.keys() & declared_expressions.keys():
         raise ImproperlyConfigured(f"{model._meta.label} declares duplicate filter expressions: {sorted(collisions)}.")
-    expressions.update(declared_expressions)
+    expression_decoders = {
+        name: provider.decode_operand
+        for name, provider in declared_expressions.items()
+        if isinstance(provider, HasuraFilterExpression)
+    }
+    expressions.update({
+        name: provider.expression if isinstance(provider, HasuraFilterExpression) else provider
+        for name, provider in declared_expressions.items()
+    })
     if record_ref_requires_read and record_ref_filters is None:
         raise ImproperlyConfigured("A record-reference read guard requires record-reference filters.")
     if record_ref_filters is not None:
@@ -2025,6 +2046,9 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
             if field_id_decode is not None and path in field_id_decode
         },
     }
+    if collisions := field_id_decode.keys() & expression_decoders.keys():
+        raise ImproperlyConfigured(f"{model._meta.label} declares duplicate filter decoders: {sorted(collisions)}.")
+    field_decoders = {**field_id_decode, **expression_decoders}
     active_json_paths = dict(json_paths or {})
     filter_lookups = resource_filter_lookups(model, model_filters)
     group_fields: dict[str, GroupField] | None = None
@@ -2049,7 +2073,7 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
                 batch.where,
                 id_column=id_column,
                 id_decode=id_decode,
-                field_decoders=field_id_decode,
+                field_decoders=field_decoders,
                 lookups=filter_lookups,
             )
             queryset = filter_queryset(read_queryset(batch.info), predicate, prepare_queryset=prepare_filters)
@@ -2099,7 +2123,7 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
         update_arguments={"expected_revision": int | None}
         if update and issubclass(model, OptimisticLockMixin)
         else None,
-        field_id_decode=field_id_decode,
+        field_id_decode=field_decoders,
         get_queryset=read_queryset,
         get_aggregate_queryset=aggregate_source,
         prepare_filter_queryset=prepare_filters,
@@ -2220,7 +2244,7 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
             # queryset's actor and are resolved afresh when the filter is used.
             field_decoders={
                 name: decoder
-                for name, decoder in field_id_decode.items()
+                for name, decoder in field_decoders.items()
                 if not isinstance(decoder, _RelationIDDecoder)
             },
             lookups=filter_lookups,
@@ -2233,7 +2257,7 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
                     relation_filter.prepare_queryset(queryset, where),
                     id_column=id_column,
                     id_decode=id_decode,
-                    field_decoders=field_id_decode,
+                    field_decoders=field_decoders,
                     lookups=filter_lookups,
                 )
             return filter_queryset(prepare_queryset(queryset), active, prepare_queryset=prepare_filters)

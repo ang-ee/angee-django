@@ -162,6 +162,7 @@ export function AgentSessionsPage(): React.ReactElement {
             agentId={id}
             agentName={agent.agent_name}
             agentLabel={agentRosterLabel(agent, t)}
+            presentation="page"
             headingRef={id === activeId ? destinationRef : undefined}
             view={views.get(id)}
             active={id === activeId}

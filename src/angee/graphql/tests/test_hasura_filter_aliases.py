@@ -10,9 +10,16 @@ from rebac import RelationshipTuple, system_context, to_object_ref, to_subject_r
 from tests.scopedemo.models import Scope
 
 from angee.base.models.base import AngeeDataModel
+from angee.base.models.identity import public_id_of
 from angee.base.testing.packages import make_addon
 from angee.graphql.actions import session_user
-from angee.graphql.data.hasura import _declared_aliases, _declared_filter_expressions, hasura_model_resource
+from angee.graphql.data.hasura import (
+    HasuraFilterExpression,
+    _declared_aliases,
+    _declared_filter_expressions,
+    hasura_model_resource,
+    public_pk_decoder,
+)
 from angee.graphql.node import AngeeNode
 from angee.graphql.schema import GraphQLSchemas
 from angee.graphql.testing.documents import execute_schema, result_data
@@ -192,6 +199,36 @@ def test_contributors_cannot_claim_the_same_alias(monkeypatch):
 def constant_filter(queryset):
     """A provider whose scalar type can be inspected without reading rows."""
     return models.Value("computed", output_field=models.CharField())
+
+
+def test_computed_operand_decoder_keeps_the_native_json_comparison(db, monkeypatch):
+    """Decode the opaque ID inside JSON through native queries and stored filters."""
+    viewer = create_user("json-operand-viewer")
+    with system_context(reason="computed JSON operand fixture"):
+        row = Scope.objects.create(name="Visible")
+    write_relationships([RelationshipTuple(to_object_ref(row), "direct_member", to_subject_ref(viewer))])
+
+    def decode(value):
+        return [{"id": public_pk_decoder(Scope)(item["id"])} for item in value]
+
+    monkeypatch.setattr(Scope, "hasura_filter_expressions", {
+        "related_ids": HasuraFilterExpression(
+            expression=lambda queryset: models.Value([{"id": row.pk}], output_field=models.JSONField()),
+            decode_operand=decode,
+        ),
+    }, raising=False)
+    resource = build_resource()
+    schemas = GraphQLSchemas([make_addon(schemas={"console": {"query": [resource.query], "types": resource.types}})])
+    schema = schemas.build("console")
+    assert "related_ids: JSON_comparison_exp" in schema.as_str()
+    where = {"related_ids": {"_eq": [{"id": public_id_of(row)}]}}
+    assert result_data(execute_schema(
+        schema, "query($where: alias_scopes_bool_exp!) { alias_scopes(where: $where) { name } }",
+        {"where": where}, user=viewer,
+    )) == {"alias_scopes": [{"name": "Visible"}]}
+    assert list(schemas.resource_filter(Scope, where)(
+        Scope.objects.with_actor(viewer),
+    ).values_list("pk", flat=True)) == [row.pk]
 
 
 @pytest.mark.parametrize("declaration", ("hasura_filter_expressions", "hasura_aliases"))

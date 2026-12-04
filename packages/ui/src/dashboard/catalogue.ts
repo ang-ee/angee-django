@@ -1,5 +1,5 @@
 import type { DataResourceMetadata, SchemaFieldMetadata } from "@angee/metadata";
-import { titleCase } from "../lib/titleCase";
+import { appLabelTitle, titleCase } from "../lib/titleCase";
 import type {
   DashboardRegistry,
   DashboardWidgetKind,
@@ -27,13 +27,6 @@ const SKIPPED_TABLE_FIELDS = new Set([
   "updated_by_label",
   "metadata",
 ]);
-const APP_LABELS: Readonly<Record<string, string>> = {
-  iam: "IAM",
-  mcp: "MCP",
-  oidc: "OIDC",
-  uom: "Units of measure",
-  vcs: "VCS",
-};
 
 /** Ready-to-use widget questions derived from the resources the host composed. */
 export function buildDashboardWidgetCatalogue(
@@ -77,7 +70,7 @@ function entriesForResource(
   const entries: DashboardWidgetCatalogueEntry[] = [];
   const noun = titleCase(resource.modelLabel.split(".").at(-1) || resource.modelName || resource.modelLabel);
   const common = {
-    section: APP_LABELS[resource.appLabel.toLowerCase()] ?? titleCase(resource.appLabel),
+    section: appLabelTitle(resource.appLabel),
     resource: resource.modelLabel,
   };
   const stat = kinds.get("stat");

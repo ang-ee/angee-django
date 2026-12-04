@@ -10,6 +10,7 @@ export { DecisionContext, parseDecisionContext, type ParsedDecisionContext } fro
 export { decisionFieldMarks } from "./proposal";
 export { useDecision } from "./origin";
 export { type Decision } from "./documents.console";
+export type { DecisionInboxScope } from "./InboxPage";
 
 export default defineBaseAddon({
   id: "decisions",
@@ -36,6 +37,9 @@ export default defineBaseAddon({
   // decisions outside a run are Timeline lines opening the decision's page.
   containers: {
     "decisions#origin": {},
+    // Dependents' controls on the inbox toolbar, and their narrowing of it by the route search.
+    "decisions.inbox#toolbar": {},
+    "decisions.inbox#scope": {},
     "timeline#kinds": {
       // An open decision waits on someone: the warning tone, as on the card and the attention pill.
       "decisions.decision": { content: { label: "Decisions", icon: "check", tone: "warning", verb: "Open decision", target: { page: true } } },

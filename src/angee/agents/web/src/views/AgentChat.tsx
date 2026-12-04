@@ -1,7 +1,7 @@
 import * as React from "react";
 import { ShareAccessDialog } from "@angee/iam";
-import { holdsPermission, rowPublicId, type Row } from "@angee/metadata";
-import { ActionMenu, ActionTrigger, Alert, Button, ChatBar, ChatBubble, ChatTypingIndicator, Combobox, ContextBlock, Dialog, DropdownMenu, ErrorBanner, Glyph, InlineEmpty, MessageActions, MessageAttachmentChip, MessageComposer, MessageComposerHint, MessageReasoningFrame, MetaGrid, Select, StatusBadge, StatusDot, Textarea, ToolFallback, titleCase, useActionOutcomeMutation, useActionResultRun, useConfirm, useStatusTone, useUiT } from "@angee/ui";
+import { holdsPermission, rowPublicId, useModelMetadata, type Row } from "@angee/metadata";
+import { ActionMenu, ActionTrigger, Alert, Button, ChatBar, ChatBubble, ChatTypingIndicator, Combobox, ContextBlock, Dialog, DropdownMenu, ErrorBanner, Glyph, InlineEmpty, MessageActions, MessageAttachmentChip, MessageComposer, MessageComposerHint, MessageReasoningFrame, MetaGrid, Select, StatusBadge, StatusDot, Textarea, ToolFallback, textRoleVariants, titleCase, useActionOutcomeMutation, useActionResultRun, useConfirm, useStatusTone, useUiT } from "@angee/ui";
 import type { ActionFieldName } from "@angee/gql/console/actions";
 import {
   ActionBarPrimitive,
@@ -28,6 +28,7 @@ import { useAcpRuntime, type AcpRuntime } from "../useAcpRuntime";
 import { configSelectChoices, isSessionToolOption, sessionModelOption, type AcpBooleanOption } from "../acp-client";
 import type { AcpSessionCreation, AcpSessionNavigation } from "../acp-session";
 import { useAgentsT } from "../i18n";
+import { AGENT_MODEL } from "./agent-actions";
 import { AgentChooser } from "./AgentChooser";
 import { SlashCommandComposer } from "./slash-commands";
 import { AgentPermission } from "./AgentPermission";
@@ -140,6 +141,9 @@ function AgentChatContent({
   const accessSessionId = dataAccessVisible ? runtimeState.dataAccessSessionId : null;
   const currentViewAccess = useCurrentViewAccess(accessSessionId, dataAccessVisible ? view : undefined,
     runtimeState.dataAccessSessionPending);
+  // The agent's own record (its page, the Sessions page) is not data it needs access to.
+  const agentResourceType = useModelMetadata(AGENT_MODEL)?.resource.resourceType;
+  const ownAgentView = view?.kind === "record" && view.type === agentResourceType && view.sqid === agentId;
   const accessHintRef = React.useRef<HTMLButtonElement>(null);
   const accessedFromHint = React.useRef(false);
   const [accessDialog, setAccessDialog] = React.useState<{
@@ -254,11 +258,11 @@ function AgentChatContent({
       {error !== null ? <ErrorBanner description={error} className="m-3" /> : null}
       <ThreadPrimitive.Root className={page ? "flex min-h-0 flex-1 flex-col items-center px-4 pb-6 sm:px-8" : "flex min-h-0 flex-1 flex-col"}>
         <div className={page ? `relative flex min-h-0 w-full max-w-3xl flex-col ${empty ? "mt-auto flex-none" : "flex-1"}` : "relative flex min-h-0 flex-1 flex-col"}>
-          <ThreadPrimitive.Viewport autoScroll className="min-h-0 flex-1 space-y-3 overflow-y-auto p-3">
+          <ThreadPrimitive.Viewport autoScroll className={page ? "min-h-0 flex-1 space-y-6 overflow-y-auto px-1 py-6" : "min-h-0 flex-1 space-y-3 overflow-y-auto p-3"}>
             <ThreadPrimitive.Empty>
               {welcome ?? <InlineEmpty label={t("chat.empty")} />}
             </ThreadPrimitive.Empty>
-            {readOnly && sessions.native ? null : <Transcript />}
+            {readOnly && sessions.native ? null : <Transcript layout={page ? "conversation" : "bubbles"} />}
             {canInspect && runtimeState.permissions.map((permission) => (
               <AgentPermission key={permission.id} permission={permission} answer={runtimeState.answerPermission} />
             ))}
@@ -270,13 +274,18 @@ function AgentChatContent({
             </Button>
           </ThreadPrimitive.ScrollToBottom>
         </div>
+        {dataAccessVisible && view && !ownAgentView ? <div className={page ? "w-full max-w-3xl empty:hidden" : "px-3 empty:hidden"}>
+          <CurrentViewAccessHint view={view} status={currentViewAccess.status} buttonRef={accessHintRef} onOpen={() => openAccess(true)} />
+        </div> : null}
         <SlashCommandComposer commands={canEdit ? availableCommands : []} className={page ? `w-full max-w-3xl ${empty ? "mb-auto" : "mt-3"}` : undefined}>
           <ComposerPrimitive.Root className={page ? "rounded-2xl border border-border-subtle bg-sheet p-4 shadow-sm focus-within:focus-ring" : "border-t border-border-subtle p-3"}>
             <MessageComposer
               input={
                 <ComposerPrimitive.Input
                   ref={composerRef}
-                  render={<Textarea size={page ? "lg" : "md"} presentation={page ? "document" : undefined} resize="none" />}
+                  render={<Textarea size={page ? "lg" : "md"} presentation={page ? "document" : undefined} resize="none"
+                    // The page composer box owns the single focus ring (focus-within); the field draws none.
+                    className={page ? "px-0 focus:[box-shadow:none] focus-visible:[box-shadow:none]" : undefined} />}
                   rows={3}
                   placeholder={sessionClosed ? undefined : composerPlaceholder}
                   aria-label={placeholder}
@@ -320,8 +329,6 @@ function AgentChatContent({
                 </>
               }
             />
-            {dataAccessVisible && view ? <CurrentViewAccessHint view={view}
-              status={currentViewAccess.status} buttonRef={accessHintRef} onOpen={() => openAccess(true)} /> : null}
           </ComposerPrimitive.Root>
         </SlashCommandComposer>
       </ThreadPrimitive.Root>
@@ -360,19 +367,22 @@ function NewConversationAction({ sessions }: { sessions: AcpSessionNavigation })
 }
 
 /** Native id scopes survive session replacement and message-id reconciliation. */
-function Transcript(): React.ReactElement {
+const TranscriptLayout = React.createContext<"bubbles" | "conversation">("bubbles");
+
+function Transcript({ layout }: { layout: "bubbles" | "conversation" }): React.ReactElement {
   const ids = unstable_useThreadMessageIds();
-  return <>{ids.map((id) => <ThreadPrimitive.Unstable_MessageById key={id} messageId={id}
-    components={{ UserMessage, AssistantMessage }} />)}</>;
+  return <TranscriptLayout.Provider value={layout}>{ids.map((id) => <ThreadPrimitive.Unstable_MessageById key={id} messageId={id}
+    components={{ UserMessage, AssistantMessage }} />)}</TranscriptLayout.Provider>;
 }
 
 /** One user message: a right-aligned bubble of plain text and any inline images sent with it. */
 function UserMessage(): React.ReactElement {
+  const layout = React.useContext(TranscriptLayout);
   const failed = useMessage((message) => message.metadata.custom.acpDeliveryFailed === true);
   const t = useAgentsT();
   return (
     <MessagePrimitive.Root className="mb-3">
-      <ChatBubble role="user">
+      <ChatBubble role="user" layout={layout}>
         <MessagePrimitive.Parts components={{ Text: PlainText, Image: UserImagePart }} />
         {failed ? <Alert tone="danger">{t("chat.responseFailed")}</Alert> : null}
       </ChatBubble>
@@ -504,19 +514,22 @@ function RecordAttachmentChip({
 /** The assistant reply, its execution activity and its copy action. */
 function AssistantMessage(): React.ReactElement {
   const t = useAgentsT();
+  const layout = React.useContext(TranscriptLayout);
   const failed = useMessage((message) => message.metadata.custom.acpTurnFailed === true);
+  // Only a turn with nothing to show yet counts as waiting; streaming or tool work is progress.
+  const empty = useMessage((message) => message.content.length === 0);
   const running = useAuiState(({ message, thread }) => message.status?.type === "running"
     // A queued prompt can add a native placeholder after the actual foreground reply.
     && (!message.metadata.isOptimistic || !thread.messages.some((entry) =>
       entry.role === "assistant" && !entry.metadata.isOptimistic && entry.status.type === "running")));
   return (
     <MessagePrimitive.Root className="group mb-3">
-      <ChatBubble role="assistant">
+      <ChatBubble role="assistant" layout={layout}>
         <MessagePrimitive.Parts
           components={{ Text: AssistantText, Reasoning: AssistantReasoning, tools: { Fallback: ToolPart } }}
         />
         {failed ? <StatusBadge value="failed" className="self-start" >{t("chat.failed")}</StatusBadge> : null}
-        {running ? <ChatTypingIndicator /> : null}
+        {running ? (empty ? <TurnProgress /> : <ChatTypingIndicator />) : null}
       </ChatBubble>
       <MessageActions align="start">
         <ActionBarPrimitive.Root>
@@ -529,6 +542,28 @@ function AssistantMessage(): React.ReactElement {
       </MessageActions>
     </MessagePrimitive.Root>
   );
+}
+
+const SLOW_TURN_SECONDS = 10;
+const STALLED_TURN_SECONDS = 90;
+
+/** The running turn's indicator: elapsed time once it is slow, then a clear notice once it looks stuck.
+ *  It never settles the turn itself; the runtime still owns completion, Stop and Reconnect. */
+function TurnProgress(): React.ReactElement {
+  const t = useAgentsT();
+  const [elapsed, setElapsed] = React.useState(0);
+  React.useEffect(() => {
+    const started = Date.now();
+    const timer = setInterval(() => setElapsed(Math.floor((Date.now() - started) / 1000)), 1000);
+    return () => clearInterval(timer);
+  }, []);
+  return <div className="flex flex-col gap-2">
+    <div className="flex items-center gap-2">
+      <ChatTypingIndicator />
+      {elapsed >= SLOW_TURN_SECONDS ? <span className={textRoleVariants({ role: "caption" })}>{t("chat.waitingFor", { seconds: elapsed })}</span> : null}
+    </div>
+    {elapsed >= STALLED_TURN_SECONDS ? <Alert tone="warning">{t("chat.turnStalled")}</Alert> : null}
+  </div>;
 }
 
 const PlainText: TextMessagePartComponent = ({ text }) => (
@@ -568,13 +603,14 @@ const AssistantReasoning: ReasoningMessagePartComponent = ({ text }) =>
 
 const ToolPart: ToolCallMessagePartComponent<{ status: string; input: unknown; sources: unknown }, unknown> = ({ toolName, args, result, isError }) => {
   const t = useAgentsT();
+  const layout = React.useContext(TranscriptLayout);
   const { status: toolStatus, input, sources } = args;
   const settled = useAuiState(({ message: { status } }) =>
     status?.type === "incomplete" || (status?.type === "complete" && status.reason === "stop"));
   const interrupted = settled && (toolStatus === "pending" || toolStatus === "in_progress");
   return (
     <>
-      <ToolFallback toolName={toolName || t("chat.tool")} status={interrupted ? t("chat.toolInterrupted") : titleCase(toolStatus)} input={input} result={result} isError={isError} />
+      <ToolFallback density={layout === "conversation" ? "quiet" : "card"} toolName={toolName || t("chat.tool")} status={interrupted ? t("chat.toolInterrupted") : titleCase(toolStatus)} input={input} result={result} isError={isError} />
       {toolStatus === "completed" ? <ToolResultLinks sources={sources} /> : null}
     </>
   );

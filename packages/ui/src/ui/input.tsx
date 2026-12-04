@@ -61,7 +61,7 @@ export const searchInputVariants = tv({
       `inline-flex w-full min-w-0 items-center overflow-hidden rounded-6 border text-fg ${WIDGET_CONTROL_DATA_READONLY_CLASS}`,
     icon: "pointer-events-none shrink-0 text-fg-muted",
     input:
-      "min-w-0 flex-1 border-0 bg-transparent text-fg outline-none placeholder:text-fg-muted disabled:cursor-not-allowed",
+      "min-w-0 flex-1 border-0 bg-transparent text-fg outline-none placeholder:text-fg-muted disabled:cursor-not-allowed [&::-webkit-search-cancel-button]:appearance-none",
     clear:
       "grid shrink-0 place-content-center rounded-6 text-fg-muted outline-none transition-colors hover:bg-inset hover:text-fg focus-visible:focus-ring disabled:cursor-not-allowed disabled:opacity-50",
     clearIcon: "shrink-0",

@@ -661,6 +661,54 @@ test("the access panel starts a native conversation before the first prompt", as
   await waitFor(() => expect(document.activeElement).toBe(trigger));
 });
 
+test("a reopened session replays its answered turns and shows a still-pending prompt as waiting", async () => {
+  const agent = new FakeAcpAgent(2);
+  const sessionId = await agent.history("Answered question", "Answered reply");
+  await agent.update(sessionId, { sessionUpdate: "user_message", messageId: "pending-user", content: [{ type: "text", text: "Still waiting" }] });
+  await agent.state(sessionId, "running");
+  const { Provider } = native(agent, { sessionBootstrap: { session_id: sessionId } });
+  render(<Provider><AgentChat agentId="agt-1" /></Provider>);
+  await screen.findByText("Answered reply");
+  expect(screen.getByText("Answered question")).toBeTruthy();
+  expect(await screen.findByText("Still waiting")).toBeTruthy();
+  expect(await screen.findByText("Agent is thinking…")).toBeTruthy();
+});
+
+test("the agent's own record is not offered as a data-access warning", async () => {
+  const agent = new FakeAcpAgent(2);
+  const sessionId = await agent.history("A shared session", "An answer");
+  const dataAccess = vi.fn(() => ({
+    subject: "auth/user:usr_scout", subject_type: "auth/user", subject_relation: "",
+    current_view: "DENIED" as const, grants: null, next_grant_offset: null,
+  }));
+  const { Provider } = native(agent, { sessionBootstrap: { session_id: sessionId }, dataAccess,
+    sessionAccess: () => ({ status: "IDLE", permissions: [] }),
+    resources: [testDataResource("agents.Agent", { modelName: "agent", resourceType: "agents/agent" })] });
+  render(<Provider><AgentChat agentId="agt-1" view={{ kind: "record", type: "agents/agent", sqid: "agt-1" }} /></Provider>);
+  await screen.findByText("An answer");
+  await waitFor(() => expect(dataAccess).toHaveBeenCalled());
+  await act(async () => undefined);
+  expect(screen.queryByText("The agent cannot read this record.")).toBeNull();
+});
+
+test("switching sessions keeps the session list available through the reconnect", async () => {
+  const agent = new FakeAcpAgent(2);
+  const firstId = await agent.history("First question", "First answer");
+  const secondId = await agent.history("Second question", "Second answer");
+  const { Provider } = native(agent, { sessionBootstrap: { session_id: firstId } });
+  const seen: boolean[] = [];
+  render(<Provider><AgentChat agentId="agt-1" renderSessionNavigation={(sessions) => {
+    seen.push(sessions.available);
+    return <button type="button" disabled={!sessions.ready} onClick={() => sessions.select(secondId)}>Open second conversation</button>;
+  }} /></Provider>);
+  const selectSecond = screen.getByRole<HTMLButtonElement>("button", { name: "Open second conversation" });
+  await waitFor(() => expect(selectSecond.disabled).toBe(false));
+  const from = seen.length;
+  fireEvent.click(selectSecond);
+  await screen.findByText("Second answer");
+  expect(seen.slice(from).every(Boolean)).toBe(true);
+});
+
 test("operator ACP keeps its current-view attachment without offering native data access", async () => {
   const renderPrompt = vi.fn(async () => "Operator view context");
   const { Provider, agent } = native(new FakeAcpAgent(1), { renderPrompt, sessionBootstrap: null });
