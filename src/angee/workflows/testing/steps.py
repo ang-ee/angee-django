@@ -211,4 +211,3 @@ def body_rows(run):
     """Read body identities in the declared item order."""
     rows = apps.get_model("workflows", "StepRun").system_queryset()
     return rows.filter(run=run, node_key="items.body").order_by("map_index")
-

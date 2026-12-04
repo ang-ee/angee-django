@@ -7,6 +7,7 @@ from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models.functions import Now
+from django.test import override_settings
 from rebac import actor_context
 
 from angee.graphql.testing.documents import execute_schema, result_data
@@ -95,6 +96,32 @@ def test_rolled_back_save_does_not_wake_and_tick_recovers_lost_delivery(watched_
     assert runner.tick()["records"] == 1
     assert runner.tick()["records"] == 0
     assert sum(name == "execute" for name, _ in sent) == 1
+
+
+@pytest.mark.django_db(transaction=True)
+def test_record_change_is_recoverable_after_scheduler_selection_returns(watched_source, register_step, caplog):
+    actor, sent, record = watched_source
+    register_step(Watch)
+    run, step = start_watcher(Watch, record, actor)
+    run_until(run)
+    assert run.status == "waiting"
+    sent.clear()
+
+    with override_settings(ANGEE_WORKFLOW_SCHEDULER=None), actor_context(actor):
+        record.name = "Ready"
+        record.save(update_fields=["name"])
+
+    record.refresh_from_db()
+    assert record.name == "Ready"
+    assert StepWatch.system_queryset().filter(step_run=step, pending=True).exists()
+    assert record_wakes(sent) == []
+    assert "Workflow watch is pending without a scheduler." in caplog.text
+
+    assert runner.wake_records() == 1
+    assert runner.wake_records() == 0
+    run_until(run)
+    assert run.status == "succeeded"
+    assert not StepWatch.system_queryset().filter(step_run=step).exists()
 
 
 @pytest.mark.django_db(transaction=True)

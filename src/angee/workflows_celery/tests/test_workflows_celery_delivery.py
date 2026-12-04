@@ -340,4 +340,3 @@ def test_io_timeout_preserves_settlement_time_below_both_worker_limits(
     else:
         with pytest.raises(ImproperlyConfigured, match="scheduler's IO budget"):
             resolve_step(BoundedIO.key)
-

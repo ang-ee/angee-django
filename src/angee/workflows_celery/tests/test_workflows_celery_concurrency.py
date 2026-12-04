@@ -391,4 +391,3 @@ def test_one_broker_failure_preserves_other_callbacks_and_recovers(execution, mo
     assert runner.execute(right.pk)
     assert runner.execute(left.pk)
     assert WorkflowRun.system_queryset().get(pk=run.pk).status == RunStatus.SUCCEEDED
-
