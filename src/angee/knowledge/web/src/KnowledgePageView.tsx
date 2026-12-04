@@ -55,7 +55,7 @@ export function KnowledgePageView({ pageId, navigation }: KnowledgePageViewProps
   }
   if (content.length > 1) throw new Error("Multiple Knowledge page content presentations.");
   const Content = !detail.is_trashed ? content[0]?.content : undefined;
-  const render: KnowledgePageContentProps["render"] = (presentation) => <WikilinkProvider fragment={currentFragment} resolve={(title, fragment) => {
+  const render: KnowledgePageContentProps["render"] = (presentation) => <WikilinkProvider documentId={detail.id} fragment={currentFragment} resolve={(title, fragment) => {
     const target = detail.wikilinks.find((link) => link.title === title)?.page;
     if (!target) return { broken: true };
     const pageHref = href("knowledge.page", { id: target });

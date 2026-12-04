@@ -13,7 +13,7 @@ import { visit } from "unist-util-visit";
 import { cn } from "../lib/cn";
 import { NavLink } from "../ui/nav-link";
 import { decodeWikilinkPart, remarkWikilinks, splitWikilinkDestination, WIKILINK_PREFIX } from "./markdown-wikilinks";
-import { useMarkdownFragment, useWikilinkResolver, type WikilinkResolver } from "./wikilink";
+import { useWikilinkContext, type WikilinkResolver } from "./wikilink";
 
 // Rendered markdown prose: the one prose class and heading scale for every
 // read-only markdown surface (the widget read side, the file preview). Kept apart
@@ -105,11 +105,12 @@ export function Markdown({
   value: string | null | undefined;
   className?: string;
 }): ReactElement {
-  const resolve = useWikilinkResolver();
-  const fragment = useMarkdownFragment();
+  const { resolve, documentId, fragment } = useWikilinkContext() ?? {};
   const prose = useRef<HTMLDivElement>(null);
-  // Each preview's IDs are unique, including when two records share a heading.
-  const prefix = `markdown-heading-${useId()}-`;
+  const instanceId = useId();
+  const prefix = documentId
+    ? `markdown-heading-document:${encodeURIComponent(documentId)}:`
+    : `markdown-heading-${instanceId}-`;
   const headingPlugins = useMemo<NonNullable<Options["rehypePlugins"]>>(() => [
     [rehypeSlug, { prefix }],
     [rehypeHeadingLinks, prefix],
