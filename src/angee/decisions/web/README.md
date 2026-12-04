@@ -14,6 +14,12 @@ authoritative card state. Only a locally accepted answer moves focus to the
 closed summary.
 
 The inbox uses the resource owner's list, filter and routing components.
+A dependent adds controls to its toolbar through `decisions.inbox#toolbar` and
+narrows it through `decisions.inbox#scope`: each child is a `DecisionInboxScope`
+returning a filter for the page's route search, or nothing. The inbox combines
+those filters into its list's base filter, beneath the presets and the filter
+box, so a menu that mounts the inbox in another app is narrowed too. A toolbar
+control sets the search key a scope reads.
 The workflow owner's `RecordTimeline` embeds the same card beside a record or
 record set. Askers contribute origin information through `decisions#origin`.
 

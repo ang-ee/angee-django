@@ -118,6 +118,20 @@ export const Bubbles: Story = {
   ),
 };
 
+export const Conversation: Story = {
+  render: () => (
+    // The reading-column transcript (the agents Sessions page): the user's message in a soft
+    // bubble, the assistant's as plain text, and tool calls as one quiet collapsed line.
+    <div className="mx-auto max-w-3xl space-y-6 p-3">
+      <ChatBubble layout="conversation" role="user">Summarize this note for me.</ChatBubble>
+      <ChatBubble layout="conversation" role="assistant">
+        <ToolFallback density="quiet" toolName="read_note" status="Completed" input={{ id: "nt_8Hd2" }} result="Q3 planning notes" />
+        This note captures the Q3 planning decisions and three open follow-ups.
+      </ChatBubble>
+    </div>
+  ),
+};
+
 export const ChannelTranscript: Story = {
   render: () => (
     // `ChatBubble` is not agent-only: a two-party channel/user conversation is the same

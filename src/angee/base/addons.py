@@ -21,7 +21,7 @@ from django.apps import AppConfig, apps
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from django.utils.module_loading import module_has_submodule
-from django_compose.components import InstalledComponents, installed_components
+from django_compose.components import Closure, InstalledComponents, installed_components
 
 
 def addon_facts(
@@ -74,6 +74,24 @@ def package_document(dist: metadata.Distribution, app_name: str) -> dict[str, An
         return tomllib.loads(paths[0].read_text(encoding="utf-8"))
     except (OSError, ValueError) as error:
         raise ImproperlyConfigured(f"{app_name}: cannot read package pyproject.toml") from error
+
+
+def require_installed_addons(closure: Closure) -> None:
+    """Refuse an enabled addon whose package is not installed.
+
+    Without installed metadata, django-compose orders it as a plain Django app,
+    so its settings and addon contributions apply wrongly or not at all.
+    """
+    selected = set(closure.components.values())
+    for entry in closure.app_entries:
+        source = Path(entry.path) / "pyproject.toml"
+        if entry.name in selected or not source.is_file():
+            continue
+        package = tomllib.loads(source.read_text(encoding="utf-8")).get("project", {}).get("name")
+        raise ImproperlyConfigured(
+            f"{entry.name} is enabled from source, but its package {package!r} is not installed. "
+            "Add it to the project's dependencies."
+        )
 
 
 def is_angee_addon(app_config: AppConfig, *, index: InstalledComponents | None = None) -> bool:

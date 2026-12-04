@@ -71,7 +71,8 @@ test("native Share refreshes the current-view and inventory reads after a fixed-
     </OperationDocumentsProvider>
   </Provider>);
   const panel = within(await screen.findByRole("dialog", { name: "Data access" }));
-  await panel.findByText("The agent cannot read this record.");
+  const status = await panel.findByText("The agent cannot read this record.");
+  expect(status.closest("[role=status]")).toBeTruthy();
   await panel.findByText("No direct or group grants are visible to you.");
   fireEvent.click(await panel.findByRole("button", { name: "Share this record" }));
   const share = within(await screen.findByRole("dialog", { name: /Share Note/ }));
@@ -82,6 +83,9 @@ test("native Share refreshes the current-view and inventory reads after a fixed-
   await waitFor(() => expect(writes).toEqual([{ target_type: "notes/note", target_ids: ["nte_1"], relation: "reader", subject }]));
   await panel.findByText("The agent can read this record.");
   await panel.findByText("Meeting notes");
+  expect(panel.getByText("Note")).toBeTruthy();
+  // The share dialog is still open, so the outer dialog is aria-hidden.
+  await panel.findByRole("button", { name: "Manage access", hidden: true });
 
   fireEvent.click(await share.findByRole("button", { name: "Remove access" }));
   await panel.findByText("The agent cannot read this record.");
@@ -120,20 +124,22 @@ test("paging grant evidence preserves the pending grant target and paging focus"
   fireEvent.click(await panel.findByRole("combobox", { name: "Record type" }));
   choose(await screen.findByRole("option", { name: "Note" }));
   fireEvent.click(await panel.findByRole("combobox", { name: "Record" }));
+  expect(panel.getByRole("button", { name: "Grant access" }).getAttribute("aria-disabled")).toBe("true");
   choose(await screen.findByRole("option", { name: selected.title }));
-  const manage = await panel.findByRole("button", { name: "Manage record access" });
+  const manage = await panel.findByRole("button", { name: "Grant access" });
+  await waitFor(() => expect(manage.getAttribute("aria-disabled")).not.toBe("true"));
 
   const next = await panel.findByRole("button", { name: "Next grants" });
   next.focus();
   fireEvent.click(next);
   await waitFor(() => expect(next.getAttribute("aria-disabled")).toBe("true"));
   expect(panel.getByRole("button", { name: "Next grants" })).toBe(next);
-  expect(panel.getByRole("button", { name: "Manage record access" })).toBe(manage);
+  expect(panel.getByRole("button", { name: "Grant access" })).toBe(manage);
   expect(document.activeElement).toBe(next);
 
   await act(async () => { resolveNext(); await nextPage; });
   await waitFor(() => expect(panel.getByRole("button", { name: "Previous grants" }).getAttribute("aria-disabled")).not.toBe("true"));
   expect(document.activeElement).toBe(next);
-  expect(panel.getByRole("button", { name: "Manage record access" })).toBe(manage);
+  expect(panel.getByRole("button", { name: "Grant access" })).toBe(manage);
   expect(panel.getByRole("combobox", { name: `Record: ${selected.title}` }).textContent).toContain(selected.title);
 });

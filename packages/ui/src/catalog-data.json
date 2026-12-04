@@ -5476,6 +5476,15 @@
   },
   {
     "package": "@angee/ui",
+    "name": "appLabelTitle",
+    "source": "packages/ui/src/lib/titleCase.ts",
+    "kind": null,
+    "reason": "Format utility: converts data to display text.",
+    "status": "stable",
+    "storyId": null
+  },
+  {
+    "package": "@angee/ui",
     "name": "appRailTreeVariants",
     "source": "packages/ui/src/chrome/AppRailTree.tsx",
     "kind": "token",

@@ -88,6 +88,10 @@ def configure(namespace: MutableMapping[str, Any], *, settings_file: str | os.Pa
 
     try:
         compose_configure(namespace)
+        if (closure := namespace.get("COMPOSE_CLOSURE")) is not None:
+            from angee.base.addons import require_installed_addons
+
+            require_installed_addons(closure)
     finally:
         _start_error_reporting(namespace, env)
 
