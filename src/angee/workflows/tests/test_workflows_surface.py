@@ -13,6 +13,7 @@ from django.db.models.deletion import PROTECT
 
 import angee.workflows as workflows
 from angee.base.models.refs import RecordRefMixin
+from angee.base.testing.verbs import manager_and_queryset_verbs, public_addon_verbs
 from angee.workflows import runner as historical_runner
 from angee.workflows.autoconfig import SETTINGS
 from angee.workflows.execution import WorkflowExecutor, executor
@@ -88,32 +89,14 @@ EXPECTED_TEST_DRIVERS = (
 )
 
 
-def _public_verbs(cls: type, base: type) -> tuple[str, ...]:
-    """Count only addon-owned methods, including those behind generated managers."""
-    return tuple(sorted({
-        name
-        for owner in cls.__mro__
-        if owner.__module__.startswith("angee.workflows.") and issubclass(owner, base)
-        for name, member in vars(owner).items()
-        if not name.startswith("_") and (callable(member) or isinstance(member, (classmethod, staticmethod)))
-    }))
-
-
 def test_workflow_models_and_verbs() -> None:
     """Review additions and removals at the model and persistence boundary."""
     registered = {model.__name__: model for model in apps.get_app_config("workflows").get_models()}
     assert tuple(sorted(registered)) == tuple(EXPECTED_MODELS.split())
 
-    verbs = {}
-    for name, model in registered.items():
-        manager = model._default_manager
-        for owner, cls, base in (
-            ("manager", type(manager), models.Manager),
-            ("queryset", type(manager.all()), models.QuerySet),
-        ):
-            if names := _public_verbs(cls, base):
-                verbs[f"{name}.{owner}"] = names
-    assert verbs == {owner: tuple(names.split()) for owner, names in EXPECTED_VERBS.items()}
+    assert manager_and_queryset_verbs(registered.values(), addon="angee.workflows") == {
+        owner: set(names.split()) for owner, names in EXPECTED_VERBS.items()
+    }
     for name, names in EXPECTED_ROW_VERBS.items():
         assert all(callable(getattr(registered[name], verb, None)) for verb in names.split()), name
 
@@ -143,7 +126,7 @@ def test_workflow_step_and_executor_surface() -> None:
                 f"{name}.{verb}"
                 for name, cls in vars(module).items()
                 if not name.startswith("_") and inspect.isclass(cls) and cls.__module__ == module.__name__
-                for verb in _public_verbs(cls, object)
+                for verb in public_addon_verbs(cls, addon="angee.workflows")
             )
     assert types == {module: tuple(names.split()) for module, names in EXPECTED_TYPES.items()}
     settlements = [member for member in Settlement.__subclasses__() if member.__module__ == Settlement.__module__]

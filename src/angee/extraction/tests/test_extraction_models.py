@@ -15,7 +15,7 @@ from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.core.exceptions import FieldDoesNotExist, PermissionDenied, ValidationError
 from django.db import close_old_connections, connection, connections, transaction
-from django.db.models import CharField, Manager, QuerySet
+from django.db.models import CharField
 from django.db.models.deletion import PROTECT
 from rebac import actor_context, generic_target, system_context
 from tests.mtidemo.models import MtiChild
@@ -24,6 +24,7 @@ from angee.agents.backends import InferenceDiagnostic
 from angee.base.fields.state import StateField
 from angee.base.models.derived import DerivedFrom
 from angee.base.testing.locks import submit, wait_for_lock
+from angee.base.testing.verbs import manager_and_queryset_verbs
 from angee.extraction.acquisition import AcquisitionFailure, ExtractionConfig, PageCarrier, PartCarrier, prepare_pages
 from angee.extraction.autoconfig import SETTINGS
 from angee.extraction.contracts import PipelineError, Source
@@ -51,24 +52,7 @@ def test_extraction_models_and_verbs() -> None:
     registered = set(apps.get_app_config("extraction").get_models())
     assert registered == {Extraction, ExtractionLineage, ExtractionPage, ExtractionPart, ExtractionSource}
 
-    verbs = {}
-    for model in registered:
-        manager = model._default_manager
-        for kind, cls, base in (
-            ("manager", type(manager), Manager),
-            ("queryset", type(manager.all()), QuerySet),
-        ):
-            public = {
-                name
-                for owner in cls.__mro__
-                if owner.__module__.startswith("angee.extraction.") and issubclass(owner, base)
-                for name, member in vars(owner).items()
-                if not name.startswith("_") and (callable(member) or isinstance(member, (classmethod, staticmethod)))
-            }
-            if public:
-                verbs[f"{model.__name__}.{kind}"] = public
-
-    assert verbs == {
+    assert manager_and_queryset_verbs(registered, addon="angee.extraction") == {
         "Extraction.manager": {
             "authorized_document_sources", "current_for", "current_for_attempt", "current_revision_expression",
             "inference_authority_base", "inference_candidate_selectors", "inference_current_head",
