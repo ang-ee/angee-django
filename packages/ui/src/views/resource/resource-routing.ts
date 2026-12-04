@@ -36,7 +36,7 @@ export function RoutedRecordController<TRow extends Row = Row>({
   );
   const dataResource = useModelMetadata(resource)?.resource;
   const search = useRouterState({ select: (state) => state.location.search as Record<string, unknown> });
-  const recordTab = routeSearchParam(search, RECORD_TAB_SEARCH_KEY);
+  const routedTab = useRoutedRecordTab();
   const navigationScope = React.useMemo(() => parseRecordNavigationScope(search, dataResource), [dataResource, search]);
   const fullPath = useMatches({ select: leafFullPath });
   const routeId = useMatches({ select: leafRouteId });
@@ -99,14 +99,6 @@ export function RoutedRecordController<TRow extends Row = Row>({
       });
     });
   }, [basePath, clearedRecordSearch, dataResource, navigate]);
-  const onRecordTabChange = React.useCallback((tab: string) => {
-    void navigate({
-      to: ".",
-      replace: true,
-      state: true,
-      search: (prev: Record<string, unknown>) => recordTargetSearch(prev, { tab }),
-    });
-  }, [navigate]);
   const rowHref = React.useCallback(
     (row: TRow, scope?: ListViewNavigationScope) => {
       const id = rowPublicId(row);
@@ -127,9 +119,26 @@ export function RoutedRecordController<TRow extends Row = Row>({
     onSelect,
     onClose,
     rowHref,
-    recordTab,
-    onRecordTabChange,
+    ...routedTab,
   });
+}
+
+/** Bind a standalone or collection-owned record form's tab to the active URL.
+ * @kind null
+ * @reason Routing infrastructure: shares record tab selection between routed forms.
+ */
+export function useRoutedRecordTab(): Pick<ResourceRecordController, "recordTab" | "onRecordTabChange"> {
+  const recordTab = routeSearchParam(useRouteSearch(), RECORD_TAB_SEARCH_KEY);
+  const navigate = useNavigate();
+  const onRecordTabChange = React.useCallback((tab: string) => {
+    void navigate({
+      to: ".",
+      replace: true,
+      state: true,
+      search: (prev: Record<string, unknown>) => recordTargetSearch(prev, { tab }),
+    });
+  }, [navigate]);
+  return { recordTab, onRecordTabChange };
 }
 
 /**
