@@ -8,7 +8,13 @@ keeps the load-bearing decisions and the deferred follow-ups that outlive the
 working plans that produced them. Principles live in `docs/`; concrete contracts
 live in code docstrings.
 
-## Unreleased — shared addon contracts, native embeddings and graph retrieval
+## Unreleased — shared addon contracts, native embeddings and passage search
+
+- `angee.knowledge_graph_pgvector` retires derived graph storage and extends
+  passage and embedding search to Messaging and Parties.
+  **Upgrade:** archive the database and copy the native templates for your
+  [retained schema](src/angee/knowledge_graph_pgvector/README.md#database-and-migration-ownership)
+  before running the host's `makemigrations` and `migrate`.
 
 - `angee.base`, `angee.graphql`, `@angee/metadata`, `@angee/app`, `@angee/ui`: **A share
   relation is labelled beside its grant.** A `rebac_grantable` value may be a
