@@ -4,7 +4,7 @@ import { Field, Form, Group, registerForm, containerContents, useContainer, type
 import { usePartiesT } from "./i18n";
 import { partyNotesGroup } from "./PartyDetailsForm";
 import { PartyAddresses } from "./PartyAddresses";
-import { IdentityTab } from "./IdentityTab";
+import { partyIdentityTab } from "./IdentityTab";
 import { usePartyContactActions } from "./party-contact-actions";
 import { renderPartyUnavailable } from "./PartyRecordRedirect";
 
@@ -12,11 +12,7 @@ const MODEL = "parties.Organization";
 
 function organizationTabs(t: ReturnType<typeof usePartiesT>): readonly RecordTabDescriptor[] {
   return [
-    {
-      id: "identity",
-      label: t("organization.tabs.identity"),
-      render: (context) => <IdentityTab {...context} />,
-    },
+    partyIdentityTab(t),
     {
       id: "addresses",
       label: t("organization.tabs.addresses"),

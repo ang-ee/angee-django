@@ -11,6 +11,7 @@ import {
 import { useNavigate } from "@tanstack/react-router";
 
 import { PartyStatementRedirectDocument } from "./documents";
+import { PARTY_IDENTITY_TAB } from "./IdentityTab";
 import { usePartiesT } from "./i18n";
 
 /** Open a retained handle association at its owning Party identity surface. */
@@ -33,7 +34,7 @@ export function PartyStatementRedirect(): React.ReactElement {
       replace: true,
       state: true,
       search: (current: Record<string, unknown>) => ({
-        ...recordTargetSearch(current, { tab: "identity" }),
+        ...recordTargetSearch(current, { tab: PARTY_IDENTITY_TAB }),
         partyStatement: association.id,
       }),
     });

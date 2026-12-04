@@ -1,9 +1,19 @@
 import * as React from "react";
-import { Alert, ListView, type ListColumn, type RecordPanelContext, useRouteSearch } from "@angee/ui";
+import { Alert, ListView, type ListColumn, type RecordPanelContext, type RecordTabDescriptor, useRouteSearch } from "@angee/ui";
 
-import { usePartiesT } from "./i18n";
+import { usePartiesT, type PartiesT } from "./i18n";
 import { useIdentityClaimColumns, type IdentityClaimRow } from "./identity-columns";
 import { usePartyStatementRowActions } from "./party-statement-row-actions";
+
+export const PARTY_IDENTITY_TAB = "identity";
+
+export function partyIdentityTab(t: PartiesT): RecordTabDescriptor {
+  return {
+    id: PARTY_IDENTITY_TAB,
+    label: t("identity.tab"),
+    render: (context) => <IdentityTab {...context} />,
+  };
+}
 
 /**
  * The party's identity claims — every handle statement with its confidence and
