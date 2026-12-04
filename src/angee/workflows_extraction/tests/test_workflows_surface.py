@@ -78,7 +78,8 @@ EXPECTED_VERBS = {
     "decisions.Decision.manager": "ask remind_due supersede",
     "decisions.Decision.queryset": (
         "administrators attention_expression deciders for_administrator for_records for_records_filter "
-        "held_by_requesting_records_filter open open_expression open_for overdue overdue_expression put_to waiting_on"
+        "held_by_requesting_records_filter open open_expression open_for overdue overdue_expression put_to "
+        "waiting_expression waiting_on"
     ),
 }
 
@@ -233,7 +234,7 @@ def test_run_origin_and_trigger_event_surface() -> None:
     event = apps.get_model("workflows", "TriggerEvent")
     assert run._meta.get_field("origin").choices_enum is RunOrigin
     assert not isinstance(run._meta.get_field("origin"), models.GeneratedField)
-    assert tuple(RunOrigin.values) == ("manual", "workflow", "reprocess", "trigger")
+    assert tuple(RunOrigin.values) == ("manual", "workflow", "reprocess", "trigger", "record")
     for name in ("parent_step", "reprocess_of", "trigger_event"):
         assert run._meta.get_field(name).remote_field.on_delete is PROTECT
     assert run._meta.get_field("trigger_event").one_to_one
