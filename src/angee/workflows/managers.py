@@ -19,9 +19,9 @@ from django.conf import settings
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ImproperlyConfigured, PermissionDenied, ValidationError
 from django.db import IntegrityError, OperationalError, connection, connections, transaction
-from django.db.models import NOT_PROVIDED, Count, Exists, F, Max, Model, OuterRef, Q, QuerySet, Sum, Value
+from django.db.models import NOT_PROVIDED, CharField, Count, Exists, F, Max, Model, OuterRef, Q, QuerySet, Sum, Value
 from django.db.models.deletion import ProtectedError, RestrictedError
-from django.db.models.functions import Concat, Greatest, Least, Now
+from django.db.models.functions import Cast, Concat, Greatest, Least, Now
 from django_cte import CTE, with_cte
 from pydantic import Field, TypeAdapter
 from pydantic import ValidationError as PydanticValidationError
@@ -88,7 +88,7 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 PRUNE_BATCH_LIMIT = 25
 """Prune examines at most 25 roots per tick; blocked roots retry after one day."""
-_held_runs: ContextVar[dict[int, dict[int, datetime]] | None] = ContextVar("workflows_held_runs", default=None)
+_held_runs: ContextVar[dict[int, dict[int, str]] | None] = ContextVar("workflows_held_runs", default=None)
 _BLOCK_ACTION: TypeAdapter[NodeKey] = TypeAdapter(NodeKey)
 
 
@@ -1293,25 +1293,36 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
         """Clear the companion columns shared by every non-waiting transition."""
         return {"waiting_kind": None, "wait_reason": "", "wake_at": None, "deadline_at": None, "updated_at": Now()}
 
+    def _with_delivery_stamp(self) -> Self:
+        """Keep the database's stamp text across selection and reservation.
+
+        SQLite's Now() stores milliseconds. A round trip through a Python
+        datetime can bind six fractional digits and miss the same stored value.
+        """
+        return self.annotate(_delivery_stamp=Cast("dispatched_at", CharField()))
+
     def ready_stamps(self) -> Any:
         """Project READY identifiers and stamps in deterministic order."""
-        return self.filter(status=StepRunStatus.READY).order_by("pk").values_list("pk", "dispatched_at")
+        return self.filter(status=StepRunStatus.READY)._with_delivery_stamp().order_by("pk").values_list(
+            "pk", "_delivery_stamp",
+        )
 
     def ready_for_delivery(self) -> Any:
         """Select ready rows whose runs can still accept a claim."""
         return self.filter(status=StepRunStatus.READY).exclude(run__status__in=RunStatus.terminal_values())
 
-    def overdue_deliveries(self, age: timedelta) -> Any:
+    def overdue_deliveries(self, age: timedelta, *, limit: int) -> tuple[tuple[int, str], ...]:
         """Lock eligible runs before the oldest-first candidate limit is applied."""
-        return (
+        locked = (
             self.ready_for_delivery().filter(dispatched_at__lte=Now() - age)
-            .select_related("run").only("pk", "run_id", "dispatched_at", "run__status")
+            .select_related("run").only("pk", "run_id", "run__status")._with_delivery_stamp()
             .order_by("dispatched_at", "pk").lock_if_supported(of=("run",), no_key=True, skip_locked=True)
         )
+        return tuple((row.pk, row._delivery_stamp) for row in locked[:limit])
 
-    def reserve_delivery(self, step_run_id: int, stamp: datetime, *, age: timedelta | None = None) -> bool:
+    def reserve_delivery(self, step_run_id: int, stamp: str, *, age: timedelta | None = None) -> bool:
         """Reserve an initial send once, or advance an overdue stamp with its run locked."""
-        rows = self.ready_for_delivery().filter(pk=step_run_id, dispatched_at=stamp)
+        rows = self.ready_for_delivery()._with_delivery_stamp().filter(pk=step_run_id, _delivery_stamp=stamp)
         values: dict[str, Any] = {"dispatches": F("dispatches") + 1}
         if age is None:
             rows = rows.filter(dispatches=0)
