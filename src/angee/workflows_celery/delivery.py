@@ -63,7 +63,7 @@ class CeleryScheduler:
     def _enqueue_execute(step_run_id: int) -> None:
         enqueue_task(
             EXECUTE_TASK, kwargs={"step_run_id": step_run_id},
-            queue=settings.ANGEE_WORKFLOW_QUEUE or None, robust=True,
+            queue=getattr(settings, "ANGEE_WORKFLOW_QUEUE", None) or None, robust=True,
         )
 
     def wake_run(self, run_id: int) -> None:
