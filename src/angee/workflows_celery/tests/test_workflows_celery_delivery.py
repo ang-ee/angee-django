@@ -316,6 +316,7 @@ def test_settling_one_map_item_never_resends_its_overdue_siblings(celery_executi
     assert StepAttempt.system_queryset().filter(step_run__run=run).count() == 2
 
 
+@pytest.mark.usefixtures("celery_scheduler")
 @pytest.mark.parametrize("soft, hard", [(840, 900), (120, 90)])
 @pytest.mark.parametrize("margin_ms", [1, 0, -1])
 def test_io_timeout_preserves_settlement_time_below_both_worker_limits(
