@@ -1,6 +1,6 @@
 """A recording scheduler for tests that drive the real executor without a broker."""
 
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import ClassVar
 
 from django.db import transaction
@@ -17,7 +17,7 @@ class FakeScheduler:
     def execution_limits(self) -> ExecutionLimits:
         return self.limits
 
-    def dispatch(self, ready: tuple[tuple[int, datetime], ...]) -> None:
+    def dispatch(self, ready: tuple[tuple[int, str], ...]) -> None:
         for step_run_id, _stamp in ready:
             self._deliver("execute", step_run_id)
 

@@ -1,7 +1,7 @@
 """Deployment-selected delivery and execution budgets for workflow identifiers."""
 
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import timedelta
 from typing import Protocol
 
 from django.conf import settings
@@ -33,8 +33,8 @@ class WorkflowScheduler(Protocol):
 
     def execution_limits(self) -> ExecutionLimits: ...
 
-    def dispatch(self, ready: tuple[tuple[int, datetime], ...]) -> None:
-        """Send the given step identifiers, fenced by their READY stamps."""
+    def dispatch(self, ready: tuple[tuple[int, str], ...]) -> None:
+        """Send the identifiers, fenced by their opaque database READY stamps."""
         ...
 
     def return_delivery(self, step_run_id: int) -> None: ...

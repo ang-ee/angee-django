@@ -25,7 +25,7 @@ from angee.iam.testing import create_user
 from angee.jobs.testing import capture_task_sends
 from angee.workflows import models as models_module
 from angee.workflows.definition import Definition, DefinitionInvalid
-from angee.workflows.delivery import execute
+from angee.workflows.delivery import CeleryScheduler, execute
 from angee.workflows.managers import StepAttemptQuerySet, StepRunQuerySet, WorkflowRunManager
 from angee.workflows.runner import runner
 from angee.workflows.scheduling import ExecutionLimits
@@ -668,15 +668,15 @@ def test_nested_holds_and_rollback_deliver_only_committed_ready_rows(execution):
 
     with WorkflowRun.objects.lock_run(retained.pk):
         with pytest.raises(ValueError, match="roll back"), transaction.atomic():
-            rolled_back = WorkflowRun.objects.start(workflow, actor=actor)
+            rolled_back = WorkflowRun.objects.start(workflow, actor=actor, request_key="rolled-back")
             with WorkflowRun.objects.lock_run(rolled_back.pk):
                 raise ValueError("roll back")
-        run = WorkflowRun.objects.start(workflow, actor=actor)
+        run = WorkflowRun.objects.start(workflow, actor=actor, request_key="committed")
         with WorkflowRun.objects.lock_run(run.pk):
             row = StepRun.system_queryset().get(run=run)
         assert sent == []
 
-    assert not WorkflowRun.system_queryset().filter(pk=rolled_back.pk).exists()
+    assert not WorkflowRun.system_queryset().filter(request_key=rolled_back.request_key).exists()
     assert [payload["kwargs"]["step_run_id"] for name, payload in sent if name == "workflows.execute"] == [row.pk]
     retained_step = StepRun.system_queryset().get(pk=row.pk)
     assert (retained_step.dispatched_at, retained_step.dispatches) == (row.dispatched_at, 1)
@@ -1118,6 +1118,35 @@ def test_sustained_backlog_retains_the_oldest_delivery_without_an_attempt(execut
     queued.cancel_on_commit(actor)
     cancellation = next(payload for name, payload in sent if name == "workflows.cancel")
     assert cancellation["queue"] is None and cancellation["kwargs"]["run_id"] == queued.pk
+
+
+@pytest.mark.django_db(transaction=True)
+def test_ready_stamp_reserves_each_generation_once(execution):
+    """Database-generated stamps survive reservation without accepting a stale callback."""
+    actor, sent = execution
+    workflow = load_workflow(document("entry", step="pause"), key="ready_stamp", actor=actor)
+    run = WorkflowRun.objects.start(workflow, actor=actor)
+    step_run = StepRun.system_queryset().get(run=run)
+    with system_context(reason="test original READY stamp"):
+        first_ready = tuple(StepRun.objects.filter(pk=step_run.pk).ready_stamps())
+    assert step_run.dispatches == 1
+    assert runner.execute(step_run.pk)
+
+    reservations = []
+
+    def prior_delivery():
+        CeleryScheduler().dispatch(first_ready)
+        reservations.append(StepRun.system_queryset().get(pk=step_run.pk).dispatches)
+
+    with transaction.atomic():
+        transaction.on_commit(prior_delivery)
+        assert runner.wake() == 1
+
+    assert reservations == [0]
+    assert [payload["kwargs"]["step_run_id"] for name, payload in sent if name == "workflows.execute"] == [
+        step_run.pk, step_run.pk,
+    ]
+    assert StepRun.system_queryset().get(pk=step_run.pk).dispatches == 1
 
 
 @pytest.mark.django_db(transaction=True)
