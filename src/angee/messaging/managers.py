@@ -76,7 +76,13 @@ from angee.base.models.identity import instances_from_public_ids
 from angee.base.models.ownership import OwnerQuerySet
 from angee.base.models.trash import TrashQuerySet
 from angee.base.pagination import InvalidKeysetCursor, KeysetOrder, KeysetPage
-from angee.base.permissions import actor_user_id, purpose_read_holds, reader_queryset, require_rebac_queryset
+from angee.base.permissions import (
+    actor_user_id,
+    purpose_read_holds,
+    reader_queryset,
+    relation_read_queryset,
+    require_rebac_queryset,
+)
 from angee.base.prefetch import InstancePrefetch, ReaderMemo, prefetched_objects
 from angee.base.querysets import (
     AngeeQuerySet,
@@ -5847,7 +5853,7 @@ class _PlainMessageBody(models.Func):
                 SELECT id, MIN(path) FROM unrooted GROUP BY id
             )
             SELECT COALESCE(({aggregate}), '')
-        )""", [*params, PartManager.BODY_SEPARATOR, "body", "text/plain"]
+        )""", [*params, PartManager.BODY_SEPARATOR, "body", PartManager.PLAIN_BODY_TYPE]
 
 
 class PartManager[PartT: Part](_PartManagerBase[PartT]):
@@ -5929,13 +5935,25 @@ class PartManager[PartT: Part](_PartManagerBase[PartT]):
         )
 
     BODY_SEPARATOR = "\n\n"
+    PLAIN_BODY_TYPE = "text/plain"
+
+    def unreadable_text_parts(self, messages: models.QuerySet[Any]) -> models.Exists:
+        """Whether a complete title and plain body would include unreadable Part text."""
+        readable = relation_read_queryset(self.model, messages).using(messages.db).scoped_for_aggregate()
+        contributing = self.model._base_manager.using(messages.db).filter(
+            models.Q(role=self.model.PartRole.TITLE)
+            | models.Q(role=self.model.PartRole.BODY, type=self.PLAIN_BODY_TYPE),
+            message_id=models.OuterRef("pk"),
+            fragment_id__isnull=False,
+        )
+        return models.Exists(contributing.exclude(pk__in=readable.order_by().values("pk")))
 
     def plain_body_text(self, message: Message) -> str:
         """Join plain BODY fragments in the same depth-first order as the tree reader."""
 
         return self.BODY_SEPARATOR.join(
             fragment.text for part in self.reading_order_for_message(message)
-            if part.role == self.model.PartRole.BODY and part.type == "text/plain"
+            if part.role == self.model.PartRole.BODY and part.type == self.PLAIN_BODY_TYPE
             and (fragment := part.fragment) is not None
         )
 

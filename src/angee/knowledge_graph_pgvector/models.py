@@ -155,7 +155,9 @@ class MessageSearchSource(IndexState, SearchSourceMixin, Composable, extends="me
     @classmethod
     def search_selection(cls, rows):
         channels = apps.get_model("messaging", "Channel").objects
+        parts = apps.get_model("messaging", "Part").objects
         return rows.published().filter(
+            ~parts.unreadable_text_parts(rows),
             channel__search_index_enabled=True,
             channel__backend_class__in=channels.public_backend_keys(),
         )

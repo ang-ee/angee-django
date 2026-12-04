@@ -6,7 +6,16 @@ import pytest
 from django.apps import apps
 from django.core.exceptions import ImproperlyConfigured, PermissionDenied, ValidationError
 from django.db import connection
-from rebac import actor_context, system_context
+from rebac import (
+    RelationshipTuple,
+    actor_context,
+    delete_relationship,
+    system_context,
+    to_object_ref,
+    to_subject_ref,
+    write_relationships,
+)
+from rebac.models import SchemaOverride, SchemaPermission
 
 from angee.agents.models import InferenceModelUse
 from angee.iam.testing import create_platform_admin, create_user
@@ -130,6 +139,59 @@ def test_private_party_notes_require_read_and_field_permission_and_keep_one_pare
     with actor_context(reader):
         current = Passage.objects.current_readable().values_list("pk", flat=True)
         assert evidence_read(lambda: list(current)) == [rows[0].pk]
+
+
+@pytest.mark.django_db
+def test_message_passages_require_live_read_of_each_indexed_part():
+    channel = make_integration("passage-part-reader", model=Channel, backend_class="manual")
+    with system_context(reason="test.pgvector.restricted_parts"):
+        Channel.objects.filter(pk=channel.pk).update(search_index_enabled=True)
+        message = Message.objects.create(channel=channel)
+        title = Part.objects.create(
+            message=message, role=Part.PartRole.TITLE, fragment=Fragment.objects.upsert(text="Invented title"),
+        )
+        body = Part.objects.create(
+            message=message, role=Part.PartRole.BODY, fragment=Fragment.objects.upsert(text="Invented indexed text."),
+        )
+        Part.objects.create(
+            message=message, role=Part.PartRole.BODY, type="text/html",
+            fragment=Fragment.objects.upsert(text="<p>Invented alternative</p>"),
+        )
+        key = SourceKey("messaging.message", message.pk)
+        snapshot = snapshots_for((key,))[key]
+        indexed = [part.pk for part in Passage.objects.rebuild_for(snapshot)]
+
+    reader = channel.owner
+    with actor_context(reader):
+        assert Message.objects.filter(pk=message.pk).exists()
+        baseline = Passage.objects.current_readable(source_models=("messaging.message",))
+        assert evidence_read(lambda: list(baseline.values_list("pk", flat=True))) == indexed
+
+    permission = SchemaPermission.objects.get(definition__resource_type="messaging/part", name="read")
+    override = SchemaOverride.objects.create(
+        kind=SchemaOverride.KIND_TIGHTEN, target=permission, expression="editor",
+        reason="test: message parts need a direct grant",
+    )
+    try:
+        title_grant, body_grant = (
+            RelationshipTuple(to_object_ref(part), "editor", to_subject_ref(reader)) for part in (title, body)
+        )
+        write_relationships([title_grant])
+        with actor_context(reader):
+            assert Message.objects.filter(pk=message.pk).exists()
+            assert not snapshots_for((key,))
+            restricted = Passage.objects.current_readable(source_models=("messaging.message",))
+            assert not evidence_read(restricted.exists)
+        write_relationships([body_grant])
+        with actor_context(reader):
+            assert snapshots_for((key,))[key] == snapshot
+            assert set(evidence_read(lambda: list(restricted.values_list("pk", flat=True)))) == set(indexed)
+        delete_relationship(title_grant)
+        with actor_context(reader):
+            assert not snapshots_for((key,))
+            assert not evidence_read(restricted.exists)
+    finally:
+        override.delete()
 
 
 @pytest.mark.django_db
