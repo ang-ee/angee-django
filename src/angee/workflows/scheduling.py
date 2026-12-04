@@ -9,6 +9,10 @@ from django.core.exceptions import ImproperlyConfigured
 from django.utils.module_loading import import_string
 
 
+class MissingWorkflowScheduler(ImproperlyConfigured):
+    """A deployment has no selected workflow scheduler."""
+
+
 @dataclass(frozen=True)
 class ExecutionLimits:
     """The hard attempt ceiling, IO budget, and adapter timeout exceptions."""
@@ -53,5 +57,5 @@ def get_scheduler() -> WorkflowScheduler:
     """Instantiate the one scheduler selected by this deployment."""
     path = getattr(settings, "ANGEE_WORKFLOW_SCHEDULER", None)
     if not path:
-        raise ImproperlyConfigured("Set ANGEE_WORKFLOW_SCHEDULER to execute workflows.")
+        raise MissingWorkflowScheduler("Set ANGEE_WORKFLOW_SCHEDULER to execute workflows.")
     return import_string(path)()
