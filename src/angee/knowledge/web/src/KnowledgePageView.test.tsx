@@ -2,11 +2,12 @@
 
 import { useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { createMemoryHistory, createRootRoute, createRouter, RouterContextProvider } from "@tanstack/react-router";
+import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterContextProvider, RouterProvider } from "@tanstack/react-router";
 import { ResourceQuery } from "@angee/metadata";
 import { testDataResource } from "@angee/metadata/testing";
 import type { RefineTestDataProvider } from "@angee/refine/testing";
-import { AppRuntimeProvider, Button, ModalsHost, ToastProvider, defaultWidgets, createRouteHref, type WidgetDefinition } from "@angee/ui";
+import { AppRuntimeProvider, Button, ModalsHost, ToastProvider, defaultWidgets, createRouteHref, useRouteParam, type WidgetDefinition } from "@angee/ui";
+import { InAppLinkProvider, routerNavigator } from "@angee/ui/lib";
 import { containersFromChildren } from "@angee/ui/runtime";
 import { createUiTestProviders } from "@angee/ui/testing";
 import { afterEach, expect, test, vi } from "vitest";
@@ -30,7 +31,7 @@ const resource = testDataResource(PAGE_MODEL, {
   ],
 });
 const { Provider, createClient, clearClients } = createUiTestProviders({ resources: [resource], apiUrl: "test://knowledge-page" });
-afterEach(() => { cleanup(); clearClients(); });
+afterEach(() => { cleanup(); clearClients(); vi.restoreAllMocks(); });
 
 // Keep the real form, RHF, query cache and mutation hooks. Only the widget's text
 // control is simplified; CodeMirror has its own interaction coverage.
@@ -341,4 +342,50 @@ test("imported wikilinks distinguish the title hash from the URL fragment", asyn
   }), markdownPreviewWidget);
   const link = await screen.findByRole("link", { name: "Read it" });
   expect(link.getAttribute("href")).toBe("/knowledge/pg_target#Chapter%202");
+});
+
+test("a cross-page heading link scrolls after the destination read finishes", async () => {
+  const scroll = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+  const slug = "café-setup";
+  const source = detail({
+    id: "pg_source", title: "Source",
+    markdown: { body: "[Read setup](<wikilink:Guide#Caf%C3%A9%20Setup>)", body_hash: "source", word_count: 2 },
+    wikilinks: [{ title: "Guide", page: "pg_guide" }],
+  });
+  const destination = detail({
+    markdown: { body: "## Café *Setup*", body_hash: "target", word_count: 2 },
+  });
+  let revealDestination!: () => void;
+  const delayed = new Promise<void>((resolve) => { revealDestination = resolve; });
+  const custom: NonNullable<RefineTestDataProvider["custom"]> = async ({ meta }) => {
+    if (meta?.gqlVariables?.id === source.id) return { data: { pages_by_pk: source } };
+    await delayed;
+    return { data: { pages_by_pk: destination } };
+  };
+  const path = "/knowledge/$id";
+  const root = createRootRoute();
+  const page = createRoute({
+    getParentRoute: () => root, path,
+    component: () => <KnowledgePageView pageId={useRouteParam("id") ?? ""} />,
+  });
+  const router = createRouter({
+    routeTree: root.addChildren([page]),
+    history: createMemoryHistory({ initialEntries: ["/knowledge/pg_source"] }),
+  });
+  render(<Provider dataProvider={{ custom }}>
+    <ModalsHost><ToastProvider><AppRuntimeProvider runtime={{
+      routeHref: createRouteHref([{ name: "knowledge.page", path }]),
+      widgets: { ...defaultWidgets, "markdown.editor": markdownPreviewWidget },
+    }}>
+      <InAppLinkProvider navigate={routerNavigator(router)}><RouterProvider router={router} /></InAppLinkProvider>
+    </AppRuntimeProvider></ToastProvider></ModalsHost>
+  </Provider>);
+
+  fireEvent.click(await screen.findByRole("link", { name: "Read setup" }));
+  await waitFor(() => expect(router.state.location.pathname).toBe("/knowledge/pg_guide"));
+  expect(screen.queryByRole("heading", { name: "Café Setup" })).toBeNull();
+  revealDestination();
+  const heading = await screen.findByRole("heading", { name: "Café Setup" });
+  expect(heading.id).toBe(`markdown-heading-${slug}`);
+  expect(scroll.mock.contexts).toContain(heading);
 });
