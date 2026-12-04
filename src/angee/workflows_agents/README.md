@@ -133,9 +133,13 @@ restricted runtime's thinking-off and output cap. Pydantic AI's `StructuredDict`
 checks only that the answer is an object, so the step validates it against
 `output`. Usage is recorded through `InferenceModel.record_usage` for every
 request, a rejected answer included. The step marks its effect before the
-request and bounds the call below its IO deadline. It makes one attempt and is
-`effect_idempotent`: a step redelivered after a lost worker asks the model
-again.
+request. Its claim lasts ten minutes, because a local model may first have to
+load or to finish the requests queued before this one; the request ends two
+minutes before the claim does, and the step renews the claim before it settles.
+A request that ends only seconds before its claim loses the settlement to a
+busy database, and the engine then fails the run instead of settling the
+fallback. It makes one attempt and is `effect_idempotent`: a step redelivered
+after a lost worker asks the model again.
 
 Cases are in `tests/test_agent_call.py`, on this addon's host with the
 Pydantic AI runtime and a `FunctionModel`.

@@ -23,8 +23,13 @@ from angee.workflows.triggers import TriggerGrantTarget
 
 QUEUEING_ALLOWANCE = timedelta(minutes=2)
 MAX_PENDING_REDISPATCHES = 2
-SETTLEMENT_ALLOWANCE = timedelta(seconds=10)
-"""Time an agent call leaves before its IO deadline for the fenced settlement."""
+SETTLEMENT_ALLOWANCE = timedelta(minutes=2)
+"""Time an agent call leaves of its claim, so a late answer can still renew the claim and settle.
+
+Seconds are not enough: a settlement waits for the run's lock on a busy
+database, and an attempt whose claim expires first fails the run instead of
+settling the fallback.
+"""
 
 ToolName = Annotated[str, StringConstraints(min_length=1)]
 """A tool's name as the agent calls it and its saved calls carry it in ``title``."""
@@ -291,6 +296,8 @@ class AgentCall(Step[PromptInput, Any, AgentCallConfig]):
     key = "agent_call"
     label = "Call agent"
     mode = StepMode.IO
+    timeout = timedelta(minutes=10)
+    """A local model may first have to load, or to finish the requests queued before this one."""
     outcomes = {"done": "Answered", "no_answer": "No answer"}
     effect_idempotent = True
 
@@ -327,6 +334,8 @@ class AgentCall(Step[PromptInput, Any, AgentCallConfig]):
         deadline = monotonic() + (ctx.step_run.deadline_at - timezone.now() - SETTLEMENT_ALLOWANCE).total_seconds()
         with actor_context(agent.principal_subject()):
             outcome = runner.run_call(agent, prompt, output_schema=ctx.config.output, deadline=deadline)
+        # The request may have used the claim up to its allowance: settle on a renewed one.
+        ctx.heartbeat()
         if outcome.output is None:
             return self.fallback(ctx, outcome.error)
         try:

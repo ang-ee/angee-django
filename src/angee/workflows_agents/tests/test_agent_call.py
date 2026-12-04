@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+from time import monotonic
 from typing import Any
 
 import pytest
 from django.apps import apps
+from django.utils import timezone
 from pydantic import BaseModel, ConfigDict
 from pydantic_ai.messages import ModelMessage, ModelRequest, ModelResponse, TextPart, UserPromptPart
 from pydantic_ai.models.function import AgentInfo, FunctionModel
@@ -14,11 +16,15 @@ from pydantic_ai.profiles import ModelProfile
 from rebac import RelationshipTuple, current_actor, system_context, to_object_ref, to_subject_ref, write_relationships
 
 from angee.agents.models import AgentLifecycle, RuntimeStatus
+from angee.agents.runtimes import CallOutcome
 from angee.agents.testing.providers import make_provider
+from angee.agents_runtime_pydantic.runner import PydanticAICallRunner
+from angee.workflows.context import StepContext
 from angee.workflows.definition import DefinitionInvalid
 from angee.workflows.states import RunStatus, StepRunStatus
 from angee.workflows.steps import Step
 from angee.workflows.testing.drivers import load_workflow, run_until, start_run
+from angee.workflows_agents.steps import SETTLEMENT_ALLOWANCE
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -203,6 +209,43 @@ def test_an_unusable_answer_settles_the_fallback_after_one_request(
     [note] = rows["agent"].notes
     assert note["tone"] == "warning" and reason in note["message"]
     assert rows["admit"].input == {"assess_body": True, "followup": False}
+    assert run.status == RunStatus.SUCCEEDED
+
+
+def test_a_call_that_runs_out_of_time_keeps_its_claim_and_settles_the_fallback(
+    execution: Any, model: Model, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    actor, _sent = execution
+    agent = make_agent(actor)
+    seen: dict[str, Any] = {}
+
+    def out_of_time(_runner: Any, _agent: Any, _prompt: str, *, output_schema: Any, deadline: float) -> CallOutcome:
+        step = StepRun.system_queryset().get(node_key="agent")
+        seen["allowed"] = deadline - monotonic()
+        seen["claim"] = (step.deadline_at - timezone.now()).total_seconds()
+        # The request ends when its limit does; by then most of the claim is used.
+        StepRun.system_queryset().filter(pk=step.pk).update(deadline_at=timezone.now() + SETTLEMENT_ALLOWANCE)
+        return CallOutcome(error="The agent call exceeded its time limit.")
+
+    monkeypatch.setattr(PydanticAICallRunner, "run_call", out_of_time)
+    renewals: list[bool] = []
+    heartbeat = StepContext.heartbeat
+
+    def counted(ctx: Any) -> None:
+        renewals.append("allowed" in seen)
+        heartbeat(ctx)
+
+    monkeypatch.setattr(StepContext, "heartbeat", counted)
+
+    run, rows = run_mail(agent, actor)
+
+    assert seen["claim"] - seen["allowed"] >= SETTLEMENT_ALLOWANCE.total_seconds() - 1
+    assert renewals == [False, True], "the claim is renewed before the request and again after it"
+    assert rows["agent"].status == StepRunStatus.SUCCEEDED
+    assert rows["agent"].outcome == "no_answer"
+    assert rows["agent"].output == {"output": FALLBACK}
+    [note] = rows["agent"].notes
+    assert "exceeded its time limit" in note["message"]
     assert run.status == RunStatus.SUCCEEDED
 
 
