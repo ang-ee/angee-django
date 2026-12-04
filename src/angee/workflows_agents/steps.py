@@ -1,14 +1,14 @@
-"""Queue ACP turns with scoped context, bounded waits and explicit closure."""
+"""Run one-shot inference and queue ACP turns within workflow boundaries."""
 
 from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
-from typing import Annotated, Any, TypeAliasType
+from typing import Annotated, Any, cast
 
 from django.apps import apps
 from django.core.exceptions import ValidationError
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, field_validator
 from pydantic_ai.messages import ModelRequest, UserPromptPart
 from rebac import actor_context, generic_target, to_object_ref
 
@@ -17,28 +17,28 @@ from angee.agents.context import record_view_context
 from angee.agents.models import (
     ACTIVE_TURN_STATUSES,
     TEXT_INFERENCE_MODEL_USES,
+    InferenceFailure,
     InferenceModelUse,
-    InferenceOutputError,
     SessionStatus,
     TurnStatus,
+    check_inference_output_schema,
+    classified_inference,
     inference_model_field,
 )
 from angee.agents.protocol import TURN_FAILURE_MESSAGE
 from angee.base.models.identity import public_id_of
-from angee.base.validators import check_schema
+from angee.base.validators import validate
 from angee.jobs.timeouts import task_time_budget
 from angee.workflows.steps import Fail, Retryable, RetryPolicy, Settlement, Step, StepMode
 from angee.workflows.triggers import TriggerGrantTarget
 
 QUEUEING_ALLOWANCE = timedelta(minutes=2)
 MAX_PENDING_REDISPATCHES = 2
+INFER_REQUEST_TIMEOUT_SECONDS = 240
+"""Keep the provider request inside the IO step's five-minute claim."""
 
 ToolName = Annotated[str, StringConstraints(min_length=1)]
 """A tool's name as the agent calls it and its saved calls carry it in ``title``."""
-
-BoundJSON = TypeAliasType("BoundJSON", Any)
-"""JSON supplied by workflow bindings without a structural target schema."""
-
 
 class WorkflowInferenceRole(StrEnum):
     """Deployment-approval role for one-shot workflow inference."""
@@ -101,7 +101,8 @@ class ConversationInput(BaseModel):
     session: str | None = Field(
         default=None, min_length=1, json_schema_extra={"relation": {"resource": "agents.AgentSession"}},
     )
-    data: BoundJSON = Field(default_factory=dict)
+    data: JsonValue = Field(default_factory=dict)
+    label: JsonValue = None
 
 
 class InferConfig(BaseModel):
@@ -117,7 +118,7 @@ class InferConfig(BaseModel):
     def declared_output_schema(cls, schema: dict[str, Any]) -> dict[str, Any]:
         """Validate the authored schema through the framework's declaration owner."""
         try:
-            check_schema(schema)
+            check_inference_output_schema(schema)
         except ValidationError as error:
             raise ValueError("; ".join(error.messages)) from error
         return schema
@@ -127,7 +128,7 @@ class InferInput(BaseModel):
     """JSON values made available to a one-shot inference prompt."""
 
     model_config = ConfigDict(extra="forbid")
-    data: BoundJSON = Field(default_factory=dict)
+    data: JsonValue = Field(default_factory=dict)
 
 
 class ConversationIdentity(BaseModel):
@@ -153,15 +154,22 @@ class ConversationState(ConversationIdentity):
     retry: int = 0
 
 
-def render_prompt(template: str, *, context: dict[str, str] | None, data: Any) -> str:
-    """Expose only JSON values; format traversal can never reach an ORM object."""
-    values = {"input": data}
-    if context is not None:
-        values["subject"] = {"type": context["type"], "sqid": context["sqid"]}
+def render_template(template: str, *, values: dict[str, Any]) -> str:
+    """Safely format authored text over explicitly supplied scalar or JSON values."""
+
     try:
         return template.format_map(values)
     except (KeyError, AttributeError, IndexError, ValueError, TypeError) as error:
-        raise ValidationError(f"Invalid conversation prompt: {error}") from error
+        raise ValidationError(f"Invalid template: {error}") from error
+
+
+def render_prompt(template: str, *, context: dict[str, str] | None, data: Any) -> str:
+    """Expose only JSON values; format traversal can never reach an ORM object."""
+
+    values = {"input": data}
+    if context is not None:
+        values["subject"] = {"type": context["type"], "sqid": context["sqid"]}
+    return render_template(template, values=values)
 
 
 @dataclass(frozen=True)
@@ -187,11 +195,10 @@ class StartConversation(Step[ConversationInput, ConversationOutput, StartConvers
 
     @classmethod
     def row_label(cls, input: Any, *, subject_model: Any) -> str:
-        """Use a mapped input object's non-blank title to distinguish its row."""
+        """Use the author's bound non-blank label to distinguish this row."""
         del subject_model
-        data = input.get("data") if isinstance(input, dict) else None
-        title = data.get("title") if isinstance(data, dict) else None
-        return title if isinstance(title, str) and title.strip() else ""
+        label = input.get("label") if isinstance(input, dict) else None
+        return label if isinstance(label, str) and label.strip() else ""
 
     def run(self, ctx: Any) -> Settlement:
         sessions = apps.get_model("agents", "AgentSession")
@@ -278,6 +285,7 @@ class Infer(Step[InferInput, Any, InferConfig]):
     key = "infer"
     label = "Infer structured output"
     mode = StepMode.IO
+    effect_idempotent = True
     retry = RetryPolicy(max_attempts=3)
 
     @classmethod
@@ -301,18 +309,31 @@ class Infer(Step[InferInput, Any, InferConfig]):
         ctx.heartbeat()
         ctx.begin_effect()
         try:
-            result = model.infer(
-                [ModelRequest(parts=[UserPromptPart(prompt)])], output_schema=ctx.config.output_schema,
+            result = classified_inference(
+                model,
+                [ModelRequest(parts=[UserPromptPart(prompt)])],
+                output_schema=ctx.config.output_schema,
+                settings={"timeout": INFER_REQUEST_TIMEOUT_SECONDS},
             )
         except TransientInferenceError as error:
-            diagnostic = error.diagnostic or InferenceDiagnostic.TEMPORARY_FAILURE
-            raise Retryable(diagnostic.message, reader_reason=diagnostic.message) from None
-        except InferenceOutputError:
-            raise ValidationError(InferenceDiagnostic.INVALID_RESPONSE.message) from None
-        if result.output is None:
-            raise ValidationError(InferenceDiagnostic.INVALID_RESPONSE.message)
+            diagnostic = error.safe_diagnostic
+            raise Retryable(
+                diagnostic.message,
+                reader_reason=diagnostic.message,
+            ) from error
+        except InferenceFailure as error:
+            diagnostic = error.diagnostic
+            if diagnostic is InferenceDiagnostic.INVALID_RESPONSE:
+                raise Retryable(diagnostic.message, reader_reason=diagnostic.message) from error
+            raise ValidationError(diagnostic.message) from error
+        output = cast(dict[str, Any], result.output)
+        try:
+            validate(ctx.config.output_schema, output)
+        except ValidationError as error:
+            diagnostic = InferenceDiagnostic.INVALID_RESPONSE
+            raise Retryable(diagnostic.message, reader_reason=diagnostic.message) from error
         ctx.heartbeat()
-        return ctx.done(result.output)
+        return ctx.done(output)
 
 
 def require_run_turn(ctx: Any, identity: ConversationIdentity) -> Any:
