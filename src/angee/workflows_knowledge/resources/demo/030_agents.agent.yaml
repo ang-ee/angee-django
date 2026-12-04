@@ -1,20 +1,20 @@
-# The workflow, this agent, and its abstract ship in the demo tier only. The
-# agent intentionally names no model: an operator must provision it and assign
-# one. The workflow planner separately needs a text model approved for
-# `workflow_inference` when deployment approvals are locked. No grants row can
-# name this agent row's derived service user, so an operator must grant that user
-# read access to the demo vault before the first run.
+# The workflows, this agent, and the brief ship in the demo tier only. This row
+# intentionally names no model: an operator must provision the agent and give it
+# one. The planner separately needs a text model approved for the exact
+# `workflow_inference` role when deployment approvals are locked. No grants row
+# can name this agent's derived service user, so an operator must grant that user
+# access to the knowledge it may search before the first run.
 _meta:
   model: agents.Agent
 rows:
-  - _xref: agent_report_writer
+  - _xref: agent_research_writer
     fields:
-      name: Report writer
+      name: Research writer
       owner: iam.user_admin
-      description: Prepares grounded Markdown from a requested knowledge page.
+      description: Writes grounded standalone knowledge pages from supplied instructions.
       instructions: |
-        Follow the requested writing instruction. Search the accessible knowledge
-        base, read the pages you rely on, and return concise grounded Markdown.
+        Follow the supplied writing instruction. Search only the knowledge you
+        can access, read the pages you rely on, and return concise grounded Markdown.
       resource_reader: false
       runtime_class: pydantic
       mcp_tools:

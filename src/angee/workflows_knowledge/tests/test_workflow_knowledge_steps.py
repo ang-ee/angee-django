@@ -1,29 +1,46 @@
-"""Knowledge page workflow steps and the shipped graph."""
+"""Knowledge page workflow steps, contribution review, and the shipped graphs."""
 
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 import yaml
 from django.apps import apps
-from rebac import actor_context
+from django.core.exceptions import PermissionDenied
+from rebac import actor_context, system_context
 
 from angee.base.models.identity import public_id_of
+from angee.base.testing.permissions import grant_test_relation as _grant
+from angee.decisions.contracts import DecisionProposal, DecisionRequest
+from angee.iam.testing import create_user
 from angee.workflows.definition import Definition
-from angee.workflows.testing.drivers import load_workflow, register_steps, run_until
-from angee.workflows_agents.steps import Infer
+from angee.workflows.testing.drivers import (
+    decide,
+    load_workflow,
+    register_steps,
+    replay_decision_wakes,
+    run_until,
+)
+from angee.workflows_agents.steps import Infer, StartConversation
 from angee.workflows_knowledge.steps import (
+    ContributeKnowledgePages,
     FileKnowledgePages,
     ReadKnowledgePage,
-    RenameKnowledgePages,
 )
 
+Decision = apps.get_model("decisions", "Decision")
+Group = apps.get_model("spaces", "Group")
 MarkdownPage = apps.get_model("knowledge", "MarkdownPage")
+Membership = apps.get_model("spaces", "Membership")
 Page = apps.get_model("knowledge", "Page")
+PageDerivation = apps.get_model("knowledge", "PageDerivation")
+Person = apps.get_model("parties", "Person")
 StepAttempt = apps.get_model("workflows", "StepAttempt")
 StepRecord = apps.get_model("workflows", "StepRecord")
+StepRun = apps.get_model("workflows", "StepRun")
 Vault = apps.get_model("knowledge", "Vault")
 WorkflowRun = apps.get_model("workflows", "WorkflowRun")
 
@@ -36,7 +53,7 @@ def page_tree(execution: Any) -> tuple[Any, Any, Any, Any]:
     with actor_context(actor):
         vault = Vault.objects.create_for(actor, name="Workflow step vault")
         folder = Page.objects.create_in(vault, title="Example folder", kind=Page.PageKind.FOLDER)
-        page = Page.objects.create_in(vault, parent=folder, title="Abstract", body="A bounded abstract.")
+        page = Page.objects.create_in(vault, parent=folder, title="Brief", body="A bounded brief.")
         page = MarkdownPage.objects.get(pk=page.pk)
     return actor, vault, folder, page
 
@@ -69,14 +86,106 @@ def assert_succeeded(run: Any) -> None:
     )
 
 
+def contribution_graph() -> dict[str, Any]:
+    return {
+        "nodes": {
+            "contribute": {
+                "step": ContributeKnowledgePages.key,
+                "input": {"destination": {"from": "input", "path": ["destination"]}},
+            }
+        },
+        "results": [
+            {"from": "contribute", "when": ["accepted"]},
+            {"from": "contribute", "when": ["declined"], "reads_as": "neutral"},
+        ],
+    }
+
+
+def contribution_workflow(admin: Any, starter: Any, *, key: str = "test-knowledge-contribution") -> Any:
+    workflow = load_workflow(
+        contribution_graph(),
+        key=key,
+        actor=admin,
+        subject_model="knowledge.MarkdownPage",
+    )
+    workflow.with_actor(admin).grant_record_access("starter", starter)
+    return workflow
+
+
+@pytest.fixture
+def contribution_world(execution: Any) -> SimpleNamespace:
+    admin, deliveries = execution
+    contributor, destination_owner, editor, viewer = (
+        create_user(name)
+        for name in (
+            "contribution-contributor",
+            "contribution-destination-owner",
+            "contribution-editor",
+            "contribution-viewer",
+        )
+    )
+    with actor_context(contributor):
+        source_vault = Vault.objects.create_for(contributor, name="Contributor's vault")
+        source_folder = Page.objects.create_in(
+            source_vault,
+            title="Research drafts",
+            kind=Page.PageKind.FOLDER,
+        )
+        source = Page.objects.create_in(
+            source_vault,
+            parent=source_folder,
+            title="Contributed page",
+            body="Grounded source text.",
+        )
+        source = MarkdownPage.objects.get(pk=source.pk)
+    with actor_context(destination_owner):
+        destination_vault = Vault.objects.create_for(destination_owner, name="Shared handbook")
+        destination = Page.objects.create_in(
+            destination_vault,
+            title="Accepted research",
+            kind=Page.PageKind.FOLDER,
+        )
+    _grant(destination_vault, "contributor", contributor)
+    _grant(destination_vault, "editor", editor)
+    _grant(destination_vault, "viewer", viewer)
+    workflow = contribution_workflow(admin, contributor)
+    return SimpleNamespace(
+        admin=admin,
+        deliveries=deliveries,
+        contributor=contributor,
+        destination_owner=destination_owner,
+        editor=editor,
+        viewer=viewer,
+        source_vault=source_vault,
+        source_folder=source_folder,
+        source=source,
+        destination_vault=destination_vault,
+        destination=destination,
+        workflow=workflow,
+    )
+
+
+def start_contribution(world: SimpleNamespace) -> tuple[Any, Any, Any]:
+    run = WorkflowRun.objects.start(
+        world.workflow,
+        actor=world.contributor,
+        subject=world.source,
+        input={"destination": public_id_of(world.destination)},
+    )
+    run_until(run)
+    step = StepRun.system_queryset().get(run=run, node_key="contribute")
+    decision = Decision.system_queryset().get(pk=step.decision_id)
+    return run, step, decision
+
+
 def test_read_page_returns_markdown_and_records_its_folder(page_tree: tuple[Any, Any, Any, Any]) -> None:
     actor, _vault, folder, page = page_tree
     run = execute(ReadKnowledgePage, actor, subject=page)
 
     assert_succeeded(run)
     assert run.output == {
-        "title": "Abstract",
-        "body": "A bounded abstract.",
+        "title": "Brief",
+        "body": "A bounded brief.",
         "folder": public_id_of(folder),
         "folder_title": "Example folder",
     }
@@ -132,7 +241,7 @@ def test_file_pages_creates_ordered_markdown_from_complete_answers(
                 },
             ],
         },
-        config={"title": "{prefix}: {number}. {title} - DRAFT"},
+        config={"title": "{prefix}: {number}. {title}"},
     )
 
     assert_succeeded(run)
@@ -141,8 +250,8 @@ def test_file_pages_creates_ordered_markdown_from_complete_answers(
         pages = {public_id_of(page): page for page in MarkdownPage.objects.filter(sqid__in=run.output["pages"])}
     ordered = [pages[identity] for identity in run.output["pages"]]
     assert [(page.title, page.body, page.parent_id) for page in ordered] == [
-        ("Example folder: 1. Context - DRAFT", "Context text.", folder.pk),
-        ("Example folder: 2. Checks - DRAFT", "Checks text.", folder.pk),
+        ("Example folder: 1. Context", "Context text.", folder.pk),
+        ("Example folder: 2. Checks", "Checks text.", folder.pk),
     ]
     assert list(
         StepRecord.system_queryset().filter(step_run__run=run).values_list("operation", flat=True)
@@ -158,7 +267,7 @@ def test_file_pages_refuses_a_nonfolder_parent_before_creating_any_page(
         actor,
         input={
             "folder": public_id_of(page),
-            "prefix": "Abstract",
+            "prefix": "Brief",
             "items": [{"title": "Context"}],
             "answers": [{
                 "index": 0,
@@ -166,7 +275,7 @@ def test_file_pages_refuses_a_nonfolder_parent_before_creating_any_page(
                 "output": {"session": "ses", "turn": "trn", "text": "Body."},
             }],
         },
-        config={"title": "{prefix}: {number}. {title} - DRAFT"},
+        config={"title": "{prefix}: {number}. {title}"},
     )
 
     assert run.status == "failed"
@@ -184,11 +293,11 @@ def test_file_pages_reports_a_failed_item_error_before_creating_any_page(
         actor,
         input={
             "folder": public_id_of(folder),
-            "prefix": "Abstract",
+            "prefix": "Brief",
             "items": [{"title": " Context "}],
             "answers": [{"index": 0, "outcome": "error", "error": "Writer unavailable."}],
         },
-        config={"title": "{prefix}: {number}. {title} - DRAFT"},
+        config={"title": "{prefix}: {number}. {title}"},
     )
 
     assert run.status == "failed"
@@ -221,47 +330,242 @@ def test_file_pages_refuses_a_composed_title_over_the_page_limit(
     assert run.failure_reason == "Item 1 produced a page title longer than 512 characters."
 
 
-def test_rename_pages_changes_only_matching_titles_and_keeps_bodies(
-    page_tree: tuple[Any, Any, Any, Any],
+def test_contribution_grants_source_read_then_the_editor_accepts_and_owns_the_copy(
+    contribution_world: SimpleNamespace,
 ) -> None:
-    actor, vault, folder, _page = page_tree
-    with actor_context(actor):
-        draft = Page.objects.create_in(
-            vault, parent=folder, title="Example folder: 1. Context - DRAFT", body="Edited body.",
-        )
-        manual = Page.objects.create_in(
-            vault, parent=folder, title="A person renamed this", body="Manual body.",
-        )
-    run = execute(
-        RenameKnowledgePages,
-        actor,
-        input={"pages": [public_id_of(draft), public_id_of(manual)]},
-        config={"old_suffix": " - DRAFT", "new_suffix": " - PUBLISHED"},
-    )
+    world = contribution_world
+    assert not world.destination_vault.with_actor(world.contributor).has_access("write")
+    assert not MarkdownPage.objects.with_actor(world.editor).filter(pk=world.source.pk).exists()
+
+    run, step, decision = start_contribution(world)
+
+    assert (run.status, step.status, decision.kind) == ("waiting", "waiting", "knowledge_contribution")
+    assert decision.requester_id == world.contributor.pk
+    assert list(decision.records.with_actor(world.editor).values_list("object_id", flat=True)) == [
+        world.destination.pk
+    ]
+    assert MarkdownPage.objects.with_actor(world.editor).filter(pk=world.source.pk).exists()
+    context = decision.context_for(world.editor)
+    assert [(fact.value, fact.evidence[0].id) for fact in context.facts] == [
+        (world.source.title, public_id_of(world.source))
+    ]
+    assert not decision.with_actor(world.contributor).has_access("act")
+    assert not Decision.objects.with_actor(world.viewer).filter(pk=decision.pk).exists()
+    with pytest.raises(PermissionDenied):
+        decide(decision, actor=world.contributor, chosen=["accept"])
+
+    answered = decide(decision, actor=world.editor, chosen=["accept"])
+    assert answered.answered_by_id == world.editor.pk
+    assert replay_decision_wakes(world.deliveries, decision.pk) == [1]
+    run_until(run)
 
     assert_succeeded(run)
-    assert run.output == {"pages": [public_id_of(draft)], "unchanged": [public_id_of(manual)]}
-    with actor_context(actor):
-        saved_draft = MarkdownPage.objects.get(pk=draft.pk)
-        saved_manual = MarkdownPage.objects.get(pk=manual.pk)
-    assert (saved_draft.title, saved_draft.body) == (
-        "Example folder: 1. Context - PUBLISHED",
-        "Edited body.",
+    assert (run.outcome, run.output["destination"]) == ("accepted", public_id_of(world.destination))
+    assert len(run.output["pages"]) == 1
+    copy = MarkdownPage.objects.with_actor(world.viewer).from_public_id(run.output["pages"][0])
+    assert copy is not None
+    assert (copy.title, copy.body, copy.kind, copy.parent_id, copy.created_by_id) == (
+        world.source.title,
+        world.source.body,
+        world.source.kind,
+        world.destination.pk,
+        world.editor.pk,
     )
-    assert (saved_manual.title, saved_manual.body) == ("A person renamed this", "Manual body.")
-    record = StepRecord.system_queryset().get(step_run__run=run)
-    assert (record.object_id, record.operation) == (draft.pk, "changed")
+    edge = PageDerivation.system_queryset().get(copy_id=copy.pk)
+    assert (edge.record_model_label, edge.object_id) == (Page._meta.label, world.source.pk)
+    records = set(
+        StepRecord.system_queryset()
+        .filter(step_run=step)
+        .values_list("object_id", "operation")
+    )
+    assert records == {
+        (world.destination.pk, "read"),
+        (world.source_vault.pk, "changed"),
+        (copy.pk, "created"),
+    }
+    assert StepRecord.objects.with_actor(world.contributor).filter(
+        step_run=step,
+        object_id=copy.pk,
+        operation="created",
+    ).exists()
+    step.refresh_from_db()
+    assert step.notes == [{
+        "tone": "info",
+        "message": "Writers of 'Shared handbook' can now read \"Contributor's vault\".",
+    }]
 
 
-def test_shipped_workflow_definition_has_no_issues_with_the_real_steps() -> None:
+def test_declined_contribution_creates_no_copy_and_reads_as_neutral(
+    contribution_world: SimpleNamespace,
+) -> None:
+    world = contribution_world
+    before = Page.system_queryset().filter(vault=world.destination_vault).count()
+    run, step, decision = start_contribution(world)
+
+    decide(decision, actor=world.editor, chosen=["decline"])
+    assert replay_decision_wakes(world.deliveries, decision.pk) == [1]
+    run_until(run)
+
+    assert_succeeded(run)
+    assert (run.outcome, run.outcome_reads_as, run.output) == (
+        "declined",
+        "neutral",
+        {"destination": public_id_of(world.destination), "pages": []},
+    )
+    assert Page.system_queryset().filter(vault=world.destination_vault).count() == before
+    assert not PageDerivation.system_queryset().exists()
+    assert not StepRecord.system_queryset().filter(step_run=step, operation="created").exists()
+    assert MarkdownPage.objects.with_actor(world.editor).filter(pk=world.source.pk).exists()
+
+
+def test_changed_contributed_page_is_refused_after_the_answer(
+    contribution_world: SimpleNamespace,
+) -> None:
+    world = contribution_world
+    run, _step, decision = start_contribution(world)
+    with actor_context(world.contributor):
+        current = MarkdownPage.objects.get(pk=world.source.pk)
+        MarkdownPage.objects.write_body(current, "Changed after asking.", expected_hash=current.body_hash)
+
+    decide(decision, actor=world.editor, chosen=["accept"])
+    assert replay_decision_wakes(world.deliveries, decision.pk) == [1]
+    run_until(run)
+
+    assert run.status == "failed"
+    assert run.failure_reason == "Page 'Contributed page' changed after the request; contribute it again."
+    assert not Page.system_queryset().filter(
+        vault=world.destination_vault,
+        title=world.source.title,
+    ).exists()
+    assert not PageDerivation.system_queryset().exists()
+
+
+def test_page_already_in_the_destination_vault_is_refused(
+    contribution_world: SimpleNamespace,
+) -> None:
+    world = contribution_world
+    with actor_context(world.destination_owner):
+        local = Page.objects.create_in(
+            world.destination_vault,
+            parent=world.destination,
+            title="Already here",
+            body="Local text.",
+        )
+        local = MarkdownPage.objects.get(pk=local.pk)
+    workflow = contribution_workflow(
+        world.admin,
+        world.destination_owner,
+        key="test-same-vault-contribution",
+    )
+    run = WorkflowRun.objects.start(
+        workflow,
+        actor=world.destination_owner,
+        subject=local,
+        input={"destination": public_id_of(world.destination)},
+    )
+    run_until(run)
+
+    assert run.status == "failed"
+    assert run.failure_reason == "Page 'Already here' is already in the destination vault and needs no contribution."
+    assert StepRun.system_queryset().get(run=run).decision_id is None
+
+
+def test_taken_destination_title_is_refused_before_access_is_granted(
+    contribution_world: SimpleNamespace,
+) -> None:
+    world = contribution_world
+    with actor_context(world.destination_owner):
+        Page.objects.create_in(
+            world.destination_vault,
+            parent=world.destination,
+            title=world.source.title,
+            body="Existing destination text.",
+        )
+    run = WorkflowRun.objects.start(
+        world.workflow,
+        actor=world.contributor,
+        subject=world.source,
+        input={"destination": public_id_of(world.destination)},
+    )
+    run_until(run)
+
+    assert run.status == "failed"
+    assert run.failure_reason == "A page titled 'Contributed page' already exists in the destination vault."
+    assert StepRun.system_queryset().get(run=run).decision_id is None
+    assert not MarkdownPage.objects.with_actor(world.editor).filter(pk=world.source.pk).exists()
+
+
+def test_destination_writer_arm_does_not_apply_to_another_decision_kind(
+    contribution_world: SimpleNamespace,
+) -> None:
+    world = contribution_world
+    question = Decision.objects.ask(
+        DecisionRequest(
+            kind="another_kind",
+            records=(world.destination,),
+            requester=world.destination_owner,
+            proposal=DecisionProposal(
+                alternatives=[{"key": "keep", "label": "Keep", "outcome": "kept"}]
+            ),
+        ),
+        actor=world.destination_owner,
+    )
+
+    assert not question.with_actor(world.editor).has_access("read")
+    assert not question.with_actor(world.editor).has_access("act")
+    assert not Decision.objects.put_to(world.editor).filter(pk=question.pk).exists()
+
+
+def test_team_vault_writer_appears_in_the_contribution_inbox_and_deciders(execution: Any) -> None:
+    admin, _deliveries = execution
+    writer = create_user("team-contribution-writer")
+    with system_context(reason="test.workflows_knowledge.team_destination"):
+        person = Person.objects.for_user(writer)
+        group = Group.objects.create(name="Research editors", owner=admin, created_by=admin)
+        Membership.objects.create(
+            group=group,
+            party=person,
+            role=Membership.MembershipRole.MODERATOR,
+            is_confirmed=True,
+        )
+        vault = Vault.objects.create(name="Team knowledge", team=group, owner=admin, created_by=admin)
+    with actor_context(writer):
+        destination = Page.objects.create_in(vault, title="Research", kind=Page.PageKind.FOLDER)
+    question = Decision.objects.ask(
+        DecisionRequest(
+            kind="knowledge_contribution",
+            records=(destination,),
+            proposal=DecisionProposal(
+                alternatives=[{"key": "accept", "label": "Accept", "outcome": "accepted"}]
+            ),
+        ),
+        actor=admin,
+    )
+
+    assert question.with_actor(writer).has_access("read")
+    assert question.with_actor(writer).has_access("act")
+    assert Decision.objects.put_to(writer).filter(pk=question.pk).exists()
+    assert writer in Decision.system_queryset().filter(pk=question.pk).deciders()[question.pk]
+
+
+def test_both_shipped_workflow_definitions_have_no_issues_with_the_real_steps() -> None:
     resource = Path(__file__).parents[1] / "resources" / "demo" / "040_workflows.workflow.yaml"
-    declaration = yaml.safe_load(resource.read_text())
-    fields = declaration["rows"][0]["fields"]
-    definition, issues = Definition.check(fields["draft"], subject_model=fields["subject_model"])
+    rows = yaml.safe_load(resource.read_text())["rows"]
+    definitions = {}
+    for row in rows:
+        fields = row["fields"]
+        definition, issues = Definition.check(fields["draft"], subject_model=fields["subject_model"])
+        assert definition is not None
+        assert issues == []
+        definitions[fields["key"]] = definition
 
-    assert definition is not None
-    assert issues == []
-    assert definition.step("plan") is Infer
-    assert definition.step("read") is ReadKnowledgePage
-    assert definition.step("draft") is FileKnowledgePages
-    assert definition.step("publish") is RenameKnowledgePages
+    research = definitions["knowledge-research"]
+    contribution = definitions["knowledge-contribution"]
+    assert research.step("read") is ReadKnowledgePage
+    assert research.step("plan") is Infer
+    assert research.step("write.body") is StartConversation
+    assert research.step("draft") is FileKnowledgePages
+    assert research.step("contribute") is ContributeKnowledgePages
+    assert contribution.step("contribute") is ContributeKnowledgePages
+    assert research.published_document()["outcome_reads_as"] == {"declined": "neutral"}
+    assert contribution.published_document()["outcome_reads_as"] == {"declined": "neutral"}

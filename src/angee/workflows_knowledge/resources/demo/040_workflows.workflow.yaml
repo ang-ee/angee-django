@@ -1,11 +1,11 @@
 _meta:
   model: workflows.Workflow
 rows:
-  - xref: knowledge_report
+  - xref: knowledge_research
     fields:
-      key: knowledge-report
-      name: Report from an abstract
-      description: Plan, draft, review and publish report sections beside an abstract page.
+      key: knowledge-research
+      name: Research from a knowledge brief
+      description: Plan grounded pages from a brief, draft them beside it, and contribute them to another vault.
       subject_model: knowledge.MarkdownPage
       publish: true
       draft:
@@ -20,15 +20,17 @@ rows:
               data: {from: read}
             config:
               prompt_template: >-
-                Plan a short report from this abstract. Title: {input[title]}.
-                Abstract: {input[body]} Return one to six sections, each with a
-                title and a one-paragraph instruction for its writer.
+                Plan a concise knowledge research response to this brief. Title:
+                {input[title]}. Brief: {input[body]} Return one to six items,
+                each with a title and a one-paragraph instruction for its writer.
+                Every instruction must stand alone and repeat all facts from the
+                brief that its writer needs.
               output_schema:
                 type: object
                 additionalProperties: false
-                required: [sections]
+                required: [items]
                 properties:
-                  sections:
+                  items:
                     type: array
                     minItems: 1
                     maxItems: 6
@@ -44,20 +46,19 @@ rows:
           write:
             step: map
             input:
-              items: {from: plan, path: [sections]}
+              items: {from: plan, path: [items]}
             body:
               step: start_conversation
               input:
                 data: {from: item}
                 label: {from: item, path: [title]}
               config:
-                agent: workflows_knowledge.agent_report_writer
+                agent: workflows_knowledge.agent_research_writer
                 prompt_template: >-
-                  You are writing one section of a report. Its abstract is page
-                  {subject[sqid]}: read it first with read_page. The section is
-                  "{input[title]}". {input[instruction]} Find supporting pages
-                  with search_pages, read the ones you rely on with read_page,
-                  and answer with the section's Markdown only.
+                  Write a self-contained knowledge page titled "{input[title]}".
+                  {input[instruction]} Find supporting pages with search_pages,
+                  read the ones you rely on with read_page, and answer with the
+                  page's Markdown only.
                 grounding: {search: [search_pages], fetch: [read_page]}
             next: {done: draft}
 
@@ -66,30 +67,35 @@ rows:
             input:
               folder: {from: read, path: [folder]}
               prefix: {from: read, path: [title]}
-              items: {from: plan, path: [sections]}
+              items: {from: plan, path: [items]}
               answers: {from: write}
             config:
-              title: "{prefix}: {number}. {title} - DRAFT"
-            next: {done: review}
+              title: "{prefix}: {number}. {title}"
+            next: {done: contribute}
 
-          review:
-            step: ask_decision
-            config:
-              kind: knowledge_report_publication
-              proposal:
-                alternatives:
-                  - {key: approve, label: Publish the report, outcome: approved}
-                  - {key: reject, label: Keep as draft, outcome: rejected}
-            next: {approved: publish}
-
-          publish:
-            step: knowledge_rename_pages
+          contribute:
+            step: knowledge_contribute_pages
             input:
+              destination: {from: input, path: [destination]}
               pages: {from: draft, path: [pages]}
-            config:
-              old_suffix: " - DRAFT"
-              new_suffix: " - PUBLISHED"
 
         results:
-          - {from: publish}
-          - {from: review, when: [rejected]}
+          - {from: contribute, when: [accepted]}
+          - {from: contribute, when: [declined], reads_as: neutral}
+
+  - xref: knowledge_contribution
+    fields:
+      key: knowledge-contribution
+      name: Contribute a knowledge page
+      description: Ask the destination's writers to accept a copy of this page.
+      subject_model: knowledge.MarkdownPage
+      publish: true
+      draft:
+        nodes:
+          contribute:
+            step: knowledge_contribute_pages
+            input:
+              destination: {from: input, path: [destination]}
+        results:
+          - {from: contribute, when: [accepted]}
+          - {from: contribute, when: [declined], reads_as: neutral}
