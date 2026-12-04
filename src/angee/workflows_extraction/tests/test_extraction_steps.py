@@ -23,6 +23,7 @@ from rebac import actor_context
 from angee.agents.backends import InferenceDiagnostic, TransientInferenceError
 from angee.base.schemas.forms import relation_positions
 from angee.extraction.acquisition import (
+    AcquisitionFailure,
     ExtractionConfig,
     PageCarrier,
     PartCarrier,
@@ -500,10 +501,12 @@ def test_native_text_acquisition_drops_script_and_checks_digest(step_evidence):
         assert json.loads(retained.read_verified(max_bytes=10000))["value"] == "Retained note"
         assert prepared.recognition_pages == []
         row.content_hash = "0" * 64
-        with pytest.raises(ValidationError, match="stored bytes"):
+        with pytest.raises(ValidationError) as caught:
             prepare_pages(
                 [row], [], profile=TextProfile(), config=ExtractionConfig(), actor=actor, heartbeat=lambda: None,
             )
+        assert caught.value.code == AcquisitionFailure.SOURCE_READ
+        assert caught.value.messages == ["The document bytes could not be verified."]
 
 
 def test_inference_preserves_the_retained_recognition_model(step_evidence):
