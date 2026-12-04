@@ -1,6 +1,6 @@
 """Celery delivery and identifier-only task entrypoints for workflows."""
 
-from datetime import datetime, timedelta
+from datetime import timedelta
 
 from celery import shared_task
 from celery.exceptions import SoftTimeLimitExceeded
@@ -31,7 +31,7 @@ class CeleryScheduler:
             timeout_errors=(SoftTimeLimitExceeded,),
         )
 
-    def dispatch(self, ready: tuple[tuple[int, datetime], ...]) -> None:
+    def dispatch(self, ready: tuple[tuple[int, str], ...]) -> None:
         """Reserve each READY stamp once, without renewing it on initial delivery."""
         with transaction.atomic(), system_context(reason="workflows.delivery.dispatch"):
             for step_run_id, stamp in ready:
@@ -48,11 +48,10 @@ class CeleryScheduler:
         count = 0
         with transaction.atomic(), system_context(reason="workflows.delivery.redispatch"):
             steps = executor.step_model.objects
-            candidates = list(steps.overdue_deliveries(DELIVERY_AGE)[:DELIVERY_BATCH_LIMIT])
-            for candidate in candidates:
-                with isolate_failure(f"delivery recovery for step {candidate.pk}"):
-                    if steps.reserve_delivery(candidate.pk, candidate.dispatched_at, age=DELIVERY_AGE):
-                        self._enqueue_execute(candidate.pk)
+            for step_run_id, stamp in steps.overdue_deliveries(DELIVERY_AGE, limit=DELIVERY_BATCH_LIMIT):
+                with isolate_failure(f"delivery recovery for step {step_run_id}"):
+                    if steps.reserve_delivery(step_run_id, stamp, age=DELIVERY_AGE):
+                        self._enqueue_execute(step_run_id)
                         count += 1
         return count
 

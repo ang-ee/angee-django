@@ -283,7 +283,7 @@ class NoteWorkflowStepTests(TransactionTestCase):
 
         note = self.note()
         run = start_run(self.workflow, actor=self.owner, subject=note)
-        self.answer_review(run)
+        decision = self.answer_review(run)
         run_until(run)
         with system_context(reason="note workflow result assertions"):
             note.refresh_from_db()
@@ -301,7 +301,20 @@ class NoteWorkflowStepTests(TransactionTestCase):
             self.assertEqual(note.updated_by_id, self.owner.pk)
             self.assertEqual(note.history.count(), 2)
             self.assertEqual(note.history.first().status, Note.Status.ACTIVE)
-        self.assertGreaterEqual(len(self.sent), 4)
+        validate, review, publish = step_runs
+        # Review is READY on admission and again after its decision is answered.
+        self.assertEqual(
+            [payload["kwargs"]["step_run_id"] for name, payload in self.sent if name == "workflows.execute"],
+            [validate.pk, review.pk, review.pk, publish.pk],
+        )
+        self.assertEqual(
+            [payload["kwargs"] for name, payload in self.sent if name == "workflows.wake_decisions"],
+            [{"decision_id": decision.pk}],
+        )
+        self.assertEqual(
+            [payload["kwargs"] for name, payload in self.sent if name == "workflows.wake_run"],
+            [{"run_id": run.pk}],
+        )
 
     def test_shipped_map_reviews_each_note_and_collects_independent_answers(self) -> None:
         """Two mapped bodies retain distinct seats and a typed successor counts both outcomes."""

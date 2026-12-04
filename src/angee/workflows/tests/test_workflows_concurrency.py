@@ -612,7 +612,9 @@ def test_commit_dispatch_skips_a_locked_row_and_reserves_its_stamp_once(executio
     run = WorkflowRun.objects.start(workflow, actor=actor)
     step_run = row(run)
     with system_context(reason="test unreserved delivery"):
-        StepRun.objects.filter(pk=step_run.pk).update(dispatches=0)
+        rows = StepRun.objects.filter(pk=step_run.pk)
+        rows.update(dispatches=0)
+        ready = tuple(rows.ready_stamps())
     sent.clear()
     locked, release = Event(), Event()
 
@@ -623,7 +625,7 @@ def test_commit_dispatch_skips_a_locked_row_and_reserves_its_stamp_once(executio
             assert release.wait(10)
 
     def dispatch():
-        CeleryScheduler().dispatch(((step_run.pk, step_run.dispatched_at),))
+        CeleryScheduler().dispatch(ready)
 
     with ThreadPoolExecutor(max_workers=2) as pool:
         claimant = pool.submit(in_connection, claim_lock)
