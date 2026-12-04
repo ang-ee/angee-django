@@ -2070,8 +2070,16 @@ def test_dev_stack_docker_mode_playwright_services_are_edge_routed() -> None:
     assert server["image"] == "mcr.microsoft.com/playwright:v1.65.0-noble"
     assert server["route"] == {"port": 3100, "auth": "forward"}
     assert "ports" not in server
-    assert server["command"][-1].startswith("corepack enable pnpm;")
-    assert "exec pnpm --filter @angee/e2e exec playwright run-server" in server["command"][-1]
+    assert server["workdir"] == "/app"
+    assert server["mounts"] == ["source://app:/app"]
+    assert server["command"] == [
+        "./workspaces/src/angee/packages/e2e/node_modules/.bin/playwright",
+        "run-server",
+        "--host",
+        "0.0.0.0",
+        "--port",
+        "3100",
+    ]
     assert server["after"] == ["frontend"]
 
     assert mcp["runtime"] == "container"
