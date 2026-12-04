@@ -56,3 +56,25 @@ role receives search without an explicit selection. A host that configures a
 bearer verifier without installing `angee.agents` offers every registered tool
 to every authenticated bearer when `ANGEE_MCP_TOOL_ACCESS` is unset; do not
 enable this addon on such a host.
+
+## Known risk: rendered Markdown loads remote images
+
+Agent replies in the chat do not load remote images. Every other place that
+renders Markdown does: knowledge page bodies, the Markdown fields of proposals,
+projects and portfolio, and Markdown file previews all go through the shared
+renderer in `packages/ui/src/widgets/markdown-prose.tsx`, which loads an image
+from any address.
+
+That matters once an agent with this tool writes text that is stored and
+rendered, as the knowledge contribution workflows do. A page in the search
+results can tell the agent to write an image link whose address carries text
+the agent has read. Anyone who then opens the stored page sends that text to
+the address, with no click. The agent's own search queries are the other route
+out, bounded only by the query length per call.
+
+This is an accepted risk, not an oversight: the architect chose to document it
+and leave the renderer unchanged. A deployment that cannot accept it should not
+give this tool to an agent that reads content it would not publish, or should
+mark the catalogue row as requiring approval per call. Closing it properly
+means blocking remote images in the shared renderer, with a click to load them,
+as the mail reader already does.
