@@ -31,6 +31,7 @@ from typing import TYPE_CHECKING, Any, ClassVar, cast
 from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.db import connection, models, transaction
+from django.db.models.expressions import RawSQL
 from django.utils import timezone
 from django_compose.models import Composable
 from rebac import PermissionDenied, system_context
@@ -450,10 +451,10 @@ class MessagePublic(Composable, extends="messaging.Message"):
 
         message = cast("Message", self)
         table = connection.ops.quote_name(message._meta.db_table)
-        body_sql, body_params = apps.get_model("messaging", "Part").objects.plain_body_sql(
-            "c.id",
-            connection=connection,
-        )
+        parts = apps.get_model("messaging", "Part").objects
+        body = parts.plain_body_expression(RawSQL("c.id", ()))
+        compiler = type(message)._base_manager.all().query.get_compiler(connection=connection)
+        body_sql, body_params = compiler.compile(body)
         active, possible = message.ACTIVE_OUTBOUND_STATUSES, message.POSSIBLY_PUBLIC_STATUSES
         active_in, possible_in = (", ".join(["%s"] * len(statuses)) for statuses in (active, possible))
         lower_bound = message._meta.get_field("created_at").get_db_prep_value(since, connection)

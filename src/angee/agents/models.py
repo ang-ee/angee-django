@@ -23,7 +23,19 @@ from dataclasses import dataclass
 from datetime import datetime
 from itertools import groupby, islice
 from types import MappingProxyType
-from typing import TYPE_CHECKING, Annotated, Any, ClassVar, Literal, NotRequired, Protocol, Self, TypedDict, cast, overload
+from typing import (
+    TYPE_CHECKING,
+    Annotated,
+    Any,
+    ClassVar,
+    Literal,
+    NotRequired,
+    Protocol,
+    Self,
+    TypedDict,
+    cast,
+    overload,
+)
 
 import yaml
 from acp.schema import ToolCall
