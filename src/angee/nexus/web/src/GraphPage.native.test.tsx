@@ -14,7 +14,6 @@ import { NetworkPane } from "./NetworkPane";
 const state = vi.hoisted(() => ({
   navigate: vi.fn(),
   search: {} as Record<string, string>,
-  roots: true,
   query: vi.fn(),
   routeHref: Object.assign(() => undefined, {
     maybe: (route: string, params: { left: string; right: string }) =>
@@ -33,16 +32,24 @@ const graph = { party_graph: { nodes: [
   { id: "invalid", kind: "party", title: "Malformed identity", meta: { model: "parties.Party", record_id: {} } },
   { id: "target-synthetic", kind: "relationship_target", title: "Free-text target", meta: { model: "parties.Relationship", record_id: "record-42" } },
 ], edges: [{ id: "link", source: "root", target: "other", kind: "tie", label: "Known" }], truncated: false } };
+const distantId = "outside-initial-page";
+const defaultRoots = { parties: [{ id: "root" }], circles: [] };
+const distantPartyGraph = { party_graph: {
+  nodes: [{ id: distantId, kind: "root", title: "Distant party", meta: { model: "parties.Party", record_id: distantId } }],
+  edges: [], truncated: false,
+} };
+const distantCircleGraph = { party_graph: {
+  nodes: [{ id: distantId, kind: "circle", title: "Distant circle", meta: { model: "parties.Circle", record_id: distantId } }],
+  edges: [], truncated: false,
+} };
 vi.mock("@angee/refine", async (original) => ({
   ...await original<typeof import("@angee/refine")>(),
   useAuthoredQuery: (document: unknown, variables: { rootId?: string; circleId?: string }, options: { enabled?: boolean }) => {
     state.query(document, variables, options);
-    const id = variables.rootId ?? variables.circleId;
-    const data = document === NexusGraphDefaultRoot
-      ? { parties: state.roots ? [{ id: "root" }] : [], circles: [] }
-      : document === NexusPartyGraph && id && id !== "root"
-        ? { party_graph: { nodes: [{ id, kind: "root", title: "Distant root" }], edges: [], truncated: false } }
-        : graph;
+    const data = document === NexusGraphDefaultRoot ? defaultRoots
+      : document === NexusPartyGraph && variables.rootId === distantId ? distantPartyGraph
+      : document === NexusPartyGraph && variables.circleId === distantId ? distantCircleGraph
+      : graph;
     return { data: options?.enabled === false || state.error ? undefined : data, isFetching: false, error: state.error };
   },
 }));
@@ -80,7 +87,6 @@ afterEach(() => {
   getList.mockClear();
   state.navigate.mockClear();
   state.error = null;
-  state.roots = true;
   state.search = {};
   state.query.mockClear();
 });
@@ -126,12 +132,13 @@ test("the inspector resolves a synthetic node through its explicit record pointe
 });
 
 test.each([
-  ["party", { rootId: "outside-initial-page", circleId: null }],
-  ["circle", { circleId: "outside-initial-page", rootId: null }],
-])("a %s URL root is read exactly, independently of the default", async (kind, expected) => {
-  state.search = { root: `${kind}:outside-initial-page` };
+  ["party", { rootId: distantId, circleId: null }, "Choose a party: Distant party"],
+  ["circle", { circleId: distantId, rootId: null }, "Choose a circle: Distant circle"],
+])("a %s URL root is read exactly, independently of the default", async (kind, expected, pickerName) => {
+  state.search = { root: `${kind}:${distantId}` };
   renderGraph();
-  expect(await screen.findByTestId("rf__node-outside-initial-page")).toBeTruthy();
+  expect(await screen.findByTestId(`rf__node-${distantId}`)).toBeTruthy();
+  expect(screen.getByRole("combobox", { name: pickerName })).toBeTruthy();
   expect(state.query).toHaveBeenCalledWith(NexusPartyGraph, expect.objectContaining(expected), expect.objectContaining({ enabled: true }));
   expect(state.query).toHaveBeenCalledWith(NexusGraphDefaultRoot, {}, expect.objectContaining({ enabled: false }));
   expect(screen.queryByTestId("rf__node-root")).toBeNull();
@@ -147,7 +154,7 @@ test("an inaccessible URL root shows the graph read error", async () => {
 
 test("the Party root picker sends search to the native relation query", async () => {
   renderGraph();
-  fireEvent.click(screen.getByRole("combobox", { name: "Choose a party" }));
+  fireEvent.click(screen.getByRole("combobox", { name: "Choose a party: Alpha" }));
   fireEvent.change(await screen.findByPlaceholderText("Search…"), { target: { value: "Distant" } });
   await waitFor(() => expect(getList).toHaveBeenCalledWith(expect.objectContaining({
     resource: "parties",
