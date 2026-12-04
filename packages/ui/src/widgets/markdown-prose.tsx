@@ -1,6 +1,6 @@
 import { slug } from "github-slugger";
 import type { Root } from "hast";
-import { useEffect, useMemo, useRef, type ReactElement } from "react";
+import { useEffect, useId, useMemo, useRef, type ReactElement } from "react";
 import ReactMarkdown, {
   defaultUrlTransform,
   type Components,
@@ -41,34 +41,26 @@ const PROSE_CLASS = cn(
   "[&_td]:border [&_td]:border-border-subtle [&_td]:px-2 [&_td]:py-1",
 );
 
-// Prefix user-authored IDs so headings cannot shadow globals or application anchors.
-const HEADING_PREFIX = "markdown-heading-";
-
-function headingId(fragment: string): string {
-  return HEADING_PREFIX + slug(decodeWikilinkPart(fragment));
+function headingId(prefix: string, fragment: string): string {
+  return prefix + slug(fragment);
 }
 
-function rehypeHeadingLinks() {
+function rehypeHeadingLinks(prefix: string) {
   return (tree: Root): void => {
     const ids = new Set<string>();
     visit(tree, "element", (node) => {
       const id = node.properties.id;
-      if (/^h[1-6]$/.test(node.tagName) && typeof id === "string" && id.startsWith(HEADING_PREFIX)) ids.add(id);
+      if (/^h[1-6]$/.test(node.tagName) && typeof id === "string" && id.startsWith(prefix)) ids.add(id);
     });
     visit(tree, "element", (node) => {
       const { href, dataFootnoteRef, dataFootnoteBackref } = node.properties;
       if (dataFootnoteRef || dataFootnoteBackref) return;
       if (node.tagName !== "a" || typeof href !== "string" || !href.startsWith("#") || href === "#") return;
-      const id = headingId(href.slice(1));
+      const id = headingId(prefix, decodeWikilinkPart(href.slice(1)));
       if (ids.has(id)) node.properties.href = `#${encodeURIComponent(id)}`;
     });
   };
 }
-
-const HEADING_PLUGINS: NonNullable<Options["rehypePlugins"]> = [
-  [rehypeSlug, { prefix: HEADING_PREFIX }],
-  rehypeHeadingLinks,
-];
 
 function wikilinkComponents(resolve: WikilinkResolver): Components {
   return {
@@ -116,19 +108,26 @@ export function Markdown({
   const resolve = useWikilinkResolver();
   const fragment = useMarkdownFragment();
   const prose = useRef<HTMLDivElement>(null);
+  // Each preview's IDs are unique, including when two records share a heading.
+  const prefix = `markdown-heading-${useId()}-`;
+  const headingPlugins = useMemo<NonNullable<Options["rehypePlugins"]>>(() => [
+    [rehypeSlug, { prefix }],
+    [rehypeHeadingLinks, prefix],
+  ], [prefix]);
   useEffect(() => {
-    if (!fragment) return;
+    if (!fragment || !prose.current) return;
     const resolved = decodeWikilinkPart(fragment);
-    const id = resolved.startsWith(HEADING_PREFIX) ? resolved : headingId(fragment);
+    const heading = prose.current.querySelector<HTMLElement>(`#${CSS.escape(headingId(prefix, resolved))}`)
+      ?? (resolved.startsWith(prefix) ? prose.current.querySelector<HTMLElement>(`#${CSS.escape(resolved)}`) : null);
     // The record read can finish after the router has already tried to scroll.
-    prose.current?.querySelector<HTMLElement>(`#${CSS.escape(id)}`)?.scrollIntoView?.();
-  }, [fragment, value]);
+    heading?.scrollIntoView?.();
+  }, [fragment, prefix, value]);
   const components = useMemo(() => resolve ? wikilinkComponents(resolve) : undefined, [resolve]);
   return (
     <div ref={prose} className={cn(PROSE_CLASS, className)}>
       <ReactMarkdown
         remarkPlugins={resolve ? [...PREVIEW_PLUGINS, remarkWikilinks] : PREVIEW_PLUGINS}
-        rehypePlugins={HEADING_PLUGINS}
+        rehypePlugins={headingPlugins}
         components={components}
         urlTransform={
           resolve

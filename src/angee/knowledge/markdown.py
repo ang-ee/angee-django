@@ -52,14 +52,14 @@ class MarkdownLinkSpan:
 def _wiki_rule(state: StateInline, silent: bool) -> bool:
     # Native link labels balance their brackets during the silent pass. A
     # custom token there would make MarkdownIt reject the enclosing link.
-    if silent:
+    if silent or state.linkLevel:
         return False
     match = _WIKI.match(state.src, state.pos, state.posMax)
     if match is None:
         return False
     target, _, display = match[1].partition("|")
     target = unescapeAll(target).strip()
-    if state.linkLevel or not target:
+    if not target:
         state.pending += unescapeAll(match[0])
     else:
         token = state.push("knowledge_wikilink", "", 0)
@@ -100,7 +100,7 @@ def _link_rule(state: StateInline, silent: bool) -> bool:
 
 # The same native inline/link rules own both the backlink and importer parses.
 MARKDOWN = MarkdownIt("commonmark", {"store_labels": True})
-MARKDOWN.inline.ruler.before("link", "knowledge_wikilink", _wiki_rule)
+MARKDOWN.inline.ruler.after("link", "knowledge_wikilink", _wiki_rule)
 MARKDOWN.inline.ruler.at("link", _link_rule)
 
 

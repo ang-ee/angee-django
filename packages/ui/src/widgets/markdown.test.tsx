@@ -8,6 +8,12 @@ import wikilinks from "./fixtures/wikilinks.json";
 import { markdownEditorWidget, markdownPreviewWidget } from "./markdown";
 import { WikilinkProvider } from "./wikilink";
 
+const wikilinkCases: readonly {
+  markdown: string;
+  links: readonly { title: string; fragment?: string; label: string }[];
+  nativeLinks?: readonly { href: string; label: string }[];
+}[] = wikilinks;
+
 describe("markdown widgets", () => {
   afterEach(() => {
     cleanup();
@@ -118,13 +124,16 @@ describe("markdown widgets", () => {
     expect(screen.getByText("bold").tagName).toBe("STRONG");
   });
 
-  test.each(wikilinks)("renders the wikilink contract for $markdown", ({ markdown, links }) => {
+  test.each(wikilinkCases)("renders the wikilink contract for $markdown", ({ markdown, links, nativeLinks = [] }) => {
     const resolve = vi.fn((_title: string, _fragment?: string) => ({ href: "/knowledge/target", broken: false }));
     const Preview = markdownPreviewWidget.read;
     render(<WikilinkProvider resolve={resolve}><Preview value={markdown} /></WikilinkProvider>);
     expect(resolve.mock.calls).toEqual(links.map(({ title, fragment }) => fragment ? [title, fragment] : [title]));
     for (const link of links) {
       expect(screen.getByRole("link", { name: link.label }).getAttribute("href")).toBe("/knowledge/target");
+    }
+    for (const link of nativeLinks) {
+      expect(screen.getByRole("link", { name: link.label }).getAttribute("href")).toBe(link.href);
     }
   });
 
@@ -140,10 +149,33 @@ describe("markdown widgets", () => {
       ].join("\n\n")} />
     </WikilinkProvider>);
     const headings = screen.getAllByRole("heading", { name: "Café Setup" });
-    expect(headings.map(({ id }) => id)).toEqual(["markdown-heading-café-setup", "markdown-heading-café-setup-1"]);
+    expect(headings[0]!.id).toMatch(/^markdown-heading-.+-café-setup$/);
+    expect(headings[1]!.id).toBe(`${headings[0]!.id}-1`);
     expect(decodeURIComponent(screen.getByRole("link", { name: "First" }).getAttribute("href") ?? "")).toBe(`#${headings[0]!.id}`);
     expect(decodeURIComponent(screen.getByRole("link", { name: "Second" }).getAttribute("href") ?? "")).toBe(`#${headings[1]!.id}`);
     expect(decodeURIComponent(screen.getByRole("link", { name: "Local heading" }).getAttribute("href") ?? "")).toBe(`#${headings[0]!.id}`);
+  });
+
+  test("shared heading text in two previews keeps each local link in its own preview", () => {
+    const Preview = markdownPreviewWidget.read;
+    const value = "[Jump](#shared)\n\n## Shared";
+    const view = render(<><Preview value={value} /><Preview value={value} /></>);
+    const ids = screen.getAllByRole("heading", { name: "Shared" }).map(({ id }) => id);
+    expect(new Set(ids).size).toBe(2);
+    expect(screen.getAllByRole("link", { name: "Jump" }).map((link) => decodeURIComponent(link.getAttribute("href") ?? ""))).toEqual(
+      ids.map((id) => `#${id}`),
+    );
+    view.rerender(<><Preview value={value} /><Preview value={value} /></>);
+    expect(screen.getAllByRole("heading", { name: "Shared" }).map(({ id }) => id)).toEqual(ids);
+  });
+
+  test("a heading slug that begins with the DOM prefix still resolves as an authored fragment", () => {
+    const scroll = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+    const Preview = markdownPreviewWidget.read;
+    render(<WikilinkProvider resolve={() => ({ broken: true })} fragment="markdown-heading-example">
+      <Preview value="## Markdown Heading Example" />
+    </WikilinkProvider>);
+    expect(scroll.mock.contexts).toContain(screen.getByRole("heading", { name: "Markdown Heading Example" }));
   });
 
   test("wikilinks honor authored link boundaries and escaped or synthesized brackets", () => {
