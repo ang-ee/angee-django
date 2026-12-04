@@ -10,6 +10,11 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- Celery workflow delivery and periodic decision reminders are optional integrations.
+  To retain them on an existing Celery host, enable `angee.workflows_celery` and
+  `angee.decisions_celery`. Decision mail enables the reminder addon through its own
+  requirements. See the [deployment steps](docs/stack.md#stack-serve-mode).
+
 - `angee.knowledge_graph_pgvector` retires derived graph storage and extends
   passage and embedding search to Messaging and Parties.
   **Upgrade:** archive the database and copy the native templates for your

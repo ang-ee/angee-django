@@ -1760,6 +1760,11 @@ def test_a_digest_reads_its_questions_labels_contexts_and_askers_in_one_batch_ea
     assert costs[1] == costs[2] == costs[3], costs
 
 
+def test_decision_mail_enables_scheduled_reminders(settings: Any) -> None:
+    assert apps.is_installed("angee.decisions_celery")
+    assert settings.CELERY_BEAT_SCHEDULE["decisions.remind_due"]["task"] == "decisions.remind_due"
+
+
 def test_the_beat_runs_the_digest_task_and_its_timestamp_names_the_day(world: Any, settings: Any) -> None:
     assert settings.CELERY_BEAT_SCHEDULE[MAIL_DIGESTS_TASK]["task"] == mail_digests.name
     ask(world, world.reviewer)

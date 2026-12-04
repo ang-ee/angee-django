@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 import pytest
 from django.apps import apps
 from django.conf import settings
+from rebac import RelationshipTuple, to_object_ref, to_subject_ref, write_relationships
 
 from angee.decisions import tasks as legacy_tasks
 from angee.decisions.contracts import DecisionProposal, DecisionRequest
@@ -19,16 +20,20 @@ Decision = apps.get_model("decisions", "Decision")
 def test_celery_discovers_the_task_and_composes_its_minute_schedule():
     app.autodiscover_tasks(force=True)
     name = "decisions.remind_due"
-    assert legacy_tasks.remind_due._get_current_object() is app.tasks[name]
+    from angee.decisions_celery.tasks import remind_due
+
+    assert legacy_tasks.remind_due is remind_due
+    assert app.tasks[name].name == remind_due.name == name
     assert settings.CELERY_BEAT_SCHEDULE[name] == {"task": name, "schedule": 60.0, "options": {"expires": 60}}
     with pytest.raises(AttributeError):
-        legacy_tasks.unknown_task
+        getattr(legacy_tasks, "unknown_task")
 
 
 @pytest.mark.django_db
 def test_the_periodic_task_runs_the_sweep_at_its_instant():
     requester, reviewer = (create_user(name) for name in ("reminder-requester", "reminder-reviewer"))
     subject = vault_for(requester, name="Catering order")
+    write_relationships([RelationshipTuple(to_object_ref(subject), "viewer", to_subject_ref(reviewer))])
     question = Decision.objects.ask(
         DecisionRequest(
             kind="order_review",
