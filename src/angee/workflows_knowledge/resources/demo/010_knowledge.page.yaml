@@ -1,0 +1,8 @@
+_meta:
+  model: knowledge.Page
+rows:
+  - xref: workflow_examples
+    fields:
+      vault: knowledge.vault_handbook
+      title: Workflow examples
+      created_by: iam.user_admin

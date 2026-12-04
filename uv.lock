@@ -95,6 +95,7 @@ members = [
     "angee-workflows-checklists",
     "angee-workflows-extraction",
     "angee-workflows-integrate",
+    "angee-workflows-knowledge",
     "angee-workflows-messaging",
     "angee-workflows-parties",
     "angee-workflows-posts",
@@ -229,6 +230,7 @@ dependencies = [
     { name = "angee-workflows-checklists" },
     { name = "angee-workflows-extraction" },
     { name = "angee-workflows-integrate" },
+    { name = "angee-workflows-knowledge" },
     { name = "angee-workflows-messaging" },
     { name = "angee-workflows-parties" },
     { name = "angee-workflows-posts" },
@@ -365,6 +367,7 @@ requires-dist = [
     { name = "angee-workflows-checklists", editable = "src/angee/workflows_checklists" },
     { name = "angee-workflows-extraction", editable = "src/angee/workflows_extraction" },
     { name = "angee-workflows-integrate", editable = "src/angee/workflows_integrate" },
+    { name = "angee-workflows-knowledge", editable = "src/angee/workflows_knowledge" },
     { name = "angee-workflows-messaging", editable = "src/angee/workflows_messaging" },
     { name = "angee-workflows-parties", editable = "src/angee/workflows_parties" },
     { name = "angee-workflows-posts", editable = "src/angee/workflows_posts" },
@@ -2393,6 +2396,29 @@ requires-dist = [
     { name = "angee-provenance", editable = "src/angee/provenance" },
     { name = "angee-storage", editable = "src/angee/storage" },
     { name = "angee-workflows", editable = "src/angee/workflows" },
+]
+
+[[package]]
+name = "angee-workflows-knowledge"
+version = "3.0.0"
+source = { editable = "src/angee/workflows_knowledge" }
+dependencies = [
+    { name = "angee-agents" },
+    { name = "angee-agents-runtime-pydantic" },
+    { name = "angee-base" },
+    { name = "angee-knowledge" },
+    { name = "angee-workflows" },
+    { name = "angee-workflows-agents" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "angee-agents", editable = "src/angee/agents" },
+    { name = "angee-agents-runtime-pydantic", editable = "src/angee/agents_runtime_pydantic" },
+    { name = "angee-base", editable = "src/angee/base" },
+    { name = "angee-knowledge", editable = "src/angee/knowledge" },
+    { name = "angee-workflows", editable = "src/angee/workflows" },
+    { name = "angee-workflows-agents", editable = "src/angee/workflows_agents" },
 ]
 
 [[package]]

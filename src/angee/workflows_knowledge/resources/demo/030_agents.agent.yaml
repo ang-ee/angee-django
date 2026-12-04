@@ -1,0 +1,16 @@
+_meta:
+  model: agents.Agent
+rows:
+  - _xref: report_writer
+    fields:
+      name: Report writer
+      owner: iam.user_admin
+      description: Prepares grounded Markdown from a requested knowledge page.
+      instructions: |
+        Follow the requested writing instruction. Search the accessible knowledge
+        base, read the pages you rely on, and return concise grounded Markdown.
+      resource_reader: false
+      runtime_class: pydantic
+      mcp_tools:
+        - agents.tool_search_pages
+        - agents.tool_read_page

@@ -90,6 +90,8 @@ live invalidation and reconnect still refresh relations and permissions. Folders
 use the generated page update. Notes destinations use a public vault ID or a
 canonical resource handle (`vault: { resource: "addon.name.xref" }`), never a
 display name; the Knowledge owner resolves the ledger and rechecks current access.
+Callers that change only a title use `PageManager.rename`, which locks and
+validates the actor-writable page without touching its content.
 Backlinks and Bound to are Related groups using the shared pane rows; Bound to
 uses `RecordReferenceRow` for bounded labels and registered record links.
 
