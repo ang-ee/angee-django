@@ -7,6 +7,7 @@ import pytest
 from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.db import connection
+from django.db.models.functions import Now
 from django.test.utils import CaptureQueriesContext
 from pydantic import BaseModel, TypeAdapter
 from pydantic import ValidationError as PydanticValidationError
@@ -90,6 +91,31 @@ def test_a_map_sends_each_step_row_once_however_many_items_settle(execution, map
     assert set(copies) == set(rows.values_list("pk", flat=True))
     assert copies.pop(rows.get(node_key="items").pk) == 2
     assert set(copies.values()) == {1}, copies
+
+
+@pytest.mark.django_db(transaction=True)
+def test_settling_one_map_item_never_resends_its_overdue_siblings(execution, map_steps, settings):
+    actor, sent = execution
+    settings.ANGEE_WORKFLOW_MAP_CONCURRENCY = 24
+    run, _map = start_map(actor, list(range(25)))
+    first, *siblings = list(body_rows(run))
+    assert len(siblings) == 23
+    oldest = siblings[-1]
+    with system_context(reason="test overdue map deliveries"):
+        StepRun.objects.filter(run=run, node_key="items.body").update(dispatched_at=Now() - timedelta(minutes=2))
+        StepRun.objects.filter(pk=oldest.pk).update(dispatched_at=Now() - timedelta(minutes=3))
+    sent.clear()
+
+    assert runner.execute(first.pk)
+    new = body_rows(run).get(map_index=24)
+    assert [payload["kwargs"]["step_run_id"] for name, payload in sent if name == "workflows.execute"] == [new.pk]
+
+    assert runner.redispatch() == len(siblings)
+    assert [payload["kwargs"]["step_run_id"] for name, payload in sent if name == "workflows.execute"] == [
+        new.pk, oldest.pk, *(step.pk for step in siblings[:-1]),
+    ]
+    assert runner.redispatch() == 0
+    assert StepAttempt.system_queryset().filter(step_run__run=run).count() == 2
 
 
 def test_step_change_concerns_deduplicate_run_evidence_without_loading_the_run(execution, register_step):

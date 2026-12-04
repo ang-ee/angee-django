@@ -53,7 +53,18 @@ def test_ollama_chat_hidden_size_is_not_an_embedding_capability():
     assert discovery["capabilities"] == {}
 
 
-def test_ollama_embedding_uses_openai_path_and_deployment_transport(monkeypatch):
+@pytest.mark.parametrize(
+    "handle,native_handle,input_type,wire_text",
+    [
+        ("ollama/embed:latest", "embed:latest", "query", "prompt"),
+        ("nomic-embed-text", "nomic-embed-text", "document", "search_document: prompt"),
+        ("ollama/nomic-embed-text:latest", "nomic-embed-text:latest", "query", "search_query: prompt"),
+        ("nomic-embed-text-compatible", "nomic-embed-text-compatible", "document", "prompt"),
+    ],
+)
+def test_ollama_embedding_uses_openai_path_and_deployment_transport(
+    monkeypatch, handle, native_handle, input_type, wire_text,
+):
     requests, transports, clients = [], [], []
 
     def respond(request):
@@ -62,7 +73,7 @@ def test_ollama_embedding_uses_openai_path_and_deployment_transport(monkeypatch)
             200,
             json={
                 "object": "list",
-                "model": "embed:latest",
+                "model": native_handle,
                 "data": [
                     {"object": "embedding", "index": 0, "embedding": [0.5, 0.5]},
                 ],
@@ -79,21 +90,30 @@ def test_ollama_embedding_uses_openai_path_and_deployment_transport(monkeypatch)
     monkeypatch.setenv("OLLAMA_BASE_URL", "https://ambient.example.test/v1")
     monkeypatch.setenv("OLLAMA_API_KEY", "ambient-key")
     backend = OllamaInferenceBackend(SimpleNamespace(base_url="", config={}, credential=None))
-    binding = backend.embedding_model("ollama/embed:latest")
+    binding = backend.embedding_model(handle)
 
     async def request():
         async with binding as model:
             assert isinstance(model, OpenAIEmbeddingModel)
             assert model.system == "ollama"
             assert await model.max_input_tokens() is None
-            return await model.embed(["query"], input_type="query")
+            return await model.embed(
+                ["prompt"] if input_type == "document" else "prompt",
+                input_type=input_type,
+                settings={"dimensions": 2},
+            )
 
-    assert async_to_sync(request)().embeddings == [[0.5, 0.5]]
+    result = async_to_sync(request)()
+    assert result.embeddings == [[0.5, 0.5]]
+    assert result.input_type == input_type
     assert transports == [{"trust_env": False, "follow_redirects": False}]
     assert clients[0].is_closed
     assert len(requests) == 1
     assert str(requests[0].url) == "http://localhost:11434/v1/embeddings"
     assert requests[0].headers["authorization"] == "Bearer not-required"
     body = json.loads(requests[0].content)
-    assert body["model"] == "embed:latest"
-    assert body["input"] == ["query"]
+    assert body["model"] == native_handle
+    assert body["input"] == [wire_text]
+    assert body["dimensions"] == 2
+    prefixes = backend.embedding_task_prefixes(handle)
+    assert prefixes.get(input_type, "") + "prompt" == wire_text

@@ -20,7 +20,8 @@ from angee.workflows import models as models_module
 from angee.workflows import runner as runner_module
 from angee.workflows.managers import StepRunQuerySet
 from angee.workflows.runner import runner
-from angee.workflows.states import RunStatus, StepRunStatus
+from angee.workflows.scheduling import ExecutionLimits
+from angee.workflows.states import RunStatus, StepRunStatus, WaitingKind
 from angee.workflows.steps import Retryable, RetryPolicy, StepMode, Superseded
 from angee.workflows.testing.drivers import load_workflow, observe, register_steps, run_until
 from angee.workflows.testing.steps import Echo, document
@@ -449,19 +450,20 @@ def test_operator_cannot_retry_a_routed_failure(execution, register_step):
         StepRun.objects.retry_step(failed, actor=actor)
 
 
-def test_operator_wait_can_retry_even_when_the_node_declares_an_error_edge(execution, settings):
+def test_legacy_delivery_incident_can_retry_even_with_an_error_edge(execution):
     """Infrastructure waits never took the error edge and remain retryable in place."""
     actor, _ = execution
-    settings.ANGEE_WORKFLOW_MAX_DISPATCHES = 1
     workflow = load_workflow({"nodes": {
         "entry": {"step": "echo", "next": {"error": "recover"}},
         "recover": {"step": "echo", "input": {"value": {"value": 1}}},
     }}, key="unrouted_operator_wait", actor=actor)
     run = WorkflowRun.objects.start(workflow, actor=actor)
     row = step_row(run)
-    with system_context(reason="test operator wait after lost delivery"):
-        StepRun.objects.filter(pk=row.pk).update(dispatched_at=Now() - timedelta(seconds=61))
-    assert runner.redispatch() == 1
+    with WorkflowRun.objects.lock_run(run.pk) as locked, system_context(reason="legacy delivery incident"):
+        StepRun.objects.filter(pk=row.pk).to_waiting(
+            kind=WaitingKind.ERROR, reason="Task delivery exhausted its retry allowance.",
+        )
+        runner.advance(locked)
     assert step_row(run).waiting_kind == "error"
 
     ready = StepRun.objects.retry_step(row, actor=actor)
@@ -608,8 +610,8 @@ def test_reaper_retains_missing_implementation_cause_and_requests_operator_help(
     assert retained.status == RunStatus.WAITING and retained.error == ""
 
 
-def test_soft_limit_during_settlement_lock_wait_is_recorded_as_timeout(execution, register_step, monkeypatch):
-    """The soft limit is handled while waiting for the result lock as well as inside the body."""
+def test_explicit_limit_during_io_settlement_lock_wait_is_recorded_as_timeout(execution, register_step, monkeypatch):
+    """A timeout from the supplied limits survives a rollback while waiting for the result lock."""
     actor, _ = execution
     original = StepRunQuerySet.settle
     lock_run = WorkflowRun.objects.lock_run
@@ -632,7 +634,7 @@ def test_soft_limit_during_settlement_lock_wait_is_recorded_as_timeout(execution
     def interrupted_hold(run_id, **kwargs):
         waits.append(run_id)
         if len(waits) == 2:
-            raise SoftTimeLimitExceeded()  # the worker's soft limit fires while waiting for the run lock
+            raise TimeoutError("Interrupted while waiting for the run lock.")
         with lock_run(run_id, **kwargs) as run:
             yield run
 
@@ -642,11 +644,12 @@ def test_soft_limit_during_settlement_lock_wait_is_recorded_as_timeout(execution
     workflow = load_workflow(document("entry"), key="settlement_soft_limit", actor=actor)
     run = WorkflowRun.objects.start(workflow, actor=actor)
 
-    assert runner.execute(step_row(run).pk)
+    limits = ExecutionLimits(timedelta(minutes=10), timedelta(minutes=8), (TimeoutError,))
+    assert runner.execute(step_row(run).pk, limits=limits)
 
     assert bodies == [1] and len(settlements) == 2
     attempt = StepAttempt.system_queryset().get(step_run__run=run)
-    assert attempt.result == "timed_out" and "SoftTimeLimitExceeded" in attempt.stacktrace
+    assert attempt.result == "timed_out" and "TimeoutError" in attempt.stacktrace
     assert step_row(run).status == StepRunStatus.FAILED
 
 

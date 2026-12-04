@@ -346,6 +346,7 @@ export {
   useRouteParam,
   useRouteRecordId,
   useRouteSearch,
+  useRoutedRecordTab,
 } from "./resource/resource-routing";
 export {
   AggregatePanel,

@@ -1,14 +1,14 @@
-"""The graph document, its validation, and database-free execution planning."""
+"""Workflow publication, registered step contracts, and reader projections."""
 
 from __future__ import annotations
 
 import copy
 from collections import Counter
-from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
-from graphlib import CycleError, TopologicalSorter
-from typing import Annotated, Any, ClassVar, Literal, Protocol
+from graphlib import CycleError
+from typing import Annotated, Any, ClassVar, cast
 
 from django.core.exceptions import ImproperlyConfigured, ValidationError
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
@@ -23,12 +23,17 @@ from angee.base.serialization import canonical_json, canonical_json_sha256
 from angee.base.validators import validate, validator
 from angee.provenance.evidence import EvidenceReference
 from angee.workflows.bindings import (
-    ABSENT,
     InputBinding,
     SourceBinding,
     ValueBinding,
-    resolve_bindings,
 )
+from angee.workflows.graph import MAP_BODY_SUFFIX as MAP_BODY_SUFFIX
+from angee.workflows.graph import BodyDeclaration, NodeDeclaration, ReadsAs, WorkflowGraph
+from angee.workflows.graph import PlannedNode as PlannedNode
+from angee.workflows.graph import ResultBinding as ResultBinding
+from angee.workflows.graph import StepRow as StepRow
+from angee.workflows.graph import declared_node_key as declared_node_key
+from angee.workflows.graph import map_body_key as map_body_key
 from angee.workflows.maps import Map
 from angee.workflows.schemas import compose_schema, embed_schema, schema_at, union_schema, unmatched_properties
 from angee.workflows.states import (
@@ -41,11 +46,9 @@ from angee.workflows.states import (
     NodeKey,
     Outcome,
     StepRunStatus,
-    WaitingKind,
 )
 from angee.workflows.steps import EmptyOutput, Step, resolve_step
 
-MAP_BODY_SUFFIX = ".body"
 type Position = tuple[
     Annotated[float, Field(strict=True, allow_inf_nan=False)],
     Annotated[float, Field(strict=True, allow_inf_nan=False)],
@@ -55,16 +58,6 @@ _LAYOUT: TypeAdapter[Layout] = TypeAdapter(Layout)
 """Persisted node positions share one finite, two-coordinate shape."""
 _ACTION: TypeAdapter[NodeKey] = TypeAdapter(NodeKey)
 """Blocked actions use the same stable identifier vocabulary as graph declarations."""
-
-
-def map_body_key(key: str) -> str:
-    """Name the execution row for a map node's declared body."""
-    return key + MAP_BODY_SUFFIX
-
-
-def declared_node_key(key: str) -> str:
-    """Name the declared node a step row executes: a map item's map, else the row's own key."""
-    return key.partition(".")[0]
 
 
 def _has_path(value: Any, path: tuple[str | int, ...]) -> bool:
@@ -259,20 +252,13 @@ class DefinitionInvalid(ValidationError):
         super().__init__(fields)
 
 
-class Body(BaseModel):
-    """A nested step's input and configuration, without graph edges."""
-
-    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-    step: str
-    label: str = ""
-    outcome_labels: dict[str, str] = Field(default_factory=dict)
-    config: dict[str, Any] = Field(default_factory=dict)
-    input: InputBinding | None = None
+class Body(BodyDeclaration):
+    """A declared step and its registered implementation contracts."""
 
     @cached_property
     def implementation(self) -> type[Step[Any, Any, Any]]:
         """Resolve this declaration's implementation once for all its contracts."""
-        return resolve_step(self.step)
+        return resolve_step(self.step, validate_deployment=False)
 
     @cached_property
     def parsed_config(self) -> Any:
@@ -280,17 +266,10 @@ class Body(BaseModel):
         return self.implementation.parse_config(self.config)
 
 
-class Node(Body):
-    """One registered step and its data/control declarations."""
+class Node(Body, NodeDeclaration):
+    """One registered graph step and its optional registered map body."""
 
     body: Body | None = None
-    join: Literal["any", "all"] = "any"
-    next: dict[Outcome, str | list[str]] = Field(default_factory=dict)
-
-    def targets(self, outcome: str) -> list[str]:
-        """Return targets of one outcome, preserving authored fan-out order."""
-        targets = self.next.get(outcome, [])
-        return targets if isinstance(targets, list) else [targets]
 
 
 class ExtensionPoint(BaseModel):
@@ -394,52 +373,6 @@ class PublishedContribution(BaseModel):
     """Authored routes of this fragment's nodes that a splice at one of its points rewrote."""
 
 
-ReadsAs = Literal["success", "neutral", "attention"]
-"""How a reader takes a run that ended with an outcome: done, done with nothing to show, or done and to be looked at."""
-
-
-class ResultBinding(BaseModel):
-    """A producer eligible to supply the terminal run result.
-
-    ``reads_as`` says how a reader takes the run when it ends with this
-    result: ``success`` (the default), ``neutral`` when nothing came of it,
-    ``attention`` when it ended well but leaves something to look at.
-    """
-
-    model_config = ConfigDict(extra="forbid", populate_by_name=True, serialize_by_alias=True)
-    source: str = Field(alias="from")
-    when: list[Outcome] | None = None
-    outcome: Outcome | None = Field(default=None, alias="as")
-    output: InputBinding | None = None
-    reads_as: ReadsAs = Field(default="success", exclude_if=lambda value: value == "success")
-
-    def eligible(self, outcome: str) -> bool:
-        """Require an explicit selection to report a producer's failure."""
-        return outcome != ERROR_OUTCOME if self.when is None else outcome in self.when
-
-
-class StepRow(Protocol):
-    """The minimal persisted facts consulted by graph planning."""
-
-    node_key: str
-    map_index: int
-    status: str
-    outcome: str
-    input: Any
-    waiting_kind: str
-
-
-@dataclass(frozen=True)
-class PlannedNode:
-    """A node whose row should be inserted by the run owner."""
-
-    node_key: str
-    status: Literal["ready", "skipped"]
-    rank: int
-    map_index: int = 0
-    existing: bool = False
-
-
 @dataclass(frozen=True)
 class GraphNode:
     """A published node's reader vocabulary, ports and execution order."""
@@ -469,12 +402,10 @@ class GraphTopology:
     edges: tuple[GraphEdge, ...]
 
 
-class Definition(BaseModel):
-    """The sole declaration shape and graph policy for a workflow document."""
+class Definition(WorkflowGraph[Node]):
+    """The published graph and its registered step and schema contracts."""
 
-    model_config = ConfigDict(extra="forbid", allow_inf_nan=False)
-    nodes: dict[NodeKey, Node] = Field(default_factory=dict)
-    results: list[ResultBinding] = Field(default_factory=list)
+    _graph_error = ValidationError
     outcome_labels: dict[str, str] = Field(default_factory=dict)
     outcome_reads_as: dict[str, ReadsAs] = Field(default_factory=dict, exclude_if=lambda reads: not reads)
     """How a reader takes each run outcome that is not a plain success, frozen at publication."""
@@ -954,6 +885,8 @@ class Definition(BaseModel):
         """Offer one declaration's outcomes and locate its config or outcome refusal."""
         try:
             step = implementation or node.implementation
+            if implementation is None:
+                step.validate_execution_timeout()
         except ImproperlyConfigured as error:
             return {}, [Issue(node=key, path=[*path, "step"], code="unknown_step", message=str(error))]
         fallback = step._with_error_outcome(step.outcomes)
@@ -973,14 +906,8 @@ class Definition(BaseModel):
             return fallback, [Issue(node=key, path=[*path, "step"], code="outcome", message=str(error))]
 
     def node(self, key: str) -> Body:
-        """Return the declaration for one stable node key."""
-        parent, separator, _ = key.partition(".")
-        node = self.nodes[parent]
-        if not separator:
-            return node
-        if key != map_body_key(parent) or node.body is None:
-            raise KeyError(key)
-        return node.body
+        """Return the registered declaration for one stable node key."""
+        return cast(Body, super().node(key))
 
     def declarations(self) -> Iterator[tuple[str, Body, list[str | int]]]:
         """Visit graph nodes and their nested bodies at authored document paths."""
@@ -1051,37 +978,6 @@ class Definition(BaseModel):
         definitions: dict[str, Any] = {}
         return {"type": "array", "items": embed_schema(item, definitions), "$defs": definitions}
 
-    @cached_property
-    def predecessors(self) -> dict[str, dict[str, set[str]]]:
-        """Map each target to source nodes and the outcomes that connect them."""
-        incoming: dict[str, dict[str, set[str]]] = {key: {} for key in self.nodes}
-        for source, node in self.nodes.items():
-            for outcome in node.next:
-                for target in node.targets(outcome):
-                    if target in incoming:
-                        incoming[target].setdefault(source, set()).add(outcome)
-        return incoming
-
-    @cached_property
-    def graph(self) -> dict[str, set[str]]:
-        """Return the dependency graph shared by validation and execution."""
-        return {key: set(self.predecessors[key]) for key in sorted(self.nodes)}
-
-    @cached_property
-    def successors(self) -> dict[str, set[str]]:
-        """Return the reverse adjacency: each node and the targets its outcomes route to."""
-        following: dict[str, set[str]] = {key: set() for key in self.graph}
-        for target, sources in self.graph.items():
-            for source in sources:
-                following[source].add(target)
-        return following
-
-    @cached_property
-    def ranks(self) -> dict[str, int]:
-        """Stable execution ranks, with dependency order owned by graphlib."""
-        graph = {key: sorted(sources) for key, sources in self.graph.items()}
-        return {key: rank for rank, key in enumerate(TopologicalSorter(graph).static_order())}
-
     def plan(self, rows: Any, *, terminal: bool = False) -> dict[str, str]:
         """Linear timeline: executed, current, then post-dominators of all live paths.
 
@@ -1131,18 +1027,6 @@ class Definition(BaseModel):
             if states[key] == "not_run":
                 states[key] = "certain" if key in certain else "optional"
         return states
-
-    @cached_property
-    def entries(self) -> list[str]:
-        """Return nodes with no predecessor, including incomplete drafts."""
-        return [key for key, sources in self.graph.items() if not sources]
-
-    @property
-    def entry(self) -> str:
-        """Derive the unique entry; incomplete drafts have no usable entry."""
-        if len(self.entries) != 1:
-            raise ValidationError("A workflow requires exactly one entry node.")
-        return self.entries[0]
 
     def issues(self, *, subject_model: str | None = None) -> list[Issue]:
         """Return publication issues; only parse/unknown-step issues block drafts."""
@@ -1505,158 +1389,6 @@ class Definition(BaseModel):
             return {None: binding}
         return {field: value for field, value in (binding or {}).items()}
 
-    @staticmethod
-    def _walk(graph: Mapping[str, set[str]], starts: Iterable[str]) -> set[str]:
-        pending = list(starts)
-        reached: set[str] = set()
-        while pending:
-            key = pending.pop()
-            if key not in reached:
-                reached.add(key)
-                pending.extend(graph[key])
-        return reached
-
-    def ancestors(self, key: str) -> set[str]:
-        """Return control ancestors through the shared cycle-tolerant graph walk."""
-        return self._walk(self.graph, self.graph[key])
-
-    def descendants(self, key: str) -> set[str]:
-        """Return ``key`` and every node its routes reach, through the shared graph walk."""
-        return self._walk(self.successors, [key])
-
-    def reprocess_plan[R: StepRow](self, rows: Iterable[R], from_node: str) -> tuple[list[R], list[R]]:
-        """Split a retained run's rows for a reprocess from ``from_node``: what it reuses, and what else reruns.
-
-        The node and every node it reaches run again. Outside that reach a declared
-        node's row is reused when it settled with a routed result (succeeded,
-        skipped, or failed through a declared error route), and a map item only with
-        its reused map. Every other row outside the reach (unsettled, an unrouted
-        failure, an item of a map planned afresh) is returned second: it runs again
-        too, in the new run.
-        """
-        if from_node not in self.nodes:
-            raise ValidationError("A reprocess starts at a declared node.")
-        rows = list(rows)
-        rerun = self.descendants(from_node)
-        settled = {StepRunStatus.SUCCEEDED, StepRunStatus.SKIPPED, StepRunStatus.FAILED}
-        reused_nodes = {
-            row.node_key for row in rows
-            if row.node_key in self.nodes and row.node_key not in rerun
-            and row.status in settled and not self.unrouted_failure([row])
-        }
-        reused: list[R] = []
-        again: list[R] = []
-        for row in rows:
-            node = declared_node_key(row.node_key)
-            if node not in rerun:
-                (reused if node in reused_nodes else again).append(row)
-        return reused, again
-
-    def unrouted_failure(self, rows: Iterable[StepRow]) -> bool:
-        """Whether a failed node has no declared route for its built-in failure."""
-        return any(
-            row.status == StepRunStatus.FAILED and self.retry_allowed(row.node_key)
-            for row in rows
-        )
-
-    def retry_allowed(self, key: str) -> bool:
-        """In-place recovery must not replay a failure already routed through error."""
-        return self.failure_port(key) not in self.nodes[declared_node_key(key)].next
-
-    @staticmethod
-    def failure_port(key: str) -> str:
-        """A map body reports failure through its parent's failed port."""
-        return "failed" if "." in key else ERROR_OUTCOME
-
-    def ready_nodes(self, rows: Iterable[StepRow], *, map_concurrency: int = 10) -> list[PlannedNode]:
-        """Plan missing rows once all sources settle, propagating skips in one pass.
-
-        Incoming edges are grouped by source: two alternative outcomes leading
-        to the same target count as one predecessor for an ``all`` join.
-        Failed ``error`` edges are live, matching the failure-routing contract.
-        """
-        if type(map_concurrency) is not int or map_concurrency < 1:
-            raise ValueError("Map concurrency must be a positive integer.")
-        rows = list(rows)
-        existing = {row.node_key: row for row in rows if row.node_key in self.nodes}
-        incoming = self.predecessors
-        planned: list[PlannedNode] = []
-        skipped: set[str] = set()
-        for key, rank in self.ranks.items():
-            if key in existing:
-                parent = existing[key]
-                if (self.nodes[key].body is not None and parent.status == StepRunStatus.WAITING
-                        and parent.waiting_kind == WaitingKind.MAP):
-                    bodies = {row.map_index: row for row in rows if row.node_key == map_body_key(key)}
-                    total = len(parent.input["items"])
-                    open_count = sum(row.status not in StepRunStatus.terminal_values() for row in bodies.values())
-                    if len(bodies) == total and not open_count:
-                        planned.append(PlannedNode(key, "ready", rank, existing=True))
-                    else:
-                        slots = max(0, map_concurrency - open_count)
-                        for index in range(total):
-                            if not slots:
-                                break
-                            if index not in bodies:
-                                planned.append(PlannedNode(map_body_key(key), "ready", rank, map_index=index))
-                                slots -= 1
-                continue
-            sources = incoming[key]
-            if not sources:
-                planned.append(PlannedNode(key, "ready", rank))
-                continue
-            if any(
-                source not in skipped
-                and (source not in existing or existing[source].status not in StepRunStatus.terminal_values())
-                for source in sources
-            ):
-                continue
-            live = [
-                source not in skipped and self.edge_live(existing[source], outcomes)
-                for source, outcomes in sources.items()
-            ]
-            active = all(live) if self.nodes[key].join == "all" else any(live)
-            status: Literal["ready", "skipped"] = "ready" if active else "skipped"
-            planned.append(PlannedNode(key, status, rank))
-            if not active:
-                skipped.add(key)
-        return planned
-
-    @staticmethod
-    def edge_live(row: StepRow, outcomes: set[str]) -> bool:
-        """Whether a retained settlement took one of the routed outcomes."""
-        return StepRunStatus(row.status).has_outcome and row.outcome in outcomes
-
-    def input_for(self, key: str, run_input: Any, rows: Iterable[Any], *, map_index: int = 0) -> Any:
-        """Bind raw node input; the attempt persists it before typed validation."""
-        rows = list(rows)
-        node = self.node(key)
-        step = self.step(key)
-        outputs = self._outputs(rows)
-        parent, separator, _ = key.partition(".")
-        if separator:
-            outputs[ITEM_SOURCE] = next(row for row in rows if row.node_key == parent).input["items"][map_index]
-        if node.input is not None:
-            value = resolve_bindings(
-                node.input,
-                run_input,
-                outputs,
-                target_schema=step.input_schema(),
-            )
-        elif separator:
-            value = outputs[ITEM_SOURCE]
-        elif key == self.entry:
-            value = self._entry_input(run_input, step)
-        else:
-            source = next(iter(self.predecessors[key]))
-            source_row = next(row for row in rows if row.node_key == source)
-            value = source_row.output
-        if value is ABSENT:
-            raise ValidationError("The bound input source is absent.")
-        if value is None:
-            raise ValidationError("A whole step input cannot be null.")
-        return value
-
     def _consumer_schema(
         self, key: str, path: tuple[str | int, ...], opaque: list[tuple[str | int, ...]] | None,
     ) -> dict[str, Any] | None:
@@ -1783,10 +1515,15 @@ class Definition(BaseModel):
             parent[path[-1]] = None
         return projected
 
-    def _entry_input(self, value: Any, step: type[Step[Any, Any, Any]]) -> Any:
+    def _projected_input_fields(self, key: str) -> Collection[str]:
+        """Resolve the registered input's root properties for a whole projection."""
+        return (schema_at(self.step(key).input_schema(), []) or {}).get("properties", {}).keys()
+
+    def _entry_input(self, value: Any, key: str) -> Any:
+        step = self.step(key)
         if not isinstance(value, dict) or step.input_model is None:
             return value
-        properties = (schema_at(step.input_schema(), []) or {}).get("properties", {})
+        properties = self._projected_input_fields(key)
         additional: set[str | int] = set()
         for binding, expected, _required in self._input_bindings():
             additional.update(binding.path[:1] or (schema_at(expected, []) or {}).get("properties", {}))
@@ -1847,26 +1584,3 @@ class Definition(BaseModel):
                     schema = self.result_schema(result.model_copy(update={"when": [outcome]}))
                     alternatives.setdefault(result.outcome or outcome, []).append(schema)
         return {outcome: union_schema(*choices) for outcome, choices in alternatives.items()}
-
-    def result_for(self, rows: Iterable[Any], run_input: Any) -> tuple[str, Any] | None:
-        """Select the first eligible result in authored document order."""
-        existing = {row.node_key: row for row in rows}
-        outputs = self._outputs(existing.values())
-        for result in self.results:
-            producer = existing.get(result.source)
-            if producer is None or not StepRunStatus(producer.status).has_outcome:
-                continue
-            outcome = producer.outcome
-            if not result.eligible(outcome):
-                continue
-            output = producer.output
-            if result.output is not None:
-                output = resolve_bindings(result.output, run_input, outputs)
-                if output is ABSENT:
-                    raise ValidationError("The bound result source is absent.")
-            return result.outcome or outcome, output
-        return None
-
-    @staticmethod
-    def _outputs(rows: Iterable[Any]) -> dict[str, Any]:
-        return {row.node_key: row.output for row in rows if row.status == StepRunStatus.SUCCEEDED}

@@ -193,3 +193,34 @@ group detaches it, and the next changed text makes a new note. Integrate's
 record conflicts are not used for this: on a pull-only stream a conflict
 resolves only by keeping the source's side, whose re-application would find the
 edit again, and it would mark the person's whole contact failed.
+
+## Import a Markdown directory
+
+Run the importer from the composed host with an active user's login and the
+public ID of an existing vault they can write.
+
+```sh
+python manage.py knowledge_import_markdown /path/to/docs \
+  --vault vlt_example --source runbooks --actor alice
+```
+
+Keep the source name stable across runs. The vault and source name scope each
+relative path's identity. The command reads UTF-8 `.md` files, skips symlinks,
+VCS metadata, binary files and other assets, and creates folders and notes in
+the vault's native hierarchy. Initial titles include the source name and path.
+Subsequent imports retain user changes to titles, locations and other metadata.
+An independently edited body, trashed or deleted page, or a path that switches
+between folder and note is reported as a conflict. Paths missing from the directory stay in the vault.
+
+Matched relative Markdown links and directory wikilinks become native
+Knowledge links with backlinks. Bare wikilinks prefer the current directory,
+then a unique basename in the observed source. Ambiguous or missing wikilinks
+stay visible as literal source text. Code and external destinations are
+preserved. A resolved link to the current page uses a local fragment, or links
+to the top of the page. Links to other Knowledge pages carry a supplied
+fragment in the destination URL.
+
+The command emits a JSON summary with file counts, created folders and notes,
+updated and unchanged bodies, missing paths, unresolved links, unsupported
+source spans, and relative conflict paths. Rerunning after an interrupted import reconciles the same
+records.

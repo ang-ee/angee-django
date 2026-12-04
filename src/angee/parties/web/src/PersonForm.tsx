@@ -5,10 +5,11 @@ import {
 } from "@angee/ui";
 
 import { PersonCirclesList } from "./CircleMembershipList";
-import { IdentityTab } from "./IdentityTab";
+import { partyIdentityTab } from "./IdentityTab";
 import { PartyAddresses } from "./PartyAddresses";
 import { PersonRelationshipsTab } from "./PersonRelationships";
 import { usePartiesT } from "./i18n";
+import { partyNotesGroup } from "./PartyDetailsForm";
 import { useMergeIntoAction } from "./merge-into";
 import { renderPartyUnavailable } from "./PartyRecordRedirect";
 import { usePartyContactActions } from "./party-contact-actions";
@@ -42,7 +43,7 @@ function PersonHandlesTab({ recordId }: Pick<RecordPanelContext, "recordId">): R
 function personTabs(t: ReturnType<typeof usePartiesT>): readonly RecordTabDescriptor[] {
   return [
     { id: "handles", label: t("person.tabs.handles"), render: (context) => <PersonHandlesTab {...context} /> },
-    { id: "identity", label: t("person.tabs.identity"), render: (context) => <IdentityTab {...context} /> },
+    partyIdentityTab(t),
     { id: "circles", label: t("person.tabs.circles"), render: ({ recordId }) => <PersonCirclesList personId={recordId} /> },
     { id: "relationships", label: t("person.tabs.relationships"), render: (context) => <PersonRelationshipsTab {...context} /> },
     { id: "addresses", label: t("person.tabs.addresses"), render: (context) => <PartyAddresses {...context} /> },
@@ -70,9 +71,7 @@ export function personFields(t: ReturnType<typeof usePartiesT>, extraFields: Rea
       <Field name="anniversary" label={t("person.field.anniversary")} />
     </Group>
     {extraFields}
-    <Group label={t("common.notes")} pane="notes" columns={1}>
-      <Field name="notes" widget="textarea" />
-    </Group>
+    {partyNotesGroup(t)}
   </>;
 }
 

@@ -2,8 +2,9 @@ import * as React from "react";
 import { Field, Form, Group, registerForm, containerContents, useContainer, type RecordTabDescriptor, type RegisteredFormProps } from "@angee/ui";
 
 import { usePartiesT } from "./i18n";
+import { partyNotesGroup } from "./PartyDetailsForm";
 import { PartyAddresses } from "./PartyAddresses";
-import { IdentityTab } from "./IdentityTab";
+import { partyIdentityTab } from "./IdentityTab";
 import { usePartyContactActions } from "./party-contact-actions";
 import { renderPartyUnavailable } from "./PartyRecordRedirect";
 
@@ -11,11 +12,7 @@ const MODEL = "parties.Organization";
 
 function organizationTabs(t: ReturnType<typeof usePartiesT>): readonly RecordTabDescriptor[] {
   return [
-    {
-      id: "identity",
-      label: t("organization.tabs.identity"),
-      render: (context) => <IdentityTab {...context} />,
-    },
+    partyIdentityTab(t),
     {
       id: "addresses",
       label: t("organization.tabs.addresses"),
@@ -40,9 +37,7 @@ export function useOrganizationFields(): React.ReactElement {
         <Field name="domain" label={t("organization.field.domain")} />
       </Group>
       {containerContents(extraFields)}
-      <Group label={t("common.notes")} pane="notes" columns={1}>
-        <Field name="notes" widget="textarea" />
-      </Group>
+      {partyNotesGroup(t)}
     </>
   );
 }

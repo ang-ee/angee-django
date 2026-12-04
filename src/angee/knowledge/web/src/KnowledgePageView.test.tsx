@@ -2,11 +2,12 @@
 
 import { useState } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { createMemoryHistory, createRootRoute, createRouter, RouterContextProvider } from "@tanstack/react-router";
+import { createMemoryHistory, createRootRoute, createRoute, createRouter, RouterContextProvider, RouterProvider } from "@tanstack/react-router";
 import { ResourceQuery } from "@angee/metadata";
 import { testDataResource } from "@angee/metadata/testing";
 import type { RefineTestDataProvider } from "@angee/refine/testing";
-import { AppRuntimeProvider, Button, ModalsHost, ToastProvider, defaultWidgets, createRouteHref, type WidgetDefinition } from "@angee/ui";
+import { AppRuntimeProvider, Button, ModalsHost, ToastProvider, defaultWidgets, createRouteHref, useRouteParam, type WidgetDefinition } from "@angee/ui";
+import { InAppLinkProvider, routerNavigator } from "@angee/ui/lib";
 import { containersFromChildren } from "@angee/ui/runtime";
 import { createUiTestProviders } from "@angee/ui/testing";
 import { afterEach, expect, test, vi } from "vitest";
@@ -30,7 +31,7 @@ const resource = testDataResource(PAGE_MODEL, {
   ],
 });
 const { Provider, createClient, clearClients } = createUiTestProviders({ resources: [resource], apiUrl: "test://knowledge-page" });
-afterEach(() => { cleanup(); clearClients(); });
+afterEach(() => { cleanup(); clearClients(); vi.restoreAllMocks(); });
 
 // Keep the real form, RHF, query cache and mutation hooks. Only the widget's text
 // control is simplified; CodeMirror has its own interaction coverage.
@@ -332,5 +333,84 @@ test("wikilinks with headings resolve the page title from the canonical link ind
     wikilinks: [{ title: "Guide", page: "pg_target" }],
   }), markdownPreviewWidget);
   const link = await screen.findByRole("link", { name: "Guide#Heading" });
-  expect(link.getAttribute("href")).toBe("/knowledge/pg_target");
+  expect(link.getAttribute("href")).toBe("/knowledge/pg_target#Heading");
 });
+
+test("imported wikilinks distinguish the title hash from the URL fragment", async () => {
+  await fixture(detail({ markdown: { body: "[Read it](<wikilink:Guide%23One#Chapter%202>)", body_hash: "hash", word_count: 2 },
+    wikilinks: [{ title: "Guide#One", page: "pg_target" }],
+  }), markdownPreviewWidget);
+  const link = await screen.findByRole("link", { name: "Read it" });
+  expect(link.getAttribute("href")).toBe("/knowledge/pg_target#Chapter%202");
+});
+
+test("a cross-page heading link scrolls after the destination read finishes", async () => {
+  const scroll = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+  const source = detail({
+    id: "pg_source", title: "Source",
+    markdown: { body: "[Read setup](<wikilink:Guide#Caf%C3%A9%20Setup>)", body_hash: "source", word_count: 2 },
+    wikilinks: [{ title: "Guide", page: "pg_guide" }],
+  });
+  const destination = detail({
+    markdown: { body: "## Café *Setup*", body_hash: "target", word_count: 2 },
+  });
+  let revealDestination!: () => void;
+  const delayed = new Promise<void>((resolve) => { revealDestination = resolve; });
+  const custom: NonNullable<RefineTestDataProvider["custom"]> = async ({ meta }) => {
+    if (meta?.gqlVariables?.id === source.id) return { data: { pages_by_pk: source } };
+    await delayed;
+    return { data: { pages_by_pk: destination } };
+  };
+  const { router } = renderRoutedKnowledge("/knowledge/pg_source", custom);
+
+  fireEvent.click(await screen.findByRole("link", { name: "Read setup" }));
+  await waitFor(() => expect(router.state.location.pathname).toBe("/knowledge/pg_guide"));
+  expect(screen.queryByRole("heading", { name: "Café Setup" })).toBeNull();
+  revealDestination();
+  const heading = await screen.findByRole("heading", { name: "Café Setup" });
+  expect(heading.id.endsWith(":café-setup")).toBe(true);
+  expect(scroll.mock.contexts).toContain(heading);
+});
+
+test("a copied local heading href resolves after reopening the Knowledge document", async () => {
+  const scroll = vi.spyOn(Element.prototype, "scrollIntoView").mockImplementation(() => {});
+  const page = detail({
+    markdown: { body: "[Jump to setup](#setup)\n\n## Setup", body_hash: "local", word_count: 4 },
+  });
+  const pathname = `/knowledge/${page.id}`;
+  const read: NonNullable<RefineTestDataProvider["custom"]> = async () => ({ data: { pages_by_pk: page } });
+  const first = renderRoutedKnowledge(pathname, read);
+  const copiedHref = (await screen.findByRole("link", { name: "Jump to setup" })).getAttribute("href")!;
+  const firstHeading = screen.getByRole("heading", { name: "Setup" });
+  expect(decodeURIComponent(copiedHref)).toBe(`#${firstHeading.id}`);
+
+  first.unmount();
+  scroll.mockClear();
+  renderRoutedKnowledge(pathname + copiedHref, read);
+  const reopenedHeading = await screen.findByRole("heading", { name: "Setup" });
+  expect(reopenedHeading).not.toBe(firstHeading);
+  expect(reopenedHeading.id).toBe(firstHeading.id);
+  expect(scroll.mock.contexts).toContain(reopenedHeading);
+});
+
+function renderRoutedKnowledge(initialHref: string, custom: NonNullable<RefineTestDataProvider["custom"]>) {
+  const path = "/knowledge/$id";
+  const root = createRootRoute();
+  const page = createRoute({
+    getParentRoute: () => root, path,
+    component: () => <KnowledgePageView pageId={useRouteParam("id") ?? ""} />,
+  });
+  const router = createRouter({
+    routeTree: root.addChildren([page]),
+    history: createMemoryHistory({ initialEntries: [initialHref] }),
+  });
+  const view = render(<Provider dataProvider={{ custom }}>
+    <ModalsHost><ToastProvider><AppRuntimeProvider runtime={{
+      routeHref: createRouteHref([{ name: "knowledge.page", path }]),
+      widgets: { ...defaultWidgets, "markdown.editor": markdownPreviewWidget },
+    }}>
+      <InAppLinkProvider navigate={routerNavigator(router)}><RouterProvider router={router} /></InAppLinkProvider>
+    </AppRuntimeProvider></ToastProvider></ModalsHost>
+  </Provider>);
+  return { ...view, router };
+}

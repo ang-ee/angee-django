@@ -77,6 +77,20 @@ export const KnowledgeVaultForResource = graphql(`
   }
 `);
 
+export const KnowledgeSearchPassages = graphql(`
+  query KnowledgeSearchPassages($query: String!, $vault: ID) {
+    search_passages(query: $query, vault: $vault) {
+      hits {
+        page { id title vault_label }
+        rank
+        heading_path
+        text
+      }
+      failures { backend arm message }
+    }
+  }
+`);
+
 export const KnowledgePages = graphql(`
   query KnowledgePages($limit: Int, $offset: Int, $where: pages_bool_exp, $order: [pages_order_by!]) {
     pages(where: $where, order_by: $order, limit: $limit, offset: $offset) {

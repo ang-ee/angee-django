@@ -43,7 +43,6 @@ from angee.base.signals import publish_change
 from angee.graphql.mixins import ImplementationChoicesMixin
 from angee.graphql.schema import GraphQLSchemas
 from angee.iam.models import ServiceUserMixin
-from angee.jobs.enqueue import enqueue_task
 from angee.provenance.contrib.angee.history import HistoryMixin, ModelHistory
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager
 from angee.provenance.contrib.angee.querysets import AngeeHistoryQuerySet
@@ -63,6 +62,7 @@ from angee.workflows.managers import (
     WorkflowUnscopedManager,
 )
 from angee.workflows.resources import TriggerResource, WorkflowDefinitionResource
+from angee.workflows.scheduling import get_scheduler
 from angee.workflows.signals import notify_run_state_after_commit, run_stopping
 from angee.workflows.states import (
     CANCELED_OUTCOME,
@@ -268,9 +268,12 @@ class Workflow(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, An
                     previous_name = current["name"]
                     self.publication_hold = current["publication_hold"]
                     if self.publication_hold is not None and any(
-                        getattr(self, attname) != current[attname]
-                        for field, attname in (("published", "published_id"), ("key", "key"),
-                                               ("subject_model", "subject_model"))
+                        getattr(self, attname) != retained
+                        for field, attname, retained in (
+                            ("published", "published_id", current["published_id"]),
+                            ("key", "key", current["key"]),
+                            ("subject_model", "subject_model", current["subject_model"]),
+                        )
                         if (attname in self.__dict__ if update_fields is None else
                             field in update_fields or attname in update_fields)
                     ):
@@ -592,7 +595,7 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
                 subject.settle_run(runs.get(pk=self.pk), status)
             if status != RunStatus.CANCELED:
                 transaction.on_commit(lambda: runs.cancel_abandoned(self.pk), robust=True)
-            enqueue_task("workflows.wake_run", kwargs={"run_id": self.pk}, robust=True)
+            get_scheduler().wake_run(self.pk)
         self._publish_update()
         if status != previous_status:
             notify_run_state_after_commit(
@@ -618,7 +621,7 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
         Settlement and planning have their own savepoints, so a bad plan cannot
         poison the transaction that records the failure. A terminal run only keeps
         a preserved IO sibling's late settlement and republishes its evidence; its
-        plan and state stay untouched. Failures propagate to the runner, which
+        plan and state stay untouched. Failures propagate to the executor, which
         classifies them for :meth:`fail_advance`.
         """
         terminal = self.is_terminal
@@ -685,7 +688,7 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
             subject.admit_run(self)
 
     def reopen(self) -> None:
-        """Clear this locked run's terminal facts and readmit its subject; the runner replans it."""
+        """Clear this locked run's terminal facts and readmit its subject; the executor replans it."""
         self.admit_subject()
         self._write_state(status=str(RunStatus.RUNNING), outcome="", output={})
 
@@ -722,10 +725,10 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
         actor = self.require_access("write", actor)
         if actor is None:
             raise PermissionDenied("Deferred cancellation requires an actor.")
-        enqueue_task("workflows.cancel", kwargs={"run_id": self.pk, "actor": str(to_subject_ref(actor))}, robust=True)
+        get_scheduler().cancel(self.pk, str(to_subject_ref(actor)))
 
     def fail_advance(self, step_run: Any, settlement: AttemptRecord | None, failure: AttemptRecord) -> None:
-        """Record an advancement failure the runner classified, each write in its own savepoint.
+        """Record an advancement failure the executor classified, each write in its own savepoint.
 
         A planning failure follows a completed settlement and cannot replace it; a
         settlement that failed still owns its fence and records the failure on its
@@ -1049,6 +1052,7 @@ class StepRun(AngeeDataModel, concrete=True):
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="+",
         help_text="Pending duplicate-effect acknowledgement, transferred to the next committed attempt.",
     )
+    # Transport reservations for the current READY episode, cleared by a claim or hand-back.
     dispatches = models.PositiveIntegerField(default=0)
     deadline_at = models.DateTimeField(null=True, blank=True)
     wake_at = models.DateTimeField(null=True, blank=True)
@@ -1095,19 +1099,6 @@ class StepRun(AngeeDataModel, concrete=True):
         """Make this held waiter ready and drop its watches; its run replans."""
         self.run.step_runs.filter(pk=self.pk).to_ready()
         self.watches.all().delete()
-        return True
-
-    def redispatch(self) -> bool:
-        """Count one tick redelivery of this held ready row.
-
-        Return whether exhausting the delivery allowance parked it for an operator,
-        which replans its run.
-        """
-        rows = self.run.step_runs.filter(pk=self.pk)
-        rows.count_redispatch()
-        if self.dispatches + 1 < settings.ANGEE_WORKFLOW_MAX_DISPATCHES:
-            return False
-        rows.to_waiting(kind=WaitingKind.ERROR, reason="Task delivery exhausted its retry allowance.")
         return True
 
     def reap(self) -> bool:
@@ -1266,13 +1257,18 @@ class StepRun(AngeeDataModel, concrete=True):
         return self.map_rows().with_actor(actor).order_by("map_index")
 
     @property
+    def map_items(self) -> list[Any]:
+        """Return the admitted items of this map, empty before admission."""
+        return self.input["items"] if self.is_map and self.input else []
+
+    @property
     def map_total(self) -> int:
         """Count admitted items for a map, including after its wait has ended."""
         if not self.is_map:
             return 0
         if "_map_total" in self.__dict__:
             return int(self.__dict__["_map_total"])
-        return len(self.input["items"]) if self.input else 0
+        return len(self.map_items)
 
     @classmethod
     def map_total_expression(cls) -> Coalesce:
