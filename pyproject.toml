@@ -417,6 +417,7 @@ ignore_imports = [
   "angee.*.conftest -> angee.*.testing.**",
   "angee.decisions_messaging.tests.test_decisions_messaging -> html5lib",
   "angee.messaging_templates.testing.html -> html5lib",
+  "angee.*.testing -> angee.*.testing",
   "angee.*.testing -> angee.*.testing.**",
   "angee.*.testing.** -> angee.*.testing",
   "angee.*.testing.** -> angee.*.testing.**",
