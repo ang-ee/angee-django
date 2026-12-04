@@ -292,26 +292,32 @@ class MailAudience(models.TextChoices):
         return named, cls(audiences.get("*", cls.DECIDERS))
 
     @classmethod
-    def of(cls, kind: str) -> MailAudience:
-        """The audience the setting gives ``kind``: its own entry, else every other kind's."""
+    def of(cls, kind: str, *, assigned_only: bool = False) -> MailAudience:
+        """Use an addressed question's deciders, else the configured kind audience."""
 
+        if assigned_only:
+            return cls.DECIDERS
         named, others = cls._table()
         return named.get(kind, others)
 
     @classmethod
     def used(cls) -> list[MailAudience]:
-        """The audiences the setting gives some kind, in declaration order; under the default, ``deciders`` alone."""
+        """The kind audiences in declaration order, including deciders for addressed questions."""
 
         named, others = cls._table()
-        return [audience for audience in cls if audience is others or audience in named.values()]
+        used = {cls.DECIDERS, others, *named.values()}
+        return [audience for audience in cls if audience in used]
 
     def kinds(self) -> models.Q:
-        """The decision kinds :meth:`of` gives this audience, as a filter on questions."""
+        """The decisions :meth:`of` gives this audience, as a queryset filter."""
 
         named, others = type(self)._table()
         if others is self:
-            return ~models.Q(kind__in=sorted(kind for kind, audience in named.items() if audience is not self))
-        return models.Q(kind__in=sorted(kind for kind, audience in named.items() if audience is self))
+            kinds = ~models.Q(kind__in=sorted(kind for kind, audience in named.items() if audience is not self))
+        else:
+            kinds = models.Q(kind__in=sorted(kind for kind, audience in named.items() if audience is self))
+        legacy = models.Q(assigned_only=False) & kinds
+        return legacy | models.Q(assigned_only=True) if self is self.DECIDERS else legacy
 
     def people(self, questions: Any) -> dict[Any, list[Any]]:
         """Each of ``questions``' people in this audience, keyed by primary key, from the question's side."""
@@ -1122,7 +1128,7 @@ class DecisionNoticeManager[NoticeT: DecisionNotice](
             notices = self.filter(decision=decision, occasion=occasion)
             mailed = set(notices.standing().values_list("user_id", flat=True))
             failed = dict(notices.failed().values_list("user_id", "message_id"))
-            audience = MailAudience.of(decision.kind)
+            audience = MailAudience.of(decision.kind, assigned_only=decision.assigned_only)
             people = [user for user in audience.people(rows).get(decision.pk, []) if user.pk not in mailed]
         if not people:
             return 0
@@ -1131,7 +1137,7 @@ class DecisionNoticeManager[NoticeT: DecisionNotice](
 
         @sensitive_variables()
         def values_for(user: Any) -> dict[str, Any] | None:
-            row = questions.objects.with_actor(user).open().filter(pk=decision.pk).prefetch_related(
+            row = audience.put_to(questions.objects.filter(pk=decision.pk), user).prefetch_related(
                 *mail_hints(questions, user),
             ).first()
             return None if row is None else {"question": question_values(

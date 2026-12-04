@@ -1,20 +1,24 @@
 // @rebac_package: decisions
 // @rebac_package_version: 0.1.0
-// @rebac_schema_revision: 8
+// @rebac_schema_revision: 9
 
 definition decisions/decision {
     relation assignee: auth/user // rebac:field=assignees
     relation requester: auth/user // rebac:field=requester
     relation person: iam/kind // rebac:const=person
     relation admin: angee/role // rebac:const=admin
+    relation assigned_only_scope: iam/kind // rebac:const={"target_id":"person","filters":{"assigned_only":true}}
     permission create = admin->member
     // Consumers union an outside audience (a represented party's user) into read_granted; read derives from it.
     permission read_granted = assignee + requester + admin->member
     permission read = read_granted
     permission owner_managed = nil
     permission owner_eligible = nil
-    permission eligible = (((assignee - requester) - owner_managed) + owner_eligible) & person->active_actor
-    permission act = eligible + ((admin->member & person->active_actor) - owner_managed)
+    permission assigned_only = assigned_only_scope->active_actor
+    permission eligible_granted = ((assignee - requester) - owner_managed) + owner_eligible
+    permission assigned_eligible = eligible_granted & (assignee - requester) & read & person->active_member
+    permission eligible = ((eligible_granted - assigned_only) + (assigned_eligible & assigned_only)) & person->active_actor
+    permission act = eligible + ((admin->member & person->active_actor) - owner_managed - assigned_only)
     permission write = admin->member
     permission delete = admin->member
 }

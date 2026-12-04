@@ -75,6 +75,7 @@ class Decision(OptimisticLockMixin, AppendOnlyModel, AngeeDataModel, concrete=Tr
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="+",
     )
     assignees = models.ManyToManyField(settings.AUTH_USER_MODEL, related_name="+")
+    assigned_only = models.BooleanField(default=False, editable=False)
     proposal = models.JSONField()
     context = models.JSONField(default=dict)
     verdict = models.JSONField(null=True, blank=True)
@@ -155,6 +156,12 @@ class Decision(OptimisticLockMixin, AppendOnlyModel, AngeeDataModel, concrete=Tr
         it asks.
         """
         request = DecisionRequest.model_validate(request)
+        if self.assigned_only != request.assigned_only:
+            return False
+        if self.assigned_only:
+            requester = actor_user_id(to_subject_ref(request.requester)) if request.requester is not None else None
+            if requester != self.requester_id:
+                return False
         if (self.kind, self.proposal, self.context) != (
             request.kind, request.proposal.model_dump(mode="json"), request.context.model_dump(mode="json"),
         ):
@@ -415,6 +422,7 @@ class Decision(OptimisticLockMixin, AppendOnlyModel, AngeeDataModel, concrete=Tr
                 kind=self.kind,
                 records=records,
                 assignees=tuple(self.assignees.order_by("pk")) if assignees is None else tuple(assignees),
+                assigned_only=self.assigned_only,
                 requester=self.requester,
                 proposal=DecisionProposal.model_validate(self.proposal),
                 context=DecisionContext.model_validate(self.context),
@@ -612,11 +620,13 @@ class Decision(OptimisticLockMixin, AppendOnlyModel, AngeeDataModel, concrete=Tr
         return [reference.model_dump(mode="json") for reference in readable_evidence(known, reader)]
 
     def _participants(self, answering: Any) -> tuple[Any, ...]:
-        """The answerer, then this question's active requester and assignees; read in the verb's system context."""
-        named = {
-            pk for pk in (self.requester_id, *self.assignees.values_list("pk", flat=True))
-            if pk is not None and pk != answering.pk
-        }
+        """Read the answerer, active requester and currently eligible addressed participants."""
+        if self.assigned_only:
+            people = type(self).system_queryset().filter(pk=self.pk).deciders()[self.pk]
+            assignees = (person.pk for person in people)
+        else:
+            assignees = self.assignees.values_list("pk", flat=True)
+        named = {pk for pk in (self.requester_id, *assignees) if pk is not None and pk != answering.pk}
         return (answering, *get_user_model().system_queryset().filter(pk__in=named, is_active=True).order_by("pk"))
 
     def validate_verdict(self, chosen: tuple[Any, ...], *, actor: Any) -> None:
