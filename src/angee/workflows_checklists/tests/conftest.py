@@ -8,13 +8,12 @@ import pytest
 from rebac import RelationshipTuple, system_context, to_object_ref, to_subject_ref, write_relationships
 
 from angee.workflows.testing.drivers import load_workflow
-from angee.workflows_celery.testing.fixtures import capture_tasks as capture_tasks
-from angee.workflows_celery.testing.fixtures import execution as execution
 from angee.workflows_checklists.testing.models import Permit, Survey
 
 pytest_plugins = [
     "angee.provenance.testing.fixtures",
     "angee.workflows.testing.fixtures",
+    "angee.workflows_celery.testing.fixtures",
 ]
 
 DEFINITION = {
@@ -62,5 +61,5 @@ class World:
 
 
 @pytest.fixture
-def world(execution: tuple[Any, list[Any]], django_capture_on_commit_callbacks: Any) -> World:
-    return World(*execution, django_capture_on_commit_callbacks)
+def world(celery_execution: tuple[Any, list[Any]], django_capture_on_commit_callbacks: Any) -> World:
+    return World(*celery_execution, django_capture_on_commit_callbacks)
