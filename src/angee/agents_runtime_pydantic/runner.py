@@ -52,7 +52,6 @@ from angee.agents_runtime_pydantic.acp import (
 from angee.agents_runtime_pydantic.toolsets import toolsets_for_session
 
 MAX_RESTRICTED_HISTORY_BYTES = 40_000
-MAX_RESTRICTED_OUTPUT_TOKENS = 2_048
 MAX_RESTRICTED_REQUEST_BYTES = 72_000
 
 _BINARY_CONTENT_OMITTED = "[Binary tool content omitted from persisted history; use a bounded file handle.]"
@@ -104,15 +103,7 @@ class PydanticAISessionRunner(SessionRunner):
                 return TurnOutcome(kind="failed", error=_DEFERRED_REPLAY_ERROR)
         toolsets = toolsets_for_session(session)
         inference_model = agent.inference_model(model)
-        requested: ModelSettings = {"thinking": False} if bounded else {}
-        model_settings = model.provider.backend.request_settings(requested) if model is not None else None
-        if bounded:
-            model_settings = model_settings or {}
-            model_settings["max_tokens"] = min(
-                model_settings.get("max_tokens") or MAX_RESTRICTED_OUTPUT_TOKENS,
-                model.max_output_tokens or MAX_RESTRICTED_OUTPUT_TOKENS,
-                MAX_RESTRICTED_OUTPUT_TOKENS,
-            )
+        model_settings = agent.runtime_backend.model_settings(model) if model is not None else None
         limits = _usage_limits(bounded=bounded)
         deferred = _deferred_tool_results(deferred_results)
         prompt: str | list[str] | None = None

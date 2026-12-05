@@ -54,6 +54,7 @@ export const enKnowledgeMessages: Record<string, string> = {
   "page.selectDescription": "Choose a page from the tree to read it.",
   "page.notFoundTitle": "Page not found",
   "page.notFoundDescription": "This page is unavailable or you do not have access to it.",
+  "page.copiedFrom": "copied from",
   "newPage.menu": "New",
   "newPage.page": "Page",
   "newPage.folder": "Folder",
