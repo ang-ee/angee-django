@@ -10,6 +10,12 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- `@angee/app`, `@angee/ui`: **A deployment has one remote-image choice for
+  rendered Markdown and mail.** `ANGEE_UI.shell.remoteImages` left unset keeps
+  Markdown loading and mail withholding cross-origin images; `false` withholds
+  both behind one per-document reader action, and `true` loads both from the
+  start. Same-origin images remain local, compact Markdown keeps a silent text
+  placeholder, and the reader action is asked again when the content changes.
 - `angee.knowledge_graph_pgvector` retires derived graph storage and extends
   passage and embedding search to Messaging and Parties.
   **Upgrade:** archive the database and copy the native templates for your
