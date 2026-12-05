@@ -10,6 +10,12 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- `@angee/app`, `@angee/ui`: **A deployment has one remote-image choice for
+  rendered Markdown and mail.** `ANGEE_UI.shell.remoteImages` left unset keeps
+  Markdown loading and mail withholding cross-origin images; `false` withholds
+  both behind one per-document reader action, and `true` loads both from the
+  start. Same-origin images remain local, compact Markdown keeps a silent text
+  placeholder, and the reader action is asked again when the content changes.
 - Celery workflow delivery and periodic decision reminders are optional integrations.
   To retain them on an existing Celery host, enable `angee.workflows_celery` and
   `angee.decisions_celery`. Decision mail enables the reminder addon through its own

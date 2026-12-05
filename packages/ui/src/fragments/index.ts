@@ -85,6 +85,10 @@ export {
   type RecordHeaderStatus,
 } from "./RecordHeader";
 export { RelativeTime, type RelativeTimeProps } from "./RelativeTime";
+export {
+  RemoteImagesBlockedNotice,
+  type RemoteImagesBlockedNoticeProps,
+} from "./RemoteImagesBlockedNotice";
 export { RailPanel, type RailPanelProps } from "./RailPanel";
 export { RecordIssues, type RecordIssue, type RecordIssuesProps } from "./RecordIssues";
 export {
