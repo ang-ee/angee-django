@@ -23,7 +23,8 @@ def settings(namespace: Mapping[str, Any]) -> dict[str, Any]:
             TICK_TASK: {
                 "task": TICK_TASK,
                 "schedule": 15.0,
-                "options": {"expires": 45},
+                "options": {"expires": 45, **({"queue": queue} if (queue := namespace.get("ANGEE_WORKFLOW_QUEUE"))
+                                               else {})},
             },
         },
     }

@@ -25,6 +25,11 @@ DELIVERY_RETURN_WAIT = timedelta(milliseconds=100)
 DELIVERY_BATCH_LIMIT = 1000
 
 
+
+def workflow_queue() -> str | None:
+    """The queue every workflow task goes to, so a busy default queue never holds a run back; none uses the default."""
+    return getattr(settings, "ANGEE_WORKFLOW_QUEUE", None) or None
+
 class CeleryScheduler:
     """Send Celery messages and recover durable READY rows at a bounded rate."""
 
@@ -61,21 +66,18 @@ class CeleryScheduler:
 
     @staticmethod
     def _enqueue_execute(step_run_id: int) -> None:
-        enqueue_task(
-            EXECUTE_TASK, kwargs={"step_run_id": step_run_id},
-            queue=getattr(settings, "ANGEE_WORKFLOW_QUEUE", None) or None, robust=True,
-        )
+        enqueue_task(EXECUTE_TASK, kwargs={"step_run_id": step_run_id}, queue=workflow_queue(), robust=True)
 
     def wake_run(self, run_id: int) -> None:
-        enqueue_task(WAKE_RUN_TASK, kwargs={"run_id": run_id}, robust=True)
+        enqueue_task(WAKE_RUN_TASK, kwargs={"run_id": run_id}, queue=workflow_queue(), robust=True)
 
     def wake_decisions(self, decision_id: int) -> None:
-        enqueue_task(WAKE_DECISIONS_TASK, kwargs={"decision_id": decision_id}, robust=True)
+        enqueue_task(WAKE_DECISIONS_TASK, kwargs={"decision_id": decision_id}, queue=workflow_queue(), robust=True)
 
     def wake_records(self, content_type_id: int, object_id: int) -> None:
         enqueue_task(
             WAKE_RECORDS_TASK, kwargs={"content_type_id": content_type_id, "object_id": object_id},
-            robust=True,
+            queue=workflow_queue(), robust=True,
         )
 
     def cancel(self, run_id: int, actor: str) -> None:
