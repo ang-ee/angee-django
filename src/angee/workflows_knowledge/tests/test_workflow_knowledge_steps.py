@@ -343,7 +343,7 @@ def test_installed_call_grant_lets_a_nonadministrator_reach_no_answer_without_a_
     assert plan.outcome == "no_answer"
     assert plan.notes == [{
         "tone": "warning",
-        "message": "Select an inference model for this agent. The fallback was used.",
+        "message": "Agent is not running — provision it first. The fallback was used.",
     }]
     assert not Page.system_queryset().filter(vault=source_vault, title__startswith="Question:").exists()
 
