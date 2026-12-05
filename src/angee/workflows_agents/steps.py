@@ -1,34 +1,46 @@
 """Queue ACP turns with scoped context, bounded waits and explicit closure; call an agent once."""
 
+import logging
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from time import monotonic
 from typing import Annotated, Any, Self
 
 from django.apps import apps
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import InterfaceError, OperationalError, close_old_connections
 from django.utils import timezone
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, field_validator, model_validator
 from rebac import actor_context, generic_target, to_object_ref
 
+from angee.agents.backends import InferenceBackend, InferenceDiagnostic
 from angee.agents.context import record_view_context
-from angee.agents.models import ACTIVE_TURN_STATUSES, SessionStatus, TurnStatus
+from angee.agents.models import (
+    ACTIVE_TURN_STATUSES,
+    InferenceModelUnavailable,
+    InferenceOutputError,
+    SessionStatus,
+    TurnStatus,
+)
 from angee.agents.protocol import TURN_FAILURE_MESSAGE
 from angee.base.models.identity import public_id_of
 from angee.base.validators import validate
 from angee.jobs.timeouts import task_time_budget
 from angee.workflows.schemas import embed_schema
-from angee.workflows.steps import Done, Fail, Settlement, Step, StepMode
+from angee.workflows.steps import Done, Fail, RetryPolicy, Settlement, Step, StepMode
 from angee.workflows.triggers import TriggerGrantTarget
+
+logger = logging.getLogger(__name__)
 
 QUEUEING_ALLOWANCE = timedelta(minutes=2)
 MAX_PENDING_REDISPATCHES = 2
+AGENT_CALL_CLAIM = timedelta(minutes=10)
+"""The longest claim an agent call takes: a local model may first have to load, or finish the requests before it."""
 SETTLEMENT_ALLOWANCE = timedelta(minutes=2)
 """Time an agent call leaves of its claim, so a late answer can still renew the claim and settle.
 
 Seconds are not enough: a settlement waits for the run's lock on a busy
 database, and an attempt whose claim expires first fails the run instead of
-settling the fallback.
+settling the fallback. A claim shorter than twice this leaves half of itself.
 """
 
 ToolName = Annotated[str, StringConstraints(min_length=1)]
@@ -38,6 +50,11 @@ ToolName = Annotated[str, StringConstraints(min_length=1)]
 def conversation_timeout() -> timedelta:
     """Leave a queue allowance around the runtime's native worker time budget."""
     return task_time_budget() + QUEUEING_ALLOWANCE
+
+
+def agent_call_claim() -> timedelta:
+    """Claim up to ten minutes, strictly inside the worker's time budget, which bounds every IO claim."""
+    return min(AGENT_CALL_CLAIM, task_time_budget() - timedelta(seconds=1))
 
 
 class GroundingPolicy(BaseModel):
@@ -122,7 +139,7 @@ def render_prompt(template: str, *, context: dict[str, str], data: JsonValue) ->
     try:
         return template.format_map(values)
     except (KeyError, AttributeError, IndexError, ValueError, TypeError) as error:
-        raise ValidationError(f"Invalid conversation prompt: {error}") from error
+        raise ValidationError(f"Invalid prompt template: {error}") from error
 
 
 @dataclass(frozen=True)
@@ -286,19 +303,19 @@ class AgentCallConfig(BaseModel):
 
 
 class AgentCall(Step[PromptInput, Any, AgentCallConfig]):
-    """Ask one agent once for an object valid under the configured schema, or settle the fallback.
+    """Ask one agent's model once for an object valid under the configured schema, or settle the fallback.
 
     ``done`` carries the model's answer and ``no_answer`` the configured fallback;
-    both are successful settlements. A caller or publisher without ``call`` on the
-    agent, or a runtime without a one-shot call, fails the step instead.
+    both are successful settlements. Only a caller or publisher without ``call``
+    on the agent fails the step. A second attempt follows a lost worker.
     """
 
     key = "agent_call"
     label = "Call agent"
     mode = StepMode.IO
-    timeout = timedelta(minutes=10)
-    """A local model may first have to load, or to finish the requests queued before this one."""
-    outcomes = {"done": "Answered", "no_answer": "No answer"}
+    timeout = agent_call_claim()
+    retry = RetryPolicy(max_attempts=2)
+    outcomes = {"done": "Answered", "no_answer": "Fallback used"}
     effect_idempotent = True
 
     @classmethod
@@ -316,7 +333,7 @@ class AgentCall(Step[PromptInput, Any, AgentCallConfig]):
         }
 
     def run(self, ctx: Any) -> Done:
-        """Check access as ``start_conversation`` does, then make one request as the agent's principal."""
+        """Check access as ``start_conversation`` does, then ask the agent's model once as the agent."""
         subject = ctx.subject
         if subject is None:
             raise ValidationError("An agent call requires a workflow subject.")
@@ -325,25 +342,55 @@ class AgentCall(Step[PromptInput, Any, AgentCallConfig]):
         ctx.run.version.require_publisher_access((
             TriggerGrantTarget(to_object_ref(agent), "caller", grant_permission="call"),
         ))
-        runner = agent.runtime_backend.call_runner()
-        unavailable = agent.chat_blocker() or (None if agent.model_id else "Select an inference model for this agent.")
-        if unavailable:
-            return self.fallback(ctx, unavailable)
+        if blocker := agent.chat_blocker():
+            return self.fallback(ctx, blocker)
         ctx.heartbeat()
         ctx.begin_effect()
-        deadline = monotonic() + (ctx.step_run.deadline_at - timezone.now() - SETTLEMENT_ALLOWANCE).total_seconds()
-        with actor_context(agent.principal_subject()):
-            outcome = runner.run_call(agent, prompt, output_schema=ctx.config.output, deadline=deadline)
-        # The request may have used the claim up to its allowance: settle on a renewed one.
-        ctx.heartbeat()
-        if outcome.output is None:
-            return self.fallback(ctx, outcome.error)
+        reserve = min(SETTLEMENT_ALLOWANCE, self.timeout / 2)
+        answer, reason = self.ask(
+            agent, prompt, ctx.config.output, (ctx.step_run.deadline_at - timezone.now() - reserve).total_seconds(),
+        )
+        self.renew(ctx)
+        if answer is None:
+            return self.fallback(ctx, reason)
         try:
-            validate(ctx.config.output, outcome.output)
+            validate(ctx.config.output, answer)
         except ValidationError:
             return self.fallback(ctx, "The agent's answer does not match the output schema.")
         ctx.note("The agent answered.")
-        return ctx.done({"output": outcome.output})
+        return ctx.done({"output": answer})
+
+    @staticmethod
+    def ask(agent: Any, prompt: str, schema: dict[str, Any], timeout: float) -> tuple[dict[str, Any] | None, str]:
+        """Return the model's object, or ``None`` with the public reason when the agent could not answer."""
+        failures = agent.model.request_error_types() if agent.model is not None else ()
+        try:
+            with actor_context(agent.principal_subject()):
+                return agent.infer(prompt, output_schema=schema, timeout=timeout).output, ""
+        except InferenceOutputError as error:
+            limited = error.response.finish_reason == "length"
+            return None, (InferenceDiagnostic.OUTPUT_LIMIT if limited else InferenceDiagnostic.INVALID_RESPONSE).message
+        except (PermissionDenied, InferenceModelUnavailable) as error:
+            return None, str(error)
+        except ValueError as error:
+            logger.warning("Agent %s refused its inference configuration: %s", agent.pk, error)
+            return None, "The agent's inference configuration is invalid."
+        except failures as error:
+            return None, InferenceBackend.failure_diagnostic(error).message
+
+    @staticmethod
+    def renew(ctx: Any) -> None:
+        """Renew the claim the request used; on a database failure, settle on what is left of it.
+
+        The renewal is the first statement on a connection the request left idle.
+        A lost fence (``Superseded``) still propagates.
+        """
+        try:
+            ctx.heartbeat()
+        except (OperationalError, InterfaceError):
+            logger.warning("Agent call %s could not renew its claim; settling on the claim left.", ctx.step_run.pk,
+                           exc_info=True)
+            close_old_connections()
 
     @staticmethod
     def fallback(ctx: Any, reason: str) -> Done:
