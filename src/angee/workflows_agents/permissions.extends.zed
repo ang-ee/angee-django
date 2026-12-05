@@ -1,13 +1,12 @@
 // Workflow-owned call authority contributed to the agent definition.
 // @rebac_package: workflows_agents
-// @rebac_schema_revision: 1
+// @rebac_schema_revision: 2
 
-// A workflow named here may call the agent: its principal runs the agent steps
-// (agent_call, start_conversation) without a share of Call to the workflow's
-// user, as a workflow a run continues into admits the continuing workflow's
-// principal (workflows/workflow#continues). Grants resource rows declare it.
+// A workflow named here may call the agent: anyone admitted to start that
+// workflow may run its agent steps without a separate share of Call. Grants
+// resource rows declare the bounded workflow-to-agent authority.
 definition agents/agent {
     relation workflow_caller: workflows/workflow
 
-    permission call = workflow_caller->principal
+    permission call = workflow_caller->start
 }

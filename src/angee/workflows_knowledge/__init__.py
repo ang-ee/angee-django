@@ -1,1 +1,1 @@
-"""Knowledge page adapters for typed workflows."""
+"""Knowledge contribution workflows."""

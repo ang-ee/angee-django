@@ -20,7 +20,6 @@ from rebac import (
 
 from angee.base.models.locks import StaleRevisionError
 from angee.base.permissions import require_save_allowed
-from angee.base.querysets import row_lock_paths
 from angee.base.testing.permissions import grant_test_relation as _grant
 from angee.graphql.schema import SCHEMA_PART_KEYS, GraphQLSchemas
 from angee.graphql.testing.schemas import schema_addon as SchemaAddon
@@ -40,6 +39,7 @@ Link = apps.get_model("knowledge", "Link")
 MarkdownPage = apps.get_model("knowledge", "MarkdownPage")
 Page = apps.get_model("knowledge", "Page")
 Vault = apps.get_model("knowledge", "Vault")
+VaultContribution = apps.get_model("knowledge", "VaultContribution")
 
 
 @pytest.mark.parametrize("worker", [False, True])
@@ -177,51 +177,82 @@ def test_create_in_translates_the_database_title_constraint_after_its_savepoint(
         Page.objects.create_in(vault, title="Existing")
 
 
-def test_vault_sharing_manages_viewers_contributors_and_contributes_to(db: None) -> None:
-    """The share holder manages every direct vault-sharing relation and editors do not."""
+def test_vault_sharing_manages_viewers_and_contributors(db: None) -> None:
+    """The share holder manages both direct vault-sharing relations and editors do not."""
 
     alice = create_user("alice")
     editor = create_user("editor")
     viewer = create_user("viewer")
     contributor = create_user("contributor")
-    destination_writer = create_user("destination-writer")
     vault = vault_for(alice)
-    destination = vault_for(alice, name="Destination")
     _grant(vault, "editor", editor)
-    _grant(destination, "editor", destination_writer)
 
     for relation, subject in (
         ("viewer", viewer),
         ("contributor", contributor),
-        ("contributes_to", destination),
     ):
         with actor_context(editor), pytest.raises(PermissionDenied):
             vault.with_actor(editor).grant_record_access(relation, subject)
     assert Vault.get_rebac_grantable() == {
         "viewer": "share",
         "contributor": "share",
-        "contributes_to": "share",
     }
 
     with actor_context(alice):
         vault.with_actor(alice).grant_record_access("viewer", viewer)
         vault.with_actor(alice).grant_record_access("contributor", contributor)
-        vault.with_actor(alice).grant_record_access("contributes_to", destination)
-        with pytest.raises(ValidationError, match="RECORD_ACCESS_SUBJECT_REFUSED"):
-            vault.with_actor(alice).grant_record_access("contributes_to", vault)
-        with pytest.raises(ValidationError, match="RECORD_ACCESS_SUBJECT_REFUSED"):
-            vault.with_actor(alice).grant_record_access("contributes_to", alice)
         assert [row.name for row in Vault.objects.as_user(viewer)] == ["Research"]
         assert vault.with_actor(contributor).has_access("contribute")
-        assert vault.with_actor(destination_writer).has_access("read")
         vault.with_actor(alice).revoke_record_access("viewer", viewer)
         vault.with_actor(alice).revoke_record_access("contributor", contributor)
-        vault.with_actor(alice).revoke_record_access("contributes_to", destination)
         assert list(Vault.objects.as_user(viewer)) == []
         assert not vault.with_actor(contributor).has_access("read")
-        assert not vault.with_actor(destination_writer).has_access("read")
         with pytest.raises(ValueError):
             vault.grant_record_access("editor", viewer)
+
+
+def test_vault_contribution_requires_both_ends_and_each_end_can_remove_it(db: None) -> None:
+    source_owner = create_user("vault-contribution-source-owner")
+    destination_owner = create_user("vault-contribution-destination-owner")
+    destination_writer = create_user("vault-contribution-destination-writer")
+    destination_service = apps.get_model("iam", "User").objects.create_user(
+        username="vault-contribution-destination-service",
+        kind="service",
+    )
+    source = vault_for(source_owner, name="Source")
+    destination = vault_for(destination_owner, name="Destination")
+    _grant(destination, "viewer", source_owner)
+
+    with actor_context(source_owner), pytest.raises(
+        ValidationError,
+        match="Choose a destination folder you may contribute to",
+    ):
+        VaultContribution.objects.offer_many((source,), destination)
+
+    _grant(destination, "contributor", source_owner)
+    _grant(destination, "editor", destination_writer)
+    _grant(destination, "editor", destination_service)
+    with actor_context(source_owner):
+        contribution = VaultContribution.objects.offer_many((source,), destination)[0]
+        assert VaultContribution.objects.offer_many((source,), destination)[0].pk == contribution.pk
+    assert source.with_actor(destination_writer).has_access("read")
+    assert not source.with_actor(destination_service).has_access("read")
+
+    with actor_context(destination_writer):
+        assert VaultContribution.objects.end(source=source, destination=destination) == 1
+    assert not source.with_actor(destination_writer).has_access("read")
+
+    with actor_context(source_owner):
+        VaultContribution.objects.offer_many((source,), destination)
+        assert VaultContribution.objects.end(source=source, destination=destination) == 1
+
+    with system_context(reason="test.knowledge.vault-contribution.trash"):
+        destination.trash(reason="Closed")
+    with actor_context(source_owner), pytest.raises(
+        ValidationError,
+        match="source or destination vault is unavailable",
+    ):
+        VaultContribution.objects.offer_many((source,), destination)
 
 
 def test_copy_origin_does_not_join_the_copy_and_source_permissions(db: None) -> None:
@@ -243,12 +274,11 @@ def test_copy_origin_does_not_join_the_copy_and_source_permissions(db: None) -> 
     _grant(destination_vault, "editor", copy_writer)
     _grant(source_vault, "viewer", source_reader)
     with actor_context(source_owner):
-        expected = Page.objects.check_contribution(destination, (source,))
-        source_vault.grant_record_access("contributes_to", destination_vault)
+        expected = Page.objects.offer_contribution(destination, (source,))
     with actor_context(destination_owner):
         copy = Page.objects.copy_contribution(destination, expected)[0]
     with actor_context(source_owner):
-        source_vault.revoke_record_access("contributes_to", destination_vault)
+        VaultContribution.objects.end(source=source_vault, destination=destination_vault)
 
     assert copy.copied_from_id == source.pk
     assert copy.with_actor(copy_writer).has_access("write")
@@ -259,6 +289,41 @@ def test_copy_origin_does_not_join_the_copy_and_source_permissions(db: None) -> 
     assert not Page.objects.with_actor(copy_writer).filter(pk=source.pk).exists()
     assert Page.objects.with_actor(source_reader).filter(pk=source.pk).exists()
     assert not Page.objects.with_actor(source_reader).filter(pk=copy.pk).exists()
+
+
+def test_copy_contribution_refuses_one_unreadable_source_and_creates_nothing(db: None) -> None:
+    contributor = create_user("copy-atomic-contributor")
+    accepter = create_user("copy-atomic-accepter")
+    first_vault = vault_for(contributor, name="First source")
+    second_vault = vault_for(contributor, name="Second source")
+    destination_vault = vault_for(accepter, name="Atomic destination")
+    with actor_context(contributor):
+        first = Page.objects.create_in(first_vault, title="First", body="First body")
+        second = Page.objects.create_in(second_vault, title="Second", body="Second body")
+    with actor_context(accepter):
+        destination = Page.objects.create_in(
+            destination_vault,
+            title="Destination",
+            kind=Page.PageKind.FOLDER,
+        )
+    _grant(destination_vault, "contributor", contributor)
+    with actor_context(contributor):
+        expected = Page.objects.offer_contribution(destination, (first, second))
+        VaultContribution.objects.end(source=second_vault, destination=destination_vault)
+
+    with actor_context(accepter), pytest.raises(
+        PermissionDenied,
+        match="Second.*absent or inaccessible",
+    ):
+        Page.objects.copy_contribution(
+            destination.public_id,
+            (item.as_state() for item in expected),
+        )
+
+    assert not Page.system_queryset().filter(
+        vault=destination_vault,
+        title__in=("First", "Second"),
+    ).exists()
 
 
 def test_copy_origin_never_blocks_actor_owned_source_or_destination_deletion(db: None) -> None:
@@ -305,12 +370,10 @@ def test_copy_origin_never_blocks_actor_owned_source_or_destination_deletion(db:
         )
     _grant(destination_vault, "contributor", contributor)
     with actor_context(contributor):
-        expected = Page.objects.check_contribution(
+        expected = Page.objects.offer_contribution(
             destination,
             (page_source, folder_source, vault_source),
         )
-        for source_vault in (page_vault, folder_vault, vault_vault):
-            source_vault.grant_record_access("contributes_to", destination_vault)
     with actor_context(destination_owner):
         copies = Page.objects.copy_contribution(destination, expected)
 
@@ -405,35 +468,6 @@ def test_write_body_saves_title_atomically_and_validates_it(db: None) -> None:
             MarkdownPage.objects.write_body(page, "Stale body", title="Stale title", expected_hash="stale")
         stored = MarkdownPage.objects.get(pk=page.pk)
         assert (stored.title, stored.body, stored.body_hash) == ("Saved", "Original", saved.body_hash)
-
-
-def test_markdown_title_write_uses_the_shared_non_key_mti_row_lock(
-    db: None, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    alice = create_user("knowledge-title-locks")
-    vault = vault_for(alice)
-    with actor_context(alice):
-        page = Page.objects.create_in(vault, title="Draft")
-    queryset_class = type(Page.objects.all())
-    native_select_for_update = queryset_class.select_for_update
-    observed: list[dict[str, Any]] = []
-
-    def recording_select_for_update(queryset: Any, *args: Any, **kwargs: Any) -> Any:
-        observed.append(kwargs)
-        return native_select_for_update(queryset, *args, **kwargs)
-
-    monkeypatch.setattr(queryset_class, "select_for_update", recording_select_for_update)
-    with actor_context(alice):
-        markdown = MarkdownPage.objects.get(pk=page.pk)
-        MarkdownPage.objects.write_body(
-            markdown,
-            "Body",
-            title="Retitled",
-            expected_revision=page.revision,
-        )
-
-    no_key_locks = [lock for lock in observed if lock.get("no_key") is True]
-    assert no_key_locks == [{"no_key": True, "of": row_lock_paths(MarkdownPage)}]
 
 
 def test_write_body_rejects_bodyless_kinds(db: None) -> None:

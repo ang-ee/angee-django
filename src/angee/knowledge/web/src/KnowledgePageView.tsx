@@ -1,7 +1,7 @@
 import type { ComponentType, ReactNode } from "react";
 import { useAuthoredQuery } from "@angee/refine";
 import {
-  Button, EmptyState, ErrorBanner, Field, Form, RecordPager, Skeleton, SkeletonStatus, SkeletonText,
+  Button, EmptyState, ErrorBanner, Field, Form, NavLink, RecordPager, Skeleton, SkeletonStatus, SkeletonText,
   WikilinkProvider, errorMessage, useRouteHref, useUiT, type RecordNavigation,
 } from "@angee/ui";
 import { useContainer } from "@angee/ui/runtime";
@@ -69,6 +69,13 @@ export function KnowledgePageView({ pageId, navigation }: KnowledgePageViewProps
         reload: async () => (await query.refetch()).data?.pages_by_pk ?? null }}
       submit={detail.markdown ? submit : undefined}
       eyebrow={[detail.vault_label, ...detail.ancestors.map((page) => page.title)].filter(Boolean).join(" / ")}
+      contextLine={detail.copied_from ? () => <>
+        {detail.created_by_label ? <>{uiT("form.createdBy")} {detail.created_by_label} · </> : null}
+        {t("page.copiedFrom")} <NavLink
+          href={href("knowledge.page", { id: detail.copied_from!.id })}
+          variant="inline"
+        >{detail.copied_from.title}</NavLink>
+      </> : undefined}
       toolbar={navigation ? <RecordPager navigation={navigation} /> : undefined}
       beforeBody={presentation?.beforeBody}
       recordExtras={() => {

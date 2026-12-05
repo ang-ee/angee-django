@@ -35,6 +35,7 @@ MarkdownPage = apps.get_model("knowledge", "MarkdownPage")
 Page = apps.get_model("knowledge", "Page")
 RecordBinding = apps.get_model("knowledge", "RecordBinding")
 Vault = apps.get_model("knowledge", "Vault")
+VaultContribution = apps.get_model("knowledge", "VaultContribution")
 ThreadAttachment = apps.get_model("messaging", "ThreadAttachment")
 Project = apps.get_model("projects", "Project")
 Task = apps.get_model("projects", "Task")
@@ -184,8 +185,8 @@ def test_vault_roles_and_destination_writer_have_the_declared_contribution_acces
     _grant(destination, "editor", seats["destination-writer"])
     _grant(destination, "editor", seats["destination-service"])
     with actor_context(owner):
-        source.with_actor(owner).grant_record_access("contributes_to", destination)
-        trashed.with_actor(owner).grant_record_access("contributes_to", destination)
+        contribution = VaultContribution.objects.offer_many((source,), destination)[0]
+        trashed_contribution = VaultContribution.objects.offer_many((trashed,), destination)[0]
     with system_context(reason="test.knowledge.contribution.trash"):
         trashed.trash(reason="Withdrawn")
 
@@ -205,6 +206,16 @@ def test_vault_roles_and_destination_writer_have_the_declared_contribution_acces
         (trashed, "write", "owner", "contributor"),
         (trashed_page, "read", "owner", "destination-writer"),
         (trashed_page, "contribute", "", "owner contributor destination-writer"),
+        (contribution, "create", "owner", "destination-writer"),
+        (
+            contribution,
+            "read",
+            "owner editor contributor viewer destination-writer destination-service",
+            "stranger",
+        ),
+        (contribution, "write", "", "owner destination-writer"),
+        (contribution, "delete", "owner destination-writer destination-service", "viewer stranger"),
+        (trashed_contribution, "read", "owner destination-writer destination-service", "stranger"),
     )
     assert_decisions(
         checks=cells,

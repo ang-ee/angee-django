@@ -882,8 +882,8 @@ def test_deletion_preview_counts_fast_deletes(monkeypatch: pytest.MonkeyPatch) -
 
 @pytest.mark.django_db(transaction=True)
 @isolate_apps("django.contrib.auth")
-def test_deletion_preview_hides_rebac_child_leaves_without_read_access() -> None:
-    """Actor-scoped previews do not expose related resource row labels or ids."""
+def test_deletion_preview_does_not_count_rebac_children_without_read_access() -> None:
+    """Actor-scoped previews expose neither identities nor counts for unreadable rows."""
 
     class PreviewScopedParent(models.Model):
         """Parent model targeted by a scoped cascade child."""
@@ -918,31 +918,24 @@ def test_deletion_preview_hides_rebac_child_leaves_without_read_access() -> None
     with model_tables((PreviewScopedParent, PreviewScopedChild)):
         with system_context(reason="test-setup"):
             parent = PreviewScopedParent.objects.create(name="parent")
-            child = PreviewScopedChild.objects.create(parent=parent, name="Hidden child")
+            PreviewScopedChild.objects.create(parent=parent, name="Hidden child")
 
         with actor_context(SubjectRef.of("auth/user", "reader")):
             preview = DeletePreview.from_instance(parent)
 
-        child_group = next(group for group in preview.root.children if group.label == "preview scoped childs")
-        assert child_group.object_label == "1 preview scoped childs"
-        assert child_group.children[0].object_label == "1 more records"
-        assert child_group.children[0].object_id is None
+        assert preview.total_deleted_count == 1
+        assert preview.deleted == [
+            DeletePreviewGroup(label="preview scoped parents", count=1),
+        ]
+        assert preview.root.children == []
 
         assert "Hidden child" not in _tree_object_labels(preview.root)
-        assert str(child.pk) not in _tree_object_ids(child_group)
 
 
 def _tree_object_labels(node: DeletePreviewNode) -> tuple[str, ...]:
     """Return every object label in a preview tree."""
 
     return (node.object_label, *(label for child in node.children for label in _tree_object_labels(child)))
-
-
-def _tree_object_ids(node: DeletePreviewNode) -> tuple[str, ...]:
-    """Return every concrete object id in a preview tree."""
-
-    own = () if node.object_id is None else (node.object_id,)
-    return (*own, *(object_id for child in node.children for object_id in _tree_object_ids(child)))
 
 
 @pytest.mark.django_db

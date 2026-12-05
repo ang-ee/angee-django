@@ -1,0 +1,4 @@
+rows:
+  - resource: workflows_knowledge.knowledge_writer
+    relation: workflow_caller
+    subject: workflows_knowledge.knowledge_research

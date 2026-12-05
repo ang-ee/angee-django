@@ -1,11 +1,11 @@
-"""Thin workflow dispatch to actor-scoped knowledge page owners."""
+"""Thin workflow dispatch to actor-scoped knowledge owners."""
 
 from typing import Annotated, Any, cast
 
 from django.apps import apps
-from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.exceptions import ValidationError
 from django.utils.text import Truncator
-from pydantic import MISSING, BaseModel, ConfigDict, Field, JsonValue
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
 from rebac import actor_context
 
 from angee.base.models.base import record_display_label
@@ -17,18 +17,23 @@ from angee.decisions.contracts import (
     DecisionRecordReference,
     DecisionRequest,
 )
-from angee.knowledge.models import ContributionPageRevision
 from angee.provenance.evidence import FactAuthority
 from angee.workflows.decision_steps import DecisionStep
+from angee.workflows.formatting import render_format_text
 from angee.workflows.maps import MapItem
 from angee.workflows.steps import Settlement, Step, StepMode
-from angee.workflows_agents.steps import ConversationOutput, render_template
 
 PageId = Annotated[
     str,
     Field(min_length=1, json_schema_extra={"relation": {"resource": "knowledge.Page"}}),
 ]
 """A knowledge page's public identity, shared by page-step inputs and outputs."""
+
+VaultId = Annotated[
+    str,
+    Field(min_length=1, json_schema_extra={"relation": {"resource": "knowledge.Vault"}}),
+]
+"""A knowledge vault's public identity."""
 
 DestinationFolderId = Annotated[
     str,
@@ -37,12 +42,15 @@ DestinationFolderId = Annotated[
         json_schema_extra={
             "relation": {
                 "resource": "knowledge.Page",
-                "filters": [{"operator": "eq", "field": "is_trashed", "value": False}],
+                "filters": [
+                    {"operator": "eq", "field": "is_trashed", "value": False},
+                    {"operator": "eq", "field": "kind", "value": "folder"},
+                ],
             }
         },
     ),
 ]
-"""A live contribution destination; the knowledge owner still requires a folder."""
+"""A live folder offered by the contribution destination picker."""
 
 
 def _step_record_label(record: Any, role: str) -> str:
@@ -53,14 +61,34 @@ def _step_record_label(record: Any, role: str) -> str:
     return Truncator(label).chars(field.max_length) if field.max_length is not None else label
 
 
+def _record_vault_contribution(ctx: Any, destination: Any, sources: list[Any]) -> None:
+    """Tell the run reader which standing vault access was established."""
+
+    vault_model = apps.get_model("knowledge", "Vault")
+    destination_vault = ctx.load(
+        vault_model,
+        public_id_for(vault_model, destination.vault_id),
+    )
+    for source in sources:
+        ctx.record(
+            source,
+            _step_record_label(source, "Contributing vault"),
+            operation="changed",
+        )
+        ctx.note(
+            f"People who can write {destination_vault.name!r} can now read and clone all of {source.name!r}."
+        )
+
+
 class ReadPageOutput(BaseModel):
-    """A Markdown page and the folder that contains it."""
+    """A Markdown page and its optional containing folder."""
 
     model_config = ConfigDict(extra="forbid")
     title: str
     body: str
-    folder: PageId
-    folder_title: str
+    vault: VaultId
+    folder: PageId | None
+    folder_title: str | None
 
 
 class ReadPageConfig(BaseModel):
@@ -71,7 +99,7 @@ class ReadPageConfig(BaseModel):
 
 
 class ReadKnowledgePage(Step[None, ReadPageOutput, ReadPageConfig]):
-    """Read the subject Markdown page and its containing folder."""
+    """Read the subject Markdown page and the place beside it where drafts belong."""
 
     key = "knowledge_read_page"
     label = "Read knowledge page"
@@ -80,36 +108,68 @@ class ReadKnowledgePage(Step[None, ReadPageOutput, ReadPageConfig]):
 
     def run(self, ctx: Any) -> Settlement:
         page_model = apps.get_model("knowledge", "Page")
+        vault_model = apps.get_model("knowledge", "Vault")
         page = ctx.subject
         if page is None:
             raise ValidationError("The workflow subject must be a knowledge page.")
         page = page.require_markdown()
-        if page.parent_id is None:
-            raise ValidationError("Put the page in a folder first.")
         if len(page.body) > ctx.config.max_body_length:
             raise ValidationError(
                 f"The page body exceeds the workflow read limit of {ctx.config.max_body_length} characters."
             )
-        folder = ctx.load(page_model, public_id_for(page_model, page.parent_id))
-        if folder.kind != page_model.PageKind.FOLDER:
-            raise ValidationError("Put the page in a folder first.")
-        ctx.record(folder, "Folder")
+        vault = ctx.load(vault_model, public_id_for(vault_model, page.vault_id))
+        folder = None
+        if page.parent_id is not None:
+            folder = ctx.load(page_model, public_id_for(page_model, page.parent_id))
+            if folder.kind != page_model.PageKind.FOLDER:
+                raise ValidationError("A Markdown page's parent must be a folder.")
+            ctx.record(folder, _step_record_label(folder, "Containing folder"))
+        ctx.record(vault, _step_record_label(vault, "Containing vault"))
         return ctx.done(ReadPageOutput(
             title=page.title,
             body=page.body,
-            folder=public_id_of(folder),
-            folder_title=folder.title,
+            vault=public_id_of(vault),
+            folder=None if folder is None else public_id_of(folder),
+            folder_title=None if folder is None else folder.title,
         ))
 
 
-class FilePagesInput(BaseModel):
-    """A folder, ordered item declarations and their mapped agent answers."""
+class FilePageText(BaseModel):
+    """Producer-independent text ready to file as one Markdown page."""
 
     model_config = ConfigDict(extra="forbid")
-    folder: PageId
+    text: str
+
+    @field_validator("text")
+    @classmethod
+    def non_blank(cls, value: str) -> str:
+        """Refuse an empty page without changing authored Markdown whitespace."""
+
+        if not value.strip():
+            raise ValueError("Page text must not be blank.")
+        return value
+
+
+class SelectFilePageText(Step[FilePageText, FilePageText, None]):
+    """Project any producer's successful text to the filing addon's own shape."""
+
+    key = "knowledge_file_page_text"
+    label = "Select page text"
+    mode = StepMode.DATABASE
+
+    def run(self, ctx: Any) -> Settlement:
+        return ctx.done(ctx.input)
+
+
+class FilePagesInput(BaseModel):
+    """A vault, optional folder, ordered declarations and projected page text."""
+
+    model_config = ConfigDict(extra="forbid")
+    vault: VaultId
+    folder: PageId | None = None
     prefix: str
     items: JsonValue
-    answers: list[MapItem[ConversationOutput]]
+    texts: list[MapItem[FilePageText]]
 
 
 class FilePagesConfig(BaseModel):
@@ -120,93 +180,54 @@ class FilePagesConfig(BaseModel):
 
 
 class FilePagesOutput(BaseModel):
-    """The containing folder and newly created pages in input order."""
+    """The containing place and newly created pages in input order."""
 
     model_config = ConfigDict(extra="forbid")
-    folder: PageId
+    vault: VaultId
+    folder: PageId | None
     pages: list[PageId]
 
 
 class FileKnowledgePages(Step[FilePagesInput, FilePagesOutput, FilePagesConfig]):
-    """Validate a complete mapped result, then file one Markdown page per item."""
+    """Render ordered titles, then dispatch one all-or-none Markdown batch."""
 
     key = "knowledge_file_pages"
     label = "File knowledge pages"
     mode = StepMode.DATABASE
 
-    @staticmethod
-    def _item_titles(value: Any) -> list[str]:
-        if not isinstance(value, list):
-            raise ValidationError("Items must be a list of objects with non-blank titles.")
-        titles: list[str] = []
-        for index, item in enumerate(value, start=1):
-            title = item.get("title") if isinstance(item, dict) else None
-            if not isinstance(title, str) or not title.strip():
-                raise ValidationError(f"Item {index} must have a non-blank title.")
-            titles.append(title.strip())
-        return titles
-
-    @classmethod
-    def _completed_answers(
-        cls, items: Any, answers: list[MapItem[ConversationOutput]],
-    ) -> list[tuple[str, str]]:
-        titles = cls._item_titles(items)
-        if len(answers) != len(titles):
-            if len(answers) < len(titles):
-                raise ValidationError(
-                    f"Item {titles[len(answers)]!r} has no answer; item and answer counts must match."
-                )
-            raise ValidationError(
-                f"Item {len(titles) + 1} has no declaration; item and answer counts must match."
-            )
-        completed: list[tuple[str, str]] = []
-        for index, (title, answer) in enumerate(zip(titles, answers, strict=True)):
-            if answer.index != index:
-                raise ValidationError(
-                    f"Item {title!r} has answer index {answer.index}; expected {index}."
-                )
-            if answer.outcome != "done":
-                reason = answer.error if answer.error is not MISSING else f"outcome {answer.outcome}"
-                raise ValidationError(f"Item {title!r} did not finish: {reason}")
-            output = cast(ConversationOutput, answer.output)
-            if not output.text.strip():
-                raise ValidationError(f"Item {title!r} has no non-blank answer text.")
-            completed.append((title, output.text))
-        return completed
-
     def run(self, ctx: Any) -> Settlement:
-        completed = self._completed_answers(ctx.input.items, ctx.input.answers)
         page_model = apps.get_model("knowledge", "Page")
         vault_model = apps.get_model("knowledge", "Vault")
-        title_limit = page_model._meta.get_field("title").max_length
-        prepared: list[tuple[str, str]] = []
-        for number, (item_title, body) in enumerate(completed, start=1):
-            page_title = render_template(
-                ctx.config.title,
-                values={"prefix": ctx.input.prefix, "number": number, "title": item_title},
-            )
-            if not page_title.strip():
-                raise ValidationError(f"Item {number} produced a blank page title.")
-            if title_limit is not None and len(page_title) > title_limit:
-                raise ValidationError(
-                    f"Item {number} produced a page title longer than {title_limit} characters."
-                )
-            prepared.append((page_title, body))
-        folder = ctx.load(page_model, ctx.input.folder, lock=True)
-        if folder.kind != page_model.PageKind.FOLDER:
-            raise ValidationError("Knowledge pages can only be filed in a folder.")
-        vault = ctx.load(vault_model, public_id_for(vault_model, folder.vault_id))
-        created = []
-        for title, body in prepared:
-            page = page_model.objects.create_in(
-                vault,
-                parent=folder,
-                title=title,
-                body=body,
-            )
-            ctx.record(page, "Page", operation="created")
-            created.append(public_id_of(page))
-        return ctx.done(FilePagesOutput(folder=public_id_of(folder), pages=created))
+        vault = ctx.load(vault_model, ctx.input.vault)
+        folder = ctx.load(page_model, ctx.input.folder) if ctx.input.folder is not None else None
+        items = cast(list[dict[str, Any]], ctx.input.items)
+        prepared = []
+        for number, (item, mapped) in enumerate(zip(items, ctx.input.texts), start=1):
+            output = cast(FilePageText, mapped.output)
+            prepared.append((
+                render_format_text(
+                    ctx.config.title,
+                    values={
+                        "prefix": ctx.input.prefix,
+                        "number": number,
+                        "title": str(item["title"]).strip(),
+                    },
+                    label="page title template",
+                ),
+                output.text,
+            ))
+        created = page_model.objects.create_markdown_pages(
+            vault,
+            parent=folder,
+            pages=prepared,
+        )
+        for page in created:
+            ctx.record(page, _step_record_label(page, "Draft page"), operation="created")
+        return ctx.done(FilePagesOutput(
+            vault=public_id_of(vault),
+            folder=None if folder is None else public_id_of(folder),
+            pages=[public_id_of(page) for page in created],
+        ))
 
 
 class ContributePagesInput(BaseModel):
@@ -224,15 +245,8 @@ class CheckContributionInput(BaseModel):
     destination: DestinationFolderId
 
 
-class CheckContributionOutput(BaseModel):
-    """The destination admitted before expensive workflow work begins."""
-
-    model_config = ConfigDict(extra="forbid")
-    destination: DestinationFolderId
-
-
-class CheckKnowledgeContribution(Step[CheckContributionInput, CheckContributionOutput, None]):
-    """Preflight the destination and subject vault through the knowledge owner."""
+class CheckKnowledgeContribution(Step[CheckContributionInput, None, None]):
+    """Offer the subject vault before later workflow work begins."""
 
     key = "knowledge_check_contribution"
     label = "Check knowledge contribution"
@@ -245,13 +259,15 @@ class CheckKnowledgeContribution(Step[CheckContributionInput, CheckContributionO
         subject = ctx.subject
         if subject is None:
             raise ValidationError("The workflow subject must be a knowledge page.")
+        subject = subject.require_markdown()
         destination = ctx.load(page_model, ctx.input.destination)
         source_vault = ctx.load(vault_model, public_id_for(vault_model, subject.vault_id))
-        page_model.objects.check_contribution(
+        page_model.objects.offer_contribution(
             destination,
             contributing_vaults=(source_vault,),
         )
-        return ctx.done(CheckContributionOutput(destination=public_id_of(destination)))
+        _record_vault_contribution(ctx, destination, [source_vault])
+        return ctx.done()
 
 
 class ContributePagesOutput(BaseModel):
@@ -276,61 +292,24 @@ class ContributeKnowledgePages(DecisionStep[ContributePagesInput, ContributePage
         page_model = apps.get_model("knowledge", "Page")
         vault_model = apps.get_model("knowledge", "Vault")
         destination = ctx.load(page_model, ctx.input.destination)
-        destination_vault = ctx.load(vault_model, public_id_for(vault_model, destination.vault_id))
-
         identities = list(ctx.input.pages)
         if not identities:
             subject = ctx.subject
             if subject is None:
                 raise ValidationError("Contribute at least one Markdown page.")
             identities = [public_id_of(subject)]
-        pages = []
-        for identity in identities:
-            pages.append(ctx.load(page_model, identity))
+        pages = [ctx.load(page_model, identity) for identity in identities]
 
-        checked = page_model.objects.check_contribution(destination, pages)
+        offered = page_model.objects.offer_contribution(destination, pages)
         source_vaults = {
-            item.page.vault_id: ctx.load(
-                vault_model,
-                public_id_for(vault_model, item.page.vault_id),
-            )
-            for item in checked
+            item.source_vault: ctx.load(vault_model, item.source_vault)
+            for item in offered
         }
-        # Each grant locks its source vault. Primary-key order is the one lock
-        # order for two simultaneous contributions spanning the same vaults.
-        for source_vault in sorted(source_vaults.values(), key=lambda vault: vault.pk):
-            try:
-                source_vault.with_actor(ctx.actor).grant_record_access(
-                    "contributes_to",
-                    destination_vault,
-                )
-            except PermissionDenied as error:
-                raise ValidationError(
-                    f"Sharing {source_vault.name!r} is required before its pages can be contributed."
-                ) from error
-            ctx.record(
-                source_vault,
-                _step_record_label(source_vault, "Contributing vault"),
-                operation="changed",
-            )
-            ctx.note(
-                f"Active person writers of {destination_vault.name!r} can now read and clone all of "
-                f"{source_vault.name!r}."
-            )
-
+        _record_vault_contribution(ctx, destination, list(source_vaults.values()))
         state = {
             "destination": public_id_of(destination),
-            "pages": [
-                {
-                    "page": public_id_of(page),
-                    "title": page.title,
-                    "revision": page.revision,
-                }
-                for page in (item.page for item in checked)
-            ],
+            "pages": [item.as_state() for item in offered],
         }
-        # Ask records every concern with no authored label. Stage the same
-        # concern first so settlement keeps the destination's role and name.
         ctx.record(destination, _step_record_label(destination, "Destination folder"))
         return ctx.ask(
             DecisionRequest(
@@ -363,7 +342,7 @@ class ContributeKnowledgePages(DecisionStep[ContributePagesInput, ContributePage
                             authority=FactAuthority.SOURCE,
                             evidence=(DecisionRecordReference.of(page),),
                         )
-                        for index, page in enumerate(item.page for item in checked)
+                        for index, page in enumerate(pages)
                     ),
                 ),
             ),
@@ -397,24 +376,10 @@ class ContributeKnowledgePages(DecisionStep[ContributePagesInput, ContributePage
             raise ValidationError("Accepting a contribution requires an active person.")
         page_model = apps.get_model("knowledge", "Page")
         with actor_context(answerer):
-            destination = page_model.objects.from_public_id(ctx.state["destination"])
-            if destination is None:
-                raise PermissionDenied(
-                    "The destination folder is absent or inaccessible to the answerer."
-                )
-            expected_pages = []
-            for expected in ctx.state["pages"]:
-                source = page_model.objects.from_public_id(expected["page"])
-                if source is None:
-                    raise PermissionDenied(
-                        f"Contributed page {expected['title']!r} is absent or inaccessible to the answerer."
-                    )
-                expected_pages.append(ContributionPageRevision(
-                    page=source,
-                    revision=expected["revision"],
-                    title=expected["title"],
-                ))
-            copies = page_model.objects.copy_contribution(destination, expected_pages)
+            copies = page_model.objects.copy_contribution(
+                ctx.state["destination"],
+                ctx.state["pages"],
+            )
 
         ctx.contribution_copies = [public_id_of(copy) for copy in copies]
         readable = {

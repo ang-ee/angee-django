@@ -3,9 +3,9 @@ _meta:
 rows:
   - xref: knowledge_research
     fields:
-      key: knowledge-research
-      name: Research from a knowledge brief
-      description: Plan grounded pages from a brief, draft them beside it, and contribute them to another vault.
+      key: knowledge_research
+      name: Contribute pages from a knowledge brief
+      description: Plan and draft pages, then link the brief's vault to the destination and ask its writers to accept copies.
       subject_model: knowledge.Page
       publish: true
       draft:
@@ -19,24 +19,25 @@ rows:
             next: {done: plan}
 
           plan:
-            step: infer
+            step: agent_call
             input:
               data: {from: read}
             config:
+              agent: workflows_knowledge.knowledge_writer
               prompt_template: >-
-                Plan a concise knowledge research response to this brief. Title:
-                {input[title]}. Brief: {input[body]} Return one to six items,
+                Plan a concise knowledge response to this brief. Title:
+                {input[title]}. Brief: {input[body]} Return up to six items,
                 each with a title and a one-paragraph instruction for its writer.
                 Every instruction must stand alone and repeat all facts from the
                 brief that its writer needs.
-              output_schema:
+              output:
                 type: object
                 additionalProperties: false
                 required: [items]
                 properties:
                   items:
                     type: array
-                    minItems: 1
+                    minItems: 0
                     maxItems: 6
                     items:
                       type: object
@@ -45,34 +46,45 @@ rows:
                       properties:
                         title: {type: string, minLength: 1, maxLength: 80}
                         instruction: {type: string, minLength: 1, maxLength: 600}
+              fallback: {items: []}
             next: {done: write}
 
           write:
             step: map
             input:
-              items: {from: plan, path: [items]}
+              items: {from: plan, path: [output, items]}
             body:
               step: start_conversation
               input:
                 data: {from: item}
                 label: {from: item, path: [title]}
               config:
-                agent: workflows_knowledge.agent_research_writer
+                agent: workflows_knowledge.knowledge_writer
                 prompt_template: >-
                   Write a self-contained knowledge page titled "{input[title]}".
                   {input[instruction]} Find supporting pages with search_pages,
                   read the ones you rely on with read_page, and answer with the
                   page's Markdown only.
                 grounding: {search: [search_pages], fetch: [read_page]}
+            next: {done: texts}
+
+          texts:
+            step: map
+            input:
+              items: {from: write}
+            body:
+              step: knowledge_file_page_text
+              input: {from: item, path: [output], project: true}
             next: {done: draft}
 
           draft:
             step: knowledge_file_pages
             input:
+              vault: {from: read, path: [vault]}
               folder: {from: read, path: [folder]}
               prefix: {from: read, path: [title]}
-              items: {from: plan, path: [items]}
-              answers: {from: write}
+              items: {from: plan, path: [output, items]}
+              texts: {from: texts}
             config:
               title: "{prefix}: {number}. {title}"
             next: {done: contribute}
@@ -84,14 +96,20 @@ rows:
               pages: {from: draft, path: [pages]}
 
         results:
+          - from: plan
+            when: [no_answer]
+            as: no_plan
+            reads_as: neutral
+            output:
+              message: {value: No plan was produced.}
           - {from: contribute, when: [accepted]}
           - {from: contribute, when: [declined], reads_as: neutral}
 
   - xref: knowledge_contribution
     fields:
-      key: knowledge-contribution
+      key: knowledge_contribution
       name: Contribute a knowledge page
-      description: Ask the destination's writers to accept a copy of this page.
+      description: Link this page's vault to a destination and ask its writers to accept a copy.
       subject_model: knowledge.Page
       publish: true
       draft:

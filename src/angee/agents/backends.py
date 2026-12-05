@@ -118,12 +118,6 @@ class TransientInferenceError(Exception):
         super().__init__(message)
         self.diagnostic = diagnostic
 
-    @property
-    def safe_diagnostic(self) -> InferenceDiagnostic:
-        """Return the assigned reader-safe reason, or the generic transient fallback."""
-
-        return self.diagnostic or InferenceDiagnostic.TEMPORARY_FAILURE
-
 
 class InferenceBackend(OAuthConnectIntent, ImplBase):
     """The strategy one inference provider resolves to.

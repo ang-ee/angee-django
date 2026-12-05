@@ -1,15 +1,13 @@
 # The workflows and this agent ship in the install tier; their example brief
-# stays demo-only. This agent intentionally names no owner or model. Agent
-# supports ownerless installation, leaving platform administrators to assign a
-# model, provision it, and grant its derived service user read access to every
-# vault it may search. Where deployment approvals are locked, planning also
-# needs a text model approved for the exact `workflow_inference` role.
+# stays demo-only. This agent intentionally names no owner or model. Platform
+# administrators select its model, provision it, then grant its derived service
+# user read access to every vault its writing conversations may search.
 _meta:
   model: agents.Agent
 rows:
-  - _xref: agent_research_writer
+  - _xref: knowledge_writer
     fields:
-      name: Research writer
+      name: Knowledge writer
       description: Writes grounded standalone knowledge pages from supplied instructions.
       instructions: |
         Follow the supplied writing instruction. Search only the knowledge you

@@ -2306,7 +2306,6 @@ dependencies = [
     { name = "angee-base" },
     { name = "angee-jobs" },
     { name = "angee-workflows" },
-    { name = "pydantic-ai-slim" },
 ]
 
 [package.metadata]
@@ -2315,7 +2314,6 @@ requires-dist = [
     { name = "angee-base", editable = "src/angee/base" },
     { name = "angee-jobs", editable = "src/angee/jobs" },
     { name = "angee-workflows", editable = "src/angee/workflows" },
-    { name = "pydantic-ai-slim", specifier = ">=2.66" },
 ]
 
 [[package]]

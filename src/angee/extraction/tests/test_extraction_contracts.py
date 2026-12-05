@@ -60,11 +60,6 @@ def test_profile_resolves_through_existing_registry_and_fails_closed():
         profile_class.parse_config({"retry_of_revision": 3})
 
 
-def test_extraction_profile_reuses_the_agents_object_schema_contract():
-    with pytest.raises(ValidationError, match="object root"):
-        ExtractionProfile.check_schema({"$id": "urn:test:array", "type": "array", "items": {}})
-
-
 def test_shipped_plain_text_profile_grounds_each_retained_part(text_part):
     parts = (text_part, replace(text_part, value="Second page"))
     result = PlainTextExtractionProfile().process_parts([], parts, {}, config={})

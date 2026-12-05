@@ -10,9 +10,9 @@ from django.core.exceptions import ValidationError
 from jsonpointer import JsonPointer
 from pydantic_ai.messages import BinaryContent, ModelRequest, SystemPromptPart, UserPromptPart
 
-from angee.agents.backends import InferenceDiagnostic
+from angee.agents.backends import InferenceBackend, InferenceDiagnostic
 from angee.agents.backends import TransientInferenceError as TransientInferenceError
-from angee.agents.models import InferenceFailure, classified_inference
+from angee.agents.models import InferenceOutputError
 from angee.extraction.acquisition import ExtractionRequestConfig, PageCarrier
 from angee.extraction.contracts import DocumentPart, MappingResult, PipelineError, RecognitionResult
 
@@ -23,20 +23,29 @@ RETAINED_CARRIER_UNAVAILABLE = "retained_carrier_unavailable"
 
 
 def _request(model: Any, messages: Any, *, stage: str, **kwargs: Any) -> Any:
-    """Translate the agents owner's final diagnostic into extraction evidence."""
+    """Classify only declared agents request failures and retain stable diagnostics."""
     if model is None:
         raise ValidationError("Select an inference model.")
     try:
-        return classified_inference(model, messages, **kwargs)
-    except InferenceFailure as error:
-        diagnostic = error.diagnostic
-        raise PipelineError(
-            diagnostic.message,
-            stage=stage,
-            code="request_failed" if error.request_error else diagnostic.code,
-            usage_delta=error.usage,
-            diagnostic=diagnostic,
-        ) from None
+        result = model.infer(messages, **kwargs)
+    except TransientInferenceError as error:
+        diagnostic = InferenceBackend.failure_diagnostic(error, transient=True)
+        raise TransientInferenceError(diagnostic.message, diagnostic=diagnostic) from None
+    except InferenceOutputError as error:
+        response, usage = error.response, error.usage
+    except model.request_error_types() as error:
+        diagnostic = InferenceBackend.failure_diagnostic(error)
+        raise PipelineError(diagnostic.message, stage=stage, code="request_failed", diagnostic=diagnostic) from None
+    else:
+        response, usage = result.response, result.usage
+        if response.finish_reason != "length":
+            return result
+    diagnostic = (
+        InferenceDiagnostic.OUTPUT_LIMIT if response.finish_reason == "length" else InferenceDiagnostic.INVALID_RESPONSE
+    )
+    raise PipelineError(
+        diagnostic.message, stage=stage, code=diagnostic.code, usage_delta=usage, diagnostic=diagnostic,
+    )
 
 
 def recognize_page(page: PageCarrier, file: Any, model: Any, *, config: ExtractionRequestConfig) -> RecognitionResult:

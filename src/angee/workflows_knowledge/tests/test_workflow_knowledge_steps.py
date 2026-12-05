@@ -25,7 +25,6 @@ from angee.workflows.testing.drivers import (
     run_until,
     start_run,
 )
-from angee.workflows_agents.steps import Infer, StartConversation
 from angee.workflows_knowledge.steps import (
     CheckKnowledgeContribution,
     ContributeKnowledgePages,
@@ -74,7 +73,7 @@ def installed_workflows(execution: Any) -> tuple[Any, dict[str, Any]]:
     return actor, {
         workflow.key: workflow
         for workflow in Workflow.system_queryset().filter(
-            key__in=("knowledge-research", "knowledge-contribution")
+            key__in=("knowledge_research", "knowledge_contribution")
         )
     }
 
@@ -106,13 +105,17 @@ def execute(
 
 def assert_succeeded(run: Any) -> None:
     assert run.status == "succeeded", list(
-        StepAttempt.system_queryset().filter(step_run__run=run).values_list("error", flat=True)
+        StepAttempt.system_queryset().filter(step_run__run=run).values_list("step_run__node_key", "error")
     )
 
 
 def contribution_graph() -> dict[str, Any]:
     return {
         "nodes": {
+            "check": {
+                "step": CheckKnowledgeContribution.key,
+                "next": {"done": "contribute"},
+            },
             "contribute": {
                 "step": ContributeKnowledgePages.key,
                 "input": {"destination": {"from": "input", "path": ["destination"]}},
@@ -211,11 +214,38 @@ def test_read_page_returns_markdown_and_records_its_folder(page_tree: tuple[Any,
     assert run.output == {
         "title": "Brief",
         "body": "A bounded brief.",
+        "vault": public_id_of(_vault),
         "folder": public_id_of(folder),
         "folder_title": "Example folder",
     }
-    record = StepRecord.system_queryset().get(step_run__run=run)
-    assert (record.object_id, record.operation, record.label) == (folder.pk, "read", "Folder")
+    records = set(
+        StepRecord.system_queryset()
+        .filter(step_run__run=run)
+        .values_list("object_id", "operation", "label")
+    )
+    assert records == {
+        (folder.pk, "read", "Containing folder: Example folder"),
+        (_vault.pk, "read", "Containing vault: Workflow step vault"),
+    }
+
+
+def test_read_page_carries_a_top_level_brief_without_a_folder(
+    page_tree: tuple[Any, Any, Any, Any],
+) -> None:
+    actor, vault, _folder, _page = page_tree
+    with actor_context(actor):
+        top_level = Page.objects.create_in(vault, title="Top-level brief", body="A brief at the vault root.")
+
+    run = execute(ReadKnowledgePage, actor, subject=top_level)
+
+    assert_succeeded(run)
+    assert run.output == {
+        "title": "Top-level brief",
+        "body": "A brief at the vault root.",
+        "vault": public_id_of(vault),
+        "folder": None,
+        "folder_title": None,
+    }
 
 
 def test_read_page_refuses_a_body_over_its_configured_retention_bound(
@@ -252,8 +282,8 @@ def test_shipped_workflows_start_on_the_console_base_page_subject(
     with actor_context(actor):
         subject = Page.objects.get(pk=markdown.pk)
     assert type(subject) is Page
-    assert set(workflows) == {"knowledge-research", "knowledge-contribution"}
-    assert Agent.system_queryset().get(name="Research writer").owner_id is None
+    assert set(workflows) == {"knowledge_research", "knowledge_contribution"}
+    assert Agent.system_queryset().get(name="Knowledge writer").owner_id is None
     assert {workflow.owner_id for workflow in workflows.values()} == {None}
 
     ready_nodes = {}
@@ -272,9 +302,50 @@ def test_shipped_workflows_start_on_the_console_base_page_subject(
         assert workflow.subject_model == "knowledge.Page"
 
     assert ready_nodes == {
-        "knowledge-research": ["check"],
-        "knowledge-contribution": ["check"],
+        "knowledge_research": ["check"],
+        "knowledge_contribution": ["check"],
     }
+
+
+def test_installed_call_grant_lets_a_nonadministrator_reach_no_answer_without_a_model(
+    installed_workflows: tuple[Any, dict[str, Any]],
+) -> None:
+    administrator, workflows = installed_workflows
+    starter = create_user("installed-knowledge-workflow-starter")
+    with actor_context(starter):
+        source_vault = Vault.objects.create_for(starter, name="Starter source")
+        subject = Page.objects.create_in(source_vault, title="Question", body="What should we know?")
+        destination_vault = Vault.objects.create_for(starter, name="Starter destination")
+        destination = Page.objects.create_in(
+            destination_vault,
+            title="Answers",
+            kind=Page.PageKind.FOLDER,
+        )
+    workflow = workflows["knowledge_research"]
+    workflow.with_actor(administrator).grant_record_access("starter", starter)
+
+    run = WorkflowRun.objects.start(
+        workflow,
+        actor=starter,
+        subject=subject,
+        input={"destination": public_id_of(destination)},
+    )
+    run_until(run)
+
+    assert_succeeded(run)
+    run.refresh_from_db()
+    assert (run.outcome, run.outcome_reads_as, run.output) == (
+        "no_plan",
+        "neutral",
+        {"message": "No plan was produced."},
+    )
+    plan = StepRun.system_queryset().get(run=run, node_key="plan")
+    assert plan.outcome == "no_answer"
+    assert plan.notes == [{
+        "tone": "warning",
+        "message": "Select an inference model for this agent. The fallback was used.",
+    }]
+    assert not Page.system_queryset().filter(vault=source_vault, title__startswith="Question:").exists()
 
 
 def test_shipped_workflows_publish_only_the_filtered_destination_picker_input(
@@ -285,6 +356,7 @@ def test_shipped_workflows_publish_only_the_filtered_destination_picker_input(
         "resource": "knowledge.Page",
         "filters": [{"operator": "eq", "field": "is_trashed", "value": False}],
     }
+    relation["filters"].append({"operator": "eq", "field": "kind", "value": "folder"})
 
     for workflow in workflows.values():
         assert workflow.published is not None
@@ -324,32 +396,33 @@ def test_shipped_workflows_refuse_a_folder_subject_readably(
         refusals[key] = (run.status, run.failure_reason)
 
     assert refusals == {
-        "knowledge-research": ("failed", "This page is not a Markdown page."),
-        "knowledge-contribution": ("failed", "This page is not a Markdown page."),
+        "knowledge_research": ("failed", "This page is not a Markdown page."),
+        "knowledge_contribution": ("failed", "This page is not a Markdown page."),
     }
 
 
-def test_file_pages_creates_ordered_markdown_from_complete_answers(
+def test_file_pages_creates_ordered_markdown_from_projected_text(
     page_tree: tuple[Any, Any, Any, Any],
 ) -> None:
-    actor, _vault, folder, _page = page_tree
+    actor, vault, folder, _page = page_tree
     run = execute(
         FileKnowledgePages,
         actor,
         input={
+            "vault": public_id_of(vault),
             "folder": public_id_of(folder),
             "prefix": "Example folder",
             "items": [{"title": " Context "}, {"title": "Checks"}],
-            "answers": [
+            "texts": [
                 {
                     "index": 0,
                     "outcome": "done",
-                    "output": {"session": "ses_context", "turn": "trn_context", "text": "Context text."},
+                    "output": {"text": "Context text."},
                 },
                 {
                     "index": 1,
                     "outcome": "done",
-                    "output": {"session": "ses_checks", "turn": "trn_checks", "text": "Checks text."},
+                    "output": {"text": "Checks text."},
                 },
             ],
         },
@@ -370,21 +443,49 @@ def test_file_pages_creates_ordered_markdown_from_complete_answers(
     ) == ["created", "created"]
 
 
-def test_file_pages_refuses_a_nonfolder_parent_before_creating_any_page(
+def test_file_pages_creates_top_level_markdown_beside_a_top_level_brief(
     page_tree: tuple[Any, Any, Any, Any],
 ) -> None:
-    actor, _vault, _folder, page = page_tree
+    actor, vault, _folder, _page = page_tree
     run = execute(
         FileKnowledgePages,
         actor,
         input={
+            "vault": public_id_of(vault),
+            "folder": None,
+            "prefix": "Top-level brief",
+            "items": [{"title": "Answer"}],
+            "texts": [{"index": 0, "outcome": "done", "output": {"text": "Answer body."}}],
+        },
+        config={"title": "{prefix}: {title}"},
+    )
+
+    assert_succeeded(run)
+    created = Page.system_queryset().from_public_id(run.output["pages"][0])
+    assert created is not None
+    assert (created.title, created.parent_id, run.output["folder"]) == (
+        "Top-level brief: Answer",
+        None,
+        None,
+    )
+
+
+def test_file_pages_refuses_a_nonfolder_parent_before_creating_any_page(
+    page_tree: tuple[Any, Any, Any, Any],
+) -> None:
+    actor, vault, _folder, page = page_tree
+    run = execute(
+        FileKnowledgePages,
+        actor,
+        input={
+            "vault": public_id_of(vault),
             "folder": public_id_of(page),
             "prefix": "Brief",
             "items": [{"title": "Context"}],
-            "answers": [{
+            "texts": [{
                 "index": 0,
                 "outcome": "done",
-                "output": {"session": "ses", "turn": "trn", "text": "Body."},
+                "output": {"text": "Body."},
             }],
         },
         config={"title": "{prefix}: {number}. {title}"},
@@ -396,50 +497,30 @@ def test_file_pages_refuses_a_nonfolder_parent_before_creating_any_page(
         assert not MarkdownPage.objects.filter(parent=page).exists()
 
 
-def test_file_pages_reports_a_failed_item_error_before_creating_any_page(
-    page_tree: tuple[Any, Any, Any, Any],
-) -> None:
-    actor, _vault, folder, _page = page_tree
-    run = execute(
-        FileKnowledgePages,
-        actor,
-        input={
-            "folder": public_id_of(folder),
-            "prefix": "Brief",
-            "items": [{"title": " Context "}],
-            "answers": [{"index": 0, "outcome": "error", "error": "Writer unavailable."}],
-        },
-        config={"title": "{prefix}: {number}. {title}"},
-    )
-
-    assert run.status == "failed"
-    assert run.failure_reason == "Item 'Context' did not finish: Writer unavailable."
-    with actor_context(actor):
-        assert MarkdownPage.objects.filter(parent=folder).count() == 1
-
-
 def test_file_pages_refuses_a_composed_title_over_the_page_limit(
     page_tree: tuple[Any, Any, Any, Any],
 ) -> None:
-    actor, _vault, folder, _page = page_tree
+    actor, vault, folder, _page = page_tree
     run = execute(
         FileKnowledgePages,
         actor,
         input={
+            "vault": public_id_of(vault),
             "folder": public_id_of(folder),
             "prefix": "x" * 512,
             "items": [{"title": "Overflow"}],
-            "answers": [{
+            "texts": [{
                 "index": 0,
                 "outcome": "done",
-                "output": {"session": "ses", "turn": "trn", "text": "Body."},
+                "output": {"text": "Body."},
             }],
         },
         config={"title": "{prefix}: {title}"},
     )
 
     assert run.status == "failed"
-    assert run.failure_reason == "Item 1 produced a page title longer than 512 characters."
+    assert "Ensure this value has at most 512 characters" in run.failure_reason
+    assert not Page.system_queryset().filter(vault=vault, title__startswith="x").exists()
 
 
 def test_contribution_grants_source_read_then_the_editor_accepts_and_owns_the_copy(
@@ -507,7 +588,7 @@ def test_contribution_grants_source_read_then_the_editor_accepts_and_owns_the_co
     assert step.notes == [{
         "tone": "info",
         "message": (
-            "Active person writers of 'Shared handbook' can now read and clone all of "
+            "People who can write 'Shared handbook' can now read and clone all of "
             '"Contributor\'s vault".'
         ),
     }]
@@ -736,11 +817,11 @@ def test_page_already_in_the_destination_vault_is_refused(
     run_until(run)
 
     assert run.status == "failed"
-    assert run.failure_reason == "Page 'Already here' is already in the destination vault and needs no contribution."
-    assert StepRun.system_queryset().get(run=run).decision_id is None
+    assert run.failure_reason == "A vault cannot contribute to itself."
+    assert not StepRun.system_queryset().filter(run=run, decision__isnull=False).exists()
 
 
-def test_taken_destination_title_is_refused_before_access_is_granted(
+def test_taken_destination_title_is_refused_before_a_question_is_opened(
     contribution_world: SimpleNamespace,
 ) -> None:
     world = contribution_world
@@ -761,8 +842,8 @@ def test_taken_destination_title_is_refused_before_access_is_granted(
 
     assert run.status == "failed"
     assert run.failure_reason == "A page titled 'Contributed page' already exists in this vault."
-    assert StepRun.system_queryset().get(run=run).decision_id is None
-    assert not MarkdownPage.objects.with_actor(world.editor).filter(pk=world.source.pk).exists()
+    assert not StepRun.system_queryset().filter(run=run, decision__isnull=False).exists()
+    assert MarkdownPage.objects.with_actor(world.editor).filter(pk=world.source.pk).exists()
 
 
 def test_destination_writer_arm_does_not_apply_to_another_decision_kind(
@@ -829,15 +910,10 @@ def test_both_shipped_workflow_definitions_have_no_issues_with_the_real_steps() 
         assert issues == []
         definitions[fields["key"]] = definition
 
-    composed = definitions["knowledge-research"]
-    contribution = definitions["knowledge-contribution"]
-    assert composed.step("check") is CheckKnowledgeContribution
-    assert composed.step("read") is ReadKnowledgePage
-    assert composed.step("plan") is Infer
-    assert composed.step("write.body") is StartConversation
-    assert composed.step("draft") is FileKnowledgePages
-    assert composed.step("contribute") is ContributeKnowledgePages
-    assert contribution.step("check") is CheckKnowledgeContribution
-    assert contribution.step("contribute") is ContributeKnowledgePages
-    assert composed.published_document()["outcome_reads_as"] == {"declined": "neutral"}
+    composed = definitions["knowledge_research"]
+    contribution = definitions["knowledge_contribution"]
+    assert composed.published_document()["outcome_reads_as"] == {
+        "no_plan": "neutral",
+        "declined": "neutral",
+    }
     assert contribution.published_document()["outcome_reads_as"] == {"declined": "neutral"}

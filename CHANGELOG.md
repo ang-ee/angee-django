@@ -10,6 +10,20 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- `angee.knowledge`, `angee.workflows_knowledge`: vaults gain the direct
+  `contributor` role and `contribute` permission. A two-ended
+  `VaultContribution` edge now owns standing source-vault access for active
+  person writers of a destination; source sharers and destination writers can
+  end it. `PageManager.offer_contribution`,
+  `PageManager.copy_contribution`, and `create_markdown_pages` own the
+  all-or-none contribution and filing writes. Accepted copies retain their
+  nullable, actor-scoped `Page.copied_from` source. The new workflow adapter
+  installs `knowledge_research`, `knowledge_contribution`, Knowledge writer,
+  and the steps that read, file, offer and accept pages. Planning uses one
+  `agent_call`: it does not retry; `no_answer` records its reason and ends
+  the run neutrally without writing pages. **Upgrade:** generate and apply the
+  host migration for `VaultContribution` and `Page.copied_from`, then sync
+  permissions for the contributor role, contribution edge and decision arm.
 - Celery workflow delivery and periodic decision reminders are optional integrations.
   To retain them on an existing Celery host, enable `angee.workflows_celery` and
   `angee.decisions_celery`. Decision mail enables the reminder addon through its own
