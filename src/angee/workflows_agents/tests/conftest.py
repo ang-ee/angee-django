@@ -1,4 +1,4 @@
-"""Load workflow execution fixtures for the addon host."""
+"""Load the support plugins for this addon test host."""
 
 pytest_plugins = [
     "angee.provenance.testing.fixtures",

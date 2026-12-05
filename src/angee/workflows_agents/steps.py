@@ -1,24 +1,29 @@
-"""Run one-shot inference and queue ACP turns within workflow boundaries."""
+"""Run one-shot inference, queue bounded ACP turns with scoped context, and call an agent once."""
 
+import logging
 from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
-from typing import Annotated, Any, cast
+from typing import Annotated, Any, Self, cast
 
 from django.apps import apps
-from django.core.exceptions import ValidationError
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, field_validator
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import InterfaceError, OperationalError, close_old_connections
+from django.utils import timezone
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, field_validator, model_validator
 from pydantic_ai.messages import ModelRequest, UserPromptPart
 from rebac import actor_context, generic_target, to_object_ref
 
-from angee.agents.backends import InferenceDiagnostic, TransientInferenceError
+from angee.agents.backends import InferenceBackend, InferenceDiagnostic, TransientInferenceError
 from angee.agents.context import record_view_context
 from angee.agents.models import (
     ACTIVE_TURN_STATUSES,
     TEXT_INFERENCE_MODEL_USES,
     InferenceFailure,
+    InferenceModelUnavailable,
     InferenceModelUse,
+    InferenceOutputError,
     SessionStatus,
     TurnStatus,
     check_inference_output_schema,
@@ -29,13 +34,25 @@ from angee.agents.protocol import TURN_FAILURE_MESSAGE
 from angee.base.models.identity import public_id_of
 from angee.base.validators import validate
 from angee.jobs.timeouts import task_time_budget
-from angee.workflows.steps import Fail, Retryable, RetryPolicy, Settlement, Step, StepMode
+from angee.workflows.schemas import embed_schema
+from angee.workflows.steps import Done, Fail, Retryable, RetryPolicy, Settlement, Step, StepMode
 from angee.workflows.triggers import TriggerGrantTarget
+
+logger = logging.getLogger(__name__)
 
 QUEUEING_ALLOWANCE = timedelta(minutes=2)
 MAX_PENDING_REDISPATCHES = 2
 INFER_REQUEST_TIMEOUT_SECONDS = 240
 """Keep the provider request inside the IO step's five-minute claim."""
+AGENT_CALL_CLAIM = timedelta(minutes=10)
+"""The longest claim an agent call takes: a local model may first have to load, or finish the requests before it."""
+SETTLEMENT_ALLOWANCE = timedelta(minutes=2)
+"""Time an agent call leaves of its claim, so a late answer can still renew the claim and settle.
+
+Seconds are not enough: a settlement waits for the run's lock on a busy
+database, and an attempt whose claim expires first fails the run instead of
+settling the fallback. A claim shorter than twice this leaves half of itself.
+"""
 
 ToolName = Annotated[str, StringConstraints(min_length=1)]
 """A tool's name as the agent calls it and its saved calls carry it in ``title``."""
@@ -54,6 +71,11 @@ class WorkflowInferenceRole(StrEnum):
 def conversation_timeout() -> timedelta:
     """Leave a queue allowance around the runtime's native worker time budget."""
     return task_time_budget() + QUEUEING_ALLOWANCE
+
+
+def agent_call_claim() -> timedelta:
+    """Claim up to ten minutes, strictly inside the worker's time budget, which bounds every IO claim."""
+    return min(AGENT_CALL_CLAIM, task_time_budget() - timedelta(seconds=1))
 
 
 class GroundingPolicy(BaseModel):
@@ -94,14 +116,19 @@ class StartConversationConfig(BaseModel):
     grounding: GroundingPolicy = Field(default_factory=GroundingPolicy)
 
 
-class ConversationInput(BaseModel):
-    """The engine binds data; an explicit session continues the same subject."""
+class PromptInput(BaseModel):
+    """JSON the engine binds; the prompt template reads it as ``input``."""
 
     model_config = ConfigDict(extra="forbid")
+    data: JsonValue = Field(default_factory=dict)
+
+
+class ConversationInput(PromptInput):
+    """The engine binds data; an explicit session continues the same subject."""
+
     session: str | None = Field(
         default=None, min_length=1, json_schema_extra={"relation": {"resource": "agents.AgentSession"}},
     )
-    data: JsonValue = Field(default_factory=dict)
     label: JsonValue = None
 
 
@@ -160,7 +187,7 @@ def render_template(template: str, *, values: dict[str, Any]) -> str:
     try:
         return template.format_map(values)
     except (KeyError, AttributeError, IndexError, ValueError, TypeError) as error:
-        raise ValidationError(f"Invalid template: {error}") from error
+        raise ValidationError(f"Invalid prompt template: {error}") from error
 
 
 def render_prompt(template: str, *, context: dict[str, str] | None, data: Any) -> str:
@@ -362,3 +389,132 @@ class CloseConversation(Step[ConversationOutput, ConversationOutput, None]):
         turn.session.close(actor=ctx.actor)
         ctx.record(turn.session, "Closed conversation", operation="changed")
         return ctx.done(ctx.input)
+
+
+class AgentCallConfig(BaseModel):
+    """Select an agent, plain format text, the object schema of its answer and the answer used without one."""
+
+    model_config = ConfigDict(extra="forbid")
+    agent: str = Field(min_length=1, json_schema_extra={"relation": {"resource": "agents.Agent"}})
+    prompt_template: str = Field(min_length=1)
+    output: dict[str, Any]
+    fallback: dict[str, Any]
+
+    @field_validator("output")
+    @classmethod
+    def object_schema(cls, schema: dict[str, Any]) -> dict[str, Any]:
+        """Require a checked JSON schema of type object that the step's output schema can embed."""
+        if schema.get("type") != "object":
+            raise ValueError("The output schema must have type object.")
+        try:
+            embed_schema(schema, {})
+        except ValidationError as error:
+            raise ValueError("; ".join(error.messages)) from None
+        return schema
+
+    @model_validator(mode="after")
+    def fallback_under_output(self) -> Self:
+        """Refuse, at publication, a fallback the output schema does not accept."""
+        try:
+            validate(self.output, self.fallback)
+        except ValidationError as error:
+            reasons = "; ".join(error.messages)
+            raise ValueError(f"The fallback is not valid under the output schema: {reasons}") from None
+        return self
+
+
+class AgentCall(Step[PromptInput, Any, AgentCallConfig]):
+    """Ask one agent's model once for an object valid under the configured schema, or settle the fallback.
+
+    ``done`` carries the model's answer and ``no_answer`` the configured fallback;
+    both are successful settlements. Only a caller or publisher without ``call``
+    on the agent fails the step. A second attempt follows a lost worker.
+    """
+
+    key = "agent_call"
+    label = "Call agent"
+    mode = StepMode.IO
+    timeout = agent_call_claim()
+    retry = RetryPolicy(max_attempts=2)
+    outcomes = {"done": "Answered", "no_answer": "Fallback used"}
+    effect_idempotent = True
+
+    @classmethod
+    def output_schema(cls, *, config: Any = None, outcomes: set[str] | None = None) -> dict[str, Any]:
+        """Nest the configured schema under ``output`` so publication checks later bindings against it."""
+        if config is None:
+            return {}
+        definitions: dict[str, Any] = {}
+        return {
+            "type": "object",
+            "properties": {"output": embed_schema(config.output, definitions)},
+            "required": ["output"],
+            "additionalProperties": False,
+            "$defs": definitions,
+        }
+
+    def run(self, ctx: Any) -> Done:
+        """Check access as ``start_conversation`` does, then ask the agent's model once as the agent."""
+        subject = ctx.subject
+        if subject is None:
+            raise ValidationError("An agent call requires a workflow subject.")
+        prompt = render_prompt(ctx.config.prompt_template, context=record_view_context(subject), data=ctx.input.data)
+        agent = ctx.load(apps.get_model("agents", "Agent"), ctx.config.agent, permission="call")
+        ctx.run.version.require_publisher_access((
+            TriggerGrantTarget(to_object_ref(agent), "caller", grant_permission="call"),
+        ))
+        if blocker := agent.chat_blocker():
+            return self.fallback(ctx, blocker)
+        ctx.heartbeat()
+        ctx.begin_effect()
+        reserve = min(SETTLEMENT_ALLOWANCE, self.timeout / 2)
+        answer, reason = self.ask(
+            agent, prompt, ctx.config.output, (ctx.step_run.deadline_at - timezone.now() - reserve).total_seconds(),
+        )
+        self.renew(ctx)
+        if answer is None:
+            return self.fallback(ctx, reason)
+        try:
+            validate(ctx.config.output, answer)
+        except ValidationError:
+            return self.fallback(ctx, "The agent's answer does not match the output schema.")
+        ctx.note("The agent answered.")
+        return ctx.done({"output": answer})
+
+    @staticmethod
+    def ask(agent: Any, prompt: str, schema: dict[str, Any], timeout: float) -> tuple[dict[str, Any] | None, str]:
+        """Return the model's object, or ``None`` with the public reason when the agent could not answer."""
+        failures = agent.model.request_error_types() if agent.model is not None else ()
+        try:
+            with actor_context(agent.principal_subject()):
+                return agent.infer(prompt, output_schema=schema, timeout=timeout).output, ""
+        except InferenceOutputError as error:
+            limited = error.response.finish_reason == "length"
+            return None, (InferenceDiagnostic.OUTPUT_LIMIT if limited else InferenceDiagnostic.INVALID_RESPONSE).message
+        except (PermissionDenied, InferenceModelUnavailable) as error:
+            return None, str(error)
+        except ValueError as error:
+            logger.warning("Agent %s refused its inference configuration: %s", agent.pk, error)
+            return None, "The agent's inference configuration is invalid."
+        except failures as error:
+            return None, InferenceBackend.failure_diagnostic(error).message
+
+    @staticmethod
+    def renew(ctx: Any) -> None:
+        """Renew the claim the request used; on a database failure, settle on what is left of it.
+
+        The renewal is the first statement on a connection the request left idle.
+        A lost fence (``Superseded``) still propagates.
+        """
+        try:
+            ctx.heartbeat()
+        except (OperationalError, InterfaceError):
+            logger.warning("Agent call %s could not renew its claim; settling on the claim left.", ctx.step_run.pk,
+                           exc_info=True)
+            close_old_connections()
+
+    @staticmethod
+    def fallback(ctx: Any, reason: str) -> Done:
+        """Settle the configured fallback, noting why the model's answer is not used."""
+        ctx.note(f"{reason} The fallback was used.", tone="warning")
+        return ctx.done({"output": ctx.config.fallback}, outcome="no_answer")

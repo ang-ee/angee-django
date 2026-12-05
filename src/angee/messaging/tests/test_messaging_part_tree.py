@@ -292,6 +292,28 @@ def test_attach_file_appends_one_part_per_file_and_returns_it_again(
     assert attached.created_by_id == message.created_by_id
 
 
+def test_body_text_parts_add_quoted_text_in_reading_order_only_on_request(db: None) -> None:
+    del db
+    with system_context(reason="test.messaging.quoted_body_text"), mute_changes():
+        message = Message.objects.create()
+        root = Part.objects.create(message=message, type="multipart/mixed")
+        parts = [
+            Part.objects.create(
+                message=message, parent=root, position=position, type="text/plain", role=role,
+                fragment=Fragment.objects.upsert(text=text),
+            )
+            for position, (role, text) in enumerate((
+                (Part.PartRole.BODY, "Reply"),
+                (Part.PartRole.QUOTED, "Quoted"),
+                (Part.PartRole.SIGNATURE, "Signature"),
+                (Part.PartRole.BODY, "After"),
+            ))
+        ]
+    reply, quoted, _signature, after = parts
+    assert Part.objects.body_text_parts(message) == (reply, after)
+    assert Part.objects.body_text_parts(message, quoted=True) == (reply, quoted, after)
+
+
 def test_plain_body_expression_matches_message_reader_across_orphans_cycles_and_roles(db):
     with system_context(reason="test.messaging.body_projection"), mute_changes():
         message = Message.objects.create()
