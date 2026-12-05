@@ -143,9 +143,10 @@ test("an accepted copy links its readable source in the byline", async () => {
   await fixture(detail({ copied_from: { id: "pg_source", title: "Source page" } }));
 
   const source = await screen.findByRole("link", { name: "Source page" });
-  expect(source).toHaveAttribute("href", "/knowledge/pg_source");
-  expect(screen.getByText(/created by Author/)).toBeInTheDocument();
-  expect(screen.getByText(/copied from/)).toBeInTheDocument();
+  expect(source.getAttribute("href")).toBe("/knowledge/pg_source");
+  // getByText throws when the text is absent.
+  screen.getByText(/created by Author/);
+  screen.getByText(/copied from/);
 });
 
 test("native form saves title and body together and advances the hash for the next save", async () => {
