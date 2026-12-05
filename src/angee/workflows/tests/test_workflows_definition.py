@@ -13,8 +13,10 @@ from angee.base.implementations import ImplBase
 from angee.base.validators import validator
 from angee.workflows.bindings import SourceBinding
 from angee.workflows.definition import Definition
+from angee.workflows.scheduling import ExecutionLimits
 from angee.workflows.states import ERROR_OUTCOME, WaitingKind
 from angee.workflows.steps import Step, StepMode, Wait, resolve_step
+from angee.workflows.testing.scheduling import FakeScheduler
 
 Workflow = apps.get_model("workflows", "Workflow")
 
@@ -633,7 +635,7 @@ def test_resolve_step_rejects_timeouts_that_would_disable_postgresql_limit(regis
     assert resolve_step("echo") is OneMillisecond
 
 
-def test_publication_validates_execution_timeout_after_step_resolution(register_step, settings):
+def test_publication_validates_execution_timeout_after_step_resolution(register_step, monkeypatch):
     """Caching the registered class leaves deployment validation at publication."""
 
     class SlowIO(Echo):
@@ -641,8 +643,7 @@ def test_publication_validates_execution_timeout_after_step_resolution(register_
         timeout = timedelta(seconds=30)
 
     register_step(SlowIO)
-    settings.CELERY_TASK_SOFT_TIME_LIMIT = 45
-    settings.CELERY_TASK_TIME_LIMIT = 60
+    monkeypatch.setattr(FakeScheduler, "limits", ExecutionLimits(timedelta(seconds=60), timedelta(seconds=15)))
     definition = graph({"start": {}})
 
     assert definition.step("start") is SlowIO

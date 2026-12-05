@@ -45,6 +45,7 @@ export {
 export {
   AppRuntimeProvider,
   useAppRuntime,
+  useRuntimeRemoteImages,
   useWidget,
   useDashboardRegistry,
   useFormOverride,

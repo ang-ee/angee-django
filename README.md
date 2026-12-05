@@ -19,7 +19,9 @@ on the [Angee platform](https://angee.ai).**
 Public [feed streams and held replies](src/angee/posts/README.md) compose
 [integration discovery](src/angee/integrate/README.md),
 [delivery settlement](src/angee/messaging/README.md) and
-[workflow conversations](src/angee/workflows_posts/README.md).
+[workflow conversations](src/angee/workflows_posts/README.md). Generic
+[knowledge contribution workflows](src/angee/workflows_knowledge/README.md) compose the
+same engine with actor-scoped page owners.
 
 > **Public alpha / active refactor.** Angee is being opened while major addon,
 > API, and UI surfaces are still moving. Use it for exploration and feedback,

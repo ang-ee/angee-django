@@ -14,9 +14,11 @@ from rebac import system_context
 from angee.base.signals import change_published
 from angee.workflows.managers import StepRunQuerySet, WorkflowRunQuerySet
 from angee.workflows.runner import runner
+from angee.workflows.scheduling import ExecutionLimits
 from angee.workflows.states import RunStatus, StepRunStatus
 from angee.workflows.steps import Retryable, RetryPolicy, Step, StepMode, Superseded
 from angee.workflows.testing.drivers import load_workflow, observe
+from angee.workflows.testing.scheduling import FakeScheduler
 from angee.workflows.testing.steps import Echo, document
 
 StepAttempt = apps.get_model("workflows", "StepAttempt")
@@ -499,11 +501,10 @@ def test_cancel_authorizes_once_before_acquiring_the_run_lock(execution, monkeyp
 
 
 @pytest.mark.django_db(transaction=True)
-def test_heartbeat_preserves_the_absolute_worker_settlement_window(execution, register_step, settings):
+def test_heartbeat_preserves_the_absolute_worker_settlement_window(execution, register_step, monkeypatch):
     """A heartbeat keeps the original claim cap after attempt metadata changes."""
     actor, _ = execution
-    settings.CELERY_TASK_SOFT_TIME_LIMIT = 120
-    settings.CELERY_TASK_TIME_LIMIT = 180
+    monkeypatch.setattr(FakeScheduler, "limits", ExecutionLimits(timedelta(seconds=180), timedelta(seconds=90)))
 
     class BoundedHeartbeat(Echo):
         mode = StepMode.IO

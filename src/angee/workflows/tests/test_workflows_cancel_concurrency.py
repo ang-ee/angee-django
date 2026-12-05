@@ -8,9 +8,8 @@ from django.apps import apps
 from django.db import connection
 
 from angee.base.testing.locks import submit, wait_for_lock
-from angee.workflows import tasks
 from angee.workflows.runner import runner
-from angee.workflows.testing.drivers import load_workflow
+from angee.workflows.testing.drivers import load_workflow, replay_cancel
 from angee.workflows.testing.steps import Echo, document
 from angee.workflows.tests.test_workflows_cancel import cancellations
 
@@ -74,7 +73,7 @@ def test_cross_run_cancellation_releases_the_caller_before_locking_the_target(ex
             delivered = cancellations(sent)
             assert len(delivered) == (0 if case == "caller_rollback" else 1)
             if delivered:
-                cancel_worker, pid = submit(pool, lambda: tasks.cancel(**delivered[0]))
+                cancel_worker, pid = submit(pool, lambda: replay_cancel(*delivered[0]))
                 wait_for_lock(pid, cancel_worker)
         finally:
             release_caller.set()
@@ -95,6 +94,6 @@ def test_cross_run_cancellation_releases_the_caller_before_locking_the_target(ex
         assert not StepAttempt.system_queryset().filter(step_run=successor).exists()
     if delivered:
         terminal = (target.status, target.outcome, target.output, target.finished_at)
-        tasks.cancel(**delivered[0])
+        replay_cancel(*delivered[0])
         target.refresh_from_db()
         assert (target.status, target.outcome, target.output, target.finished_at) == terminal

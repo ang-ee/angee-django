@@ -127,12 +127,13 @@ def refresh_record(record: ChecklistRunSubject) -> bool:
     """Leave one run open at the record's current token, for the items without a current result.
 
     A record with no run to end or start is found so in one statement, before
-    any lock is taken. Refreshes of one record run one at a time. A run still
-    open at another token is cancelled first, whatever it is doing, which
-    withdraws its questions; one that is busy, or holds an answer its step has
-    not applied yet, is left alone and :class:`ChecklistRunBusy` is raised once
-    the rest is done, so the task tries again. Everything acts as the check
-    workflow's principal.
+    any lock is taken. Refreshes of one record run one at a time. On an
+    offered record within the principal's reach, an earlier run keeps its
+    open question while a run at the current token is open or being started.
+    If a run due for cancellation is busy or holds an answer its step has
+    yet to apply, refresh leaves it open and raises :class:`ChecklistRunBusy`
+    after the rest of the refresh. Everything acts as the check workflow's
+    principal.
 
     Returns false for a record that has a run to end or start and is outside
     the principal's reach: the checklist owner says it may not read the

@@ -14,8 +14,8 @@ import { AgentChooser, useAgentChooserFocus } from "./AgentChooser";
 import { KeptAliveAgents, useOpenedAgents } from "./useOpenedAgents";
 import { useChatAgents } from "./useChatAgents";
 
-// The chat surface is the addon's heaviest tree (assistant-ui + streamdown /
-// react-markdown). It's referenced eagerly here — the drawer contribution is
+// The chat surface is the addon's heaviest tree (assistant-ui + streamdown).
+// It's referenced eagerly here — the drawer contribution is
 // registered at boot — so lazy-mount it through the shared `LazyBoundary`, the way
 // the spotlight and lazy widgets do, keeping streamdown out of the boot bundle and
 // in its own chunk loaded only when the user opens the agents drawer.

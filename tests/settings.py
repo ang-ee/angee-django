@@ -44,6 +44,7 @@ INSTALLED_APPS = [
     "angee.dashboards",
     "angee.agents",
     "angee.workflows",
+    "angee.workflows_celery",
     "angee.decisions",
     "angee.extraction",
     "angee.knowledge",

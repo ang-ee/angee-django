@@ -1,0 +1,50 @@
+"""Mapped conversation row-label contract."""
+
+from typing import Any
+
+import pytest
+from django.apps import apps
+
+from angee.workflows.runner import runner
+from angee.workflows.testing.drivers import load_workflow, run_until
+
+StepRun = apps.get_model("workflows", "StepRun")
+WorkflowRun = apps.get_model("workflows", "WorkflowRun")
+
+pytestmark = pytest.mark.django_db(transaction=True)
+
+
+def test_mapped_conversation_label_is_bound_on_claim_but_not_while_queued(execution: Any) -> None:
+    """The authored label names a claimed row; an unclaimed explicit body still has no input."""
+
+    actor, _deliveries = execution
+    workflow = load_workflow(
+        {
+            "nodes": {
+                "write": {
+                    "step": "map",
+                    "body": {
+                        "step": "start_conversation",
+                        "input": {
+                            "data": {"from": "item"},
+                            "label": {"from": "item", "path": ["title"]},
+                        },
+                        "config": {"agent": "agt_unreached", "prompt_template": "Write {input[title]}"},
+                    },
+                }
+            },
+            "results": [{"from": "write"}],
+        },
+        key="mapped-conversation-label",
+        actor=actor,
+    )
+    run = WorkflowRun.objects.start(workflow, actor=actor, input={"items": [{"title": "Retries"}]})
+    run_until(run, node="write.body")
+    body = StepRun.system_queryset().get(run=run, node_key="write.body")
+
+    assert body.input == {}
+    assert body.label == "Start conversation 1"
+    assert runner.execute(body.pk)
+    body.refresh_from_db()
+    assert body.input == {"data": {"title": "Retries"}, "label": "Retries"}
+    assert body.label == "Retries"

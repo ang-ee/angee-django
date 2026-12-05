@@ -13,6 +13,7 @@ from angee.workflows_checklists.testing.models import Permit, Survey
 pytest_plugins = [
     "angee.provenance.testing.fixtures",
     "angee.workflows.testing.fixtures",
+    "angee.workflows_celery.testing.fixtures",
 ]
 
 DEFINITION = {
@@ -60,5 +61,5 @@ class World:
 
 
 @pytest.fixture
-def world(execution: tuple[Any, list[Any]], django_capture_on_commit_callbacks: Any) -> World:
-    return World(*execution, django_capture_on_commit_callbacks)
+def world(celery_execution: tuple[Any, list[Any]], django_capture_on_commit_callbacks: Any) -> World:
+    return World(*celery_execution, django_capture_on_commit_callbacks)

@@ -13,8 +13,7 @@ from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import schema_addon as SchemaAddon
 from angee.iam.testing import create_user
 from angee.workflows import schema as workflow_schema
-from angee.workflows import tasks
-from angee.workflows.testing.drivers import load_workflow, run_until, start_run
+from angee.workflows.testing.drivers import load_workflow, replay_cancel, run_until, start_run
 from angee.workflows.testing.steps import Echo, document
 from angee.workflows.tests.test_workflows_cancel import cancellations
 
@@ -109,9 +108,9 @@ def test_workflow_operator_deferred_cancel_rechecks_the_workflow_grant(
     if revoke_before_delivery:
         workflow.with_actor(author).revoke_record_access("operator", operator)
         with pytest.raises(PermissionDenied):
-            tasks.cancel(**cancellations(sent)[0])
+            replay_cancel(*cancellations(sent)[0])
     else:
-        tasks.cancel(**cancellations(sent)[0])
+        replay_cancel(*cancellations(sent)[0])
     run.refresh_from_db()
     assert run.status == ("running" if revoke_before_delivery else "canceled")
 
@@ -139,7 +138,7 @@ def test_context_cancellation_uses_workflow_operator_authority(operator_run, exe
     assert caller.status == ("succeeded" if authorized else "failed")
     assert len(cancellations(sent)) == int(authorized)
     if authorized:
-        tasks.cancel(**cancellations(sent)[0])
+        replay_cancel(*cancellations(sent)[0])
     target.refresh_from_db()
     assert target.status == ("canceled" if authorized else "running")
 

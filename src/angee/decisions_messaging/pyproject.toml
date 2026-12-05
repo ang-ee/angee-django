@@ -11,6 +11,7 @@ dependencies = [
   "angee-iam>=3,<4",
   "angee-jobs>=3,<4",
   "angee-decisions>=3,<4",
+  "angee-decisions-celery>=3,<4",
   "angee-parties>=3,<4",
   "angee-messaging>=3,<4",
   "angee-messaging-templates>=3,<4",

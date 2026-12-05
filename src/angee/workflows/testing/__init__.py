@@ -6,7 +6,7 @@ run subject or the record-change test declarations. The shared framework test
 project keeps its legacy table declarations behind its explicit app config.
 
 Pytest suites load ``angee.workflows.testing.fixtures`` for the execution actor,
-task capture and step registration. ``angee.workflows.testing.drivers`` uses
+committed identifier capture and step registration. ``angee.workflows.testing.drivers`` uses
 the native registry and workflow verbs to load, start, drive or answer a run.
 The same drivers work in a Django ``TransactionTestCase``. Resources loaded by
 xref use the normal demo-tier guard unless ``allow_non_dev=True`` is explicit.

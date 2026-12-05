@@ -15,9 +15,10 @@ afterEach(() => { cleanup(); clearClients(); });
 test("Knowledge contributes the title and first prose preview while retaining exact navigation", async () => {
   const getOne = vi.fn(async () => ({ data: {
     id: "pg_policy", title: "Posting policy",
-    markdown: { body: "# Internal heading\nBills require approval before posting.\n\nLater paragraph." },
+    markdown: { body: "# Internal heading\nBills require approval before posting.\n![Preview](https://tracker.example.test/open.gif)\n\nLater paragraph." },
   } }));
   render(<Provider dataProvider={{ getOne }}><ShellPageTestProviders runtime={{
+    remoteImages: false,
     widgets: defaultWidgets,
     routeHref: createRouteHref([{ name: "knowledge.page", path: "/knowledge/$id" }]),
     routesByResource: { "knowledge.Page": { collection: "knowledge", record: { name: "knowledge.page", param: "id" } } },
@@ -28,7 +29,9 @@ test("Knowledge contributes the title and first prose preview while retaining ex
   </ShellPageTestProviders></Provider>);
   expect((await screen.findByRole("link", { name: "Posting policy" })).getAttribute("href"))
     .toBe("/knowledge/pg_policy?recordTab=reader&passage=approval");
-  expect(await screen.findByText("Bills require approval before posting.")).toBeTruthy();
+  expect(await screen.findByText(/Bills require approval before posting\./)).toBeTruthy();
+  expect(screen.getByText("Preview").hasAttribute("data-remote-image-placeholder")).toBe(true);
+  expect(screen.queryByRole("button", { name: "Load remote images" })).toBeNull();
   expect(screen.queryByText("Internal heading")).toBeNull();
   expect(screen.queryByText("Later paragraph.")).toBeNull();
   expect(screen.getByRole("link", { name: "Inline link" })).toBeTruthy();

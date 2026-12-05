@@ -17,7 +17,14 @@ from angee.knowledge.testing import vault_for
 from angee.workflows.decision_steps import AskDecision, DecisionStep
 from angee.workflows.runner import runner
 from angee.workflows.steps import Step
-from angee.workflows.testing.drivers import decide, deliver_decision_wakes, load_workflow, run_until, start_run
+from angee.workflows.testing.drivers import (
+    decide,
+    load_workflow,
+    replay_cancel,
+    replay_decision_wakes,
+    run_until,
+    start_run,
+)
 from angee.workflows.testing.review import questions, start_review
 from angee.workflows.testing.review import review as review
 from angee.workflows.testing.review import review_schema as review_schema
@@ -173,7 +180,7 @@ def test_deletion_only_enqueues_active_runs_that_modify_the_record(review, regis
     assert run.status == "waiting", [(s.status, s.output) for s in StepRun.system_queryset().filter(run=run)]
     sent.clear()
     type(target).system_queryset().filter(pk=target.pk).delete()
-    cancellations = [payload["kwargs"]["run_id"] for name, payload in sent if name == "workflows.cancel"]
+    cancellations = [payload[0] for name, payload in sent if name == "cancel"]
     assert cancellations == ([run.pk] if canceled else [])
 
 
@@ -364,7 +371,7 @@ def test_symbolic_subject_actions_ask_hold_apply_and_record_both_directions(revi
     decision = step.decision
     assert target.sqid in decision.proposal["alternatives"][0]["actions"]
     decision.decide(actor=people[0], chosen=["rename"])
-    assert deliver_decision_wakes(sent, decision.pk) == [1]
+    assert replay_decision_wakes(sent, decision.pk) == [1]
     run_until(run)
     target.refresh_from_db()
     assert target.name == "Chosen" and run.status == "succeeded" and run.outcome == "renamed"
@@ -501,10 +508,9 @@ def test_open_question_and_attempts_survive_retention_then_record_deletion_withd
         type(actor).system_queryset().filter(pk=actor.pk).update(is_active=False)
     with system_context(reason="test delete reviewed record"):
         question.review_subject.delete()
-    from angee.workflows.tasks import cancel
     for name, payload in sent:
-        if name == "workflows.cancel":
-            cancel(**payload["kwargs"])
+        if name == "cancel":
+            replay_cancel(*payload)
     run.refresh_from_db()
     assert run.status == "canceled"
     decision = questions(step)[0]

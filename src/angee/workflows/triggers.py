@@ -335,14 +335,17 @@ class TriggerSource(ImplBase):
                         # Native model selection keeps a column from every MTI
                         # ancestor, as Django requires for each requested OF lock.
                         present.update((target_model, row.pk) for row in locked)
-                records = tuple(
-                    item for item, target in targets
+                targets = [
+                    (item, target) for item, target in targets
                     if (target.content_type.model_class(), target.object_id) in present
-                )
+                ]
+                records = tuple(item for item, _target in targets)
                 events = apps.get_model("workflows", "TriggerEvent").objects
                 for source in cls.registered():
                     events.record_changes(model, records, source=source.key)
-                apps.get_model("workflows", "StepWatch").objects.record_changes(records)
+                apps.get_model("workflows", "StepWatch").objects.record_changes(
+                    locked_targets=tuple(target for _item, target in targets),
+                )
         except Exception:
             logger.exception("Workflow source capture failed.")
 

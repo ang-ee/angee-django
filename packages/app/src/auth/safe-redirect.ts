@@ -1,3 +1,5 @@
+import { sameOriginUrl } from "@angee/ui/lib/url-origin";
+
 /** The origin a rooted value resolves against where no page origin exists (server rendering, tests). */
 const FALLBACK_ORIGIN = "https://angee.invalid";
 
@@ -19,11 +21,6 @@ export function safeRedirectPath(
 ): string | null {
   if (!value || !value.startsWith("/")) return null;
   const origin = globalThis.location?.origin ?? FALLBACK_ORIGIN;
-  let url: URL;
-  try {
-    url = new URL(value, origin);
-  } catch {
-    return null;
-  }
-  return url.origin === origin ? `${url.pathname}${url.search}${url.hash}` : null;
+  const url = sameOriginUrl(value, origin);
+  return url ? `${url.pathname}${url.search}${url.hash}` : null;
 }

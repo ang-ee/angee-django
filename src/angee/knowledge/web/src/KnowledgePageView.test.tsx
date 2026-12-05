@@ -43,7 +43,7 @@ const markdownWidget: WidgetDefinition<string> = {
 
 function detail(overrides: Partial<KnowledgePageDetail> = {}): KnowledgePageDetail {
   return { id: "pg_guide", revision: 1, title: "Guide", kind: "note", permissions: ["write"], icon: "", vault: "vlt_reference",
-    parent: null, vault_label: "Reference", has_children: false, is_trashed: false, ancestors: [], wikilinks: [], updated_at: "2026-01-01T12:00:00Z", created_by_label: "Author", backlinks: [],
+    parent: null, copied_from: null, vault_label: "Reference", has_children: false, is_trashed: false, ancestors: [], wikilinks: [], updated_at: "2026-01-01T12:00:00Z", created_by_label: "Author", backlinks: [],
     markdown: { body: "Published instructions", body_hash: "original-hash", word_count: 2 }, ...overrides };
 }
 
@@ -137,6 +137,16 @@ test.each([false, true])("Knowledge's form supplies exactly one trash verb for i
 test("Knowledge's form offers no trash verb without projected delete permission", async () => {
   await fixture(detail({ permissions: ["write"] }));
   expect(screen.queryByRole("button", { name: "Actions" })).toBeNull();
+});
+
+test("an accepted copy links its readable source in the byline", async () => {
+  await fixture(detail({ copied_from: { id: "pg_source", title: "Source page" } }));
+
+  const source = await screen.findByRole("link", { name: "Source page" });
+  expect(source.getAttribute("href")).toBe("/knowledge/pg_source");
+  // getByText throws when the text is absent.
+  screen.getByText(/created by Author/);
+  screen.getByText(/copied from/);
 });
 
 test("native form saves title and body together and advances the hash for the next save", async () => {

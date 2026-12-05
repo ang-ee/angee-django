@@ -1,4 +1,4 @@
-import { createElement, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { useMatches, useRouterState } from "@tanstack/react-router";
 import type {
   MessageResources,
@@ -116,6 +116,8 @@ export interface AppRuntime {
   rail: readonly string[] | null;
   /** The selected app's desktop rail default; a saved expansion preference takes precedence. */
   railExpanded?: boolean;
+  /** Whether cross-origin images in rendered Markdown and mail load without reader action. */
+  remoteImages?: boolean;
   widgets: WidgetMap;
   statusTones: StatusToneMap;
   i18n: RuntimeI18n | null;
@@ -305,6 +307,7 @@ const EMPTY_RUNTIME: AppRuntime = {
 };
 
 const RuntimeContext = makeContext<AppRuntime>("AppRuntime");
+const RemoteImagesContext = createContext<boolean | undefined>(undefined);
 
 /** Provide the runtime, filling any unset registry with its empty default.
  * @kind null
@@ -342,10 +345,14 @@ export function AppRuntimeProvider(props: {
     i18n.on("languageChanged", onLanguageChanged);
     return () => { i18n.off?.("languageChanged", onLanguageChanged); };
   }, [value.i18n]);
-  return RuntimeContext.Provider({
-    value,
-    children: parentKeys ? props.children : createElement(IdempotencyKeyStoreContext.Provider, { value: keys }, props.children),
-  });
+  return createElement(
+    RemoteImagesContext.Provider,
+    { value: value.remoteImages },
+    RuntimeContext.Provider({
+      value,
+      children: parentKeys ? props.children : createElement(IdempotencyKeyStoreContext.Provider, { value: keys }, props.children),
+    }),
+  );
 }
 
 /** The merged runtime, or the empty runtime when unprovided.
@@ -354,6 +361,14 @@ export function AppRuntimeProvider(props: {
  */
 export function useAppRuntime(): AppRuntime {
   return RuntimeContext.useMaybe() ?? EMPTY_RUNTIME;
+}
+
+/** The deployment's remote-image choice without subscribing to the rest of the runtime.
+ * @kind null
+ * @reason Projected runtime policy consumed by rendered-content boundaries.
+ */
+export function useRuntimeRemoteImages(): boolean | undefined {
+  return useContext(RemoteImagesContext);
 }
 
 /** The selected app's identity, if any.

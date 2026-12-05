@@ -420,7 +420,7 @@ def test_agent_resource_exposes_generated_delete_preview() -> None:
 
 
 def test_agent_delete_preview_hides_other_users_transcripts_and_confirms(db: None) -> None:
-    """An owner sees cascade counts but only readable session and turn identities."""
+    """An owner sees only readable cascade counts and identities, while confirmation deletes all."""
 
     owner = User.objects.create_user(username="agt-preview-owner")
     other = User.objects.create_user(username="agt-preview-other")
@@ -450,17 +450,14 @@ def test_agent_delete_preview_hides_other_users_transcripts_and_confirms(db: Non
     assert preview["refusals"] == []
     deleted = {group["label"]: group["count"] for group in preview["deleted"]}
     assert deleted["agents"] == 1
-    assert deleted["agent sessions"] == deleted["agent turns"] == 2
+    assert deleted["agent sessions"] == deleted["agent turns"] == 1
     assert preview["total_deleted_count"] == sum(deleted.values())
     assert preview["root"]["object_id"] == str(agent.sqid)
     groups = {group["label"]: group for group in preview["root"]["children"]}
     for label, visible in (("agent sessions", visible_session), ("agent turns", visible_turn)):
         group = groups[label]
-        assert group["object_label"] == f"2 {label}"
-        assert group["children"] == [
-            {"object_id": str(visible.sqid), "object_label": str(visible)},
-            {"object_id": None, "object_label": "1 more records"},
-        ]
+        assert group["object_label"] == f"1 {label}"
+        assert group["children"] == [{"object_id": str(visible.sqid), "object_label": str(visible)}]
     serialized = json.dumps(preview)
     for secret in (str(hidden_session.sqid), str(hidden_turn.sqid), "Secret conversation", "Secret prompt"):
         assert secret not in serialized

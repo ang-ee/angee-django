@@ -117,7 +117,7 @@ class AngeeToolset(AbstractToolset[Any]):
 
         catalogue = apps.get_model("agents", "MCPTool").objects
         tools: dict[str, ToolsetTool[Any]] = {}
-        registered_tools = await catalogue.registered_native_tools(read_only=self.access.selected_only)
+        registered_tools = await catalogue.registered_native_tools(restricted=self.access.selected_only)
         advertised = await self.access.advertised_tools(self.server_sqid, tuple(tool.name for tool in registered_tools))
         for registered in registered_tools:
             name = registered.name
@@ -159,7 +159,7 @@ class AngeeToolset(AbstractToolset[Any]):
         try:
             restricted = await self.access.check(self.server_sqid, name, approved=ctx.tool_call_approved)
             catalogue = apps.get_model("agents", "MCPTool").objects
-            registered = await catalogue.registered_native_tool(name, read_only=restricted)
+            registered = await catalogue.registered_native_tool(name, restricted=restricted)
             if registered is None:
                 raise PermissionDenied("The native tool is unavailable.")
         except (DjangoPermissionDenied, PermissionDenied) as error:

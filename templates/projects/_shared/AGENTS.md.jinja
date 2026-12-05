@@ -19,6 +19,11 @@ overrides select source checkouts. This host selects:
 Enable, disable or relocate an addon with the `angee-project` skill: it owns
 `settings.yaml`, `pyproject.toml` and the host web package's dependencies.
 
+For Celery workflow delivery, enable `angee.workflows_celery`. For scheduled
+decision reminders, enable `angee.decisions_celery` or `angee.decisions_messaging`,
+which requires it. The full profile enables both integrations through its roots
+and their requirements.
+
 ## Consumer Addon Seams
 
 An addon under `src/{{ addon_namespace }}/` composes the framework only through

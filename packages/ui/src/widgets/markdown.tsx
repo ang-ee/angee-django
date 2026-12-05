@@ -254,14 +254,18 @@ function MarkdownRead({ value }: WidgetRenderProps<string>): ReactElement {
   return <Markdown value={value} />;
 }
 
+function MarkdownCell({ value }: WidgetRenderProps<string>): ReactElement {
+  return <Markdown value={value} compact />;
+}
+
 export const markdownEditorWidget = {
   edit: MarkdownEdit,
   read: MarkdownRead,
-  cell: MarkdownRead,
+  cell: MarkdownCell,
 } satisfies WidgetDefinition<string>;
 
 export const markdownPreviewWidget = {
   edit: MarkdownRead,
   read: MarkdownRead,
-  cell: MarkdownRead,
+  cell: MarkdownCell,
 } satisfies WidgetDefinition<string>;

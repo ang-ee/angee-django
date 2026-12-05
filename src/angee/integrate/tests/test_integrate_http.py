@@ -591,7 +591,7 @@ def test_bounded_download_connect_failure_after_redirect_remains_uncertain():
 
 
 def test_a_resolver_that_outlasts_its_timeout_is_a_temporary_failure(monkeypatch: pytest.MonkeyPatch) -> None:
-    """``timeout`` bounds the wait for the system resolver, which has no timeout of its own."""
+    """The client's connect timeout bounds the system resolver, which has no timeout of its own."""
 
     released = threading.Event()
 
@@ -602,7 +602,7 @@ def test_a_resolver_that_outlasts_its_timeout_is_a_temporary_failure(monkeypatch
     monkeypatch.setattr(socket, "getaddrinfo", hang)
     try:
         with pytest.raises(RequestNotSentError) as raised:
-            resolved_addresses("slow.example", 993, timeout=0.05)
+            HttpClient().get("https://slow.example/", timeout=0.05)
     finally:
         released.set()
     assert raised.value.transient

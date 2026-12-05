@@ -2779,8 +2779,9 @@ bridge advisory lock as polling and delivery settlement.
   check the same fence under the step lock used by the reaper. Uncertain
   non-idempotent effects wait for explicit operator acknowledgement.
 - **The scheduler owns delivery.** [`ANGEE_WORKFLOW_SCHEDULER`](../../src/angee/workflows/scheduling.py)
-  chooses a deployment adapter. The [Celery adapter](../../src/angee/workflows/delivery.py)
-  rechecks overdue deliveries under run and step locks and reserves across
+  chooses a deployment adapter. The optional [Celery adapter](../../src/angee/workflows_celery/delivery.py)
+  supplies the Celery defaults when its addon is enabled. It rechecks overdue
+  deliveries under run and step locks and reserves across
   workers through the existing StepRun queryset. Replacement sends leave the
   attempt and domain retry counters untouched.
 - **Recovery and evidence stay with execution owners.** Operator actions call
@@ -2803,8 +2804,9 @@ bridge advisory lock as polling and delivery settlement.
 - **Reviews retain one current decision per step.**
   [`DecisionStep`](../../src/angee/workflows/decision_steps.py) asks through
   `ctx.ask(request, state=...)`; `StepRun.decision` retains the question.
-  The answer enqueues `workflows.wake_decisions` after commit; the worker wakes the
-  step, and the tick recovers failed or skipped wakes.
+  The answer requests a wake through the selected scheduler; delivery wakes
+  active steps waiting on that decision. The Celery adapter sends
+  `workflows.wake_decisions` after commit, and its tick recovers failed or skipped wakes.
   A continuation may ask again after an answer when its reviewed facts changed;
   the previous question remains a native execution record associated with its run.
   Open questions cannot be replaced. Check the owning record's revision before

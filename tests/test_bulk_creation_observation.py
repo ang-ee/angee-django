@@ -11,15 +11,21 @@ from angee.workflows.testing.drivers import load_workflow, run_until
 from angee.workflows.testing.models import StepWatch, Trigger, TriggerEvent
 from angee.workflows.testing.steps import document
 from angee.workflows.testing.triggers import trigger_resource_schema as trigger_resource_schema
-from angee.workflows.testing.watches import Watch, record_deliveries, start_watcher
+from angee.workflows.testing.watches import Watch, record_wakes, start_watcher
 from tests.conftest import Page, Vault
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.usefixtures("workflow_step_classes")]
 
 
-@pytest.mark.parametrize(("batch_size", "parameter_budget"), [(2, None), (7, 4)])
+@pytest.mark.parametrize(("batch_size", "parameter_budget", "watch_all", "fail_lookup"), [
+    pytest.param(2, None, True, False, id="all-watched"),
+    pytest.param(7, 4, True, False, id="parameter-limit"),
+    pytest.param(25, 7, False, False, id="sparse-watches"),
+    pytest.param(2, None, True, True, id="watch-lookup-failure"),
+])
 def test_clone_native_batch_delivers_all_receivers_triggers_and_new_watches(
-    execution, trigger_resource_schema, register_step, monkeypatch, batch_size, parameter_budget,
+    execution, trigger_resource_schema, register_step, monkeypatch, caplog,
+    batch_size, parameter_budget, watch_all, fail_lookup,
 ):
     """An earlier native receiver can register watches before final batch capture."""
     actor, sent = execution
@@ -37,29 +43,35 @@ def test_clone_native_batch_delivers_all_receivers_triggers_and_new_watches(
     run_until(run)
     sent.clear()
     observed = []
-    budget_active = False
+    watched_keys = set()
+    watch_statements = []
 
     def native_receiver(sender, instance, created, raw, created_batch=None, **kwargs):
-        nonlocal budget_active
         assert created and not raw and isinstance(created_batch, tuple)
         assert all(row.pk is not None and row._rebac_actor == to_subject_ref(actor) for row in created_batch)
         observed.append(instance.pk)
         if instance is created_batch[0]:
             assert not TriggerEvent.system_queryset().filter(trigger=trigger).exists()
-            StepWatch.objects.register(step, created_batch, actor=actor)
+            watched = created_batch if watch_all else (created_batch[0], created_batch[-1])
+            StepWatch.objects.register(step, watched, actor=actor)
+            watched_keys.update(row.pk for row in watched)
             if parameter_budget is not None:
                 # The driver declares a smaller parameter limit: swap in its feature set.
                 wrapper = connections["default"]
                 declared = type("BudgetedFeatures", (wrapper.features_class,), {"max_query_params": parameter_budget})
                 monkeypatch.setattr(wrapper, "features", declared(wrapper))
-                budget_active = True
 
     def enforce_budget(execute, sql, params, many, context):
         # Start after the ordinary receiver has installed its real watches.
-        # Emulate a driver's declared bound only for observation SELECTs.
-        if budget_active and statement_startswith(sql.lstrip().upper(), "SELECT"):
-            if Page._meta.db_table in sql or StepWatch._meta.db_table in sql:
-                assert len(params or ()) <= parameter_budget, "Observation exceeded the native query parameter budget."
+        if watched_keys:
+            watch_statement = StepWatch._meta.db_table in sql
+            if watch_statement:
+                watch_statements.append(sql)
+            if statement_startswith(sql, "SELECT"):
+                if fail_lookup and watch_statement:
+                    return execute("SELECT missing_watch_lookup_column", None, many, context)
+                if parameter_budget is not None and (watch_statement or Page._meta.db_table in sql):
+                    assert len(params or ()) <= parameter_budget, "Observation exceeded the parameter budget."
         return execute(sql, params, many, context)
 
     uid = "test.clone.native-batch"
@@ -75,8 +87,17 @@ def test_clone_native_batch_delivers_all_receivers_triggers_and_new_watches(
     events = TriggerEvent.system_queryset().filter(trigger=trigger)
     assert set(events.values_list("record_object_id", flat=True)) == copied_keys
     content_type = ContentType.objects.get_for_model(Page)
-    assert StepWatch.system_queryset().using(connection.alias).filter(
-        step_run=step, content_type=content_type, object_id__in=copied_keys, pending=True,
-    ).count() == batch_size
-    assert len(record_deliveries(sent)) == batch_size
+    watches = StepWatch.system_queryset().using(connection.alias).filter(
+        step_run=step, content_type=content_type, object_id__in=copied_keys,
+    )
+    assert set(watches.values_list("object_id", flat=True)) == watched_keys
+    expected_pending = set() if fail_lookup else watched_keys
+    assert set(watches.filter(pending=True).values_list("object_id", flat=True)) == expected_pending
+    wakes = record_wakes(sent)
+    assert len(wakes) == len(expected_pending)
+    assert set(wakes) == {(content_type.pk, key) for key in expected_pending}
+    if fail_lookup:
+        assert "Workflow watch capture failed" in caplog.text and "missing_watch_lookup_column" in caplog.text
+    if not watch_all:
+        assert len(watch_statements) <= 15, watch_statements
     assert Page.history.filter(vault_id=copy.pk).count() == batch_size

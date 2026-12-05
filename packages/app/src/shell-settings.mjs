@@ -21,11 +21,11 @@ export function assertShellSettings(shell) {
   const facts = (value, where) => {
     if (value.brand !== undefined) assertBrand(where, value.brand);
     if (value.theme !== undefined) text(value.theme, `${where}.theme`);
-    for (const key of ["themeLocked", "railExpanded"]) {
+    for (const key of ["themeLocked", "railExpanded", "remoteImages"]) {
       if (value[key] !== undefined && typeof value[key] !== "boolean") throw new Error(`${where}.${key} must be true or false.`);
     }
   };
-  const settings = mapping(shell, "ANGEE_UI.shell", ["brand", "site", "theme", "apps", "hosts", "app"]);
+  const settings = mapping(shell, "ANGEE_UI.shell", ["brand", "site", "theme", "remoteImages", "apps", "hosts", "app"]);
   facts(settings, "ANGEE_UI.shell");
   if (settings.site !== undefined) {
     const site = mapping(settings.site, "ANGEE_UI.shell.site", ["title", "description", "icon", "touchIcon", "image"]);

@@ -4,6 +4,9 @@
 # routes entries to the reached shared shard or addon test host.
 src/angee/workflows/tests/test_workflows_definition.py
 src/angee/workflows/tests/test_workflows_concurrency.py
+src/angee/workflows/tests/test_workflows_execution_boundary.py
+src/angee/workflows_celery/tests/test_workflows_celery_concurrency.py
+src/angee/workflows_celery/tests/test_workflows_celery_delivery.py
 tests/test_impl_concurrency.py
 src/angee/integrate/tests/test_integrate_graphql.py::test_authorize_update_called_alone_takes_no_row_lock_and_writes_nothing
 src/angee/workflows/tests/test_workflows_runtime.py
@@ -109,6 +112,7 @@ src/angee/integrate/tests/test_integrate_scheduler.py::test_scheduled_admission_
 src/angee/integrate/tests/test_integrate_scheduler.py::test_scheduler_skips_row_locked_bridge_and_enqueues_other_due_bridges
 src/angee/knowledge/tests/test_knowledge_clone_concurrency_campaign.py
 src/angee/knowledge/tests/test_knowledge_search.py
+src/angee/knowledge/tests/test_knowledge.py::test_create_in_translates_the_database_title_constraint_after_its_savepoint
 tests/test_postgresql_extensions.py
 tests/test_postgresql_jit.py
 src/angee/server/tests/test_prepared_statements.py

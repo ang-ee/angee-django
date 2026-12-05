@@ -420,6 +420,7 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
       "brand": {"name": "Suite", "mark": "suite"},  # nothing selected: every root
       "site": {"description": "Tools for the whole team", "icon": "suite.icon", "image": "suite.preview"},
       "theme": "suite.light",
+      "remoteImages": False,  # hold cross-origin Markdown and mail images for reader action
       "apps": {
           "payables": {"rail": ["accounting", "files"], "home": "accounting.bills"},
           "console": {},  # no rail: every root, reached by ?app=console on any host
@@ -470,6 +471,24 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   rail lists top-level roots, an app name is no root id, a home lies inside
   its rail and stays available, a declared mark is registered and a theme
   installed. An addon removing the page a root's home names moves that home.
+- <a id="remote-images"></a>**Remote images.** The host authors
+  `ANGEE_UI.shell.remoteImages` in
+  `settings.yaml`, and the shared
+  [`Markdown`](../../packages/ui/src/widgets/markdown-prose.tsx) and mail
+  [`MessageHtmlFrame`](../../packages/ui/src/communication/message/index.tsx)
+  surfaces read it. Unset, rendered Markdown loads cross-origin images while
+  mail withholds them. `false` withholds them on both surfaces. `true` loads
+  them from the start on both; for mail this gives up its protection against
+  tracking. Relative and same-origin addresses, including absolute ones, are
+  local on both surfaces. While withholding, the placeholder keeps an image's
+  alt text, or its host when it has none; compact Markdown cells and hover
+  previews show that placeholder silently. The one **Load remote images**
+  control loads every remote image in that rendered document or message in one
+  click, with no list of approved hosts. Approval belongs to that one rendering
+  and is asked again after an edit. Agent chat renders model output and loads no remote image, whatever this
+  switch says ([`AgentChat`](../../src/angee/agents/web/src/views/AgentChat.tsx)).
+  Standalone pages remain governed by
+  [`PAGE_CSP`](../../src/angee/web/build.py), not this switch.
 - **A selection shapes navigation, never access.** The rail, command palette
   and Refine resources follow the selected rail plus the personal Settings
   roots. A page outside the rail stays reachable by URL; its words, record links

@@ -3927,6 +3927,14 @@
   },
   {
     "package": "@angee/ui",
+    "name": "RemoteImagesBlockedNotice",
+    "source": "packages/ui/src/fragments/RemoteImagesBlockedNotice.tsx",
+    "kind": "fragment",
+    "status": "stable",
+    "storyId": "fragments-remoteimagesblockednotice--default"
+  },
+  {
+    "package": "@angee/ui",
     "name": "RemovableChip",
     "source": "packages/ui/src/ui/chip.tsx",
     "kind": "primitive",
@@ -9020,6 +9028,15 @@
   },
   {
     "package": "@angee/ui",
+    "name": "useRoutedRecordTab",
+    "source": "packages/ui/src/views/resource/resource-routing.ts",
+    "kind": null,
+    "reason": "Routing infrastructure: shares record tab selection between routed forms.",
+    "status": "stable",
+    "storyId": null
+  },
+  {
+    "package": "@angee/ui",
     "name": "useRuntimeAuth",
     "source": "packages/ui/src/runtime/runtime.ts",
     "kind": null,
@@ -9052,6 +9069,15 @@
     "kind": "region",
     "owner": "@angee/ui:UserMenu",
     "region": "user-menu",
+    "status": "stable",
+    "storyId": null
+  },
+  {
+    "package": "@angee/ui",
+    "name": "useRuntimeRemoteImages",
+    "source": "packages/ui/src/runtime/runtime.ts",
+    "kind": null,
+    "reason": "Projected runtime policy consumed by rendered-content boundaries.",
     "status": "stable",
     "storyId": null
   },

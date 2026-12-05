@@ -15,11 +15,11 @@ from angee.base.models.identity import public_id_of
 from angee.jobs.testing import capture_task_sends
 from angee.workflows.testing.drivers import (
     decide,
-    deliver_decision_wakes,
     load_workflow,
     run_until,
     start_run,
 )
+from angee.workflows_celery.testing import deliver_decision_wakes
 from angee.workflows_parties.steps import IdentityReview, IdentityReviewConfig
 
 Party = apps.get_model("parties", "Party")

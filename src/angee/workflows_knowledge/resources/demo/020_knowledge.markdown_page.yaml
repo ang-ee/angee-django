@@ -1,0 +1,13 @@
+_meta:
+  model: knowledge.MarkdownPage
+rows:
+  - xref: agentic_workflow_brief
+    fields:
+      vault: knowledge.vault_handbook
+      parent: workflows_knowledge.research_workflow_examples
+      title: How should agentic workflows stay reliable?
+      created_by: iam.user_admin
+      body: |
+        Research how typed handoffs, bounded model work, parallel drafting,
+        durable execution, and explicit human decisions make an agentic
+        workflow dependable without hiding its ownership boundaries.

@@ -233,8 +233,10 @@ class GraphQLTool:
     ``search_fields`` adds one optional text query mapped into a Hasura ``where``
     ``_or`` over the named string fields. List-returning queries must declare
     ``limit_arg``; the compiler applies :data:`DEFAULT_QUERY_LIMIT` and
-    :data:`MAX_QUERY_LIMIT`. ``tags`` carries registration-owned classification such as the
-    generated-resource-reader bundle marker. ``result_metadata`` explicitly
+    :data:`MAX_QUERY_LIMIT`. ``open_world`` declares whether the operation can
+    communicate beyond the deployment; queries default closed-world. ``tags``
+    carries registration-owned classification such as the generated-resource-reader
+    bundle marker. ``result_metadata`` explicitly
     names projected fields to include under each FastMCP result metadata key
     for a single-object query. Tool authors choose what to publish to transports.
     ``source_label`` publishes record references for a model-backed query's
@@ -255,6 +257,7 @@ class GraphQLTool:
     args: tuple[str, ...] = ()
     fixed: dict[str, Any] = field(default_factory=dict)
     search_fields: tuple[str, ...] = ()
+    open_world: bool = False
     tags: frozenset[str] = frozenset()
     result_metadata: dict[str, tuple[str, ...]] = field(default_factory=dict)
     source_label: str | None = None
@@ -462,7 +465,7 @@ def _compile(spec: GraphQLTool) -> _CompiledTool:
         description=spec.description,
         parameters=parameters,
         output_schema=_output_schema(node, leaves, is_list),
-        annotations=ToolAnnotations(readOnlyHint=(op_type == "query")),
+        annotations=ToolAnnotations(readOnlyHint=(op_type == "query"), openWorldHint=spec.open_world),
         meta=ACTOR_EXECUTION_META,
         tags=set(spec.tags),
         schema_name=spec.schema,
@@ -813,27 +816,31 @@ def require_actor_tool(tool: Tool) -> bool:
     request-scoped ``Context`` injection and ``get_access_token`` are unavailable.
     A tool admitted there declares :data:`ACTOR_EXECUTION_META` in its native
     ``Tool.meta``; the declaration, never an inspection of the callable, carries
-    that fact, and a tool without it fails closed. ``ToolAnnotations.readOnlyHint``
-    is the one read/write fact; a compiled GraphQL tool's hint must also agree with
-    its root operation type.
+    that fact, and a tool without it fails closed. Every tool explicitly declares
+    both ``ToolAnnotations.readOnlyHint`` and ``openWorldHint``; a compiled GraphQL
+    tool's read hint must also agree with its root operation type.
     """
 
     annotations = tool.annotations
+    if annotations is None or annotations.readOnlyHint is None:
+        raise ImproperlyConfigured(
+            f"Built-in MCP tool {tool.name!r} must explicitly declare ToolAnnotations.readOnlyHint."
+        )
+    if annotations.openWorldHint is None:
+        raise ImproperlyConfigured(
+            f"Built-in MCP tool {tool.name!r} must explicitly declare ToolAnnotations.openWorldHint."
+        )
     if isinstance(tool, _CompiledTool):
         if tool.op_type not in {"query", "mutation"}:
             raise ImproperlyConfigured(f"GraphQL MCP tool {tool.name!r} has invalid operation type {tool.op_type!r}.")
-        if annotations is None or annotations.readOnlyHint is not (tool.op_type == "query"):
+        if annotations.readOnlyHint is not (tool.op_type == "query"):
             raise ImproperlyConfigured(
                 f"GraphQL MCP tool {tool.name!r} readOnlyHint disagrees with its {tool.op_type} operation."
             )
-    elif annotations is None or annotations.readOnlyHint is None:
-        raise ImproperlyConfigured(
-            f"Non-GraphQL built-in MCP tool {tool.name!r} must explicitly declare ToolAnnotations.readOnlyHint."
-        )
     contract = (tool.meta or {}).get("angee")
     if not isinstance(contract, dict) or contract.get("execution_context") != "actor":
         raise ImproperlyConfigured(
             f"Built-in MCP tool {tool.name!r} must declare actor-only execution in Tool.meta; "
             "request-scoped FastMCP Context is unavailable in process."
         )
-    return bool(annotations.readOnlyHint)
+    return annotations.readOnlyHint

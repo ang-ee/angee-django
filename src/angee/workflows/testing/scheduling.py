@@ -11,7 +11,7 @@ from angee.workflows.scheduling import ExecutionLimits
 class FakeScheduler:
     """Select by dotted path and inspect its committed identifier deliveries."""
 
-    limits = ExecutionLimits(timedelta(minutes=15), timedelta(minutes=13))
+    limits = ExecutionLimits(timedelta(minutes=15), timedelta(minutes=13), (TimeoutError,))
     deliveries: ClassVar[list[tuple[str, tuple[int | str, ...]]]] = []
 
     def execution_limits(self) -> ExecutionLimits:

@@ -3,7 +3,6 @@
 from types import SimpleNamespace
 
 import pytest
-from billiard.exceptions import SoftTimeLimitExceeded
 from django.apps import apps
 from django.core.exceptions import PermissionDenied, ValidationError
 from pydantic import BaseModel
@@ -317,7 +316,7 @@ def test_a_possible_duplicate_outside_the_reach_needs_acknowledgement(execution,
 
         def run(self, ctx):
             ctx.begin_effect()
-            raise SoftTimeLimitExceeded()
+            raise TimeoutError()
 
     register_step(Uncertain)
     effectful = {**FORK, "nodes": {**FORK["nodes"], "right": {"step": Uncertain.key, "next": {"done": "join"}}}}

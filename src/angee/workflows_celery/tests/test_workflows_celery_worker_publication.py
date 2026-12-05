@@ -24,7 +24,7 @@ pytestmark = pytest.mark.django_db(transaction=True)
 def _worker_wake(decision_id: int, url: str, result: multiprocessing.Queue) -> None:
     """Use Celery's fork shape with inherited publisher registrations."""
 
-    from angee.workflows.tasks import wake_decisions
+    from angee.workflows_celery.tasks import wake_decisions
 
     connections.close_all()
     with override_settings(
@@ -34,14 +34,14 @@ def _worker_wake(decision_id: int, url: str, result: multiprocessing.Queue) -> N
         result.put(wake_decisions(decision_id))
 
 
-def test_worker_decision_wake_publishes_to_web_subscriber(execution) -> None:
+def test_worker_decision_wake_publishes_to_web_subscriber(celery_execution) -> None:
     """A forked task's committed run update reaches another process."""
 
     url = os.environ.get("ANGEE_TEST_CHANNEL_REDIS_URL")
     if not url:
         pytest.skip("Set ANGEE_TEST_CHANNEL_REDIS_URL to an available test Redis database")
 
-    actor, _ = execution
+    actor, _ = celery_execution
     subject = vault_for(actor)
     workflow = load_workflow(
         {

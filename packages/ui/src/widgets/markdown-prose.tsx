@@ -1,6 +1,17 @@
 import { slug } from "github-slugger";
-import type { Root } from "hast";
-import { useEffect, useId, useMemo, useRef, type ReactElement } from "react";
+import type { Element as HastElement, Root } from "hast";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentPropsWithoutRef,
+  type ReactElement,
+} from "react";
 import ReactMarkdown, {
   defaultUrlTransform,
   type Components,
@@ -10,7 +21,10 @@ import rehypeSlug from "rehype-slug";
 import remarkGfm from "remark-gfm";
 import { visit } from "unist-util-visit";
 
+import { RemoteImagesBlockedNotice } from "../fragments/RemoteImagesBlockedNotice";
 import { cn } from "../lib/cn";
+import { isCrossOriginHttpUrl } from "../lib/url-origin";
+import { useRuntimeRemoteImages } from "../runtime";
 import { NavLink } from "../ui/nav-link";
 import { decodeWikilinkPart, remarkWikilinks, splitWikilinkDestination, WIKILINK_PREFIX } from "./markdown-wikilinks";
 import { useWikilinkContext, type WikilinkResolver } from "./wikilink";
@@ -93,6 +107,146 @@ function wikilinkComponents(resolve: WikilinkResolver): Components {
   };
 }
 
+const REMOTE_IMAGE_NOTICE = "data-remote-images-notice";
+
+interface RemoteImagePermission {
+  loaded: boolean;
+  load: () => void;
+}
+
+const RemoteImagePermissionContext = createContext<RemoteImagePermission | null>(null);
+
+/** The placeholder's readable name: authored alt text, else the remote host. */
+function remoteImageLabel(source: string, alt: unknown): string {
+  if (typeof alt === "string" && alt.trim()) return alt;
+  try {
+    return new URL(source, globalThis.location?.href ?? "https://angee.invalid").host || source;
+  } catch {
+    return source;
+  }
+}
+
+interface RemoteImagePluginOptions {
+  load: boolean;
+  notice: boolean;
+}
+
+/** Replace every cross-origin image with non-fetching text before React sees
+ * the tree. Reference images have already become HAST elements at this seam.
+ */
+function rehypeRemoteImages({ load, notice }: RemoteImagePluginOptions) {
+  return (tree: Root): void => {
+    let hasRemoteImages = false;
+    visit(tree, "element", (node, index, parent) => {
+      if (node.tagName !== "img" || typeof node.properties.src !== "string") return;
+      const source = node.properties.src;
+      if (!isCrossOriginHttpUrl(defaultUrlTransform(source))) return;
+      hasRemoteImages = true;
+      if (load || parent === undefined || index === undefined) return;
+      const placeholder: HastElement = {
+        type: "element",
+        tagName: "span",
+        properties: {
+          "data-remote-image-placeholder": "",
+        },
+        children: [{ type: "text", value: remoteImageLabel(source, node.properties.alt) }],
+      };
+      parent.children[index] = placeholder;
+    });
+    if (hasRemoteImages && notice) {
+      tree.children.unshift({
+        type: "element",
+        tagName: "div",
+        properties: { [REMOTE_IMAGE_NOTICE]: "" },
+        children: [],
+      });
+    }
+  };
+}
+
+function RemoteImagesNoticeElement({
+  node,
+  ...props
+}: ComponentPropsWithoutRef<"div"> & { node?: HastElement }): ReactElement {
+  const permission = useContext(RemoteImagePermissionContext);
+  if (node?.properties[REMOTE_IMAGE_NOTICE] !== undefined && permission) {
+    return (
+      <RemoteImagesBlockedNotice
+        className="mb-3 rounded-6 border border-border-subtle bg-inset"
+        loaded={permission.loaded}
+        onLoad={permission.load}
+      />
+    );
+  }
+  return <div {...props} />;
+}
+
+const REMOTE_IMAGE_COMPONENTS: Components = { div: RemoteImagesNoticeElement };
+
+function MarkdownDocument({
+  value,
+  resolve,
+  headingPlugins,
+  extraComponents,
+}: {
+  value: string;
+  resolve?: WikilinkResolver;
+  headingPlugins: NonNullable<Options["rehypePlugins"]>;
+  extraComponents?: Components;
+}): ReactElement {
+  const components = useMemo<Components | undefined>(
+    () => resolve || extraComponents
+      ? { ...(resolve ? wikilinkComponents(resolve) : {}), ...extraComponents }
+      : undefined,
+    [extraComponents, resolve],
+  );
+  return (
+    <ReactMarkdown
+      remarkPlugins={resolve ? [...PREVIEW_PLUGINS, remarkWikilinks] : PREVIEW_PLUGINS}
+      rehypePlugins={headingPlugins}
+      components={components}
+      urlTransform={
+        resolve
+          ? (url, key) =>
+              key === "href" && url.startsWith(WIKILINK_PREFIX) ? url : defaultUrlTransform(url)
+          : undefined
+      }
+    >
+      {value}
+    </ReactMarkdown>
+  );
+}
+
+function WithheldMarkdownDocument({
+  value,
+  resolve,
+  headingPlugins,
+  compact,
+}: {
+  value: string;
+  resolve?: WikilinkResolver;
+  headingPlugins: NonNullable<Options["rehypePlugins"]>;
+  compact: boolean;
+}): ReactElement {
+  const [loaded, setLoaded] = useState(false);
+  const load = useCallback(() => setLoaded(true), []);
+  const permission = useMemo(() => ({ loaded, load }), [load, loaded]);
+  const withheldPlugins = useMemo<NonNullable<Options["rehypePlugins"]>>(
+    () => [...headingPlugins, [rehypeRemoteImages, { load: loaded, notice: !compact }]],
+    [compact, headingPlugins, loaded],
+  );
+  return (
+    <RemoteImagePermissionContext.Provider value={permission}>
+      <MarkdownDocument
+        value={value}
+        resolve={resolve}
+        headingPlugins={withheldPlugins}
+        extraComponents={REMOTE_IMAGE_COMPONENTS}
+      />
+    </RemoteImagePermissionContext.Provider>
+  );
+}
+
 /** Render a markdown string as styled prose (GFM). The reusable read primitive
  * behind the markdown widgets and any read-only markdown surface. A
  * {@link WikilinkProvider} ancestor makes `[[wikilinks]]` clickable.
@@ -101,11 +255,15 @@ function wikilinkComponents(resolve: WikilinkResolver): Components {
 export function Markdown({
   value,
   className,
+  compact = false,
 }: {
   value: string | null | undefined;
   className?: string;
+  /** Suppress the document-level image control while retaining safe placeholders. */
+  compact?: boolean;
 }): ReactElement {
   const { resolve, documentId, fragment } = useWikilinkContext() ?? {};
+  const remoteImages = useRuntimeRemoteImages();
   const prose = useRef<HTMLDivElement>(null);
   const instanceId = useId();
   const prefix = documentId
@@ -123,22 +281,20 @@ export function Markdown({
     // The record read can finish after the router has already tried to scroll.
     heading?.scrollIntoView?.();
   }, [fragment, prefix, value]);
-  const components = useMemo(() => resolve ? wikilinkComponents(resolve) : undefined, [resolve]);
+  const source = value ?? "";
   return (
     <div ref={prose} className={cn(PROSE_CLASS, className)}>
-      <ReactMarkdown
-        remarkPlugins={resolve ? [...PREVIEW_PLUGINS, remarkWikilinks] : PREVIEW_PLUGINS}
-        rehypePlugins={headingPlugins}
-        components={components}
-        urlTransform={
-          resolve
-            ? (url, key) =>
-                key === "href" && url.startsWith(WIKILINK_PREFIX) ? url : defaultUrlTransform(url)
-            : undefined
-        }
-      >
-        {value ?? ""}
-      </ReactMarkdown>
+      {remoteImages === false ? (
+        <WithheldMarkdownDocument
+          key={`${compact ? "compact" : "document"}:${source}`}
+          value={source}
+          resolve={resolve}
+          headingPlugins={headingPlugins}
+          compact={compact}
+        />
+      ) : (
+        <MarkdownDocument value={source} resolve={resolve} headingPlugins={headingPlugins} />
+      )}
     </div>
   );
 }

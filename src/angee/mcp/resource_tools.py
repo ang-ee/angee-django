@@ -54,7 +54,7 @@ def register_resource_tools(server: FastMCP) -> None:
             _catalogue_reader(catalogue),
             name="list_resources",
             description="List the data resources available through generated read tools.",
-            annotations=ToolAnnotations(readOnlyHint=True),
+            annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
             meta=ACTOR_EXECUTION_META,
             tags={ALWAYS_LOADED_TOOL_TAG, RESOURCE_READER_TOOL_TAG},
         )

@@ -5952,13 +5952,18 @@ class PartManager[PartT: Part](_PartManagerBase[PartT]):
         return models.Exists(contributing.exclude(pk__in=readable.order_by().values("pk")))
 
     def body_text_parts(
-        self, message: Message, *, actor: Any = None, html_fallback: bool = False,
+        self, message: Message, *, actor: Any = None, html_fallback: bool = False, quoted: bool = False,
     ) -> tuple[Part, ...]:
-        """Select retained BODY text in tree order for an already-authorized message."""
+        """Return an already-authorized message's retained plain body text parts in tree order.
+
+        HTML parts stand in when there is no plain text and ``html_fallback`` is set.
+        ``quoted`` adds the parts the message quotes or forwards, in the same order.
+        """
+        roles = {self.model.PartRole.BODY, self.model.PartRole.QUOTED} if quoted else {self.model.PartRole.BODY}
         plain = []
         html = []
         for part in self.reading_order_for_message(message, actor=actor):
-            if part.role != self.model.PartRole.BODY or part.fragment_id is None:
+            if part.role not in roles or part.fragment_id is None:
                 continue
             if part.type == self.PLAIN_BODY_TYPE:
                 plain.append(part)
@@ -6135,8 +6140,8 @@ class PartManager[PartT: Part](_PartManagerBase[PartT]):
             parent = by_id.get(part.parent_id)
             if parent is not None:
                 parent_field.set_cached_value(part, parent)
-        for rows in siblings.values():
-            rows.sort(key=lambda part: (part.position, part.pk))
+        for sibling_parts in siblings.values():
+            sibling_parts.sort(key=lambda part: (part.position, part.pk))
         return by_id, siblings
 
     @staticmethod

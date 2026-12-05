@@ -51,7 +51,7 @@ from pydantic import AfterValidator, Field, ValidationInfo
 from pydantic import ValidationError as PydanticValidationError
 from pydantic.fields import FieldInfo
 from pydantic_ai.embeddings import EmbedInputType
-from pydantic_ai.exceptions import UnexpectedModelBehavior
+from pydantic_ai.exceptions import UnexpectedModelBehavior, UserError
 from pydantic_ai.messages import (
     BinaryContent,
     ModelMessage,
@@ -102,6 +102,7 @@ from angee.iam.models import ServiceUserMixin
 from angee.iam.permissions import is_authenticated
 from angee.iam.roles import platform_admin_role
 from angee.integrate.credentials import CredentialKind
+from angee.integrate.errors import IntegrationError
 from angee.integrate.models import IntegrationCreateMode
 from angee.integrate_vcs.registry import VcsOutput, VcsOutputManager
 from angee.jobs.enqueue import enqueue_task
@@ -1408,40 +1409,48 @@ class MCPToolManager[ToolT: MCPTool](AngeeHistoryManager[ToolT]):
         )
 
     def native_read_eligible_rule(self, server: Any = None) -> models.Q:
-        """Match approval-free, enabled read tools in the live built-in registry."""
+        """Match approval-free, enabled, explicitly closed-world read tools in the live built-in registry."""
 
         server = server if server is not None else apps.get_model("agents", "MCPServer").objects.builtin(required=False)
         if server is None:
             return models.Q(pk__in=[])
-        return self.model.invocation_rule(allows_approval=False) & self.native_tool_rule(server, read_only=True)
+        return self.model.invocation_rule(allows_approval=False) & self.native_tool_rule(server, restricted=True)
 
-    def native_tool_rule(self, server: Any, *, read_only: bool = False) -> models.Q:
+    def native_tool_rule(self, server: Any, *, restricted: bool = False) -> models.Q:
         """Match catalogue rows still offered by the live FastMCP server."""
 
-        registered = async_to_sync(self.registered_native_tools)(read_only=read_only)
+        registered = async_to_sync(self.registered_native_tools)(restricted=restricted)
         return models.Q(server_id=server.pk, name__in=[tool.name for tool in registered])
 
-    async def registered_native_tool(self, name: str, *, read_only: bool) -> Tool | None:
+    async def registered_native_tool(self, name: str, *, restricted: bool) -> Tool | None:
         """Resolve a live built-in tool and revalidate its native posture before execution."""
-
-        from angee.mcp.graphql import require_actor_tool
 
         server = await sync_to_async(mcp_server, thread_sensitive=True)()
         tool = await server.get_tool(name)
-        return tool if tool is not None and (require_actor_tool(tool) or not read_only) else None
+        return tool if tool is not None and self._native_tool_admitted(tool, restricted=restricted) else None
 
-    async def registered_native_tools(self, *, read_only: bool) -> list[Tool]:
+    async def registered_native_tools(self, *, restricted: bool) -> list[Tool]:
         """Read the live native registry and enforce the actor-only execution contract."""
-
-        # The GraphQL tool compiler imports Django's auth backend, which needs the user model loaded.
-        from angee.mcp.graphql import require_actor_tool
 
         server = await sync_to_async(mcp_server, thread_sensitive=True)()
         registered = await server.list_tools(run_middleware=False)
         return sorted(
-            (tool for tool in registered if require_actor_tool(tool) or not read_only),
+            (tool for tool in registered if self._native_tool_admitted(tool, restricted=restricted)),
             key=lambda tool: tool.name,
         )
+
+    @staticmethod
+    def _native_tool_admitted(tool: Tool, *, restricted: bool) -> bool:
+        """Require actor execution, and keep restricted runtimes closed-world."""
+
+        # The GraphQL tool compiler imports Django's auth backend, which needs the user model loaded.
+        from angee.mcp.graphql import require_actor_tool
+
+        actor_read_only = require_actor_tool(tool)
+        if not restricted:
+            return True
+        annotations = tool.annotations
+        return actor_read_only and annotations is not None and annotations.openWorldHint is False
 
     def sync_builtin(self) -> int:
         """Mirror the live built-in registry into its deterministic pinning catalogue.
@@ -2689,6 +2698,33 @@ class Agent(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, Angee
             raise ValueError("An in-process agent requires an inference model.")
         self.require_inference_deployment(model)
         return model.bind(credential=self.inference_credential_for_runtime(model))
+
+    def infer(self, prompt: str, *, output_schema: Mapping[str, Any], timeout: float) -> InferenceResult:
+        """Ask this agent's own model once for an object under ``output_schema``, with no session or tools.
+
+        The request carries the agent's instructions, its runtime's request
+        settings and ``timeout`` in seconds, and its deployment is checked just
+        before it is sent. ``PermissionDenied`` or ``InferenceModelUnavailable``
+        says the agent cannot use its model (none selected, a deployment that is
+        not approved, an unusable credential or an unsupported request);
+        otherwise this raises what :meth:`InferenceModel.infer` raises.
+        """
+
+        model = self.model
+        if model is None:
+            raise InferenceModelUnavailable("Select an inference model for this agent.")
+        self.require_inference_deployment(model)
+        settings = cast(ModelSettings, {**(self.runtime_backend.model_settings(model) or {}), "timeout": timeout})
+        request = ModelRequest.user_text_prompt(prompt, instructions=self.instructions.strip() or None)
+        try:
+            return model.infer(
+                [request], output_schema=output_schema, settings=settings,
+                credential=self.inference_credential_for_runtime(model),
+            )
+        except IntegrationError as error:
+            raise InferenceModelUnavailable("The agent's inference credential cannot be used.") from error
+        except UserError as error:
+            raise InferenceModelUnavailable("The agent's model does not support this request.") from error
 
     def inference_credential_for_runtime(self, model: InferenceModel | None = None) -> Any:
         """Use the agent override within its configured provider and the catalogue otherwise."""

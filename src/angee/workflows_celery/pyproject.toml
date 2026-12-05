@@ -1,0 +1,14 @@
+build-system = { requires = ["hatch-angee>=1.1,<2"], build-backend = "hatch_angee" }
+
+[project]
+name = "angee-workflows-celery"
+version = "3.0.0"
+description = "Celery delivery and periodic recovery for Angee workflows"
+keywords = ["workflows", "celery", "automation"]
+dependencies = ["angee-base>=3,<4", "angee-workflows>=3,<4", "angee-jobs>=3,<4"]
+dynamic = ["entry-points"]
+
+[tool.angee]
+
+[tool.angee.platform]
+category = "Workflows"

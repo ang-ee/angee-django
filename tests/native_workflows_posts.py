@@ -52,7 +52,6 @@ from angee.resources.loader import build_resource
 from angee.resources.tiers import ResourceTier
 from angee.resources.widgets import resolve_ledger_xref
 from angee.workflows.runner import runner
-from angee.workflows.tasks import cancel as cancel_workflow
 from angee.workflows.testing.drivers import load_workflow, run_until, start_run
 from angee.workflows.triggers import TriggerSource
 from angee.workflows_agents.steps import (
@@ -61,6 +60,7 @@ from angee.workflows_agents.steps import (
     StartConversation,
     render_prompt,
 )
+from angee.workflows_celery.tasks import cancel as cancel_workflow
 from tests.lock_waits import submit, wait_for_lock
 
 Agent = apps.get_model("agents", "Agent")

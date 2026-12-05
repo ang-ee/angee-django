@@ -103,7 +103,8 @@ INSTALLED_APPS:
   - angee.knowledge
   - angee.knowledge_integrate_notion
   - angee.posts
-  - angee.workflows
+  # Workflow delivery and schedule ticks run on the stack's Celery worker.
+  - angee.workflows_celery
   - angee.workflows_messaging
   # In-process agent runtime (pydantic-ai): registers the "pydantic" key in
   # ANGEE_AGENT_RUNTIME_CLASSES so agents can run as Celery turns with no

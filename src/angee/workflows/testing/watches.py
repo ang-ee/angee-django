@@ -15,9 +15,17 @@ def start_watcher(step, record, actor, *, key="watch"):
     return run, StepRun.system_queryset().get(run=run)
 
 
-def record_deliveries(sent):
-    """Expose only the shared watch wake task payloads captured after actual commits."""
-    return [envelope["kwargs"] for name, envelope in sent if name == "workflows.wake_records"]
+def __getattr__(name):
+    if name == "record_deliveries":
+        from angee.workflows_celery.testing import record_deliveries
+
+        return record_deliveries
+    raise AttributeError(name)
+
+
+def record_wakes(deliveries):
+    """Expose committed record identifiers for replay through the executor."""
+    return [ids for name, ids in deliveries if name == "wake_records"]
 
 
 class Watch(Echo):

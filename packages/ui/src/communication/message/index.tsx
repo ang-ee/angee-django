@@ -8,13 +8,15 @@ import { useEffect, useId, useMemo, useRef, useState, type HTMLAttributes, type 
 
 import { Glyph } from "../../chrome/Glyph";
 import { AbsoluteTime } from "../../fragments/AbsoluteTime";
+import { RemoteImagesBlockedNotice } from "../../fragments/RemoteImagesBlockedNotice";
 import { useUiT } from "../../i18n";
 import { cn } from "../../lib/cn";
 import { formatNumber } from "../../lib/format-number";
+import { isCrossOriginHttpUrl, sameOriginUrl, urlOrigin } from "../../lib/url-origin";
 import { useRootTokens } from "../../lib/use-root-tokens";
 import { formatSize, isImageMime, normaliseMime } from "../../preview/model";
+import { useRuntimeRemoteImages } from "../../runtime";
 import { formatDayLabel, type DateFormatValue } from "../../widgets/date-format";
-import { Button } from "../../ui/button";
 import { Chip, type ChipTone } from "../../ui/chip";
 import { Kbd } from "../../ui/kbd";
 import { textRoleVariants } from "../../ui/text";
@@ -400,8 +402,8 @@ export interface MessageHtmlFrameProps {
    */
   inlineUrls?: Readonly<Record<string, string>>;
   /**
-   * Load the body's remote images from the start. By default they stay blocked, as a
-   * mail client blocks trackers, until the reader loads them with the frame's control.
+   * Load the body's remote images from the start. An explicit caller choice wins over
+   * the deployment setting; with neither, mail keeps them behind the reader control.
    */
   remoteImages?: boolean;
   className?: string;
@@ -410,8 +412,9 @@ export interface MessageHtmlFrameProps {
 /**
  * Untrusted message HTML in a sandboxed document: no scripts and no same origin;
  * links open in a new tab with no opener and no referrer; a content security policy
- * admits only inline styles and images from data, blob and the inline URLs' origins.
- * Remote images stay blocked behind the frame's "Load remote images" control. The
+ * admits only inline styles and images from data, blob, same-origin addresses and
+ * the inline URLs' origins. Cross-origin body images follow the explicit prop, then
+ * the deployment setting, and otherwise stay behind the reader control. The
  * framed document carries the frame's title, and its body is a tab stop of its own,
  * whether or not the mail scrolls, before the mail's first link. While the body or
  * anything in the mail has keyboard focus, the document draws a ring on the frame's
@@ -426,28 +429,55 @@ export function MessageHtmlFrame({
   title,
   lang,
   inlineUrls,
-  remoteImages = false,
+  remoteImages,
   className,
 }: MessageHtmlFrameProps): ReactElement {
-  const t = useUiT();
+  const runtimeRemoteImages = useRuntimeRemoteImages();
   const ringColor = useRootTokens(RING_COLOR_TOKENS)["--border-focus"];
-  const [loadRemote, setLoadRemote] = useState(remoteImages);
-  const blocked = !loadRemote && REMOTE_IMAGE.test(html);
+  const loadFromStart = remoteImages ?? runtimeRemoteImages ?? false;
+  return (
+    <MessageHtmlFrameDocument
+      key={loadFromStart ? "loaded-from-start" : html}
+      html={html}
+      title={title}
+      lang={lang}
+      inlineUrls={inlineUrls}
+      loadFromStart={loadFromStart}
+      ringColor={ringColor}
+      className={className}
+    />
+  );
+}
+
+function MessageHtmlFrameDocument({
+  html,
+  title,
+  lang,
+  inlineUrls,
+  loadFromStart,
+  ringColor,
+  className,
+}: Omit<MessageHtmlFrameProps, "remoteImages"> & {
+  loadFromStart: boolean;
+  ringColor: string;
+}): ReactElement {
+  const [readerLoaded, setReaderLoaded] = useState(false);
+  const hasRemoteImages = imageAddresses(html).some((address) => isCrossOriginHttpUrl(address));
+  const loaded = loadFromStart || readerLoaded;
   return (
     <div className={cn("flex h-96 w-full max-w-full flex-col overflow-hidden rounded-6 border border-current/20", className)}>
-      {blocked ? (
-        <div className="flex flex-wrap items-center gap-2 border-b border-current/20 px-3 py-1.5 text-12">
-          <span className="min-w-0 flex-1">{t("message.html.remoteImagesBlocked")}</span>
-          <Button type="button" size="sm" variant="secondary" onClick={() => setLoadRemote(true)}>
-            {t("message.html.loadRemoteImages")}
-          </Button>
-        </div>
+      {hasRemoteImages && !loadFromStart ? (
+        <RemoteImagesBlockedNotice
+          className="border-b border-current/20"
+          loaded={readerLoaded}
+          onLoad={() => setReaderLoaded(true)}
+        />
       ) : null}
       <iframe
         title={title}
         sandbox="allow-popups allow-popups-to-escape-sandbox"
         referrerPolicy="no-referrer"
-        srcDoc={sandboxedMessageHtml(html, title, inlineUrls ?? {}, lang, loadRemote, ringColor)}
+        srcDoc={sandboxedMessageHtml(html, title, inlineUrls ?? {}, lang, loaded, ringColor)}
         className="block min-h-0 w-full flex-1 bg-white"
       />
     </div>
@@ -456,8 +486,8 @@ export function MessageHtmlFrame({
 
 const LANGUAGE_TAG = /^[A-Za-z]{1,8}(?:-[A-Za-z0-9]{1,8})*$/;
 const DATA_IMAGE_URL = /^data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=]*$/i;
-/** An image the body would fetch from another host: an image attribute or a CSS `url()` naming http(s) or `//`. */
-const REMOTE_IMAGE = /\b(?:src|srcset|background|poster)\s*=\s*["']?\s*(?:https?:)?\/\/|url\(\s*["']?\s*(?:https?:)?\/\//i;
+const IMAGE_ATTRIBUTE = /\b(src|srcset|background|poster)\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi;
+const CSS_IMAGE_URL = /\burl\(\s*(?:"([^"]*)"|'([^']*)'|([^\s)]+))\s*\)/gi;
 /** The page token the framed document's focus ring is drawn in: the theme's solid focus color, which the controls' focus border reads. */
 const RING_COLOR_TOKENS = ["--border-focus"] as const;
 /** The framed document's own accent: its links, and its focus ring when the theme's color cannot be used. */
@@ -468,6 +498,30 @@ const FRAME_ACCENT = "#2457c5";
  * the rest of the style, `<`, a way out of the `<style>`, and an escape (`\72 ed` is `red`).
  */
 const UNFRAMED_COLOR = /(?:var|env|attr)\(|\/\*|[<\\]/i;
+
+/** Image addresses named by HTML attributes or CSS `url()`. `srcset` contributes
+ * each candidate; data URLs stay whole because their comma is not a separator.
+ */
+function imageAddresses(html: string): string[] {
+  const addresses: string[] = [];
+  for (const match of html.matchAll(IMAGE_ATTRIBUTE)) {
+    const value = (match[2] ?? match[3] ?? match[4] ?? "").trim();
+    if (!value) continue;
+    if (match[1]?.toLowerCase() === "srcset" && !value.toLowerCase().startsWith("data:")) {
+      for (const candidate of value.split(",")) {
+        const address = candidate.trim().split(/\s+/, 1)[0];
+        if (address) addresses.push(address);
+      }
+    } else {
+      addresses.push(value);
+    }
+  }
+  for (const match of html.matchAll(CSS_IMAGE_URL)) {
+    const value = (match[1] ?? match[2] ?? match[3] ?? "").trim();
+    if (value) addresses.push(value);
+  }
+  return addresses;
+}
 
 /**
  * `color` when the browser parses it as a color the framed style can hold, else the document's
@@ -507,17 +561,6 @@ function safeInlineUrl(url: string): string | undefined {
   return safeMessagePartUrl(value) ?? (DATA_IMAGE_URL.test(value) || value.startsWith("blob:") ? value : undefined);
 }
 
-/** The origin a CSP must admit for an inline image URL; data and blob URLs are admitted by scheme. */
-function inlineImageOrigin(url: string): string | undefined {
-  if (url.startsWith("data:") || url.startsWith("blob:")) return undefined;
-  try {
-    const origin = new URL(url, globalThis.location?.href).origin;
-    return origin === "null" ? undefined : origin;
-  } catch {
-    return undefined;
-  }
-}
-
 function sandboxedMessageHtml(
   html: string,
   title: string,
@@ -531,9 +574,15 @@ function sandboxedMessageHtml(
   for (const [cid, raw] of Object.entries(inlineUrls)) {
     const url = safeInlineUrl(raw);
     if (!url) continue;
-    const origin = inlineImageOrigin(url);
+    const origin = url.startsWith("data:") || url.startsWith("blob:") ? null : urlOrigin(url);
     if (origin) origins.add(origin);
     body = body.replaceAll(`cid:${cid}`, escapeHtml(url));
+  }
+  if (!remoteImages) {
+    for (const address of imageAddresses(body)) {
+      const local = sameOriginUrl(address);
+      if (local && (local.protocol === "http:" || local.protocol === "https:")) origins.add(local.origin);
+    }
   }
   const imageSources = ["data:", "blob:", ...(remoteImages ? ["http:", "https:"] : [...origins].sort())].join(" ");
   const language = lang && LANGUAGE_TAG.test(lang) ? ` lang="${lang}"` : "";

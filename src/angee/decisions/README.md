@@ -185,10 +185,11 @@ when read: `Decision.objects.overdue()`, the `is_overdue` property, and the reso
 `decision_reminder_due` inside the transaction but outside that elevation, and returns
 whether it did; the revision does not move. Receivers hold no authority from decisions:
 one that delivers the reminder opens its own named system context for the reads it
-needs, and its error rolls back only that question's reminder. The `decisions.remind_due`
-beat task (every minute, expiring after one tick) calls `remind_due(now=, limit=200)`,
-which skips rows another sweep holds and reminds each due open question in its own
-savepoint, so a failing receiver never starves the rest. A question a requesting record
+needs, and its error rolls back only that question's reminder.
+`Decision.objects.remind_due(now=..., limit=200)` skips rows another sweep holds and
+reminds each due open question in its own savepoint, so a failing receiver never
+starves the rest. Enable [Celery reminders](../decisions_celery/README.md) to run
+this sweep every minute. A question a requesting record
 retains keeps its asker's own timing and is skipped. Delivering a reminder belongs to an
 addon above decisions, after commit. The record timeline shows the
 reminder as a `decisions.reminder` line beside its question's line.
