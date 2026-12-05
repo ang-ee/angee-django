@@ -443,7 +443,7 @@ def test_the_steps_that_record_wait_briefly_for_the_records_lock_and_try_again()
     """Contention on a widely shared lock ends as a retry, and after three as work for the next refresh."""
 
     for step in (RunChecklistItem, RecordUncheckedItems):
-        assert step.lock_timeout == timedelta(seconds=5) < step.timeout
+        assert step.lock_timeout == timedelta(seconds=25) < step.timeout
         assert (step.retry.max_attempts, step.retry.backoff) == (3, timedelta(seconds=2))
 
 
