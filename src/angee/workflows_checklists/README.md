@@ -232,8 +232,8 @@ An item records and asks only at the content token its run was started for.
   tests that the question still stands (its kept basis, or the token when it
   has none), then locks the record, applies the answer and records again. It
   never asks twice.
-- It waits five seconds for the record's lock, not the thirty a statement may
-  run, and tries three times (`Step.lock_timeout`, the step's retry policy).
+- It waits up to twenty-five seconds for the record's lock, within the thirty a
+  statement may run, and tries three times (`Step.lock_timeout`, the step's retry policy).
   A check that never got the lock is then no finding: it is run again by the
   next refresh. The step that records failed items waits and retries the same.
 - It reads before it locks. The record's lock is its owner's and may be wider

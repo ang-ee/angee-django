@@ -28,12 +28,14 @@ from angee.workflows_checklists.subjects import ChecklistRunSubject, ItemOutcome
 logger = logging.getLogger(__name__)
 
 UNCHECKED_DETAIL = "This item could not be checked."
-RECORD_LOCK_TIMEOUT = timedelta(seconds=5)
+RECORD_LOCK_TIMEOUT = timedelta(seconds=25)
 """How long a step that records on a record waits for the record's lock, which its owner may share widely.
 
 The engine applies it to a DATABASE body as ``Step.lock_timeout``: the wait
 then ends as a failure the step may retry, not as a statement that ran into
-its thirty seconds.
+its thirty seconds. An owner that holds the lock for tens of seconds (a
+ledger's company, while a bill is created) leaves room for one wait in the
+queue behind it.
 """
 RECORD_RETRY = RetryPolicy(max_attempts=3, backoff=timedelta(seconds=2))
 """A step that could not take the lock in time tries twice more, then leaves its work to the next refresh."""
