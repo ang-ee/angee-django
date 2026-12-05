@@ -319,12 +319,6 @@ describe("assertShellSettings", () => {
   test("accepts ANGEE_UI.shell and refuses what would select the wrong app silently", () => {
     expect(() => assertShellSettings(shell)).not.toThrow();
     expect(() => assertShellSettings({})).not.toThrow();
-    expect(() => assertShellSettings({ remoteImages: false })).not.toThrow();
-    expect(() => assertShellSettings({ remoteImages: true })).not.toThrow();
-    for (const remoteImages of [null, "false", 0, {}]) {
-      expect(() => assertShellSettings({ remoteImages }))
-        .toThrow("ANGEE_UI.shell.remoteImages must be true or false.");
-    }
     expect(() => assertShellSettings(["pm"])).toThrow("ANGEE_UI.shell must be a mapping.");
     expect(() => assertShellSettings({ perspective: "pm" })).toThrow('ANGEE_UI.shell has unknown key "perspective".');
     expect(() => assertShellSettings({ brand: { name: "Suite" } }))

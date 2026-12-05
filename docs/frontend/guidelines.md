@@ -420,7 +420,6 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
       "brand": {"name": "Suite", "mark": "suite"},  # nothing selected: every root
       "site": {"description": "Tools for the whole team", "icon": "suite.icon", "image": "suite.preview"},
       "theme": "suite.light",
-      "remoteImages": False,  # hold cross-origin Markdown images behind a reader action
       "apps": {
           "payables": {"rail": ["accounting", "files"], "home": "accounting.bills"},
           "console": {},  # no rail: every root, reached by ?app=console on any host
@@ -434,15 +433,6 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   never the environment. It is a compiler input, so a change to it alone
   recomposes on the stack's `compose --if-stale`
   ([integration inputs](../composer.md#runtime-build-and-import)).
-
-  `shell.remoteImages` controls images in stored Markdown rendered by
-  the shared [`Markdown`](../../packages/ui/src/widgets/markdown-prose.tsx)
-  surface. Unset or `true`, cross-origin images load as they did before this
-  setting existed. `false` leaves relative and same-origin images alone, but
-  withholds every HTTP(S) image on another origin until the reader uses the one
-  **Load remote images** action for that rendered document; the choice is not
-  kept across visits. Agent chat is deliberately stricter and separate: model
-  replies never load remote images, whatever this deployment setting says.
 
   `brand` owns runtime identity; `site` owns the static HTML head, one per
   deployment on every ingress alias. Its keys are `title`, `description`,

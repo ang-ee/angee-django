@@ -502,7 +502,6 @@ export function createApp(input: CreateAppInput): AngeeApp {
     brand: selection.brand,
     ...(selection.brandFallback ? { brandFallback: true as const } : {}),
     ...(selection.railExpanded !== undefined ? { railExpanded: selection.railExpanded } : {}),
-    ...(shell.remoteImages !== undefined ? { remoteImages: shell.remoteImages } : {}),
     widgets: { ...defaultWidgets, ...composed.widgets },
     statusTones: composed.statusTones,
     i18n: i18n.instance,

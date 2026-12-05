@@ -1,6 +1,6 @@
 import { slug } from "github-slugger";
 import type { Root } from "hast";
-import { useCallback, useEffect, useId, useMemo, useRef, useState, type ReactElement } from "react";
+import { useEffect, useId, useMemo, useRef, type ReactElement } from "react";
 import ReactMarkdown, {
   defaultUrlTransform,
   type Components,
@@ -10,9 +10,7 @@ import rehypeSlug from "rehype-slug";
 import remarkGfm from "remark-gfm";
 import { visit } from "unist-util-visit";
 
-import { RemoteImagesBlockedNotice } from "../fragments/RemoteImagesBlockedNotice";
 import { cn } from "../lib/cn";
-import { useAppRuntime } from "../runtime";
 import { NavLink } from "../ui/nav-link";
 import { decodeWikilinkPart, remarkWikilinks, splitWikilinkDestination, WIKILINK_PREFIX } from "./markdown-wikilinks";
 import { useWikilinkContext, type WikilinkResolver } from "./wikilink";
@@ -95,76 +93,6 @@ function wikilinkComponents(resolve: WikilinkResolver): Components {
   };
 }
 
-/** Whether an image source resolves over HTTP(S) to another origin. Relative,
- * same-origin, data and blob sources are local to this policy.
- */
-function isCrossOriginImageSource(source: string): boolean {
-  const value = source.trim();
-  if (!/^(?:https?:|\/\/)/i.test(value)) return false;
-  const page = globalThis.location?.href;
-  if (!page) return true;
-  try {
-    const image = new URL(value, page);
-    return ["http:", "https:"].includes(image.protocol) && image.origin !== new URL(page).origin;
-  } catch {
-    return false;
-  }
-}
-
-function BlockedRemoteImage({ onBlocked }: { onBlocked: () => void }): null {
-  useEffect(onBlocked, [onBlocked]);
-  return null;
-}
-
-function MarkdownDocument({
-  value,
-  resolve,
-  remoteImages,
-  headingPlugins,
-}: {
-  value: string;
-  resolve?: WikilinkResolver;
-  remoteImages?: boolean;
-  headingPlugins: NonNullable<Options["rehypePlugins"]>;
-}): ReactElement {
-  const [loadRemoteImages, setLoadRemoteImages] = useState(false);
-  const [hasBlockedRemoteImages, setHasBlockedRemoteImages] = useState(false);
-  const blocksRemoteImages = remoteImages === false && !loadRemoteImages;
-  const markRemoteImageBlocked = useCallback(() => setHasBlockedRemoteImages(true), []);
-  const components = useMemo<Components>(() => ({
-    ...(resolve ? wikilinkComponents(resolve) : {}),
-    img({ node: _node, src, ...props }) {
-      if (blocksRemoteImages && typeof src === "string" && isCrossOriginImageSource(src)) {
-        return <BlockedRemoteImage onBlocked={markRemoteImageBlocked} />;
-      }
-      return <img src={src} {...props} />;
-    },
-  }), [blocksRemoteImages, markRemoteImageBlocked, resolve]);
-  return (
-    <>
-      {blocksRemoteImages && hasBlockedRemoteImages ? (
-        <RemoteImagesBlockedNotice
-          className="mb-3 rounded-6 border border-border-subtle bg-inset"
-          onLoad={() => setLoadRemoteImages(true)}
-        />
-      ) : null}
-      <ReactMarkdown
-        remarkPlugins={resolve ? [...PREVIEW_PLUGINS, remarkWikilinks] : PREVIEW_PLUGINS}
-        rehypePlugins={headingPlugins}
-        components={components}
-        urlTransform={
-          resolve
-            ? (url, key) =>
-                key === "href" && url.startsWith(WIKILINK_PREFIX) ? url : defaultUrlTransform(url)
-            : undefined
-        }
-      >
-        {value}
-      </ReactMarkdown>
-    </>
-  );
-}
-
 /** Render a markdown string as styled prose (GFM). The reusable read primitive
  * behind the markdown widgets and any read-only markdown surface. A
  * {@link WikilinkProvider} ancestor makes `[[wikilinks]]` clickable.
@@ -178,7 +106,6 @@ export function Markdown({
   className?: string;
 }): ReactElement {
   const { resolve, documentId, fragment } = useWikilinkContext() ?? {};
-  const { remoteImages } = useAppRuntime();
   const prose = useRef<HTMLDivElement>(null);
   const instanceId = useId();
   const prefix = documentId
@@ -196,16 +123,22 @@ export function Markdown({
     // The record read can finish after the router has already tried to scroll.
     heading?.scrollIntoView?.();
   }, [fragment, prefix, value]);
-  const source = value ?? "";
+  const components = useMemo(() => resolve ? wikilinkComponents(resolve) : undefined, [resolve]);
   return (
     <div ref={prose} className={cn(PROSE_CLASS, className)}>
-      <MarkdownDocument
-        key={`${remoteImages === undefined ? "unset" : String(remoteImages)}:${source}`}
-        value={source}
-        resolve={resolve}
-        remoteImages={remoteImages}
-        headingPlugins={headingPlugins}
-      />
+      <ReactMarkdown
+        remarkPlugins={resolve ? [...PREVIEW_PLUGINS, remarkWikilinks] : PREVIEW_PLUGINS}
+        rehypePlugins={headingPlugins}
+        components={components}
+        urlTransform={
+          resolve
+            ? (url, key) =>
+                key === "href" && url.startsWith(WIKILINK_PREFIX) ? url : defaultUrlTransform(url)
+            : undefined
+        }
+      >
+        {value ?? ""}
+      </ReactMarkdown>
     </div>
   );
 }

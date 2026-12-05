@@ -371,14 +371,12 @@ def test_web_runtime_carries_the_deployment_ui_layer() -> None:
         "shell": {
             "brand": {"name": "Suite", "mark": "suite"},
             "theme": "suite.light",
-            "remoteImages": False,
             "apps": {"payables": {"rail": ("accounting", "files"), "home": "accounting.bills", "railExpanded": False}},
             "hosts": {"payables.example.test": "payables", "work.example.test": "pm"},
         }
     }
 
     deployment = json.loads(_web_runtime((addon,), ui=ui).manifest_json())["deployment"]
-    assert deployment["shell"]["remoteImages"] is False
     assert deployment["shell"]["apps"]["payables"]["rail"] == ["accounting", "files"]
     assert deployment["shell"]["hosts"] == {"payables.example.test": "payables", "work.example.test": "pm"}
     assert "deployment" not in json.loads(_web_runtime((addon,), ui={}).manifest_json())
@@ -386,8 +384,6 @@ def test_web_runtime_carries_the_deployment_ui_layer() -> None:
         _web_runtime((addon,), ui={"rail": {}})
     with pytest.raises(ImproperlyConfigured, match="unknown keys \\['perspectives'\\]"):
         _web_runtime((addon,), ui={"perspectives": {"pm": {"root": "pm"}}})
-    with pytest.raises(ImproperlyConfigured, match="unknown keys \\['remoteImages'\\]"):
-        _web_runtime((addon,), ui={"shell": {"remoteImages": False}, "remoteImages": False})
     with pytest.raises(ImproperlyConfigured, match="must be a mapping"):
         _web_runtime((addon,), ui=["shell"])
 

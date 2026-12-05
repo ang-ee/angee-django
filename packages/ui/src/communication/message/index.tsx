@@ -8,13 +8,13 @@ import { useEffect, useId, useMemo, useRef, useState, type HTMLAttributes, type 
 
 import { Glyph } from "../../chrome/Glyph";
 import { AbsoluteTime } from "../../fragments/AbsoluteTime";
-import { RemoteImagesBlockedNotice } from "../../fragments/RemoteImagesBlockedNotice";
 import { useUiT } from "../../i18n";
 import { cn } from "../../lib/cn";
 import { formatNumber } from "../../lib/format-number";
 import { useRootTokens } from "../../lib/use-root-tokens";
 import { formatSize, isImageMime, normaliseMime } from "../../preview/model";
 import { formatDayLabel, type DateFormatValue } from "../../widgets/date-format";
+import { Button } from "../../ui/button";
 import { Chip, type ChipTone } from "../../ui/chip";
 import { Kbd } from "../../ui/kbd";
 import { textRoleVariants } from "../../ui/text";
@@ -429,16 +429,19 @@ export function MessageHtmlFrame({
   remoteImages = false,
   className,
 }: MessageHtmlFrameProps): ReactElement {
+  const t = useUiT();
   const ringColor = useRootTokens(RING_COLOR_TOKENS)["--border-focus"];
   const [loadRemote, setLoadRemote] = useState(remoteImages);
   const blocked = !loadRemote && REMOTE_IMAGE.test(html);
   return (
     <div className={cn("flex h-96 w-full max-w-full flex-col overflow-hidden rounded-6 border border-current/20", className)}>
       {blocked ? (
-        <RemoteImagesBlockedNotice
-          className="border-b border-current/20"
-          onLoad={() => setLoadRemote(true)}
-        />
+        <div className="flex flex-wrap items-center gap-2 border-b border-current/20 px-3 py-1.5 text-12">
+          <span className="min-w-0 flex-1">{t("message.html.remoteImagesBlocked")}</span>
+          <Button type="button" size="sm" variant="secondary" onClick={() => setLoadRemote(true)}>
+            {t("message.html.loadRemoteImages")}
+          </Button>
+        </div>
       ) : null}
       <iframe
         title={title}

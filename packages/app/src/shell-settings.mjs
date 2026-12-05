@@ -25,11 +25,8 @@ export function assertShellSettings(shell) {
       if (value[key] !== undefined && typeof value[key] !== "boolean") throw new Error(`${where}.${key} must be true or false.`);
     }
   };
-  const settings = mapping(shell, "ANGEE_UI.shell", ["brand", "site", "theme", "remoteImages", "apps", "hosts", "app"]);
+  const settings = mapping(shell, "ANGEE_UI.shell", ["brand", "site", "theme", "apps", "hosts", "app"]);
   facts(settings, "ANGEE_UI.shell");
-  if (settings.remoteImages !== undefined && typeof settings.remoteImages !== "boolean") {
-    throw new Error("ANGEE_UI.shell.remoteImages must be true or false.");
-  }
   if (settings.site !== undefined) {
     const site = mapping(settings.site, "ANGEE_UI.shell.site", ["title", "description", "icon", "touchIcon", "image"]);
     for (const key of Object.keys(site).sort()) text(site[key], `ANGEE_UI.shell.site.${key}`);
