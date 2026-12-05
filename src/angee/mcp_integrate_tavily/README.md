@@ -57,13 +57,12 @@ bearer verifier without `angee.agents` would otherwise offer every registered
 tool to every authenticated bearer when `ANGEE_MCP_TOOL_ACCESS` is unset; this
 addon requires `angee.agents`, whose access policy closes that unsafe host shape.
 
-## Known risk: rendered Markdown loads remote images
+## Known risk: rendered Markdown loads remote images unless the deployment says otherwise
 
-Agent replies in the chat do not load remote images. Every other place that
-renders Markdown does: knowledge page bodies, the Markdown fields of proposals,
-projects and portfolio, and Markdown file previews all go through the shared
-[Markdown renderer](../../../packages/ui/src/widgets/markdown-prose.tsx), which
-loads an image from any address.
+Agent replies in the chat load no remote image. Every other place that renders
+Markdown goes through the shared
+[Markdown renderer](../../../packages/ui/src/widgets/markdown-prose.tsx), and
+by default that loads an image from any address.
 
 That matters once an agent with this tool writes text that is stored and
 rendered, as the knowledge contribution workflows do. A page in the search
@@ -72,9 +71,10 @@ the agent has read. Anyone who then opens the stored page sends that text to
 the address, with no click. The agent's own search queries are the other route
 out, bounded only by the query length per call.
 
-This is an accepted risk, not an oversight: the architect chose to document it
-and leave the renderer unchanged. A deployment that cannot accept it should not
-give this tool to an agent that reads content it would not publish, or should
-mark the catalogue row as requiring approval per call. Closing it properly
-means blocking remote images in the shared renderer, with a click to load them,
-as the mail reader already does.
+A deployment closes the first route with `ANGEE_UI.shell.remoteImages: false`
+([Remote images](../../../docs/frontend/guidelines.md#remote-images)): images
+from other origins are then withheld until the reader asks. That is one click
+for every remote image in the document, the unwanted one included, with no
+list of hosts. Left unset, the route is open. A deployment that cannot accept
+either should not give this tool to an agent that reads content it would not
+publish, or should mark the catalogue row as requiring approval per call.

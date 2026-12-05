@@ -485,8 +485,9 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   previews show that placeholder silently. The one **Load remote images**
   control loads every remote image in that rendered document or message in one
   click, with no list of approved hosts. Approval belongs to that one rendering
-  and is asked again after an edit. Agent chat renders model output through its own renderer and is not governed
-  by this switch. Standalone pages remain governed by
+  and is asked again after an edit. Agent chat renders model output and loads no remote image, whatever this
+  switch says ([`AgentChat`](../../src/angee/agents/web/src/views/AgentChat.tsx)).
+  Standalone pages remain governed by
   [`PAGE_CSP`](../../src/angee/web/build.py), not this switch.
 - **A selection shapes navigation, never access.** The rail, command palette
   and Refine resources follow the selected rail plus the personal Settings
