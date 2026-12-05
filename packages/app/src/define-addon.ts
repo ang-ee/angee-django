@@ -155,6 +155,8 @@ export interface ShellSettings {
   };
   /** An installed theme id; it also backs a selected app that names none. */
   theme?: string;
+  /** Cross-origin images in authored Markdown load by default; false holds them behind a reader action. */
+  remoteImages?: boolean;
   /** Named rails; a name must not be a menu root id. */
   apps?: Readonly<Record<string, AppDeclaration>>;
   /** Lower-case hostname to the app it selects: a menu root id or an `apps` name. */

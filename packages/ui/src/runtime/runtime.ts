@@ -116,6 +116,8 @@ export interface AppRuntime {
   rail: readonly string[] | null;
   /** The selected app's desktop rail default; a saved expansion preference takes precedence. */
   railExpanded?: boolean;
+  /** Whether cross-origin images in authored Markdown load without reader action; unset preserves loading. */
+  remoteImages?: boolean;
   widgets: WidgetMap;
   statusTones: StatusToneMap;
   i18n: RuntimeI18n | null;

@@ -26,6 +26,12 @@ live in code docstrings.
   excluded from that runtime. Hand-written actor tools must explicitly declare
   both read/write and open/closed-world posture; compiled GraphQL tools retain
   their compiler-owned posture.
+- `angee.web`, `@angee/app`, `@angee/ui`: **A deployment can hold remote images
+  in rendered Markdown behind a reader action.** Set
+  `ANGEE_UI.shell.remoteImages: false` in `settings.yaml` to block cross-origin
+  HTTP(S) images across the shared Markdown renderer until the reader loads that
+  document's images. Unset keeps the previous loading behavior; relative and
+  same-origin images still load, and agent replies remain closed independently.
 
 - `angee.knowledge_graph_pgvector` retires derived graph storage and extends
   passage and embedding search to Messaging and Parties.

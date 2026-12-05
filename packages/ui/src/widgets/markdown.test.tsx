@@ -4,8 +4,10 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { useState } from "react";
 import { afterEach, describe, expect, test, vi } from "vitest";
 
+import { AppRuntimeProvider } from "../runtime";
 import wikilinks from "./fixtures/wikilinks.json";
 import { markdownEditorWidget, markdownPreviewWidget } from "./markdown";
+import { Markdown } from "./markdown-prose";
 import { WikilinkProvider } from "./wikilink";
 
 const wikilinkCases: readonly {
@@ -27,6 +29,47 @@ describe("markdown widgets", () => {
     expect(screen.getByRole("heading", { name: "Title" })).toBeTruthy();
     expect(screen.getByText("one")).toBeTruthy();
     expect(screen.getByText("two")).toBeTruthy();
+  });
+
+  test("loads a remote image when the deployment leaves the policy unset", () => {
+    render(<Markdown value="![Remote](https://images.example.test/photo.png)" />);
+
+    expect(screen.getByRole("img", { name: "Remote" }).getAttribute("src"))
+      .toBe("https://images.example.test/photo.png");
+    expect(screen.queryByRole("button", { name: "Load remote images" })).toBeNull();
+  });
+
+  test("blocks cross-origin images until the reader loads this document", async () => {
+    const sameOrigin = new URL("/media/local.png", window.location.href).href;
+    render(
+      <AppRuntimeProvider runtime={{ remoteImages: false }}>
+        <Markdown value={[
+          "![Remote](https://images.example.test/photo.png)",
+          "![Protocol relative](//cdn.example.test/tracker.png)",
+          `![Local](${sameOrigin})`,
+          "![Relative](/media/relative.png)",
+          "[Still clickable](https://example.test/read)",
+        ].join("\n\n")} />
+      </AppRuntimeProvider>,
+    );
+
+    expect(screen.queryByRole("img", { name: "Remote" })).toBeNull();
+    expect(screen.queryByRole("img", { name: "Protocol relative" })).toBeNull();
+    expect(screen.getByRole("img", { name: "Local" }).getAttribute("src")).toBe(sameOrigin);
+    expect(screen.getByRole("img", { name: "Relative" }).getAttribute("src")).toBe("/media/relative.png");
+    expect(screen.getByRole("link", { name: "Still clickable" }).getAttribute("href"))
+      .toBe("https://example.test/read");
+    const load = await screen.findByRole("button", { name: "Load remote images" });
+    expect(screen.getByText("Remote images are hidden to protect your privacy.")).toBeTruthy();
+    fireEvent.click(load);
+
+    expect(screen.getByRole("img", { name: "Remote" }).getAttribute("src"))
+      .toBe("https://images.example.test/photo.png");
+    expect(screen.getByRole("img", { name: "Protocol relative" }).getAttribute("src"))
+      .toBe("//cdn.example.test/tracker.png");
+    expect(screen.getByRole("img", { name: "Local" }).getAttribute("src")).toBe(sameOrigin);
+    expect(screen.getByRole("img", { name: "Relative" }).getAttribute("src")).toBe("/media/relative.png");
+    expect(screen.queryByRole("button", { name: "Load remote images" })).toBeNull();
   });
 
   test("shows editor toolbar only while the prose control has focus", () => {
