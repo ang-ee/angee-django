@@ -2,32 +2,7 @@
 
 Two ways for a workflow to use an agent: a persisted conversation
 (`start_conversation`, `close_conversation`) and one agent call that returns a
-typed object (`agent_call`). `infer` asks an inference model once with no agent.
-
-## One-shot inference
-
-`infer` is an IO step for one structured inference request. Config supplies a
-plain `prompt_template`, a framework-validated JSON `output_schema`, and an
-optional catalogue `model`; an empty model uses the catalogue default. Bound
-JSON is exposed as `input`, and `subject` (`type`, `sqid`) is available only
-when the run has a subject. The configured output schema is also the step's
-declared output contract, so downstream bindings can select paths from it.
-
-The deployment-approval role is exactly `workflow_inference`. It accepts the
-catalogue's text inference model uses and must be named by deployments whose
-approval lock is enabled.
-
-The request is a repeatable workflow effect: it changes no external state, so a
-transient failure retries without an operator duplicate-effect hold. A retry can
-repeat a paid provider request and consume tokens again. Each workflow request
-attempt is bounded to four minutes, inside the step's five-minute IO claim;
-retries performed inside a provider client are outside that workflow bound.
-
-The agents owner's raw `InferenceModel.infer` contract remains available to
-direct callers. Framework adapters use `classified_inference`, which adds a
-reader-safe diagnostic for declared request failures, output-limit responses and
-undecodable structured output while retaining private detail and paid response
-accounting for operators.
+typed object (`agent_call`).
 
 ## Conversations
 
@@ -43,9 +18,8 @@ Input may name a `session` to continue; omission opens a session whose user is
 the run actor. Continuations must have the same agent and subject context. Output
 names the exact `session` and completed `turn`, with `text` from `AgentTurn.text`.
 An empty or whitespace answer selects `no_reply`; other answers select `done`.
-Input may bind an explicit `label`; a non-blank string names that conversation's
-row. An unclaimed map row with an explicit body binding has no prepared input yet,
-so it temporarily uses the body's numbered fallback label until a worker claims it.
+Input may also bind a string `label`; a non-blank value names that mapped
+conversation row once the row is claimed.
 
 Config `grounding` may require evidence before a non-empty answer counts. For
 example, `grounding: {search: [web_search], fetch: [fetch_url]}` names, for each
@@ -82,15 +56,14 @@ execution deadline. Exhaustion or a claimed turn past its deadline cancels it as
 the run actor and fails readably. Provider failure and Stop also fail. Operator Retry posts another turn
 on the retained session while it remains open, or starts a new session after cleanup.
 
-The workflow principal needs `call` on the agent, in either of two ways:
+The run actor needs `call` on the agent, in either of two ways:
 
-- an operator shares Call with the workflow's user: the agent's `caller`
+- an operator shares Call with the run actor: the agent's `caller`
   relation, through Share or `Agent.grant_record_access`;
 - an addon declares it: a grants resource row whose resource is the agent, whose
   relation is `workflow_caller` and whose subject is the workflow row. This
   addon's `permissions.extends.zed` adds that relation to `agents/agent` and
-  unions the workflow's principal into `call`, as `continues` admits one
-  workflow's principal to start another.
+  admits the people already allowed to start that workflow to `call` this agent.
 
   ```yaml
   rows:
@@ -99,7 +72,7 @@ The workflow principal needs `call` on the agent, in either of two ways:
       subject: <addon>.<workflow xref>
   ```
 
-Either way the principal opens and posts sessions and calls the agent without
+Either way the run actor opens and posts sessions and calls the agent without
 agent-definition read or editing. Every execution also checks that the version's
 publisher still holds `call` on the selected agent; system-installed versions
 without a publisher follow the engine's trusted installation rule. Tool execution uses the

@@ -9,8 +9,8 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from jsonpointer import JsonPointer, JsonPointerException
 from pydantic import BaseModel, ConfigDict, StrictBool, field_validator
 
-from angee.agents.models import check_inference_output_schema
 from angee.base.implementations import ImplBase
+from angee.base.validators import check_schema
 from angee.extraction.contracts import DocumentPart, Result, Source
 from angee.extraction.enums import ExtractionRole
 
@@ -57,10 +57,10 @@ class ExtractionProfile(ImplBase):
     @staticmethod
     def check_schema(schema: dict[str, Any]) -> str:
         """Validate the published object contract and return its stable identifier."""
-        check_inference_output_schema(schema)
         schema_id = schema.get("$id") or schema.get("x-version")
-        if not isinstance(schema_id, str) or not schema_id:
-            raise ValidationError("An extraction schema requires a stable $id or x-version.")
+        if schema.get("type") != "object" or not isinstance(schema_id, str) or not schema_id:
+            raise ValidationError("An extraction schema requires an object type and stable $id or x-version.")
+        check_schema(schema)
         return schema_id
 
     def detect_carriers(self, source: Source) -> tuple[DocumentPart, ...]:

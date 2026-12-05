@@ -43,18 +43,20 @@ its pages. An owner retains `contribute` on the trashed vault through `write`,
 but the page permission subtracts the vault's `withheld`: nobody contributes a
 page while its vault is trashed.
 
-A contributing vault can also hold the share-managed `contributes_to` relation
-to a destination vault. Every current and future active person who can write
-that destination may then read and clone the whole contributing vault, not only
-the pages named in a contribution. Service users do not gain that access. The
-`contributes_to` link is standing: a decline does not remove it, the destination
-side cannot end it, and a person removed from the contributing vault who still
-writes the destination keeps reading through the link. Only someone who may
-share the contributing vault can remove it, from that vault's sharing surface.
-Creating the link requires both that share authority and `contribute` on the
-destination, so its contributor grant is the destination's consent.
+A **vault contribution** is a two-ended edge from a source vault to a
+destination vault. Every current and future active person who can write that
+destination may then read and clone the whole source vault, not only the pages
+named in a contribution. Service users do not gain that access. The edge is
+standing: a decline does not remove it, and a person removed from the source
+vault keeps reading while they still write the destination. Creating it
+requires `share` on the source and `contribute` on the live destination. A
+source sharer or destination writer can end it. Both sides can list readable
+edges through the knowledge GraphQL resource; no console screen manages them
+yet.
 
 An accepted copy stores its source in the nullable `Page.copied_from` field.
+Readers who can also read that source see “copied from <title>” in the page
+byline; other readers see no source.
 Deleting the source page, a folder above it or its vault clears that origin and
 never blocks either side's deletion; the copy remains an ordinary page of its
 destination vault.
@@ -184,9 +186,9 @@ the vault, whose removal would refuse every importer its `for_resource`
 architect may flip, lets a contact admin remove the vault); share and
 transfer stay with its owner and platform admins. A deployment may grant more
 with a vault's ordinary grants: an operator shares `viewer` or `contributor`
-with a user or a group's members, or links `contributes_to` to a destination
-vault, through the vault's share surface. Whoever may `share` manages all three;
-`editor` remains administrative through the Permissions Hub or a consumer addon's
+with a user or a group's members. Vault contribution edges use their own
+two-ended resource rather than the vault's share surface; `editor` remains
+administrative through the Permissions Hub or a consumer addon's
 `kind = "grants"` install resource (`{resource: knowledge.vault_people,
 relation: editor, subject: <a user's xref, or auth/group:<id>#member>}`).
 

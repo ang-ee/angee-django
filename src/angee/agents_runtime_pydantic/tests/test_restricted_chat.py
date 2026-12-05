@@ -111,7 +111,7 @@ def test_restricted_tools_use_agent_grants_and_publish_scoped_evidence(
         server = MCPServer.objects.builtin(create=True)
         for name, body, read_only, open_world, selected in (
             ("read_probe", read_probe, True, False, True),
-            ("web_search", forbidden_probe, True, True, True),
+            ("open_world_probe", forbidden_probe, True, True, True),
             ("write_probe", forbidden_probe, False, False, True),
             ("unselected_probe", forbidden_probe, True, False, False),
             ("approval_probe", forbidden_probe, True, False, True),

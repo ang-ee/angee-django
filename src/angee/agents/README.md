@@ -20,9 +20,9 @@ selections, and the assistant's customized name and instructions.
 In the general `pydantic` runtime, granted built-in shortcuts appear immediately.
 The model uses tool search for other available tools, independently of the
 generated resource reader bundle. The `pydantic_restricted` runtime exposes
-selected, approval-free native read tools directly, except tools whose
-`openWorldHint` is `true`. Hand-written native tools must explicitly declare
-that hint; compiled GraphQL tools retain their compiler-owned posture. Both
+selected, approval-free native read tools directly only when their
+`openWorldHint` is explicitly `false`. Every native tool declares that hint;
+the GraphQL tool compiler supplies the closed-world default. Both
 runtimes execute native tools as the agent's service user. Remote tools in the
 general runtime can use the configured credential for their MCP server.
 [Toolset implementation](../agents_runtime_pydantic/toolsets.py)

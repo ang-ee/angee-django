@@ -24,10 +24,10 @@ through the same ambient actor.
 |---|---|---|
 | `<addon>/mcp_tools.py` | `register(server: FastMCP) -> None`: which operations the addon exposes and how they project | `register` in `examples/src/example/notes/mcp_tools.py` |
 | `angee.mcp.server` | The one process-wide `FastMCP`, registrar discovery in install order, `MOUNT_PATH` | `mcp_server`, `tool_registrar`, `MOUNT_PATH` in `src/angee/mcp/server.py` |
-| `angee.mcp.graphql` | `GraphQLTool` declaration, compiler, limits, actor-scoped execution | `GraphQLTool`, `register_graphql_tools`, `DEFAULT_QUERY_LIMIT`, `MAX_QUERY_LIMIT`, `execute_under_actor`, `_compile`, `_validate` in `src/angee/mcp/graphql.py` |
+| `angee.mcp.graphql` | `GraphQLTool` declaration, compiler, limits, actor-scoped execution and native actor-tool contract | `GraphQLTool`, `register_graphql_tools`, `DEFAULT_QUERY_LIMIT`, `MAX_QUERY_LIMIT`, `execute_under_actor`, `require_actor_tool`, `_compile`, `_validate` in `src/angee/mcp/graphql.py` |
 | `angee.mcp.middleware`, `angee.mcp.verifier` | Actor bracketing per call; bearer→`SubjectRef` through `ANGEE_MCP_ACTOR_VERIFIER` | `ActorMiddleware` in `src/angee/mcp/middleware.py`, `MCPActorVerifier` and `RebacTokenVerifier` in `src/angee/mcp/verifier.py` |
 | `angee.mcp.asgi` | `http_mounts()` and fresh `lifespans()` factories read by `angee.server.asgi`, entered per serving process | `src/angee/mcp/asgi.py`, `angee.server.asgi` |
-| `angee.mcp.resource_tools`, `angee.mcp.tool_tags`, `angee.mcp.apps` | Generated console readers, `RESOURCE_READER_TOOL_TAG`, check `angee.mcp.E001` | `register_resource_tools`, `check_resource_tool_specs` in `src/angee/mcp/resource_tools.py`, `RESOURCE_READER_TOOL_TAG` in `src/angee/mcp/tool_tags.py`, `MCPConfig` in `src/angee/mcp/apps.py` |
+| `angee.mcp.resource_tools`, `angee.mcp.tool_tags`, `angee.mcp.apps` | Generated console readers, `RESOURCE_READER_TOOL_TAG`, resource check `angee.mcp.E001` and actor-tool contract check `angee.mcp.E002` | `register_resource_tools`, `check_resource_tool_specs` in `src/angee/mcp/resource_tools.py`, `check_actor_tool_contracts` in `src/angee/mcp/checks.py`, `RESOURCE_READER_TOOL_TAG` in `src/angee/mcp/tool_tags.py`, `MCPConfig` in `src/angee/mcp/apps.py` |
 | `angee.base.addons` | Optional addon-module discovery; MCP owns registrar validation | [Base adapter](../../../base/addons.py), [MCP server](../../server.py) |
 | `tests/test_<addon>_mcp.py`, `<consumer>/tests/test_mcp.py` | Compile-and-register tests; StreamableHTTP round trip | `_registered_tools`, `test_appconfig_wires_the_registrar` in `tests/test_knowledge_mcp.py`; `MCPStreamableHTTPMixin`, `NotesMCPServerTests` in `examples/src/example/notes/tests/test_mcp.py` |
 
@@ -165,9 +165,11 @@ against console-schema drift (`check_resource_tool_specs` in `src/angee/mcp/reso
   approvals. Restricted Pydantic sessions use selected native reads and have no bearer.
   The actor's ordinary record and field permissions also apply to each tool body.
 - The MCP path has no request lifecycle; `_execute_sync` recycles connections itself, so do not add signals or middleware for it (`src/angee/mcp/graphql.py`).
-- `readOnlyHint` is derived from the root `op_type`; a hand-written tool must explicitly declare both
-  `readOnlyHint` and `openWorldHint`, plus `meta=ACTOR_EXECUTION_META`, or the pydantic runtime refuses to
-  advertise it (`require_actor_tool` in `src/angee/mcp/graphql.py`).
+- `readOnlyHint` is derived from the root `op_type`; `GraphQLTool.open_world`
+  defaults compiled operations to closed-world. A hand-written tool must
+  explicitly declare both hints plus `meta=ACTOR_EXECUTION_META`, or registry
+  listing fails (`require_actor_tool` in `src/angee/mcp/graphql.py`); the MCP
+  system check reports the tool before a turn reaches that path.
 - Both `GraphQLTool` and hand-written FastMCP tools accept `tags`. `RESOURCE_READER_TOOL_TAG` drives generated-reader grant sync (`sync_resource_reader_grants` in `src/angee/agents/grants.py`).
 - Use `ALWAYS_LOADED_TOOL_TAG` for a small set of built-in shortcuts that granted agents see before Pydantic tool discovery. Both tag constants live in `src/angee/mcp/tool_tags.py`.
 - Pydantic AI reserves `search_tools` for tool discovery. Choose a different name for MCP tools.

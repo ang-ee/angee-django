@@ -16,6 +16,20 @@ live in code docstrings.
   both behind one per-document reader action, and `true` loads both from the
   start. Same-origin images remain local, compact Markdown keeps a silent text
   placeholder, and the reader action is asked again when the content changes.
+- `angee.knowledge`, `angee.workflows_knowledge`: vaults gain the direct
+  `contributor` role and `contribute` permission. A two-ended
+  `VaultContribution` edge now owns standing source-vault access for active
+  person writers of a destination; source sharers and destination writers can
+  end it. `PageManager.offer_contribution`,
+  `PageManager.copy_contribution`, and `create_markdown_pages` own the
+  all-or-none contribution and filing writes. Accepted copies retain their
+  nullable, actor-scoped `Page.copied_from` source. The new workflow adapter
+  installs `knowledge_research`, `knowledge_contribution`, Knowledge writer,
+  and the steps that read, file, offer and accept pages. Planning uses one
+  `agent_call`: it does not retry; `no_answer` records its reason and ends
+  the run neutrally without writing pages. **Upgrade:** generate and apply the
+  host migration for `VaultContribution` and `Page.copied_from`, then sync
+  permissions for the contributor role, contribution edge and decision arm.
 - Celery workflow delivery and periodic decision reminders are optional integrations.
   To retain them on an existing Celery host, enable `angee.workflows_celery` and
   `angee.decisions_celery`. Decision mail enables the reminder addon through its own
@@ -23,15 +37,26 @@ live in code docstrings.
 
 - `angee.mcp_integrate_tavily`: **A host can opt an agent into bounded web
   search.** The new addon registers `web_search`, sends a fixed Tavily REST
-  request through `angee.integrate.HttpClient`, and returns only bounded titles,
-  normalized HTTP(S) URLs and text extracts. The deployment supplies its Tavily
-  key through `ANGEE_TAVILY_API_KEY`; no fetch tool or per-user credential is
+  request through `angee.integrate.http.HttpClient`, and returns only bounded
+  titles, normalized HTTP(S) URLs and cleaned text extracts. One connected
+  Tavily integration selects the encrypted static-token credential; operators
+  create and rotate it through the shared Integrations surface. No fetch tool is
   added.
 - `angee.agents`, `angee.mcp`: **The restricted in-process runtime refuses
-  open-world tools.** A selected native tool whose `openWorldHint` is true is
-  excluded from that runtime. Hand-written actor tools must explicitly declare
-  both read/write and open/closed-world posture; compiled GraphQL tools retain
-  their compiler-owned posture.
+  open-world tools.** A selected native tool is admitted only when its
+  `openWorldHint` is explicitly false. The GraphQL compiler emits the hint,
+  defaulting query tools to closed-world with an explicit open-world option, and
+  an MCP system check names any hand-written actor tool missing either posture
+  hint. **Upgrade:** addons that hand-write FastMCP tools must explicitly set
+  both `readOnlyHint` and `openWorldHint`; `manage.py check` now refuses an
+  incomplete declaration.
+- `angee.integrate`: **DNS lookup obeys the outbound connect timeout.**
+  `angee.integrate.http.HttpClient` passes its connect bound to the pinned
+  transport's system resolver, so a stalled lookup cannot wait indefinitely.
+- `angee.agents`: **Model-authored chat Markdown cannot load images.** The
+  Streamdown composition keeps the default link policy, blocks HTTP(S),
+  protocol-relative and data image sources with token-styled placeholders, and
+  removes raw `picture`/`source` payloads before render.
 
 - `angee.knowledge_graph_pgvector` retires derived graph storage and extends
   passage and embedding search to Messaging and Parties.
