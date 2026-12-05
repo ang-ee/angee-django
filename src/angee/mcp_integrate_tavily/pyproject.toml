@@ -5,10 +5,14 @@ name = "angee-mcp-integrate-tavily"
 version = "3.0.0"
 description = "Bounded Tavily web search for Angee agent tools"
 keywords = ["agents", "mcp", "search", "tavily"]
-dependencies = ["angee-integrate>=3,<4", "angee-mcp>=3,<4"]
+dependencies = ["angee-agents>=3,<4", "angee-integrate>=3,<4", "angee-mcp>=3,<4"]
 dynamic = ["entry-points"]
 
 [tool.angee]
 
+[[tool.angee.resources.master]]
+path = "master/010_integrate.vendor.yaml"
+adopt = "slug"
+
 [tool.angee.platform]
-category = "Agents"
+category = "Integration"

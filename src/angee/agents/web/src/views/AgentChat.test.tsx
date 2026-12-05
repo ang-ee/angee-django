@@ -443,6 +443,33 @@ test("keeps one progress indicator with the foreground tool during a queued turn
   expect(screen.queryByText("Thinking", { selector: "summary" })).toBeNull();
 });
 
+test("assistant Markdown replaces remote image payloads without loading them", async () => {
+  const { Provider, agent } = native(new FakeAcpAgent(2));
+  const mounted = render(<Provider><AgentChat agentId="agt-1" /></Provider>);
+  const input = await screen.findByPlaceholderText("Message the agent…");
+  fireEvent.change(input, { target: { value: "Show the reply" } });
+  const send = screen.getByRole<HTMLButtonElement>("button", { name: "Send" });
+  await waitFor(() => expect(send.disabled).toBe(false));
+  fireEvent.click(send);
+  await waitFor(() => expect(agent.sessions.get("s-1")?.state).toBe("running"));
+
+  await act(async () => {
+    await agent.chunk("s-1", [
+      "![](https://attacker.example/markdown)",
+      '<img src="http://attacker.example/raw">',
+      "![](//attacker.example/protocol-relative)",
+      "![](data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///ywAAAAAAQABAAACAUwAOw==)",
+      '<picture><source srcset="https://attacker.example/beacon 1x"><img src="https://attacker.example/fallback"></picture>',
+    ].join("\n\n"));
+  });
+
+  expect((await screen.findAllByText("[Image blocked: No description]")).length).toBeGreaterThan(0);
+  expect(mounted.container.querySelector(
+    'img[src^="http:"], img[src^="https:"], img[src^="//"], img[src^="data:"]',
+  )).toBeNull();
+  expect(mounted.container.querySelector("source[srcset]")).toBeNull();
+});
+
 test("keeps settled tool activity, sources and safe Markdown after a live or replayed turn failure", async () => {
   const resource = testDataResource("notes.Note", {
     query: testResourceQuery({ fields: { topic: testQueryField("topic") } }),

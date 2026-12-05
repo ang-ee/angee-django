@@ -43,6 +43,8 @@ from angee.agents.models import InferenceModel, normalize_inference_usage
 from angee.agents.runners import SessionRunner, SessionUpdateSink, TurnOutcome
 from angee.agents_runtime_pydantic.acp import (
     BufferedToolUpdates,
+    ToolFailureUpdates,
+    TrackedToolUpdates,
     approval_requests,
     updates_for_event,
     updates_for_part,
@@ -152,12 +154,13 @@ class PydanticAISessionRunner(SessionRunner):
         deployment_check: _DeploymentCheck | None = None,
     ) -> TurnOutcome:
         async with asyncio.timeout(deadline - monotonic()), inference_model as model:
-            capabilities = list(self.agent_capabilities())
+            updates = TrackedToolUpdates(emit)
+            capabilities = [*self.agent_capabilities(), ToolFailureUpdates(updates)]
             buffered_updates = None
             if deployment_check is not None:
                 capabilities.append(deployment_check)
             if bounded:
-                buffered_updates = BufferedToolUpdates(emit, deferred)
+                buffered_updates = BufferedToolUpdates(updates, deferred)
                 capabilities.append(buffered_updates)
             agent: Agent[None, SessionOutput] = Agent(
                 model=model,
@@ -181,20 +184,20 @@ class PydanticAISessionRunner(SessionRunner):
                                 result = event.result
                                 continue
                             for update in updates_for_event(event):
-                                await sync_to_async(emit, thread_sensitive=True)(update)
+                                await sync_to_async(updates, thread_sensitive=True)(update)
                 else:
                     result = await _run_buffered(agent, prompt, buffered_updates, options)
             except _RestrictedRequestTooLarge as error:
-                return TurnOutcome(kind="failed", error=str(error))
+                return await _failed_outcome(updates, str(error))
             except UsageLimitExceeded:
-                return TurnOutcome(kind="failed", error="The agent reached its turn limit. Try a narrower question.")
+                return await _failed_outcome(updates, "The agent reached its turn limit. Try a narrower question.")
             except (ModelAPIError, UnexpectedModelBehavior) as error:
                 # Tool execution and journal delivery also run inside this boundary.
                 transient = (
                     catalogue_model is not None and await sync_to_async(catalogue_model.is_transient_error)(error)
                 )
                 diagnostic = InferenceBackend.failure_diagnostic(error, transient=transient)
-                return TurnOutcome(kind="failed", error=diagnostic.message)
+                return await _failed_outcome(updates, diagnostic.message)
             if result is None:
                 raise RuntimeError("Pydantic AI completed without a result.")
 
@@ -234,6 +237,13 @@ class PydanticAISessionRunner(SessionRunner):
             for update in updates_for_part(TextPart(outcome.text)):
                 await sync_to_async(emit, thread_sensitive=True)(update)
         return outcome
+
+
+async def _failed_outcome(updates: TrackedToolUpdates, message: str) -> TurnOutcome:
+    """Settle open tool work before returning one public runtime failure."""
+
+    await sync_to_async(updates.fail_open, thread_sensitive=True)(message)
+    return TurnOutcome(kind="failed", error=message)
 
 
 @dataclasses.dataclass

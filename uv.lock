@@ -1279,12 +1279,14 @@ name = "angee-mcp-integrate-tavily"
 version = "3.0.0"
 source = { editable = "src/angee/mcp_integrate_tavily" }
 dependencies = [
+    { name = "angee-agents" },
     { name = "angee-integrate" },
     { name = "angee-mcp" },
 ]
 
 [package.metadata]
 requires-dist = [
+    { name = "angee-agents", editable = "src/angee/agents" },
     { name = "angee-integrate", editable = "src/angee/integrate" },
     { name = "angee-mcp", editable = "src/angee/mcp" },
 ]

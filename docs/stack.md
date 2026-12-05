@@ -166,6 +166,11 @@ alpha. [`parties_integrate_hubspot`](../src/angee/parties_integrate_hubspot/clie
 calls the date-versioned REST paths through `integrate.http.HttpClient` and
 validates each answer with pydantic.
 
+Tavily client choice: `tavily-python` and the agent library's Tavily tool would
+add a second HTTP and tool-policy owner. [`mcp_integrate_tavily`](../src/angee/mcp_integrate_tavily/mcp_tools.py)
+calls Tavily's search REST endpoint through `integrate.http.HttpClient` and
+projects the bounded response with pydantic, so no vendor SDK is installed.
+
 Message template engine choice: Django's, restricted as its row says; python-liquid
 was evaluated and rejected: Django adds no dependency, escapes what filters build
 from values, isolates includes and looks filters up at compile. Its missing render
@@ -444,7 +449,7 @@ binding limits above apply there too.
 | @sentry/react >= 11.4 | Browser error capture and the React 19 root error handler (`reactErrorHandler`) | `bootApp` takes `errorReporting`; [`startErrorReporting`](../packages/app/src/error-reporting.ts) imports the SDK only for a non-empty DSN (`VITE_SENTRY_DSN`, stack input `sentry_web_dsn`) and gives the app root uncaught, caught and recoverable handlers that keep React's console output |
 | @agentclientprotocol/sdk | ACP v1/v2 clients — JSON-RPC sessions, list/load/resume, prompt/cancel, permissions and session updates | [One chat runtime](../src/angee/agents/web/src/useAcpRuntime.ts) selects the SDK client from the endpoint's protocol version; v2 uses the SDK's `experimental` surface, pinned together with the Python SDK. [WebSocket transport](../src/angee/agents/web/src/acp-transport.ts) composes the SDK stream with routed tokens or same-origin cookies |
 | @assistant-ui/react | Chat thread UI — message store, composer, tool-call rendering | ACP-streaming runtime adapter and styled thread surface |
-| streamdown + unist-util-visit | Streaming Markdown rendering and HTML syntax tree traversal | Agent chat renders empty link destinations as prose before Streamdown's default link hardening. |
+| streamdown + unist-util-visit | Streaming Markdown rendering and HTML syntax tree traversal | Agent chat renders empty link destinations as prose, removes `picture`/`source`, and closes every image source before Streamdown's link hardening; model-authored replies cannot trigger image loads. |
 | @noble/hashes | Portable audited SHA-256 for browser file bytes, including non-secure LAN HTTP origins where WebCrypto digest is unavailable | `@angee/storage` emits the lowercase content hash used by upload deduplication and finalize verification |
 | react-pdf (+ pdfjs-dist) | Inline PDF rendering (pdf.js) | storage file previewer |
 | @vidstack/react | Inline video/audio player | storage file previewer |

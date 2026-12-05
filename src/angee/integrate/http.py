@@ -332,7 +332,7 @@ class _PinnedBackend(httpcore2.SyncBackend):
         """
 
         last_error: Exception | None = None
-        for address in self._validated_addresses(host, port):
+        for address in self._validated_addresses(host, port, timeout=timeout):
             try:
                 return super().connect_tcp(
                     str(address),
@@ -345,10 +345,10 @@ class _PinnedBackend(httpcore2.SyncBackend):
                 last_error = exc
         raise RequestNotSentError() from last_error
 
-    def _validated_addresses(self, host: str, port: int) -> tuple[Any, ...]:
+    def _validated_addresses(self, host: str, port: int, *, timeout: float | None) -> tuple[Any, ...]:
         """Return every resolved address for ``host``, or raise if any is unsafe."""
 
-        addresses = tuple(canonical_address(address) for address in resolved_addresses(host, port))
+        addresses = tuple(canonical_address(address) for address in resolved_addresses(host, port, timeout=timeout))
         for address in addresses:
             if is_unsafe_address(address, allow_private=self._allow_private):
                 raise AddressNotAllowedError()

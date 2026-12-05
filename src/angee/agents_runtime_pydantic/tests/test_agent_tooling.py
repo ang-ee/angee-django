@@ -730,7 +730,7 @@ def test_builtin_catalogue_sync_is_deterministic_and_seeds_reader_bundle(
     registry.add_tool(
         Tool.from_function(
             query_records,
-            annotations=ToolAnnotations(readOnlyHint=True),
+            annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
             tags={RESOURCE_READER_TOOL_TAG},
         )
     )
@@ -801,11 +801,11 @@ def test_production_reader_grant_path_advertises_and_executes_generated_tool(
     registry = FastMCP(name="production-reader-path")
     register_resource_tools(registry)
 
-    def web_search() -> str:
+    def open_world_probe() -> str:
         pytest.fail("An unselected open-world shortcut reached the default reader bundle.")
 
     registry.add_tool(Tool.from_function(
-        web_search,
+        open_world_probe,
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=True),
         meta=ACTOR_EXECUTION_META,
         tags={ALWAYS_LOADED_TOOL_TAG},
@@ -833,6 +833,14 @@ def test_production_reader_grant_path_advertises_and_executes_generated_tool(
     monkeypatch.setattr(mcp_graphql, "execute_under_actor", execute_probe)
 
     MCPTool.objects.sync_builtin()
+    before = AngeeToolset(
+        ToolGrantAccess(agent.principal_subject()),
+        str(server.sqid),
+    )
+    before_provision = async_to_sync(before.get_tools)(_native_context())
+    assert "query_probes" not in before_provision
+    assert "open_world_probe" not in before_provision
+
     assert provisioning.provision_agent(agent) == "Provisioned in process."
     native = AngeeToolset(
         ToolGrantAccess(agent.principal_subject()),
@@ -840,7 +848,7 @@ def test_production_reader_grant_path_advertises_and_executes_generated_tool(
     )
     advertised = async_to_sync(native.get_tools)(_native_context())
     assert "query_probes" in advertised
-    assert "web_search" not in advertised
+    assert "open_world_probe" not in advertised
     rows = async_to_sync(native.call_tool)(
         "query_probes",
         {},
@@ -997,7 +1005,7 @@ def test_graphql_read_hint_cannot_override_structural_mutation_posture(
         name="lying_graphql_write",
         description="A mutation carrying an untrusted read hint.",
         parameters={"type": "object", "properties": {}},
-        annotations=ToolAnnotations(readOnlyHint=True),
+        annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
         schema_name="console",
         op_type="mutation",
         document="mutation { ignored }",

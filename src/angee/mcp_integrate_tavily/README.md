@@ -22,30 +22,30 @@ search.
 
 ## Configuration
 
-The only setting is `ANGEE_TAVILY_API_KEY`, defaulting to an empty string. This
-is a deployment secret rather than an `integrate.Credential`: no integration
-row owns the key, and it carries no per-user identity. Supply it only through
-the environment of every Python service that executes tools: Django for the
-`/mcp` mount and the Celery workers that run agent turns. Do not put it in
-`settings.yaml`.
+The Tavily key is an encrypted `integrate.Credential`, not a Django setting.
+The one connected Tavily integration is the deployment-level owner that selects
+it. Credential access is audited and sealed behind the shared secret permission;
+replacing the credential's secret rotates the key without restarting services.
 
 To enable search:
 
 1. Install and enable `angee.mcp_integrate_tavily` in the host.
-2. Put `ANGEE_TAVILY_API_KEY` in the Django and agent-worker environments, then
-   restart those services through the operator.
+2. In **Integrations → Credentials**, create a static-token credential containing
+   the Tavily API key. Then add a **Tavily web search** integration using that
+   credential. Leave exactly one Tavily integration connected; paused and
+   disconnected rows are disabled.
 3. Sync the built-in tool catalogue. Provisioning an in-process agent performs
    this sync, as does loading agent resources that select tools.
 4. Select `web_search` on a general in-process agent.
 
-Do not grant or select the tool before configuring the key. Any two consecutive
-failures from this tool fail the whole turn: the runner allows one retry per
-tool and resets it only after a success. That includes two missing-key refusals,
-two queries containing `://`, two empty results or two provider errors. The
-`://` refusal only avoids handing Tavily a query containing a URL; it is not a
-security boundary, because bare domains and encoded forms still pass. The tool
-remains registered without a key so catalogue sync does not delete its row or
-an agent's selection.
+Do not grant or select the tool before connecting the integration. Under the
+[in-process runner's retry policy](../agents_runtime_pydantic/runner.py), any two
+consecutive failures from this tool fail the whole turn. That includes two
+unconfigured integration refusals, two queries containing `://`, two empty
+results or two provider errors. The `://` refusal only avoids handing Tavily a
+query containing a URL; it is not a security boundary, because bare domains and
+encoded forms still pass. The tool remains registered without a connected
+integration so catalogue sync does not delete its row or an agent's selection.
 
 Search is excluded from the restricted in-process runtime because it is marked
 open-world. A deployment that wants a person to inspect every query can mark the
@@ -53,17 +53,17 @@ catalogue row as requiring approval per call. The tool is also available at
 `/mcp` to any bearer agent granted that catalogue tool. Platform administrators
 hold `use` on every tool, so an agent whose service user has the administrator
 role receives search without an explicit selection. A host that configures a
-bearer verifier without installing `angee.agents` offers every registered tool
-to every authenticated bearer when `ANGEE_MCP_TOOL_ACCESS` is unset; do not
-enable this addon on such a host.
+bearer verifier without `angee.agents` would otherwise offer every registered
+tool to every authenticated bearer when `ANGEE_MCP_TOOL_ACCESS` is unset; this
+addon requires `angee.agents`, whose access policy closes that unsafe host shape.
 
 ## Known risk: rendered Markdown loads remote images
 
 Agent replies in the chat do not load remote images. Every other place that
 renders Markdown does: knowledge page bodies, the Markdown fields of proposals,
 projects and portfolio, and Markdown file previews all go through the shared
-renderer in `packages/ui/src/widgets/markdown-prose.tsx`, which loads an image
-from any address.
+[Markdown renderer](../../../packages/ui/src/widgets/markdown-prose.tsx), which
+loads an image from any address.
 
 That matters once an agent with this tool writes text that is stored and
 rendered, as the knowledge contribution workflows do. A page in the search

@@ -24,6 +24,7 @@ from django.core.exceptions import ImproperlyConfigured
 from django.db import connection
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
+from fastmcp.tools import Tool
 from graphql import (
     GraphQLArgument,
     GraphQLField,
@@ -59,8 +60,17 @@ from angee.graphql.schema import GraphQLSchemas
 from angee.graphql.testing.schemas import schema_addon as SchemaAddon
 from angee.iam.testing import create_user
 from angee.mcp import graphql as mcp_graphql
-from angee.mcp.graphql import ACTION_RESULT, GraphQLTool, _compile, execute_under_actor, register_graphql_tools
+from angee.mcp.checks import check_actor_tool_contracts
+from angee.mcp.graphql import (
+    ACTION_RESULT,
+    ACTOR_EXECUTION_META,
+    GraphQLTool,
+    _compile,
+    execute_under_actor,
+    register_graphql_tools,
+)
 from angee.mcp.protocol import PUBLIC_SOURCES_META
+from mcp.types import ToolAnnotations
 
 
 @pytest.mark.parametrize("custom_default", [False, True])
@@ -356,6 +366,37 @@ def test_flat_spec_still_compiles() -> None:
     assert compiled.output_schema["properties"]["sqid"] == {
         "type": "string", "description": "Public identity of the page.",
     }
+    assert compiled.annotations.openWorldHint is False
+
+
+@pytest.mark.usefixtures("tiny_schema")
+def test_graphql_spec_can_explicitly_declare_open_world() -> None:
+    """The compiler owns both protocol posture hints and permits an explicit external query."""
+
+    compiled = _compile(replace(_read_page(), open_world=True))
+
+    assert compiled.annotations.readOnlyHint is True
+    assert compiled.annotations.openWorldHint is True
+
+
+def test_actor_tool_system_check_names_a_missing_posture_hint(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A malformed third-party registrar fails manage.py check before a turn lists tools."""
+
+    server = FastMCP(name="invalid-actor-tool")
+    server.add_tool(Tool.from_function(
+        lambda: "ok",
+        name="missing_open_world_posture",
+        annotations=ToolAnnotations(readOnlyHint=True),
+        meta=ACTOR_EXECUTION_META,
+    ))
+    monkeypatch.setattr("angee.mcp.checks.mcp_server", lambda: server)
+
+    errors = check_actor_tool_contracts()
+
+    assert len(errors) == 1
+    assert errors[0].id == "angee.mcp.E002"
+    assert "missing_open_world_posture" in errors[0].msg
+    assert "openWorldHint" in errors[0].msg
 
 
 @pytest.mark.usefixtures("tiny_schema")
