@@ -4,14 +4,14 @@ from __future__ import annotations
 
 import sys
 from collections.abc import Iterator, Sequence
-from contextlib import AbstractContextManager, ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from typing import Any
 from unittest.mock import patch
 
 from django.apps import apps
 from django.conf import settings
-from rebac import system_context
+from rebac import SubjectRef, system_context
 
 from angee.base.testing.signals import observe as observe
 from angee.workflows.execution import executor
@@ -19,22 +19,25 @@ from angee.workflows.states import StepRunStatus
 from angee.workflows.steps import Step
 
 
-def capture_tasks(*, error: Exception | None = None) -> AbstractContextManager[list[tuple[str, dict[str, Any]]]]:
-    """Capture Celery sends through the historical test driver import."""
-    from angee.jobs.testing import capture_task_sends
+def __getattr__(name: str) -> Any:
+    if name in {"capture_tasks", "deliver_decision_wakes"}:
+        from angee.workflows_celery import testing
 
-    return capture_task_sends(error=error)
+        return getattr(testing, name)
+    raise AttributeError(name)
 
 
-def deliver_decision_wakes(sent: Sequence[tuple[str, dict[str, Any]]], decision_id: int) -> list[int]:
-    """Replay captured decision-wake sends through the real Celery task body."""
-    from angee.workflows.delivery import wake_decisions
+def replay_decision_wakes(deliveries: Sequence[tuple[str, tuple[int | str, ...]]], decision_id: int) -> list[int]:
+    """Replay only committed fake-scheduler wakes for the requested decision."""
+    return [
+        executor.wake_decisions(decision_id)
+        for delivery in deliveries if delivery == ("wake_decisions", (decision_id,))
+    ]
 
-    delivered = []
-    for name, envelope in sent:
-        if name == "workflows.wake_decisions" and envelope["kwargs"].get("decision_id") == decision_id:
-            delivered.append(wake_decisions.apply(kwargs=envelope["kwargs"], throw=True).get())
-    return delivered
+
+def replay_cancel(run_id: int, actor: str) -> None:
+    """Decode a captured cancellation's actor and invoke the executor."""
+    executor.cancel(run_id, actor=SubjectRef.parse(actor))
 
 
 @contextmanager
@@ -111,8 +114,8 @@ def run_until(run: Any, *, node: str | None = None, max_steps: int = 100) -> Any
     """Execute ready rows until terminal or before the requested node executes.
 
     A waiting run with no ready row returns to the caller, which controls time
-    and calls the production tick when appropriate. The worker delivers answered-
-    decision wakes; tests replay captured sends with ``deliver_decision_wakes``.
+    and calls the production tick when appropriate. Tests replay committed
+    decision wakes with ``replay_decision_wakes``.
     It inspects the run elevated, including a run that ``start_run`` bound to its starter.
     """
 

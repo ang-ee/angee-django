@@ -1,7 +1,7 @@
 import type { ComponentType, ReactNode } from "react";
 import { useAuthoredQuery } from "@angee/refine";
 import {
-  Button, EmptyState, ErrorBanner, Field, Form, RecordPager, Skeleton, SkeletonStatus, SkeletonText,
+  Button, EmptyState, ErrorBanner, Field, Form, NavLink, RecordPager, Skeleton, SkeletonStatus, SkeletonText,
   WikilinkProvider, errorMessage, useRouteHref, useUiT, type RecordNavigation,
 } from "@angee/ui";
 import { useContainer } from "@angee/ui/runtime";
@@ -55,6 +55,7 @@ export function KnowledgePageView({ pageId, navigation }: KnowledgePageViewProps
   }
   if (content.length > 1) throw new Error("Multiple Knowledge page content presentations.");
   const Content = !detail.is_trashed ? content[0]?.content : undefined;
+  const copiedFrom = detail.copied_from;
   const render: KnowledgePageContentProps["render"] = (presentation) => <WikilinkProvider documentId={detail.id} fragment={currentFragment} resolve={(title, fragment) => {
     const target = detail.wikilinks.find((link) => link.title === title)?.page;
     if (!target) return { broken: true };
@@ -69,6 +70,13 @@ export function KnowledgePageView({ pageId, navigation }: KnowledgePageViewProps
         reload: async () => (await query.refetch()).data?.pages_by_pk ?? null }}
       submit={detail.markdown ? submit : undefined}
       eyebrow={[detail.vault_label, ...detail.ancestors.map((page) => page.title)].filter(Boolean).join(" / ")}
+      contextLine={copiedFrom ? () => <>
+        {detail.created_by_label ? <>{uiT("form.createdBy")} {detail.created_by_label} · </> : null}
+        {t("page.copiedFrom")} <NavLink
+          href={href("knowledge.page", { id: copiedFrom.id })}
+          variant="inline"
+        >{copiedFrom.title}</NavLink>
+      </> : undefined}
       toolbar={navigation ? <RecordPager navigation={navigation} /> : undefined}
       beforeBody={presentation?.beforeBody}
       recordExtras={() => {

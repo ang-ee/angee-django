@@ -275,7 +275,9 @@ def prepare_pages(
                             else:
                                 dimensions = page.get_size()
                                 if min(dimensions) <= 0:
-                                    raise ValidationError("A PDF page requires positive dimensions.", code=AcquisitionFailure.DECODE)
+                                    raise ValidationError(
+                                        "A PDF page requires positive dimensions.", code=AcquisitionFailure.DECODE,
+                                    )
                                 scale = min(dpi / 72, max_edge / max(dimensions))
                                 with closing(page.render(scale=scale)) as bitmap:
                                     pages.append(

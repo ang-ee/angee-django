@@ -18,6 +18,8 @@ Input may name a `session` to continue; omission opens a session whose user is
 the run actor. Continuations must have the same agent and subject context. Output
 names the exact `session` and completed `turn`, with `text` from `AgentTurn.text`.
 An empty or whitespace answer selects `no_reply`; other answers select `done`.
+Input may also bind a string `label`; a non-blank value names that mapped
+conversation row once the row is claimed.
 
 Config `grounding` may require evidence before a non-empty answer counts. For
 example, `grounding: {search: [web_search], fetch: [fetch_url]}` names, for each
@@ -54,15 +56,14 @@ execution deadline. Exhaustion or a claimed turn past its deadline cancels it as
 the run actor and fails readably. Provider failure and Stop also fail. Operator Retry posts another turn
 on the retained session while it remains open, or starts a new session after cleanup.
 
-The workflow principal needs `call` on the agent, in either of two ways:
+The run actor needs `call` on the agent, in either of two ways:
 
-- an operator shares Call with the workflow's user: the agent's `caller`
+- an operator shares Call with the run actor: the agent's `caller`
   relation, through Share or `Agent.grant_record_access`;
 - an addon declares it: a grants resource row whose resource is the agent, whose
   relation is `workflow_caller` and whose subject is the workflow row. This
   addon's `permissions.extends.zed` adds that relation to `agents/agent` and
-  unions the workflow's principal into `call`, as `continues` admits one
-  workflow's principal to start another.
+  admits the people already allowed to start that workflow to `call` this agent.
 
   ```yaml
   rows:
@@ -71,7 +72,7 @@ The workflow principal needs `call` on the agent, in either of two ways:
       subject: <addon>.<workflow xref>
   ```
 
-Either way the principal opens and posts sessions and calls the agent without
+Either way the run actor opens and posts sessions and calls the agent without
 agent-definition read or editing. Every execution also checks that the version's
 publisher still holds `call` on the selected agent; system-installed versions
 without a publisher follow the engine's trusted installation rule. Tool execution uses the

@@ -6140,8 +6140,8 @@ class PartManager[PartT: Part](_PartManagerBase[PartT]):
             parent = by_id.get(part.parent_id)
             if parent is not None:
                 parent_field.set_cached_value(part, parent)
-        for rows in siblings.values():
-            rows.sort(key=lambda part: (part.position, part.pk))
+        for sibling_parts in siblings.values():
+            sibling_parts.sort(key=lambda part: (part.position, part.pk))
         return by_id, siblings
 
     @staticmethod

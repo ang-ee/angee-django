@@ -11,7 +11,7 @@ import strawberry
 import strawberry_django
 from django.apps import apps
 from django.core.exceptions import ValidationError
-from django.db.models import F, Prefetch
+from django.db.models import Case, CharField, F, Prefetch, Value, When
 from graphql import GraphQLObjectType, get_named_type
 from rebac import system_context
 from rebac.resources import model_resource_type
@@ -71,6 +71,7 @@ MarkdownPage = apps.get_model("knowledge", "MarkdownPage")
 strawberry.enum(SectionOp)
 Link = apps.get_model("knowledge", "Link")
 RecordBinding = apps.get_model("knowledge", "RecordBinding")
+VaultContribution = apps.get_model("knowledge", "VaultContribution")
 
 
 @strawberry_django.type(Vault)
@@ -250,6 +251,7 @@ class PageType(AuthoredRefMixin, TrashedRefMixin, AngeeNode):
             return str(page.vault)
 
     parent = public_id_field("parent", nullable=True)
+    copied_from: PageType | None = actor_scoped_to_one("copied_from")
 
     markdown: MarkdownPageType | None = actor_scoped_to_one("markdown")
 
@@ -319,6 +321,16 @@ class RecordBindingType(AngeeNode):
         """Return the canonical ancestor's public id, not the passed model level's."""
 
         return PublicID(cast(Any, self).record_public_id)
+
+
+@strawberry_django.type(VaultContribution)
+class VaultContributionType(AngeeNode):
+    """A readable two-ended vault contribution."""
+
+    source = public_id_field("source")
+    destination = public_id_field("destination")
+    created_at: auto
+    updated_at: auto
 
 
 @strawberry.input
@@ -453,6 +465,15 @@ class PageWriteBackend(AngeeHasuraWriteBackend):
         return Page._default_manager.create_in(vault, parent=parent, **payload)
 
 
+class VaultContributionWriteBackend(AngeeHasuraWriteBackend):
+    """Expose no updates; resolve deletions through the edge's own two-ended authority."""
+
+    def write_target_queryset(self) -> Any:
+        """Use the delete permission because a vault contribution is immutable."""
+
+        return cast(Any, self.model).objects.with_action("delete")
+
+
 _VAULT_EXTENSION_PUBLIC_ID_FIELDS = declared_hasura_write_relation_fields(Vault)
 _VAULT_RESOURCE = hasura_model_resource(
     VaultType,
@@ -491,9 +512,15 @@ _PAGE_RESOURCE = hasura_model_resource(
     model=Page,
     name="pages",
     filterable=[
-        "id", "vault", "parent", "title", "is_trashed", "updated_at", "navigation_root", "removed_root", "writable",
+        "id", "vault", "parent", "title", "kind", "is_trashed", "updated_at",
+        "navigation_root", "removed_root", "writable",
     ],
     filter_expressions={
+        "kind": lambda _rows: Case(
+            When(markdown__isnull=True, then=Value(Page.PageKind.FOLDER)),
+            default=F("markdown__kind"),
+            output_field=CharField(),
+        ),
         "navigation_root": lambda rows: cast(PageQuerySet[Any], rows).navigation_root_expression(),
         "removed_root": lambda rows: cast(PageQuerySet[Any], rows).navigation_root_expression(removed=True),
         "writable": partial(permission_expression, name="write"),
@@ -509,6 +536,27 @@ _PAGE_RESOURCE = hasura_model_resource(
     },
     write_backend=PageWriteBackend(Page, public_id_fields=("parent",)),
     subtitle=DataResourceSubtitleMetadata(word_count="markdown.word_count"),
+)
+_VAULT_CONTRIBUTION_RESOURCE = hasura_model_resource(
+    VaultContributionType,
+    model=VaultContribution,
+    name="vault_contributions",
+    filterable=["id", "source", "destination", "updated_at"],
+    sortable=["created_at", "updated_at"],
+    aggregatable=["id"],
+    groupable=["source", "destination"],
+    insertable=[],
+    updatable=[],
+    insert=False,
+    update=False,
+    field_id_decode={
+        "source": public_pk_decoder(Vault),
+        "destination": public_pk_decoder(Vault),
+    },
+    write_backend=VaultContributionWriteBackend(
+        VaultContribution,
+        public_id_fields=("source", "destination"),
+    ),
 )
 
 
@@ -841,15 +889,18 @@ _KNOWLEDGE_SCHEMA_BUCKET = {
         KnowledgeQuery,
         _VAULT_RESOURCE.query,
         _PAGE_RESOURCE.query,
+        _VAULT_CONTRIBUTION_RESOURCE.query,
     ],
     "mutation": [
         KnowledgeMutation,
         _VAULT_RESOURCE.mutation,
         _PAGE_RESOURCE.mutation,
+        _VAULT_CONTRIBUTION_RESOURCE.mutation,
     ],
     "types": [
         VaultType,
         PageType,
+        VaultContributionType,
         RecordBindingType,
         RecordBindingInput,
         MarkdownPageType,
@@ -858,6 +909,7 @@ _KNOWLEDGE_SCHEMA_BUCKET = {
         PageBodyPayload,
         *_VAULT_RESOURCE.types,
         *_PAGE_RESOURCE.types,
+        *_VAULT_CONTRIBUTION_RESOURCE.types,
     ],
 }
 
@@ -882,6 +934,7 @@ schemas = {
             changes(Page, field="pageChanged"),
             changes(MarkdownPage, field="markdownPageChanged"),
             changes(RecordBinding, field="knowledgeRecordBindingChanged"),
+            changes(VaultContribution, field="knowledgeVaultContributionChanged"),
         ],
         "type_extensions": [PageTags],
         "input_extensions": tags_input_extensions(_PAGE_RESOURCE),

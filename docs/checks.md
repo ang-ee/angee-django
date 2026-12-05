@@ -152,6 +152,21 @@ closures a static graph cannot see and optional state-field declarations. The
 `angee.E050` refuses any `DATABASE_ROUTERS`
 ([`tests/test_base_checks.py`](../tests/test_base_checks.py)).
 
+The [workflow package proof](../tests/test_packaging.py) runs in the Python
+quality job. It installs the locked workflow wheel closure without dev groups,
+checks which distributions and modules are present, and composes a
+workflow-only host that executes, retries, wakes, and cancels with a recording
+scheduler. It uses a temporary environment and needs native uv access to the
+locked dependencies.
+
+Core workflow tests exercise committed scheduler identifiers. The
+[workflow Celery suite](../src/angee/workflows_celery/pytest.ini) verifies
+native discovery, routing, broker failure, and delivery recovery on an
+explicitly activated host. Run it from the framework source root with
+`uv run --locked python -m angee.base.testing.host angee.workflows_celery`.
+The [worker publication test](../src/angee/workflows_celery/tests/test_workflows_celery_worker_publication.py)
+uses `ANGEE_TEST_CHANNEL_REDIS_URL` for its cross-process channel check.
+
 The PostgreSQL lane in [reusable checks](../.github/workflows/reusable-checks.yml)
 covers workflow definition, publication, execution,
 [settlement recovery](../src/angee/workflows/tests/test_workflows_fix_round.py), authorization, concurrency,

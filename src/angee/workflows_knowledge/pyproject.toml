@@ -1,0 +1,38 @@
+build-system = { requires = ["hatch-angee>=1.1,<2"], build-backend = "hatch_angee" }
+
+[project]
+name = "angee-workflows-knowledge"
+version = "3.0.0"
+description = "Knowledge contribution workflows"
+keywords = ["knowledge", "workflows", "agents"]
+dependencies = ["angee-base>=3,<4", "angee-workflows>=3,<4", "angee-workflows-agents>=3,<4", "angee-decisions>=3,<4", "angee-provenance>=3,<4", "angee-agents>=3,<4", "angee-agents-runtime-pydantic>=3,<4", "angee-iam>=3,<4", "angee-knowledge>=3,<4"]
+dynamic = ["entry-points"]
+
+[tool.angee]
+
+[[tool.angee.resources.install]]
+path = "install/030_agents.agent.yaml"
+create_only = ["name", "description", "instructions", "resource_reader", "mcp_tools"]
+
+[[tool.angee.resources.install]]
+path = "install/040_workflows.workflow.yaml"
+depends_on = "install/030_agents.agent.yaml"
+adopt = "key"
+
+[[tool.angee.resources.install]]
+path = "install/050_workflow_agent_grants.yaml"
+kind = "grants"
+depends_on = ["install/030_agents.agent.yaml", "install/040_workflows.workflow.yaml"]
+
+[[tool.angee.resources.demo]]
+path = "demo/010_knowledge.page.yaml"
+depends_on = "knowledge:demo/010_knowledge.vault.yaml"
+adopt = ["vault", "title"]
+
+[[tool.angee.resources.demo]]
+path = "demo/020_knowledge.markdown_page.yaml"
+depends_on = "demo/010_knowledge.page.yaml"
+adopt = ["vault", "title"]
+
+[tool.angee.platform]
+category = "Workflows"

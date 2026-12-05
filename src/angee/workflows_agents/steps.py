@@ -10,6 +10,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import InterfaceError, OperationalError, close_old_connections
 from django.utils import timezone
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, field_validator, model_validator
+from pydantic.json_schema import SkipJsonSchema
 from rebac import actor_context, generic_target, to_object_ref
 
 from angee.agents.backends import InferenceBackend, InferenceDiagnostic
@@ -25,6 +26,7 @@ from angee.agents.protocol import TURN_FAILURE_MESSAGE
 from angee.base.models.identity import public_id_of
 from angee.base.validators import validate
 from angee.jobs.timeouts import task_time_budget
+from angee.workflows.formatting import render_format_text
 from angee.workflows.schemas import embed_schema
 from angee.workflows.steps import Done, Fail, RetryPolicy, Settlement, Step, StepMode
 from angee.workflows.triggers import TriggerGrantTarget
@@ -108,6 +110,7 @@ class ConversationInput(PromptInput):
     session: str | None = Field(
         default=None, min_length=1, json_schema_extra={"relation": {"resource": "agents.AgentSession"}},
     )
+    label: Annotated[str, StringConstraints(min_length=1, max_length=80)] | SkipJsonSchema[None] = None
 
 
 class ConversationIdentity(BaseModel):
@@ -136,10 +139,7 @@ class ConversationState(ConversationIdentity):
 def render_prompt(template: str, *, context: dict[str, str], data: JsonValue) -> str:
     """Expose only JSON values; format traversal can never reach an ORM object."""
     values = {"subject": {"type": context["type"], "sqid": context["sqid"]}, "input": data}
-    try:
-        return template.format_map(values)
-    except (KeyError, AttributeError, IndexError, ValueError, TypeError) as error:
-        raise ValidationError(f"Invalid prompt template: {error}") from error
+    return render_format_text(template, values=values, label="prompt template")
 
 
 @dataclass(frozen=True)
@@ -162,6 +162,14 @@ class StartConversation(Step[ConversationInput, ConversationOutput, StartConvers
     key = "start_conversation"
     label = "Start conversation"
     outcomes = {"done": "Answer prepared", "no_reply": "No answer"}
+
+    @classmethod
+    def row_label(cls, input: Any, *, subject_model: Any) -> str:
+        """Use the author's bound non-blank label to distinguish this row."""
+
+        del subject_model
+        label = input.get("label") if isinstance(input, dict) else None
+        return label if isinstance(label, str) and label.strip() else ""
 
     def run(self, ctx: Any) -> Settlement:
         sessions = apps.get_model("agents", "AgentSession")

@@ -15,7 +15,7 @@ function IdentityProbe() {
   const brand = useRuntimeBrand();
   const appearance = useOptionalAppearance();
   const theme = appearance?.effectiveThemeId;
-  const { i18n, railExpanded } = useAppRuntime();
+  const { i18n, railExpanded, remoteImages } = useAppRuntime();
   const uiCopy = i18n?.getFixedT(null, "ui");
   const addonCopy = i18n?.getFixedT(null, "notes");
   return <>
@@ -23,6 +23,7 @@ function IdentityProbe() {
     <output aria-label="Theme">{theme ?? "none"}</output>
     <output aria-label="Theme lock">{String(appearance?.themeLocked ?? false)}</output>
     <output aria-label="Rail default">{railExpanded === undefined ? "unset" : String(railExpanded)}</output>
+    <output aria-label="Remote images">{remoteImages === undefined ? "unset" : String(remoteImages)}</output>
     <output aria-label="Base copy">{String(uiCopy?.("modal.copy") ?? "")}</output>
     <output aria-label="Addon copy">{String(addonCopy?.("title") ?? "")}</output>
   </>;
@@ -82,6 +83,19 @@ async function mounted(app: ReturnType<typeof createApp>, run: () => Promise<voi
 }
 
 describe("the selected app's identity", () => {
+  test("publishes the deployment's Markdown image policy without inventing a default", async () => {
+    history.replaceState(null, "", "/notes");
+    await mounted(identityApp(), async () => {
+      expect((await screen.findByLabelText("Remote images")).textContent).toBe("unset");
+    });
+    await mounted(identityApp({ shell: { remoteImages: false } }), async () => {
+      expect((await screen.findByLabelText("Remote images")).textContent).toBe("false");
+    });
+    await mounted(identityApp({ shell: { remoteImages: true } }), async () => {
+      expect((await screen.findByLabelText("Remote images")).textContent).toBe("true");
+    });
+  });
+
   test.each([
     { search: "", expected: "unset" },
     { search: "?app=identity", expected: "false" },
