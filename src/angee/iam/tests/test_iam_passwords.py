@@ -354,7 +354,12 @@ def test_creation_validates_only_actor_typed_passwords(password_user, password_c
     # Install/fixture paths deliberately keep Django's trusted factory semantics.
     assert User.objects.create_user("seeded", password="weak").check_password("weak")
     assert User.objects.create_superuser("seeded-admin", password="weak").check_password("weak")
-    ingress = User.objects.create_person_as_system("ingress", "ingress@example.com", reason="test.ingress")
+    ingress = User.objects.create_person_as_system(
+        "ingress",
+        "ingress@example.com",
+        reason="test.ingress",
+        audience="guest",
+    )
     assert not ingress.has_usable_password()
 
     assert validator.calls == 1 and hasher.encode_calls > 0

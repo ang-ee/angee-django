@@ -76,7 +76,7 @@ class DeliveryFixtures(TransactionTestCase):
         call_command("rebac", "sync", verbosity=0)
         self.broker = self.enterContext(patch.object(celery_app, "send_task"))
         with system_context(reason="delivery fixtures"):
-            self.operator = get_user_model().objects.create_user(username="delivery-operator")
+            self.operator = get_user_model().objects.create_user(username="delivery-operator", audience="member")
             grant_role(actor=self.operator, role="angee/role:admin")
             self.agent = get_user_model().objects.create_user(username="delivery-replier")
             vendor = apps.get_model("integrate", "Vendor").objects.create(slug="delivery", display_name="Delivery")
@@ -197,7 +197,10 @@ class DeliveryActionAdmission(DeliveryFixtures):
 
     def test_a_non_admin_channel_owner_can_resolve_delivery_through_graphql(self):
         owner = get_user_model().objects.create_person_as_system(
-            username="channel-owner", email="channel-owner@example.test", reason="delivery channel owner fixture",
+            username="channel-owner",
+            email="channel-owner@example.test",
+            reason="delivery channel owner fixture",
+            audience="member",
         )
         with actor_context(self.operator):
             self.feed.with_actor(self.operator).transfer_ownership(owner)

@@ -44,7 +44,7 @@ def test_a_role_holder_holds_its_refs_and_others_do_not(db: None) -> None:
     """The administrator role decides IAM's own arms, held directly or through a group."""
 
     direct = create_platform_admin("permitted-admin")
-    through_group = User.objects.create_user(username="permitted-group-admin")
+    through_group = User.objects.create_user(username="permitted-group-admin", audience="member")
     with system_context(reason="test.permitted.group-admin"):
         group = iam_schema.Group.objects.create(name="Permitted administrators")
         group.add_member(str(to_subject_ref(through_group)))

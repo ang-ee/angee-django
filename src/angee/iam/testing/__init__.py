@@ -24,6 +24,7 @@ def create_user(username: str) -> Any:
 def create_platform_admin(username: str, **fields: Any) -> Any:
     """Create a regular user with an explicit platform-admin membership grant."""
 
+    fields.setdefault("audience", "member")
     fields.setdefault("email", f"{username}@example.com")
     fields.setdefault("password", "admin")
     with system_context(reason="test.platform_admin"):
@@ -38,6 +39,7 @@ def stable_user_factory(request: pytest.FixtureRequest) -> Callable[..., Any]:
     prefix = sha256(request.node.nodeid.encode()).hexdigest()[:12]
 
     def create(role: str, **fields: Any) -> Any:
+        fields.setdefault("audience", "member")
         with system_context(reason="test role account"):
             return get_user_model().objects.create_user(
                 username=f"test-{prefix}-{role}",

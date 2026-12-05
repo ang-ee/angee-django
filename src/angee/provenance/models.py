@@ -28,7 +28,6 @@ from rebac import (
     is_anonymous_actor,
     system_context,
     to_object_ref,
-    write_relationships,
 )
 from rebac.actors import current_sudo_reason, is_sudo
 from rebac.errors import PermissionDenied
@@ -36,6 +35,7 @@ from rebac.resources import model_resource_type
 from rebac.schema.walker import subject_allowed_by_relation
 
 from angee.base.fields.state import StateField
+from angee.base.grants import write_grants
 from angee.base.managers import AngeeUnscopedManager
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.identity import SqidMixin
@@ -276,8 +276,9 @@ class Changeset(Composable, RecordRefMixin, SqidMixin, RebacMixin, concrete=True
         ):
             super().save(*args, **kwargs)
             if inserting:
-                write_relationships(
-                    [
+                write_grants(
+                    origin="provenance.changeset.actor",
+                    grants=[
                         RelationshipTuple(
                             resource=to_object_ref(self),
                             relation=relation,
@@ -285,7 +286,7 @@ class Changeset(Composable, RecordRefMixin, SqidMixin, RebacMixin, concrete=True
                         )
                         for relation, subjects in self.proposed_relationships().items()
                         for subject in subjects
-                    ]
+                    ],
                 )
 
     def close(self, outcome: str) -> None:

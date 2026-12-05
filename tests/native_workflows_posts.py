@@ -144,7 +144,7 @@ class CommentReplyTests(TransactionTestCase):
         self.fake.outcome = TurnOutcome(kind="completed", text="A useful answer.")
         self.enterContext(patch.object(PydanticAIRuntime, "session_runner", return_value=self.fake))
         with system_context(reason="comment reply participants"):
-            self.admin = get_user_model().objects.create_user(username="reply-admin")
+            self.admin = get_user_model().objects.create_user(username="reply-admin", audience="member")
             grant_role(actor=self.admin, role="angee/role:admin")
             self.owner = get_user_model().objects.create_user(username="reply-owner")
             self.other = get_user_model().objects.create_user(username="reply-other")

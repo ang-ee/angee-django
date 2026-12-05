@@ -107,7 +107,12 @@ def test_both_person_factories_refuse_a_padded_email_with_the_one_email_error(ia
 
     accounts = User._base_manager.count()
     with pytest.raises(ValidationError) as system:
-        User.objects.create_person_as_system(padded, padded, reason="tests.iam.padded")
+        User.objects.create_person_as_system(
+            padded,
+            padded,
+            reason="tests.iam.padded",
+            audience="guest",
+        )
     with actor_context(iam_admin), pytest.raises(ValidationError) as person:
         User.objects.create_person(padded, padded)
     for refused in (system, person):

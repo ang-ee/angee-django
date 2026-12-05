@@ -673,7 +673,7 @@ def test_a_trashed_record_file_stays_with_its_owner_only_while_the_owner_writes_
 def test_an_admin_keeps_a_record_file_it_owns_without_writing_its_records(drive: Any) -> None:
     """A platform admin who owns a published record file no record lets it write still manages it as admin."""
 
-    admin = get_user_model().objects.create_user(username="storage-record-admin")
+    admin = get_user_model().objects.create_user(username="storage-record-admin", audience="member")
     grant(actor=admin, role="angee/role:admin")
     with system_context(reason="test storage admin-owned record file"):
         row = File.objects.create(

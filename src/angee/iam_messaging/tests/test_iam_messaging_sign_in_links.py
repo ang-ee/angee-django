@@ -372,7 +372,7 @@ def test_tampered_or_malformed_tokens_are_refused_alike(deliverable, iam_admin, 
     [{"is_staff": True}, {"is_superuser": True}, {"is_active": False}, {"email": "moved@example.com"}],
 )
 def test_redemption_rechecks_the_account(deliverable, iam_admin, sent, change):
-    target = _person("guest-changed")
+    target = _person("member-changed", audience="member")
     token = sent(target, iam_admin)
     with system_context(reason="test.iam_messaging.sign_in_link.change"):
         User._base_manager.filter(pk=target.pk).update(**change)

@@ -28,7 +28,7 @@ def __getattr__(name: str) -> Any:
 def execution_actor(db: None) -> Any:
     """Provide an acting workflow administrator."""
     with system_context(reason="workflows.testing execution actor"):
-        actor = get_user_model().objects.create_user(username="workflow-runner")
+        actor = get_user_model().objects.create_user(username="workflow-runner", audience="member")
         grant_role(actor=actor, role="angee/role:admin")
     return actor
 

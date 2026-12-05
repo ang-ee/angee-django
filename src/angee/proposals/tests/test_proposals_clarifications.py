@@ -52,7 +52,10 @@ class ClarificationCase(TransactionTestCase):
                 self,
                 name,
                 get_user_model().objects.create_person_as_system(
-                    username=name, email=f"{name}@example.test", reason="tests.proposals_clarifications.person"
+                    username=name,
+                    email=f"{name}@example.test",
+                    reason="tests.proposals_clarifications.person",
+                    audience="guest",
                 ),
             )
         with system_context(reason="tests.proposals_clarifications.setup"):

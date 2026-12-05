@@ -40,7 +40,10 @@ class PublicationTests(TransactionTestCase):
         users = get_user_model().objects
         self.manager, self.asker, self.recipient, self.reader = (
             users.create_person_as_system(
-                username=name, email=f"{name}@example.test", reason="tests.proposals.publication.person",
+                username=name,
+                email=f"{name}@example.test",
+                reason="tests.proposals.publication.person",
+                audience="guest",
             )
             for name in ("manager", "asker", "recipient", "reader")
         )

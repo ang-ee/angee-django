@@ -16,10 +16,10 @@ from django.db.models import Q
 from fastmcp.tools import Tool
 from rebac import ObjectRef, RelationshipTuple, SubjectRef, evaluator_scope
 from rebac.backends import backend
-from rebac.relationships import delete_relationships, write_relationships
 from rebac.types import RelationshipFilter
 
 from angee.agents.reader_role import RESOURCE_READER_ROLE
+from angee.base.grants import write_grants
 from angee.base.permissions import actor_user_id
 from angee.mcp.tool_tags import RESOURCE_READER_TOOL_TAG
 
@@ -139,14 +139,15 @@ def sync_resource_reader_grants(server: Any, registered: Sequence[Tool]) -> None
     """Replace the sync-owned generated-reader grants for ``resource_reader``."""
 
     subject = SubjectRef(RESOURCE_READER_ROLE)
-    delete_relationships(
-        RelationshipFilter(
+    write_grants(
+        origin="agents.resource_reader.sync",
+        revocations=[RelationshipFilter(
             resource_type=TOOL_GRANT_RESOURCE_TYPE,
             relation=TOOL_ROLE_RELATION,
             subject_type=subject.subject_type,
             subject_id=subject.subject_id,
             optional_subject_relation=subject.optional_relation,
-        )
+        )],
     )
     reader_names = tuple(tool.name for tool in registered if RESOURCE_READER_TOOL_TAG in tool.tags)
     grant_ids = apps.get_model("agents", "MCPTool").objects.authorization_ids(str(server.sqid), reader_names)
@@ -159,4 +160,4 @@ def sync_resource_reader_grants(server: Any, registered: Sequence[Tool]) -> None
         for name in reader_names
     ]
     if writes:
-        write_relationships(writes)
+        write_grants(grants=writes, origin="agents.resource_reader.sync")

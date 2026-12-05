@@ -76,7 +76,7 @@ class MessageTriggerTests(TransactionTestCase):
         self.enterContext(register_steps(AcceptMessage, WatchMessage))
         call_command("rebac", "sync", verbosity=0)
         with system_context(reason="message source fixtures"):
-            self.admin = get_user_model().objects.create_user(username="message-trigger-admin")
+            self.admin = get_user_model().objects.create_user(username="message-trigger-admin", audience="member")
             grant_role(actor=self.admin, role="angee/role:admin")
             self.owner = get_user_model().objects.create_user(username="message-trigger-owner")
             self.other = get_user_model().objects.create_user(username="message-trigger-other")

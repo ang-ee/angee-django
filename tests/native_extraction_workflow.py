@@ -56,7 +56,7 @@ class ExtractionWorkflowTests(TransactionTestCase):
         ))
         storage = self.enterContext(TemporaryDirectory(prefix="extraction-composed-"))
         with system_context(reason="composed extraction fixtures"):
-            self.actor = get_user_model().objects.create_user(username="extraction-runner")
+            self.actor = get_user_model().objects.create_user(username="extraction-runner", audience="member")
             grant_role(actor=self.actor, role="angee/role:admin")
             backend = apps.get_model("storage.Backend").objects.create(
                 slug="local", label="Local", backend_class="local",

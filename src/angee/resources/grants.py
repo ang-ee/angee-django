@@ -4,7 +4,7 @@ A ``kind = "grants"`` resource entry (``entries.GRANT_KIND``) carries flat
 ``{resource, relation, subject}`` rows in ``resource <- relation <- subject``
 direction. This module resolves each row into the REBAC-owned grant tuple shape
 (:class:`rebac.RelationshipTuple`) and commits it through
-:func:`rebac.write_relationships`, which upserts by the natural tuple key — so a
+:func:`angee.base.grants.write_grants`, which upserts by the natural tuple key — so a
 re-load never duplicates a grant (idempotent, caveat-free for v1).
 
 Reference resolution composes the two owners, never re-deriving either:
@@ -42,12 +42,12 @@ from rebac import (
     anonymous_actor,
     backend,
     to_subject_ref,
-    write_relationships,
 )
 from rebac.models import active_relationship_model
 from rebac.models.relationship import WIRE_VALUE_FIELDS
 from rebac.schema.walker import find_relation, subject_allowed_by_relation
 
+from angee.base.grants import write_grants
 from angee.base.identity import canonical_subject_ref
 from angee.base.refs import ancestor_object_refs
 from angee.resources.entries import GrantGroup, GrantRow
@@ -84,10 +84,10 @@ def materialize_grant_groups(
     # Drive the write off the existence check so an unchanged re-load is a true
     # no-op: only tuples that are actually missing are written, so a repeat load
     # touches no rows (no audit entry, no zookie bump) instead of re-upserting
-    # every grant. ``write_relationships`` still upserts, so a concurrent insert
+    # every grant. The shared writer still upserts, so a concurrent insert
     # between the check and the write stays idempotent.
     if new_grants:
-        write_relationships(new_grants)
+        write_grants(grants=new_grants, origin="resources.grants.load")
     return len(new_grants), skipped
 
 

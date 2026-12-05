@@ -106,6 +106,7 @@ class RequesterReplyTests(TransactionTestCase):
                 username="booking-requester",
                 email=REQUESTER,
                 reason="tests.intake.review.requester",
+                audience="guest",
             )
             party = apps.get_model("parties", "Party").objects.for_user(requester)
             handle = apps.get_model("parties", "Handle").objects.upsert(
@@ -199,6 +200,7 @@ class RequesterDomainTests(TransactionTestCase):
         self.submit(channel)
         self.submit(channel, "form-2")
         user = get_user_model()._base_manager.get(email="alex@example.com")
+        self.assertEqual(user.audience, "guest")
         self.assertFalse(user.has_usable_password())
         needs = list(self.Need._base_manager.order_by("pk"))
         self.assertEqual(len(needs), 2)
@@ -287,6 +289,7 @@ class ClarifyTests(IntakeAccessCase):
         task = self.clarify(need, reply_by=reply_by)
 
         account = self.User._base_manager.get(email=REQUESTER)
+        self.assertEqual(account.audience, "guest")
         self.assertFalse(account.has_usable_password())
         need.refresh_from_db()
         self.assertEqual((need.requester_account_id(), need.admitted_user_id), (account.pk, None))
@@ -325,6 +328,7 @@ class ClarifyTests(IntakeAccessCase):
         self.assertEqual((need.reply_to_addresses(), need.requester_address()), ((REQUESTER,), REQUESTER))
         task = self.clarify(need)
         account = self.User._base_manager.get(email=REQUESTER)
+        self.assertEqual(account.audience, "guest")
         self.assertFalse(self.User._base_manager.filter(email="relay@example.test").exists())
         self.assertEqual(task.snoozed_awaiting_id, account.pk)
 

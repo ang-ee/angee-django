@@ -39,7 +39,6 @@ from rebac.actors import to_subject_ref
 from rebac.backends import backend
 from rebac.errors import MissingActorError
 from rebac.models import active_relationship_model
-from rebac.relationships import delete_relationships
 from rebac.resources import model_resource_type
 from rebac.types import RelationshipFilter, SubjectRef
 
@@ -47,6 +46,7 @@ from angee.base.exceptions import DomainError, RecordAccessSubjectRefused
 from angee.base.expressions import JSONArraySubquery
 from angee.base.fields.ordering import FractionalRankField
 from angee.base.fields.state import StateField
+from angee.base.grants import write_grants
 from angee.base.models.audit import AuditMixin, retained_set_null
 from angee.base.models.base import AngeeDataModel, AngeeModel
 from angee.base.models.locks import ImmutableFieldsMixin, OptimisticLockMixin
@@ -851,15 +851,16 @@ class Round(
                 # The upstream filter accepts one resource identity. Discovery is
                 # batched above; deletion retains its audit and consistency owner.
                 for identifier, relation, kind, holder, holder_relation in sorted(deletions):
-                    delete_relationships(
-                        RelationshipFilter(
+                    write_grants(
+                        origin="proposals.round.revoke",
+                        revocations=[RelationshipFilter(
                             resource_type=resource_type,
                             resource_id=identifier,
                             relation=relation,
                             subject_type=kind,
                             subject_id=holder,
                             optional_subject_relation=holder_relation,
-                        )
+                        )],
                     )
             apps.get_model("messaging", "ThreadFollower").objects.end_unreadable_for_collections(
                 [rows for rows, _track_rows in collections],

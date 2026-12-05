@@ -97,7 +97,7 @@ class ArchiveWorkflowTests(TransactionTestCase):
         }))
         root = self.enterContext(TemporaryDirectory(prefix="archive-workflow-"))
         with system_context(reason="archive graph fixtures"):
-            self.actor = get_user_model().objects.create_user(username="archive-runner")
+            self.actor = get_user_model().objects.create_user(username="archive-runner", audience="member")
             grant_role(actor=self.actor, role="angee/role:admin")
             backend = apps.get_model("storage.Backend").objects.create(
                 slug="local", label="Local", backend_class="local",

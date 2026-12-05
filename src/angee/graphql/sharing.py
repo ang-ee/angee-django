@@ -118,7 +118,7 @@ class RecordAccessMutation:
             ]
             subject_ref = _grant_subject(subject)
             for target in targets:
-                target.grant_record_access(relation, subject_ref)
+                target.grant_record_access(relation, subject_ref, origin="graphql.sharing.grant")
         return ActionResult(ok=True, message="Record access granted.")
 
     @strawberry.mutation
@@ -145,7 +145,7 @@ class RecordAccessMutation:
                 for target_id in target_ids
             ]
             for target in targets:
-                target.revoke_record_access(relation, subject_ref)
+                target.revoke_record_access(relation, subject_ref, origin="graphql.sharing.revoke")
         return ActionResult(ok=True, message="Record access revoked.")
 
 

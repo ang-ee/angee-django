@@ -38,6 +38,8 @@ from angee.base.models.base import AngeeDataModel
 from angee.base.models.locks import OptimisticLockMixin
 from angee.base.permissions import actor_user_id, instance_actor, require_save_allowed
 from angee.decisions.contracts import DecisionProposal, DecisionRequest
+from angee.iam.models import UserAudience
+from angee.iam.roles import platform_admin_role, subject_has_role
 from angee.intake.choices import NeedAccessAction
 from angee.intake.resources import NeedResource
 from angee.provenance.context import changeset, changeset_model, require_changeset
@@ -729,7 +731,9 @@ class Need(ResourceLoadMixin, HistoryMixin, OptimisticLockMixin, AuditMixin, Ang
         The decision uses IAM's actor-gated factory. No credential or membership
         is written, and an existing person is never attached to a user.
         ``address`` replaces the claimed email when the caller knows the
-        requester's address another way.
+        requester's address another way. Every creation path makes a guest,
+        unless that email domain is in the source channel's explicit member
+        domains. The claimed address is unverified; existing accounts keep their tier.
         """
 
         users = get_user_model().objects
@@ -748,10 +752,18 @@ class Need(ResourceLoadMixin, HistoryMixin, OptimisticLockMixin, AuditMixin, Ang
         if user is None:
             if not allow_create:
                 return None
+            audience: str = UserAudience.GUEST
+            with system_context(reason="intake.requester.audience"):
+                message = self.source_message
+                channel = message.channel if message is not None else None
+                if channel is not None:
+                    audience = channel.requester_audience(email)
             if system_reason is None:
-                user = users.create_person(username=email, email=email)
+                user = users.create_person(username=email, email=email, audience=audience)
             else:
-                user = users.create_person_as_system(username=email, email=email, reason=system_reason)
+                user = users.create_person_as_system(
+                    username=email, email=email, audience=audience, reason=system_reason,
+                )
         with system_context(reason="intake.need.link_requester"):
             party = apps.get_model("parties", "Party").objects.for_user(user)
             handle = apps.get_model("parties", "Handle").objects.upsert(platform="email", value=email)
@@ -817,6 +829,8 @@ class Need(ResourceLoadMixin, HistoryMixin, OptimisticLockMixin, AuditMixin, Ang
         admission or membership, and the unverified address is proposed to the
         requester's party for review. The party assignment is system work under
         ``reason`` and keeps the request's open access question.
+        New accounts are guests unless their email domain is in the channel's
+        explicitly configured member domains, just as capture and access answers are.
         """
 
         account_id = self.requester_account_id()
@@ -872,7 +886,7 @@ class Need(ResourceLoadMixin, HistoryMixin, OptimisticLockMixin, AuditMixin, Ang
         return self.admitted_user
 
     def apply_access_answer(self, decision: Any) -> Any:
-        """Consume this question only while it remains this request's current one."""
+        """Consume only the current question; create a guest unless its email domain is a channel member domain."""
         if not decision.verdict:
             return None
         return self._decide_access(
@@ -1284,6 +1298,7 @@ class ChannelIntake(Composable, extends="messaging.Channel"):
         "intake_queue",
         "intake_field_map",
         "intake_requester_domains",
+        "intake_member_domains",
     )
     hasura_filterable_fields: ClassVar[tuple[str, ...]] = ("intake_queue",)
     hasura_sortable_fields: ClassVar[tuple[str, ...]] = hasura_filterable_fields
@@ -1300,6 +1315,7 @@ class ChannelIntake(Composable, extends="messaging.Channel"):
     )
     intake_field_map = models.JSONField(default=dict, blank=True)
     intake_requester_domains = models.JSONField(default=list, blank=True)
+    intake_member_domains = models.JSONField(default=list, db_default=[], blank=True)
 
     intake_map_targets = frozenset({"title", "note", "due_date", "priority", "estimate", "claimed_name"})
     ANY_REQUESTER_DOMAIN: ClassVar[str] = "*"
@@ -1334,33 +1350,34 @@ class ChannelIntake(Composable, extends="messaging.Channel"):
                     raise ValidationError({"intake_field_map": "Map each form answer only once."})
                 used.add(name)
         self._validate_requester_domains()
+        self._validate_requester_domains("intake_member_domains")
 
-    def _validate_requester_domains(self) -> None:
+    def _validate_requester_domains(self, field: str = "intake_requester_domains") -> None:
         """A domain configuration is ingress authorization, checked before writing."""
 
-        domains = self.intake_requester_domains
+        domains = getattr(self, field)
         if not isinstance(domains, list):
-            raise ValidationError({"intake_requester_domains": "Use a list of lower-case domains."})
+            raise ValidationError({field: "Use a list of lower-case domains."})
         if domains and str(self.backend_class) != "webform":
-            raise ValidationError({"intake_requester_domains": "Requester domains require the webform backend."})
+            raise ValidationError({field: "Requester domains require the webform backend."})
         for domain in domains:
             if not isinstance(domain, str) or domain != domain.strip().lower():
-                raise ValidationError({"intake_requester_domains": "Use lower-case domains without whitespace."})
-            if domain == self.ANY_REQUESTER_DOMAIN:
+                raise ValidationError({field: "Use lower-case domains without whitespace."})
+            if domain == self.ANY_REQUESTER_DOMAIN and field == "intake_requester_domains":
                 continue
             try:
                 DomainNameValidator()(domain)
             except ValidationError as error:
-                raise ValidationError({"intake_requester_domains": "Enter valid domain names."}) from error
+                raise ValidationError({field: "Enter valid domain names."}) from error
         if self.ANY_REQUESTER_DOMAIN in domains and len(domains) > 1:
-            raise ValidationError({"intake_requester_domains": 'Use "*" alone to cover every domain.'})
+            raise ValidationError({field: 'Use "*" alone to cover every domain.'})
         previous = (
             []
             if self._state.adding
             else type(self)
             ._base_manager.filter(pk=self.pk)
             .values_list(
-                "intake_requester_domains",
+                field,
                 flat=True,
             )
             .get()
@@ -1372,13 +1389,18 @@ class ChannelIntake(Composable, extends="messaging.Channel"):
                     raise PermissionDenied("Configuring requester domains requires channel write permission.")
                 with actor_context(actor):
                     _require_user_create()
+                if field == "intake_member_domains":
+                    role = platform_admin_role()
+                    if role is None or not subject_has_role(actor, role):
+                        raise PermissionDenied("Configuring member domains requires a platform administrator.")
 
     def save(self, *args: Any, **kwargs: Any) -> None:
         """Protect the ingress setting even for writers that do not call full_clean."""
 
         update_fields = kwargs.get("update_fields")
-        if self._state.adding or update_fields is None or "intake_requester_domains" in update_fields:
-            self._validate_requester_domains()
+        for field in ("intake_requester_domains", "intake_member_domains"):
+            if self._state.adding or update_fields is None or field in update_fields:
+                self._validate_requester_domains(field)
         super().save(*args, **kwargs)
 
     def creates_requester_account(self, domain: str) -> bool:
@@ -1386,6 +1408,12 @@ class ChannelIntake(Composable, extends="messaging.Channel"):
 
         domains = self.intake_requester_domains if isinstance(self.intake_requester_domains, list) else []
         return self.ANY_REQUESTER_DOMAIN in domains or domain.lower() in domains
+
+    def requester_audience(self, email: str) -> str:
+        """Classify a new ingress account by explicitly named member domains; all others are guests."""
+
+        domain = get_user_model().objects.normalize_email(email).rpartition("@")[2]
+        return UserAudience.MEMBER if domain and domain in self.intake_member_domains else UserAudience.GUEST
 
     def mapped_task_values(self, message: Message) -> dict[str, Any]:
         """Clean each mapped answer through its field; an absent or malformed answer maps nothing."""

@@ -650,6 +650,7 @@ class Thread(
             Thread.record_access_permission,
             "reader",
             self._reader_subject(user=user, user_id=user_id),
+            origin="messaging.thread.grant_reader",
         )
 
     def revoke_reader(self, *, user: models.Model | None = None, user_id: Any = None) -> None:
@@ -659,6 +660,7 @@ class Thread(
             Thread.record_access_permission,
             "reader",
             self._reader_subject(user=user, user_id=user_id),
+            origin="messaging.thread.revoke_reader",
         )
 
 

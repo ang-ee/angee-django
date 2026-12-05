@@ -33,6 +33,9 @@ from rebac.models import active_relationship_model
 from rebac.testing import assert_decisions
 
 from angee.base.testing.permissions import seat_cells
+from angee.graphql.access import ChangeReadGate
+from angee.graphql.data.metadata import readable_model_field_names
+from angee.graphql.events import ChangePayload
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema
 from angee.iam.testing import create_platform_admin
@@ -97,6 +100,35 @@ def test_everyone_signed_in_reads_a_name_but_not_the_restricted_fields(db: None)
     assert (seen.username, seen.email, seen.is_active, seen.is_staff, seen.last_login, seen.preferences) == (
         None, None, None, None, None, None,
     )
+
+
+@pytest.mark.parametrize("audience", ["member", "guest"])
+def test_audience_has_no_public_output_in_r1(db, audience):
+    viewer = _person(f"audience-viewer-{audience}", audience=audience)
+    _person("audience-other", audience="member")
+    # Neither a list nor an embedded UserType can select the column, in any bucket.
+    for bucket in ("console", "public"):
+        schema = _schema(bucket)
+        result = execute_schema(schema, "{ users { audience } }", user=viewer)
+        assert result.errors
+        assert any("Cannot query field" in error.message for error in result.errors), result.errors
+        if bucket == "console":
+            assert any("Cannot query field 'audience'" in error.message for error in result.errors), result.errors
+        sdl = str(schema)
+        if "type UserType " in sdl:
+            user_type = sdl.split("type UserType ", 1)[1].split("}", 1)[0]
+            assert "audience" not in user_type
+    resource = next(resource for resource in _schema("console").angee_resources if resource.model_label == "iam.User")
+    readable = readable_model_field_names(resource)
+    assert "audience" not in readable
+    other = User._base_manager.get(username="audience-other")
+    payload = ChangePayload.from_instance(
+        other, action="update", update_fields=("audience", "is_staff"), readable_fields=readable,
+    )
+    event = ChangeReadGate(User, to_subject_ref(viewer)).filter(payload)
+    assert event is not None
+    assert "audience" not in (event.changed_values or {})
+    assert "is_staff" not in (event.changed_values or {})
 
 
 def test_a_person_reads_their_own_restricted_fields(db: None) -> None:

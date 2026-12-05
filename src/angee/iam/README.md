@@ -1,5 +1,63 @@
 # IAM access and credential actions
 
+`User.audience` is the account's workspace tier, independent of `kind`:
+`member` or `guest`. Unclassified accounts default to guest. The person
+factory defaults to member and accepts the creator's choice; system person
+creation requires an explicit audience. Bootstrap administrators, superusers and
+new service accounts are members. Service identity refresh preserves an existing
+audience. OIDC first sign-in uses the OAuth client's `login_audience` (default
+guest); configure the deployment's own provider as member. Linking an existing
+account never reclassifies it. The tier does not yet participate in permission
+declarations. R1 exposes no audience field in public output; it remains an
+guarded input, with updates restricted to platform administrators. This avoids widening the existing `is_staff` disclosure
+boundary without adding a permission declaration.
+
+Only a platform administrator changes an existing account's audience, through
+the existing protected-account guard. Instance saves, direct instance `save_base`
+calls, queryset updates and bulk writes retain the guard. Django `loaddata` calls
+`Model.save_base` directly and bypasses these guards; it is an operator path, not
+an account-editing API. System writers may classify accounts, but cannot make a
+superuser a guest or demote a holder of the platform-admin role. Guests cannot
+hold member-only roles through groups or included roles either. IAM composes the
+[shared grant writer](../base/grants.py) through `pre_grant_write`; all callers
+keep their existing permission checks. Each grant and actual revocation has one
+native `PermissionAuditEvent`, with its named origin in `reason`; revoking an
+absent tuple writes no event. System record grants use their caller's system
+reason. Events are committed only after the relationship write database commits.
+
+Consumer addons extend `User.extra_member_only_roles()` through a composed user
+donor and `super()`. Return `(ObjectRef, permission_name)` pairs for additional
+role scopes; for company membership, return each company's object ref paired
+with its stored member and manager relations. Enumerate every company through
+its owning model's system queryset, independent of the caller's visibility.
+Use positive membership scopes independent of the new audience column: the guard
+asks REBAC for effective membership, including indirect grants. Both demotion and grant writes use the same hook;
+the mandatory platform-admin scope cannot be removed by a donor. The grant guard
+locks a user subject's row or a group/role subject's guest members, never unrelated
+accounts. The hook guards tuple-backed membership: a field- or attribute-backed
+relation also needs an invariant on the model write that changes that relation.
+The hook alone does not guard those model writes.
+
+IAM extends the compiler's native `makemigrations` writer to include the frozen
+[classification operation](compose_migrations/iam/user_audience.py) immediately
+after adding audience or creating User, including automatic authoring after the
+`--adopt` step. On a fresh host it runs on an empty account table. It preserves
+the compiler's drop guard and the host's dependency graph. Every existing account is
+backfilled to member in batches of 500, except usernames explicitly listed in
+`ANGEE_IAM_INITIAL_GUESTS` (empty by default). New database columns keep defaults,
+so pre-R1 code can insert while those columns remain after a code rollback.
+
+The database deployment check `angee.iam.E007` runs on the provision database
+after migration and before bootstrap and resources. Ordinary pre-migration
+checks omit it so they can run before the column exists and allow a repair.
+It refuses provisioning only when active person accounts exist but none is a
+member, the skipped-backfill signature. Empty installations pass. Account state
+is the evidence, so copying templates, re-adopting or squashing migration history
+does not invalidate a classified deployment. On refusal, verify which accounts
+should be members and repair only those accounts; preserve legitimate guests.
+Never rerun the blanket backfill on a classified deployment. Retain the callable
+while any host migration imports it.
+
 The Share dialog is IAM's one-record People surface. `record_readers` lists
 named effective person readers through REBAC's subject lookup after the
 model's declared share permissions are checked. Wildcard and authenticated

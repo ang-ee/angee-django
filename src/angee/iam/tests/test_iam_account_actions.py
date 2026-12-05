@@ -76,7 +76,7 @@ def _actions(schema: Any, viewer: Any) -> dict[str, list[str]]:
 def test_field_gates_keep_identity_and_authority_columns_with_administrators(db):
     admin = create_platform_admin("gate-admin", password=None)
     manager = _manager("gate-manager")
-    target = User.objects.create_user("gated", "gated@example.com", "a-password")
+    target = User.objects.create_user("gated", "gated@example.com", "a-password", audience="member")
     schema = _schema("console")
     target_id = target.public_id
 

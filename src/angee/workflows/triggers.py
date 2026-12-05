@@ -35,7 +35,6 @@ from rebac import (
 )
 from rebac.actors import is_sudo
 from rebac.backends import backend
-from rebac.relationships import delete_relationship, write_relationships
 from rebac.resources import model_for_resource_type
 from rebac.roles import is_role_type
 from rebac.schema import FieldBinding
@@ -43,6 +42,7 @@ from rebac.schema import FieldBinding
 from angee.base.exceptions import exception_text
 from angee.base.fields.implementation import ImplClassField
 from angee.base.fields.text import ModelLabelField
+from angee.base.grants import write_grants
 from angee.base.implementations import ImplBase, resolve_all_impl_classes
 from angee.base.managers import AngeeManager
 from angee.base.models.base import record_display_label
@@ -642,14 +642,14 @@ class TriggerManager[T: Trigger](_TriggerManagerBase[T]):
 
         with system_context(reason="workflows.trigger_grants"):
             if new:
-                write_relationships([
+                write_grants(origin="workflows.trigger_grants", grants=[
                     RelationshipTuple(resource=target.resource, relation=target.relation, subject=subject)
                     for target in sorted(new, key=order)
                 ])
             for target in sorted(old - new - retained, key=order):
-                delete_relationship(RelationshipTuple(
+                write_grants(origin="workflows.trigger_grants", revocations=[RelationshipTuple(
                     resource=target.resource, relation=target.relation, subject=subject,
-                ))
+                )])
             stored = [target.stored() for target in sorted(new, key=order)]
             self.model.system_queryset().filter(pk=trigger.pk).update(granted_targets=stored)
             trigger.granted_targets = stored

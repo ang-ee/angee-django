@@ -72,6 +72,7 @@ class WorkCase(TransactionTestCase):
             username=name,
             email=f"{name}@example.test",
             reason="tests.work.person",
+            audience="member",
         )
 
     def membership(self, user, *, queue=None, role="member", **fields):

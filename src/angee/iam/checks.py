@@ -10,6 +10,7 @@ from django.apps import AppConfig
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core import checks
+from django.db import connections
 from django.utils.module_loading import import_string
 
 from angee.base.checks import check_sealed_permissions
@@ -52,6 +53,34 @@ check_account_disclosures = partial(
     "Union the fragment's arm into auth/user#active_account_granted or #nonstaff_account_granted, "
     "from which IAM derives its disclosures.",
 )
+
+
+def check_audience_classification(
+    app_configs: Sequence[AppConfig] | None = None, *, databases: Sequence[str] | None = None, **kwargs: object,
+) -> list[checks.CheckMessage]:
+    """Refuse active people without any member, the skipped R1 backfill signature.
+
+    Account state survives copied templates, re-adoption and squashing of native
+    history. Empty installations pass. This deployment check runs from provision
+    after migration, before bootstrap, never from ordinary pre-migration checks.
+    """
+
+    del app_configs, kwargs
+    users = get_user_model()
+    errors = []
+    for alias in databases or ():
+        connection = connections[alias]
+        if users._meta.db_table not in connection.introspection.table_names():
+            continue
+        people = users._base_manager.using(alias).filter(kind="person", is_active=True)
+        if people.exists() and not people.filter(audience="member").exists():
+            errors.append(checks.Error(
+                f"No active person account is a member on {alias}; the R1 account backfill may have been skipped.",
+                hint="Verify which existing accounts should be members and repair only those accounts. "
+                "Preserve legitimate guests; do not rerun the blanket backfill on a classified deployment.",
+                obj=users, id="angee.iam.E007",
+            ))
+    return errors
 
 
 def check_account_actions(

@@ -669,7 +669,7 @@ def test_contact_ingest_never_rebinds_a_link(pull: Pull) -> None:
 
 
 def _user(username: str) -> Any:
-    return get_user_model().objects.create_user(username=username)
+    return get_user_model().objects.create_user(username=username, audience="member")
 
 
 def _phone_holder(creator: Any, number: str = "+44 20 7946 0000") -> tuple[Any, Any]:

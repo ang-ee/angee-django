@@ -62,12 +62,13 @@ def test_bootstrap_admin_membership_failure_rolls_back_account_changes(db, monke
     def fail(**kwargs):
         raise RuntimeError("membership failed")
 
-    monkeypatch.setattr(models, "grant_membership", fail)
+    monkeypatch.setattr(models, "write_grants", fail)
     with pytest.raises(RuntimeError, match="membership failed"):
         User.objects.ensure_bootstrap_admin("rollback", email="rollback@example.com", password="secret")
     if existing:
         user = User._base_manager.get(username="rollback")
         assert not user.is_active and not user.is_staff and not user.is_superuser
+        assert user.audience == "guest"
         assert not user.has_usable_password() and not user.email
     else:
         assert not User._base_manager.filter(username="rollback").exists()

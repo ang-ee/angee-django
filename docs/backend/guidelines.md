@@ -914,8 +914,8 @@ data through REBAC, never a queryset bypass.
 - **Person accounts have one factory.** Actor-requested accounts go through
   [`UserManager.create_person`](../../src/angee/iam/models.py), whose `create`
   permission owns admission; ingress without an actor uses
-  `create_person_as_system` with a named reason, once its channel owner has
-  required channel `write` and account `create` to enable that ingress. An
+  `create_person_as_system` with an explicit audience and named reason, once its
+  channel owner has required channel `write` and account `create` to enable that ingress. An
   ingress that already imported the person's contact passes it as `identity`;
   `Party.objects.for_user(user, adopt=)` links that Person instead of creating a
   second one and passes its ownership to the account; it refuses a Person another
@@ -2297,6 +2297,13 @@ order as every other writer, and takes the row `FOR NO KEY UPDATE` for a model
 with no lock owner.
 
 ### Direct record access
+
+All admitted tuple grants and revocations go through
+[`write_grants`](../../src/angee/base/grants.py), with a named origin. Callers keep
+their owning permission checks and native exact/filter deletion semantics. The
+writer composes REBAC's validation, audit and consistency APIs; IAM's transactional
+receiver enforces member-only roles through the composed user hook. Record-share
+signals retain the model's lock and subject admission and carry the same origin.
 
 Direct grants and ownership transfers acquire their model's cooperative
 `lock_for_record_access` hook before fresh subject admission. An addon with a

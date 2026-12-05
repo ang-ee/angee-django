@@ -10,6 +10,35 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- IAM adds `User.audience` (`member` / `guest`, default `guest`) without changing
+  permission declarations. R1 keeps audience out of public output. **Upgrade:**
+  IAM's native `makemigrations` extension automatically includes the existing-account
+  backfill, including the stack's automatic `makemigrations --adopt` job before
+  provision. Fresh initial migrations record classification on the empty account
+  table too. No template copy is required. `angee.iam.E007` refuses provisioning
+  when active person accounts exist but none is a member, the skipped-backfill
+  signature. Copied templates and re-adopted histories remain valid when active
+  members exist. On refusal, verify and repair only accounts that should be members;
+  preserve legitimate guests and never rerun the blanket backfill on a classified
+  deployment. The initial backfill makes existing accounts members
+  except usernames explicitly listed in `ANGEE_IAM_INITIAL_GUESTS` (default empty).
+  Retain the classification callable while any host migration imports it.
+  Generate native migrations for OAuth clients' `login_audience` and channels'
+  `intake_member_domains`. All three columns have persistent database defaults,
+  permitting pre-R1 inserts after a code rollback. Set the deployment's own identity
+  provider to `login_audience="member"`; other clients default to guest.
+  `create_user()` without audience creates a guest unless `is_superuser=True`,
+  which defaults to member. Explicit guest superusers are refused. Consumer seeds
+  and fixtures that grant member-only roles must explicitly pass `audience="member"`.
+  System person factories require `audience=`; internal imports (including the
+  external Odoo bridge) must pass `"member"`. Intake's three creation paths create
+  guests unless the channel explicitly lists their email domain as a member domain.
+  Existing accounts keep their tier. Consumer overrides of `grant_record_access`
+  and `revoke_record_access` must accept and forward the `origin=` keyword.
+  Grant writers keep today's authorization checks, use the write database, and
+  record one event with its origin per grant or actual revocation. Guests cannot
+  be superusers or hold member-only roles, and unrelated guests never block grants.
+
 - `@angee/app`, `@angee/ui`: **A deployment has one remote-image choice for
   rendered Markdown and mail.** `ANGEE_UI.shell.remoteImages` left unset keeps
   Markdown loading and mail withholding cross-origin images; `false` withholds

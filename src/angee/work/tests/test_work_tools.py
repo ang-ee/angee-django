@@ -29,7 +29,9 @@ class WorkCampaignTests(TransactionTestCase):
         self.Stage = apps.get_model("work", "Stage")
         self.Relation = apps.get_model("projects", "TaskRelation")
         with system_context(reason="test.work.composed.setup"):
-            self.actor = get_user_model().objects.create_user(username="work-operator", password=None)
+            self.actor = get_user_model().objects.create_user(
+                username="work-operator", password=None, audience="member",
+            )
             self.outsider = get_user_model().objects.create_user(username="work-outsider", password=None)
             grant(actor=self.actor, role="angee/role:admin")
             self.queue = self.Queue.objects.create(key="WORK", name="Work", slug="work", triage_enabled=True)

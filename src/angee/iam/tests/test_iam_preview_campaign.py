@@ -37,7 +37,7 @@ def test_viewable_people_excludes_self_inactive_service_staff_superuser_and_effe
     ]:
         User.objects.create_user(name, **attrs)
     direct_admin = create_platform_admin("direct-admin", password=None)
-    inherited_admin = User.objects.create_user("inherited-admin")
+    inherited_admin = User.objects.create_user("inherited-admin", audience="member")
     with system_context(reason="test.preview.group-admin"):
         group = Group.objects.create(name="Administrators")
         group.add_member(str(to_subject_ref(inherited_admin)))

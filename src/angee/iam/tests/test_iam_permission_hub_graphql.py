@@ -110,7 +110,7 @@ def test_platform_admin_is_grantable_without_django_superuser(
 
     with relationship_storage(storage):
         admin = _platform_admin(f"grant-admin-{storage}-{via_group}")
-        recipient = User.objects.create_user(username=f"recipient-{storage}-{via_group}")
+        recipient = User.objects.create_user(username=f"recipient-{storage}-{via_group}", audience="member")
         unrelated = User.objects.create_user(username=f"unrelated-{storage}-{via_group}")
         subject = recipient
         if via_group:
@@ -147,7 +147,7 @@ def test_permission_hub_queries_are_admin_only(
 ) -> None:
     """Console permission-hub queries require platform-admin reach."""
 
-    plain = User.objects.create_user(username="hub-plain", email="plain@example.com")
+    plain = User.objects.create_user(username="hub-plain", email="plain@example.com", audience="member")
     admin = _platform_admin("hub-admin")
     target = User.objects.create_user(username="hub-target", email="target@example.com")
     grant(actor=target, role="angee/role:auditor")
@@ -483,6 +483,7 @@ def test_iam_overview_aggregates_do_not_depend_on_paginated_rows(
         User.objects.create_user(
             username=f"hub-overview-target-{index:03d}",
             email=f"target-{index:03d}@example.com",
+            audience="member",
         )
     User.objects.create_user(
         username="zz-hub-overview-service",

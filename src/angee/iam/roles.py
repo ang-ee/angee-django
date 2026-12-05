@@ -4,19 +4,21 @@ from __future__ import annotations
 
 import base64
 import json
-from collections.abc import Iterable
-from contextlib import ExitStack
+from collections.abc import Iterable, Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from typing import Any, cast
 
 from django.apps import apps
 from django.contrib.auth import get_user_model
-from django.db import models, transaction
+from django.core.exceptions import ImproperlyConfigured, ValidationError
+from django.db import models, router, transaction
 from django.db.models import Q, QuerySet, Subquery
 from django.db.models.functions import Cast
 from pydantic import BaseModel
 from rebac import (
     ObjectRef,
+    RelationshipTuple,
     SubjectRef,
     app_settings,
     check_new,
@@ -29,8 +31,6 @@ from rebac import (
 )
 from rebac import backend as rebac_backend
 from rebac.clock import application_now
-from rebac.memberships import grant as grant_membership
-from rebac.memberships import revoke as revoke_membership
 from rebac.models import active_relationship_model
 from rebac.models.relationship import (
     Relationship,
@@ -50,6 +50,7 @@ from rebac.schema import (
     relation_is_writable,
 )
 
+from angee.base.grants import write_grants
 from angee.base.identity import canonical_subject_ref, public_subject_ref
 from angee.base.models.identity import public_id_for
 from angee.base.permissions import require_rebac_queryset
@@ -86,6 +87,80 @@ def protected_account_holders() -> frozenset[str] | None:
     """Return the user ids reaching ``iam/protected:main#member``; ``None`` when every user does."""
 
     return _user_holders(PROTECTED_ACCOUNTS, "member")
+
+
+def member_only_roles() -> tuple[tuple[ObjectRef, str], ...]:
+    """IAM's mandatory platform role plus the composed user's additional role scopes."""
+
+    role = platform_admin_role()
+    mandatory = ((role, ROLE_EFFECTIVE_MEMBER),) if role is not None else ()
+    return (*mandatory, *get_user_model().extra_member_only_roles())
+
+
+def require_guest_eligible(user_ids: Iterable[Any]) -> None:
+    """Refuse demotion or a grant that leaves a guest holding a member-only role.
+
+    Native permission checks own effective reach, including group membership and
+    included roles. A fresh evaluator observes the just-written tuples.
+    """
+
+    ids = {str(pk) for pk in user_ids}
+    if not ids:
+        return
+    with evaluator_scope():
+        for role, permission in member_only_roles():
+            for user_id in sorted(ids):
+                if rebac_backend().check_access(
+                    subject=SubjectRef.of(user_subject_type(), user_id), resource=role, action=permission,
+                ).allowed:
+                    raise ValidationError({
+                        "audience": f"A guest cannot hold {role}#{permission}; account id: {user_id}.",
+                    })
+
+
+@contextmanager
+def guard_guest_grants(grants: tuple[RelationshipTuple, ...], *, using: str) -> Iterator[None]:
+    """Lock only affected subjects, then check their guest members' resulting reach.
+
+    A direct user subject locks that account even while it is a member, serializing
+    with demotion. A group or included-role subject uses native subject lookup and
+    locks only its guests. Unrelated inconsistent guests never block this write.
+    Revocation alone cannot add membership in these positive role scopes.
+    """
+
+    scopes = {resource for resource, _permission in member_only_roles()}
+    user_type = user_subject_type()
+    direct: set[str] = set()
+    inherited: set[str] = set()
+    for grant in grants:
+        if not (
+            grant.resource in scopes
+            or grant.relation in {ROLE_RELATION, ROLE_INCLUDES_RELATION}
+            and (is_role_type(grant.resource.resource_type) or grant.resource.resource_type == group_subject_type())
+        ):
+            continue
+        subject = grant.subject
+        if subject.subject_type == user_type and subject.subject_id != "*":
+            direct.add(subject.subject_id)
+        elif is_role_type(subject.subject_type) or subject.subject_type == group_subject_type():
+            holders = _user_holders(
+                subject.object, subject.optional_relation or ROLE_EFFECTIVE_MEMBER,
+            )
+            if holders is None:
+                raise ValidationError("Member-only role grants require named account subjects.")
+            inherited.update(holders)
+    if not direct and not inherited:
+        yield
+        return
+    model = get_user_model()
+    if router.db_for_write(model) != using:
+        raise ImproperlyConfigured("Account and grant writes must use the same database for the audience guard.")
+    users = model._base_manager.using(using).filter(
+        Q(pk__in=direct) | Q(pk__in=inherited, audience="guest"),
+    ).order_by("pk").select_for_update().values_list("pk", "audience")
+    guests = [pk for pk, audience in users if audience == "guest"]
+    yield
+    require_guest_eligible(guests)
 
 
 def _user_holders(resource: ObjectRef, action: str) -> frozenset[str] | None:
@@ -517,12 +592,13 @@ def grant_role(
     """Grant one declared role to one existing supported IAM subject."""
 
     with transaction.atomic():
-        grant_membership(
+        write_grants(origin="iam.role.grant", grants=[RelationshipTuple(
             subject=validate_subject(subject),
-            container=validate_role(role, grantable=True),
+            resource=validate_role(role, grantable=True),
+            relation=ROLE_RELATION,
             caveat_name=caveat_name,
-            caveat_context=caveat_context,
-        )
+            caveat_context=dict(caveat_context or {}),
+        )])
 
 
 def revoke_role(*, subject: str, role: str, caveat_name: str = "") -> bool:
@@ -530,11 +606,12 @@ def revoke_role(*, subject: str, role: str, caveat_name: str = "") -> bool:
 
     with transaction.atomic():
         return bool(
-            revoke_membership(
+            write_grants(origin="iam.role.revoke", revocations=[RelationshipTuple(
                 subject=validate_subject(subject, require_existing=False),
-                container=validate_role(role),
+                resource=validate_role(role),
+                relation=ROLE_RELATION,
                 caveat_name=caveat_name,
-            )
+            )])
         )
 
 

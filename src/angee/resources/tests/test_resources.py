@@ -1998,7 +1998,7 @@ def test_grant_fixtures_load_and_are_idempotent(tmp_path: Path, monkeypatch: Any
     """A grants-tier fixture materializes REBAC tuples idempotently through the loader.
 
     An unchanged re-load is a *true* no-op: only missing tuples are written, so the
-    second load calls ``write_relationships`` with nothing to write — no audit entry
+    second load has nothing for ``write_grants`` to write — no audit entry
     or zookie bump for grants that already exist.
     """
 
@@ -2015,14 +2015,15 @@ def test_grant_fixtures_load_and_are_idempotent(tmp_path: Path, monkeypatch: Any
     """)
 
     written: list[int] = []
-    real_write = grants_module.write_relationships
+    real_write = grants_module.write_grants
 
-    def _spy_write(tuples: Any) -> Any:
-        rows = list(tuples)
+    def _spy_write(*, grants: Any, origin: str) -> Any:
+        rows = list(grants)
         written.append(len(rows))
-        return real_write(rows)
+        assert origin == "resources.grants.load"
+        return real_write(grants=rows, origin=origin)
 
-    monkeypatch.setattr(grants_module, "write_relationships", _spy_write)
+    monkeypatch.setattr(grants_module, "write_grants", _spy_write)
 
     class GrantLoadLedger(Resource):
         """Concrete resource ledger for grant-load tests."""

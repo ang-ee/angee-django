@@ -54,7 +54,7 @@ class NoteWorkflowStepTests(TransactionTestCase):
             self.owner = User.objects.create_user(username="note-owner")
             self.other = User.objects.create_user(username="note-other")
             self.reviewer = User.objects.create_user(username="note-reviewer")
-            self.admin = User.objects.create_user(username="note-admin")
+            self.admin = User.objects.create_user(username="note-admin", audience="member")
             grant_role(actor=self.admin, role="angee/role:admin")
         self.workflow = load_workflow("example.notes.note_publish", actor=self.admin, allow_non_dev=True)
         self.workflow.with_actor(self.admin).grant_record_access("starter", self.owner)
