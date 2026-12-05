@@ -273,8 +273,29 @@ def test_shipped_workflows_start_on_the_console_base_page_subject(
 
     assert ready_nodes == {
         "knowledge-research": ["check"],
-        "knowledge-contribution": ["contribute"],
+        "knowledge-contribution": ["check"],
     }
+
+
+def test_shipped_workflows_publish_only_the_filtered_destination_picker_input(
+    installed_workflows: tuple[Any, dict[str, Any]],
+) -> None:
+    _actor, workflows = installed_workflows
+    relation = {
+        "resource": "knowledge.Page",
+        "filters": [{"operator": "eq", "field": "is_trashed", "value": False}],
+    }
+
+    for workflow in workflows.values():
+        assert workflow.published is not None
+        definition = workflow.published.definition
+        schema = definition.input_schema
+        assert definition.entry == "check"
+        assert schema["required"] == ["destination"]
+        assert set(schema["properties"]) == {"destination"}
+        destination = schema["properties"]["destination"]
+        assert (destination["type"], destination["minLength"]) == ("string", 1)
+        assert destination["relation"] == relation
 
 
 def test_shipped_workflows_refuse_a_folder_subject_readably(
@@ -464,15 +485,18 @@ def test_contribution_grants_source_read_then_the_editor_accepts_and_owns_the_co
         world.editor.pk,
     )
     assert copy.copied_from_id == world.source.pk
-    records = set(
+    records = list(
         StepRecord.system_queryset()
         .filter(step_run=step)
-        .values_list("object_id", "operation")
+        .select_related("content_type")
     )
-    assert records == {
-        (world.destination.pk, "read"),
-        (world.source_vault.pk, "changed"),
-        (copy.pk, "created"),
+    assert {
+        (record.content_type.model_class(), record.object_id, record.operation): record.label
+        for record in records
+    } == {
+        (Page, world.destination.pk, "read"): "Destination folder: Accepted pages",
+        (Vault, world.source_vault.pk, "changed"): "Contributing vault: Contributor's vault",
+        (Page, copy.pk, "created"): "Accepted copy: Contributed page",
     }
     assert StepRecord.objects.with_actor(world.contributor).filter(
         step_run=step,
@@ -483,8 +507,8 @@ def test_contribution_grants_source_read_then_the_editor_accepts_and_owns_the_co
     assert step.notes == [{
         "tone": "info",
         "message": (
-            "Active person writers of 'Shared handbook' can now read all of \"Contributor's vault\" "
-            "through its contributes_to link."
+            "Active person writers of 'Shared handbook' can now read and clone all of "
+            '"Contributor\'s vault".'
         ),
     }]
 
@@ -736,7 +760,7 @@ def test_taken_destination_title_is_refused_before_access_is_granted(
     run_until(run)
 
     assert run.status == "failed"
-    assert run.failure_reason == "A page with this title already exists in this vault."
+    assert run.failure_reason == "A page titled 'Contributed page' already exists in this vault."
     assert StepRun.system_queryset().get(run=run).decision_id is None
     assert not MarkdownPage.objects.with_actor(world.editor).filter(pk=world.source.pk).exists()
 
@@ -813,6 +837,7 @@ def test_both_shipped_workflow_definitions_have_no_issues_with_the_real_steps() 
     assert composed.step("write.body") is StartConversation
     assert composed.step("draft") is FileKnowledgePages
     assert composed.step("contribute") is ContributeKnowledgePages
+    assert contribution.step("check") is CheckKnowledgeContribution
     assert contribution.step("contribute") is ContributeKnowledgePages
     assert composed.published_document()["outcome_reads_as"] == {"declined": "neutral"}
     assert contribution.published_document()["outcome_reads_as"] == {"declined": "neutral"}

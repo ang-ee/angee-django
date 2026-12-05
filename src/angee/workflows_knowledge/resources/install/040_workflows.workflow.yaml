@@ -12,8 +12,6 @@ rows:
         nodes:
           check:
             step: knowledge_check_contribution
-            input:
-              destination: {from: input, path: [destination]}
             next: {done: read}
 
           read:
@@ -98,6 +96,10 @@ rows:
       publish: true
       draft:
         nodes:
+          check:
+            step: knowledge_check_contribution
+            next: {done: contribute}
+
           contribute:
             step: knowledge_contribute_pages
             input:

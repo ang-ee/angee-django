@@ -4,9 +4,11 @@ from typing import Annotated, Any, cast
 
 from django.apps import apps
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.utils.text import Truncator
 from pydantic import MISSING, BaseModel, ConfigDict, Field, JsonValue
 from rebac import actor_context
 
+from angee.base.models.base import record_display_label
 from angee.base.models.identity import public_id_for, public_id_of
 from angee.decisions.contracts import (
     DecisionContext,
@@ -27,6 +29,28 @@ PageId = Annotated[
     Field(min_length=1, json_schema_extra={"relation": {"resource": "knowledge.Page"}}),
 ]
 """A knowledge page's public identity, shared by page-step inputs and outputs."""
+
+DestinationFolderId = Annotated[
+    str,
+    Field(
+        min_length=1,
+        json_schema_extra={
+            "relation": {
+                "resource": "knowledge.Page",
+                "filters": [{"operator": "eq", "field": "is_trashed", "value": False}],
+            }
+        },
+    ),
+]
+"""A live contribution destination; the knowledge owner still requires a folder."""
+
+
+def _step_record_label(record: Any, role: str) -> str:
+    """Name retained evidence by role and record within its owner's storage bound."""
+
+    field = apps.get_model("workflows", "StepRecord")._meta.get_field("label")
+    label = f"{role}: {record_display_label(record)}"
+    return Truncator(label).chars(field.max_length) if field.max_length is not None else label
 
 
 class ReadPageOutput(BaseModel):
@@ -189,7 +213,7 @@ class ContributePagesInput(BaseModel):
     """A destination folder and pages offered to it."""
 
     model_config = ConfigDict(extra="forbid")
-    destination: PageId
+    destination: DestinationFolderId
     pages: list[PageId] = Field(default_factory=list)
 
 
@@ -197,14 +221,14 @@ class CheckContributionInput(BaseModel):
     """A destination folder for an eventual contribution."""
 
     model_config = ConfigDict(extra="forbid")
-    destination: PageId
+    destination: DestinationFolderId
 
 
 class CheckContributionOutput(BaseModel):
     """The destination admitted before expensive workflow work begins."""
 
     model_config = ConfigDict(extra="forbid")
-    destination: PageId
+    destination: DestinationFolderId
 
 
 class CheckKnowledgeContribution(Step[CheckContributionInput, CheckContributionOutput, None]):
@@ -234,7 +258,7 @@ class ContributePagesOutput(BaseModel):
     """The destination folder and copies accepted into it."""
 
     model_config = ConfigDict(extra="forbid")
-    destination: PageId
+    destination: DestinationFolderId
     copies: list[PageId]
 
 
@@ -284,10 +308,14 @@ class ContributeKnowledgePages(DecisionStep[ContributePagesInput, ContributePage
                 raise ValidationError(
                     f"Sharing {source_vault.name!r} is required before its pages can be contributed."
                 ) from error
-            ctx.record(source_vault, "Contributing vault", operation="changed")
+            ctx.record(
+                source_vault,
+                _step_record_label(source_vault, "Contributing vault"),
+                operation="changed",
+            )
             ctx.note(
-                f"Active person writers of {destination_vault.name!r} can now read all of "
-                f"{source_vault.name!r} through its contributes_to link."
+                f"Active person writers of {destination_vault.name!r} can now read and clone all of "
+                f"{source_vault.name!r}."
             )
 
         state = {
@@ -301,6 +329,9 @@ class ContributeKnowledgePages(DecisionStep[ContributePagesInput, ContributePage
                 for page in (item.page for item in checked)
             ],
         }
+        # Ask records every concern with no authored label. Stage the same
+        # concern first so settlement keeps the destination's role and name.
+        ctx.record(destination, _step_record_label(destination, "Destination folder"))
         return ctx.ask(
             DecisionRequest(
                 kind=self.kind,
@@ -394,7 +425,7 @@ class ContributeKnowledgePages(DecisionStep[ContributePagesInput, ContributePage
         }
         for copy in copies:
             if record := readable.get(copy.pk):
-                ctx.record(record, "Page", operation="created")
+                ctx.record(record, _step_record_label(record, "Accepted copy"), operation="created")
         return outcome
 
     def continue_with(self, ctx: Any, decision: Any, outcome: str) -> Settlement:

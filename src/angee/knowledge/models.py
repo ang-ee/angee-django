@@ -539,10 +539,11 @@ class PageManager[PageT: Page](_PageManagerBase[PageT]):
             .values_list("title", flat=True)
         )
         if taken:
-            raise self._title_conflict_error()
+            conflict = next(title for title in ordered if title in taken)
+            raise self._title_conflict_error(title=conflict)
 
-    def _title_conflict_error(self) -> ValidationError:
-        """Return the page title constraint's canonical reader-safe refusal."""
+    def _title_conflict_error(self, *, title: str | None = None) -> ValidationError:
+        """Return the page title constraint's reader-safe refusal, naming a known conflict."""
 
         constraint = next(
             constraint
@@ -552,6 +553,8 @@ class PageManager[PageT: Page](_PageManagerBase[PageT]):
         message = constraint.violation_error_message
         if message is None:
             raise RuntimeError("The knowledge page title constraint requires a refusal message.")
+        if title is not None:
+            message = f"A page titled {title!r} already exists in this vault."
         return ValidationError(message)
 
     def check_contribution(
@@ -620,7 +623,7 @@ class PageManager[PageT: Page](_PageManagerBase[PageT]):
             if source is None:
                 raise ValidationError("A contributing vault is unavailable.")
             if source.pk == destination_vault.pk:
-                raise ValidationError("A vault needs no contributes_to link to itself.")
+                raise ValidationError("A vault cannot be its own contribution destination.")
             try:
                 source.with_actor(actor).require_access("share")
             except PermissionDenied as error:
