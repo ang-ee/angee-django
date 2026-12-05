@@ -28,7 +28,8 @@ from typing import Any
 from asgiref.sync import sync_to_async
 from pydantic import BaseModel
 from pydantic_ai import DeferredToolResults, RunContext
-from pydantic_ai.capabilities import AbstractCapability
+from pydantic_ai.capabilities import AbstractCapability, WrapToolExecuteHandler
+from pydantic_ai.exceptions import ModelRetry
 from pydantic_ai.messages import (
     AgentStreamEvent,
     FunctionToolCallEvent,
@@ -46,6 +47,86 @@ from pydantic_ai.tools import ToolDefinition
 
 from angee.agents.protocol import PUBLIC_SOURCES_META
 from angee.agents.runners import SessionUpdateSink
+
+
+class TrackedToolUpdates:
+    """Track persisted open calls so a terminal run failure can settle every one."""
+
+    def __init__(self, emit: SessionUpdateSink) -> None:
+        self._emit = emit
+        self._open: dict[str, None] = {}
+        self._failures: dict[str, str] = {}
+
+    def __call__(self, update: dict[str, Any]) -> None:
+        """Persist one update and remember the resulting call state."""
+
+        self._emit(update)
+        if update.get("sessionUpdate") not in {"tool_call", "tool_call_update"}:
+            return
+        call_id = update.get("toolCallId")
+        status = update.get("status")
+        if not isinstance(call_id, str):
+            return
+        if status in {"pending", "in_progress"}:
+            self._open.setdefault(call_id, None)
+        elif status in {"completed", "failed"}:
+            self._open.pop(call_id, None)
+            self._failures.pop(call_id, None)
+
+    def remember_failure(self, call_id: str, message: str) -> None:
+        """Retain the public retry text until the native result event settles the call."""
+
+        self._failures[call_id] = message
+
+    def fail_open(self, fallback: str) -> None:
+        """Settle calls whose terminal native failure produced no result event."""
+
+        for call_id in tuple(self._open):
+            self({
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": call_id,
+                "status": "failed",
+                "rawOutput": self._failures.get(call_id, fallback),
+            })
+
+
+class ToolFailureUpdates(AbstractCapability[None]):
+    """Remember a tool's public retry refusal before the SDK applies its retry limit."""
+
+    def __init__(self, updates: TrackedToolUpdates) -> None:
+        self._updates = updates
+
+    async def wrap_tool_execute(
+        self,
+        ctx: RunContext[None],
+        *,
+        call: ToolCallPart,
+        tool_def: ToolDefinition,
+        args: dict[str, Any],
+        handler: WrapToolExecuteHandler,
+    ) -> Any:
+        """Keep the refusal available if exhausting retries suppresses the result event."""
+
+        del ctx, tool_def
+        try:
+            return await handler(args)
+        except Exception as error:
+            if message := _model_retry_message(error):
+                self._updates.remember_failure(call.tool_call_id, message)
+            raise
+
+
+def _model_retry_message(error: BaseException) -> str | None:
+    """Return the public retry text retained in an SDK wrapper's exception chain."""
+
+    seen: set[int] = set()
+    current: BaseException | None = error
+    while current is not None and id(current) not in seen:
+        seen.add(id(current))
+        if isinstance(current, ModelRetry):
+            return current.message
+        current = current.__cause__ or (None if current.__suppress_context__ else current.__context__)
+    return None
 
 
 class BufferedToolUpdates(AbstractCapability[None]):

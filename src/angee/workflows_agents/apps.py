@@ -36,6 +36,7 @@ class WorkflowsAgentsConfig(AppConfig):
 
     def ready(self) -> None:
         """Connect once after concrete models have been composed."""
+        # Workflow signals import the Celery app, which needs completed autoconfig.
         from angee.workflows.signals import isolated_run_cleanup, run_stopping
 
         run_stopping.connect(

@@ -38,9 +38,10 @@ if TYPE_CHECKING:  # pragma: no cover
 ToolRegistrar = Callable[[FastMCP], None]
 """An addon's ``register(server)`` callable — it adds tools to the MCP server.
 
-Non-GraphQL tools must explicitly declare ``ToolAnnotations.readOnlyHint``.
-Compiled GraphQL tools carry their root ``op_type`` as the structural actor-posture
-fact (their annotation must agree). Builtins also run through the in-process
+Every tool must explicitly declare ``ToolAnnotations.readOnlyHint`` and
+``ToolAnnotations.openWorldHint``. Compiled GraphQL tools carry their root
+``op_type`` as the structural read-posture fact (their annotation must agree).
+Builtins also run through the in-process
 pydantic runtime, outside FastMCP's request-scoped ``Context`` and
 ``get_access_token``: they declare ``meta=ACTOR_EXECUTION_META``, and the runtime
 admits a granted tool only through ``angee.mcp.graphql.require_actor_tool``.

@@ -40,6 +40,8 @@ from angee.integrate.credentials import CredentialKind
 from angee.operator.daemon import OperatorDaemon
 
 if TYPE_CHECKING:
+    from pydantic_ai.settings import ModelSettings
+
     from angee.agents.backends import InferenceBackend
     from angee.agents.models import InferenceModel
     from angee.integrate.models import Credential
@@ -190,6 +192,16 @@ class AgentRuntime(ImplBase):
         if not isinstance(resolved, type) or not issubclass(resolved, SessionRunner):
             raise TypeError(f"{type(self).__name__}.session_runner_class must resolve to a SessionRunner subclass.")
         return resolved()
+
+    def model_settings(self, model: InferenceModel) -> ModelSettings | None:
+        """Return the request settings this runtime sends ``model``: the provider's own here.
+
+        A runtime with a tighter request policy (thinking, output cap) overrides this;
+        session turns and ``Agent.infer`` both send what it returns.
+        """
+
+        provider: Any = model.provider
+        return provider.backend.request_settings({})
 
     def supports_credential(self, credential: Any) -> bool:
         """Whether this runtime can authenticate inference with ``credential``.

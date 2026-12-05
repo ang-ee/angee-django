@@ -265,6 +265,10 @@ defaults for creating independently owned agent instances. An agent session
 has its own reader, contributor and inspector grants. Each turn retains the
 requester's attribution.
 
+**Agent call** — one request to an agent's own model for a JSON object, with
+no session, history or tools: the `agent_call` workflow step, through
+`Agent.infer`. Not a turn, which belongs to a session.
+
 **Inference role** — the purpose an inference model serves, such as mapping or
 classification: an approval-policy name that carries the catalogue uses able to
 serve it (`InferenceRole`). A step chooses one model per role.

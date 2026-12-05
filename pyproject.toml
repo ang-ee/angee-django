@@ -43,6 +43,7 @@ dependencies = [
     "angee-knowledge-graph-pgvector==3.0.0",
     "angee-knowledge-integrate-notion==3.0.0",
     "angee-mcp==3.0.0",
+    "angee-mcp-integrate-tavily==3.0.0",
     "angee-messaging==3.0.0",
     "angee-messaging-integrate-imap==3.0.0",
     "angee-messaging-integrate-slack==3.0.0",
@@ -94,6 +95,7 @@ dependencies = [
     "angee-workflows-checklists==3.0.0",
     "angee-workflows-extraction==3.0.0",
     "angee-workflows-integrate==3.0.0",
+    "angee-workflows-knowledge==3.0.0",
     "angee-workflows-messaging==3.0.0",
     "angee-workflows-parties==3.0.0",
     "angee-workflows-posts==3.0.0",
@@ -179,6 +181,7 @@ angee-knowledge = {workspace = true}
 angee-knowledge-graph-pgvector = {workspace = true}
 angee-knowledge-integrate-notion = {workspace = true}
 angee-mcp = {workspace = true}
+angee-mcp-integrate-tavily = {workspace = true}
 angee-messaging = {workspace = true}
 angee-messaging-integrate-imap = {workspace = true}
 angee-messaging-integrate-slack = {workspace = true}
@@ -230,6 +233,7 @@ angee-workflows-celery = {workspace = true}
 angee-workflows-checklists = {workspace = true}
 angee-workflows-extraction = {workspace = true}
 angee-workflows-integrate = {workspace = true}
+angee-workflows-knowledge = {workspace = true}
 angee-workflows-messaging = {workspace = true}
 angee-workflows-parties = {workspace = true}
 angee-workflows-posts = {workspace = true}
@@ -322,7 +326,7 @@ type = "forbidden"
 source_modules = ["angee.integrate"]
 forbidden_modules = [
   "angee.workflows", "angee.workflows_agents", "angee.workflows_celery", "angee.workflows_checklists",
-  "angee.workflows_extraction", "angee.workflows_integrate",
+  "angee.workflows_extraction", "angee.workflows_integrate", "angee.workflows_knowledge",
   "angee.workflows_messaging", "angee.workflows_parties", "angee.workflows_posts",
 ]
 
@@ -341,7 +345,7 @@ type = "forbidden"
 source_modules = ["angee.checklists"]
 forbidden_modules = [
   "angee.workflows", "angee.workflows_agents", "angee.workflows_celery", "angee.workflows_checklists",
-  "angee.workflows_extraction", "angee.workflows_integrate",
+  "angee.workflows_extraction", "angee.workflows_integrate", "angee.workflows_knowledge",
   "angee.workflows_messaging", "angee.workflows_parties", "angee.workflows_posts",
 ]
 

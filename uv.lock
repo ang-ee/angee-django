@@ -44,6 +44,7 @@ members = [
     "angee-knowledge-graph-pgvector",
     "angee-knowledge-integrate-notion",
     "angee-mcp",
+    "angee-mcp-integrate-tavily",
     "angee-messaging",
     "angee-messaging-integrate-imap",
     "angee-messaging-integrate-slack",
@@ -95,6 +96,7 @@ members = [
     "angee-workflows-checklists",
     "angee-workflows-extraction",
     "angee-workflows-integrate",
+    "angee-workflows-knowledge",
     "angee-workflows-messaging",
     "angee-workflows-parties",
     "angee-workflows-posts",
@@ -178,6 +180,7 @@ dependencies = [
     { name = "angee-knowledge-graph-pgvector" },
     { name = "angee-knowledge-integrate-notion" },
     { name = "angee-mcp" },
+    { name = "angee-mcp-integrate-tavily" },
     { name = "angee-messaging" },
     { name = "angee-messaging-integrate-imap" },
     { name = "angee-messaging-integrate-slack" },
@@ -229,6 +232,7 @@ dependencies = [
     { name = "angee-workflows-checklists" },
     { name = "angee-workflows-extraction" },
     { name = "angee-workflows-integrate" },
+    { name = "angee-workflows-knowledge" },
     { name = "angee-workflows-messaging" },
     { name = "angee-workflows-parties" },
     { name = "angee-workflows-posts" },
@@ -314,6 +318,7 @@ requires-dist = [
     { name = "angee-knowledge-graph-pgvector", editable = "src/angee/knowledge_graph_pgvector" },
     { name = "angee-knowledge-integrate-notion", editable = "src/angee/knowledge_integrate_notion" },
     { name = "angee-mcp", editable = "src/angee/mcp" },
+    { name = "angee-mcp-integrate-tavily", editable = "src/angee/mcp_integrate_tavily" },
     { name = "angee-messaging", editable = "src/angee/messaging" },
     { name = "angee-messaging-integrate-imap", editable = "src/angee/messaging_integrate_imap" },
     { name = "angee-messaging-integrate-slack", editable = "src/angee/messaging_integrate_slack" },
@@ -365,6 +370,7 @@ requires-dist = [
     { name = "angee-workflows-checklists", editable = "src/angee/workflows_checklists" },
     { name = "angee-workflows-extraction", editable = "src/angee/workflows_extraction" },
     { name = "angee-workflows-integrate", editable = "src/angee/workflows_integrate" },
+    { name = "angee-workflows-knowledge", editable = "src/angee/workflows_knowledge" },
     { name = "angee-workflows-messaging", editable = "src/angee/workflows_messaging" },
     { name = "angee-workflows-parties", editable = "src/angee/workflows_parties" },
     { name = "angee-workflows-posts", editable = "src/angee/workflows_posts" },
@@ -1269,6 +1275,23 @@ requires-dist = [
     { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
     { name = "fastmcp", specifier = ">=3.4.7,<4" },
     { name = "mcp", specifier = ">=1.2" },
+]
+
+[[package]]
+name = "angee-mcp-integrate-tavily"
+version = "3.0.0"
+source = { editable = "src/angee/mcp_integrate_tavily" }
+dependencies = [
+    { name = "angee-agents" },
+    { name = "angee-integrate" },
+    { name = "angee-mcp" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "angee-agents", editable = "src/angee/agents" },
+    { name = "angee-integrate", editable = "src/angee/integrate" },
+    { name = "angee-mcp", editable = "src/angee/mcp" },
 ]
 
 [[package]]
@@ -2393,6 +2416,35 @@ requires-dist = [
     { name = "angee-provenance", editable = "src/angee/provenance" },
     { name = "angee-storage", editable = "src/angee/storage" },
     { name = "angee-workflows", editable = "src/angee/workflows" },
+]
+
+[[package]]
+name = "angee-workflows-knowledge"
+version = "3.0.0"
+source = { editable = "src/angee/workflows_knowledge" }
+dependencies = [
+    { name = "angee-agents" },
+    { name = "angee-agents-runtime-pydantic" },
+    { name = "angee-base" },
+    { name = "angee-decisions" },
+    { name = "angee-iam" },
+    { name = "angee-knowledge" },
+    { name = "angee-provenance" },
+    { name = "angee-workflows" },
+    { name = "angee-workflows-agents" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "angee-agents", editable = "src/angee/agents" },
+    { name = "angee-agents-runtime-pydantic", editable = "src/angee/agents_runtime_pydantic" },
+    { name = "angee-base", editable = "src/angee/base" },
+    { name = "angee-decisions", editable = "src/angee/decisions" },
+    { name = "angee-iam", editable = "src/angee/iam" },
+    { name = "angee-knowledge", editable = "src/angee/knowledge" },
+    { name = "angee-provenance", editable = "src/angee/provenance" },
+    { name = "angee-workflows", editable = "src/angee/workflows" },
+    { name = "angee-workflows-agents", editable = "src/angee/workflows_agents" },
 ]
 
 [[package]]

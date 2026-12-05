@@ -582,9 +582,56 @@ function rehypePlaceholderLinks() {
   };
 }
 
-const assistantRehypePlugins = Object.entries(defaultRehypePlugins).flatMap(([name, plugin]) =>
-  name === "harden" ? [rehypePlaceholderLinks, plugin] : [plugin],
-);
+type RehypePlugin = (typeof defaultRehypePlugins)[string];
+
+function requiredPluginPair(name: string) {
+  const entry = defaultRehypePlugins[name];
+  if (
+    !Array.isArray(entry)
+    || entry.length !== 2
+    || typeof entry[0] !== "function"
+    || typeof entry[1] !== "object"
+    || entry[1] === null
+    || Array.isArray(entry[1])
+  ) {
+    throw new Error(`Streamdown's ${name} plugin must be a [function, options] pair.`);
+  }
+  return entry;
+}
+
+// The library ships `harden` as [plugin, defaults]. Keep its link policy and take
+// away images: a reply is untrusted text, and an image address can carry what the
+// agent has read to another host with no click.
+const [sanitize, sanitizeDefaults] = requiredPluginPair("sanitize");
+const sanitizeTagNames = sanitizeDefaults.tagNames;
+if (!Array.isArray(sanitizeTagNames) || !sanitizeTagNames.every((name) => typeof name === "string")) {
+  throw new Error("Streamdown's sanitize options must declare tagNames.");
+}
+const sanitizeAttributes = sanitizeDefaults.attributes;
+if (typeof sanitizeAttributes !== "object" || sanitizeAttributes === null || Array.isArray(sanitizeAttributes)) {
+  throw new Error("Streamdown's sanitize options must declare attributes.");
+}
+const [harden, hardenDefaults] = requiredPluginPair("harden");
+const assistantRehypePlugins: RehypePlugin[] = [
+  defaultRehypePlugins.raw,
+  [sanitize, {
+    ...sanitizeDefaults,
+    tagNames: sanitizeTagNames.filter((name) => name !== "picture" && name !== "source"),
+    attributes: { ...sanitizeAttributes, picture: [], source: [] },
+  }],
+  rehypePlaceholderLinks,
+  [harden, {
+    defaultOrigin: hardenDefaults.defaultOrigin,
+    allowedLinkPrefixes: hardenDefaults.allowedLinkPrefixes,
+    allowedProtocols: hardenDefaults.allowedProtocols,
+    linkBlockPolicy: hardenDefaults.linkBlockPolicy,
+    allowedImagePrefixes: [],
+    allowDataImages: false,
+    imageBlockPolicy: "indicator",
+    blockedImageClass: "inline-block rounded bg-muted px-3 py-1 text-sm text-muted-foreground",
+    blockedLinkClass: "text-muted-foreground",
+  }],
+];
 
 const AssistantText: TextMessagePartComponent = ({ text }) => (
   <Streamdown

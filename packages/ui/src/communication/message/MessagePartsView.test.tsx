@@ -373,17 +373,57 @@ describe("MessageHtmlFrame", () => {
   test("blocks remote images until the reader loads them", () => {
     render(<MessageHtmlFrame title="Body" html={'<img src="https://tracker.example.test/open.gif">'} />);
     expect(srcdoc()).not.toContain("https:;");
-    fireEvent.click(screen.getByRole("button", { name: "Load remote images" }));
+    const load = screen.getByRole("button", { name: "Load remote images" });
+    load.focus();
+    fireEvent.click(load);
     expect(srcdoc()).toContain("img-src data: blob: http: https:;");
+    expect(screen.getByRole("button", { name: "Remote images loaded" })).toBe(load);
+    expect(document.activeElement).toBe(load);
+    expect(screen.getByRole("status").textContent).toBe("Remote images are now loaded.");
     expect(screen.queryByRole("button", { name: "Load remote images" })).toBeNull();
   });
 
-  test("offers no control when the body has no remote image, or when remote images load from the start", () => {
-    const { unmount } = render(<MessageHtmlFrame title="Body" html="<p>Plain</p>" />);
+  test("offers no control when the body has no remote image", () => {
+    render(<MessageHtmlFrame title="Body" html="<p>Plain</p>" />);
     expect(screen.queryByRole("button", { name: "Load remote images" })).toBeNull();
-    unmount();
-    render(<MessageHtmlFrame title="Body" remoteImages html={'<img src="https://images.example.test/a.png">'} />);
+  });
+
+  test.each([
+    { name: "unset runtime", runtime: {}, explicit: undefined, loads: false },
+    { name: "disabled runtime", runtime: { remoteImages: false }, explicit: undefined, loads: false },
+    { name: "enabled runtime", runtime: { remoteImages: true }, explicit: undefined, loads: true },
+    { name: "explicit false over enabled runtime", runtime: { remoteImages: true }, explicit: false, loads: false },
+    { name: "explicit true over disabled runtime", runtime: { remoteImages: false }, explicit: true, loads: true },
+  ])("uses the deployment default and lets the message prop win: $name", ({ runtime, explicit, loads }) => {
+    render(<AppRuntimeProvider runtime={runtime}>
+      <MessageHtmlFrame
+        title="Body"
+        html={'<img src="https://images.example.test/a.png">'}
+        {...(explicit === undefined ? {} : { remoteImages: explicit })}
+      />
+    </AppRuntimeProvider>);
+
+    expect(screen.queryByRole("button", { name: "Load remote images" }) !== null).toBe(!loads);
+    expect(srcdoc().includes("img-src data: blob: http: https:;")).toBe(loads);
+  });
+
+  test("treats same-origin absolute image addresses as local", () => {
+    const local = new URL("/media/mail.png", window.location.href).href;
+    render(<MessageHtmlFrame title="Body" html={`<img src="${local}">`} />);
+
     expect(screen.queryByRole("button", { name: "Load remote images" })).toBeNull();
-    expect(srcdoc()).toContain("http: https:");
+    expect(framed().querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute("content"))
+      .toBe(`default-src 'none'; img-src data: blob: ${window.location.origin}; style-src 'unsafe-inline'`);
+  });
+
+  test("asks again when the message changes", () => {
+    const view = render(<MessageHtmlFrame title="Body" html={'<img src="https://images.example.test/first.png">'} />);
+    fireEvent.click(screen.getByRole("button", { name: "Load remote images" }));
+    expect(screen.getByRole("button", { name: "Remote images loaded" })).toBeTruthy();
+
+    view.rerender(<MessageHtmlFrame title="Body" html={'<img src="https://images.example.test/second.png">'} />);
+
+    expect(screen.getByRole("button", { name: "Load remote images" })).toBeTruthy();
+    expect(srcdoc()).not.toContain("http: https:");
   });
 });
