@@ -5954,10 +5954,10 @@ class PartManager[PartT: Part](_PartManagerBase[PartT]):
     def body_text_parts(
         self, message: Message, *, actor: Any = None, html_fallback: bool = False, quoted: bool = False,
     ) -> tuple[Part, ...]:
-        """Select retained BODY text in tree order for an already-authorized message.
+        """Return an already-authorized message's retained plain body text parts in tree order.
 
-        ``quoted`` also selects, in the same order, the text the message quotes or
-        forwards: a forwarded email says most of what it says there.
+        HTML parts stand in when there is no plain text and ``html_fallback`` is set.
+        ``quoted`` adds the parts the message quotes or forwards, in the same order.
         """
         roles = {self.model.PartRole.BODY, self.model.PartRole.QUOTED} if quoted else {self.model.PartRole.BODY}
         plain = []

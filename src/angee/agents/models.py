@@ -51,7 +51,7 @@ from pydantic import AfterValidator, Field, ValidationInfo
 from pydantic import ValidationError as PydanticValidationError
 from pydantic.fields import FieldInfo
 from pydantic_ai.embeddings import EmbedInputType
-from pydantic_ai.exceptions import UnexpectedModelBehavior
+from pydantic_ai.exceptions import UnexpectedModelBehavior, UserError
 from pydantic_ai.messages import (
     BinaryContent,
     ModelMessage,
@@ -102,6 +102,7 @@ from angee.iam.models import ServiceUserMixin
 from angee.iam.permissions import is_authenticated
 from angee.iam.roles import platform_admin_role
 from angee.integrate.credentials import CredentialKind
+from angee.integrate.errors import IntegrationError
 from angee.integrate.models import IntegrationCreateMode
 from angee.integrate_vcs.registry import VcsOutput, VcsOutputManager
 from angee.jobs.enqueue import enqueue_task
@@ -2689,6 +2690,33 @@ class Agent(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, Angee
             raise ValueError("An in-process agent requires an inference model.")
         self.require_inference_deployment(model)
         return model.bind(credential=self.inference_credential_for_runtime(model))
+
+    def infer(self, prompt: str, *, output_schema: Mapping[str, Any], timeout: float) -> InferenceResult:
+        """Ask this agent's own model once for an object under ``output_schema``, with no session or tools.
+
+        The request carries the agent's instructions, its runtime's request
+        settings and ``timeout`` in seconds, and its deployment is checked just
+        before it is sent. ``PermissionDenied`` or ``InferenceModelUnavailable``
+        says the agent cannot use its model (none selected, a deployment that is
+        not approved, an unusable credential or an unsupported request);
+        otherwise this raises what :meth:`InferenceModel.infer` raises.
+        """
+
+        model = self.model
+        if model is None:
+            raise InferenceModelUnavailable("Select an inference model for this agent.")
+        self.require_inference_deployment(model)
+        settings = cast(ModelSettings, {**(self.runtime_backend.model_settings(model) or {}), "timeout": timeout})
+        request = ModelRequest.user_text_prompt(prompt, instructions=self.instructions.strip() or None)
+        try:
+            return model.infer(
+                [request], output_schema=output_schema, settings=settings,
+                credential=self.inference_credential_for_runtime(model),
+            )
+        except IntegrationError as error:
+            raise InferenceModelUnavailable("The agent's inference credential cannot be used.") from error
+        except UserError as error:
+            raise InferenceModelUnavailable("The agent's model does not support this request.") from error
 
     def inference_credential_for_runtime(self, model: InferenceModel | None = None) -> Any:
         """Use the agent override within its configured provider and the catalogue otherwise."""

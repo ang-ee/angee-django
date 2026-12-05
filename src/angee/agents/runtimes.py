@@ -14,9 +14,7 @@ differ between agent programs and that the inference *provider* does not know:
   rendering a service that silently falls back,
 * the secret *payload* synced to the operator (:meth:`auth_secret_value`) — most
   runtimes sync the raw token, but OpenCode's OAuth path syncs a base64 ``auth.json``,
-* the model handle in its own convention (:meth:`model_handle`),
-* whether it runs turns in process (:meth:`session_runner`) and calls an agent
-  once for one JSON object (:meth:`call_runner`).
+* the model handle in its own convention (:meth:`model_handle`).
 
 The inference backend stays the owner of vendor-native primitives (the credential
 value and the vendor SDK's own ``api_key_env``); a runtime composes those.
@@ -26,7 +24,6 @@ from __future__ import annotations
 
 import base64
 import json
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, ClassVar
 
 from django.apps import apps
@@ -43,6 +40,8 @@ from angee.integrate.credentials import CredentialKind
 from angee.operator.daemon import OperatorDaemon
 
 if TYPE_CHECKING:
+    from pydantic_ai.settings import ModelSettings
+
     from angee.agents.backends import InferenceBackend
     from angee.agents.models import InferenceModel
     from angee.integrate.models import Credential
@@ -82,28 +81,6 @@ def operator_secret_ref(secret_name: str) -> str:
     return f"${{secret.{secret_name}}}"
 
 
-@dataclass(frozen=True, slots=True)
-class CallOutcome:
-    """Runtime-neutral result of one agent call: the model's object, or why there is none."""
-
-    output: dict[str, Any] | None = None
-    """The model's JSON object, checked only for being an object; the caller validates its schema."""
-    error: str = ""
-    """Public reason composed by the runtime when ``output`` is ``None``; never raw provider text."""
-
-
-class CallRunner:
-    """Ask an agent's own model once for one JSON object, without a session, history or tools.
-
-    The caller checks access and readiness and runs this as the agent's principal.
-    """
-
-    def run_call(self, agent: Any, prompt: str, *, output_schema: dict[str, Any], deadline: float) -> CallOutcome:
-        """Make one request before the absolute monotonic deadline and return its outcome."""
-
-        raise NotImplementedError
-
-
 class AgentRuntime(ImplBase):
     """Base agent runtime: the generic, API-key-only program (e.g. opencode).
 
@@ -121,8 +98,6 @@ class AgentRuntime(ImplBase):
     service_template_name: ClassVar[str] = ""
     service_template_kind: ClassVar[str] = "service"
     session_runner_class: ClassVar[str] = ""
-    call_runner_class: ClassVar[str] = ""
-    """Dotted path of this runtime's :class:`CallRunner`; empty when it cannot call an agent once."""
     inference_approval_role: ClassVar[str | None] = None
     native_read_tools_only: ClassVar[bool] = False
     # Credential kinds this runtime can consume for inference. The generic runtime
@@ -213,22 +188,20 @@ class AgentRuntime(ImplBase):
 
         if not self.session_runner_class:
             raise NotImplementedError(f"{type(self).__name__} does not define session_runner_class.")
-        return self._runner("session_runner_class", SessionRunner)
-
-    def call_runner(self) -> CallRunner:
-        """Return this runtime's one-shot call runner; a runtime without one refuses readably."""
-
-        if not self.call_runner_class:
-            raise NotImplementedError(f"The {self.display_label()} agent runtime cannot call an agent once.")
-        return self._runner("call_runner_class", CallRunner)
-
-    def _runner[R](self, attribute: str, base: type[R]) -> R:
-        """Import the runner class this runtime names in ``attribute`` and require ``base``."""
-
-        resolved = import_string(getattr(self, attribute))
-        if not isinstance(resolved, type) or not issubclass(resolved, base):
-            raise TypeError(f"{type(self).__name__}.{attribute} must resolve to a {base.__name__} subclass.")
+        resolved = import_string(self.session_runner_class)
+        if not isinstance(resolved, type) or not issubclass(resolved, SessionRunner):
+            raise TypeError(f"{type(self).__name__}.session_runner_class must resolve to a SessionRunner subclass.")
         return resolved()
+
+    def model_settings(self, model: InferenceModel) -> ModelSettings | None:
+        """Return the request settings this runtime sends ``model``: the provider's own here.
+
+        A runtime with a tighter request policy (thinking, output cap) overrides this;
+        session turns and ``Agent.infer`` both send what it returns.
+        """
+
+        provider: Any = model.provider
+        return provider.backend.request_settings({})
 
     def supports_credential(self, credential: Any) -> bool:
         """Whether this runtime can authenticate inference with ``credential``.

@@ -109,40 +109,41 @@ offers no tools, whatever tools the agent has selected. Config:
 - `fallback`: the object used when there is no valid answer; it must be valid
   under `output`.
 
-For example, `output: {type: object, properties: {bill_in_text: {type:
-boolean}}, required: [bill_in_text]}` with `fallback: {bill_in_text: true}`.
-Publication refuses an `output` that is not an object schema and a `fallback`
-it does not accept. The step's output schema nests `output` under `output`, so a
-later node binds a field as `{from: <node>, path: [output, bill_in_text]}` and
-publication checks that binding against the configured schema; schemas compare
-by exact structure, so declare a bound field exactly as its consumer declares it.
+For example, `output: {type: object, properties: {relevant: {type: boolean}},
+required: [relevant]}` with `fallback: {relevant: false}`. Publication refuses
+an `output` that is not an object schema and a `fallback` it does not accept.
+The step's output schema nests `output` under `output`, so a later node binds a
+field as `{from: <node>, path: [output, relevant]}` and publication checks that
+binding against the configured schema; schemas compare by exact structure, so
+declare a bound field exactly as its consumer declares it.
 
 Outcomes, both successful: `done` carries the model's answer; `no_answer`
-carries the fallback when the agent is not running, has no model or no approved
-deployment, the provider fails, the call times out, or the answer is not a JSON
-object or does not match `output`. A warning note on the step says which. The
-missing-model check runs first, so a fresh installed agent tells its operator to
-select a model before provisioning it. The
-step fails instead when the run actor or the version's publisher lacks `call`
-on the agent (the share or the declared `workflow_caller` row described under
-Conversations), or when the agent's runtime has no one-shot call.
+carries the fallback when the agent cannot answer: its runtime does not run in
+process or is not running, it has no model, its deployment is not approved or
+its credential cannot be used, its inference configuration is invalid, the
+provider fails or times out, or the answer is not a JSON object or does not
+match `output`. A warning note on the step says which. The step fails instead
+only when the run actor or the version's publisher lacks `call` on the agent
+(the share or the declared `workflow_caller` row described under
+Conversations).
 
-The call goes through the agent runtime's `CallRunner`
-(`AgentRuntime.call_runner_class`); the Pydantic AI runtimes provide it. It
-runs as the agent's principal on the model `Agent.inference_model()` binds,
-which checks the deployment again just before the request, with the agent's
-instructions, one request (`retries=0`, `UsageLimits(request_limit=1)`) and the
-restricted runtime's thinking-off and output cap. Pydantic AI's `StructuredDict`
-checks only that the answer is an object, so the step validates it against
-`output`. Usage is recorded through `InferenceModel.record_usage` for every
-request, a rejected answer included. The step marks its effect before the
-request. Its claim lasts ten minutes, because a local model may first have to
-load or to finish the requests queued before this one; the request ends two
-minutes before the claim does, and the step renews the claim before it settles.
-A request that ends only seconds before its claim loses the settlement to a
-busy database, and the engine then fails the run instead of settling the
-fallback. It makes one attempt and is `effect_idempotent`: a step redelivered
-after a lost worker asks the model again.
+The step asks through `Agent.infer`, one `InferenceModel.infer` request made as
+the agent's principal with the agent's own model and credential, its
+instructions, its runtime's request settings (`AgentRuntime.model_settings`;
+the restricted runtime turns thinking off and caps output) and a request
+timeout. The deployment is checked again just before the request. `infer`
+decodes the object and records usage, also for an answer the step then
+rejects; the step validates the object against `output`.
+
+The claim lasts up to ten minutes, because a local model may first have to load
+or finish the requests before this one, and less where the worker's time
+budget is shorter. The request times out two minutes before the claim ends
+(half of a shorter claim), and the step renews its claim after the request, so
+a late answer still settles; a renewal that meets a database error is logged
+and the step settles on the claim left. The step is `effect_idempotent` and
+makes up to two attempts: when the worker is lost during the request, the
+reaper times the attempt out and a second attempt asks the model again. If the
+second attempt is lost as well, the step fails and the run stops there.
 
 Cases are in `tests/test_agent_call.py`, on this addon's host with the
 Pydantic AI runtime and a `FunctionModel`.
