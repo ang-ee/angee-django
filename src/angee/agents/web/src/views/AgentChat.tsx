@@ -612,8 +612,10 @@ if (typeof sanitizeAttributes !== "object" || sanitizeAttributes === null || Arr
   throw new Error("Streamdown's sanitize options must declare attributes.");
 }
 const [harden, hardenDefaults] = requiredPluginPair("harden");
+const raw = defaultRehypePlugins.raw;
+if (raw === undefined) throw new Error("Streamdown's raw plugin is missing.");
 const assistantRehypePlugins: RehypePlugin[] = [
-  defaultRehypePlugins.raw,
+  raw,
   [sanitize, {
     ...sanitizeDefaults,
     tagNames: sanitizeTagNames.filter((name) => name !== "picture" && name !== "source"),
