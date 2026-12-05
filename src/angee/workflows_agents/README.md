@@ -1,29 +1,8 @@
-# Agent workflow steps
+# Workflow agents
 
-## One-shot inference
-
-`infer` is an IO step for one structured inference request. Config supplies a
-plain `prompt_template`, a framework-validated JSON `output_schema`, and an
-optional catalogue `model`; an empty model uses the catalogue default. Bound
-JSON is exposed as `input`, and `subject` (`type`, `sqid`) is available only
-when the run has a subject. The configured output schema is also the step's
-declared output contract, so downstream bindings can select paths from it.
-
-The deployment-approval role is exactly `workflow_inference`. It accepts the
-catalogue's text inference model uses and must be named by deployments whose
-approval lock is enabled.
-
-The request is a repeatable workflow effect: it changes no external state, so a
-transient failure retries without an operator duplicate-effect hold. A retry can
-repeat a paid provider request and consume tokens again. Each workflow request
-attempt is bounded to four minutes, inside the step's five-minute IO claim;
-retries performed inside a provider client are outside that workflow bound.
-
-The agents owner's raw `InferenceModel.infer` contract remains available to
-direct callers. Framework adapters use `classified_inference`, which adds a
-reader-safe diagnostic for declared request failures, output-limit responses and
-undecodable structured output while retaining private detail and paid response
-accounting for operators.
+Two ways for a workflow to use an agent: a persisted conversation
+(`start_conversation`, `close_conversation`) and one agent call that returns a
+typed object (`agent_call`).
 
 ## Conversations
 
@@ -39,9 +18,8 @@ Input may name a `session` to continue; omission opens a session whose user is
 the run actor. Continuations must have the same agent and subject context. Output
 names the exact `session` and completed `turn`, with `text` from `AgentTurn.text`.
 An empty or whitespace answer selects `no_reply`; other answers select `done`.
-Input may bind an explicit `label`; a non-blank string names that conversation's
-row. An unclaimed map row with an explicit body binding has no prepared input yet,
-so it temporarily uses the body's numbered fallback label until a worker claims it.
+Input may also bind a string `label`; a non-blank value names that mapped
+conversation row once the row is claimed.
 
 Config `grounding` may require evidence before a non-empty answer counts. For
 example, `grounding: {search: [web_search], fetch: [fetch_url]}` names, for each
@@ -78,8 +56,23 @@ execution deadline. Exhaustion or a claimed turn past its deadline cancels it as
 the run actor and fails readably. Provider failure and Stop also fail. Operator Retry posts another turn
 on the retained session while it remains open, or starts a new session after cleanup.
 
-Grant the workflow principal the agent's `caller` relation through
-`Agent.grant_record_access`. This allows opening and posting sessions without
+The run actor needs `call` on the agent, in either of two ways:
+
+- an operator shares Call with the run actor: the agent's `caller`
+  relation, through Share or `Agent.grant_record_access`;
+- an addon declares it: a grants resource row whose resource is the agent, whose
+  relation is `workflow_caller` and whose subject is the workflow row. This
+  addon's `permissions.extends.zed` adds that relation to `agents/agent` and
+  admits the people already allowed to start that workflow to `call` this agent.
+
+  ```yaml
+  rows:
+    - resource: <addon>.<agent xref>
+      relation: workflow_caller
+      subject: <addon>.<workflow xref>
+  ```
+
+Either way the run actor opens and posts sessions and calls the agent without
 agent-definition read or editing. Every execution also checks that the version's
 publisher still holds `call` on the selected agent; system-installed versions
 without a publisher follow the engine's trusted installation rule. Tool execution uses the
@@ -101,3 +94,55 @@ so the terminal write and other receivers can finish.
 
 Native flow and recovery cases are in `tests/native_workflows_posts.py`, collected
 through the `posts` profile of `tests/test_composed_workflows.py` on SQLite and PostgreSQL.
+
+## Agent call
+
+`agent_call` is an IO step that asks one agent once for a JSON object and
+returns it as `{"output": <object>}`. It opens no session, keeps no history and
+offers no tools, whatever tools the agent has selected. Config:
+
+- `agent`: the agent's public id, as `start_conversation` selects it;
+- `prompt_template`: plain format text over `subject` (`type`, `sqid`) and the
+  bound `input` data, rendered as `start_conversation` renders it; the run needs
+  a subject;
+- `output`: a JSON schema of type object that the answer must satisfy;
+- `fallback`: the object used when there is no valid answer; it must be valid
+  under `output`.
+
+For example, `output: {type: object, properties: {bill_in_text: {type:
+boolean}}, required: [bill_in_text]}` with `fallback: {bill_in_text: true}`.
+Publication refuses an `output` that is not an object schema and a `fallback`
+it does not accept. The step's output schema nests `output` under `output`, so a
+later node binds a field as `{from: <node>, path: [output, bill_in_text]}` and
+publication checks that binding against the configured schema; schemas compare
+by exact structure, so declare a bound field exactly as its consumer declares it.
+
+Outcomes, both successful: `done` carries the model's answer; `no_answer`
+carries the fallback when the agent is not running, has no model or no approved
+deployment, the provider fails, the call times out, or the answer is not a JSON
+object or does not match `output`. A warning note on the step says which. The
+missing-model check runs first, so a fresh installed agent tells its operator to
+select a model before provisioning it. The
+step fails instead when the run actor or the version's publisher lacks `call`
+on the agent (the share or the declared `workflow_caller` row described under
+Conversations), or when the agent's runtime has no one-shot call.
+
+The call goes through the agent runtime's `CallRunner`
+(`AgentRuntime.call_runner_class`); the Pydantic AI runtimes provide it. It
+runs as the agent's principal on the model `Agent.inference_model()` binds,
+which checks the deployment again just before the request, with the agent's
+instructions, one request (`retries=0`, `UsageLimits(request_limit=1)`) and the
+restricted runtime's thinking-off and output cap. Pydantic AI's `StructuredDict`
+checks only that the answer is an object, so the step validates it against
+`output`. Usage is recorded through `InferenceModel.record_usage` for every
+request, a rejected answer included. The step marks its effect before the
+request. Its claim lasts ten minutes, because a local model may first have to
+load or to finish the requests queued before this one; the request ends two
+minutes before the claim does, and the step renews the claim before it settles.
+A request that ends only seconds before its claim loses the settlement to a
+busy database, and the engine then fails the run instead of settling the
+fallback. It makes one attempt and is `effect_idempotent`: a step redelivered
+after a lost worker asks the model again.
+
+Cases are in `tests/test_agent_call.py`, on this addon's host with the
+Pydantic AI runtime and a `FunctionModel`.

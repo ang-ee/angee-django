@@ -1,54 +1,40 @@
-"""Run one-shot inference and queue ACP turns within workflow boundaries."""
+"""Queue ACP turns with scoped context, bounded waits and explicit closure; call an agent once."""
 
-from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from enum import StrEnum
-from typing import Annotated, Any, cast
+from time import monotonic
+from typing import Annotated, Any, Self
 
 from django.apps import apps
 from django.core.exceptions import ValidationError
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, field_validator
-from pydantic_ai.messages import ModelRequest, UserPromptPart
+from django.utils import timezone
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, field_validator, model_validator
+from pydantic.json_schema import SkipJsonSchema
 from rebac import actor_context, generic_target, to_object_ref
 
-from angee.agents.backends import InferenceDiagnostic, TransientInferenceError
 from angee.agents.context import record_view_context
-from angee.agents.models import (
-    ACTIVE_TURN_STATUSES,
-    TEXT_INFERENCE_MODEL_USES,
-    InferenceFailure,
-    InferenceModelUse,
-    SessionStatus,
-    TurnStatus,
-    check_inference_output_schema,
-    classified_inference,
-    inference_model_field,
-)
+from angee.agents.models import ACTIVE_TURN_STATUSES, SessionStatus, TurnStatus
 from angee.agents.protocol import TURN_FAILURE_MESSAGE
 from angee.base.models.identity import public_id_of
 from angee.base.validators import validate
 from angee.jobs.timeouts import task_time_budget
-from angee.workflows.steps import Fail, Retryable, RetryPolicy, Settlement, Step, StepMode
+from angee.workflows.formatting import render_format_text
+from angee.workflows.schemas import embed_schema
+from angee.workflows.steps import Done, Fail, Settlement, Step, StepMode
 from angee.workflows.triggers import TriggerGrantTarget
 
 QUEUEING_ALLOWANCE = timedelta(minutes=2)
 MAX_PENDING_REDISPATCHES = 2
-INFER_REQUEST_TIMEOUT_SECONDS = 240
-"""Keep the provider request inside the IO step's five-minute claim."""
+SETTLEMENT_ALLOWANCE = timedelta(minutes=2)
+"""Time an agent call leaves of its claim, so a late answer can still renew the claim and settle.
+
+Seconds are not enough: a settlement waits for the run's lock on a busy
+database, and an attempt whose claim expires first fails the run instead of
+settling the fallback.
+"""
 
 ToolName = Annotated[str, StringConstraints(min_length=1)]
 """A tool's name as the agent calls it and its saved calls carry it in ``title``."""
-
-class WorkflowInferenceRole(StrEnum):
-    """Deployment-approval role for one-shot workflow inference."""
-
-    INFERENCE = "workflow_inference"
-
-    @property
-    def accepted_model_uses(self) -> Collection[InferenceModelUse]:
-        """Accept the catalogue's text-capable inference deployments."""
-        return TEXT_INFERENCE_MODEL_USES
 
 
 def conversation_timeout() -> timedelta:
@@ -94,41 +80,20 @@ class StartConversationConfig(BaseModel):
     grounding: GroundingPolicy = Field(default_factory=GroundingPolicy)
 
 
-class ConversationInput(BaseModel):
-    """The engine binds data; an explicit session continues the same subject."""
+class PromptInput(BaseModel):
+    """JSON the engine binds; the prompt template reads it as ``input``."""
 
     model_config = ConfigDict(extra="forbid")
+    data: JsonValue = Field(default_factory=dict)
+
+
+class ConversationInput(PromptInput):
+    """The engine binds data; an explicit session continues the same subject."""
+
     session: str | None = Field(
         default=None, min_length=1, json_schema_extra={"relation": {"resource": "agents.AgentSession"}},
     )
-    data: JsonValue = Field(default_factory=dict)
-    label: JsonValue = None
-
-
-class InferConfig(BaseModel):
-    """One prompt, validated result declaration and optional model selection."""
-
-    model_config = ConfigDict(extra="forbid")
-    prompt_template: str = Field(min_length=1)
-    output_schema: dict[str, Any]
-    model: str | None = inference_model_field(WorkflowInferenceRole.INFERENCE)
-
-    @field_validator("output_schema")
-    @classmethod
-    def declared_output_schema(cls, schema: dict[str, Any]) -> dict[str, Any]:
-        """Validate the authored schema through the framework's declaration owner."""
-        try:
-            check_inference_output_schema(schema)
-        except ValidationError as error:
-            raise ValueError("; ".join(error.messages)) from error
-        return schema
-
-
-class InferInput(BaseModel):
-    """JSON values made available to a one-shot inference prompt."""
-
-    model_config = ConfigDict(extra="forbid")
-    data: JsonValue = Field(default_factory=dict)
+    label: Annotated[str, StringConstraints(min_length=1, max_length=80)] | SkipJsonSchema[None] = None
 
 
 class ConversationIdentity(BaseModel):
@@ -154,22 +119,10 @@ class ConversationState(ConversationIdentity):
     retry: int = 0
 
 
-def render_template(template: str, *, values: dict[str, Any]) -> str:
-    """Safely format authored text over explicitly supplied scalar or JSON values."""
-
-    try:
-        return template.format_map(values)
-    except (KeyError, AttributeError, IndexError, ValueError, TypeError) as error:
-        raise ValidationError(f"Invalid template: {error}") from error
-
-
-def render_prompt(template: str, *, context: dict[str, str] | None, data: Any) -> str:
+def render_prompt(template: str, *, context: dict[str, str], data: JsonValue) -> str:
     """Expose only JSON values; format traversal can never reach an ORM object."""
-
-    values = {"input": data}
-    if context is not None:
-        values["subject"] = {"type": context["type"], "sqid": context["sqid"]}
-    return render_template(template, values=values)
+    values = {"subject": {"type": context["type"], "sqid": context["sqid"]}, "input": data}
+    return render_format_text(template, values=values, label="conversation prompt")
 
 
 @dataclass(frozen=True)
@@ -196,6 +149,7 @@ class StartConversation(Step[ConversationInput, ConversationOutput, StartConvers
     @classmethod
     def row_label(cls, input: Any, *, subject_model: Any) -> str:
         """Use the author's bound non-blank label to distinguish this row."""
+
         del subject_model
         label = input.get("label") if isinstance(input, dict) else None
         return label if isinstance(label, str) and label.strip() else ""
@@ -279,63 +233,6 @@ class StartConversation(Step[ConversationInput, ConversationOutput, StartConvers
         return ctx.wait(until=retained.deadline, state=retained.model_dump(mode="json"))
 
 
-class Infer(Step[InferInput, Any, InferConfig]):
-    """Make one structured text inference request outside a database transaction."""
-
-    key = "infer"
-    label = "Infer structured output"
-    mode = StepMode.IO
-    effect_idempotent = True
-    retry = RetryPolicy(max_attempts=3)
-
-    @classmethod
-    def output_schema(
-        cls, *, config: InferConfig | None = None, outcomes: set[str] | None = None,
-    ) -> dict[str, Any]:
-        """Expose the authored result shape to downstream workflow bindings."""
-        del outcomes
-        return {} if config is None else config.output_schema
-
-    def run(self, ctx: Any) -> Settlement:
-        """Render bound JSON, select an approved model and return its decoded object."""
-        subject = ctx.subject
-        context = record_view_context(subject) if subject is not None else None
-        prompt = render_prompt(ctx.config.prompt_template, context=context, data=ctx.input.data)
-        model = apps.get_model("agents", "InferenceModel").objects.choose(
-            ctx.actor, WorkflowInferenceRole.INFERENCE, configured=ctx.config.model,
-        )
-        if model is None:
-            raise ValidationError("No usable inference model is available for workflow inference.")
-        ctx.heartbeat()
-        ctx.begin_effect()
-        try:
-            result = classified_inference(
-                model,
-                [ModelRequest(parts=[UserPromptPart(prompt)])],
-                output_schema=ctx.config.output_schema,
-                settings={"timeout": INFER_REQUEST_TIMEOUT_SECONDS},
-            )
-        except TransientInferenceError as error:
-            diagnostic = error.safe_diagnostic
-            raise Retryable(
-                diagnostic.message,
-                reader_reason=diagnostic.message,
-            ) from error
-        except InferenceFailure as error:
-            diagnostic = error.diagnostic
-            if diagnostic is InferenceDiagnostic.INVALID_RESPONSE:
-                raise Retryable(diagnostic.message, reader_reason=diagnostic.message) from error
-            raise ValidationError(diagnostic.message) from error
-        output = cast(dict[str, Any], result.output)
-        try:
-            validate(ctx.config.output_schema, output)
-        except ValidationError as error:
-            diagnostic = InferenceDiagnostic.INVALID_RESPONSE
-            raise Retryable(diagnostic.message, reader_reason=diagnostic.message) from error
-        ctx.heartbeat()
-        return ctx.done(output)
-
-
 def require_run_turn(ctx: Any, identity: ConversationIdentity) -> Any:
     """Load a completed turn recorded as created by this run, under its read actor."""
     turn = ctx.load(apps.get_model("agents", "AgentTurn"), identity.turn)
@@ -362,3 +259,106 @@ class CloseConversation(Step[ConversationOutput, ConversationOutput, None]):
         turn.session.close(actor=ctx.actor)
         ctx.record(turn.session, "Closed conversation", operation="changed")
         return ctx.done(ctx.input)
+
+
+class AgentCallConfig(BaseModel):
+    """Select an agent, plain format text, the object schema of its answer and the answer used without one."""
+
+    model_config = ConfigDict(extra="forbid")
+    agent: str = Field(min_length=1, json_schema_extra={"relation": {"resource": "agents.Agent"}})
+    prompt_template: str = Field(min_length=1)
+    output: dict[str, Any]
+    fallback: dict[str, Any]
+
+    @field_validator("output")
+    @classmethod
+    def object_schema(cls, schema: dict[str, Any]) -> dict[str, Any]:
+        """Require a checked JSON schema of type object that the step's output schema can embed."""
+        if schema.get("type") != "object":
+            raise ValueError("The output schema must have type object.")
+        try:
+            embed_schema(schema, {})
+        except ValidationError as error:
+            raise ValueError("; ".join(error.messages)) from None
+        return schema
+
+    @model_validator(mode="after")
+    def fallback_under_output(self) -> Self:
+        """Refuse, at publication, a fallback the output schema does not accept."""
+        try:
+            validate(self.output, self.fallback)
+        except ValidationError as error:
+            reasons = "; ".join(error.messages)
+            raise ValueError(f"The fallback is not valid under the output schema: {reasons}") from None
+        return self
+
+
+class AgentCall(Step[PromptInput, Any, AgentCallConfig]):
+    """Ask one agent once for an object valid under the configured schema, or settle the fallback.
+
+    ``done`` carries the model's answer and ``no_answer`` the configured fallback;
+    both are successful settlements. A caller or publisher without ``call`` on the
+    agent, or a runtime without a one-shot call, fails the step instead.
+    """
+
+    key = "agent_call"
+    label = "Call agent"
+    mode = StepMode.IO
+    timeout = timedelta(minutes=10)
+    """A local model may first have to load, or to finish the requests queued before this one."""
+    outcomes = {"done": "Answered", "no_answer": "No answer"}
+    effect_idempotent = True
+
+    @classmethod
+    def output_schema(cls, *, config: Any = None, outcomes: set[str] | None = None) -> dict[str, Any]:
+        """Nest the configured schema under ``output`` so publication checks later bindings against it."""
+        if config is None:
+            return {}
+        definitions: dict[str, Any] = {}
+        return {
+            "type": "object",
+            "properties": {"output": embed_schema(config.output, definitions)},
+            "required": ["output"],
+            "additionalProperties": False,
+            "$defs": definitions,
+        }
+
+    def run(self, ctx: Any) -> Done:
+        """Check access as ``start_conversation`` does, then make one request as the agent's principal."""
+        subject = ctx.subject
+        if subject is None:
+            raise ValidationError("An agent call requires a workflow subject.")
+        prompt = render_prompt(ctx.config.prompt_template, context=record_view_context(subject), data=ctx.input.data)
+        agent = ctx.load(apps.get_model("agents", "Agent"), ctx.config.agent, permission="call")
+        ctx.run.version.require_publisher_access((
+            TriggerGrantTarget(to_object_ref(agent), "caller", grant_permission="call"),
+        ))
+        runner = agent.runtime_backend.call_runner()
+        unavailable = (
+            "Select an inference model for this agent."
+            if not agent.model_id
+            else agent.chat_blocker()
+        )
+        if unavailable:
+            return self.fallback(ctx, unavailable)
+        ctx.heartbeat()
+        ctx.begin_effect()
+        deadline = monotonic() + (ctx.step_run.deadline_at - timezone.now() - SETTLEMENT_ALLOWANCE).total_seconds()
+        with actor_context(agent.principal_subject()):
+            outcome = runner.run_call(agent, prompt, output_schema=ctx.config.output, deadline=deadline)
+        # The request may have used the claim up to its allowance: settle on a renewed one.
+        ctx.heartbeat()
+        if outcome.output is None:
+            return self.fallback(ctx, outcome.error)
+        try:
+            validate(ctx.config.output, outcome.output)
+        except ValidationError:
+            return self.fallback(ctx, "The agent's answer does not match the output schema.")
+        ctx.note("The agent answered.")
+        return ctx.done({"output": outcome.output})
+
+    @staticmethod
+    def fallback(ctx: Any, reason: str) -> Done:
+        """Settle the configured fallback, noting why the model's answer is not used."""
+        ctx.note(f"{reason} The fallback was used.", tone="warning")
+        return ctx.done({"output": ctx.config.fallback}, outcome="no_answer")
