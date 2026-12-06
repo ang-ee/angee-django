@@ -221,7 +221,9 @@ def merged_schemas(
         ]
 
     for owner, schema in merged.items():
-        errors = validate_schema(schema)
+        # A package's merged fragment may name types another installed app
+        # declares; the composed whole is validated strictly at sync (E029).
+        errors = validate_schema(schema, allow_undefined_types=True)
         if errors:
             raise SchemaExtensionError(f"{owner}: merged schema invalid: {'; '.join(errors)}")
     return merged
