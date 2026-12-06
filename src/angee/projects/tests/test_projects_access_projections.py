@@ -17,7 +17,6 @@ from angee.storage.exceptions import UploadDenied
 Backend = apps.get_model("storage", "Backend")
 Drive = apps.get_model("storage", "Drive")
 File = apps.get_model("storage", "File")
-FileAttachment = apps.get_model("storage", "FileAttachment")
 Group = apps.get_model("spaces", "Group")
 Membership = apps.get_model("spaces", "Membership")
 Milestone = apps.get_model("projects", "Milestone")
@@ -117,7 +116,7 @@ def test_record_file_follows_task_and_download_rechecks_after_narrowing(project_
             upload_state="ready",
         )
         inherited = File.objects.create(drive=drive, filename="drive.txt", content_hash="c" * 64, owner=None)
-        FileAttachment.objects.attach(record_file, task)
+        record_file.occurrence(task)
     grant(drive, "viewer", reader)
     before = relationship_snapshot()
     token = record_file.issue_download_token(actor=reader)
@@ -133,10 +132,10 @@ def test_record_file_follows_task_and_download_rechecks_after_narrowing(project_
     assert relationship_snapshot() == before
 
 
-def test_project_vault_binding_needs_share_and_drive_inherits_share(project_case, stable_user_factory):
+def test_project_bindings_require_share_and_do_not_lend_access(project_case, stable_user_factory):
     owner, reader, _, project, _ = project_case
     writer = stable_user_factory("moderator")
-    with system_context(reason="tests.t3.project_containers"):
+    with system_context(reason="fixtures.load"):
         team = Group.objects.create(name="Project team", owner=owner)
         Membership.objects.create(
             group=team, party=Person.objects.for_user(writer), role="moderator", is_confirmed=True
@@ -146,9 +145,10 @@ def test_project_vault_binding_needs_share_and_drive_inherits_share(project_case
         destination = Project.objects.create(title="Other project", owner=writer)
         vault = Vault.objects.create(name="Bound vault", owner=owner)
         backend_row = Backend.objects.create(slug="bound-drive", label="Drive", backend_class="local")
-        drive = Drive.objects.create(backend=backend_row, slug="bound-drive", name="Bound drive", owner=None)
+        drive = Drive.objects.create(backend=backend_row, slug="bound-drive", name="Bound drive", owner=owner)
         ProjectBinding.objects.bind(project=project, target=vault)
         ProjectBinding.objects.bind(project=project, target=drive)
+    grant(vault, "editor", writer)
     assert vault.with_actor(writer).has_access("write")
     assert not vault.with_actor(writer).has_access("share")
     before = relationship_snapshot()
@@ -156,12 +156,12 @@ def test_project_vault_binding_needs_share_and_drive_inherits_share(project_case
         ProjectBinding.objects.bind(project=destination.with_actor(writer), target=vault.with_actor(writer))
     for row in (vault, drive):
         assert row.with_actor(owner).has_access("share")
-        assert row.with_actor(reader).has_access("read")
+        assert not row.with_actor(reader).has_access("read")
         assert not row.with_actor(reader).has_access("share")
         with actor_context(owner):
             ProjectBinding.objects.unbind(project=project.with_actor(owner), target=row.with_actor(owner))
         assert not row.with_actor(reader).has_access("read")
-    assert not drive.with_actor(owner).has_access("share")
+    assert drive.with_actor(owner).has_access("share")
     assert relationship_snapshot() == before
 
 

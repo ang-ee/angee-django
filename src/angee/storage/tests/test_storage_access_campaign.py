@@ -39,7 +39,6 @@ from angee.storage.uploads import DOWNLOAD_TOKEN_MAX_AGE, DOWNLOAD_TOKEN_SALT, D
 
 Drive = apps.get_model("storage", "Drive")
 File = apps.get_model("storage", "File")
-FileAttachment = apps.get_model("storage", "FileAttachment")
 Folder = apps.get_model("storage", "Folder")
 MimeType = apps.get_model("storage", "MimeType")
 Tag = apps.get_model("tags", "Tag")
@@ -82,7 +81,7 @@ def test_record_files_query_requires_record_and_file_read_and_uploads_need_the_a
             drive=drive, filename="attached.txt", content_hash="d" * 64, 
             upload_state="ready",
         )
-        attachment = FileAttachment.objects.attach(file, drive)
+        attachment = file.occurrence(drive)
         # Drives lend record files nothing and a published record file's owner reads it only
         # through its records, so the drive's writer reads this one as a named viewer.
         file.grant_record_access("viewer", drive.alice)
@@ -91,41 +90,92 @@ def test_record_files_query_requires_record_and_file_read_and_uploads_need_the_a
     schema = addon_schema(storage_schema.schemas, "public")
     query = """query ($model: String!, $id: ID!) {
       record_files(model_label: $model, record_id: $id) {
-        can_upload attachments { __typename id file { id filename } }
+        can_upload files { __typename id filename }
       }
     }"""
     variables = {"model": "storage.Drive", "id": str(drive.sqid)}
     listed = [{
-        "__typename": "FileAttachmentType", "id": str(attachment.sqid),
-        "file": {"id": str(file.sqid), "filename": "attached.txt"},
+        "__typename": "FileType", "id": str(attachment.sqid),
+        "filename": "attached.txt",
     }]
     assert File.declares_target(type(drive))
     visible = result_data(execute_schema(schema, query, variables, user=reader))["record_files"]
-    assert visible == {"can_upload": False, "attachments": listed}
+    assert visible == {"can_upload": False, "files": listed}
     owner_view = result_data(execute_schema(schema, query, variables, user=drive.alice))["record_files"]
-    assert owner_view == {"can_upload": True, "attachments": listed}
+    assert owner_view == {"can_upload": True, "files": listed}
     assert result_data(execute_schema(schema, query, variables, user=stranger))["record_files"] == {
-        "can_upload": False, "attachments": [],
+        "can_upload": False, "files": [],
     }
 
 
-def test_file_attachments_redact_unreadable_records_and_recheck_revocation(drive: Any) -> None:
+def test_trash_listings_require_delete_while_point_permissions_still_answer(drive: Any) -> None:
+    reader = create_user("trash-file-reader")
+    live = _proxy_upload(drive, b"live")
+    removed = _proxy_upload(drive, b"removed")
+    with actor_context(drive.alice):
+        for row in (live, removed):
+            row.grant_record_access("viewer", reader)
+        removed.trash()
+    schema = addon_schema(storage_schema.schemas, "public")
+    query = """query {
+      files { id }
+      files_aggregate { aggregate { count } }
+      trash: files(where: {is_trashed: {_eq: true}}) { id }
+      trash_count: files_aggregate(where: {is_trashed: {_eq: true}}) { aggregate { count } }
+    }"""
+    for actor in (reader, drive.alice):
+        with actor_context(actor):
+            assert removed.with_actor(actor).check_access("read").allowed
+            assert not File.objects.filter(pk=removed.pk).exists()
+        can_delete = actor == drive.alice
+        assert result_data(execute_schema(schema, query, {}, user=actor)) == {
+            "files": [{"id": str(live.sqid)}],
+            "files_aggregate": {"aggregate": {"count": 1}},
+            "trash": [{"id": str(removed.sqid)}] if can_delete else [],
+            "trash_count": {"aggregate": {"count": int(can_delete)}},
+        }
+
+
+@pytest.mark.parametrize("role", ["owner", "editor"])
+def test_reattaching_trashed_bytes_requires_restore_authority(drive: Any, role: str) -> None:
+    editor = create_user("reattach-editor")
+    with actor_context(drive.alice):
+        drive.grant_record_access("editor", editor)
+        folder = Folder.objects.create(drive=drive, name="Source")
+    source = _proxy_upload(drive, PNG_BYTES, folder_id=str(folder.sqid))
+    with actor_context(drive.alice):
+        occurrence = source.occurrence(drive)
+        occurrence.delete()
+    actor = drive.alice if role == "owner" else editor
+    with actor_context(actor):
+        source.with_actor(actor)
+        if role == "owner":
+            assert source.occurrence(drive).pk == occurrence.pk
+        else:
+            with pytest.raises(PermissionDenied):
+                source.occurrence(drive)
+    occurrence.refresh_from_db()
+    assert occurrence.is_trashed is (role != "owner")
+    assert occurrence.blob_id == source.blob_id
+
+
+def test_file_occurrences_redact_unreadable_records_and_recheck_revocation(drive: Any) -> None:
     reader, stranger = create_user("attachment-reader"), create_user("attachment-stranger")
     with system_context(reason="test.storage.reverse_attachments.seed"):
         file = File.objects.create(
             drive=drive, filename="attached.txt", content_hash="e" * 64,
             upload_state="ready",
         )
-        edge = FileAttachment.objects.attach(file, drive)
+        edge = file.occurrence(drive)
         file.grant_record_access("viewer", reader)
     schema = addon_schema(storage_schema.schemas, "public")
     query = """query ($file: ID!) {
-      file_attachments(file: $file) { id model_label record_id }
+      file_occurrences(file: $file) { id model_label record_id }
     }"""
     variables = {"file": str(file.sqid)}
 
     def read(user: Any) -> list[dict[str, Any]]:
-        return result_data(execute_schema(schema, query, variables, user=user))["file_attachments"]
+        return result_data(execute_schema(schema, query, variables, user=user))["file_occurrences"]
 
     assert read(stranger) == []
     assert read(reader) == [{"id": str(edge.sqid), "model_label": None, "record_id": None}]
@@ -283,6 +333,8 @@ def test_attach_rejects_missing_authority_even_with_sudo_loaded_inputs(drive: An
     row = _proxy_upload(drive, PNG_BYTES)
     task_model = apps.get_model("projects", "Task")
     with system_context(reason="fixtures.load"):
+        drive.visibility = "private"
+        drive.save(update_fields=("visibility",))
         foreign = task_model.objects.create(title="Foreign", owner=drive.alice)
     for missing in ("file_read", "target_write", "undeclared_target", "untyped_target"):
         actor = create_user(f"attach-{missing}")
@@ -299,11 +351,10 @@ def test_attach_rejects_missing_authority_even_with_sudo_loaded_inputs(drive: An
             expected = ValidationError
         elif missing == "untyped_target":
             target = MimeType._base_manager.first()
-            expected = ValueError
+            expected = ValidationError
         with actor_context(actor), pytest.raises(expected):
-            FileAttachment.objects.attach(row.sudo(reason="tests.input"), target)
+            row.sudo(reason="tests.input").with_actor(actor).occurrence(target)
     with system_context(reason="fixtures.load"):
-        assert FileAttachment.objects.count() == 0
         assert File.objects.count() == 1
 
 
@@ -317,27 +368,28 @@ def test_attach_lists_and_detaches_under_the_actor_with_one_scoped_statement(dri
         row.grant_record_access("viewer", reader)
     with actor_context(editor):
         assert not row.with_actor(editor).has_access("write")
-        attachment = FileAttachment.objects.attach(row, target, label="Declared")
+        attachment = row.with_actor(editor).occurrence(target)
         assert attachment.created_by_id == editor.pk
-        assert attachment.file_id != row.pk
-        assert FileAttachment.objects.attach(row, target).pk == attachment.pk
+        assert attachment.pk != row.pk
+        assert row.with_actor(editor).occurrence(target).pk == attachment.pk
     with actor_context(reader):
-        assert not FileAttachment.objects.for_record(target).exists()
+        assert not File.objects.for_record(target).exists()
     with actor_context(editor):
         target.with_actor(editor).grant_record_access("viewer", reader)
     with actor_context(reader):
         with CaptureQueriesContext(connection) as queries:
-            listed = list(FileAttachment.objects.for_record(target).values_list("pk", flat=True))
+            listed = list(File.objects.for_record(target).values_list("pk", flat=True))
         assert listed == [attachment.pk]
-        table = connection.ops.quote_name(FileAttachment._meta.db_table)
+        table = connection.ops.quote_name(File._meta.db_table)
         assert sum(statement_startswith(query["sql"], ("SELECT", "WITH")) and f"FROM {table}" in query["sql"]
                    for query in queries) == 1, [query["sql"] for query in queries]
         with pytest.raises(PermissionDenied):
-            FileAttachment.objects.filter(pk=attachment.pk).delete()
+            File.objects.get(pk=attachment.pk).delete()
     with actor_context(editor):
-        assert FileAttachment.objects.filter(pk=attachment.pk).delete()[0] == 1
+        File.objects.get(pk=attachment.pk).delete()
     with system_context(reason="fixtures.load"):
-        assert not FileAttachment.objects.exists()
+        assert File._base_manager.get(pk=attachment.pk).is_trashed
+        assert File._base_manager.get(pk=row.pk).blob_id == attachment.blob_id
 
 
 def test_attach_converges_on_canonical_parent_and_proxy_with_actor_scoped_result(drive: Any) -> None:
@@ -347,14 +399,14 @@ def test_attach_converges_on_canonical_parent_and_proxy_with_actor_scoped_result
         child = MtiChild.objects.create(title="Parent", detail="Child")
         parent = MtiParent.objects.get(pk=child.pk)
         proxy = MtiChildProxy.objects.get(pk=child.pk)
-        first = FileAttachment.objects.attach(row, child)
+        first = row.sudo(reason="test.storage.attach.canonical").occurrence(child)
     with actor_context(admin):
-        second = FileAttachment.objects.attach(row, parent)
-        third = FileAttachment.objects.attach(row, proxy)
+        second = row.with_actor(admin).occurrence(parent)
+        third = row.with_actor(admin).occurrence(proxy)
         assert second.actor() == third.actor()
         assert second.actor() is not None
     assert first.pk == second.pk == third.pk
-    assert first.content_type.model_class() is MtiParent
+    assert first.home_content_type.model_class() is MtiParent
 
 
 def test_holder_refusal_blocks_every_storage_share_path_without_a_tuple(

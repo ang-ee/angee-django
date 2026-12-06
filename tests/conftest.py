@@ -56,7 +56,6 @@ from angee.storage.models import Backend as AbstractStorageBackend
 from angee.storage.models import Blob as AbstractBlob
 from angee.storage.models import Drive as AbstractDrive
 from angee.storage.models import File as AbstractFile
-from angee.storage.models import FileAttachment as AbstractFileAttachment
 from angee.storage.models import Folder as AbstractFolder
 from angee.storage.models import MimeType as AbstractMimeType
 from angee.workflows.triggers import RecordChangedOptIn, TriggerGrantTarget
@@ -404,33 +403,6 @@ class File(FileProposalAccess, AbstractFile):
         app_label = "storage"
         db_table = "test_storage_file"
         rebac_resource_type = "storage/file"
-
-
-class FileAttachment(AbstractFileAttachment):
-    """Concrete polymorphic file edge used by storage tests."""
-
-    class Meta(AbstractFileAttachment.Meta):
-        """Django model options for the canonical test file attachment."""
-
-        abstract = False
-        app_label = "storage"
-        db_table = "test_storage_file_attachment"
-        rebac_resource_type = "storage/file_attachment"
-
-
-
-
-# Register the projects concretes only after their storage FK targets above.
-# Proposal concretes depend on the project graph and register their role anchor.
-# Every installed backing needs its concrete model before native database setup.
-# The brand kit's logos point at the storage File registered above.
-from angee.brandkit.testing import models as brandkit_models  # noqa: E402, F401
-from angee.messaging_templates.testing import models as messaging_templates_models  # noqa: E402, F401
-from angee.portfolio.testing import models as portfolio_models  # noqa: E402, F401
-from angee.projects.testing import models as projects_models  # noqa: E402, F401
-from angee.sequence.testing import models as sequence_models  # noqa: E402, F401
-from angee.tags.testing import models as tags_models  # noqa: E402, F401
-from tests import proposals_models  # noqa: E402, F401
 
 
 class Feed(AbstractFeed, Channel):

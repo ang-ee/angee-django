@@ -287,7 +287,7 @@ def remove_task(info: strawberry.Info, task: PublicID, expected_revision: int, r
 def restore_task(info: strawberry.Info, task: PublicID, expected_revision: int) -> ActionResult:
     """Restore a task under the shared trash owner's delete permission."""
 
-    target = authorized_permission_target(info, Task, task, "delete")
+    target = authorized_permission_target(info, Task, task, "delete", queryset=Task.objects.including_trashed())
     target.restore(expected_revision=expected_revision)
     return ActionResult(ok=True, message="Task restored.", id=target.sqid)
 
@@ -348,7 +348,7 @@ class WorkRemovedTaskQuery:
             if owner is None:
                 return []
             scope[name] = owner
-        rows = list(Task.work.removed_for(user, **scope)[: clamp_page_size(limit)])
+        rows = list(Task.work.including_trashed().removed_for(user, **scope)[: clamp_page_size(limit)])
         labels = user_display_labels(
             (row.trashed_by_id for row in rows),
             request=get_request(info),

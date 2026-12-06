@@ -1294,11 +1294,11 @@ the row carries a statement (`carries_statements()`). Known debt: the first sour
 assertion on such a row applies over its local values even from a plain stream,
 which contradicts "a plain stream ranks below people" for these rows; the owner-level
 cure is to seed PERSON stances from the row's history attribution when its first
-non-authoritative assertion arrives. A subject whose `write` other rows inherit names
-a narrower `statement_write_permission` (projects' `write_statements`), so admission
-lends a source nothing those rows reach (see [projects](../../src/angee/projects/README.md));
-`statement_source` stays out of every permission another row inherits, including
-an activity's access through its record root.
+non-authoritative assertion arrives. Ordinary statement admission checks the subject's
+`statement_write_permission` and reads the evidence. Audited integration imports use
+[`RecordLink.authorize_statement`](../../src/angee/integrate/models.py), which verifies
+the asserting integration and target against the persisted link. This admission
+grants the source no ordinary row read or write permission.
 Confirm or dismiss stay explicit.
 Consumers contribute domain aspects through the descriptor's abstract donors: the
 subject source's own declaration finalizes the one statement table (bases, prefix,
@@ -1481,17 +1481,21 @@ exception closes the rows as failed. Tests inherit a boundary from the root
   itself unreadable remain NULL. Relation group keys also carry the public id.
 - **Archive and trash are different facts.** `ArchiveMixin` soft-hides a row
   from default pickers. `TrashMixin` removes it: who, when and an optional reason
-  are stamped and restore re-grants nothing. The model's Zed withholds a trashed
-  row from everyone but its managers — a constant `trashed` relation filtered on
-  `is_trashed`, subtracted outside any recursive arm (see
-  [knowledge pages](../../src/angee/knowledge/permissions.zed)). The shared
+  are stamped and restore re-grants nothing. The default
+  [`AngeeManager`](../../src/angee/base/managers.py) omits trashed rows; native
+  point permission checks and the base manager retain their ordinary behavior.
+  Explicit trash/restore selection starts with `including_trashed()` and checks
+  `delete`. The shared
   [`trash_record` / `restore_record`](../../src/angee/graphql/trash.py) verbs
   accept a multi-table child's type and act on the same primary key through
   the model storing the flag (`TrashMixin.trash_model()`), checking that
   model's `delete` permission and `trash_targets()` scope.
   [`hasura_model_resource`](../../src/angee/graphql/data/hasura.py) exposes
   each composed mixin's flag without an addon node declaration and marks it
-  `trashable` or `archivable`, including inherited flags. The archive flag is
+  `trashable` or `archivable`, including inherited flags. Its default lists and
+  aggregates exclude trash; explicit trash filters include only rows the actor
+  may delete. Custom trashable read sources start with `including_trashed()` so
+  this shared filter can select both states. The archive flag is
   filterable; flag writes remain the resource's explicit decision, and read
   gates are never bypassed. A removable record's removal action is Move to
   trash when its model is trashable and Delete otherwise.
@@ -1500,10 +1504,7 @@ exception closes the rows as failed. Tests inherit a boundary from the root
   `thread_read_access` and `thread_post_access`) keeps its own
   verbs and narrows the shared ones through `TrashQuerySet.trash_targets()`; a
   sudo read path it owns, such as the chatter transcript, must exclude trashed rows
-  itself. Managers
-  are a positive arm beside the exclusion, never an exclusion inside it: rebac's
-  named-grant scan cannot compile an exclusion that holds another
-  ([tasks](../../src/angee/projects/permissions.zed)).
+  itself.
 
 - **State columns are `StateField`; guarded changes go through transition methods, never direct assignment.**
   [`StateTransitions`](../../src/angee/base/models/transitions.py) owns one transaction around

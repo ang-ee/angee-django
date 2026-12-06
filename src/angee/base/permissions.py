@@ -144,7 +144,9 @@ def reader_queryset(source: type[models.Model] | RebacQuerySet[Any], actor: Any)
     return (rows.with_actor(actor) if actor is not None else rows).with_action("read")
 
 
-def relation_read_queryset[M: models.Model](model: type[M], source: models.QuerySet[Any]) -> RebacQuerySet[M]:
+def relation_read_queryset[M: models.Model](
+    model: type[M] | RebacQuerySet[M], source: models.QuerySet[Any],
+) -> RebacQuerySet[M]:
     """``model``'s ``read`` queryset for the rows ``source`` relates to, read as ``source`` reads.
 
     This is the one rule for an actorless relation read. The reader is REBAC's
@@ -158,11 +160,13 @@ def relation_read_queryset[M: models.Model](model: type[M], source: models.Query
     """
 
     if isinstance(source, EmptyQuerySet):
-        return require_rebac_queryset(model, actor=None).with_action("read").none()
+        return reader_queryset(model, None).none()
     return reader_queryset(model, relation_actor(source))
 
 
-def scoped_relation_read[M: models.Model](model: type[M], source: models.QuerySet[Any]) -> RebacQuerySet[M]:
+def scoped_relation_read[M: models.Model](
+    model: type[M] | RebacQuerySet[M], source: models.QuerySet[Any],
+) -> RebacQuerySet[M]:
     """:func:`relation_read_queryset`, eagerly scoped for SQL subquery consumers.
 
     An emptied ``source`` stays an empty, unscoped queryset: there is no reader to

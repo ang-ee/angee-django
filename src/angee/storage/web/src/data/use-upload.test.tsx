@@ -107,7 +107,7 @@ describe("useStorageUpload", () => {
     expect(onUploaded).toHaveBeenCalledWith([
       { id: "fil_ready", filename: "note.txt" },
     ], undefined);
-    expect(uploadMocks.invalidate).toHaveBeenCalledWith(["storage.File", "storage.FileAttachment"]);
+    expect(uploadMocks.invalidate).toHaveBeenCalledWith(["storage.File"]);
   });
 
   test("passes explicit drive and folder targets through the begin request", async () => {

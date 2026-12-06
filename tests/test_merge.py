@@ -343,7 +343,6 @@ def test_references_include_hidden_foreign_keys_and_each_edges_policy() -> None:
     assert ("messaging.ThreadFollower", "party") in party_fields
     edges = {ref.model._meta.label: ref.policy for ref in references(Tag) if isinstance(ref, EdgeReference)}
     assert edges["tags.TagAssignment"] == MergePolicy.MOVE
-    assert edges["storage.FileAttachment"] == MergePolicy.MOVE
     assert edges["workflows.StepWatch"] == MergePolicy.MOVE
     assert edges["workflows.WorkflowRun"] == MergePolicy.KEEP
     assert edges["integrate.RecordLink"] == MergePolicy.MOVE

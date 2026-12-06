@@ -161,28 +161,28 @@ def test_the_policy_decides_every_work_permission(db):
         # work/queue reads and writes through its group's roster
         (queue, "create", "outsider", "anonymous"),
         (queue, "read", "owner moderator member viewer", "outsider"),
-        (queue, "post", "member", "viewer"),
+        (queue, "comment", "member", "viewer"),
         (queue, "write", "moderator", "member"),
-        (queue, "share", "owner", "moderator"),
-        (queue, "write__owner", "column-owner", "owner"),
+        (queue, "manage", "owner", "moderator"),
+        (queue, "write__owner", "column-owner owner", "moderator"),
         (queue, "delete", "owner", "moderator"),
         *((row, "read", "viewer", "outsider") for row in (stage, cycle)),
         *((row, action, "moderator", "member") for row in (stage, cycle) for action in ("create", "write", "delete")),
         # projects/task arms through an inherited, staged queue
-        (task, "read_granted", "member", "outsider"),
-        (task, "read", "member", "outsider"),
+        (task, "read", "member viewer", "outsider"),
         (unstaged, "read", "", "member"),
-        (task, "write_granted", "moderator", "member"),
-        (task, "share_granted", "moderator", "member"),
-        (task, "comment_granted", "member", "viewer"),
-        (task, "delete_granted", "moderator", "member"),
-        (task, "read_as_subject", "member", "outsider"),
-        (task, "write_as_subject", "moderator", "member"),
-        # a trashed queue task stays with its removal authority
-        (trashed, "read", "moderator admin", "member viewer"),
+        (task, "write", "moderator", "member"),
+        (task, "manage", "admin", "moderator member"),
+        (task, "share", "admin", "moderator member"),
+        (task, "comment", "member", "viewer"),
+        (task, "delete", "admin", "moderator member"),
+        # Trash changes listing, never the point permission ladder.
+        (trashed, "read", "moderator admin member viewer", "outsider"),
         (trashed, "write", "moderator", "member"),
     )
     assert_decisions(
         checks=cells,
-        accessible=((seats["member"], "read", Task, (task,)),),
+        accessible=((seats["member"], "read", Task, (task, trashed)),),
     )
+
+    assert list(Task.objects.with_actor(seats["member"]).values_list("pk", flat=True)) == [task.pk]

@@ -166,7 +166,7 @@ def test_opening_stamps_only_eligible_receipts_and_preserves_manual_shares(
     withdrawn = c.admit(round, "withdrawn", track=True)
     retired = c.admit(round, "retired", track=True)
     manager = c.person("facilitator")
-    grant(draft, "reader", c.person("reader"))
+    grant(draft, "viewer", c.person("reader"))
     with actor_context(manager):
         for proposal in (submitted, withdrawn, retired):
             as_actor(proposal, manager).submit()
@@ -216,8 +216,8 @@ def test_terminal_round_freezes_drafts_but_keeps_unretired_responders(
         c.person("responder").pk,
         c.person("submitted").pk,
     }
-    assert not as_actor(draft, c.person("responder")).has_access("write")
-    with actor_context(c.person("responder")), pytest.raises(PermissionDenied):
+    assert as_actor(draft, c.person("responder")).has_access("write")
+    with actor_context(c.person("responder")), pytest.raises(ValidationError):
         as_actor(draft, c.person("responder")).submit()
 
 
@@ -338,7 +338,7 @@ def test_task_responder_share_locks_revisions_and_refuses_tasks_outside_tracks(c
     round = c.round()
     proposal = c.admit(round, "responder", track=True)
     with system_context(reason="tests.proposals.campaign.share_revision"):
-        task = Task.objects.create(project=proposal.track, title="Shared detail")
+        task = Task.objects.create(project=proposal.track, title="Shared detail", owner=c.person("facilitator"))
         ordinary = Task.objects.create(project=round.project, title="Ordinary work")
     manager = c.person("facilitator")
     with actor_context(manager):
@@ -387,15 +387,15 @@ def test_provisioning_replay_resumes_topics_shells_tracks_and_dedicated_drives(c
         assert track.owns_items and track.owner_id is None
         drive = Drive._base_manager.get(project_bindings__project=track)
         assert ProjectBinding._base_manager.filter(project=track, object_id=str(drive.pk)).count() == 1
-        assert as_actor(drive, shell.responder).has_access("read")
+        assert not as_actor(drive, shell.responder).has_access("read")
         other = next(user for user in people if user.pk != shell.responder_id)
         assert not as_actor(drive, other).has_access("read")
 
 
-@pytest.mark.parametrize("seat", ("facilitator", "moderator"))
+@pytest.mark.parametrize("seat", ("facilitator", "team-owner"))
 def test_admitting_a_round_manager_rolls_back_the_shell(campaign: ProposalCampaign, seat: str) -> None:
     c = campaign
-    round = c.round(team=c.team(moderator="moderator"))
+    round = c.round(team=c.team(**{"team-owner": "owner"}))
     with pytest.raises(ValidationError, match="manager"):
         c.admit(round, seat, track=True)
     assert not Proposal._base_manager.filter(round=round).exists()
@@ -613,8 +613,8 @@ def test_late_admission_obeys_the_opening_policy(campaign: ProposalCampaign, pol
         return
     shell = Proposal._base_manager.get(pk=c.admit(round, "late", track=True).pk)
     assert shell.disclosed_at is not None and shell.track_published_at is not None
-    assert as_actor(own, c.person("late")).has_access("read")
-    assert as_actor(shell, c.person("responder")).has_access("read")
+    assert not as_actor(own, c.person("late")).has_access("read")
+    assert not as_actor(shell, c.person("responder")).has_access("read")
 
 
 @pytest.mark.parametrize("roster", ("hidden", "named", "status"))
@@ -631,8 +631,12 @@ def test_roster_lists_names_and_optional_status_by_roster_visibility(campaign: P
     assert all(entry.track_status == peer.track.status for entry in entries)
     with actor_context(reader):
         entries = as_actor(round, reader).roster()
-    assert {entry.user_id for entry in entries} == (set() if roster == "hidden" else everyone)
-    assert all(entry.track_status == (peer.track.status if roster == "status" else None) for entry in entries)
+    assert entries == []
+    grant(round, "viewer", reader)
+    with actor_context(reader):
+        entries = as_actor(round, reader).roster()
+    assert {entry.user_id for entry in entries} == everyone
+    assert all(entry.track_status == peer.track.status for entry in entries)
 
 
 @pytest.mark.parametrize("model_name", ("round", "topic", "proposal"))

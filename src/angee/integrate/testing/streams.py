@@ -7,6 +7,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from django.apps import apps
+from rebac import system_context
 
 from angee.integrate.states import SyncFailure
 
@@ -42,7 +43,11 @@ def failure_state(failure: SyncFailure, **values: Any) -> SyncFailure:
         state.update(
             {key: value.isoformat() if isinstance(value, datetime) else value for key, value in values.items()}
         )
-        owner.save(update_fields=fields)
+        with system_context(reason="fixtures.load"):
+            try:
+                owner.sudo(reason="fixtures.load").save(update_fields=fields)
+            finally:
+                owner.unsudo()
     return next(row for row in owner.failures() if row.slot == failure.slot)
 
 

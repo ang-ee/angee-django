@@ -10,7 +10,7 @@ import { StorageFileUploadBegin, StorageFileUploadFinalize } from "./documents";
 
 const DEFAULT_MIME = "application/octet-stream";
 const FILE_MODEL = "storage.File";
-const UPLOAD_MODELS = [FILE_MODEL, "storage.FileAttachment"] as const;
+const UPLOAD_MODELS = [FILE_MODEL] as const;
 
 /**
  * Lowercase SHA-256 hex of a file's bytes — the content address the begin step

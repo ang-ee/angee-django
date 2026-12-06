@@ -52,7 +52,7 @@ class Command(BaseCommand):
 
         with system_context(reason="storage.prune"):
             stale_drafts = file_model.objects.stale_drafts(draft_cutoff)
-            expired_trash = file_model.objects.expired_trash(trash_cutoff)
+            expired_trash = file_model.objects.including_trashed().expired_trash(trash_cutoff)
             self.stdout.write(
                 f"storage_prune: stale_drafts={stale_drafts.count()} expired_trash={expired_trash.count()}"
             )

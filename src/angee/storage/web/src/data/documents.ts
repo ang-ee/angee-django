@@ -4,8 +4,8 @@
 
 import { graphql, type DocumentType } from "@angee/gql/console";
 
-/** The record edge declared by attachment-capable resource metadata. */
-export const FILE_ATTACHMENT_MODEL = "storage.FileAttachment";
+/** The file model declared by record-file metadata. */
+export const FILE_MODEL = "storage.File";
 
 export const StorageFileUploadBegin = graphql(`
   mutation StorageFileUploadBegin($input: FileUploadBeginInput!) {
@@ -92,23 +92,19 @@ export const StorageRecordFiles = graphql(`
   query StorageRecordFiles($modelLabel: String!, $recordId: ID!) {
     record_files(model_label: $modelLabel, record_id: $recordId) {
       can_upload
-      attachments {
-        id
-        label
-        file { id filename title size_bytes created_by_label }
-      }
+      files { id filename title size_bytes created_by_label }
     }
   }
 `);
 
-export const StorageFileAttachments = graphql(`
-  query StorageFileAttachments($file: ID!) {
-    file_attachments(file: $file) { id model_label record_id }
+export const StorageFileOccurrences = graphql(`
+  query StorageFileOccurrences($file: ID!) {
+    file_occurrences(file: $file) { id model_label record_id }
   }
 `);
 
 /** One file attached to a record, as the record's Files group lists it. */
-export type RecordFileAttachment = DocumentType<typeof StorageRecordFiles>["record_files"]["attachments"][number];
+export type RecordFile = DocumentType<typeof StorageRecordFiles>["record_files"]["files"][number];
 
 /** A stored file, independently fetched for preview by its public id. */
 export type StorageFile = NonNullable<

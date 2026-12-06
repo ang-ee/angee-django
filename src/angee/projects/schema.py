@@ -35,7 +35,7 @@ from angee.graphql.data.hasura import (
 from angee.graphql.ids import PublicID, instance_for_id, optional_public_id
 from angee.graphql.inputs import InputReference, input_values
 from angee.graphql.node import NODE_DISPLAY_NAME_DESCRIPTION, AngeeNode
-from angee.graphql.relations import actor_scoped_to_many, actor_scoped_to_one
+from angee.graphql.relations import RecordReferenceNode, actor_scoped_to_many, actor_scoped_to_one
 from angee.graphql.subscriptions import changes
 from angee.iam.audit import AuthoredRefMixin
 from angee.iam.identity import user_public_id
@@ -573,7 +573,7 @@ class ProjectLinkType(AuthoredRefMixin, AngeeNode):
 
 
 @strawberry_django.type(ProjectBinding)
-class ProjectBindingType(AuthoredRefMixin, AngeeNode):
+class ProjectBindingType(AuthoredRefMixin, RecordReferenceNode):
     """GraphQL projection of one explicit project container binding."""
 
     created_at: auto
@@ -581,16 +581,14 @@ class ProjectBindingType(AuthoredRefMixin, AngeeNode):
     project: ProjectType | None = actor_scoped_to_one("project")
 
     @strawberry.field
-    def target_type(self) -> str:
-        """Return the bound target's REBAC resource type."""
+    def target_type(self) -> str | None:
+        """Name the target's resource type only while that target is readable."""
 
-        return cast(Any, self).record_ref.resource_type
+        return cast(Any, self).record_ref.resource_type if RecordReferenceNode.reference_id(self) else None
 
-    @strawberry.field
-    def target_id(self) -> strawberry.ID:
-        """Return the target's stable public id."""
-
-        return cast(strawberry.ID, cast(Any, self).record_public_id)
+    target_id: PublicID | None = strawberry_django.field(
+        resolver=RecordReferenceNode.reference_id, only=["content_type_id", "object_id"],
+    )
 
 
 @strawberry_django.type(ActivityType)
@@ -1335,6 +1333,7 @@ _BINDING_RESOURCE = hasura_model_resource(
     ProjectBindingType,
     model=ProjectBinding,
     name="project_bindings",
+    get_queryset=lambda info: ProjectBinding.objects.readable(),
     filterable=["id", "project", "created_at", "updated_at"],
     sortable=["project", "created_at", "updated_at"],
     aggregatable=["id"],

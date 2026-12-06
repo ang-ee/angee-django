@@ -62,7 +62,7 @@ export function StorageExplorer({ openFile: receivedOpenFile, openFileId, folder
   // Scope/detail reads are independent of sibling pages. They retain the requested
   // folder for actions and deep links without copying the collection's row cache.
   const getTreeRows = useCallback((rootId: string) => folderTreeRows(
-    folder && !folder.is_virtual ? [...folder.ancestors, folder].map((row, index, rows) => ({ ...row, parent: index ? rows[index - 1]!.id : null })) : [], rootId, openFile,
+    folder && !folder.is_virtual ? [...(folder.ancestors ?? []), folder].map((row, index, rows) => ({ ...row, parent: index ? rows[index - 1]!.id : null })) : [], rootId, openFile,
   ), [folder, openFile]);
   const isSelectedIdValid = useCallback((id: string, rows: readonly StorageTreeRow[]) =>
     id === ALL_SCOPE || id === TRASH_SCOPE || rows.some((row) => row.id === id)

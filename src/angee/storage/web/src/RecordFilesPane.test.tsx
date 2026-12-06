@@ -43,7 +43,7 @@ import { AppRuntimeProvider, CHATTER_CONTAINERS, InAppLinkProvider, RelatedCount
 
 const context: ChatterViewContext = {
   pathname: "/records/rec_1", params: { id: "rec_1" },
-  route: { name: "record", path: "/records/$id", viewType: "example/record", modelLabel: "example.Record", recordEdges: ["storage.FileAttachment"] },
+  route: { name: "record", path: "/records/$id", viewType: "example/record", modelLabel: "example.Record", recordEdges: ["storage.File"] },
   view: { kind: "record", type: "example/record", sqid: "rec_1" },
 };
 
@@ -57,13 +57,13 @@ function FilesGroup() {
 function reads(attachments: readonly object[]) {
   sdk.query.mockImplementation((_document: unknown, variables?: { groups?: string[] }) => variables?.groups
     ? { data: { related_counts: [{ group: "storage.files", count: attachments.length }] }, isPending: false }
-    : { data: { record_files: { can_upload: true, attachments } }, isPending: false });
+    : { data: { record_files: { can_upload: true, files: attachments } }, isPending: false });
 }
 
 beforeEach(() => {
   sdk.query.mockReset();
   reads([
-    { id: "fat_1", label: "", file: { id: "fil_1", filename: "guide.pdf", title: "Guide", size_bytes: 2048, created_by_label: "River" } },
+    { id: "fil_1", filename: "guide.pdf", title: "Guide", size_bytes: 2048, created_by_label: "River" },
   ]);
   sdk.preview = { viewAs: null, pending: false };
   sdk.upload.mockReset();
@@ -78,7 +78,7 @@ test("the group counts its declared related count and each row links to its file
   expect(screen.getByText("Files").closest("li")?.textContent).toContain("Files· 1");
   expect(sdk.query).toHaveBeenCalledWith(StorageRecordFiles, {
     modelLabel: "example.Record", recordId: "rec_1",
-  }, { enabled: true, models: ["storage.FileAttachment"] });
+  }, { enabled: true, models: ["storage.File"] });
   const row = screen.getByRole("link", { name: /Guide/ });
   expect(row.getAttribute("href")).toBe("/storage/fil_1");
   expect(row.textContent).toContain("River");

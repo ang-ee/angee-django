@@ -22,7 +22,6 @@ from rebac import (
     to_subject_ref,
     write_relationships,
 )
-from rebac.models import active_relationship_model
 from rebac.testing import assert_decisions
 
 from angee.base.testing.permissions import grant_test_relation as grant
@@ -40,7 +39,6 @@ Backend = apps.get_model("storage", "Backend")
 Channel = apps.get_model("messaging", "Channel")
 Drive = apps.get_model("storage", "Drive")
 File = apps.get_model("storage", "File")
-FileAttachment = apps.get_model("storage", "FileAttachment")
 Folder = apps.get_model("storage", "Folder")
 Group = apps.get_model("spaces", "Group")
 Integration = apps.get_model("integrate", "Integration")
@@ -84,8 +82,8 @@ _TASK_PERMISSIONS_RESOURCE = hasura_model_resource(
 )
 
 
-def test_the_policy_decides_every_projects_permission(db: Any) -> None:
-    """One world, every projects permission and extension arm with an allow and a deny, and its read scopes."""
+def test_project_ladders_keep_native_owners_and_navigation_independent(db: Any) -> None:
+    """Closed ladders, independent containers, and trash listing have positive and negative witnesses."""
 
     del db
     seats = {name: create_user(f"projects-policy-{name}") for name in (
@@ -126,13 +124,11 @@ def test_the_policy_decides_every_projects_permission(db: Any) -> None:
         record_file = File.objects.create(
             drive=drive, filename="record.txt", content_hash="a" * 64, home=private, owner=None,
         )
-        file_edge = FileAttachment.objects.attach(record_file, private)
+        assert record_file.occurrence(private).pk == record_file.pk
         project_chatter = ThreadAttachment.objects.ensure_for_record(project)
         private_chatter = ThreadAttachment.objects.ensure_for_record(private)
-        binding = None
         for target in (drive, bound_folder, channel, bound_thread, vault):
-            bound = ProjectBinding.objects.bind(project=project, target=target)
-            binding = binding or bound
+            ProjectBinding.objects.bind(project=project, target=target)
         page = Page.objects.create(vault=Vault.objects.create(name="Notes", owner=owner), title="Spec")
         record_binding = RecordBinding.objects.upsert(page=page, target=task)
         tag = TagAssignment.objects.create(
@@ -144,57 +140,30 @@ def test_the_policy_decides_every_projects_permission(db: Any) -> None:
     grant(private, "viewer", seats["task-reader"])
     integration = Integration._base_manager.get(pk=channel.pk)
 
-    project_readers = "owner editor reader team-member admin"
-    task_writers = "editor team-moderator task-owner assignee"
+    project_readers = "owner editor reader team-member team-moderator admin"
+    task_writers = "owner editor team-moderator task-owner assignee admin"
+    managers = "owner task-owner admin"
     cells = seat_cells(
         seats.__getitem__,
-        # projects/project
         (project, "create", "outsider", "anonymous"),
         (project, "read", project_readers, "outsider anonymous"),
         (project, "write", "owner editor team-moderator admin", "reader team-member"),
-        (project, "share", "owner editor admin", "team-moderator reader"),
-        (project, "delete", "owner admin", "editor"),
-        (project, "transfer", "owner admin", "editor"),
-        (project, "write__owner", "owner", "editor"),
-        (project, "write__owns_items", "editor", "reader"),
-        (project, "write__team", "editor", "team-moderator"),
-        # projects/milestone
+        *((project, action, "owner admin", "editor team-moderator reader")
+          for action in ("manage", "share", "delete", "write__owner", "write__owns_items", "write__team")),
         (milestone, "read", "reader", "outsider"),
-        *((milestone, action, "editor", "reader") for action in ("create", "write", "reach", "delete")),
-        # projects/task on an inherited, a restricted and a trashed task
-        (task, "free", "outsider", "anonymous"),
-        (task, "create", "outsider", "anonymous"),
-        (task, "read_granted", "reader", "outsider"),
+        *((milestone, action, "editor", "reader") for action in ("create", "write", "delete")),
+        (task, "create", "editor", "outsider anonymous"),
         (task, "read", f"{project_readers} task-owner assignee", "outsider anonymous"),
         (private, "read", "task-reader task-owner admin", "reader"),
-        (private, "read_as_subject", "task-reader", "reader"),
-        (task, "write_granted", task_writers, "reader"),
         (task, "write", task_writers, "reader team-member"),
-        (task, "write_as_subject", "assignee", "editor"),
-        (task, "share_granted", "editor task-owner", "assignee"),
-        (task, "share", "editor task-owner", "assignee"),
-        (task, "narrow", "assignee", "reader"),
-        (task, "widen", "owner task-owner", "assignee"),
-        (task, "delete_granted", "editor task-owner", "assignee"),
-        (task, "delete", "editor task-owner", "assignee"),
-        (task, "transfer", "task-owner admin", "editor"),
-        (task, "write__owner", "task-owner", "editor"),
-        (task, "write__assignee", "task-owner", "assignee"),
-        (task, "comment_granted", "assignee", "reader"),
-        (task, "comment", "assignee", "reader"),
-        (trashed, "conceal", "outsider", "anonymous"),
-        (trashed, "concealed", "outsider", "anonymous"),
-        (task, "concealed", "", "outsider"),
-        (trashed, "concealed_keeper", "editor task-owner", "reader"),
-        (trashed, "read", "editor task-owner admin", "reader"),
-        (trashed, "restore", "editor", "reader"),
-        (trashed, "withheld_as_subject", "outsider", "anonymous"),
-        (trashed, "keeper_as_subject", "task-owner", "assignee"),
-        (promoted_from, "read_promoted_phase", "owner", "task-owner"),
-        # project-owned rows
+        *((task, action, managers, "editor assignee reader")
+          for action in ("manage", "share", "delete", "write__owner", "write__assignee")),
+        (task, "comment", "assignee editor", "reader"),
+        (trashed, "read", project_readers, "outsider"),
+        (trashed, "delete", managers, "reader"),
         (activity, "read", "outsider", "anonymous"),
         *((activity, action, "admin", "owner") for action in ("create", "write", "delete")),
-        (relation, "read", "task-owner", "reader"),
+        (relation, "read", "task-owner reader", "outsider"),
         *((relation, action, "assignee", "reader") for action in ("create", "write", "delete")),
         (participant, "read", "reader", "outsider"),
         *((participant, action, "editor", "reader") for action in ("create", "write", "delete")),
@@ -202,47 +171,30 @@ def test_the_policy_decides_every_projects_permission(db: Any) -> None:
         (task_link, "write", "assignee", "reader"),
         (project_link, "read", "reader", "outsider"),
         *((project_link, action, "editor", "reader") for action in ("create", "write", "delete")),
-        (binding, "read", "reader", "outsider"),
-        (binding, "write", "", "owner admin"),
-        (binding, "target_share", "owner editor", "reader"),
-        (binding, "create", "owner editor", "reader"),
-        (binding, "delete", "owner editor", "reader"),
-        # extension arms: bound containers, record files, chatter and record edges
-        (drive, "read", "reader", "outsider"),
-        (drive, "write", "editor", "reader"),
-        (drive, "share", "editor", "reader"),
-        (bound_folder, "read", "reader", "outsider"),
-        (bound_folder, "write", "editor", "reader"),
-        (home, "read", "reader", "outsider"),
+        # D18: navigation never lends project membership to another container.
+        *((row, action, "owner", "editor reader outsider")
+          for row in (drive, bound_folder, home, integration)
+          for action in ("read", "write", "share")),
+        (vault, "read", "vault-owner", "owner editor reader outsider"),
         (record_file, "read", "task-reader task-owner", "reader"),
         (record_file, "write", "task-owner", "task-reader"),
         (record_file, "share", "task-owner", "task-reader"),
-        (integration, "read", "reader", "outsider"),
-        (integration, "write", "editor", "reader"),
-        (integration, "delete", "editor", "reader"),
-        (bound_thread, "read_granted", "reader", "outsider"),
-        (bound_thread, "write", "editor", "reader"),
-        (project_chatter.thread, "chatter_read", "reader", "outsider"),
-        (private_chatter.thread, "chatter_read", "task-reader", "reader"),
-        (vault, "read_granted", "reader", "outsider"),
-        (vault, "write_granted", "editor", "reader"),
-        (vault, "share", "editor", "reader"),
-        (file_edge, "target_write", "task-owner", "task-reader"),
-        (project_chatter, "target_write", "editor", "reader"),
-        (private_chatter, "target_write", "task-owner", "task-reader"),
-        (record_binding, "target_read", "reader", "outsider"),
-        (record_binding, "target_write", "assignee", "reader"),
-        (tag, "target_read", "reader", "outsider"),
-        (tag, "target_write", "assignee", "reader"),
+        (bound_thread, "read", "admin", "reader editor outsider"),
+        (project_chatter.thread, "read", "reader", "outsider"),
+        (private_chatter.thread, "read", "task-reader", "reader"),
+        (record_binding, "read", "owner", "reader outsider"),
+        (tag, "read", "reader", "outsider"),
+        (tag, "write", "assignee", "reader"),
     )
     assert_decisions(
         checks=cells,
         accessible=(
-            (seats["reader"], "read", Task, (task,)),
+            (seats["reader"], "read", Task, (task, trashed)),
             (seats["task-reader"], "read", Task, (private,)),
             (seats["reader"], "read", Project, (project,)),
         ),
     )
+    assert list(Task.objects.with_actor(seats["reader"]).values_list("pk", flat=True)) == [task.pk]
 
 
 def test_task_permissions_are_typed_actor_scoped_and_batched(db: Any) -> None:
@@ -296,92 +248,40 @@ def test_task_permissions_are_typed_actor_scoped_and_batched(db: Any) -> None:
         assert counts[0] == counts[1] == counts[2], counts
 
 
-def test_project_binding_grants_and_revokes_thread_message_access(
-    db: Any,
-) -> None:
-    """A project editor writes a bound thread's message and loses access after unbind."""
+def test_project_binding_preserves_navigation_without_granting_container_access(db: Any) -> None:
+    """Binding and unbinding do not change the independently shared container ladder."""
 
     del db
-    user_model = apps.get_model("iam", "User")
-    owner = user_model.objects.create_user(username="project-owner", audience="member")
-    editor = user_model.objects.create_user(username="project-editor", kind="service", audience="member")
+    owner, editor = create_user("project-owner"), create_user("project-editor")
     with actor_context(owner):
-        project = Project.objects.create(title="Cascade")
-    with system_context(reason="tests.project_access.channel"):
+        project = Project.objects.create(title="Navigation")
+        project.grant_record_access("editor", editor)
+    with system_context(reason="fixtures.load"):
         vendor = Vendor.objects.create(slug="project-channel", display_name="Project Channel")
         channel = Channel.objects.create(vendor=vendor, owner=owner, backend_class="manual")
-    with actor_context(owner):
         thread = Thread.objects.create(channel=channel)
-        # A message is written as system work; the actor's grants are what the test reads.
-        with system_context(reason="tests.project_access.message"):
-            message = Message.objects.create(thread=thread)
+        message = Message.objects.create(thread=thread)
+    with actor_context(owner):
         binding = ProjectBinding.objects.bind(project=project, target=channel)
         assert ProjectBinding.objects.bind(project=project, target=channel).pk == binding.pk
-        assert ProjectBinding.objects.filter(pk=binding.pk, project=project).exists()
-        assert (
-            not active_relationship_model()
-            .objects.filter(
-                resource_type="integrate/integration",
-                resource_id=str(channel.pk),
-                relation="project",
-                subject_type="projects/project",
-                subject_id=str(project.pk),
-            )
-            .exists()
-        )
-        write_relationships([RelationshipTuple(to_object_ref(project), "editor", to_subject_ref(editor))])
-    with system_context(reason="tests.project_access.folder"):
-        storage_backend = Backend.objects.create(
-            slug="project-folder",
-            label="Project folder",
-            backend_class="local",
-        )
-        drive = Drive.objects.create(
-            backend=storage_backend,
-            slug="project-folder",
-            name="Project folder",
-        )
-        folder = Folder.objects.create(drive=drive, name="Project files", owner=owner)
+    with actor_context(editor):
+        assert ProjectBinding.objects.readable().filter(pk=binding.pk).exists()
+    for row in (channel, thread, message):
+        assert not row.with_actor(editor).has_access("read")
+        assert not row.with_actor(editor).has_access("write")
     with actor_context(owner):
-        project.folder = folder
-        project.save(update_fields=("folder", "updated_at"))
-        ProjectBinding.objects.bind(project=project, target=folder)
-        project.folder = None
-        project.save(update_fields=("folder", "updated_at"))
-    assert folder.with_actor(editor).has_access("write")
+        Integration.objects.with_actor(owner).get(pk=channel.pk).grant_record_access("editor", editor)
+    for row in (channel, thread, message):
+        assert row.with_actor(editor).has_access("read")
     with actor_context(owner):
-        ProjectBinding.objects.unbind(project=project, target=folder)
-    assert not folder.with_actor(editor).has_access("write")
-    assert channel.with_actor(editor).has_access("write")
-    assert thread.with_actor(editor).has_access("write")
-    assert message.with_actor(editor).has_access("read")
-    assert message.with_actor(editor).has_access("write")
-    with actor_context(owner):
-        rolled_back = Thread.objects.create()
+        ProjectBinding.objects.unbind(project=project, target=channel)
         with pytest.raises(RuntimeError, match="rollback"):
             with transaction.atomic():
-                ProjectBinding.objects.bind(project=project, target=rolled_back)
-                assert rolled_back.with_actor(editor).has_access("write")
+                ProjectBinding.objects.bind(project=project, target=channel)
                 raise RuntimeError("rollback")
-        assert not rolled_back.with_actor(editor).has_access("write")
-        # Seed pre-upgrade evidence directly: native writes reject backed relations.
-        leftover = active_relationship_model().objects.create(
-            resource_type="messaging/thread",
-            resource_id=str(rolled_back.pk),
-            relation="project",
-            subject_type="projects/project",
-            subject_id=str(project.pk),
-        )
-    assert not rolled_back.with_actor(editor).has_access("write")
-    assert active_relationship_model().objects.filter(pk=leftover.pk).exists()
-    assert channel.with_actor(editor).has_access("write")
-    with transaction.atomic(), actor_context(owner):
-        ProjectBinding.objects.unbind(project=project, target=channel)
-        assert not channel.with_actor(editor).has_access("write")
-        assert not thread.with_actor(editor).has_access("write")
-        assert not message.with_actor(editor).has_access("read")
-        assert not message.with_actor(editor).has_access("write")
-    assert binding.pk is not None
+    assert not ProjectBinding._base_manager.filter(pk=binding.pk).exists()
+    for row in (channel, thread, message):
+        assert row.with_actor(editor).has_access("read")
 
 
 def test_binding_edits_and_deletes_require_authority(db: Any) -> None:
@@ -409,8 +309,10 @@ def test_binding_edits_and_deletes_require_authority(db: Any) -> None:
     with actor_context(owner):
         binding = ProjectBinding.objects.bind(project=project, target=first)
     with actor_context(outsider):
-        assert ProjectBinding.objects.unbind(project=project, target=first) == 0
-        assert ProjectBinding.objects.filter(pk=binding.pk).delete() == (0, {})
+        with pytest.raises(PermissionDenied):
+            ProjectBinding.objects.unbind(project=project, target=first)
+        with pytest.raises(PermissionDenied):
+            ProjectBinding.objects.filter(pk=binding.pk).delete()
     with system_context(reason="test project binding scoped deletion"):
         stored = ProjectBinding.objects.get(pk=binding.pk)
         assert stored.project_id == project.pk

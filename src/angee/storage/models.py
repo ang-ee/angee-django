@@ -1,11 +1,10 @@
 """Source models for the storage addon.
 
-The file domain in seven models: :class:`Backend` (credentialed backend
+The file domain in six models: :class:`Backend` (credentialed backend
 instance), :class:`Drive` (addressable volume with its own key prefix),
 :class:`Folder` (tree node or per-user smart folder), :class:`MimeType`
 (reference taxonomy), :class:`Blob` (verified byte identity), :class:`File`
-(one occurrence per canonical home, soft-deleted to Trash), and
-:class:`FileAttachment` (a record's attachment edge).
+(one occurrence per canonical home, soft-deleted to Trash).
 
 A File is created as a DRAFT targeting a backend key, then bytes arrive from
 some source and :meth:`File.finalize` verifies and publishes them. Two byte
@@ -18,7 +17,7 @@ keeps them on their own drive). A presigned backend or adopting bytes
 already on the backend are further siblings on the same path. Renditions, virus
 scanning,
 extraction, and search belong to downstream addons that subscribe to
-``storage.signals.file_finalized`` or attach rows through ``FileAttachment``.
+``storage.signals.file_finalized`` or create record occurrences through :meth:`File.occurrence`.
 """
 
 from __future__ import annotations
@@ -58,7 +57,6 @@ from django.utils import timezone
 from django.utils.text import get_valid_filename
 from rebac import (
     ActorLike,
-    GenericTarget,
     NoActorResolvedError,
     PermissionDenied,
     current_actor,
@@ -76,7 +74,6 @@ from angee.base.identity import canonical_subject_ref, public_subject_ref
 from angee.base.models.audit import AuditMixin, retained_set_null
 from angee.base.models.base import AngeeDataModel, AngeeModel
 from angee.base.models.hierarchy import HierarchyMixin, HierarchyQuerySet
-from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import ItemOwnershipMixin, OwnerMixin, OwnerQuerySet
 from angee.base.models.refs import RecordRefMixin
 from angee.base.models.rules import lock_binding_targets
@@ -769,6 +766,11 @@ class FileQuerySet[FileT: File](
 ):
     """REBAC-scoped reads for file rows; ``trashed()`` backs the Trash smart folder."""
 
+    def for_record(self, record: models.Model) -> Self:
+        """Readable live occurrences whose canonical home is this record."""
+
+        return self.filter(self.model.record_filter(record)).untrashed()
+
     def trash_missing_external(self, drive: Any, present_paths: Collection[str]) -> int:
         """Soft-trash this selection's live rows in ``drive`` whose backend key the external source no longer lists."""
 
@@ -884,9 +886,6 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
 
         if record is not None and owner_id is not None:
             raise exceptions.UploadError("Record files must be ownerless.")
-        attachment_model = self.model._meta.get_field("attachments").related_model
-        assert attachment_model is not None and issubclass(attachment_model, FileAttachment)
-        attachments = attachment_model._default_manager
         try:
             if record is not None:
                 self.model.validate_target(record)
@@ -900,7 +899,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
         with transaction.atomic():
             if target is not None:
                 try:
-                    attachments._lock_target(target)
+                    row_lock_queryset(target.content_type.model_class()).get(pk=target.object_id)
                 except ObjectDoesNotExist as error:
                     raise exceptions.UploadRecordDenied() from error
                 actor, elevated = self.effective_actor(strict=True)
@@ -910,7 +909,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
             home = target or generic_target(folder if folder is not None else drive)
             if digest:
                 existing = (
-                    self.select_for_update()
+                    self.including_trashed().select_for_update()
                     .filter(
                         drive_id=drive.pk,
                         content_hash=digest,
@@ -922,8 +921,6 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
                 if existing is not None:
                     if ownerless and existing.owner_id is not None:
                         raise exceptions.UploadConflict("The existing bytes belong to a personal file.")
-                    if target is not None:
-                        self._attach_record(attachments, existing, target)
                     if existing.is_trashed:
                         existing.restore()
                     return existing
@@ -953,20 +950,9 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
                 if target is not None and "home" in getattr(error, "message_dict", {}):
                     raise exceptions.UploadRecordDenied() from error
                 raise
-            if target is not None:
-                self._attach_record(attachments, row, target)
         if actor is not None:
             row.with_actor(actor)
         return row
-
-    @staticmethod
-    def _attach_record(attachments: Any, file: Any, target: GenericTarget) -> None:
-        """Insert the upload's record edge under the actor; a refused edge denies the upload."""
-
-        try:
-            attachments._attach(file, target)
-        except PermissionDenied as error:
-            raise exceptions.UploadRecordDenied() from error
 
     def ingest_bytes(
         self,
@@ -1136,7 +1122,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
         with system_context(reason=_EXTERNAL_FILE_CONTENT_WRITE), transaction.atomic():
             mime = self._cached_mime_row(mime_type, cache=mime_cache)
             home = generic_target(folder if folder is not None else drive)
-            places = self.filter(home_content_type_id__in=(
+            places = self.including_trashed().filter(home_content_type_id__in=(
                 ContentType.objects.get_for_model(type(drive)).pk,
                 ContentType.objects.get_for_model(self.model.folder.field.related_model).pk,
             ))
@@ -1248,7 +1234,8 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
                         self._raise_external_duplicate(duplicate, cause=error)
                     raise
             if old_blob_id is not None and old_blob_id != row.blob_id:
-                for occurrence in self.filter(blob_id=old_blob_id).exclude(pk=row.pk).order_by("pk"):
+                occurrences = self.including_trashed().filter(blob_id=old_blob_id).exclude(pk=row.pk).order_by("pk")
+                for occurrence in occurrences:
                     occurrence.content_hash = row.content_hash
                     occurrence.size_bytes = row.size_bytes
                     occurrence.storage_path = row.storage_path
@@ -1615,19 +1602,22 @@ class File(TaggedModel, RecordRefMixin, TrashMixin, OwnerMixin, HistoryMixin, An
 
         self.validate_target(home)
         target = generic_target(home)
-        actor, elevated = self.effective_actor()
-        if not elevated:
-            self.require_access("read", actor)
-            home_model = target.content_type.model_class()
-            home_model(pk=target.object_id).with_actor(actor).require_access("write")
-        if (self.home_content_type_id, self.home_object_id) == (target.content_type.pk, target.object_id):
-            return self
-        if self.upload_state != UploadState.READY or self.blob_id is None:
-            raise ValidationError("Only verified bytes can be attached to another home.")
+        actor, elevated = self.effective_actor(strict=True)
         with transaction.atomic(), system_context(reason="storage.file.occurrence"):
             self.refresh_from_db(from_queryset=type(self).system_queryset(lock=("self",)))
             with lock_binding_targets([home], using=self._state.db) as locked:
                 destination = locked[0]
+                if not elevated:
+                    self.require_access("read", actor)
+                    destination.with_actor(actor).require_access("write")
+                if (self.home_content_type_id, self.home_object_id) == (target.content_type.pk, target.object_id):
+                    if self.is_trashed:
+                        if not elevated:
+                            self.require_access("delete", actor)
+                        self.restore()
+                    return self
+                if self.upload_state != UploadState.READY or self.blob_id is None:
+                    raise ValidationError("Only verified bytes can be attached to another home.")
                 folder_model = type(self).folder.field.related_model
                 drive_model = type(self).drive.field.related_model
                 place = isinstance(destination, (folder_model, drive_model))
@@ -1635,7 +1625,7 @@ class File(TaggedModel, RecordRefMixin, TrashMixin, OwnerMixin, HistoryMixin, An
                     self.validate_placement(destination, self.drive_id)
                 elif isinstance(destination, drive_model) and destination.pk != self.drive_id:
                     raise ValidationError({"home": "A shared blob stays on its storage drive."})
-                row, _created = type(self).objects.get_or_create(
+                row, _created = type(self).objects.including_trashed().get_or_create(
                     **target.lookups(type(self), "home"),
                     content_hash=self.content_hash,
                     defaults={
@@ -1647,6 +1637,10 @@ class File(TaggedModel, RecordRefMixin, TrashMixin, OwnerMixin, HistoryMixin, An
                         "metadata": self.metadata, "upload_state": UploadState.READY,
                     },
                 )
+                if row.is_trashed:
+                    if not elevated:
+                        row.require_access("delete", actor)
+                    row.restore()
         return row.with_actor(actor) if actor is not None and not elevated else row
 
     def move(self, folder: models.Model | None) -> Self:
@@ -2186,6 +2180,7 @@ class File(TaggedModel, RecordRefMixin, TrashMixin, OwnerMixin, HistoryMixin, An
                 locked = type(self).system_queryset(lock=("self",)).filter(pk=self.pk).first()
                 if (
                     locked is None
+                    or not locked.has_place_home()
                     or (locked.updated_at, locked.owner_id) != (self.updated_at, self.owner_id)
                     or any(
                         relation.related_model._base_manager.filter(**{relation.field.name: locked}).exists()
@@ -2229,126 +2224,6 @@ class File(TaggedModel, RecordRefMixin, TrashMixin, OwnerMixin, HistoryMixin, An
             raw=False,
             using=self._state.db,
         )
-
-
-
-class FileAttachmentQuerySet[AttachmentT: FileAttachment](AngeeHistoryQuerySet[AttachmentT]):
-    """Actor-scoped file edges selected through their record."""
-
-    def for_record(self, record: models.Model) -> Self:
-        """Return the readable edges from a canonical record to its live files."""
-
-        return self.filter(
-            **generic_target(record).lookups(self.model, "target"),
-            file__is_trashed=False,
-        ).select_related("file")
-
-
-_FileAttachmentManagerBase = AngeeHistoryManager.from_queryset(FileAttachmentQuerySet)
-
-
-class FileAttachmentManager[AttachmentT: FileAttachment](_FileAttachmentManagerBase[AttachmentT]):
-    """Owns the polymorphic file edge, stored at :func:`rebac.generic_target`.
-
-    A record and each of its REBAC-typed MTI ancestors share one attachment set.
-    The file occurrence owns the canonical home and checks its write permission.
-    The edge follows that occurrence and cannot point at a different home.
-    """
-
-    def attach(self, file: Any, record: models.Model, *, label: str = "") -> AttachmentT:
-        """Attach a readable file to a writable record, idempotently per edge.
-
-        The actor needs file read and record write. A different record receives
-        another ownerless occurrence of the same Blob, never another audience
-        on the existing file row.
-        """
-
-        target = generic_target(record)
-        actor, elevated = self.effective_actor(strict=True)
-        file = file.sudo(reason="storage.file.attach") if elevated else file.with_actor(actor)
-        with transaction.atomic():
-            self._lock_target(target)
-            occurrence = file.occurrence(record)
-            return self._attach(occurrence, target, label=label)
-
-    def _lock_target(self, target: GenericTarget) -> None:
-        """Lock the canonical target before a file insert or attachment write."""
-
-        target_model = target.content_type.model_class()
-        if target_model is None:
-            raise ValueError("File attachment target model is unavailable.")
-        row_lock_queryset(target_model).get(pk=target.object_id)
-
-    def _attach(self, file: Any, target: GenericTarget, *, label: str = "") -> AttachmentT:
-        """Get or insert one edge under the ambient actor, after its verb locked the target.
-
-        ``attach`` also requires file read; ``draft`` encloses the new file and
-        its edge in one transaction.
-        """
-
-        lookups = {"file_id": file.pk, **target.lookups(self.model, "target")}
-        attachment, _created = self.get_or_create(**lookups, defaults={"label": label})
-        return attachment
-
-
-class FileAttachment(AuditMixin, RecordRefMixin, HistoryMixin, AngeeDataModel, concrete=True):
-    """Polymorphic edge attaching one :class:`File` to any model row.
-
-    Consumers attach explicitly through :meth:`FileAttachmentManager.attach` or
-    declare a ``GenericRelation("storage.FileAttachment")`` on the target for an
-    ergonomic reverse accessor. Declare that reverse relation on the topmost
-    REBAC-typed MTI ancestor that :func:`rebac.generic_target` keys the edge on,
-    so the delete collector filters at the write content type (the placement
-    invariant in :mod:`angee.base.refs`). Edge access follows its file, whose
-    canonical home must match this edge's target.
-    """
-
-    merge_policy = MergePolicy.MOVE
-    binding_fields = ("file_id", "content_type_id", "object_id")
-    binding_move_reasons = ("merge",)
-    merge_identity = (("file", "content_type", "object_id"),)
-
-    sqid_prefix = "fat_"
-    file = models.ForeignKey(
-        "storage.File",
-        on_delete=models.CASCADE,
-        related_name="attachments",
-    )
-    content_type = models.ForeignKey(ContentType, on_delete=models.CASCADE, related_name="+")
-    object_id = models.PositiveBigIntegerField()
-    target = GenericForeignKey("content_type", "object_id")
-    label = models.CharField(max_length=200, blank=True)
-
-    objects = FileAttachmentManager()
-
-    class Meta:
-        """Django model options for file attachments."""
-
-        abstract = True
-        ordering = ("-created_at", "sqid")
-        rebac_resource_type = "storage/file_attachment"
-        constraints = (
-            models.UniqueConstraint(
-                fields=("file", "content_type", "object_id"),
-                name="uq_storage_file_attachment_edge",
-            ),
-        )
-        indexes = (models.Index(fields=("content_type", "object_id")),)
-
-    def __str__(self) -> str:
-        """Return the attachment label or a file-qualified fallback."""
-
-        return self.label or f"attachment:{self.file_id}"
-
-    def validate_persistence(
-        self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
-    ) -> None:
-        super().validate_persistence(previous, fields=fields, reason=reason)
-        with system_context(reason="storage.attachment.home"):
-            file = self.file
-        if (file.home_content_type_id, file.home_object_id) != (self.content_type_id, self.object_id):
-            raise ValidationError({"file": "Attach an occurrence whose home is this record."})
-
 
 
 

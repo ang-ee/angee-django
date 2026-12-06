@@ -364,6 +364,16 @@ class StatementManager[T: Statement](_StatementManagerBase[T]):
             raise PermissionDenied("Only the source may change its statement stance.")
         return source
 
+    def authorize_statement(self, subject: Any, source: SubjectRef, *, link: Any = None) -> None:
+        """Admit through the declared evidence link, or the subject's ordinary write scope."""
+
+        if link is None:
+            subject.require_statement_write(source)
+        elif not self.model.statement_link:
+            raise ValidationError("This statement declaration has no link model.")
+        else:
+            link.authorize_statement(subject, source)
+
     def _admit(
         self,
         subject: Any,
@@ -396,7 +406,7 @@ class StatementManager[T: Statement](_StatementManagerBase[T]):
             # A preferred statement is a standing decision: a person's, or seeded install
             # data's (a keep-separate recorded without a person, by ruling).
             raise PermissionDenied("Only person and seed sources may assert preferred statements.")
-        subject.require_statement_write(source)
+        self.authorize_statement(subject, source, link=link)
         if set(values) - set(declaration.fields) or (snak != self.model.StatementSnak.VALUE and values):
             raise ValidationError("Only value snaks carry the declared aspect's values.")
         refs = validate_value(list[EvidenceReference], list(evidence), field="evidence")
@@ -414,14 +424,7 @@ class StatementManager[T: Statement](_StatementManagerBase[T]):
             basis_hash=basis_hash,
         )
         if self.model.statement_link:
-            if (
-                link is not None
-                and not type(link).objects.with_actor(source).with_action("read").filter(pk=link.pk).exists()
-            ):
-                raise PermissionDenied("The asserting source requires read on the link.")
             defaults["link"] = link
-        elif link is not None:
-            raise ValidationError("This statement declaration has no link model.")
         return source, members, defaults
 
     def _transition(
@@ -474,7 +477,13 @@ class StatementManager[T: Statement](_StatementManagerBase[T]):
             with transaction.atomic():
                 subject = self.model.statement_subject_model._base_manager.get(pk=subject_id)
                 subject = most_derived_concrete(subject).lock_subject()
-                subject.require_statement_write(source)
+                for statement_batch in by_key(rows.filter(subject=subject), subject_keys):
+                    if self.model.statement_link:
+                        statement_batch = statement_batch.select_related("link")
+                    for statement in statement_batch:
+                        self.authorize_statement(
+                            subject, source, link=statement.link if self.model.statement_link else None,
+                        )
                 with system_context(reason="statements.transition"):
                     groups: dict[tuple[Any, ...], dict[str, Any]] = {}
                     for statement_batch in by_key(rows.filter(subject=subject), subject_keys):
@@ -800,6 +809,13 @@ class StatementLinkMixin(models.Model):
 
     class Meta:
         abstract = True
+
+    def authorize_statement(self, subject: Any, source: SubjectRef) -> None:
+        """Ordinary evidence links require subject write and link read by the source."""
+
+        subject.require_statement_write(source)
+        if not type(self).objects.with_actor(source).with_action("read").filter(pk=self.pk).exists():
+            raise PermissionDenied("The asserting source requires read on the link.")
 
     @property
     def authoritative(self) -> bool:

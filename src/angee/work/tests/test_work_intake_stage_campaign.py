@@ -48,9 +48,9 @@ def queue_case(explicit_grants, stable_user_factory):
     return people, queue, task
 
 
-@pytest.mark.parametrize("role", ("manager", "assignee"))
-def test_trash_revokes_held_instances_and_all_list_shapes(queue_case, role):
-    """A held instance re-checks after trash: the task manager keeps every shape, the assignee loses them."""
+@pytest.mark.parametrize("role", ("manager", "assignee", "reader"))
+def test_trash_hides_listings_without_changing_point_authority(queue_case, role):
+    """Trash hides every task list shape; point checks retain the independent access ladder."""
     people, _, task = queue_case
     grant(task, "manager", people["manager"])
     actor = people[role]
@@ -63,30 +63,30 @@ def test_trash_revokes_held_instances_and_all_list_shapes(queue_case, role):
     with actor_context(people["owner"]):
         message = task.with_actor(people["owner"]).message_post("Visible discussion")
         Task.objects.get(pk=task.pk).remove()
-    allowed = role in {"owner", "manager", "admin"}
     for permission in ("read", "write", "share", "comment", "delete"):
+        allowed = (
+            permission == "read" or role == "manager" or (role == "assignee" and permission in {"write", "comment"})
+        )
         assert held.has_access(permission) is allowed
-        assert Task.objects.with_actor(actor).with_action(permission).filter(pk=task.pk).exists() is allowed
+        assert not Task.objects.with_actor(actor).with_action(permission).filter(pk=task.pk).exists()
+    with system_context(reason="tests.trash.listing"):
+        assert not Task.objects.with_actor(actor).filter(pk=task.pk).exists()
     with actor_context(actor):
         rows = Task.objects.filter(pk=task.pk)
-        assert rows.aggregate(total=Count("pk")) == {"total": int(allowed)}
-        assert list(rows.values("stage_id").annotate(total=Count("pk"))) == (
-            [{"stage_id": task.stage_id, "total": 1}] if allowed else []
-        )
+        assert rows.aggregate(total=Count("pk")) == {"total": 0}
+        assert list(rows.values("stage_id").annotate(total=Count("pk"))) == []
+        # These rows are not trashed; their own root ladder still answers.
         for dependent in (need, thread, message):
-            assert type(dependent).objects.filter(pk=dependent.pk).exists() is allowed
-        held.title = "Administrative edit"
-        if allowed:
+            assert dependent.with_actor(actor).has_access("read")
+        held.title = "Authorized edit"
+        if role != "reader":
             held.save(update_fields=("title",))
-            held.message_post("Administrative comment")
         else:
             with pytest.raises(PermissionDenied):
                 held.save(update_fields=("title",))
-            with pytest.raises(PermissionDenied):
-                held.message_post("Refused comment")
+        assert not Task.objects.filter(pk=task.pk).exists()
     with actor_context(people["admin"]):
-        restored = Task.objects.get(pk=task.pk)
-        restored.restore()
+        Task.objects.including_trashed().get(pk=task.pk).restore()
     assert Task.objects.with_actor(actor).filter(pk=task.pk).exists()
 
 
@@ -186,7 +186,7 @@ def test_trash_revokes_public_read_bindings_and_follower_delivery(queue_case, st
     with actor_context(public_reader):
         assert not RecordBinding.objects.for_record(task).exists()
     with actor_context(people["admin"]):
-        message = Task.objects.get(pk=task.pk).message_post("Hidden update")
+        message = Task.objects.including_trashed().get(pk=task.pk).message_post("Hidden update")
     assert not ThreadNotification._base_manager.filter(message=message, user=public_reader).exists()
 
 

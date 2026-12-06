@@ -197,8 +197,8 @@ class StatedRecordMixin(LinkedRecordMixin, StatementsMixin):
 
     A local row stays an ordinary record: a person's edit becomes a stance only
     once a source states it (``person_stances_once_stated``). A source is admitted
-    by ``write_statements`` alone, kept out of ``read`` and ``write`` so no row
-    inheriting them reaches a source. Statements protect a stated row and every
+    through its persisted RecordLink inside audited import work, without granting
+    it ordinary ``read`` or ``write`` access. Statements protect a stated row and every
     row they name, so deleting them is refused.
     """
 

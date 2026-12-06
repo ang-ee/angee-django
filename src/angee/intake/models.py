@@ -534,10 +534,10 @@ class Need(ResourceLoadMixin, HistoryMixin, OptimisticLockMixin, AuditMixin, Ang
                 apps.get_model("decisions", "Decision").objects.get(pk=decision_id).withdraw(actor=actor)
 
     def _new_access_decision(self) -> Any:
-        """Ask one question assigned to the target's current sharers."""
+        """Ask one question assigned to the target's current managers."""
         with system_context(reason="intake.need.access_question"):
             readers = backend().lookup_subjects(
-                resource=to_object_ref(self), action="share", subject_type=user_subject_type(),
+                resource=to_object_ref(self), action="manage", subject_type=user_subject_type(),
             )
             assignees = tuple(
                 get_user_model().objects.filter(pk__in=[actor_user_id(ref) for ref in readers], is_active=True)
@@ -677,8 +677,8 @@ class Need(ResourceLoadMixin, HistoryMixin, OptimisticLockMixin, AuditMixin, Ang
                 new_user = self._account_for_party(values["party_id"])
                 reset_decision = values["party_id"] is None or old_user != new_user
             if assignment_changed and not elevated:
-                if previous is not None and not self.has_access("share"):
-                    raise PermissionDenied("Changing a request's assignment requires need share permission.")
+                if previous is not None and not self.has_access("manage"):
+                    raise PermissionDenied("Changing a request's assignment requires need manage permission.")
                 assignment_fields = {name for attname in values for name in (attname, attname.removesuffix("_id"))}
                 separate_assignment = (
                     previous is None or update_fields is None or update_fields - assignment_fields - {"updated_at"}

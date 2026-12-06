@@ -47,7 +47,7 @@ class FreshnessTask(TaskWork, AbstractTask):
     cycle = None
     cycle_id = None
     links = None
-    file_attachments = None
+    files = None
     thread_attachments = None
     thread_create_autofollow_author = False
 

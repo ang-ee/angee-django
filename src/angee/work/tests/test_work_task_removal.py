@@ -70,9 +70,10 @@ class TaskRemovalTests(WorkCase):
         queue = str(self.queue.sqid)
 
         for user in (self.manager, self.moderator):
-            self.assertTrue(self.scoped(question, user))
-            self.assertTrue(self.scoped(question, user, "write"))
-            self.assertTrue(self.scoped(question, user, "delete"))
+            self.assertFalse(self.scoped(question, user))
+            self.assertTrue(self.as_user(question, user).has_access("read"))
+            self.assertTrue(self.as_user(question, user).has_access("write"))
+            self.assertTrue(self.as_user(question, user).has_access("delete"))
         for user in (self.reader, self.member, self.viewer, self.outsider):
             self.assertFalse(self.scoped(question, user, "delete"))
             self.assertEqual(self.removed(user, queue=queue), [])
@@ -103,7 +104,8 @@ class TaskRemovalTests(WorkCase):
         self.assertEqual(self.removed(self.manager, queue=queue), [])
         self.assertFalse(self.restore(task, user=self.manager)["ok"])
         self.assertEqual([row["id"] for row in self.removed(self.admin, queue=queue)], [str(task.sqid)])
-        self.assertTrue(self.scoped(task, self.owner, "delete"))
+        self.assertFalse(self.scoped(task, self.owner))
+        self.assertTrue(self.as_user(task, self.owner).has_access("delete"))
         self.assertTrue(self.restore(task, user=self.owner)["ok"])
 
     def test_restore_returns_a_triage_task_to_triage(self):
@@ -122,7 +124,7 @@ class TaskRemovalTests(WorkCase):
         task.refresh_from_db()
         self.assertEqual(task.stage_id, self.stages["Doing"].pk)
 
-    def test_removed_task_takes_its_whole_conversation_from_a_non_manager(self):
+    def test_removed_task_hides_the_conversation_surface_but_keeps_point_authority(self):
         task = self.task()
         self.share(task, self.reader)
         with actor_context(self.owner):
@@ -139,4 +141,4 @@ class TaskRemovalTests(WorkCase):
         hidden = self.graphql(THREAD, {"id": str(task.sqid)}, user=self.reader, bucket="console")["record_thread"]
         self.assertEqual(hidden, {"error_code": "NOT_FOUND", "messages": []})
         for row in (question, answer, question.thread):
-            self.assertFalse(self.scoped(row, self.reader))
+            self.assertTrue(self.as_user(row, self.reader).has_access("read"))

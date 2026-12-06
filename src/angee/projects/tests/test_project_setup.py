@@ -9,6 +9,7 @@ from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rebac import PermissionDenied, actor_context, system_context
+from rebac.roles import grant as grant_role
 
 from angee.provenance.context import changeset_model
 from angee.provenance.contrib.angee.exceptions import CreationKeyConflict
@@ -26,8 +27,6 @@ class ProjectSetupFixture(WorkCase):
         self.requester = self.Person._base_manager.get(user=self.reader)
         self.share(self.requester, self.manager)
         self.share(self.requester.party_ptr, self.manager)
-        self.share(self.member, self.manager, "directory_reader")
-        self.share(self.manager, self.manager, "directory_reader")
         self.source = self.task(owner=self.manager)
         with system_context(reason="tests.project_setup.fixture"):
             storage_backend = apps.get_model("storage", "Backend").objects.create(
@@ -62,6 +61,8 @@ class ProjectSetupFixture(WorkCase):
         """Non-GraphQL callers resolve references with the actor-scoped query owner."""
         values = deepcopy(configuration or self.configuration)
         def row(model, value):
+            if model == "iam.User":
+                return apps.get_model(model).system_queryset().from_public_id(value)
             return apps.get_model(model).objects.with_actor(self.manager).with_action("read").from_public_id(value)
         for key, model in (("team", "spaces.Group"), ("party", "parties.Party"), ("vault_template", "knowledge.Vault")):
             values[key] = row(model, values[key])
@@ -237,6 +238,8 @@ class ProjectSetupCase(ProjectSetupFixture):
             self.assertEqual(data["projects_by_pk"]["overdue_milestone_count"], count)
 
     def test_graphql_setup_and_actor_safe_state(self):
+        with system_context(reason="fixtures.load"):
+            grant_role(actor=self.manager, role="angee/role:admin")
         data = self.graphql(
             """mutation Setup($id: ID!, $configuration: ProjectSetupInput!, $key: String!) {
               setup_project(id: $id, configuration: $configuration, idempotency_key: $key) {
@@ -306,7 +309,7 @@ class ProjectSetupCase(ProjectSetupFixture):
               guarded: project_tasks(where: {queue: {_eq: $queue}}) { id }
             }""", {"key": self.queue.slug, "queue": self.queue.sqid}, user=self.reader,
         )
-        self.assertEqual(data["scoped"], [{"id": self.source.sqid, "queue": None}])
+        self.assertEqual(data["scoped"], [{"id": self.source.sqid, "queue": {"id": self.queue.group_ptr.sqid}}])
         self.assertEqual(data["count"]["aggregate"]["count"], 1)
         self.assertEqual(data["guarded"], [])
         self.assertNotEqual(hidden.pk, self.source.pk)
@@ -398,7 +401,7 @@ class ServerVerbCase(ProjectSetupFixture):
             self.assertEqual(replay[0]["code"], "STALE_REVISION")
 
     def test_remove_many_conceals_and_refuses_promoted_tasks(self):
-        good = self.task()
+        good = self.task(owner=self.manager)
         promoted = self.source
         with actor_context(self.manager):
             self.as_user(promoted, self.manager).promote_to_project()
@@ -411,6 +414,7 @@ class ServerVerbCase(ProjectSetupFixture):
         # Removal is shared trash: the task keeps its workflow stage and stays as a row.
         self.assertTrue(good.is_trashed)
         self.assertTrue(self.Task._base_manager.filter(pk=good.pk).exists())
-        # A trashed row stays with its managers (the shared trash rule), who restore it.
-        self.assertTrue(self.Task.objects.with_actor(self.manager).filter(pk=good.pk).exists())
+        # A default listing hides trash even from its manager; point authority remains.
+        self.assertFalse(self.Task.objects.with_actor(self.manager).filter(pk=good.pk).exists())
+        self.assertTrue(good.with_actor(self.manager).has_access("delete"))
 

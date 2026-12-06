@@ -2,7 +2,7 @@
 
 Storage contributes a **Files** group to records that declare a canonical
 `storage/file.home` relation in their policy. `record_files` checks record read,
-then lists readable attachment rows. Its `can_upload` projection requires a
+then lists readable files at that home. Its `can_upload` projection requires a
 declared File home and record write.
 
 `File.home` is a binding key. New files use their folder, drive, or canonical
@@ -11,7 +11,7 @@ are ownerless, with `created_by` retained as attribution. Storage drives disclos
 through `visibility` (`private`, `workspace`, `signed_in`), gated by drive manage.
 The image drive uses `signed_in` and writes no wildcard grants.
 
-`FileAttachment.objects.attach(file, record)` requires file read and record
+`file.occurrence(record)` requires file read and record
 write. It creates or reuses an occurrence in that record's home. Another record
 gets another File row sharing the same verified `Blob`, so adding an attachment
 never extends the original file's audience. A draft upload supplies `record`;
@@ -30,7 +30,7 @@ drill-in, with the way back to Links; its link names the file's record page, whi
 modified click follows.
 
 The file page contributes `storage.File#groups/storage.attached-to`. Forward and
-reverse reads share `FileAttachmentType`; the reverse read checks file access and
+reverse reads share `FileType`; `file_occurrences` lists readable files sharing the Blob and
 uses the shared record-reference projection to redact
 unreadable targets. `RecordReferenceRow` resolves metadata-owned labels in one
 bounded cached query per model and follows registered record routes; targets
@@ -68,7 +68,7 @@ For model callers, `File.delete()` moves the file to the trash and `File.purge()
 permanently removes it. Folders retain their resource delete surface.
 
 Folders compose the native hierarchy and transferable ownership, scoped to their
-drive. Files, folders and FileAttachment edges retain changeset history.
+drive. Files and folders retain changeset history.
 Ready files keep their verified content identity through ordinary model and
 collection writes. Filename and metadata can continue to change. External
 indexing is the native exception for storage that owns a mutable source key.

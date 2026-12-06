@@ -11,7 +11,7 @@ class StorageConfig(AppConfig):
     The addon owns credentialed storage backends, addressable drives, folder
     trees, content-addressed file rows, and polymorphic attachments — nothing
     else. Renditions, virus scanning, extraction, and search are downstream
-    addons that attach through ``FileAttachment`` or the ``file_finalized``
+    addons that attach through ``File.occurrence`` or the ``file_finalized``
     signal.
     """
 

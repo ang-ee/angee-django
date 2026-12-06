@@ -236,7 +236,7 @@ def test_a_stated_lifecycle_moves_a_queued_task_to_the_stage_that_projects_it() 
 
 
 def test_a_source_states_and_reads_only_the_rows_it_links() -> None:
-    """Admission is ``write_statements`` alone: a project's source reaches none of the rows its access lends."""
+    """Trusted evidence admits only its persisted target and grants no ordinary row access."""
 
     owner = _person("lent-owner")
     project = _project(owner)
@@ -256,6 +256,29 @@ def test_a_source_states_and_reads_only_the_rows_it_links() -> None:
     assert task.title == "Local task" and not task.carries_statements() and not milestone.carries_statements()
     for model, row in ((Project, project), (Task, task), (Milestone, milestone)):
         assert not model.objects.with_actor(source.integration).filter(pk=row.pk).exists()
+
+
+@pytest.mark.parametrize("mismatch", ("source", "unsaved-target", "untrusted-context"))
+def test_source_assertions_require_matching_persisted_evidence_and_audited_context(mismatch: str) -> None:
+    owner = _person("evidence-owner")
+    project, other = _project(owner), _project(owner, body="Other")
+    source, foreign = Source("evidence"), Source("foreign-evidence")
+    link = source.link(project)
+    asserted_by = source.integration
+    if mismatch == "source":
+        asserted_by = foreign.integration
+    elif mismatch == "unsaved-target":
+        link = source.link(other)
+        link.target = project
+    boundary = (
+        actor_context(source.integration) if mismatch == "untrusted-context"
+        else system_context(reason="tests.projects.statements.evidence")
+    )
+    with boundary, pytest.raises(PermissionDenied):
+        project.statements_for("identity").set(
+            aspect="identity", values={"title": "Forged", "body": ""}, asserted_by=asserted_by, link=link,
+        )
+    assert not project.carries_statements()
 
 
 def test_a_person_edit_on_a_local_row_stays_an_ordinary_deletable_save() -> None:

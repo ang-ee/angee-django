@@ -26,7 +26,7 @@ describe("projects addon manifest", () => {
     // A record type takes activities once its resource lists the activity's root edge; chatter alone does not.
     expect(offered(["projects.Activity", "messaging.ThreadAttachment"])).toBe(true);
     expect(offered(["projects.Activity"])).toBe(true);
-    expect(offered(["messaging.ThreadAttachment", "storage.FileAttachment"])).toBe(false);
+    expect(offered(["messaging.ThreadAttachment", "storage.File"])).toBe(false);
     expect(offered()).toBe(false);
   });
 

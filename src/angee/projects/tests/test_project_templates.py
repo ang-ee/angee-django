@@ -274,7 +274,7 @@ def test_graphql_creates_from_a_template_and_hands_a_date_back_to_its_rule(
     template: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(timezone, "now", lambda: datetime(2026, 12, 1, 12, tzinfo=UTC))
-    producer = _user("graphql-producer")
+    producer = template.owner
     schema = GraphQLSchemas.from_discovery().build("console")
 
     def run(document: str, variables: dict[str, Any]) -> Any:

@@ -5,16 +5,16 @@ import {
 } from "@angee/ui";
 import type { ReactElement } from "react";
 
-import { FILE_ATTACHMENT_MODEL, StorageFileAttachments } from "./data/documents";
+import { FILE_MODEL, StorageFileOccurrences } from "./data/documents";
 import { useStorageT } from "./i18n";
 
-function useFileAttachments(context: ChatterViewContext) {
+function useFileOccurrences(context: ChatterViewContext) {
   const file = context.view.kind === "record" ? context.view.sqid ?? "" : "";
-  const query = useAuthoredQuery(StorageFileAttachments, { file }, {
-    enabled: Boolean(file), models: [FILE_ATTACHMENT_MODEL],
+  const query = useAuthoredQuery(StorageFileOccurrences, { file }, {
+    enabled: Boolean(file), models: [FILE_MODEL],
   });
   // The reference owner redacts unreadable or deleted target identities.
-  const attachments = query.data?.file_attachments.flatMap((edge) => edge.model_label && edge.record_id
+  const attachments = query.data?.file_occurrences.flatMap((edge) => edge.model_label && edge.record_id
     ? [{ key: edge.id, model: edge.model_label, id: edge.record_id }] : []);
   return { query, attachments };
 }
@@ -24,14 +24,14 @@ export const fileAttachedToGroup: ContainerChild<RelatedGroupContent> = {
   sequence: 10,
   content: {
     label: "Attached to",
-    relatedCount: { models: [FILE_ATTACHMENT_MODEL] },
+    relatedCount: { models: [FILE_MODEL] },
     render: (context, label) => <>{label()}<li><FileAttachedToPane context={context} /></li></>,
   },
 };
 
 function FileAttachedToPane({ context }: { context: ChatterViewContext }): ReactElement {
   const t = useStorageT();
-  const { query, attachments } = useFileAttachments(context);
+  const { query, attachments } = useFileOccurrences(context);
   if (!attachments) {
     if (query.error) return <ErrorBanner description={query.error.message} />;
     return <PaneRowsSkeleton loadingLabel={t("attachedTo.loading")} rowCount={1} />;

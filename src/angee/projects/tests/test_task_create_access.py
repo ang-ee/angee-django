@@ -50,7 +50,7 @@ class ProjectAccessTask(AbstractTask):
         "projects.Milestone", null=True, blank=True, on_delete=models.SET_NULL, related_name="+"
     )
     links = None
-    file_attachments = None
+    files = None
     thread_attachments = None
     thread_create_autofollow_author = False
 

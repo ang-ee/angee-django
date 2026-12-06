@@ -39,7 +39,6 @@ from rebac.errors import PermissionDenied
 from rebac.middleware import ActorMiddleware
 from rebac.roles import grant
 from tests.mtidemo.models import MtiChild, MtiParent
-from tests.scopedemo.models import NativeAttachmentTarget
 
 from angee.base.models.identity import public_id_of
 from angee.base.models.trash import ARCHIVE_FLAG_FIELD, ArchiveMixin, ArchiveQuerySet
@@ -64,7 +63,6 @@ from angee.storage_integrate.backends import LocalFolderBackend
 Backend = apps.get_model("storage", "Backend")
 Drive = apps.get_model("storage", "Drive")
 File = apps.get_model("storage", "File")
-FileAttachment = apps.get_model("storage", "FileAttachment")
 Folder = apps.get_model("storage", "Folder")
 Message = apps.get_model("messaging", "Message")
 MimeType = apps.get_model("storage", "MimeType")
@@ -313,17 +311,7 @@ def test_drive_storage_fetches_only_an_uncached_backend(
         assert current_sudo_reason() == ("test storage resolution" if system else None)
 
 
-def test_file_attachment_locks_a_native_rebac_target(db: None) -> None:
-    """The generic target lock does not require an Angee queryset or model base."""
-
-    del db
-    with system_context(reason="test native attachment target"):
-        target = NativeAttachmentTarget.objects.create()
-        with transaction.atomic():
-            FileAttachment.objects._lock_target(generic_target(target))
-
-
-def test_file_attachment_scopes_chain_on_a_narrowed_selection(drive: Any) -> None:
+def test_file_home_scopes_chain_on_a_narrowed_selection(drive: Any) -> None:
     """Record scopes preserve a filtered selection and exclude trashed occurrences."""
 
     with system_context(reason="test storage attachment scopes"):
@@ -331,12 +319,12 @@ def test_file_attachment_scopes_chain_on_a_narrowed_selection(drive: Any) -> Non
         other = MtiChild.objects.create(title="Other", detail="record")
         live, _created = File.objects.ingest_bytes(b"live", filename="live.txt", drive_id=str(drive.sqid))
         gone, _created = File.objects.ingest_bytes(b"gone", filename="gone.txt", drive_id=str(drive.sqid))
-        edges = {file.pk: FileAttachment.objects.attach(file, record, label=file.filename) for file in (live, gone)}
-        FileAttachment.objects.attach(live, other)
-        edges[gone.pk].file.delete()
+        edges = {file.pk: file.occurrence(record) for file in (live, gone)}
+        live.occurrence(other)
+        edges[gone.pk].delete()
 
-        assert list(FileAttachment.objects.for_record(record)) == [edges[live.pk]]
-        assert not FileAttachment.objects.filter(label="gone.txt").for_record(record).exists()
+        assert list(File.objects.for_record(record)) == [edges[live.pk]]
+        assert not File.objects.filter(filename="gone.txt").for_record(record).exists()
 
 
 @pytest.mark.django_db(transaction=True)
@@ -344,7 +332,7 @@ def test_file_attachment_scopes_chain_on_a_narrowed_selection(drive: Any) -> Non
     connection.vendor != "postgresql",
     reason="PostgreSQL canonical attachment-target serialization contract",
 )
-def test_file_attachment_attach_serializes_on_canonical_target(
+def test_file_occurrence_serializes_on_canonical_target(
     tmp_path: Path, drive: Any,
 ) -> None:
     """A reviewed target lock fences concurrent changes to its complete File set."""
@@ -364,7 +352,7 @@ def test_file_attachment_attach_serializes_on_canonical_target(
                 cursor.execute("SET lock_timeout TO '250ms'")
             try:
                 with actor_context(reviewer):
-                    FileAttachment.objects.attach(file, child)
+                    file.occurrence(child)
             except OperationalError as error:
                 return str(error)
             raise AssertionError("The attachment write bypassed the canonical target lock.")
@@ -376,11 +364,13 @@ def test_file_attachment_attach_serializes_on_canonical_target(
         with ThreadPoolExecutor(max_workers=1) as pool:
             blocked = pool.submit(attach_while_locked).result(timeout=5)
         assert "lock timeout" in blocked.lower()
-        assert not FileAttachment._base_manager.filter(object_id=child.pk).exists()
+        assert not File._base_manager.filter(
+            home_object_id=child.pk, home_content_type=generic_target(child).content_type,
+        ).exists()
 
     with actor_context(reviewer):
-        attachment = FileAttachment.objects.attach(file, child)
-    assert attachment.object_id == child.pk
+        attachment = file.occurrence(child)
+    assert attachment.home_object_id == child.pk
 
 
 def test_proxy_upload_flow_verifies_bytes_and_dedups(tmp_path: Path, drive: Any) -> None:
@@ -997,14 +987,14 @@ def test_file_purge_if_unretained_removes_only_an_unshared_unchanged_unattached_
         current.title = "Kept by another caller"
         current.save(update_fields=["title", "updated_at"])
         File.objects.ingest_bytes(b"shared", filename="again.txt", drive_id=str(drive.sqid), owner_id=bob.pk)
-        edge = FileAttachment.objects.attach(attached, MtiChild.objects.create(title="Holder", detail="record"))
+        edge = attached.occurrence(MtiChild.objects.create(title="Holder", detail="record"))
 
         assert lone_created and shared_created
         assert lone.purge_if_unretained()
-        assert [row.purge_if_unretained() for row in (edited, shared, edge.file)] == [False, False, False]
+        assert [row.purge_if_unretained() for row in (edited, shared, edge)] == [False, False, False]
         assert attached.purge_if_unretained()
         remaining = set(File._base_manager.filter(drive=drive).values_list("pk", flat=True))
-    assert remaining == {edited.pk, shared.pk, edge.file_id}
+    assert remaining == {edited.pk, shared.pk, edge.pk}
 
 
 def test_file_purge_if_unretained_requires_delete_outside_a_system_scope(drive: Any) -> None:
@@ -1845,7 +1835,7 @@ def test_file_purge_reports_a_failing_row_and_purges_the_rest(drive: Any, monkey
     monkeypatch.setattr(File, "purge", refuse_one)
     failures: list[tuple[Any, str]] = []
     with system_context(reason="test storage selected purge"):
-        purged = File.objects.expired_trash(timezone.now()).purge(
+        purged = File.objects.including_trashed().expired_trash(timezone.now()).purge(
             chunk_size=1,
             on_error=lambda pk, error: failures.append((pk, str(error))),
         )
@@ -1866,7 +1856,7 @@ def test_file_purge_rereads_each_row_under_its_lock(drive: Any, monkeypatch: pyt
         return lock(self, **kwargs)
 
     with system_context(reason="test storage selected purge recheck"):
-        selection = File.objects.expired_trash(timezone.now())
+        selection = File.objects.including_trashed().expired_trash(timezone.now())
         monkeypatch.setattr(queryset, "lock_if_supported", restore_then_lock)
         assert selection.purge() == 0
     assert not File._base_manager.get(pk=row.pk).is_trashed
@@ -1895,7 +1885,7 @@ def test_file_purge_against_a_concurrent_restore_skips_the_row(drive: Any, monke
         return lock(self, **kwargs)
 
     with system_context(reason="test storage concurrent selected purge"):
-        selection = File.objects.expired_trash(timezone.now())
+        selection = File.objects.including_trashed().expired_trash(timezone.now())
         monkeypatch.setattr(queryset, "lock_if_supported", restore_elsewhere_then_lock)
         assert selection.purge() == 0
     monkeypatch.undo()
@@ -2154,14 +2144,14 @@ def test_attachment_copies_bytes_to_the_canonical_record_home(drive: Any) -> Non
         target = MtiChild.objects.create(title="Attached", detail="target")
     canonical = generic_target(target)
     with system_context(reason="storage attachment"):
-        attachment = FileAttachment.objects.attach(row, target)
-    stored = FileAttachment._base_manager.get(pk=attachment.pk)
-    assert stored.file_id != row.pk
-    assert stored.file.blob_id == row.blob_id
-    assert stored.file.home_content_type_id == canonical.content_type.pk
-    assert stored.file.home_object_id == canonical.object_id
-    assert stored.object_id == target.pk
-    assert stored.content_type_id == canonical.content_type.pk
+        attachment = row.sudo(reason="storage attachment").occurrence(target)
+    stored = File._base_manager.get(pk=attachment.pk)
+    assert stored.pk != row.pk
+    assert stored.blob_id == row.blob_id
+    assert stored.home_content_type_id == canonical.content_type.pk
+    assert stored.home_object_id == canonical.object_id
+    assert stored.home_object_id == target.pk
+    assert stored.home_content_type_id == canonical.content_type.pk
 
 
 def test_storage_preview_does_not_mint_download_urls(

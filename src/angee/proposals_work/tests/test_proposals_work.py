@@ -77,13 +77,13 @@ class ProposalsWorkTests(WorkCase):
 
     def test_personal_queue_holders_and_publication(self):
         proposal, track = self.private_track()
-        # A round team moderator is a manager through the live graph, not a copied list.
+        # A round team owner manages through the live graph, without copied grants.
         with system_context(reason="fixtures.load"):
             team = apps.get_model("spaces", "Group").objects.create(name="Review team", owner=self.manager)
             apps.get_model("spaces", "Membership").objects.create(
                 group=team,
                 party=apps.get_model("parties", "Person")._base_manager.get(user=self.member),
-                role="moderator",
+                role="owner",
                 is_confirmed=True,
             )
             round = self.Round._base_manager.get(pk=self.round.pk)

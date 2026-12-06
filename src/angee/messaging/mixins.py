@@ -36,6 +36,7 @@ from rebac.resources import model_resource_type
 from angee.base.exceptions import DomainError
 from angee.base.fields.relations import RetainedGenericRelation
 from angee.base.models.identity import instance_from_public_id
+from angee.base.models.trash import TrashMixin
 from angee.base.permissions import actor_user_id
 from angee.base.refs import generic_pointer_model
 from angee.messaging.evidence import authenticated_author_id
@@ -926,13 +927,17 @@ class ThreadedModelMixin(models.Model):
         return actor_user_id(to_subject_ref(user)) in self.thread_reader_ids((user,))
 
     def thread_reader_ids(self, accounts: Iterable[models.Model | SubjectRef]) -> set[Any]:
-        """Return the accounts that hold this record's read permission.
+        """Return delivery recipients holding read on a record outside the trash.
 
         The permission backend decides the whole audience in one bulk check:
         each item pins its account even under system-context fan-out, and no
         relationship or visibility rule is reconstructed here.
         """
 
+        if isinstance(self, TrashMixin) and not (
+            self.trash_model().system_queryset().untrashed().filter(pk=self.pk).exists()
+        ):
+            return set()
         subjects = (to_subject_ref(account) for account in accounts)
         account_subjects = {actor_user_id(subject): subject for subject in subjects}
         account_subjects.pop(None, None)

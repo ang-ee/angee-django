@@ -6580,7 +6580,13 @@ class RecordLinkManager[RecordLinkT: RecordLink](_RecordLinkManagerBase[RecordLi
         if not connection.in_atomic_block or not is_sudo():
             raise PermissionDenied("Target binding requires the trusted application transaction.")
         self._set_target(link, target)
-        link.save_without_historical_record(update_fields=("target_content_type", "target_object_id"))
+        with system_context(reason="integrate.record.bind_target"):
+            try:
+                link.sudo(reason="integrate.record.bind_target").save_without_historical_record(
+                    update_fields=("target_content_type", "target_object_id"),
+                )
+            finally:
+                link.unsudo()
 
     def revalidate(self, link: Any, *, target: Any = UNSET) -> Any:
         """Restore a verified identity without advancing its application base.
@@ -6588,6 +6594,8 @@ class RecordLinkManager[RecordLinkT: RecordLink](_RecordLinkManagerBase[RecordLi
         A link already current on the same target is left unsaved: the delivery's
         observation recorded it, and a save would repeat that snapshot in history.
         """
+        if not is_sudo():
+            link.require_access("write")
         fields = ("target_content_type_id", "target_object_id", "status", "tombstoned_at")
         locked = self.lock_if_supported().get(pk=link.pk)
         before = [getattr(locked, name) for name in fields]
@@ -6597,9 +6605,12 @@ class RecordLinkManager[RecordLinkT: RecordLink](_RecordLinkManagerBase[RecordLi
         locked.tombstoned_at = None
         locked.update_sync_status()
         if [getattr(locked, name) for name in fields] != before:
-            locked.save(
-                update_fields=["target_content_type", "target_object_id", "status", "tombstoned_at", "updated_at"]
-            )
+            try:
+                locked.sudo(reason="integrate.record.revalidate").save(
+                    update_fields=["target_content_type", "target_object_id", "status", "tombstoned_at", "updated_at"]
+                )
+            finally:
+                locked.unsudo()
         self._set_target(link, locked.target if target is UNSET else target)
         for name in fields:
             setattr(link, name, getattr(locked, name))
@@ -6679,6 +6690,8 @@ class RecordLink(
     system_written = ('create', 'update', 'delete')
     system_write_reasons = (
         "integrate.record.observe",
+        "integrate.record.bind_target",
+        "integrate.record.revalidate",
         "integrate.record.release_targets",
         "integrate.record.settle",
         "integrate.record.promote",
@@ -6707,6 +6720,25 @@ class RecordLink(
     stream = models.ForeignKey("integrate.SyncStream", on_delete=models.PROTECT, related_name="links")
 
     presentation_related: ClassVar[tuple[str, ...]] = ("stream__integration",)
+
+    def authorize_statement(self, subject: Any, source: SubjectRef) -> None:
+        """An audited import may assert only through its own persisted target link.
+
+        This grants no row read/write access to an integration principal. Human
+        assertions keep the ordinary subject-write and evidence-read checks.
+        """
+
+        content_type, object_id = generic_pointer_target(subject)
+        if is_sudo():
+            stored = type(self)._base_manager.select_related("stream__integration").get(pk=self.pk)
+            if (
+                source == to_subject_ref(stored.stream.integration)
+                and str(source) == stored.asserted_by
+                and stored.target_content_type_id == content_type.pk
+                and stored.target_object_id == str(object_id)
+            ):
+                return
+        super().authorize_statement(subject, source)
 
     @property
     def statement_source_label(self) -> str:
@@ -6903,10 +6935,8 @@ class RecordLink(
         fields = ["inbound", "outbox_state", "outbox_retry_at", "outbox_last_error", "status", "updated_at"]
         if system_write_reason(locked) is None:
             locked.require_access("write", instance_actor(self))
-            with system_context(reason="integrate.record.failure"):
-                locked.sudo(reason="integrate.record.failure").save(update_fields=fields)
-        else:
-            locked.save(update_fields=fields)
+        with system_context(reason="integrate.record.failure"):
+            locked.sudo(reason="integrate.record.failure").save(update_fields=fields)
         for name in fields:
             setattr(self, name, getattr(locked, name))
 
@@ -7118,10 +7148,8 @@ class RecordLink(
             fields = ["pinned", "updated_at"]
             if system_write_reason(locked) is None:
                 locked.require_access("write", instance_actor(self))
-                with system_context(reason="integrate.record.pin"):
-                    locked.sudo(reason="integrate.record.pin").save(update_fields=fields)
-            else:
-                locked.save(update_fields=fields)
+            with system_context(reason="integrate.record.pin"):
+                locked.sudo(reason="integrate.record.pin").save(update_fields=fields)
             self.pinned = pinned
 
     @property

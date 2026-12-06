@@ -45,7 +45,7 @@ from angee.base.models.refs import RecordRefMixin
 from angee.base.models.rules import lock_binding_targets
 from angee.base.models.timestamps import update_fields_with_auto_now
 from angee.base.models.trash import TrashMixin, TrashQuerySet
-from angee.base.permissions import actor_user_id, require_save_allowed, user_subject_ref
+from angee.base.permissions import actor_user_id, require_save_allowed, scoped_relation_read, user_subject_ref
 from angee.base.querysets import MergeableQuerySet
 from angee.base.serialization import strip_null_bytes
 from angee.base.validators import validate_value
@@ -970,11 +970,22 @@ class LinkManager[LinkT: Link](AngeeHistoryManager[LinkT]):
         return link
 
 
-class ProjectBindingManager[BindingT: ProjectBinding](AngeeHistoryManager[BindingT]):
-    """Own project-container bindings; ``permissions.zed`` authorizes both ends."""
+class ProjectBindingQuerySet[BindingT: ProjectBinding](AngeeHistoryQuerySet[BindingT]):
+    """Project navigation selected through its readable owner."""
+
+    def readable(self) -> Self:
+        projects = scoped_relation_read(self.model.project.field.related_model, self)
+        return self.filter(project_id__in=projects.values("pk"))
+
+
+_ProjectBindingManagerBase = AngeeHistoryManager.from_queryset(ProjectBindingQuerySet)
+
+
+class ProjectBindingManager[BindingT: ProjectBinding](_ProjectBindingManagerBase[BindingT]):
+    """Navigation links written after both endpoints authorize."""
 
     def validate_target(self, target: models.Model) -> None:
-        """Reject a resource outside the declared types; an integration binds only as a messaging channel."""
+        """Only containers declaring the reverse navigation collection accept links."""
 
         self.model.validate_target(target)
         if canonical_model(type(target)) is apps.get_model("integrate", "Integration") and not (
@@ -983,27 +994,32 @@ class ProjectBindingManager[BindingT: ProjectBinding](AngeeHistoryManager[Bindin
             raise ValidationError({"target": "Project bindings reach an integration only through its channel."})
 
     def bind(self, *, project: models.Model, target: models.Model) -> BindingT:
-        """Idempotently persist one canonical binding under the actor.
-
-        The binding's ``create`` requires share on the project and the resource
-        type's own grant authority through the relation declared for it.
-        """
+        """Link two saved containers without granting access to either."""
 
         if project.pk is None or target.pk is None:
             raise ValidationError("A project binding requires saved project and target rows.")
         self.validate_target(target)
-        binding, _created = self.get_or_create(project=project, **generic_target(target).lookups(self.model, "target"))
-        return binding
+        actor, elevated = self.effective_actor(strict=True)
+        with transaction.atomic(), lock_binding_targets([project, target]):
+            if not elevated:
+                require_binding_access(target=target.with_actor(actor), project=project.with_actor(actor))
+            with system_context(reason="projects.binding.bind"):
+                binding, _created = self.system_context(reason="projects.binding.bind").get_or_create(
+                    project=project, **generic_target(target).lookups(self.model, "target"),
+                )
+        return binding.with_actor(actor) if actor is not None and not elevated else binding
 
     def unbind(self, *, project: models.Model, target: models.Model) -> int:
-        """Delete an admitted binding; an absent or out-of-scope binding returns zero.
+        """Remove navigation after checking both endpoints' current grant authority."""
 
-        Native scoped deletion checks the same authority as ``bind`` on every
-        affected row. It never probes a hidden binding outside the actor scope.
-        """
-
-        key = generic_target(target).lookups(self.model, "target")
-        deleted, _by_model = self.filter(project=project, **key).delete()
+        actor, elevated = self.effective_actor(strict=True)
+        with transaction.atomic(), lock_binding_targets([project, target]):
+            if not elevated:
+                require_binding_access(target=target.with_actor(actor), project=project.with_actor(actor))
+            key = generic_target(target).lookups(self.model, "target")
+            deleted, _by_model = self.filter(project=project, **key).system_context(
+                reason="projects.binding.unbind",
+            ).delete()
         return deleted
 
 
@@ -1402,7 +1418,7 @@ class Project(
         """Compose readable setup evidence; optional addons add their own acts."""
 
         milestones = apps.get_model("projects", "Milestone").objects.with_actor(actor).scoped()
-        bindings = apps.get_model("projects", "ProjectBinding").objects.with_actor(actor).scoped()
+        bindings = apps.get_model("projects", "ProjectBinding").objects.with_actor(actor).readable()
         return Q(models.Exists(milestones.filter(pk=models.OuterRef("current_milestone_id")))) & Q(
             models.Exists(
                 bindings.filter(
@@ -2213,7 +2229,10 @@ class Task(
         object_id_field="object_id",
         related_query_name="task",
     )
-    file_attachments = GenericRelation("storage.FileAttachment", related_query_name="task")
+    files = GenericRelation(
+        "storage.File", content_type_field="home_content_type", object_id_field="home_object_id",
+        related_query_name="task",
+    )
 
     def apply_lifecycle(self, *, member: Mapping[str, Any], values: Mapping[str, Any], statement: Any | None) -> None:
         """Apply the surviving lifecycle stance through the lifecycle verbs.
@@ -2994,16 +3013,16 @@ class Participant(HistoryMixin, AuditMixin, AngeeDataModel, concrete=True):
 
 
 class ProjectBinding(HistoryMixin, AuditMixin, RecordRefMixin, AngeeDataModel, concrete=True):
-    """One explicit projects-owned statement that a resource belongs to a project.
+    """A navigation link to a container; never an input to permission policy.
 
-    The resource is stored at :func:`rebac.generic_target`. ``permissions.zed``
-    backs one relation per bindable type with ``target`` and requires share on
-    the project and the type's own grant authority to create or delete a
-    binding, so bindings are written under the actor through
-    :meth:`ProjectBindingManager.bind`; a type no relation names is refused. A
-    binding is not moved: the library refuses a retargeting save under an actor.
+    The container opts in through ProjectBindingsMixin. Changes use the manager's
+    bind/unbind verbs; each endpoint retains its own access ladder.
     """
 
+    system_written = ("create", "update", "delete")
+    system_write_reasons = ("projects.binding.bind", "projects.binding.unbind", "merge")
+    binding_fields = ("project_id", "content_type_id", "object_id")
+    binding_move_reasons = ("merge",)
     history_revert_permission = "delete"
     merge_policy = MergePolicy.MOVE
     merge_identity = (("project", "content_type", "object_id"),)
@@ -3025,7 +3044,6 @@ class ProjectBinding(HistoryMixin, AuditMixin, RecordRefMixin, AngeeDataModel, c
 
         abstract = True
         ordering = ("project", "content_type", "object_id", "sqid")
-        rebac_resource_type = "projects/project_binding"
         constraints: ClassVar[list[models.BaseConstraint] | tuple[models.BaseConstraint, ...]] = (
             models.UniqueConstraint(
                 fields=("project", "content_type", "object_id"),
@@ -3033,6 +3051,15 @@ class ProjectBinding(HistoryMixin, AuditMixin, RecordRefMixin, AngeeDataModel, c
             ),
         )
         indexes = (models.Index(fields=("content_type", "object_id")),)
+
+    @classmethod
+    def declared_target_models(cls, **kwargs: Any) -> dict[str, type[models.Model]]:
+        """The containers opting into project navigation, independent of REBAC types."""
+
+        return {
+            model._meta.label_lower: model for model in apps.get_models()
+            if issubclass(model, ProjectBindingsMixin) and canonical_model(model) is model
+        }
 
     def clean(self) -> None:
         """Require a live, declared resource."""

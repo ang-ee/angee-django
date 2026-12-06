@@ -55,7 +55,7 @@ from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.refs import RecordRefMixin
 from angee.base.models.trash import TrashMixin, TrashQuerySet
-from angee.base.permissions import actor_user_id, require_save_allowed, scoped_relation_read
+from angee.base.permissions import actor_user_id, candidate_relationships, require_save_allowed, scoped_relation_read
 from angee.base.querysets import row_lock_paths, row_lock_queryset
 from angee.base.signals import send_created_batch
 from angee.knowledge.markdown import MARKDOWN, wikilink_url
@@ -524,7 +524,7 @@ class PageQuerySet[PageT: Page](HierarchyQuerySet[PageT], TrashQuerySet[PageT], 
     def _related_pages(self, *, trashed: bool) -> Self:
         """Scoped pages in one trash state, read through the shared relation policy."""
 
-        pages = cast(Self, scoped_relation_read(self.model, self))
+        pages = cast(Self, scoped_relation_read(self.model.objects.including_trashed(), self))
         return pages.trashed() if trashed else pages.untrashed()
 
 _PageManagerBase = AngeeHistoryManager.from_queryset(PageQuerySet)
@@ -621,18 +621,10 @@ class PageManager[PageT: Page](_PageManagerBase[PageT]):
         actor = current_actor()
         if actor is None and not is_sudo():
             raise MissingActorError("Creating a knowledge page requires an actor.")
-        relationships = {"vault": (to_subject_ref(vault),)}
-        if parent is not None:
-            relationships["parent"] = (to_subject_ref(parent),)
         resource_type = model_resource_type(self.model)
+        relationships = candidate_relationships(self.model(vault=vault, parent=parent), "create")
         if actor is not None and (
-            resource_type is None
-            or not check_new(
-                subject=to_subject_ref(actor),
-                action="create",
-                resource_type=resource_type,
-                relationships=relationships,
-            ).allowed
+            relationships is None or not relationships.allows(actor, "create")
         ):
             raise PermissionDenied(f"Denied: {actor} cannot create {resource_type or 'knowledge/page'}")
         kind = fields.pop("kind", self.model.PageKind.NOTE)
@@ -1086,10 +1078,13 @@ class RecordBindingQuerySet[BindingT: RecordBinding](AngeeHistoryQuerySet[Bindin
     """Binding selections that keep the selected population and its actor."""
 
     def for_record(self, record: models.Model, *, role: str | None = None) -> Self:
-        """Return the selected bindings on one canonical record."""
+        """Return bindings only while their canonical record is listed for this actor."""
 
         target = generic_target(self.model.require_saved(record, "record"))
-        queryset = self.filter(**target.lookups(self.model, "target")).select_related("page", "vault")
+        records = scoped_relation_read(target.content_type.model_class(), self).filter(pk=target.object_id)
+        queryset = self.filter(
+            models.Exists(records), **target.lookups(self.model, "target"),
+        ).select_related("page", "vault")
         return queryset if role is None else queryset.filter(role=self.model.normalize_role(role))
 
     def pages_for_record(self, record: models.Model, *, role: str | None = None) -> Self:

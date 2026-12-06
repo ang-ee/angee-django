@@ -58,7 +58,6 @@ Drive = apps.get_model("storage", "Drive")
 Folder = apps.get_model("storage", "Folder")
 MimeType = apps.get_model("storage", "MimeType")
 File = apps.get_model("storage", "File")
-FileAttachment = apps.get_model("storage", "FileAttachment")
 
 
 
@@ -145,7 +144,7 @@ class FolderType(AngeeNode):
 
 
 @strawberry_django.type(File)
-class FileType(AuthoredRefMixin, TrashedRefMixin, AngeeNode):
+class FileType(AuthoredRefMixin, TrashedRefMixin, RecordReferenceNode):
     """GraphQL projection of a file row."""
 
     permissions = permissions_field(("read", "write", "manage", "share", "delete"))
@@ -171,6 +170,15 @@ class FileType(AuthoredRefMixin, TrashedRefMixin, AngeeNode):
     drive: strawberry.ID | None = actor_scoped_public_id("drive")
     folder: strawberry.ID | None = actor_scoped_public_id("folder")
 
+    model_label: str | None = strawberry_django.field(
+        resolver=RecordReferenceNode.reference_model,
+        only=["home_content_type_id", "home_object_id"],
+    )
+    record_id: PublicID | None = strawberry_django.field(
+        resolver=RecordReferenceNode.reference_id,
+        only=["home_content_type_id", "home_object_id"],
+    )
+
     @strawberry_django.field(only=["filename", "upload_state", "content_hash"])
     def url(self, info: strawberry.Info) -> str | None:
         """Return a READY row's download URL, empty when unready, null in previews.
@@ -188,48 +196,26 @@ class FileType(AuthoredRefMixin, TrashedRefMixin, AngeeNode):
         return str(row.download_url())
 
 
-@strawberry_django.type(FileAttachment)
-class FileAttachmentType(RecordReferenceNode):
-    """An actor-readable file edge, with its target identity redacted when unreadable."""
-
-    label: auto
-    file: FileType
-    display_name: str = strawberry_django.field(
-        resolver=AngeeNode.display_name,
-        only=["label", "file_id"],
-        description=NODE_DISPLAY_NAME_DESCRIPTION,
-    )
-
-    model_label: str | None = strawberry_django.field(
-        resolver=RecordReferenceNode.reference_model,
-        only=["content_type_id", "object_id"],
-    )
-    record_id: PublicID | None = strawberry_django.field(
-        resolver=RecordReferenceNode.reference_id,
-        only=["content_type_id", "object_id"],
-    )
-
-
 @strawberry.type
 class RecordFilesType:
     """The upload capability and visible edges of one readable record."""
 
     can_upload: bool
-    attachments: list[FileAttachmentType]
+    files: list[FileType]
 
 
 @strawberry.type
 class StorageQuery:
     """Record-scoped attachment reads shared by public and console schemas."""
 
-    @strawberry.field(name="file_attachments")
-    def file_attachments(self, file: PublicID) -> list[FileAttachmentType]:
+    @strawberry.field(name="file_occurrences")
+    def file_occurrences(self, file: PublicID) -> list[FileType]:
         """Read one file's edges through the shared target-access projection."""
 
         source = instance_for_id(File, file)
         if source is None:
             return []
-        return list(with_record_reference_access(_file_attachments(source)))
+        return list(with_record_reference_access(_file_occurrences(source)))
 
     @strawberry.field(name="record_files")
     def record_files(self, model_label: str, record_id: PublicID) -> RecordFilesType:
@@ -243,16 +229,16 @@ class StorageQuery:
         try:
             model = apps.get_model(model_label.strip())
         except LookupError, ValueError:
-            return RecordFilesType(can_upload=False, attachments=[])
+            return RecordFilesType(can_upload=False, files=[])
         if model_resource_type(model) is None:
-            return RecordFilesType(can_upload=False, attachments=[])
+            return RecordFilesType(can_upload=False, files=[])
         record = instance_from_public_id(model, str(record_id))
         if record is None:
-            return RecordFilesType(can_upload=False, attachments=[])
-        manager = FileAttachment._default_manager
+            return RecordFilesType(can_upload=False, files=[])
+        manager = File._default_manager
         return RecordFilesType(
             can_upload=File.declares_target(type(record)) and record.has_access("write"),
-            attachments=list(with_record_reference_access(manager.for_record(record))),
+            files=list(with_record_reference_access(manager.for_record(record))),
         )
 
 
@@ -357,7 +343,7 @@ def _browsable_files(info: strawberry.Info) -> Any:
     """Return the listed files: every file but the image drive's, which its records show."""
 
     del info
-    return File.objects.browsable()
+    return File.objects.including_trashed().browsable()
 
 
 _MIME_TYPE_RESOURCE = hasura_model_resource(
@@ -562,7 +548,6 @@ _SHARED_TYPES = [
     DriveType,
     FolderType,
     FileType,
-    FileAttachmentType,
     RecordFilesType,
     FileUploadBeginPayload,
     FileUploadFinalizePayload,
@@ -573,10 +558,10 @@ _SHARED_TYPES = [
 ]
 
 
-def _file_attachments(file: Any) -> Any:
-    """One file's edges, the rows its Attached to group lists."""
+def _file_occurrences(file: Any) -> Any:
+    """Readable occurrences of these bytes, each pointing to its own home."""
 
-    return file.attachments.select_related("file")
+    return File.objects.filter(blob_id=file.blob_id).untrashed() if file.blob_id else File.objects.none()
 
 
 def related_counts() -> tuple[RelatedCount, ...]:
@@ -587,10 +572,10 @@ def related_counts() -> tuple[RelatedCount, ...]:
     """
 
     return (
-        RelatedCount("storage.files", FileAttachment._default_manager.for_record),
+        RelatedCount("storage.files", File._default_manager.for_record),
         RelatedCount(
             "storage.attached-to",
-            lambda file: readable_record_references(_file_attachments(file)),
+            lambda file: readable_record_references(_file_occurrences(file)),
             target="storage.File",
         ),
     )

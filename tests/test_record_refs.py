@@ -30,7 +30,7 @@ from angee.money.models import CurrencyRate
 from angee.projects.testing.models import Link, Task
 from angee.storage import schema as storage_schema
 from angee.workflows.models import WorkflowRun
-from tests.conftest import File, FileAttachment, RecordBinding, addon_schema
+from tests.conftest import File, RecordBinding, addon_schema
 from tests.mtidemo.models import (
     MtiChild,
     MtiChildProxy,
@@ -220,7 +220,7 @@ def test_record_ref_mixin_uses_arbitrary_field_and_column_names(record_ref_table
         ("angee.portfolio.models.Update", "target"),
         ("angee.projects.models.ProjectBinding", "target"),
         ("angee.projects.models.Link", "target"),
-        ("angee.storage.models.FileAttachment", "target"),
+        ("angee.storage.models.File", "home"),
         ("angee.tags.models.TagAssignment", "target"),
         ("angee.workflows.models.WorkflowRun", "subject"),
     ],
@@ -491,7 +491,7 @@ def test_declared_target_models_read_the_schema_target_relations(db: None) -> No
     assert Link.declared_target_model("projects.Task") is Link._meta.apps.get_model("projects", "Task")
     with pytest.raises(ValidationError, match="Link may target only: project, task"):
         Link.declared_target_model("knowledge.vault")
-    assert {"projects.task", "storage.drive", "mtidemo.mtiparent"} <= set(FileAttachment.declared_target_models())
+    assert {"projects.task", "storage.drive", "mtidemo.mtiparent"} <= set(File.declared_target_models())
 
 
 def test_the_effective_edge_index_is_read_once_per_schema_revision(db: None) -> None:
@@ -512,21 +512,19 @@ def test_record_edges_invert_the_declared_targets_into_resource_metadata(db: Non
 
     del db
     index = record_edges_by_target()
-    # A task is itself an edge: its subject may be another task.
     assert [edge._meta.label for edge in index[Task]] == [
         "integrate.RecordLink",
         "knowledge.RecordBinding",
         "messaging.ThreadAttachment",
         "projects.Link",
-        "projects.Task",
-        "storage.FileAttachment", "tags.TagAssignment",
+        "storage.File", "tags.TagAssignment",
     ]
-    assert FileAttachment.declares_target(MtiChild) and FileAttachment.declares_target(MtiChildProxy)
-    assert not FileAttachment.declares_target(File) and not RecordBinding.declares_target(RecordRefPlainTarget)
+    assert File.declares_target(MtiChild) and File.declares_target(MtiChildProxy)
+    assert not File.declares_target(File) and not RecordBinding.declares_target(RecordRefPlainTarget)
     schema = addon_schema(storage_schema.schemas, "public")
     resources = {item.model_label: item for item in schema.angee_resources}
     assert resources["storage.Drive"].record_edges == (
-        "integrate.RecordLink", "projects.ProjectBinding", "storage.FileAttachment",
+        "integrate.RecordLink", "projects.ProjectBinding", "storage.File",
     )
     # A file retains source conversations but keeps no chatter: the edge, not its chatter role.
     assert resources["storage.File"].record_edges == (

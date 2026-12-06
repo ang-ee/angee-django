@@ -14,7 +14,7 @@ from rebac import actor_context, system_context
 from angee.base.testing.queries import is_rebac_revision_read, statement_body, statement_startswith
 from angee.graphql.capabilities import held_permissions, permission_annotations
 from angee.graphql.deletion import DeletePreview
-from angee.proposals.testing.campaign import ProposalCampaign, as_actor
+from angee.proposals.testing.campaign import ProposalCampaign, as_actor, grant
 from angee.proposals.testing.campaign import campaign as campaign
 from angee.proposals.testing.campaign import campaign_schema as campaign_schema
 
@@ -129,11 +129,12 @@ def test_round_lists_use_one_application_select_and_constant_policy_and_roster_r
     for _ in range(50):
         round = c.round(roster_visibility="named")
         c.admit(round, "responder")
+        grant(round, "viewer", responder)
 
     def read(limit: int, actor: Any, roster: bool) -> list[Any]:
         rows = Round.objects.as_user(actor).order_by("pk")
         if roster:
-            rows = rows.annotate(**permission_annotations(Round, ("see_roster", "roster_status")))
+            rows = rows.annotate(**permission_annotations(Round, ("read",)))
             rows = rows.prefetch_related(Round.roster_prefetch())
         else:
             rows = rows.annotate(
@@ -143,8 +144,8 @@ def test_round_lists_use_one_application_select_and_constant_policy_and_roster_r
         result = list(rows[:limit])
         if roster:
             for row in result:
-                held = held_permissions(row, ("see_roster", "roster_status"))
-                entries = row.roster(permitted="see_roster" in held, status="roster_status" in held)
+                held = held_permissions(row, ("read",))
+                entries = row.roster(permitted="read" in held, status="read" in held)
                 assert [entry.user_id for entry in entries] == [responder.pk]
                 assert entries[0].track_status is None
         else:
@@ -194,7 +195,7 @@ def test_answer_audience_choices_match_the_locked_verb(campaign: ProposalCampaig
     with actor_context(responder):
         row = as_actor(answer, responder)
         row.set_visibility("responder")
-        assert row.allowed_visibility() == ["responder", "sealed"]
+        assert row.allowed_visibility() == ["round", "responder", "sealed"]
     with actor_context(manager):
         assert set(as_actor(answer, manager).allowed_visibility()) == {"round", "responder", "sealed"}
 

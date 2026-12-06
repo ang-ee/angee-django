@@ -528,7 +528,7 @@ class TagAssignment(HistoryMixin, AuditMixin, RecordRefMixin, AngeeDataModel, co
         null=True, blank=True, default=None, db_default=None, editable=False,
     )
     root = GenericForeignKey("root_content_type", "root_object_id")
-    """Dormant canonical binding; populate with ``rebac.generic_target(record).lookups(Model, "root")``."""
+    """The canonical tagged record owns the assignment's permission ladder."""
 
     record_ref_name = "target"
 
@@ -583,6 +583,9 @@ class TagAssignment(HistoryMixin, AuditMixin, RecordRefMixin, AngeeDataModel, co
             return
         edges = type(self).objects
         with transaction.atomic(using=kwargs.get("using")):
+            target = generic_target(self.target)
+            self.content_type, self.object_id = target.content_type, target.object_id
+            self.root_content_type, self.root_object_id = target.content_type, target.object_id
             edges.lock_record(self.content_type_id, self.object_id)
             category = edges.lock_tags([self.tag_id]).get(self.tag_id)
             super().save(*args, **kwargs)
