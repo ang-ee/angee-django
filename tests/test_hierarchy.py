@@ -233,9 +233,12 @@ def test_reparent_cascades_subtree_in_one_update() -> None:
         cascade = [
             query["sql"]
             for query in ctx.captured_queries
-            if statement_startswith(query["sql"].lstrip().upper(), "UPDATE") and "REPLACE" in query["sql"].upper()
+            if statement_startswith(query["sql"], f'UPDATE "{HierNode._meta.db_table}" SET ')
+            and '"path" =' in query["sql"].split(" WHERE ", 1)[0]
         ]
         assert len(cascade) == 1, "the whole subtree must cascade in exactly one UPDATE"
+        assert '"parent_id" = CASE' in cascade[0]
+        assert "SUBSTR" in cascade[0].upper()
 
         for node in nodes.values():
             node.refresh_from_db()
@@ -424,7 +427,7 @@ def test_refresh_from_db_resyncs_the_reparent_baseline() -> None:
         with CaptureQueriesContext(connection) as ctx:
             node.name = "B-renamed"
             node.save(update_fields=["name"])
-    cascades = [query["sql"] for query in ctx.captured_queries if "REPLACE" in query["sql"].upper()]
+    cascades = [query["sql"] for query in ctx.captured_queries if "SUBSTR" in query["sql"].upper()]
     assert cascades == []
 
 
@@ -446,7 +449,7 @@ def test_empty_path_materialization_never_cascades() -> None:
         with CaptureQueriesContext(connection) as ctx:
             stray.save()
         untouched = HierNode.objects.get(pk=nodes["A"].pk)
-    cascades = [query["sql"] for query in ctx.captured_queries if "REPLACE" in query["sql"].upper()]
+    cascades = [query["sql"] for query in ctx.captured_queries if "SUBSTR" in query["sql"].upper()]
     assert cascades == []
     assert stray.path == f"/{stray.pk:0{HierNode.path_segment_width}d}/"
     assert untouched.path == other_root_path
@@ -597,3 +600,18 @@ def test_saved_hierarchy_reparent_derives_paths_from_the_committed_parent(explic
         assert loaded.path == f"{moved.path}{loaded.pk:012d}/"
         assert child.path.startswith(loaded.path)
         assert loaded.name == "Row"
+
+
+@pytest.mark.django_db
+def test_reparent_to_unmaterialized_parent_keeps_the_root_delimiter() -> None:
+    with system_context(reason="test hierarchy empty parent"):
+        parent = HierNode.objects.create(name="Unmaterialized parent")
+        branch = HierNode.objects.create(name="Branch")
+        child = HierNode.objects.create(name="Child", parent=branch)
+        models.QuerySet.update(HierNode.objects.filter(pk=parent.pk), path="")
+        branch.parent = parent
+        branch.save(update_fields=["parent"])
+        branch.refresh_from_db()
+        child.refresh_from_db()
+    assert branch.path == f"/{branch.pk:0{HierNode.path_segment_width}d}/"
+    assert child.path == f"{branch.path}{child.pk:0{HierNode.path_segment_width}d}/"

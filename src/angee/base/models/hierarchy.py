@@ -12,8 +12,9 @@ from typing import TYPE_CHECKING, Any, ClassVar, Self, TypeVar, cast
 from django.core import checks
 from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db import NotSupportedError, connection, models, router, transaction
-from django.db.models import F, Value
-from django.db.models.functions import Cast, Replace
+from django.db.models import Case, F, Value, When
+from django.db.models.functions import Cast, Concat, Substr
+from rebac.managers import RebacQuerySet
 
 from angee.base.fields.ordering import FractionalRankField
 from angee.base.indexes import PatternOpsIndex
@@ -281,12 +282,13 @@ class HierarchyMixin(PersistenceMixin):
     :meth:`save` maintains the path: derived from the parent on create, and on
     reparent it rejects a cycle (a new parent inside the node's own subtree) and a
     parent in a different scope (any field the model names in
-    :attr:`hierarchy_scope_fields`), then rewrites the whole subtree's paths in one
-    bulk ``UPDATE``. It owns no REBAC of its own; path maintenance runs unscoped so
+    :attr:`hierarchy_scope_fields`), then writes the moved parent and the whole
+    subtree's paths in the same ``UPDATE``. It owns no REBAC of its own; path maintenance runs unscoped so
     a reparent reaches descendants the acting user cannot read.
     """
 
     _hierarchy_saved_parent_id: Any = models.DEFERRED
+    _hierarchy_move: tuple[models.QuerySet[Any], Any, models.Model] | None = None
 
     if TYPE_CHECKING:
         # The abstract self-FK has no PK type until its concrete model exists.
@@ -556,7 +558,7 @@ class HierarchyMixin(PersistenceMixin):
                         if self._hierarchy_needs_repath():
                             path = self.path
                             try:
-                                self._save_reparented(**kwargs)
+                                self._save_reparented(stored, **kwargs)
                                 self.validate_hierarchy_move()
                             except Exception:
                                 self.path = path
@@ -646,8 +648,8 @@ class HierarchyMixin(PersistenceMixin):
                     self._write_hierarchy_path(rows, new_path)
                 self.path = new_path
 
-    def _save_reparented(self, *args: Any, **kwargs: Any) -> None:
-        """Validate the move under lock in :meth:`save`'s transaction, then rewrite the subtree in one UPDATE."""
+    def _save_reparented(self, stored: models.Model, **kwargs: Any) -> None:
+        """Prepare one parent-and-subtree write, retaining Django's save lifecycle."""
 
         # A reparent is defined by the moved ``parent``, so persist it (and the
         # derived ``path``) even under a partial ``update_fields`` that named
@@ -656,11 +658,16 @@ class HierarchyMixin(PersistenceMixin):
         if update_fields is not None:
             kwargs["update_fields"] = set(update_fields) | {"parent", "path"}
         old_path = self._lock_moved_paths()
-        subtree = type(self).system_queryset(lock=("self",)).filter(path__startswith=old_path)
-        descendant_paths = []
-        if old_path:
-            # Evaluate SELECT FOR UPDATE before moving any descendant's path.
-            descendant_paths = list(subtree.order_by("pk").values_list("path", flat=True))
+        owner = self._hierarchy_column("path").model
+        subtree = owner.system_queryset(lock=("self",)).using(kwargs["using"]).filter(**{
+            self._hierarchy_column(name).attname: getattr(stored, self._hierarchy_column(name).attname)
+            for name in self.hierarchy_scope_fields
+        })
+        if isinstance(subtree, RebacQuerySet) and (reason := system_write_reason(self)) is not None:
+            subtree = subtree.sudo(reason=reason)
+        # Empty paths hold only their own row, never the whole table via LIKE '%'.
+        subtree = subtree.filter(path__startswith=old_path) if old_path else subtree.filter(pk=self.pk)
+        descendant_paths = list(subtree.order_by("pk").values_list("path", flat=True))
         parent = self._hierarchy_parent()
         self._reject_cycle(parent)
         self._reject_cross_scope_parent(parent)
@@ -670,25 +677,55 @@ class HierarchyMixin(PersistenceMixin):
                 len(new_path) + max(len(path) - len(old_path) for path in descendant_paths)
             )
         self.path = new_path
-        super().save_base(*args, **kwargs)
-        if old_path:
-            # One bulk UPDATE rewrites the old prefix on every row still
-            # under it (descendants only — the save above already repathed
-            # self) — never a per-row walk. The prefix is unique to this
-            # root-to-self chain, so a whole-string REPLACE only touches the
-            # head. An empty old path (an unmaterialized row) skips the
-            # cascade: it has nothing under it, and ``LIKE '%'`` would
-            # rewrite the whole table.
-            replacement = Replace(F("path"), Value(old_path), Value(new_path))
-            self._write_hierarchy_path(
-                subtree,
-                replacement,
+        replacement = Concat(Value(new_path), Substr("path", len(old_path) + 1)) if old_path else Value(new_path)
+        previous_move = self._hierarchy_move
+        self._hierarchy_move = (subtree, replacement, stored)
+        try:
+            super().save_base(**kwargs)
+        finally:
+            self._hierarchy_move = previous_move
+
+    def _do_update(
+        self, base_qs: models.QuerySet[Any], using: str, pk_val: Any,
+        values: Sequence[tuple[models.Field, Any, Any]], update_fields: Collection[str] | None,
+        forced_update: Any, returning_fields: Sequence[models.Field],
+    ) -> list[tuple[Any, ...]]:
+        """Combine Django's prepared row values and every subtree path in one statement.
+
+        Django still owns field pre_save, signals, save guards and returned values.
+        Only the path-owning table expands to the subtree; CASE keeps all other
+        columns (including timestamps and audit stamps) local to the moved row.
+        """
+
+        if self._hierarchy_move is None or base_qs.model is not self._hierarchy_column("path").model:
+            return super()._do_update(base_qs, using, pk_val, values, update_fields, forced_update, returning_fields)
+        subtree, replacement, stored = self._hierarchy_move
+        # A full save prepares unchanged columns too. Do not turn those into
+        # collection edits of fields whose owning verb closes bulk writes.
+        updates = {
+            field.attname: Case(
+                When(
+                    pk=pk_val,
+                    then=value if hasattr(value, "resolve_expression") else Value(value, output_field=field),
+                ),
+                default=F(field.attname), output_field=field,
             )
+            for field, _model, value in values
+            if field.name != "path" and (
+                hasattr(value, "resolve_expression") or value != getattr(stored, field.attname)
+            )
+        }
+        if not self._write_hierarchy_path(subtree, replacement, **updates):
+            return []
+        if returning_fields:
+            return list(base_qs.filter(pk=pk_val).values_list(*(field.attname for field in returning_fields)))
+        return [()]
 
     def _write_hierarchy_path(
         self,
         queryset: models.QuerySet[Any],
         path_value: Any,
+        **values: Any,
     ) -> int:
         """Rewrite the caller's system-scoped queryset inside its atomic block.
 
@@ -698,8 +735,8 @@ class HierarchyMixin(PersistenceMixin):
 
         if isinstance(queryset, HierarchyQuerySet):
             with _writing_hierarchy(queryset.model):
-                return queryset.owner_update(path=path_value)
-        return queryset.update(path=path_value)
+                return queryset.owner_update(path=path_value, **values)
+        return queryset.update(path=path_value, **values)
 
     def _lock_moved_paths(self) -> str:
         """Row-lock this node and its new parent, refreshing committed paths.
@@ -772,7 +809,7 @@ class HierarchyMixin(PersistenceMixin):
     def _hierarchy_path(self, parent: HierarchyMixin | None) -> str:
         """Return this node's derived path under ``parent`` (a root when ``None``)."""
 
-        prefix = parent.path if parent is not None else self.PATH_DELIMITER
+        prefix = (parent.path or self.PATH_DELIMITER) if parent is not None else self.PATH_DELIMITER
         path = prefix + f"{self.pk:0{self.path_segment_width}d}{self.PATH_DELIMITER}"
         self._validate_hierarchy_path_length(len(path))
         return path
