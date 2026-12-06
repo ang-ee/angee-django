@@ -7,7 +7,7 @@ from typing import TYPE_CHECKING, Any
 
 from django.apps import apps
 from django.contrib.auth import get_user_model
-from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.exceptions import ImproperlyConfigured, PermissionDenied, ValidationError
 from django.db import transaction
 from django.db.models import BooleanField, Exists, ExpressionWrapper, OuterRef, Q, Value
 from django.db.models.functions import Now
@@ -63,7 +63,7 @@ class DecisionQuerySet[T: Decision](AppendOnlyQuerySet[T], AngeeQuerySet[T]):
         if identity is None:
             return self.none()
         return self.with_actor(actor).with_action("write").open().filter(
-            Q(assignees=identity) | Q(assignees__isnull=True),
+            self.model.assignment_filter("", identity) | self.model.assignment_filter("__isnull", True),
         )
 
     def deciders(self) -> dict[Any, list[Any]]:
@@ -78,7 +78,7 @@ class DecisionQuerySet[T: Decision](AppendOnlyQuerySet[T], AngeeQuerySet[T]):
         """
 
         with system_context(reason="decisions.deciders"):
-            decisions = tuple(self.only("pk", "assigned_only").order_by("pk"))
+            decisions = tuple(self.only("pk", "kind", "assigned_only").order_by("pk"))
             addressed = {decision.pk: decision for decision in decisions if decision.assigned_only}
             holders = {
                 decision.pk: (
@@ -86,9 +86,10 @@ class DecisionQuerySet[T: Decision](AppendOnlyQuerySet[T], AngeeQuerySet[T]):
                 )
                 for decision in decisions
             }
-            names = self.model._base_manager.filter(pk__in=addressed, assignees__isnull=False)
-            for pk, person in names.values_list("pk", "assignees"):
-                holders[pk].add(person)
+            for field, scope in self.model.assignee_scopes().items():
+                names = self.model._base_manager.filter(scope, pk__in=addressed, **{field + "__isnull": False})
+                for pk, person in names.values_list("pk", field):
+                    holders[pk].add(person)
             people = _active_people(holders)
             for pk, decision in addressed.items():
                 people[pk] = [person for person in people[pk]
@@ -146,7 +147,7 @@ class DecisionQuerySet[T: Decision](AppendOnlyQuerySet[T], AngeeQuerySet[T]):
         rows = self.with_actor(person)
         if identity not in _active_people_among({identity}):
             return rows.none()
-        assigned = self.model._base_manager.filter(pk=OuterRef("pk"), assignees=identity)
+        assigned = self.model._base_manager.filter(self.model.assignment_filter("", identity), pk=OuterRef("pk"))
         return rows.with_action("write").open().filter(
             Q(assigned_only=False) | Q(Exists(assigned)),
             pk__in=self.model.objects.with_actor(person).values("pk"),
@@ -337,19 +338,36 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
         readable_records(references, tuple(users[identity] for identity in ids))
         targets = {generic_target(record) for record in request.records}
         with transaction.atomic():
+            prepared = self.model.prepare_request(request, actor=actor)
+            values = dict(
+                kind=request.kind,
+                requester=requester,
+                assigned_only=request.assigned_only,
+                proposal=request.proposal.model_dump(mode="json"),
+                context=request.context.model_dump(mode="json"),
+                due_at=request.due_at,
+                remind_after=request.remind_after,
+            )
+            concrete = {
+                name: field for field in self.model._meta.concrete_fields for name in (field.name, field.attname)
+            }
+            contributed = dict(self.model.__dict__.get("compose_contributed_field_origins", ()))
+            reserved = {concrete[name].attname for name in values}
+            supplied_fields: set[str] = set()
+            for name in prepared:
+                field = concrete.get(name)
+                if (field is None or field.name not in contributed
+                        or field.attname in reserved or field.attname in supplied_fields):
+                    raise ImproperlyConfigured(
+                        "Decision.prepare_request() may only supply distinct contributor-owned concrete fields: "
+                        f"{name!r}."
+                    )
+                supplied_fields.add(field.attname)
             with system_context(reason="decisions.ask"):
                 # Capture admission only after its immutable concern links exist.
                 with mute_changes():
-                    decision = self.create(
-                        kind=request.kind,
-                        requester=requester,
-                        assigned_only=request.assigned_only,
-                        proposal=request.proposal.model_dump(mode="json"),
-                        context=request.context.model_dump(mode="json"),
-                        due_at=request.due_at,
-                        remind_after=request.remind_after,
-                    )
-                decision.assignees.set(assignees)
+                    decision = self.create(**values, **prepared)
+                decision.assigned_people.set(assignees)
                 link = apps.get_model("decisions", "DecisionRecord")
                 link.objects.bulk_create(
                     [

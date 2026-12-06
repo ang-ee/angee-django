@@ -1,0 +1,11 @@
+// @rebac_package: decisioncontrib
+// @rebac_schema_revision: 1
+use typechecking
+
+definition decisions/decision {
+    relation review_scope: extcontrib/record // rebac:field=review_scope
+    relation review_assignee: auth/user // rebac:field=review_assignees
+
+    permission read = review_scope->read
+    permission write = review_assignee & review_scope->write
+}

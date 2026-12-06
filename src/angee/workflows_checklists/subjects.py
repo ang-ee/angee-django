@@ -127,7 +127,7 @@ class ChecklistRunSubject:
         readable = {
             question.pk: question for question in questions.filter(
                 pk__in={decision_id for keys in asked.values() for decision_id in keys.values()},
-            ).prefetch_related("assignees")
+            ).prefetch_related(*questions.model.assignee_scopes())
         }
         answerable = set(
             questions.with_action("write").open().filter(pk__in=readable).values_list("pk", flat=True),
@@ -137,7 +137,7 @@ class ChecklistRunSubject:
                 question = readable.get(decision_id)
                 waits[pk][key] = ChecklistWait() if question is None else ChecklistWait(
                     record=question,
-                    people=tuple(str(person) for person in question.assignees.all()),
+                    people=tuple(str(person) for person in question.assigned_people.all()),
                     mine=decision_id in answerable,
                 )
         return waits

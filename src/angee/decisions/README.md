@@ -11,10 +11,20 @@ Requests declare `kind`, saved `records`, `proposal`, and optional `assignees`,
 `requester`, `context`, `due_at` and `remind_after`. Assignees default to `()` and requester to `None`.
 When supplied, assignees must be active and at least one must be permitted to
 answer. Answers use the closed `write` permission. The interim policy derives
-question access from its stored root, owner and platform administrator; concern
-links are references and do not lend authority. Existing admission and assignment
+question access from its owner, assignees, requester, explicit grants and platform
+administrator; concern links are references and do not lend authority. Existing admission and assignment
 validation remains in the decision owner. Area packages must adapt producers
 that relied on the retired concern-based access scheme.
+
+A consumer may contribute assignment fields through `Decision.assignee_fields()`
+and admission values through `Decision.prepare_request()`; their contracts and
+declaration check live on [Decision](models.py). Preparation runs in the ask's
+transaction before its system scope, so contributor scope is retained before
+assignee eligibility is checked. `assigned_people` selects the retained relation
+by immutable kind; queries, evidence, replacement requests, timeline and the public
+GraphQL `assignees` projection use that same owner. Unclaimed kinds keep the
+framework's ordinary requester and assignee grants. The generic composed consumer
+in `tests/decisioncontrib` exercises these seams without a product dependency.
 
 An admitted question sends `decision_asked` inside the ask's transaction, after
 decisions' own system work: receivers hold only the caller's authority, a receiver

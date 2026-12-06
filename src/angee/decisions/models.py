@@ -1,13 +1,20 @@
 """One question, its immutable proposal, and its final verdict."""
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Self, cast
 
 from django.apps import apps
 from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.core.exceptions import ObjectDoesNotExist, PermissionDenied, ValidationError
+from django.core import checks
+from django.core.exceptions import (
+    FieldDoesNotExist,
+    ImproperlyConfigured,
+    ObjectDoesNotExist,
+    PermissionDenied,
+    ValidationError,
+)
 from django.db import models, transaction
 from django.db.models import F
 from django.db.models.functions import Now
@@ -101,6 +108,75 @@ class Decision(OwnerMixin, OptimisticLockMixin, AppendOnlyModel, AngeeDataModel,
     _reader_requesters = ReaderBatch("requester_names_for")
 
     @classmethod
+    def assignee_fields(cls) -> Mapping[str, tuple[str, ...]]:
+        """Additional user M2Ms and the distinct immutable question kinds each owns.
+
+        Contributors extend ``super().assignee_fields()``; kinds not claimed here
+        retain the framework's ``assignees`` relation and its ordinary grants.
+        """
+        return {}
+
+    @classmethod
+    def prepare_request(cls, request: DecisionRequest, *, actor: Any) -> dict[str, Any]:
+        """Validate contributor admission and return contributor-owned concrete create fields.
+
+        Runs inside admission's transaction, before its system scope. Refusal rolls
+        back the ask. Framework constructor values and assignment M2Ms are reserved.
+        """
+        return {}
+
+    @classmethod
+    def assignee_scopes(cls) -> dict[str, models.Q]:
+        """The disjoint kind scope of every assignment relation, including the default."""
+        seen: set[str] = set()
+        scopes: dict[str, models.Q] = {}
+        for name, kinds in cls.assignee_fields().items():
+            try:
+                field = cls._meta.get_field(name)
+            except FieldDoesNotExist as error:
+                raise ImproperlyConfigured(f"Unknown decision assignment field: {name!r}.") from error
+            if (
+                name == "assignees" or name in scopes
+                or not isinstance(kinds, tuple) or not kinds
+                or any(not isinstance(kind, str) or not kind.strip() for kind in kinds)
+                or len(set(kinds)) != len(kinds) or seen.intersection(kinds)
+                or not isinstance(field, models.ManyToManyField)
+                or field.related_model is not get_user_model()
+            ):
+                raise ImproperlyConfigured(
+                    "Decision assignment fields must name distinct nonempty kinds and user relations."
+                )
+            scopes[name] = models.Q(kind__in=kinds)
+            seen.update(kinds)
+        return {"assignees": ~models.Q(kind__in=sorted(seen)), **scopes}
+
+    @classmethod
+    def check(cls, **kwargs: Any) -> list[checks.CheckMessage]:
+        errors = super().check(**kwargs)
+        if not cls._meta.abstract:
+            try:
+                cls.assignee_scopes()
+            except ImproperlyConfigured as error:
+                errors.append(checks.Error(str(error), obj=cls, id="decisions.E004"))
+        return errors
+
+    @property
+    def assigned_people(self) -> Any:
+        """The retained assignment manager selected by this question's immutable kind."""
+        for name, kinds in self.assignee_fields().items():
+            if self.kind in kinds:
+                return getattr(self, name)
+        return self.assignees
+
+    @classmethod
+    def assignment_filter(cls, lookup: str, value: Any) -> models.Q:
+        """Apply a native user-relation lookup to each kind's assignment owner."""
+        condition = models.Q(pk__in=[])
+        for name, scope in cls.assignee_scopes().items():
+            condition |= scope & models.Q(**{name + lookup: value})
+        return condition
+
+    @classmethod
     def requester_querysets(cls) -> tuple[models.QuerySet, ...]:
         """Structural base-manager rows annotated with ``_decision_id``, in contribution order.
 
@@ -176,9 +252,12 @@ class Decision(OwnerMixin, OptimisticLockMixin, AppendOnlyModel, AngeeDataModel,
             decision_id=self.pk,
         ).values_list("content_type_id", "object_id")}
         people = {actor_user_id(to_subject_ref(person)) for person in request.assignees}
-        through = cast(Any, self.assignees.through)
+        manager = self.assigned_people
+        through = manager.through
         return asked == held and people == set(
-            through._base_manager.filter(decision_id=self.pk).values_list("user_id", flat=True),
+            through._base_manager.filter(**{manager.source_field_name: self.pk}).values_list(
+                manager.target_field_name, flat=True,
+            ),
         )
 
     @property
@@ -422,7 +501,9 @@ class Decision(OwnerMixin, OptimisticLockMixin, AppendOnlyModel, AngeeDataModel,
             return DecisionRequest(
                 kind=self.kind,
                 records=records,
-                assignees=tuple(self.assignees.order_by("pk")) if assignees is None else tuple(assignees),
+                assignees=tuple(self.assigned_people.all().system_context(
+                    reason="decisions.replacement_request",
+                ).order_by("pk")) if assignees is None else tuple(assignees),
                 assigned_only=self.assigned_only,
                 requester=self.requester,
                 proposal=DecisionProposal.model_validate(self.proposal),
@@ -627,7 +708,9 @@ class Decision(OwnerMixin, OptimisticLockMixin, AppendOnlyModel, AngeeDataModel,
             people = type(self).system_queryset().filter(pk=self.pk).deciders()[self.pk]
             assignees = (person.pk for person in people)
         else:
-            assignees = self.assignees.values_list("pk", flat=True)
+            assignees = self.assigned_people.all().system_context(
+                reason="decisions.answer_participants",
+            ).values_list("pk", flat=True)
         named = {pk for pk in (self.requester_id, *assignees) if pk is not None and pk != answering.pk}
         return (answering, *get_user_model().system_queryset().filter(pk__in=named, is_active=True).order_by("pk"))
 
