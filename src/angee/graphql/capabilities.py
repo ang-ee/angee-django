@@ -25,6 +25,11 @@ from angee.base.permissions import declared_rebac_definition, require_rebac_quer
 _ACTOR = "_angee_permission_actor"
 
 
+def _permission_key(model: type[models.Model], name: str) -> str:
+    """Keep a child's answer distinct from the same-named permission on its parent."""
+    return f"_angee_permission_{model._meta.label_lower}.{name}"
+
+
 def permission_annotations(model: type[models.Model], names: Iterable[str]) -> dict[str, Any]:
     """Batch named permission answers in the list query through native SQL scopes.
 
@@ -37,8 +42,7 @@ def permission_annotations(model: type[models.Model], names: Iterable[str]) -> d
     actor = current_actor()
     annotations: dict[str, Any] = {_ACTOR: models.Value(str(actor))}
     for name in names:
-        annotations[f"_angee_permission_{name}"] = _permission_annotation(model, name)
-        annotations[f"_angee_permission_owner_{name}"] = models.Value(model._meta.label_lower)
+        annotations[_permission_key(model, name)] = _permission_annotation(model, name)
     return annotations
 
 
@@ -62,8 +66,7 @@ def held_permissions(
     names = tuple(names)
     values = record.__dict__
     if values.get(_ACTOR) != str(actor) or any(
-        f"_angee_permission_{name}" not in values
-        or values.get(f"_angee_permission_owner_{name}", record._meta.label_lower) != owner._meta.label_lower
+        _permission_key(owner, name) not in values
         for name in names
     ):
         annotations = permission_annotations(owner, names)
@@ -72,7 +75,7 @@ def held_permissions(
             .filter(pk=record.pk).scoped().annotate(**annotations).values(*annotations).first()
             or {}
         )
-    return frozenset(name for name in names if values.get(f"_angee_permission_{name}"))
+    return frozenset(name for name in names if values.get(_permission_key(owner, name)))
 
 
 @cache
@@ -114,8 +117,7 @@ class PermissionsExtension(FieldExtension):
         django_field.store.annotate.update(
             {
                 _ACTOR: lambda info: models.Value(str(current_actor())),
-                **{f"_angee_permission_{name}": partial(_permission_annotation, model, name) for name in self.names},
-                **{f"_angee_permission_owner_{name}": models.Value(model._meta.label_lower) for name in self.names},
+                **{_permission_key(model, name): partial(_permission_annotation, model, name) for name in self.names},
             }
         )
 

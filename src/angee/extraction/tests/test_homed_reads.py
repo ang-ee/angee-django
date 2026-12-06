@@ -14,7 +14,8 @@ from pathlib import Path
 import pytest
 from django.apps import apps
 from django.core.exceptions import EmptyResultSet
-from django.db import models
+from django.db import connection, models
+from django.test.utils import CaptureQueriesContext
 from rebac import PermissionDenied, actor_context, generic_target, system_context, to_subject_ref
 from rebac.backends import backend
 from rebac.resources import model_resource_type
@@ -24,7 +25,7 @@ from angee.base.querysets import query_batch_size
 from angee.base.testing.permissions import grant_test_relation
 from angee.extraction.acquisition import PageCarrier
 from angee.extraction.testing.fixtures import evidence as evidence
-from angee.graphql.capabilities import permission_annotations
+from angee.graphql.capabilities import held_permissions, permission_annotations
 from angee.iam.testing import create_user
 from angee.projects.testing.fixtures import activity_catalog as activity_catalog
 from angee.storage.testing import drive as drive
@@ -177,10 +178,15 @@ def test_permission_projections_and_related_managers_use_homes(homes, reference_
         with actor_context(actor):
             for app, names in FAMILIES.items():
                 model = apps.get_model(app, names[0])
-                rows = model.objects.annotate(**permission_annotations(model, ("read", "write")))
+                annotations = permission_annotations(model, ("read", "write"))
+                rows = model.objects.annotate(**annotations)
                 for row in rows:
-                    assert row._angee_permission_read
-                    assert row._angee_permission_write == row.has_access("write")
+                    assert annotations.keys() <= vars(row).keys()
+                    with CaptureQueriesContext(connection) as queries:
+                        held = held_permissions(row, ("read", "write"))
+                    assert not queries, "Permission projections must reuse the batch's annotations."
+                    assert "read" in held
+                    assert ("write" in held) == row.has_access("write")
             root = type(roots[0])._base_manager.get(pk=roots[0].pk).with_actor(actor)
             assert root.tag_assignments.exists() == (actor != seats["nobody"])
 

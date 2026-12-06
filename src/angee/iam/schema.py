@@ -207,7 +207,7 @@ class UserType(AngeeNode):
 
         return _display_label(self, info)
 
-    @strawberry_django.field
+    @strawberry_django.field(only=["preferences"])
     def preferences(self) -> JSON:
         """Return the user's private UI preference object, empty where withheld."""
 
@@ -240,7 +240,7 @@ class CurrentUserType(AngeeNode):
 
         return user_label(cast(Any, self))
 
-    @strawberry_django.field
+    @strawberry_django.field(only=["preferences"])
     def preferences(self) -> JSON:
         """Return the current user's private UI preference object."""
 
@@ -518,7 +518,7 @@ class RebacRelationshipType:
 
         return str(cast(Any, self).resource_id)
 
-    @strawberry_django.field
+    @strawberry_django.field(only=["relation"])
     def relation(self) -> str:
         """Return the relationship name."""
 
@@ -536,13 +536,13 @@ class RebacRelationshipType:
 
         return str(cast(Any, self).subject_id)
 
-    @strawberry_django.field
+    @strawberry_django.field(only=["optional_subject_relation"])
     def subject_relation(self) -> str:
         """Return the optional subject-set relation."""
 
         return str(cast(Any, self).optional_subject_relation)
 
-    @strawberry_django.field
+    @strawberry_django.field(only=["caveat_name"])
     def caveat_name(self) -> str:
         """Return the relationship caveat name."""
 

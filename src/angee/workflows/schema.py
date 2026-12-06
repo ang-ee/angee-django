@@ -79,6 +79,9 @@ _RUN_POLICY_VERSION = WorkflowRun.policy_version_prefetch()
 # Load the explicit run queryset before its custom policy relation can load an implicit run.
 _STEP_POLICY_VERSION: list[str | Prefetch] = ["run", WorkflowRun.policy_version_prefetch("run__")]
 _RUN_LABEL = {"_workflow_name": F("version__workflow__name")}
+_REPROCESS_DETAIL_DESCRIPTION = (
+    "Per-record execution-plan projection for detail forms; costs queries for each selected step."
+)
 
 
 _GRAPH_STEP_RUNS = "_graph_step_runs"
@@ -97,6 +100,16 @@ def _graph_step_runs(info: strawberry.Info) -> Prefetch:
 def _run_graphs(info: strawberry.Info) -> Prefetch:
     """Read the listed runs' topologies once for the reader."""
     return WorkflowRun.graphs_prefetch(get_current_user(info))
+
+
+def _map_steps(info: strawberry.Info) -> Prefetch:
+    """Optimize the selected map items under the same reader as their parent list."""
+    rows = require_rebac_queryset(StepRun, actor=get_current_user(info))
+    return Prefetch(
+        "_map_steps",
+        queryset=optimize(rows, info, store=OptimizerStore.with_hints(only=["run_id", "node_key"])),
+        to_attr="_readable_map_steps",
+    )
 
 
 def _run_waits(info: strawberry.Info) -> Prefetch:
@@ -318,10 +331,10 @@ class StepRunType(AngeeNode):
         """Expose the note's small contract rather than untyped JSON."""
         return [StepNoteType(**note) for note in cast(Any, self).notes]
 
-    @strawberry_django.field(only=["node_key", "run_id"], prefetch_related=_STEP_POLICY_VERSION)
+    @strawberry_django.field(only=["node_key", "run_id"], prefetch_related=_map_steps)
     def map_steps(self, info: strawberry.Info) -> list[StepRunType]:
         """Map item execution stays beneath its authored parent in the timeline."""
-        return cast(Any, self).map_steps_for(get_current_user(info))
+        return prefetched(cast(Any, self), "_readable_map_steps", partial(_map_steps, info))
 
     @strawberry_django.field(
         only=["status", "waiting_kind", "node_key", "run_id"], prefetch_related=_STEP_POLICY_VERSION,
@@ -330,19 +343,28 @@ class StepRunType(AngeeNode):
         """Project the same model rule checked by the retry action."""
         return bool(cast(Any, self).can_retry(get_current_user(info)))
 
-    @strawberry_django.field(only=["status", "node_key", "run_id"], prefetch_related=_STEP_POLICY_VERSION)
+    @strawberry_django.field(
+        only=["status", "node_key", "run_id"], prefetch_related=_STEP_POLICY_VERSION,
+        description=_REPROCESS_DETAIL_DESCRIPTION,
+    )
     def can_reprocess_from(self, info: strawberry.Info) -> bool:
-        """Project the same model rule checked by the reprocess-from-step action."""
+        """Per-record action check for a detail form; queries execution policy for each step."""
         return bool(cast(Any, self).can_reprocess_from(get_current_user(info)))
 
-    @strawberry_django.field(only=["status", "node_key", "run_id"], prefetch_related=_STEP_POLICY_VERSION)
+    @strawberry_django.field(
+        only=["status", "node_key", "run_id"], prefetch_related=_STEP_POLICY_VERSION,
+        description=_REPROCESS_DETAIL_DESCRIPTION,
+    )
     def reprocess_reruns(self) -> list[str]:
-        """Name the steps a reprocess from this step runs again, for the confirmation."""
+        """Per-record execution-plan preview for a detail confirmation; queries each step's run."""
         return list(cast(Any, self).reprocess_reruns)
 
-    @strawberry_django.field(only=["status", "node_key", "run_id"], prefetch_related=_STEP_POLICY_VERSION)
+    @strawberry_django.field(
+        only=["status", "node_key", "run_id"], prefetch_related=_STEP_POLICY_VERSION,
+        description=_REPROCESS_DETAIL_DESCRIPTION,
+    )
     def reprocess_requires_duplicate_acknowledgement(self) -> bool:
-        """Project whether reprocessing from this step must accept a possible duplicate effect."""
+        """Per-record duplicate-effect check for a detail confirmation; queries each step's run."""
         return bool(cast(Any, self).reprocess_requires_duplicate_acknowledgement)
 
     @strawberry_django.field(

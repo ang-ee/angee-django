@@ -144,6 +144,22 @@ class _PolicyVersions(InstancePrefetch):
         return versions, lambda version: version.pk, lambda run: run.version_id
 
 
+class _MapSteps(InstancePrefetch):
+    """Read the selected parents' actor-scoped map items through their queryset owner."""
+
+    single = False
+
+    def related(self, instances: list[Any], queryset: models.QuerySet[Any]) -> tuple[Any, Any, Any]:
+        rows = queryset.none()
+        for step in instances:
+            rows |= queryset.for_map(step.run_id, step.node_key)
+        return (
+            rows.order_by("map_index", "pk"),
+            lambda row: (row.run_id, row.node_key),
+            lambda row: (row.run_id, row.node_key + MAP_BODY_SUFFIX),
+        )
+
+
 class _JSONArrayLength(models.Func):
     """Length of a JSON array; other JSON values have no admitted items."""
 
@@ -1278,6 +1294,8 @@ class StepRun(AngeeDataModel, concrete=True):
     def map_rows(self) -> Any:
         """Select this map's body rows; ordinary nodes have no matching items."""
         return self.run.step_runs.for_map(self.run_id, self.node_key)
+
+    _map_steps = _MapSteps()
 
     def map_steps_for(self, actor: Any) -> Any:
         """This map's item rows readable by ``actor``; an ordinary node has none and reads nothing."""

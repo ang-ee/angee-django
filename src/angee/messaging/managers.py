@@ -2789,7 +2789,7 @@ class MessageQuerySet[MessageT: Message](
         selects it after this one.
         """
 
-        return self.filter(self.inbox_q()).with_action("read")
+        return self.filter(self.inbox_q()).with_action("read").annotate(_chatter_absent=models.Value(True))
 
     @staticmethod
     def inbox_q(through: str = "") -> models.Q:
@@ -6225,19 +6225,26 @@ class MessageEdgeManager[MessageEdgeT: MessageEdge](ThreadBindingManager[Message
         unscoped read would hand out another account's message content.
         """
 
+        return self.for_messages([message])[message.pk]
+
+    def for_messages(self, messages: Sequence[Any], *, actor: Any = None) -> dict[Any, list[Any]]:
+        """Both directions for a page, with each endpoint in the actor's read scope."""
+
         message_model = apps.get_model("messaging", "Message")
+        by_id: dict[Any, list[Any]] = {message.pk: [] for message in messages}
+        source = self.with_actor(actor) if actor is not None else self.all()
+        readable = relation_read_queryset(message_model, source)
         edges = list(
-            self.filter(models.Q(src_id=message.pk) | models.Q(dst_id=message.pk))
-            .select_related("fragment", "src", "dst")
+            source.filter(models.Q(src_id__in=by_id) | models.Q(dst_id__in=by_id))
+            .filter(src_id__in=readable.values("pk"), dst_id__in=readable.values("pk"))
+            .select_related("fragment")
+            .prefetch_related(models.Prefetch("src", queryset=readable), models.Prefetch("dst", queryset=readable))
             .order_by("pk")
         )
-        other_ids = {edge.src_id for edge in edges} | {edge.dst_id for edge in edges}
-        other_ids.discard(message.pk)
-        readable: set[Any] = (
-            set(message_model.objects.filter(pk__in=other_ids).values_list("pk", flat=True)) if other_ids else set()
-        )
-        readable.add(message.pk)
-        return [edge for edge in edges if edge.src_id in readable and edge.dst_id in readable]
+        for edge in edges:
+            for key in {edge.src_id, edge.dst_id} & by_id.keys():
+                by_id[key].append(edge)
+        return by_id
 
     def relate(
         self,

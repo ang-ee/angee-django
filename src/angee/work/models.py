@@ -25,7 +25,7 @@ from django.db.models.expressions import Combinable
 from django.utils import timezone
 from django_choices_field import IntegerChoicesField
 from django_compose.models import Composable
-from rebac import PermissionDenied, current_actor, system_context
+from rebac import PermissionDenied, current_actor, system_context, to_subject_ref
 from rebac.actors import is_sudo
 from rebac.mixins import RebacModelBase
 
@@ -37,7 +37,7 @@ from angee.base.models.locks import ImmutableFieldsMixin, RowLockMixin, RowLockQ
 from angee.base.models.stages import Stage as StagePrimitive
 from angee.base.models.stages import StagedModelMixin
 from angee.base.models.transitions import StateTransitions, StateTransitionsMixin
-from angee.base.permissions import actor_user_id, instance_actor
+from angee.base.permissions import actor_user_id, instance_actor, reader_queryset
 from angee.base.querysets import AngeeQuerySet
 from angee.projects.models import Task as ProjectTask
 from angee.projects.models import TaskManager as ProjectTaskManager
@@ -1699,8 +1699,13 @@ class TaskWork(StagedModelMixin[Stage], StateTransitionsMixin, Composable, exten
 
         if self.queue_id is None or self.number is None:
             return None
-        queue = self.queue
-        return f"{queue.key}-{self.number}" if queue is not None else None
+        actor = instance_actor(self)
+        if actor is not None and vars(self).get("_work_queue_actor") == str(to_subject_ref(actor)):
+            key = self._work_queue_key
+        else:
+            queues = reader_queryset(type(self)._meta.get_field("queue").related_model, actor)
+            key = queues.filter(pk=self.queue_id).values_list("key", flat=True).first()
+        return f"{key}-{self.number}" if key is not None else None
 
     def validate_cycle_scope(self) -> None:
         """Reject a cycle outside the task's queue."""

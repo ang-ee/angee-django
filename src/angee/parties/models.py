@@ -400,12 +400,26 @@ class Party(
         never actor-scoped user data.
         """
 
+        if "_concrete_kind" in vars(self):
+            return RelationshipKind.PartyKind(self._concrete_kind) if self._concrete_kind else None
         for child_model in concrete_child_models(apps.get_model("parties", "Party")):
             if isinstance(self, child_model) or concrete_child(self, child_model) is not None:
                 for kind in (RelationshipKind.PartyKind.ORGANIZATION, RelationshipKind.PartyKind.PERSON):
                     if RelationshipKind.PartyKind(kind).model() is child_model:
                         return cast(RelationshipKind.PartyKind, kind)
         return None
+
+    @classmethod
+    def concrete_kind_expression(cls) -> models.Case:
+        """The same structural MTI identity as ``concrete_kind``, projected with the page."""
+
+        kinds = {kind.model(): kind for kind in RelationshipKind.PartyKind}
+        return models.Case(*(
+            models.When(
+                models.Exists(child._base_manager.filter(pk=models.OuterRef("pk"))), then=models.Value(kinds[child]),
+            )
+            for child in concrete_child_models(apps.get_model("parties", "Party")) if child in kinds
+        ), default=models.Value(None), output_field=models.CharField())
 
     @property
     def merge_common_scalar_fields(self) -> tuple[str, ...]:

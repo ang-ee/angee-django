@@ -27,7 +27,7 @@ from django.db.models import Count, Prefetch
 from django.utils.text import capfirst
 from django.utils.translation import gettext as _
 from django.views.decorators.debug import sensitive_variables
-from rebac import PermissionDenied, check_new, generic_target, system_context, to_subject_ref
+from rebac import PermissionDenied, check_new, current_actor, generic_target, system_context, to_subject_ref
 from rebac.resources import model_resource_type
 from strawberry import auto
 from strawberry.scalars import JSON
@@ -1424,11 +1424,14 @@ class BridgeSyncStatusMixin:
 
         return cast(int, cast(Any, self).open_failure_count)
 
-    @strawberry_django.field(name="is_syncing", only=["id"])
-    def is_syncing(self) -> bool:
+    @strawberry_django.field(
+        name="is_syncing", only=["id"],
+        prefetch_related=lambda info: Bridge.sync_locks_prefetch(current_actor()),
+    )
+    def is_syncing(self, info: strawberry.Info) -> bool:
         """Return whether a worker currently holds this bridge's live sync lock."""
 
-        return bool(cast(Any, self).is_syncing)
+        return cast(Any, self).is_syncing_for(current_actor())
 
     @strawberry_django.field(name="sync_stage", only=["id", "sync_stage", "sync_run_id"])
     def sync_stage(self) -> Bridge.SyncStage:
@@ -1640,6 +1643,14 @@ class SyncStreamType(AngeeNode):
         return cast(int, cast(Any, self).link_count)
 
 
+def _source_integrations(info: strawberry.Info) -> Prefetch:
+    actor = current_actor()
+    return Prefetch(
+        "stream__integration",
+        queryset=Integration.objects.with_actor(actor).prefetch_related(Integration.capabilities_prefetch(actor)),
+    )
+
+
 @strawberry_django.type(RecordLink)
 class RecordLinkType(AngeeNode):
     """Read-only identity, comparison bases and deletion evidence."""
@@ -1664,7 +1675,8 @@ class RecordLinkType(AngeeNode):
     updated_at: auto
 
     @strawberry_django.field(
-        only=["stream_id", "external_key", "parent__external_key"], select_related=["stream__integration", "parent"],
+        only=["stream_id", "external_key", "parent__external_key"], select_related=["parent"],
+        prefetch_related=[_source_integrations],
     )
     def source_url(self) -> str | None:
         """Return the selected connector's provider URL for this remote identity."""
@@ -1676,7 +1688,7 @@ class RecordLinkType(AngeeNode):
             "stream_id", "external_key", "source_payload", "metadata",
             "parent__external_key", "parent__source_payload", "parent__metadata",
         ],
-        select_related=["stream__integration", "parent"],
+        select_related=["parent"], prefetch_related=[_source_integrations],
     )
     def source_label(self) -> str:
         """Connector-owned human label, shared by record sources and failures."""

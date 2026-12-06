@@ -1423,12 +1423,17 @@ def row_annotations(
 
     A field that declares an ``annotate`` hint reads its value from the row the
     optimizer annotated; a row loaded without it (a mutation payload) is annotated
-    here through ``queryset`` filtered to its primary key, one query for every
-    missing name. A row ``queryset`` cannot see yields no value for those names.
+    here through ``queryset`` filtered to its primary key, one query for all
+    missing names. Values may be zero-argument factories: only missing values
+    build expressions, whose permission scopes can themselves issue SQL.
+    A row ``queryset`` cannot see yields no value for those names.
     """
 
     values = {name: vars(row)[name] for name in annotations if name in vars(row)}
-    missing = {name: expression for name, expression in annotations.items() if name not in values}
+    missing = {
+        name: expression() if callable(expression) else expression
+        for name, expression in annotations.items() if name not in values
+    }
     if missing:
         values.update(queryset.filter(pk=row.pk).annotate(**missing).values(*missing).first() or {})
     return values

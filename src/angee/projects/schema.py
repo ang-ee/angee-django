@@ -211,17 +211,20 @@ class ProjectResourceTargetInput:
 
 
 def selectable_project_milestones(root: Any, info: strawberry.Info) -> list["MilestoneType"]:
-    """Detail-only eligible phases; list ancestors are rejected before querying.
+    """Per-record eligible phases for a detail form; queries eligibility for each project.
 
     Resolve through a single-project field such as projects_by_pk. Contributor
     eligibility is row-specific and cannot be safely replaced by a broad prefetch.
     """
 
+    if any(isinstance(part, int) for part in info.path.as_list()):
+        raise GraphQLError(
+            "selectable_milestones is only available on single-project reads such as projects_by_pk.",
+            extensions={"code": "BAD_USER_INPUT"},
+        )
     actor = current_actor()
     if actor is None:
         return []
-    if any(isinstance(key, int) for key in info.path.as_list()):
-        raise GraphQLError("selectable_milestones is available only on a project detail selection.")
     return root.selectable_milestones().with_actor(actor)
 
 
@@ -264,6 +267,7 @@ def _due_status(root: Any) -> str | None:
 class ProjectSetupFields:
     """Project readiness and phase attention, shared by both schema projections."""
 
+    display_name: str = strawberry_django.field(resolver=AngeeNode.display_name, only=["title"])
     setup_state: ProjectSetupState = setup_state_field(Project)
     overdue_milestone_count: int = overdue_milestone_count_field(Project)
 
@@ -292,7 +296,9 @@ class ProjectType(ProjectSetupFields, AuthoredRefMixin, AngeeNode):
     owns_items: auto
     current_milestone: "MilestoneType | None" = actor_scoped_to_one("current_milestone")
 
-    selectable_milestones: list["MilestoneType"] = strawberry_django.field(resolver=selectable_project_milestones)
+    selectable_milestones: list["MilestoneType"] = strawberry_django.field(
+        resolver=selectable_project_milestones, description=selectable_project_milestones.__doc__,
+    )
 
     folder: FolderType | None = actor_scoped_to_one("folder")
     converted_from: "TaskType | None" = actor_scoped_to_one("converted_from")
@@ -330,7 +336,9 @@ class ConsoleProjectType(ProjectSetupFields, AuthoredRefMixin, TaggedNode, Angee
     owns_items: auto
     current_milestone: "MilestoneType | None" = actor_scoped_to_one("current_milestone")
 
-    selectable_milestones: list["MilestoneType"] = strawberry_django.field(resolver=selectable_project_milestones)
+    selectable_milestones: list["MilestoneType"] = strawberry_django.field(
+        resolver=selectable_project_milestones, description=selectable_project_milestones.__doc__,
+    )
 
     folder: FolderType | None = actor_scoped_to_one("folder")
     converted_from: "ConsoleTaskType | None" = actor_scoped_to_one("converted_from")
@@ -383,7 +391,9 @@ _TASK_ACTION_ANNOTATIONS = {
 def _task_annotations(row: Any, info: strawberry.Info, annotations: dict[str, Any]) -> dict[str, Any]:
     """The row's verb annotations: optimized on reads, read once for a mutation payload."""
 
-    return row_annotations(row, {name: make(info) for name, make in annotations.items()}, Task.system_queryset())
+    return row_annotations(
+        row, {name: partial(make, info) for name, make in annotations.items()}, Task.system_queryset(),
+    )
 
 
 @strawberry.type

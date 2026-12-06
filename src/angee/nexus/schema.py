@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
+from functools import partial
 from typing import Any, cast
 
 import strawberry
 import strawberry_django
 from django.apps import apps
+from django.db.models import Prefetch
 from rebac import current_actor
 from strawberry import auto
 
 from angee.base.permissions import actor_user_id
+from angee.base.prefetch import prefetched
 from angee.graphql.data.hasura import AngeeHasuraWriteBackend, hasura_model_resource, public_pk_decoder
 from angee.graphql.ids import require_instance_for_id
 from angee.graphql.node import AngeeNode
@@ -59,33 +62,47 @@ class CadenceType(AngeeNode):
     updated_at: auto
 
 
+def _viewer_ties(side: str, info: strawberry.Info) -> Prefetch:
+    user_id = _viewer_user_id()
+    viewer = Party.objects.identity_for_user_id(user_id) if user_id is not None else None
+    other = "b" if side == "a" else "a"
+    rows = Tie.objects.measurements()
+    rows = (
+        rows.with_actor(current_actor()).filter(**{f"party_{other}_id": viewer.pk})
+        if viewer is not None else rows.none()
+    )
+    return Prefetch(f"ties_as_{side}", queryset=rows, to_attr=f"_viewer_ties_{side}")
+
+
+def _viewer_cadences(info: strawberry.Info) -> Prefetch:
+    return Prefetch(
+        "cadences", queryset=Cadence.objects.with_actor(current_actor()).filter(user_id=_viewer_user_id()),
+        to_attr="_viewer_cadences",
+    )
+
+
 @strawberry_django.type(Party, name="PartyType", extend=True)
 class PartyNexusExtension:
-    """Contribute viewer-relative edge and cadence fields to every Party subtype."""
+    """Contribute viewer-relative edge and cadence fields to the Party projection."""
 
-    @strawberry_django.field(only=["id"])
-    def tie(self) -> TieType | None:
+    @strawberry_django.field(prefetch_related=[partial(_viewer_ties, side) for side in ("a", "b")])
+    def tie(self, info: strawberry.Info) -> TieType | None:
         """Return the edge between this party and the viewer's Person party."""
 
-        user_id = _viewer_user_id()
-        if user_id is None:
+        if _viewer_user_id() is None:
             return None
-        viewer = Party.objects.identity_for_user_id(user_id)
-        if viewer is None or viewer.pk == cast(Any, self).pk:
-            return None
-        return cast(TieType | None, Tie.objects.for_parties(viewer, cast(Any, self)))
+        for side in ("a", "b"):
+            rows = prefetched(cast(Any, self), f"_viewer_ties_{side}", partial(_viewer_ties, side, info))
+            if rows:
+                return rows[0]
+        return None
 
-    @strawberry_django.field(only=["id"])
-    def cadence(self) -> CadenceType | None:
+    @strawberry_django.field(prefetch_related=[_viewer_cadences])
+    def cadence(self, info: strawberry.Info) -> CadenceType | None:
         """Return the viewer's cadence row for this party."""
 
-        user_id = _viewer_user_id()
-        if user_id is None:
-            return None
-        return cast(
-            CadenceType | None,
-            Cadence.objects.filter(user_id=user_id, party_id=cast(Any, self).pk).first(),
-        )
+        rows = prefetched(cast(Any, self), "_viewer_cadences", partial(_viewer_cadences, info))
+        return rows[0] if rows else None
 
 
 @strawberry.type

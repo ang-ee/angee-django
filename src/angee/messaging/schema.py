@@ -138,12 +138,12 @@ class ChannelType(BridgeTypeMixin, AngeeNode):
     # The permission to send: the viewer may answer the channel's messages and send new ones on it.
     permissions = permissions_field((Channel.reply_permission,))
 
-    @strawberry_django.field
+    @strawberry_django.field(only=["backend_class", "subscription_state", "lifecycle", "sync_progress"])
     def pairing_state(self) -> PairingState | None:
         """Return the live bridge's actual pairing state, or null for poll channels."""
 
         try:
-            return cast(Any, self).pairing().state
+            return cast(Any, self).require_live_backend().pairing_state()
         except ValueError:
             return None
 
@@ -448,7 +448,9 @@ class MessageType(TrashedRefMixin, TaggedNode, AngeeNode):
 
         return cast(Any, self).title()
 
-    @strawberry.field
+    @strawberry_django.field(
+        prefetch_related=lambda info: Message.edges_prefetch(current_actor()),
+    )
     def edges(self) -> list["MessageEdgeType"]:
         """Return this message's cross-message edges, both directions.
 
@@ -459,7 +461,7 @@ class MessageType(TrashedRefMixin, TaggedNode, AngeeNode):
         channels by construction.
         """
 
-        return cast(list["MessageEdgeType"], MessageEdge.objects.for_message(cast(Any, self)))
+        return cast(Any, self).edges_for(current_actor())
 
     @strawberry_django.field(prefetch_related=["reactions__handle"])
     def reaction_groups(self, info: strawberry.Info) -> list[MessageReactionGroupType]:
@@ -473,11 +475,19 @@ class MessageType(TrashedRefMixin, TaggedNode, AngeeNode):
 
         return bool(MessageStar.objects.is_starred(self, user=_request_user(info)))
 
-    @strawberry.field
+    @strawberry_django.field(annotate={"_needaction": lambda info: (
+        models.Exists(Message.objects.with_actor(user).unread_for(user).filter(pk=models.OuterRef("pk")))
+        if (user := _request_user(info)) is not None else models.Value(False)
+    )})
     def needaction(self, info: strawberry.Info) -> bool:
         """Return whether this message sits past the current user's read receipt."""
 
-        return bool(ThreadFollower.objects.needaction_for_message(self, user=_request_user(info)))
+        user = _request_user(info)
+        if user is None:
+            return False
+        if "_needaction" in vars(self):
+            return bool(cast(Any, self)._needaction)
+        return bool(ThreadFollower.objects.needaction_for_message(self, user=user))
 
     @strawberry_django.field(
         only=["thread_id", "sender_id", "created_by_id", "message_type", "direction"],
@@ -621,19 +631,16 @@ class ThreadType(TaggedNode, AngeeNode):
     )
 
     @strawberry_django.field(
-        only=Thread.display_title_fields(),
-        select_related=["title"],
+        prefetch_related=lambda info: Thread.conversation_labels_prefetch(current_actor()),
         description=(
             "The thread title, else the people in the conversation for this viewer; empty when "
-            "neither is known. An untitled thread costs a few queries: select it on single "
-            "threads, never per row of a list."
+            "neither is known. Labels are read once per page under the viewer's access."
         ),
     )
     def conversation_label(self) -> str:
         """Resolve one thread's label through :meth:`ThreadQuerySet.conversation_labels`."""
 
-        thread = cast(Any, self)
-        return thread.display_title or Thread.objects.filter(pk=thread.pk).conversation_labels().get(thread.pk, "")
+        return cast(Any, self).conversation_label(current_actor())
 
     platform: auto
     modality: auto

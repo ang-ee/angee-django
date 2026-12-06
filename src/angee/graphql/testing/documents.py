@@ -69,21 +69,24 @@ def execute_schema(
     variables: dict[str, Any] | None = None,
     *,
     user: Any | None = None,
+    actor: Any | None = None,
     request: Any | None = None,
     session: bool = False,
 ) -> Any:
-    """Execute a GraphQL operation as the request's user.
+    """Execute a GraphQL operation as the given actor, defaulting to the request's user.
 
     The actor context wraps execution as ``rebac.middleware.ActorMiddleware``
     does for a served request; without a ``request``, ``graphql_request`` builds
-    one for ``user``, with a session when ``session`` asks for it.
+    one for ``user``, with a session when ``session`` asks for it. An explicit
+    ``actor`` keeps non-user callers distinct from their anonymous session user,
+    as MCP execution does.
     """
 
     # Django's auth models need the app registry; this module imports before it.
     from django.contrib.auth.models import AnonymousUser
 
     request = request or graphql_request(user or AnonymousUser(), session=session)
-    actor = getattr(request, "user", AnonymousUser())
+    actor = actor if actor is not None else getattr(request, "user", AnonymousUser())
     with actor_context(actor):
         return schema.execute_sync(
             query,
@@ -116,6 +119,7 @@ class GraphQLDocumentRead:
     statements: int
     sql_bytes: int
     repeated: int = 0
+    sql: tuple[str, ...] = field(default=(), repr=False)
 
     def assert_ceiling(self, *, statements: int, repeated: int | None = None) -> None:
         """Fail when the read exceeds its fixed statement ceiling, or its repeated-text ceiling when given.
@@ -140,8 +144,13 @@ def measure_graphql_document(
     variables: dict[str, Any],
     *,
     actor: Any,
+    user: Any | None = None,
 ) -> GraphQLDocumentRead:
-    """Execute ``document`` as ``actor`` and record the SQL Django captured."""
+    """Execute ``document`` as ``actor`` on a fresh request and capture its SQL.
+
+    ``user`` overrides the request's session identity, defaulting to ``actor``.
+    Non-user callers supply ``AnonymousUser()`` as MCP does.
+    """
 
     texts: list[str] = []
 
@@ -153,10 +162,12 @@ def measure_graphql_document(
         captures = [stack.enter_context(CaptureQueriesContext(connection)) for connection in connections.all()]
         for connection in connections.all():
             stack.enter_context(connection.execute_wrapper(record))
-        data = result_data(execute_schema(schema, document, variables, user=actor))
+        data = result_data(execute_schema(
+            schema, document, variables, user=user if user is not None else actor, actor=actor,
+        ))
     sizes = [len(query["sql"].encode("utf-8")) for capture in captures for query in capture]
     return GraphQLDocumentRead(
-        data=data, statements=len(sizes), sql_bytes=sum(sizes), repeated=len(texts) - len(set(texts))
+        data=data, statements=len(texts), sql_bytes=sum(sizes), repeated=len(texts) - len(set(texts)), sql=tuple(texts),
     )
 
 

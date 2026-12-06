@@ -58,7 +58,7 @@ from angee.base.permissions import (
     subject_reaches_user,
     user_subject_ref,
 )
-from angee.base.prefetch import prefetched
+from angee.base.prefetch import InstancePrefetch, prefetched
 from angee.base.querysets import ClosedUpdateQuerySet
 from angee.base.serialization import STRINGIFIED_JSON, canonical_json_sha256
 from angee.base.validators import validate_value
@@ -187,7 +187,7 @@ class RoundQuerySet[T: Round](_RoundRequesterWrites, AngeeHistoryQuerySet[T]):
 
     def active_for_project(self, project: Project) -> Self:
         """Select the newest live round targeting this project, its source task or track."""
-        targets = models.Q(project=project) | models.Q(proposals__track=project)
+        targets = models.Q(project_id=project.pk) | models.Q(proposals__track_id=project.pk)
         if project.converted_from_id is not None:
             targets |= models.Q(task_id=project.converted_from_id)
         return (
@@ -385,7 +385,7 @@ class NoteManager[T: Note](AngeeHistoryManager[T]):
         return row
 
 
-class Note(HistoryMixin, AngeeDataModel, concrete=True):
+class Note(HistoryMixin, AuditMixin, AngeeDataModel, concrete=True):
     """A round manager's sealed note; optional proposal and topic are references."""
 
     sqid_prefix = "pnt_"
@@ -2191,8 +2191,29 @@ class Proposal(
             raise ValidationError("A submitted proposal cannot carry a decision receipt.")
 
 
+class _ActiveProposalRounds(InstancePrefetch):
+    """Match each readable project to its newest readable round, including task and track targets.
+
+    Without a reader or a readable project, disclose no round even on an elevated list.
+    """
+
+    def related(self, instances: list[Any], queryset: models.QuerySet[Any]) -> tuple[Any, Any, Any]:
+        reader = self.reader(queryset)
+        if reader is None:
+            return queryset.none(), lambda row: row.pk, lambda row: None
+        project = type(instances[0])
+        target = project(pk=models.OuterRef("pk"), converted_from_id=models.OuterRef("converted_from_id"))
+        rounds = queryset.active_for_project(target).scoped().values("pk")[:1]
+        ids = dict(project.objects.with_actor(reader).filter(
+            pk__in=[row.pk for row in instances],
+        ).annotate(_active_round_id=models.Subquery(rounds)).values_list("pk", "_active_round_id"))
+        return queryset.filter(pk__in=set(ids.values()) - {None}), lambda row: row.pk, lambda row: ids.get(row.pk)
+
+
 class ProjectProposalAccess(Composable, extends="projects.Project"):
     """Grant proposal visibility from one Project without owning its policy."""
+
+    _active_proposal_round = _ActiveProposalRounds()
 
 
     def apply_setup(self, *, round: Mapping[str, Any] | None = None, **options: Any) -> None:

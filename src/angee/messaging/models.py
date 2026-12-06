@@ -68,8 +68,8 @@ from angee.base.models.ownership import OwnerMixin
 from angee.base.models.refs import RecordRefMixin
 from angee.base.models.rules import PersistenceRulesMixin, lock_binding_targets
 from angee.base.models.trash import TrashMixin
-from angee.base.permissions import require_rebac_queryset, user_subject_ref
-from angee.base.prefetch import prefetched, prefetched_objects
+from angee.base.permissions import reader_queryset, require_rebac_queryset, user_subject_ref
+from angee.base.prefetch import ReaderBatch, ReaderMemo, prefetched, prefetched_objects
 from angee.base.refs import RecordRef
 from angee.base.serialization import strip_null_bytes
 from angee.graphql.mixins import ChangeBroadcastMixin
@@ -495,6 +495,34 @@ class Thread(
     record merge folds the retired record's chatter into the survivor's, and
     ``same_as`` evidence folds one channel's copy of a conversation into another's.
     """
+
+    _conversation_labels = ReaderBatch("prepare_conversation_labels")
+    _label_answers = ReaderMemo("_messaging_conversation_labels")
+
+    @classmethod
+    def prepare_conversation_labels(cls, threads: Sequence[Thread], actor: Any) -> None:
+        """Read this page's labels through the same actor-scoped queryset as a detail."""
+
+        labels = cls.objects.with_actor(actor).filter(pk__in=[row.pk for row in threads]).conversation_labels()
+        for row in threads:
+            cls._label_answers.remember(row, "label", actor, labels.get(row.pk, ""))
+
+    @classmethod
+    def conversation_labels_prefetch(cls, actor: Any) -> models.Prefetch:
+        """Batch labels for the reader through Django's native prefetch protocol."""
+
+        return models.Prefetch(
+            "_conversation_labels", queryset=require_rebac_queryset(cls, actor=actor),
+            to_attr="_conversation_labels_read",
+        )
+
+    def conversation_label(self, actor: Any) -> str:
+        """The reader's conversation label, batched for a list or read for this row."""
+
+        remembered = self._label_answers.get(self, "label", actor)
+        if remembered is not None:
+            return remembered
+        return reader_queryset(type(self), actor).filter(pk=self.pk).conversation_labels().get(self.pk, "")
 
     homed_field = "home"
     homed_permissions = {
@@ -2035,6 +2063,33 @@ class Message(
             moderate_access or (post_access and actor_id is not None and self.created_by_id == actor_id)
         )
 
+    _edge_batch = ReaderBatch("prepare_edges")
+    _edge_answers = ReaderMemo("_messaging_edges")
+
+    @classmethod
+    def edges_prefetch(cls, actor: Any) -> models.Prefetch:
+        """Select the edge owner's reader batch for a message page."""
+
+        return models.Prefetch(
+            "_edge_batch", queryset=require_rebac_queryset(cls, actor=actor), to_attr="_read_edges",
+        )
+
+    @classmethod
+    def prepare_edges(cls, messages: Sequence[Message], actor: Any) -> None:
+        """Read both directions once and remember only actor-readable edges."""
+
+        edges = apps.get_model("messaging", "MessageEdge").objects.for_messages(messages, actor=actor)
+        for message in messages:
+            cls._edge_answers.remember(message, "edges", actor, edges[message.pk])
+
+    def edges_for(self, actor: Any) -> list[Any]:
+        """The page's edges for this actor, or the same scoped lookup for a standalone row."""
+
+        remembered = self._edge_answers.get(self, "edges", actor)
+        if remembered is not None:
+            return remembered
+        return apps.get_model("messaging", "MessageEdge").objects.for_messages([self], actor=actor)[self.pk]
+
     def can_edit(self, *, post_access: bool, moderate_access: bool, actor_id: Any) -> bool:
         """Return whether this actor may change this comment's content."""
 
@@ -2120,6 +2175,9 @@ class Message(
     def threaded_record_ref(self) -> RecordRef | None:
         """The chatter host's identity, without loading its document body."""
 
+        if self.__dict__.get("_chatter_absent"):
+            # MessageQuerySet.inbox's anti-join proves that the entire redirect group has no chatter attachment.
+            return None
         thread = self.thread
         if thread is None:
             return None

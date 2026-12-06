@@ -204,7 +204,10 @@ class MessageTemplateType(AngeeNode):
 
         return parent.overrides_default
 
-    @strawberry_django.field(only=["kind", "key", "language", "is_baseline"])
+    @strawberry_django.field(
+        only=["kind", "key", "language", "is_baseline"],
+        description="Per-record override admission for a detail form; evaluates create permission for each row.",
+    )
     def can_override(parent: strawberry.Parent[MessageTemplateModel]) -> bool:
         """Whether ``override_message_template`` admits the reader on this row: what the verb asks first.
 

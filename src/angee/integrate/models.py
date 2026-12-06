@@ -73,7 +73,14 @@ from angee.base.fields.implementation import ImplClassField
 from angee.base.fields.state import StateField
 from angee.base.fields.text import DiagnosticTextField
 from angee.base.lineage import concrete_child, concrete_child_accessor, concrete_child_models
-from angee.base.locks import LockKey, record_lock_key, task_lock, task_lock_is_held, task_locks_are_cross_process
+from angee.base.locks import (
+    LockKey,
+    record_lock_key,
+    task_lock,
+    task_lock_is_held,
+    task_locks_are_cross_process,
+    task_locks_held,
+)
 from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeDataModel, AngeeModel, record_display_label
 from angee.base.models.implementations import ImplDefaultsMixin
@@ -83,7 +90,8 @@ from angee.base.models.ownership import OwnerMixin, OwnerQuerySet
 from angee.base.models.refs import RecordRefMixin
 from angee.base.models.rules import system_write_reason
 from angee.base.models.transitions import StateTransitions, save_state, transition
-from angee.base.permissions import actor_user_id, instance_actor, require_save_allowed
+from angee.base.permissions import actor_user_id, instance_actor, require_rebac_queryset, require_save_allowed
+from angee.base.prefetch import ReaderBatch, ReaderMemo
 from angee.base.querysets import row_lock_queryset
 from angee.base.refs import generic_pointer_model, generic_pointer_target
 from angee.base.serialization import canonical_json, canonical_json_sha256, json_equal
@@ -3261,6 +3269,41 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
         self.refresh_from_db(fields=["credential"])
         return cast(Credential | None, self.credential)
 
+    _capabilities = ReaderBatch("prepare_capabilities")
+    _capability_answers = ReaderMemo("_integration_capabilities")
+
+    def capability_models(self) -> tuple[type[Integration], ...]:
+        """Candidate types in the same precedence used by detail and page reads."""
+
+        declared = self.declared_concrete_model()
+        if declared is not None and declared is not type(self) and issubclass(declared, type(self)):
+            return (declared,)
+        return type(self).concrete_child_models()
+
+    @classmethod
+    def prepare_capabilities(cls, integrations: Sequence[Integration], actor: Any) -> None:
+        """Read the concrete capability once per candidate type, through the reader."""
+
+        candidates = {row.pk: row.capability_models() for row in integrations}
+        models_to_read = {model for choices in candidates.values() for model in choices}
+        children = {
+            model: model.objects.with_actor(actor).filter(
+                pk__in=[pk for pk, choices in candidates.items() if model in choices],
+            ).in_bulk()
+            for model in sorted(models_to_read, key=lambda model: model._meta.label_lower)
+        }
+        for row in integrations:
+            child = next((children[model][row.pk] for model in candidates[row.pk] if row.pk in children[model]), row)
+            cls._capability_answers.remember(row, "capability", actor, child)
+
+    @classmethod
+    def capabilities_prefetch(cls, actor: Any) -> Prefetch:
+        """Prime only actor-readable capabilities; no integrity or elevated reads."""
+
+        return Prefetch(
+            "_capabilities", queryset=require_rebac_queryset(cls, actor=actor), to_attr="_capabilities_read",
+        )
+
     def concrete_capability(self) -> Self:
         """Return the installed concrete child row for this integration, or itself.
 
@@ -3274,11 +3317,10 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
             # An unsaved row (``IntegrationManager.build``) has no stored children to find.
             return self
         actor, unscoped = self.effective_actor(strict=True)
-        declared = self.declared_concrete_model()
-        if declared is not None and declared is not type(self) and issubclass(declared, type(self)):
-            child = self._concrete_child(declared, actor=actor, authorized=not unscoped)
-            return child if child is not None else self
-        for child_model in type(self).concrete_child_models():
+        remembered = self._capability_answers.get(self, "capability", actor)
+        if remembered is not None:
+            return remembered
+        for child_model in self.capability_models():
             child = self._concrete_child(child_model, actor=actor, authorized=not unscoped)
             if child is not None:
                 return child
@@ -4390,6 +4432,30 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
 
         return self.sync_is_locked()
 
+    _sync_locks = ReaderBatch("prepare_sync_locks")
+    _sync_lock_answers = ReaderMemo("_integration_sync_locks")
+
+    @classmethod
+    def prepare_sync_locks(cls, bridges: list[Any], actor: Any) -> None:
+        """Snapshot the listed bridges' sync locks once for this reader."""
+        keys = {bridge.pk: bridge.sync_lock_key() for bridge in bridges}
+        held = task_locks_held(keys.values())
+        for bridge in bridges:
+            cls._sync_lock_answers.remember(bridge, "held", actor, keys[bridge.pk] in held)
+
+    @staticmethod
+    def sync_locks_prefetch(actor: Any) -> models.Prefetch:
+        """Use the shared integration queryset to carry the batch reader."""
+        return models.Prefetch(
+            "_sync_locks", queryset=require_rebac_queryset(apps.get_model("integrate", "Integration"), actor=actor),
+            to_attr="_read_sync_locks",
+        )
+
+    def is_syncing_for(self, actor: Any) -> bool:
+        """Return the reader's page snapshot, or probe this bridge on a standalone read."""
+        answer = self._sync_lock_answers.get(self, "held", actor)
+        return self.is_syncing if answer is None else answer
+
     def live_account_lock_key(self, impl_key: str, external_id: str) -> LockKey:
         """Return the cross-worker lock for one backend-normalized account id."""
 
@@ -4490,8 +4556,8 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
             row.update_live_state(identity_key=identity_key, drop_identity=True, desired=desired)
         self.refresh_from_db()
 
-    def live_pairing(self, impl: Any) -> Any:
-        """Project pairing state from durable row facts and backend identity formatting."""
+    def live_pairing(self, impl: Any, *, include_duplicate: bool = True) -> PairingProjection:
+        """Project pairing from durable row facts; detail reads also resolve a duplicate account's row."""
 
         progress: Mapping[str, Any] = self.sync_progress if isinstance(self.sync_progress, Mapping) else {}
         details_value = progress.get("details")
@@ -4517,7 +4583,7 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
         else:
             state = PairingState.STARTING
         duplicate = None
-        if own_id and state is PairingState.DUPLICATE_ACCOUNT:
+        if include_duplicate and own_id and state is PairingState.DUPLICATE_ACCOUNT:
             duplicate = self.live_account_owners(
                 impl.key,
                 own_id,

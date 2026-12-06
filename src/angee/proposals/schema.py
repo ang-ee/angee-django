@@ -13,18 +13,21 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.db import models
 from rebac import current_actor
+from rebac.graphql.strawberry_django import optimize
 from strawberry import auto
 from strawberry.experimental.pydantic import input as pydantic_input
 from strawberry.scalars import JSON
 
 from angee.base.models.locks import StaleRevisionError
+from angee.base.permissions import require_rebac_queryset
+from angee.base.prefetch import prefetched
 from angee.graphql.actions import (
     ActionResult,
     action_guard,
     authorized_action_target,
     authorized_permission_target,
 )
-from angee.graphql.capabilities import held_permissions, permission_annotations, permissions_field
+from angee.graphql.capabilities import PermissionsExtension, held_permissions, permissions_field
 from angee.graphql.data.hasura import (
     AngeeHasuraWriteBackend,
     declared_hasura_resource_fields,
@@ -70,11 +73,6 @@ RoundOutcome = Round._meta.get_field("outcome").choices_enum
 strawberry.enum(cast(Any, RoundOutcome))
 for enum in (RoundOpeningPolicy, AnswerVisibility):
     strawberry.enum(cast(Any, enum))
-
-
-def _permission_annotation(model: Any, permission: str, info: strawberry.Info) -> Any:
-    del info
-    return permission_annotations(model, (permission,))[f"_angee_permission_{permission}"]
 
 
 def _user_id(value: Any | None) -> strawberry.ID | None:
@@ -177,13 +175,7 @@ class ProposalRoundType(AuthoredRefMixin, AngeeNode):
         return cast(Any, self)._can_admit
 
     @strawberry_django.field(
-        annotate={
-            "_angee_permission_actor": lambda info: permission_annotations(Round, ())["_angee_permission_actor"],
-            **{
-                f"_angee_permission_{name}": partial(_permission_annotation, Round, name)
-                for name in ("read",)
-            },
-        },
+        extensions=[PermissionsExtension(("read",))],
         prefetch_related=lambda info: Round.roster_prefetch(),
     )
     def roster(self) -> list[RoundRosterEntry]:
@@ -320,13 +312,7 @@ class ProposalType(ProposalFields):
 
     @strawberry_django.field(
         only=["responder_id"],
-        annotate={
-            "_angee_permission_actor": lambda info: permission_annotations(Proposal, ())["_angee_permission_actor"],
-            "_angee_permission_read": lambda info: permission_annotations(
-                Proposal,
-                ("read",),
-            )["_angee_permission_read"],
-        },
+        extensions=[PermissionsExtension(("read",))],
     )
     def responder(self) -> strawberry.ID | None:
         """Return the responder's public id."""
@@ -349,17 +335,25 @@ class ConsoleProposalType(ProposalFields):
     responder: UserType | None = actor_scoped_to_one("responder")
 
 
+def _active_proposal_round(info: strawberry.Info) -> models.Prefetch:
+    """Read the selected round fields once under the project's reader."""
+    return models.Prefetch(
+        "_active_proposal_round", queryset=optimize(require_rebac_queryset(Round, actor=current_actor()), info),
+        to_attr="_readable_active_proposal_round",
+    )
+
+
 @strawberry.type
 class ProjectAttentionFields:
     """Project summaries compose the question owner's recipient scopes."""
 
 
-    @strawberry_django.field(graphql_type=ProposalRoundType | None)
+    @strawberry_django.field(graphql_type=ProposalRoundType | None, prefetch_related=_active_proposal_round)
     @staticmethod
-    def active_proposal_round(parent: strawberry.Parent[ProjectModel]) -> models.QuerySet[RoundModel]:
-        """Leave native authorization and optimizer passes on the selected round queryset."""
+    def active_proposal_round(parent: strawberry.Parent[ProjectModel], info: strawberry.Info) -> RoundModel | None:
+        """Return the newest actor-readable round for this project's page."""
 
-        return Round.objects.active_for_project(parent)
+        return prefetched(parent, "_readable_active_proposal_round", partial(_active_proposal_round, info))
 
 
 @strawberry_django.type(Project, name="ProjectType", extend=True)
@@ -384,11 +378,7 @@ class ProposalAnswerType(AuthoredRefMixin, AngeeNode):
     visibility: auto
     shared_with_responders: auto
 
-    @strawberry_django.field(only=["visibility"], annotate={
-        "_angee_permission_actor": lambda info: permission_annotations(Answer, ())["_angee_permission_actor"],
-        **{f"_angee_permission_{name}": partial(_permission_annotation, Answer, name)
-           for name in ("manage",)},
-    })
+    @strawberry_django.field(only=["visibility"], extensions=[PermissionsExtension(("manage",))])
     def allowed_visibility(self) -> list[AnswerVisibility]:
         """Project the answer verb's permission-dependent choices."""
         held = held_permissions(cast(Any, self), ('manage',))

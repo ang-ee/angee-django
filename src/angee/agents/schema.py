@@ -17,7 +17,6 @@ import strawberry
 import strawberry_django
 from django.apps import apps
 from django.contrib.auth import get_user_model
-from django.core.exceptions import ObjectDoesNotExist
 from rebac import current_actor
 from strawberry import auto
 from strawberry.permission import BasePermission
@@ -104,14 +103,7 @@ class InferenceProviderType(IntegrationLabelMixin, IntegrationOAuthMixin, AngeeN
 class IntegrationInferenceProviderExtension:
     """Contributes the inference provider child onto integrate's IntegrationType."""
 
-    @strawberry_django.field(only=["id"])
-    def inference_provider(self) -> InferenceProviderType | None:
-        """Return this integration's inference provider child when present."""
-
-        try:
-            return cast(InferenceProviderType, cast(Any, self).inferenceprovider)
-        except ObjectDoesNotExist:
-            return None
+    inference_provider: InferenceProviderType | None = actor_scoped_to_one("inferenceprovider")
 
 
 @strawberry_django.type(InferenceModel)
