@@ -300,6 +300,30 @@ def test_record_ref_mixin_accepts_its_declared_generic_pointer() -> None:
     assert not [error for error in RecordRefCustomEdge.check() if error.id.startswith("angee.")]
 
 
+@pytest.mark.parametrize("name", ["target", "missing", "object_id"])
+@isolate_apps()
+def test_record_ref_mixin_selects_an_explicit_edge(name: str) -> None:
+    class TwoPointers(RecordRefMixin):
+        record_ref_name = name
+        content_type = models.ForeignKey(ContentType, on_delete=models.CASCADE)
+        object_id = models.PositiveBigIntegerField()
+        target = GenericForeignKey()
+        root_content_type = models.ForeignKey(ContentType, on_delete=models.PROTECT, related_name="+")
+        root_object_id = models.PositiveBigIntegerField()
+        root = GenericForeignKey("root_content_type", "root_object_id")
+
+        class Meta:
+            app_label = "auth"
+
+    errors = [error for error in TwoPointers.check() if error.id == "angee.E029"]
+    if name == "target":
+        assert errors == []
+        assert TwoPointers.record_ref_field() is TwoPointers._meta.get_field("target")
+    else:
+        assert len(errors) == 1
+        assert "must name a GenericForeignKey" in errors[0].msg
+
+
 @isolate_apps()
 def test_record_ref_mixin_rejects_unknown_target_delete_policy() -> None:
     """An edge must use one of Django's three supported target-delete policies."""

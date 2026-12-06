@@ -53,6 +53,7 @@ from angee.projects.testing.fixtures import activity_catalog as activity_catalog
 from angee.proposals.models import DriveProposalAccess, FileProposalAccess
 from angee.spaces.models import VaultSpace
 from angee.storage.models import Backend as AbstractStorageBackend
+from angee.storage.models import Blob as AbstractBlob
 from angee.storage.models import Drive as AbstractDrive
 from angee.storage.models import File as AbstractFile
 from angee.storage.models import FileAttachment as AbstractFileAttachment
@@ -381,6 +382,15 @@ class MimeType(AbstractMimeType):
         abstract = False
         app_label = "storage"
         db_table = "test_storage_mimetype"
+
+
+class Blob(AbstractBlob):
+    """Concrete byte identity for the source suite's file foreign key."""
+
+    class Meta(AbstractBlob.Meta):
+        abstract = False
+        app_label = "storage"
+        db_table = "test_storage_blob"
 
 
 class File(FileProposalAccess, AbstractFile):

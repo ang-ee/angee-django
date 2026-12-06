@@ -7,6 +7,8 @@ from copy import deepcopy
 from dataclasses import replace
 from typing import Any, ClassVar, Literal
 
+from django.contrib.contenttypes.fields import GenericForeignKey
+from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
 from django.db import models
 
@@ -58,12 +60,23 @@ class RetainedEvidence(AppendOnlyModel):
 class ExtractionLineage(RetainedEvidence, AngeeModel, concrete=True):
     """Private row locked while allocating a revision and advancing its head."""
 
+    root_content_type = models.ForeignKey(
+        ContentType, null=True, blank=True, default=None, db_default=None,
+        on_delete=models.PROTECT, related_name="+", editable=False,
+    )
+    root_object_id = models.PositiveBigIntegerField(
+        null=True, blank=True, default=None, db_default=None, editable=False,
+    )
+    root = GenericForeignKey("root_content_type", "root_object_id")
+    """Dormant canonical binding; populate with ``rebac.generic_target(record).lookups(Model, "root")``."""
+
     identity = models.CharField(max_length=64, unique=True, editable=False)
     head = models.ForeignKey("extraction.Extraction", null=True, on_delete=models.PROTECT, related_name="+")
     objects = EvidenceManager()
 
     class Meta:
         abstract = True
+        indexes = (models.Index(fields=("root_content_type", "root_object_id")),)
 
     def advance_head(self, extraction: Any) -> None:
         """Advance under the retention transaction after checking the lineage."""
@@ -73,8 +86,19 @@ class ExtractionLineage(RetainedEvidence, AngeeModel, concrete=True):
         self.head = extraction
 
 
+
 class Extraction(RetainedEvidence, AuditMixin, AngeeDataModel, concrete=True):
     """One immutable schema candidate and the evidence supporting its facts."""
+
+    root_content_type = models.ForeignKey(
+        ContentType, null=True, blank=True, default=None, db_default=None,
+        on_delete=models.PROTECT, related_name="+", editable=False,
+    )
+    root_object_id = models.PositiveBigIntegerField(
+        null=True, blank=True, default=None, db_default=None, editable=False,
+    )
+    root = GenericForeignKey("root_content_type", "root_object_id")
+    """Dormant canonical binding; populate with ``rebac.generic_target(record).lookups(Model, "root")``."""
 
     sqid_prefix = "ext_"
     rebac_grantable = {"viewer": "share"}
@@ -121,6 +145,7 @@ class Extraction(RetainedEvidence, AuditMixin, AngeeDataModel, concrete=True):
                 name="extraction_one_target",
             ),
         )
+        indexes = (models.Index(fields=("root_content_type", "root_object_id")),)
 
     @property
     def target(self) -> Any:
@@ -479,8 +504,21 @@ class Extraction(RetainedEvidence, AuditMixin, AngeeDataModel, concrete=True):
         return FactAuthority.SOURCE if self.claims.get(pointer) else FactAuthority.UNVERIFIED
 
 
+
 class ExtractionSource(DerivedFrom, concrete=True):
     """One derived-from source with retained position, digest and REBAC links."""
+
+    root_content_type = models.ForeignKey(
+        ContentType, null=True, blank=True, default=None, db_default=None,
+        on_delete=models.PROTECT, related_name="+", editable=False,
+    )
+    root_object_id = models.PositiveBigIntegerField(
+        null=True, blank=True, default=None, db_default=None, editable=False,
+    )
+    root = GenericForeignKey("root_content_type", "root_object_id")
+    """Dormant canonical binding; populate with ``rebac.generic_target(record).lookups(Model, "root")``."""
+
+    record_ref_name = "record"
 
     sqid_prefix = "exs_"
     extraction = models.ForeignKey("extraction.Extraction", on_delete=models.PROTECT, related_name="sources")
@@ -511,6 +549,7 @@ class ExtractionSource(DerivedFrom, concrete=True):
                 name="uniq_extraction_source_record",
             ),
         )
+        indexes = (models.Index(fields=("root_content_type", "root_object_id")),)
 
     @property
     def reference(self) -> SourceRef:
@@ -525,8 +564,19 @@ class ExtractionSource(DerivedFrom, concrete=True):
         )
 
 
+
 class ExtractionPage(RetainedEvidence, AngeeDataModel, concrete=True):
     """One ordered page's recognized content and safe provider metadata."""
+
+    root_content_type = models.ForeignKey(
+        ContentType, null=True, blank=True, default=None, db_default=None,
+        on_delete=models.PROTECT, related_name="+", editable=False,
+    )
+    root_object_id = models.PositiveBigIntegerField(
+        null=True, blank=True, default=None, db_default=None, editable=False,
+    )
+    root = GenericForeignKey("root_content_type", "root_object_id")
+    """Dormant canonical binding; populate with ``rebac.generic_target(record).lookups(Model, "root")``."""
 
     sqid_prefix = "exp_"
     extraction = models.ForeignKey("extraction.Extraction", on_delete=models.PROTECT, related_name="pages")
@@ -551,10 +601,22 @@ class ExtractionPage(RetainedEvidence, AngeeDataModel, concrete=True):
             models.UniqueConstraint(fields=("extraction", "position"), name="uniq_extraction_page_position"),
             models.UniqueConstraint(fields=("source", "source_page"), name="uniq_extraction_source_page"),
         )
+        indexes = (models.Index(fields=("root_content_type", "root_object_id")),)
+
 
 
 class ExtractionPart(RetainedEvidence, AngeeDataModel, concrete=True):
     """One immutable text or structured carrier supporting a candidate."""
+
+    root_content_type = models.ForeignKey(
+        ContentType, null=True, blank=True, default=None, db_default=None,
+        on_delete=models.PROTECT, related_name="+", editable=False,
+    )
+    root_object_id = models.PositiveBigIntegerField(
+        null=True, blank=True, default=None, db_default=None, editable=False,
+    )
+    root = GenericForeignKey("root_content_type", "root_object_id")
+    """Dormant canonical binding; populate with ``rebac.generic_target(record).lookups(Model, "root")``."""
 
     sqid_prefix = "exr_"
     extraction = models.ForeignKey("extraction.Extraction", on_delete=models.PROTECT, related_name="parts")
@@ -623,3 +685,5 @@ class ExtractionPart(RetainedEvidence, AngeeDataModel, concrete=True):
         constraints = (
             models.UniqueConstraint(fields=("extraction", "position"), name="uniq_extraction_part_position"),
         )
+        indexes = (models.Index(fields=("root_content_type", "root_object_id")),)
+

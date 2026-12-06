@@ -378,6 +378,51 @@ class _RosterProjection(TypedDict):
     _roster_track_status: str | None
 
 
+class Call(AngeeDataModel, concrete=True):
+    """The shared solicitation brief; an empty, unmapped table until the cutover.
+
+    TODO(R2): compose OwnerMixin when the call's owner/transfer policy lands;
+    its mandatory checks require that policy. Topics and chatter move then too.
+    """
+
+    sqid_prefix = "pcl_"
+    name = models.CharField(max_length=240, default="", db_default="", editable=False)
+    body = models.TextField(blank=True, default="", db_default="", editable=False)
+    team = models.ForeignKey(
+        "spaces.Group", null=True, blank=True, default=None, db_default=None,
+        on_delete=models.SET_NULL, related_name="+", editable=False,
+    )
+
+    class Meta:
+        abstract = True
+
+
+class Note(AngeeDataModel, concrete=True):
+    """Storage for a round manager's sealed note, inactive until its R2 policy lands.
+
+    No resource type, public surface or writer is installed in R1. In R2 every
+    access level requires the round's manage; proposal and topic are references.
+    """
+
+    sqid_prefix = "pnt_"
+    round = models.ForeignKey(
+        "proposals.Round", null=True, blank=True, default=None, db_default=None,
+        on_delete=models.PROTECT, related_name="+", editable=False,
+    )
+    proposal = models.ForeignKey(
+        "proposals.Proposal", null=True, blank=True, default=None, db_default=None,
+        on_delete=models.PROTECT, related_name="+", editable=False,
+    )
+    topic = models.ForeignKey(
+        "proposals.Topic", null=True, blank=True, default=None, db_default=None,
+        on_delete=models.PROTECT, related_name="+", editable=False,
+    )
+    body = models.TextField(blank=True, default="", db_default="", editable=False)
+
+    class Meta:
+        abstract = True
+
+
 class Round(
     HistoryMixin,
     OptimisticLockMixin,

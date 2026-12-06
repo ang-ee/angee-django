@@ -100,11 +100,16 @@ def _target_pks(model: type[models.Model], ids: set[Any]) -> set[Any]:
 
 
 class RecordRefMixin(RecordRefMergeContract):
-    """Project a row reference from the model's single declared generic foreign key.
+    """Project a row reference from the model's declared generic foreign key.
 
     Its collision declarations (``merge_identity``, ``merge_collapse``) are the
     pointing model's own, on :class:`~angee.base.models.merge_references.MergeContractMixin`.
+    A model with multiple pointers names its record edge with ``record_ref_name``;
+    otherwise its single generic foreign key is the edge.
     """
+
+    record_ref_name: ClassVar[str | None] = None
+    """The record edge when another generic pointer carries a different fact."""
 
     merge_policy: ClassVar[MergePolicy] = MergePolicy.BLOCK
     """What merging the referenced record does to this edge's rows; an edge that declares none blocks."""
@@ -152,11 +157,13 @@ class RecordRefMixin(RecordRefMergeContract):
         references = [field for field in cls._meta.private_fields if isinstance(field, GenericForeignKey)]
         try:
             reference = cls.record_ref_field()
-        except ImproperlyConfigured:
+        except ImproperlyConfigured as error:
             errors.append(
                 checks.Error(
-                    f"{cls._meta.label} must declare exactly one GenericForeignKey for RecordRefMixin; "
-                    f"found {len(references)}.",
+                    str(error) if cls.record_ref_name is not None else (
+                        f"{cls._meta.label} must declare exactly one GenericForeignKey for RecordRefMixin; "
+                        f"found {len(references)}."
+                    ),
                     obj=cls,
                     id="angee.E029",
                 )
@@ -219,6 +226,13 @@ class RecordRefMixin(RecordRefMergeContract):
         """Return the generic pointer that owns this model's record reference."""
 
         references = [field for field in cls._meta.private_fields if isinstance(field, GenericForeignKey)]
+        if cls.record_ref_name is not None:
+            for reference in references:
+                if reference.name == cls.record_ref_name:
+                    return reference
+            raise ImproperlyConfigured(
+                f"{cls._meta.label}.record_ref_name must name a GenericForeignKey; got {cls.record_ref_name!r}."
+            )
         if len(references) != 1:
             raise ImproperlyConfigured(f"{cls._meta.label} must declare exactly one GenericForeignKey.")
         return references[0]

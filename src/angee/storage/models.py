@@ -78,7 +78,7 @@ from angee.base.fields.implementation import ImplClassField
 from angee.base.fields.state import StateField
 from angee.base.identity import canonical_subject_ref, public_subject_ref
 from angee.base.models.audit import AuditMixin
-from angee.base.models.base import AngeeDataModel
+from angee.base.models.base import AngeeDataModel, AngeeModel
 from angee.base.models.hierarchy import HierarchyMixin, HierarchyQuerySet
 from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import ItemOwnershipMixin, OwnerMixin, OwnerQuerySet
@@ -355,6 +355,17 @@ class Drive(OwnerMixin, ItemOwnershipMixin, ArchiveMixin, AngeeDataModel, concre
     """
 
     rebac_grantable = {"editor": "share", "viewer": "share"}
+
+    class Visibility(models.TextChoices):
+        """Disclosure tiers, dormant until the policy cutover."""
+
+        PRIVATE = "private", "Private"
+        WORKSPACE = "workspace", "Workspace"
+        SIGNED_IN = "signed_in", "Signed in"
+
+    visibility = StateField(
+        choices_enum=Visibility, default=Visibility.PRIVATE, db_default=Visibility.PRIVATE, editable=False,
+    )
 
     sqid_prefix = "drv_"
     backend = models.ForeignKey(
@@ -1364,6 +1375,21 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
         return folder
 
 
+class Blob(AngeeModel, concrete=True):
+    """Physical byte identity reserved for the file occurrence split; R1 leaves this table empty.
+
+    File still owns byte storage and delivery until the cutover. ``storage_path``
+    keeps the existing file vocabulary for the backend's storage key.
+    """
+
+    content_hash = models.CharField(max_length=64, default="", db_default="", db_index=True, editable=False)
+    size_bytes = models.PositiveBigIntegerField(default=0, db_default=0, editable=False)
+    storage_path = models.CharField(max_length=2048, default="", db_default="", editable=False)
+
+    class Meta:
+        abstract = True
+
+
 class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, concrete=True):
     """A stored asset, deduplicated per drive by content hash.
 
@@ -1377,6 +1403,21 @@ class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, co
 
     rebac_grantable = {"viewer": "share"}
     owner_container = "drive"
+
+    home_content_type = models.ForeignKey(
+        ContentType, null=True, blank=True, default=None, db_default=None,
+        on_delete=models.PROTECT, related_name="+", editable=False,
+    )
+    home_object_id = models.PositiveBigIntegerField(
+        null=True, blank=True, default=None, db_default=None, editable=False,
+    )
+    home = GenericForeignKey("home_content_type", "home_object_id")
+    """Dormant canonical binding; populate with ``rebac.generic_target(record).lookups(Model, "home")``."""
+
+    blob = models.ForeignKey(
+        "storage.Blob", null=True, blank=True, default=None, db_default=None,
+        on_delete=models.PROTECT, related_name="files", editable=False,
+    )
 
     sqid_prefix = "fil_"
     drive = models.ForeignKey(
@@ -1434,7 +1475,10 @@ class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, co
                 name="uniq_storage_file_drive_content_hash",
             ),
         )
-        indexes = (models.Index(fields=("drive", "storage_path")),)
+        indexes = (
+            models.Index(fields=("home_content_type", "home_object_id")),
+            models.Index(fields=("drive", "storage_path")),
+        )
 
     def __str__(self) -> str:
         """Return the display title or original filename."""
@@ -1990,6 +2034,7 @@ class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, co
             raw=False,
             using=self._state.db,
         )
+
 
 
 class FileAttachmentQuerySet[AttachmentT: FileAttachment](AngeeHistoryQuerySet[AttachmentT]):

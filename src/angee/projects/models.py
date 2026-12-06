@@ -1836,6 +1836,47 @@ class ActivityType(AuditMixin, AngeeDataModel, concrete=True):
         return f"{kind.name} done: {title}"
 
 
+class Activity(AngeeDataModel, concrete=True):
+    """An action under a record, reserved for the cutover from record-bound tasks.
+
+    No resource type, public surface or producer is installed in R1. The
+    cutover owns the assignee's record-read precondition and state transitions.
+    """
+
+    class State(models.TextChoices):
+        """The activity's completion state."""
+
+        OPEN = "open", "Open"
+        DONE = "done", "Done"
+        DROPPED = "dropped", "Dropped"
+
+    sqid_prefix = "avt_"
+    root_content_type = models.ForeignKey(
+        ContentType, null=True, blank=True, default=None, db_default=None,
+        on_delete=models.PROTECT, related_name="+", editable=False,
+    )
+    root_object_id = models.PositiveBigIntegerField(
+        null=True, blank=True, default=None, db_default=None, editable=False,
+    )
+    root = GenericForeignKey("root_content_type", "root_object_id")
+    """Canonical record identity, assigned through ``rebac.generic_target``."""
+    title = models.CharField(max_length=240, default="", db_default="", editable=False)
+    assignee = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, default=None, db_default=None,
+        on_delete=models.SET_NULL, related_name="+", editable=False,
+    )
+    activity_type = models.ForeignKey(
+        "projects.ActivityType", to_field="key", null=True, blank=True, default=None, db_default=None,
+        on_delete=models.PROTECT, related_name="+", editable=False,
+    )
+    due_date = models.DateField(null=True, blank=True, default=None, db_default=None, editable=False)
+    state = StateField(choices_enum=State, default=State.OPEN, db_default=State.OPEN, editable=False)
+
+    class Meta:
+        abstract = True
+        indexes = (models.Index(fields=("root_content_type", "root_object_id")),)
+
+
 class Task(
     HierarchyMixin,
     MergeableMixin,

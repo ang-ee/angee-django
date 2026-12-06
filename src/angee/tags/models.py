@@ -520,6 +520,18 @@ class TagAssignment(HistoryMixin, AuditMixin, RecordRefMixin, AngeeDataModel, co
     history_revert_permission = "delete"
     merge_policy = MergePolicy.MOVE
     merge_identity = (("tag", "content_type", "object_id"),)
+    root_content_type = models.ForeignKey(
+        ContentType, null=True, blank=True, default=None, db_default=None,
+        on_delete=models.PROTECT, related_name="+", editable=False,
+    )
+    root_object_id = models.PositiveBigIntegerField(
+        null=True, blank=True, default=None, db_default=None, editable=False,
+    )
+    root = GenericForeignKey("root_content_type", "root_object_id")
+    """Dormant canonical binding; populate with ``rebac.generic_target(record).lookups(Model, "root")``."""
+
+    record_ref_name = "target"
+
     sqid_prefix = "tga_"
 
     tag = models.ForeignKey(
@@ -539,7 +551,10 @@ class TagAssignment(HistoryMixin, AuditMixin, RecordRefMixin, AngeeDataModel, co
         abstract = True
         ordering = ("-created_at", "sqid")
         rebac_resource_type = "tags/tag_assignment"
-        indexes = (models.Index(fields=("content_type", "object_id")),)
+        indexes = (
+            models.Index(fields=("root_content_type", "root_object_id")),
+            models.Index(fields=("content_type", "object_id")),
+        )
         constraints = (
             models.UniqueConstraint(
                 fields=("tag", "content_type", "object_id"),
@@ -630,6 +645,7 @@ class TagAssignment(HistoryMixin, AuditMixin, RecordRefMixin, AngeeDataModel, co
                 )
             )
         return errors
+
 
 
 class TaggedModel(InputExtensionsMixin):

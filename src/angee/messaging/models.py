@@ -515,6 +515,21 @@ class Thread(
         PRIVATE = "private", "Private"
         RESTRICTED = "restricted", "Restricted"
 
+    home_content_type = models.ForeignKey(
+        ContentType, null=True, blank=True, default=None, db_default=None,
+        on_delete=models.PROTECT, related_name="+", editable=False,
+    )
+    home_object_id = models.PositiveBigIntegerField(
+        null=True, blank=True, default=None, db_default=None, editable=False,
+    )
+    home = GenericForeignKey("home_content_type", "home_object_id")
+    """Dormant canonical binding; populate with ``rebac.generic_target(record).lookups(Model, "home")``."""
+
+    # TODO(WP2): attach persistence rule 4 to home_content_type_id/home_object_id.
+    # Home is immutable after initialization; only a frozen cutover may change it.
+    # A dependent naming a thread must lock it and require no home in R1;
+    # R2 admits a channel home, stored as integrate.Integration, as well.
+
     sqid_prefix = "thr_"
     channel = models.ForeignKey(
         "messaging.Channel",
@@ -574,6 +589,7 @@ class Thread(
                 name="ck_thread_channel_ownerless",
             ),
         )
+        indexes = (models.Index(fields=("home_content_type", "home_object_id")),)
 
     def __str__(self) -> str:
         """Return the thread title for Django displays."""
@@ -664,6 +680,7 @@ class Thread(
         )
 
 
+
 class ThreadAttachment(HistoryMixin, AuditMixin, RecordRefMixin, AngeeDataModel, concrete=True):
     """Polymorphic edge attaching one chatter thread to one model row."""
 
@@ -689,6 +706,18 @@ class ThreadAttachment(HistoryMixin, AuditMixin, RecordRefMixin, AngeeDataModel,
         """Run messaging's retained-state cleanup for a deleted attachment target."""
 
         cls.objects.teardown_for_target(target)
+
+    root_content_type = models.ForeignKey(
+        ContentType, null=True, blank=True, default=None, db_default=None,
+        on_delete=models.PROTECT, related_name="+", editable=False,
+    )
+    root_object_id = models.PositiveBigIntegerField(
+        null=True, blank=True, default=None, db_default=None, editable=False,
+    )
+    root = GenericForeignKey("root_content_type", "root_object_id")
+    """Dormant canonical binding; populate with ``rebac.generic_target(record).lookups(Model, "root")``."""
+
+    record_ref_name = "target"
 
     sqid_prefix = "tha_"
     thread = models.ForeignKey(
@@ -723,7 +752,9 @@ class ThreadAttachment(HistoryMixin, AuditMixin, RecordRefMixin, AngeeDataModel,
                 name="uq_thread_attachment_source_edge",
             ),
         )
-        indexes = (models.Index(fields=("content_type", "object_id", "role")),)
+        indexes = (
+            models.Index(fields=("root_content_type", "root_object_id")),
+            models.Index(fields=("content_type", "object_id", "role")),)
 
     def __str__(self) -> str:
         """Return a readable attachment label."""
@@ -754,6 +785,7 @@ class ThreadAttachment(HistoryMixin, AuditMixin, RecordRefMixin, AngeeDataModel,
         if related.exists():
             reference.move(related, survivor=survivor)
         return None
+
 
 
 class FileSourceThreads(Composable, extends="storage.File"):
@@ -788,6 +820,16 @@ class ThreadFollower(AuditMixin, HistoryMixin, AngeeDataModel, concrete=True):
     NotificationPolicy = NotificationPolicy
 
     history = ModelHistory(inherit=True, excluded_fields=("last_read_message",))
+    root_content_type = models.ForeignKey(
+        ContentType, null=True, blank=True, default=None, db_default=None,
+        on_delete=models.PROTECT, related_name="+", editable=False,
+    )
+    root_object_id = models.PositiveBigIntegerField(
+        null=True, blank=True, default=None, db_default=None, editable=False,
+    )
+    root = GenericForeignKey("root_content_type", "root_object_id")
+    """Dormant canonical binding; populate with ``rebac.generic_target(record).lookups(Model, "root")``."""
+
     sqid_prefix = "tfl_"
     thread = models.ForeignKey(
         "messaging.Thread",
@@ -833,6 +875,7 @@ class ThreadFollower(AuditMixin, HistoryMixin, AngeeDataModel, concrete=True):
             ),
         )
         indexes = (
+            models.Index(fields=("root_content_type", "root_object_id")),
             # (thread, party) rides the unique constraint's btree; back the
             # "my followed threads" sweep from the party side.
             models.Index(fields=("party", "thread"), name="ix_follower_party_thread"),
@@ -851,6 +894,7 @@ class ThreadFollower(AuditMixin, HistoryMixin, AngeeDataModel, concrete=True):
             notification_policy=NotificationPolicy(self.notification_policy),
             subtype_keys=tuple(self.subtype_keys or ()),
         )
+
 
 
 class MessageSubtype(AuditMixin, AngeeDataModel, concrete=True):
@@ -1090,6 +1134,16 @@ class Message(
         EMAIL = "email", "Email"
         CHAT = "chat", "Chat"
         NOTIFICATION = "notification", "Notification"
+
+    root_content_type = models.ForeignKey(
+        ContentType, null=True, blank=True, default=None, db_default=None,
+        on_delete=models.PROTECT, related_name="+", editable=False,
+    )
+    root_object_id = models.PositiveBigIntegerField(
+        null=True, blank=True, default=None, db_default=None, editable=False,
+    )
+    root = GenericForeignKey("root_content_type", "root_object_id")
+    """Dormant canonical binding; populate with ``rebac.generic_target(record).lookups(Model, "root")``."""
 
     sqid_prefix = "msg_"
     thread = models.ForeignKey(
@@ -1430,6 +1484,7 @@ class Message(
             ),
         )
         indexes = (
+            models.Index(fields=("root_content_type", "root_object_id")),
             models.Index(
                 fields=("delivery_admission_kind", "-id"),
                 condition=~models.Q(delivery_admission_kind=DeliveryAdmission.key),
@@ -2015,6 +2070,7 @@ class Message(
         return thread is None or not thread.is_record_attached()
 
 
+
 _MESSAGE_POINTER = "_inbox_message_pointer"
 """Where a notification's narrow message context lands, through ``ThreadNotification.message_pointers_prefetch``."""
 
@@ -2219,6 +2275,16 @@ class Part(AuditMixin, AngeeDataModel, concrete=True):
         SIGNATURE = "signature", "Signature"
         HEADER = "header", "Header"
 
+    root_content_type = models.ForeignKey(
+        ContentType, null=True, blank=True, default=None, db_default=None,
+        on_delete=models.PROTECT, related_name="+", editable=False,
+    )
+    root_object_id = models.PositiveBigIntegerField(
+        null=True, blank=True, default=None, db_default=None, editable=False,
+    )
+    root = GenericForeignKey("root_content_type", "root_object_id")
+    """Dormant canonical binding; populate with ``rebac.generic_target(record).lookups(Model, "root")``."""
+
     sqid_prefix = "prt_"
     message = models.ForeignKey(
         "messaging.Message",
@@ -2270,6 +2336,7 @@ class Part(AuditMixin, AngeeDataModel, concrete=True):
                 name="uq_part_message_title",
             ),
         )
+        indexes = (models.Index(fields=("root_content_type", "root_object_id")),)
 
     def save(self, *args: Any, **kwargs: Any) -> None:
         if self._state.adding and self.file_id is None and is_new_message_content(self.message_id):
@@ -2303,6 +2370,7 @@ class Part(AuditMixin, AngeeDataModel, concrete=True):
         return f"{self.type} ({self.role})"
 
 
+
 class MessageEdge(AuditMixin, AngeeDataModel, concrete=True):
     """One typed cross-message relation — the unified quote/reference graph.
 
@@ -2327,6 +2395,16 @@ class MessageEdge(AuditMixin, AngeeDataModel, concrete=True):
         MENTION = "mention", "Mention"
         CROSSPOST = "crosspost", "Crosspost"
         FORWARD = "forward", "Forward"
+
+    root_content_type = models.ForeignKey(
+        ContentType, null=True, blank=True, default=None, db_default=None,
+        on_delete=models.PROTECT, related_name="+", editable=False,
+    )
+    root_object_id = models.PositiveBigIntegerField(
+        null=True, blank=True, default=None, db_default=None, editable=False,
+    )
+    root = GenericForeignKey("root_content_type", "root_object_id")
+    """Dormant canonical binding; populate with ``rebac.generic_target(record).lookups(Model, "root")``."""
 
     sqid_prefix = "mge_"
     src = models.ForeignKey(
@@ -2363,6 +2441,7 @@ class MessageEdge(AuditMixin, AngeeDataModel, concrete=True):
             ),
         )
         indexes = (
+            models.Index(fields=("root_content_type", "root_object_id")),
             models.Index(fields=("src", "dst")),
             models.Index(fields=("dst", "src")),
         )
@@ -2371,6 +2450,7 @@ class MessageEdge(AuditMixin, AngeeDataModel, concrete=True):
         """Return a readable edge description for Django displays."""
 
         return f"{self.src_id} -{self.kind}-> {self.dst_id}"
+
 
 
 class Recipient(AuditMixin, AngeeDataModel, concrete=True):
@@ -2396,6 +2476,16 @@ class Recipient(AuditMixin, AngeeDataModel, concrete=True):
         TO = "to", "To"
         CC = "cc", "Cc"
         BCC = "bcc", "Bcc"
+
+    root_content_type = models.ForeignKey(
+        ContentType, null=True, blank=True, default=None, db_default=None,
+        on_delete=models.PROTECT, related_name="+", editable=False,
+    )
+    root_object_id = models.PositiveBigIntegerField(
+        null=True, blank=True, default=None, db_default=None, editable=False,
+    )
+    root = GenericForeignKey("root_content_type", "root_object_id")
+    """Dormant canonical binding; populate with ``rebac.generic_target(record).lookups(Model, "root")``."""
 
     sqid_prefix = "rcp_"
     thread = models.ForeignKey(
@@ -2448,6 +2538,7 @@ class Recipient(AuditMixin, AngeeDataModel, concrete=True):
                 name="uq_recipient_message_handle_role_address",
             ),
         )
+        indexes = (models.Index(fields=("root_content_type", "root_object_id")),)
 
     def __str__(self) -> str:
         """Return a readable recipient label for Django displays."""
@@ -2531,6 +2622,7 @@ class Recipient(AuditMixin, AngeeDataModel, concrete=True):
         super().save(*args, **kwargs)
 
 
+
 class Reaction(AuditMixin, HistoryMixin, AngeeDataModel, concrete=True):
     """One attributed reaction to a message, keyed by the reactor's parties ``Handle``.
 
@@ -2552,6 +2644,16 @@ class Reaction(AuditMixin, HistoryMixin, AngeeDataModel, concrete=True):
     """
 
     merge_identity = (("message", "handle", "reaction"),)
+
+    root_content_type = models.ForeignKey(
+        ContentType, null=True, blank=True, default=None, db_default=None,
+        on_delete=models.PROTECT, related_name="+", editable=False,
+    )
+    root_object_id = models.PositiveBigIntegerField(
+        null=True, blank=True, default=None, db_default=None, editable=False,
+    )
+    root = GenericForeignKey("root_content_type", "root_object_id")
+    """Dormant canonical binding; populate with ``rebac.generic_target(record).lookups(Model, "root")``."""
 
     sqid_prefix = "rxn_"
     message = models.ForeignKey(
@@ -2582,6 +2684,7 @@ class Reaction(AuditMixin, HistoryMixin, AngeeDataModel, concrete=True):
                 name="uq_reaction_message_handle_reaction",
             ),
         )
+        indexes = (models.Index(fields=("root_content_type", "root_object_id")),)
 
     def __str__(self) -> str:
         """Return the reaction for Django displays."""
@@ -2607,6 +2710,7 @@ class Reaction(AuditMixin, HistoryMixin, AngeeDataModel, concrete=True):
         if max_length is not None and len(cleaned) > max_length:
             raise ValueError("Reaction is too long.")
         return cleaned
+
 
 
 class MessageStar(AuditMixin, AngeeDataModel, concrete=True):

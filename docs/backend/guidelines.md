@@ -1892,7 +1892,7 @@ retains its native routing contract.
   pipeline, preserving widgets, the demo-tier guard, and caller authorization
   before updating existing targets and on unchanged replays. It does not import
   other rows or prerequisite targets.
-  A `RecordRefMixin` import column uses the model's single `GenericForeignKey`
+  A `RecordRefMixin` import column uses the model's declared `GenericForeignKey`
   name; that field also owns the content-type and object-id backing column names.
   Other relation columns name rows by `<addon>.<xref>` (a list or
   comma-separated string for many-to-many). Content types are never ledger rows,
@@ -2314,7 +2314,10 @@ stay usable independently of a write transaction. See
 
 [`RecordRefMixin`](../../src/angee/base/models/refs.py)
 owns the generic pointer's model contract, accepted targets, merge policy and
-deletion policy. [`angee.base.refs`](../../src/angee/base/refs.py) owns the underlying pointer
+deletion policy. A model with multiple generic pointers names its record edge
+with `record_ref_name`; other pointers retain their own meaning and do not
+replace that edge's projection or deletion policy.
+[`angee.base.refs`](../../src/angee/base/refs.py) owns the underlying pointer
 identities and public reference values. Its public projection uses the minimal
 [`model identity contract`](../../src/angee/base/models/identity.py), without
 importing the composed model toolkit.
