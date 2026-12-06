@@ -137,7 +137,7 @@ def test_reconcile_prunes_old_iam_company_rows_after_schema_removal(
             RelationshipTuple(
                 resource=ObjectRef("iam/company", "old-company"),
                 relation="direct_member",
-                subject=SubjectRef.of("auth/user", "old-member"),
+                subject=SubjectRef.of("auth/user", "101"),
             )
         ]
     )
@@ -147,7 +147,7 @@ def test_reconcile_prunes_old_iam_company_rows_after_schema_removal(
         resource_id="old-company",
         relation="direct_member",
         subject_type="auth/user",
-        subject_id="old-member",
+        subject_id="101",
     )
     assert old_direct_member.exists()
 

@@ -81,8 +81,8 @@ def test_native_aggregates_scope_each_logical_row_once() -> None:
                     )
                 ]
             ).build("public")
-            alice = SubjectRef.of("auth/user", "alice")
-            bob = SubjectRef.of("auth/user", "bob")
+            alice = SubjectRef.of("auth/user", "101")
+            bob = SubjectRef.of("auth/user", "102")
             with system_context(reason="test.aggregate.scope.seed"):
                 first = ScopedAggregateRecord.objects.create(name="first", amount=5, bucket="a")
                 second = ScopedAggregateRecord.objects.create(name="second", amount=10, bucket="b")

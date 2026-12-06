@@ -25,6 +25,7 @@ from rebac.testing import assert_decisions
 
 from angee.base.build import extension_source_map
 from angee.base.testing.permissions import bind_test_permissions as _apply_emitted_schema_paths
+from angee.base.testing.permissions import installed_field_owners
 from angee.base.testing.permissions import permission_addon as _addon
 from angee.base.testing.permissions import permissions_extension_addon as _contrib_addon
 from angee.iam.testing import create_platform_admin, create_user
@@ -64,7 +65,10 @@ def test_check_refuses_fragment_arms_on_the_sealed_channel_permissions(tmp_path:
         name="channel_contrib",
     )
     assert check_messaging_seals([messaging]) == []
-    sources = extension_source_map([messaging, contrib])
+    dependencies = [config for config in apps.get_app_configs() if config.label != "messaging"]
+    sources = extension_source_map(
+        [*dependencies, messaging, contrib], field_owners=installed_field_owners(apps.get_app_configs()),
+    )
     runtime = tmp_path / "runtime"
     for relative, text in sources.items():
         output = runtime / relative

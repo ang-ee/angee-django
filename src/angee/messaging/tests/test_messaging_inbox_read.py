@@ -26,6 +26,7 @@ from rebac.schema import PermBinOp, PermRef, permission_sources
 from angee.base.build import extension_source_map
 from angee.base.permissions import contextual_action_holds, declared_rebac_schema, purpose_read_holds
 from angee.base.testing.permissions import bind_test_permissions as _apply_emitted_schema_paths
+from angee.base.testing.permissions import installed_field_owners
 from angee.base.testing.permissions import permission_addon as _addon
 from angee.base.testing.permissions import permissions_extension_addon as _contrib_addon
 from angee.iam.testing import create_platform_admin
@@ -136,7 +137,10 @@ def test_check_refuses_fragment_arms_on_derived_reads(tmp_path: Path, fragment: 
         name="inbox_contrib",
     )
     assert check_messaging_seals([messaging]) == []
-    sources = extension_source_map([messaging, contrib])
+    dependencies = [config for config in apps.get_app_configs() if config.label != "messaging"]
+    sources = extension_source_map(
+        [*dependencies, messaging, contrib], field_owners=installed_field_owners(apps.get_app_configs()),
+    )
     runtime = tmp_path / "runtime"
     for relative, text in sources.items():
         output = runtime / relative

@@ -6,7 +6,7 @@ from unittest.mock import Mock
 import pytest
 from django.apps import apps
 from django.core.exceptions import ValidationError
-from rebac import PermissionDenied, actor_context, system_context
+from rebac import PermissionDenied, WildcardSubject, actor_context, backend, system_context, to_subject_ref
 
 from angee.iam.testing import create_user
 
@@ -68,3 +68,16 @@ def test_capture_refuses_a_caller_who_may_not_write_the_target_before_validating
 
     spy.assert_not_called()
     assert not Need._base_manager.exists()
+
+
+def test_access_question_assigns_named_sharers_without_expanding_a_wildcard(db, monkeypatch):
+    owner, outsider = create_user("need-named-sharer"), create_user("need-unnamed-reader")
+    with actor_context(owner):
+        project = Project.objects.create(title="Synthetic access request")
+    monkeypatch.setattr(backend(), "lookup_subjects", lambda **_kwargs: (
+        WildcardSubject("auth/user", frozenset({to_subject_ref(outsider)})), to_subject_ref(owner),
+    ))
+    with actor_context(owner):
+        need = Need.objects.capture(target=project, body="Please review access.")
+    with system_context(reason="test.intake.named_sharers"):
+        assert list(need.access_decision.assignees.all()) == [owner]

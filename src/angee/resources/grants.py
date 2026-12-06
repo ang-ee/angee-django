@@ -12,7 +12,7 @@ Reference resolution composes the two owners, never re-deriving either:
 * a **literal REBAC ref** — a const anchor / role membership / typed wildcard —
   is written with a slash-form type token (``<ns>/type:<id>[#relation]``, e.g.
   ``angee/role:admin``, ``products/role:products_manager#member``,
-  ``auth/user:*``). Subject literals cross a transport boundary, so model-backed
+  ``auth/user:*``). Literal refs cross a transport boundary, so model-backed
   public ids are normalized through :func:`angee.base.identity.canonical_subject_ref`;
 * a **row xref** — anything else (the loader's ``<addon>.<xref>`` form, e.g.
   ``iam.alice``) — resolves through the resource ledger
@@ -45,7 +45,6 @@ from rebac import (
     write_relationships,
 )
 from rebac.models import active_relationship_model
-from rebac.models.relationship import WIRE_VALUE_FIELDS
 from rebac.schema.walker import find_relation, subject_allowed_by_relation
 
 from angee.base.identity import canonical_subject_ref
@@ -135,7 +134,10 @@ def _resolve_resource_refs(
 
     value = row.resource
     if _is_literal_ref(value):
-        return [ObjectRef.parse(value)]
+        subject = canonical_subject_ref(value)
+        if subject.optional_relation:
+            raise ResourceLoadError(f"{row.entry.display} grant {row.index}: resource cannot name a subject set")
+        return [subject.object]
     resolved = _resolve_row(row, value, ledger_model, addon_aliases)
     return list(ancestor_object_refs(resolved))
 
@@ -182,7 +184,14 @@ def _existing_grant_keys(grants: Iterable[RelationshipTuple]) -> set[tuple[str, 
         batch_size = max_params - 1 if max_params is not None else len(ids)
         for resource_ids in batched(sorted(ids), batch_size):
             matches = rows.filter(resource_type=resource_type, resource_id__in=resource_ids).wire_values()
-            existing.update(tuple(row[field] for field in WIRE_VALUE_FIELDS) for row in matches)
+            existing.update(
+                RelationshipTuple(
+                    resource=ObjectRef(row["resource_type"], row["resource_id"]),
+                    relation=row["relation"],
+                    subject=SubjectRef.of(row["subject_type"], row["subject_id"], row["optional_subject_relation"]),
+                ).canonical_key()
+                for row in matches
+            )
     return existing
 
 

@@ -880,7 +880,7 @@ data through REBAC, never a queryset bypass.
 - **Membership has one store and one writer.** Use `rebac.memberships` for
   direct memberships in groups and role containers. IAM's model and hub own
   authorization and subject-existence policy; the library owns tuple
-  validation, persistence and exact caveat revocation. Do not add Django group
+  validation, persistence and revocation by relationship identity. Do not add Django group
   M2Ms or synchronize `auth.Permission`, `Group.permissions`, or
   `user_permissions`. IAM owns its group table; the contrib auth group and
   permission tables remain unused after the PK-preserving adoption migration.

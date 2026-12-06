@@ -1935,7 +1935,8 @@ def test_grant_rows_reject_malformed_records(tmp_path: Path) -> None:
 def test_grant_tuple_resolves_xref_const_role_and_wildcard(tmp_path: Path) -> None:
     """A grant row resolves a row xref, a const-id literal, a role subject-set, and the wildcard."""
 
-    from rebac import ObjectRef, SubjectRef, anonymous_actor, to_object_ref
+    from django.contrib.auth import get_user_model
+    from rebac import ObjectRef, SubjectRef, anonymous_actor, to_object_ref, to_subject_ref
 
     class GrantDoc(AngeeModel):
         """Row addressed by xref from the resource side of a grant."""
@@ -1961,6 +1962,7 @@ def test_grant_tuple_resolves_xref_const_role_and_wildcard(tmp_path: Path) -> No
         aliases = {"tests.resource_addon": "tests.resource_addon", "resource_addon": "tests.resource_addon"}
         with system_context(reason="grant resolver setup"):
             doc = GrantDoc.objects.create(title="Doc")
+            user = get_user_model().objects.create(username="grant-resource-identity")
         with system_context(reason="test.resources.ledger_seed"):
             GrantResolverLedger.objects.create(
                 source_addon="tests.resource_addon",
@@ -1991,6 +1993,16 @@ def test_grant_tuple_resolves_xref_const_role_and_wildcard(tmp_path: Path) -> No
             )
             assert literal.resource == ObjectRef("angee/role", "admin")
             assert literal.subject == SubjectRef(ObjectRef("products/role", "mgr"), "member")
+
+            (canonical,) = _grant_tuples(
+                _row(f"auth/user:{user.public_id}", "directory_reader", f"auth/user:{user.public_id}"),
+                GrantResolverLedger,
+                aliases,
+            )
+            assert canonical.resource == to_object_ref(user)
+            assert canonical.subject == to_subject_ref(user)
+            with pytest.raises(ResourceLoadError, match="resource cannot name a subject set"):
+                _grant_tuples(_row("angee/role:admin#member", "member", "*"), GrantResolverLedger, aliases)
 
 
 @pytest.mark.django_db(transaction=True)
@@ -2056,7 +2068,10 @@ def test_grant_fixtures_load_and_are_idempotent(tmp_path: Path, monkeypatch: Any
             '  subject: "resource_addon.alice"\n'
             '- resource: "resource_test/target:demo-drive"\n'
             '  relation: "member"\n'
-            '  subject: "auth/user:*"\n',
+            '  subject: "auth/user:*"\n'
+            '- resource: "resource_test/role:admin"\n'
+            '  relation: "member"\n'
+            f'  subject: "auth/user:{alice.public_id}"\n',
             encoding="utf-8",
         )
         owner = addon(

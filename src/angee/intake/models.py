@@ -20,6 +20,7 @@ from django.db.models.functions import Coalesce, NullIf
 from django_compose.models import Composable
 from rebac import (
     PermissionDenied,
+    SubjectRef,
     actor_context,
     check_new,
     current_actor,
@@ -538,7 +539,9 @@ class Need(ResourceLoadMixin, HistoryMixin, OptimisticLockMixin, AuditMixin, Ang
                 resource=to_object_ref(self), action="share", subject_type=user_subject_type(),
             )
             assignees = tuple(
-                get_user_model().objects.filter(pk__in=[actor_user_id(ref) for ref in readers], is_active=True)
+                get_user_model().objects.filter(
+                    pk__in=[actor_user_id(ref) for ref in readers if isinstance(ref, SubjectRef)], is_active=True,
+                )
             )
             return apps.get_model("decisions", "Decision").objects.ask(
                 DecisionRequest(
