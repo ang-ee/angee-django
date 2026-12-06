@@ -96,6 +96,7 @@ locked dependencies from `pyproject.toml`/`uv.lock`:
 |---|---|
 | Focused shared Python test | `uv run --locked python -m pytest -q tests/<test_file>.py` |
 | Addon host: an addon's own tests on the host the composer generates from its dependency closure; pytest arguments follow | `uv run --locked python -m angee.base.testing.host angee.<addon> [./tests/<test_file>.py]` |
+| Home-read reference equivalence for all six families and the SQLite production SQL width budget | `python -m angee.base.testing.host angee.extraction tests/test_homed_reads.py` |
 | Declaration pre-flight in a lane: the addon host's system checks only, with no database and no tests, including the `resources` check of every declared row (workflows among them) as its load would refuse it; an addon without tests may run it, and `--app` adds roots | `uv run --locked python -m angee.base.testing.host <addon> [--app <root>] --checks-only` |
 | Framework test plan for an exact checkout comparison | `uv run --locked python scripts/changed_path_selection.py framework --base <base-sha> --head <checkout-sha>` |
 | Full framework test plan, including every declared addon host | `uv run --locked python scripts/changed_path_selection.py framework` |
@@ -115,6 +116,15 @@ locked dependencies from `pyproject.toml`/`uv.lock`:
 The selector plans from the installed addon graph, so run it through the
 environment of the checkout it compares: a different checkout's environment
 installs its own editable code and gives false verdicts.
+
+The home-read check keeps the full policy as its oracle and rejects production
+compilation of that union. Its fixture uses two record types and six actor seats;
+add installed roots with the host's `--app` option to measure a wider composition.
+`test_production_read_width_budget` checks every installed guarded model against
+120,000 SQL characters and writes the homed types' reference/production lengths
+to `.test-hosts/home/widths.json`. Use the selected interpreter directly when a
+workspace deliberately pins an engine build outside the lockfile; do not resync
+that environment while checking it.
 
 Mypy loads native compiler and addon-owned plugins through the declared Python
 installation and its configured source roots. `mypy_path` controls static

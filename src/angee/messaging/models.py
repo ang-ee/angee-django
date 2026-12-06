@@ -61,6 +61,7 @@ from angee.base.fields.state import StateField
 from angee.base.locks import task_locks_are_cross_process
 from angee.base.models.audit import AuditMixin, retained_set_null
 from angee.base.models.base import AngeeDataModel, AngeeModel
+from angee.base.models.homed import HomedModelMixin
 from angee.base.models.locks import ImmutableFieldsMixin, OptimisticLockMixin
 from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import OwnerMixin
@@ -464,6 +465,7 @@ class ChatterHistory(ModelHistory):
 
 
 class Thread(
+    HomedModelMixin,
     ChangeBroadcastMixin, SourceCopyMixin, HistoryMixin, TaggedModel, OwnerMixin, AngeeDataModel, concrete=True
 ):
     """An aggregation of related messages — an email conversation or a social post.
@@ -493,6 +495,15 @@ class Thread(
     record merge folds the retired record's chatter into the survivor's, and
     ``same_as`` evidence folds one channel's copy of a conversation into another's.
     """
+
+    homed_field = "home"
+    homed_permissions = {
+        **HomedModelMixin.homed_permissions, "create": "comment", "share": "manage", "write__owner": "manage",
+    }
+    homed_direct = {name: f"{name}__direct" for name in ("read", "comment", "write", "manage", "create")}
+    homed_direct = {
+        **homed_direct, "share": "manage__direct", "delete": "manage__direct", "write__owner": "manage__direct",
+    }
 
     _angee_base = ThreadUnscopedManager()
 
@@ -864,7 +875,7 @@ class ThreadBindingMixin(PersistenceRulesMixin):
         return [thread(pk=pk) for pk in sorted(keys)]
 
 
-class ThreadRootMixin(ThreadBindingMixin):
+class ThreadRootMixin(HomedModelMixin, ThreadBindingMixin):
     """One thread-family root rule, shared by instance, raw and collection writes."""
 
     binding_fields = ("root_content_type", "root_object_id")
@@ -940,6 +951,8 @@ class ThreadRootMixin(ThreadBindingMixin):
 
 class ThreadAttachment(ThreadRootMixin, HistoryMixin, AuditMixin, RecordRefMixin, AngeeDataModel, concrete=True):
     """Polymorphic edge attaching one chatter thread to one model row."""
+
+    homed_permissions = {**HomedModelMixin.homed_permissions, "create": "write", "delete": "write"}
 
     history = ChatterHistory(inherit=True)
     _angee_base = ThreadBindingHistoryUnscopedManager()
@@ -1066,6 +1079,8 @@ class ThreadFollower(ThreadRootMixin, AuditMixin, HistoryMixin, AngeeDataModel, 
     acknowledge individual inbox items, which own ``ThreadNotification.read_at``.
     History tracks the subscription, not the receipt: a read is not a version.
     """
+
+    homed_permissions = {**HomedModelMixin.homed_permissions, "create": "comment", "delete": "write"}
 
     NotificationPolicy = NotificationPolicy
     _angee_base = ThreadBindingHistoryUnscopedManager()
@@ -1329,6 +1344,8 @@ class Message(
     A handle merge keeps a message on the handle it was sent from; readers
     resolve ``sender`` through the handle's merge redirect.
     """
+
+    homed_permissions = {**HomedModelMixin.homed_permissions, "create": "comment", "delete": "write"}
 
     tag_root_field = "root"
 
@@ -2703,6 +2720,7 @@ class MessageEdge(ThreadRootMixin, AuditMixin, AngeeDataModel, concrete=True):
     direction indexes back the bulk BFS.
     """
 
+    homed_related = {"delete": ("dst", "delete")}
     system_written = ('create', 'update', 'delete')
     system_write_reasons = Part.system_write_reasons
     root_message_field = "src"
@@ -2958,6 +2976,8 @@ class Reaction(ThreadRootMixin, AuditMixin, HistoryMixin, AngeeDataModel, concre
     A merge moving a reactor's rows onto a handle that already reacted the same way
     drops the moved copy (``merge_identity``).
     """
+
+    homed_permissions = {**HomedModelMixin.homed_permissions, "create": "comment", "delete": "write"}
 
     merge_identity = (("message", "handle", "reaction"),)
     _angee_base = ThreadBindingHistoryUnscopedManager()

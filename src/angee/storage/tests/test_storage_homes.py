@@ -1,6 +1,7 @@
 """Disclosure, canonical homes and independent occurrences over shared bytes."""
 
 import hashlib
+from io import BytesIO
 from typing import Any
 
 import pytest
@@ -10,6 +11,7 @@ from django.core.exceptions import ValidationError
 from rebac import PermissionDenied, actor_context, generic_target, system_context
 
 from angee.iam.testing import stable_user_factory as stable_user_factory
+from angee.storage.exceptions import UploadRecordDenied
 from angee.storage.testing import PNG_BYTES
 from angee.storage.testing import drive as drive
 
@@ -218,3 +220,72 @@ def test_message_parts_cannot_reuse_another_records_occurrence(drive: Any, path:
                     Part.objects.bulk_update([part], ["file"])
                 else:
                     getattr(part, path)(update_fields=["file"])
+
+
+def test_home_reads_equal_full_policy_and_keep_reader_authority(drive, stable_user_factory):
+    from rebac import backend, to_subject_ref
+
+    outsider = stable_user_factory("home-nobody", audience="guest")
+    viewer = stable_user_factory("file-viewer", audience="guest")
+    with system_context(reason="fixtures.load"):
+        record = Task.objects.create(title="Record home", owner=drive.alice)
+    place, _ = File.objects.ingest_bytes(PNG_BYTES, filename="place.png", owner_id=drive.alice.pk,
+                                        drive_id=str(drive.sqid))
+    with actor_context(drive.alice):
+        occurrence, _ = File.objects.ingest_bytes(PNG_BYTES, filename="record.png", record=record,
+                                                 drive_id=str(drive.sqid))
+    with system_context(reason="fixtures.load"):
+        occurrence.system_grant_record_access("viewer", viewer)
+    assert occurrence.home == record and occurrence.owner_id is None
+    assert occurrence.blob_id == place.blob_id
+    for actor in (drive.alice, viewer, outsider):
+        expected = set(File._base_manager.filter(backend().queryset_filter(
+            model=File, subject=to_subject_ref(actor), action="read", using="default",
+        )).values_list("pk", flat=True))
+        rows = File.objects.through_home(actor=actor)
+        assert set(rows.values_list("pk", flat=True)) == expected
+        assert {row.pk for row in rows} == expected
+        for row in rows:
+            assert row.actor() == to_subject_ref(actor)
+            assert not row.is_sudo()
+            assert row.has_access("read")
+    read = File.objects.through_home(actor=viewer).get(pk=occurrence.pk)
+    with pytest.raises(PermissionDenied):
+        read.require_access("write")
+    with pytest.raises(PermissionDenied, match="Home read admission"):
+        File.objects.through_home(actor=viewer).update(filename="stolen")
+    assert list(File.objects.for_home(record, actor=drive.alice)) == [occurrence]
+    with actor_context(drive.alice):
+        assert set(File.objects.with_same_content(File.objects.filter(pk=place.pk)).values_list("pk", flat=True)) == {
+            place.pk, occurrence.pk,
+        }
+
+
+def test_record_ingestion_and_draft_check_home_and_match_content_across_drives(drive, stable_user_factory):
+    outsider = stable_user_factory("other-home", audience="member")
+    with system_context(reason="fixtures.load"):
+        record = Task.objects.create(title="Owned evidence", owner=drive.alice)
+        other_record = Task.objects.create(title="Other owned evidence", owner=drive.alice)
+        foreign = Task.objects.create(title="Foreign evidence", owner=outsider)
+        other_drive = Drive.objects.create(
+            backend=drive.backend, slug="other", name="Other", prefix="other", owner=drive.alice,
+        )
+    with actor_context(drive.alice):
+        first, _ = File.objects.ingest_bytes(
+            PNG_BYTES, filename="first.png", record=record, drive_id=str(drive.sqid),
+        )
+        second, _ = File.objects.ingest_stream(
+            BytesIO(PNG_BYTES), filename="second.png", record=other_record, drive_id=str(other_drive.sqid),
+            content_hash=hashlib.sha256(PNG_BYTES).hexdigest(), size_bytes=len(PNG_BYTES),
+        )
+        draft = File.objects.draft(filename="draft.png", record=record, drive_id=str(drive.sqid))
+        assert first.home == draft.home == record
+        assert second.home == other_record
+        assert first.blob_id != second.blob_id  # A blob's physical identity belongs to its drive.
+        assert set(File.objects.with_same_content(File.objects.filter(pk=first.pk)).values_list("pk", flat=True)) == {
+            first.pk, second.pk,
+        }
+        with pytest.raises(PermissionDenied):
+            File.objects.ingest_bytes(PNG_BYTES, filename="denied.png", record=foreign, drive_id=str(drive.sqid))
+        with pytest.raises(UploadRecordDenied):
+            File.objects.draft(filename="denied.png", record=foreign, drive_id=str(drive.sqid))

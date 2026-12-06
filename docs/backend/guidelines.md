@@ -837,8 +837,9 @@ data through REBAC, never a queryset bypass.
   or a category's maximum, bypass it
   ([tags](../../src/angee/tags/README.md#the-maximum-per-record)).
 - **Raise through the model's access owner.** `require_access(permission, actor=None)`
-  delegates to native REBAC checks. An explicit actor stays bound to the instance;
-  omitting it preserves native instance and ambient scope precedence. Verbs resolve
+  dispatches to the model's access implementation. An explicit actor stays bound to the instance;
+  omitting it preserves native instance and ambient scope precedence, including
+  an admitted system scope before the ambient actor. Verbs resolve
   attribution separately when they need to record a requesting actor.
 - **Account discovery follows account read.** IAM's directory and picker queries
   use `auth/user#read`: the account itself and platform administrators in the
@@ -926,14 +927,25 @@ data through REBAC, never a queryset bypass.
   command. Domain eligibility remains with the action owner; the interim
   policy does not define a separate `iam/kind` role anchor.
 - **Visibility and access are REBAC-native, always.** Put relations and
-  permission arms on the model's zed and let the store scope reads; never stand
-  authorization up with a Python provider, `visible_to` projection, or queryset
-  filter. Scope roles live on the scope definition, and scoped models derive
+  permission arms on the model's zed and compose the store's permission checks.
+  Scope roles live on the scope definition, and scoped models derive
   arms from them (`root->read` for read, `root->write` for write).
 - **A child listing checks the child's declared read.** Scope parents and children
   through native `with_action("read")`. The interim policy has no separate inbox
   read permission or contextual-read shortcut. Record references remain redacted
   unless their target is independently readable.
+- **Polymorphic children read through their canonical home.**
+  [`HomedModelMixin`](../../src/angee/base/models/homed.py) decomposes the full
+  declared rule into actual home types and native direct arms. `with_actor(...)`
+  and ambient queryset evaluation use this owner automatically; `for_home(home)`
+  checks one home once. SQL subqueries use the shared `scoped()` boundary.
+  `through_home()` makes that admission explicit before embedding a query.
+  Home-type discovery is eager, while returned rows remain lazy. The named
+  `base.homed.read` scope cannot persist changes; delivered instances retain their
+  reader. Owner write verbs use `home_write` with an allow-listed persistence
+  reason, after binding a candidate's canonical home. Keep the full `.zed` rule
+  as the equivalence oracle. More than six `home__*` / `root__*` arrow arms require
+  this owner (`angee.E054`); qualified permission names use `<closed verb>__<qualifier>`.
 
 - A `read__<field>`-gated field is never filterable, sortable, groupable, or aggregatable.
   Filter or order on its gate's terms instead: a named filter expression or

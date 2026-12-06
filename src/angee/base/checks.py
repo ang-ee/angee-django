@@ -11,12 +11,58 @@ from django.db import connections, models
 from django.db.models.functions import Cast
 from rebac.resources import model_resource_type
 from rebac.schema import FieldBinding, PermExpr, Schema
+from rebac.schema.introspection import permission_sources
 from rebac.schema.parser import parse_zed
 
 from angee.base.fields.implementation import ImplClassField
+from angee.base.models.homed import HomedModelMixin
 from angee.base.models.ownership import OwnerMixin
 from angee.base.origins import public_origin
 from angee.base.permissions import declared_rebac_definition, declared_rebac_schema, declared_schema_path
+
+CLOSED_PERMISSIONS = frozenset({"read", "comment", "write", "manage", "create", "delete", "share"})
+
+
+def closed_permission_name(name: str) -> bool:
+    """Closed verbs allow their qualified subpermissions and field gates."""
+
+    verb, separator, qualifier = name.partition("__")
+    return verb in CLOSED_PERMISSIONS and (not separator or bool(qualifier))
+
+
+def check_homed_permissions(
+    app_configs: Sequence[AppConfig] | None = None, **kwargs: object,
+) -> list[checks.CheckMessage]:
+    """Wide polymorphic permissions require the shared home-read owner."""
+
+    del kwargs
+    models_by_type = {
+        model_resource_type(model): model for model in apps.get_models() if model_resource_type(model)
+    }
+    errors: list[checks.CheckMessage] = []
+    for config in app_configs or apps.get_app_configs():
+        schema = declared_rebac_schema(config)
+        if schema is None:
+            continue
+        for definition in schema.definitions:
+            model = models_by_type.get(definition.resource_type)
+            registered = model is not None and issubclass(model, HomedModelMixin)
+            for permission in definition.permissions:
+                arms = permission_sources(schema, definition.resource_type, permission.name).arrows
+                width = sum(via.startswith(("home__", "root__")) for via, _target in arms)
+                if width > 6 and not registered:
+                    errors.append(checks.Error(
+                        f"{definition.resource_type}#{permission.name} expands to {width} home arms.",
+                        hint="Compose HomedModelMixin and route production reads through its home owner.",
+                        obj=model or config, id="angee.E054",
+                    ))
+                if registered and not closed_permission_name(permission.name):
+                    errors.append(checks.Error(
+                        f"{definition.resource_type}#{permission.name} is not a closed permission name.",
+                        hint="Use a closed verb or <closed verb>__<qualifier>.",
+                        obj=model, id="angee.E055",
+                    ))
+    return errors
 
 
 def check_database_routers(

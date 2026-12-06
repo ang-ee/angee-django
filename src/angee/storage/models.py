@@ -31,6 +31,7 @@ import re
 import secrets
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from copy import copy
 from datetime import datetime
 from io import Reader
 from pathlib import Path
@@ -62,11 +63,9 @@ from rebac import (
     current_actor,
     generic_target,
     system_context,
-    to_object_ref,
     to_subject_ref,
 )
 from rebac.actors import current_sudo_reason
-from rebac.backends import backend as rebac_backend
 
 from angee.base.fields.implementation import ImplClassField
 from angee.base.fields.state import StateField
@@ -74,6 +73,7 @@ from angee.base.identity import canonical_subject_ref, public_subject_ref
 from angee.base.models.audit import AuditMixin, retained_set_null
 from angee.base.models.base import AngeeDataModel, AngeeModel
 from angee.base.models.hierarchy import HierarchyMixin, HierarchyQuerySet
+from angee.base.models.homed import HomedModelMixin
 from angee.base.models.ownership import ItemOwnershipMixin, OwnerMixin, OwnerQuerySet
 from angee.base.models.refs import RecordRefMixin
 from angee.base.models.rules import lock_binding_targets
@@ -420,7 +420,7 @@ class Drive(OwnerMixin, ItemOwnershipMixin, ArchiveMixin, AngeeDataModel, concre
         Object-store files and missing local bytes have no on-disk location.
         """
         actor = self.require_access("read")
-        rows = (self.files.with_actor(actor) if actor is not None else
+        rows = (self.files.through_home(actor=actor) if actor is not None else
                 self.files.system_context(reason="storage.drive.local_file_path"))
         file = rows.filter(filename=filename, is_trashed=False).order_by("storage_path", "pk").first()
         path = file.local_path() if file is not None else None
@@ -775,7 +775,17 @@ class FileQuerySet[FileT: File](
     def for_record(self, record: models.Model) -> Self:
         """Readable live occurrences whose canonical home is this record."""
 
-        return self.filter(self.model.record_filter(record)).untrashed()
+        return self.for_home(record).untrashed()
+
+    def with_same_content(self, files: models.QuerySet[Any]) -> Self:
+        """Select occurrences of the verified content carried by readable files.
+
+        Blob hashes identify the bytes across drives; filenames and occurrence
+        homes never participate in content matching. Drafts have no blob.
+        """
+
+        hashes = files.through_home().exclude(blob=None).order_by().values("blob__content_hash")
+        return self.filter(blob__content_hash__in=hashes).through_home()
 
     def trash_missing_external(self, drive: Any, present_paths: Collection[str]) -> int:
         """Soft-trash this selection's live rows in ``drive`` whose backend key the external source no longer lists."""
@@ -905,12 +915,11 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
         with transaction.atomic():
             if target is not None:
                 try:
-                    row_lock_queryset(target.content_type.model_class()).get(pk=target.object_id)
+                    record_home = row_lock_queryset(target.content_type.model_class()).get(pk=target.object_id)
                 except ObjectDoesNotExist as error:
                     raise exceptions.UploadRecordDenied() from error
                 actor, elevated = self.effective_actor(strict=True)
-                home_model = target.content_type.model_class()
-                if not elevated and not home_model(pk=target.object_id).with_actor(actor).has_access("write"):
+                if not elevated and not record_home.with_actor(actor).has_access("write"):
                     raise exceptions.UploadRecordDenied()
             home = target or generic_target(folder if folder is not None else drive)
             if digest:
@@ -922,7 +931,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
                         upload_state=UploadState.READY,
                         **home.lookups(self.model, "home"),
                     )
-                    .first()
+                    .through_home().first()
                 )
                 if existing is not None:
                     if ownerless and existing.owner_id is not None:
@@ -969,6 +978,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
         drive_id: str = "",
         drive_slug: str = "",
         folder_id: str = "",
+        record: models.Model | None = None,
     ) -> tuple[FileT, bool]:
         """Ingest bytes already in hand into a drive and return ``(file, created)``, as ``get_or_create`` does.
 
@@ -994,6 +1004,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
             drive_id=drive_id,
             drive_slug=drive_slug,
             folder_id=folder_id,
+            record=record,
         )
 
     def ingest_image(self, content: bytes) -> FileT:
@@ -1034,6 +1045,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
         drive_id: str = "",
         drive_slug: str = "",
         folder_id: str = "",
+        record: models.Model | None = None,
     ) -> tuple[FileT, bool]:
         """Ingest a pre-hashed stream without materializing it in memory; return ``(file, created)``.
 
@@ -1050,6 +1062,10 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
         assert filename_limit is not None
         filename = truncate_filename(filename, filename_limit)
         expected_size = max(int(size_bytes), 0)
+        if record is not None:
+            # Bytes authorize their own storage, not attachment to an arbitrary
+            # record. Preserve an admitted caller's system scope or its actor.
+            record.require_access("write")
         with system_context(reason="storage.file.ingest_stream"):
             row = self.draft(
                 filename=filename,
@@ -1060,6 +1076,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
                 content_hash=digest,
                 owner_id=owner_id,
                 ownerless=owner_id is None,
+                record=record,
             )
             if row.upload_state == UploadState.READY:
                 row._grant_dedup_reach(owner_id)
@@ -1428,7 +1445,9 @@ class Blob(AngeeModel, concrete=True):
         self.storage_path = storage_path
 
 
-class File(TaggedModel, RecordRefMixin, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, concrete=True):
+class File(
+    HomedModelMixin, TaggedModel, RecordRefMixin, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, concrete=True,
+):
     """One occurrence of stored bytes, bound to one canonical home.
 
     Place files keep personal ownership. Record and message-root occurrences
@@ -1436,6 +1455,15 @@ class File(TaggedModel, RecordRefMixin, TrashMixin, OwnerMixin, HistoryMixin, An
     attribution only.
     ``delete()`` moves the file to the trash; :meth:`purge` is the real delete.
     """
+
+    homed_field = "home"
+    homed_permissions = {
+        **HomedModelMixin.homed_permissions, "create": "write", "share": "manage", "write__owner": "manage",
+    }
+    homed_direct = {name: f"{name}__direct" for name in ("read", "comment", "write", "manage")}
+    homed_direct = {
+        **homed_direct, "share": "manage__direct", "delete": "manage__direct", "write__owner": "manage__direct",
+    }
 
     tag_root_field = "home"
 
@@ -2078,8 +2106,7 @@ class File(TaggedModel, RecordRefMixin, TrashMixin, OwnerMixin, HistoryMixin, An
         user_id = actor_user_id(actor)
         if actor is None or user_id is None:
             raise exceptions.UploadDenied("an authenticated user is required")
-        allowed = rebac_backend().check_access(subject=actor, action="write", resource=to_object_ref(self))
-        if not allowed.allowed:
+        if not copy(self).with_actor(actor).has_access("write"):
             raise exceptions.UploadDenied("write access to the file is required")
 
     def _consume_upload_token(self) -> None:

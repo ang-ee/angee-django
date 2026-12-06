@@ -190,7 +190,7 @@ def test_attached_files_never_follow_foreign_parents_or_repeat_cycles(channel: A
 
 
 def test_attached_files_queryset_classifies_lazily(channel: Any, tmp_path: Path) -> None:
-    """Saved selectors classify current file uses when SQL runs without eager reads."""
+    """Home discovery is eager; saved selectors classify current uses when rows run."""
 
     with system_context(reason="test messaging attachment snapshot storage"):
         _storage_drive(tmp_path, owner=channel.owner)
@@ -202,12 +202,8 @@ def test_attached_files_queryset_classifies_lazily(channel: Any, tmp_path: Path)
         message = Message._base_manager.get(external_id="attachment-snapshot")
         original = Part._base_manager.get(message=message, file__isnull=False)
     scope = message.parts.with_actor(channel.owner)
-    from django.db import connection
-    from django.test.utils import CaptureQueriesContext
-
-    with CaptureQueriesContext(connection) as queries:
-        selected = scope.attached_files()
-    assert not any(Part._meta.db_table in entry["sql"] for entry in queries)
+    selected = scope.attached_files()
+    assert selected._result_cache is None
     with system_context(reason="fixtures.load"):
         added = Part.objects.create(message=message, file_id=original.file_id, disposition="attachment")
         Part.objects.create(message=message, file_id=original.file_id, disposition="attachment", role="signature")

@@ -495,7 +495,7 @@ def test_trashing_a_tagged_record_retains_its_edges_under_its_owner(party_edge: 
         TagAssignment.objects.attach(*party_edge.party_address, [party_edge.tag.sqid])
         Party.objects.get(pk=party_edge.party.pk).trash()
     with system_context(reason="tags test count"):
-        assert Party.objects.get(pk=party_edge.party.pk).is_trashed
+        assert Party.objects.including_trashed().get(pk=party_edge.party.pk).is_trashed
         assert TagAssignment.objects.for_record(party_edge.party).count() == 1
 
 

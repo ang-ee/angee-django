@@ -14,6 +14,7 @@ from rebac.mixins import RebacModelBase
 from rebac.schema import parse_zed
 
 from angee.base import permissions
+from angee.base.checks import check_homed_permissions, closed_permission_name
 from angee.base.permissions import (
     bind_rebac_schema,
     declared_rebac_definition,
@@ -23,6 +24,24 @@ from angee.base.permissions import (
     ensure_evaluator_scope,
 )
 from angee.graphql.access import is_gated_read_axis
+
+
+@pytest.mark.parametrize("name, allowed", [("read", True), ("read__direct", True), ("write__owner", True),
+                                        ("read__", False), ("inspect", False)])
+def test_closed_permissions_accept_qualified_names(name, allowed):
+    assert closed_permission_name(name) is allowed
+
+
+@pytest.mark.parametrize("resource_type, refused", [("projects/project", True), ("storage/file", False)])
+def test_wide_home_permissions_require_the_home_owner(monkeypatch, resource_type, refused):
+    relations = "\n".join(f"relation home__{i}: probe/home" for i in range(7))
+    arrows = " + ".join(f"home__{i}->read" for i in range(7))
+    schema = parse_zed(f"definition {resource_type} {{\n{relations}\npermission read__direct = {arrows}\n"
+                       "permission read = read__direct\n}\ndefinition probe/home { permission read = authenticated }")
+    monkeypatch.setattr("angee.base.checks.declared_rebac_schema", lambda config: schema)
+    errors = check_homed_permissions([SimpleNamespace(name="probe")])
+    assert bool(errors) is refused
+    assert {error.id for error in errors} <= {"angee.E054"}
 
 
 @isolate_apps()

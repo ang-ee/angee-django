@@ -19,6 +19,7 @@ from angee.base.models.append_only import AppendOnlyModel
 from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeDataModel, AngeeModel
 from angee.base.models.derived import DerivedFrom
+from angee.base.models.homed import HomedModelMixin
 from angee.base.refs import RecordRef
 from angee.base.serialization import canonical_json
 from angee.extraction.contracts import (
@@ -87,7 +88,7 @@ class ExtractionLineage(RetainedEvidence, AngeeModel, concrete=True):
         self.head = extraction
 
 
-class Extraction(RetainedEvidence, AuditMixin, AngeeDataModel, concrete=True):
+class Extraction(HomedModelMixin, RetainedEvidence, AuditMixin, AngeeDataModel, concrete=True):
     """One immutable schema candidate and the evidence supporting its facts."""
 
     root_content_type = models.ForeignKey(
@@ -408,7 +409,7 @@ class Extraction(RetainedEvidence, AuditMixin, AngeeDataModel, concrete=True):
         """Return retained raw carriers without rereading or preparing source bytes."""
         return tuple(
             row.document_part()
-            for row in self.parts.select_related("source", "carrier_file").order_by("position")
+            for row in self.parts.through_home().select_related("source", "carrier_file").order_by("position")
         )
 
     def authority_carrier_positions(self, current_parts: Iterable[Any]) -> dict[int, int]:
@@ -424,7 +425,7 @@ class Extraction(RetainedEvidence, AuditMixin, AngeeDataModel, concrete=True):
         related = self.parts.model.carrier_identity_related
         return {
             part.position: matches[0]
-            for part in self.parts.select_related(*related).order_by("position")
+            for part in self.parts.through_home().select_related(*related).order_by("position")
             if len(matches := positions.get(part.carrier_identity, [])) == 1
         }
 
@@ -439,7 +440,7 @@ class Extraction(RetainedEvidence, AuditMixin, AngeeDataModel, concrete=True):
                 file=row.file,
                 message_part=row.message_part,
             )
-            for row in self.sources.order_by("position")
+            for row in self.sources.through_home().order_by("position")
         )
 
     def require_target(self, target: Any) -> None:
@@ -524,7 +525,7 @@ class Extraction(RetainedEvidence, AuditMixin, AngeeDataModel, concrete=True):
         return FactAuthority.SOURCE if self.claims.get(pointer) else FactAuthority.UNVERIFIED
 
 
-class ExtractionSource(DerivedFrom, concrete=True):
+class ExtractionSource(HomedModelMixin, DerivedFrom, concrete=True):
     """One derived-from source with retained position, digest and REBAC links."""
 
     root_content_type = models.ForeignKey(
@@ -586,7 +587,7 @@ class ExtractionSource(DerivedFrom, concrete=True):
         )
 
 
-class ExtractionPage(RetainedEvidence, AngeeDataModel, concrete=True):
+class ExtractionPage(HomedModelMixin, RetainedEvidence, AngeeDataModel, concrete=True):
     """One ordered page's recognized content and safe provider metadata."""
 
     root_content_type = models.ForeignKey(
@@ -628,7 +629,7 @@ class ExtractionPage(RetainedEvidence, AngeeDataModel, concrete=True):
         indexes = (models.Index(fields=("root_content_type", "root_object_id")),)
 
 
-class ExtractionPart(RetainedEvidence, AngeeDataModel, concrete=True):
+class ExtractionPart(HomedModelMixin, RetainedEvidence, AngeeDataModel, concrete=True):
     """One immutable text or structured carrier supporting a candidate."""
 
     root_content_type = models.ForeignKey(

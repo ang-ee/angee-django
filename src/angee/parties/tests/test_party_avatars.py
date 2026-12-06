@@ -212,8 +212,7 @@ def test_the_people_list_shows_avatars_with_nested_fields_in_a_bounded_number_of
         # Own avatars are GIFs and handle avatars PNGs, each typed by its sniffed bytes.
         assert row["display_avatar"]["mime_type"]["mime_type"] == ("image/gif" if row["avatar"] else "image/png")
         assert row["display_avatar"]["id"] == (row["avatar"] or row["handles"][0]["avatar"])["id"]
-    with system_context(reason="test avatar graphql single"):
-        people = list(Person._base_manager.all())
+    people = list(Person.objects.with_actor(owner))
     # The single verb reads what the batched page shows.
     assert {
         public_id_of(person): public_id_of(Party.objects.display_avatar(person, actor=owner)) for person in people

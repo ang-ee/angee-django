@@ -140,8 +140,12 @@ def reader_queryset(source: type[models.Model] | RebacQuerySet[Any], actor: Any)
     system work; without an ambient actor or system scope, reads fail closed.
     """
 
+    # Test plugins load these declarations before Django's model registry is ready.
+    from angee.base.models.homed import HomedModelMixin
+
     rows = source if isinstance(source, RebacQuerySet) else require_rebac_queryset(source)
-    return (rows.with_actor(actor) if actor is not None else rows).with_action("read")
+    rows = (rows.with_actor(actor) if actor is not None else rows).with_action("read")
+    return rows.through_home() if issubclass(rows.model, HomedModelMixin) else rows
 
 
 def relation_read_queryset[M: models.Model](
@@ -160,8 +164,10 @@ def relation_read_queryset[M: models.Model](
     """
 
     if isinstance(source, EmptyQuerySet):
-        return reader_queryset(model, None).none()
-    return reader_queryset(model, relation_actor(source))
+        rows = model if isinstance(model, RebacQuerySet) else require_rebac_queryset(model)
+        return rows.none()
+    reader = source.actor() if isinstance(source, RebacQuerySet) else None
+    return reader_queryset(model, reader or relation_actor(source))
 
 
 def scoped_relation_read[M: models.Model](

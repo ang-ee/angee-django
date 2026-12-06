@@ -1918,7 +1918,7 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
 
         return (
             apps.get_model("parties", "Handle").objects.with_actor(actor)
-            .filter(avatar__in=avatars.values("pk"))
+            .filter(avatar__in=avatars.scoped().values("pk"))
             .order_by("-party_link_confirmed", "pk")
             .prefetch_related(Prefetch("avatar", queryset=avatars))
         )

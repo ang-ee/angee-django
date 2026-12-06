@@ -20,6 +20,13 @@ a place occurrence with source manage and destination write; record occurrences
 stay bound to their record. Ordinary saves and collection writers cannot rehome
 files. Purging an occurrence retains shared bytes until their last reference.
 
+Server ingestion also takes `record=...` on `File.objects.ingest_bytes` and
+`ingest_stream`. It checks that record's write permission before entering storage's
+named persistence scope and stores the record as the ownerless file's home.
+`File.objects.with_same_content(readable_files)` selects readable occurrences by
+verified blob content hash, including across drives. A drive owns its physical
+blob; matching bytes do not transfer permission between occurrences.
+
 Upload lives on the group label through `render(context, label)` and
 `PaneLabelPopover`. The group component owns one `useStorageUpload` instance
 shared with the row drop target. The picker shows a drive select only when there

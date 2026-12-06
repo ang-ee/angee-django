@@ -2,26 +2,62 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Iterator, Sequence
+from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Sequence
 from contextvars import ContextVar
 from itertools import batched
 from typing import Any, Self, TypeVar, cast
 
+from asgiref.sync import sync_to_async
 from django.core.exceptions import EmptyResultSet, ValidationError
 from django.db import connection, models
 from django.db.models.expressions import BaseExpression
 from django.db.models.functions import Coalesce, RowNumber
-from rebac import current_actor
+from django.db.models.query import ModelIterable
+from rebac import PermissionDenied, current_actor, generic_target
 from rebac.managers import RebacQuerySet, TrackedQuerySet
+from rebac.relation_loading import selected_related_paths
+from rebac.resources import model_resource_type
 from rebac.watch import KEY_CHUNK
 from rebac.watch import by_key as native_by_key
 
+from angee.base.models.homed import HOME_READ_REASON, HomedModelMixin
 from angee.base.models.identity import instance_from_public_id
 from angee.base.models.rules import PersistenceRulesQuerySet
 from angee.base.pagination import KeysetOrder, KeysetPage, keyset_signer
 
 _ModelT = TypeVar("_ModelT", bound=models.Model)
 _QuerySetT = TypeVar("_QuerySetT", bound=models.QuerySet[Any])
+
+
+class _HomeReadIterable(ModelIterable):
+    """Deliver admitted rows as their reader, with native instance field gates."""
+
+    def __iter__(self) -> Iterator[models.Model]:
+        seen: set[int] = set()
+        actor = self.queryset.actor()
+
+        def bind(row: models.Model, *, related: bool = False) -> None:
+            if id(row) in seen:
+                return
+            seen.add(id(row))
+            if model_resource_type(type(row)):
+                row.with_actor(actor)
+                if related:
+                    row.require_access("read", actor)
+                row.redacted()
+        paths = selected_related_paths(self.queryset.model, self.queryset.query.select_related)
+        for row in super().__iter__():
+            seen.clear()
+            bind(row)
+            for path in paths:
+                current = row
+                for name in path.split("__"):
+                    field = current._meta.get_field(name)
+                    current = field.get_cached_value(current, default=None)
+                    if current is None:
+                        break
+                    bind(current, related=True)
+            yield row
 
 
 class ClosedUpdateQuerySet(models.QuerySet[_ModelT]):
@@ -125,7 +161,8 @@ def query_batch_size(queryset: models.QuerySet[Any], *, width: int = 1) -> int:
     if limit is None:
         return KEY_CHUNK
     try:
-        _, params = queryset.query.get_compiler(connection=connection).as_sql()
+        scoped = queryset.scoped() if isinstance(queryset, RebacQuerySet) else queryset
+        _, params = scoped.query.get_compiler(connection=connection).as_sql()
     except EmptyResultSet:
         params = ()
     size = min(KEY_CHUNK, (limit - len(params)) // width)
@@ -335,6 +372,126 @@ class AngeeQuerySet(
     RebacQuerySet[_ModelT],
 ):
     """QuerySet API shared by Angee source and runtime models."""
+
+    _home_permission = "read"
+    _home_reader: Any = None
+    _home_result_actor: Any = None
+
+    def _clone(self, **kwargs: Any) -> Self:
+        clone = super()._clone(**kwargs)
+        clone._home_permission = self._home_permission
+        clone._home_reader = self._home_reader
+        return clone
+
+    def actor(self) -> Any:
+        return super().actor() or self._home_reader
+
+    def with_actor(self, actor: Any) -> Self:
+        rows = super().with_actor(actor)
+        rows._home_reader = None
+        if rows._iterable_class is _HomeReadIterable:
+            rows._iterable_class = ModelIterable
+        return rows
+
+    def with_action(self, action: str) -> Self:
+        source = self.with_actor(self._home_reader) if self._home_reader is not None else self
+        rows = super(AngeeQuerySet, source).with_action(action)
+        rows._home_permission = action
+        return rows
+
+    def scoped(self) -> Self:
+        """Use home admission at the shared eager-scope boundary."""
+
+        if issubclass(self.model, HomedModelMixin):
+            return self.through_home(permission=self._home_permission)
+        return super().scoped()
+
+    def _home_evaluation(self) -> Self:
+        """Adapt Django evaluation to the home owner through public REBAC scopes."""
+        if issubclass(self.model, HomedModelMixin) and not self.effective_actor(strict=True)[1]:
+            return self.through_home(permission=self._home_permission)
+        return self
+
+    def _fetch_all(self) -> None:
+        # Django's materialization hook covers lists, get(), values(), indexing
+        # and prefetch. Keep its cache on the original selection, keyed by its
+        # reader; never replace the caller's query with an elevated query.
+        if not issubclass(self.model, HomedModelMixin) or self.effective_actor(strict=True)[1]:
+            return super()._fetch_all()
+        actor = self.effective_actor(strict=True)[0]
+        if self._result_cache is None or self._home_result_actor != actor:
+            rows = self._home_evaluation()
+            rows._fetch_all()
+            self._result_cache = rows._result_cache
+            self._prefetch_done = rows._prefetch_done
+            self._home_result_actor = actor
+
+    def iterator(self, chunk_size: int | None = None) -> Iterator[_ModelT]:
+        return super(AngeeQuerySet, self._home_evaluation()).iterator(chunk_size=chunk_size)
+
+    async def aiterator(self, chunk_size: int = 2000) -> AsyncIterator[_ModelT]:
+        rows = await sync_to_async(self._home_evaluation)()
+        async for row in super(AngeeQuerySet, rows).aiterator(chunk_size=chunk_size):
+            yield row
+
+    def count(self) -> int:
+        return super(AngeeQuerySet, self._home_evaluation()).count()
+
+    def exists(self) -> bool:
+        return super(AngeeQuerySet, self._home_evaluation()).exists()
+
+    def aggregate(self, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        return super(AngeeQuerySet, self._home_evaluation()).aggregate(*args, **kwargs)
+
+    def resolve_expression(self, *args: Any, **kwargs: Any) -> Any:
+        return super(AngeeQuerySet, self._home_evaluation()).resolve_expression(*args, **kwargs)
+
+    def for_home(self, home: models.Model, *, actor: Any = None, permission: str = "read") -> Self:
+        """Bound children to one canonical home and admit that home once."""
+
+        if not issubclass(self.model, HomedModelMixin):
+            raise TypeError(f"{self.model._meta.label} does not declare a home.")
+        if model_resource_type(generic_target(home).content_type.model_class()) not in self.model.home_types():
+            raise PermissionDenied(f"{self.model._meta.label} does not declare that home type.")
+        source = self.with_actor(actor) if actor is not None else self
+        rows = source.filter(**self.model.home_lookups(home))
+        reader, unscoped = source.effective_actor(strict=True)
+        if unscoped:
+            return rows
+        home.require_access(self.model.homed_permissions[permission], reader)
+        return rows._home_delivery(reader)
+
+    def _home_delivery(self, actor: Any) -> Self:
+        rows = self.system_context(reason=HOME_READ_REASON)
+        rows._home_reader = actor
+        if rows._iterable_class is ModelIterable:
+            rows._iterable_class = _HomeReadIterable
+        return rows
+
+    def through_home(self, *, actor: Any = None, permission: str = "read") -> Self:
+        """Read homed rows through their present home types and native direct arms.
+
+        Candidate type discovery is eager; row selection remains a lazy queryset.
+        Explicit, pinned and ambient actors use the native resolution order.
+        An admitted system scope needs no filter. Other models retain native
+        REBAC scoping, so shared callers can use this verb without type branches.
+        """
+
+        rows = self.with_actor(actor) if actor is not None else self
+        if not issubclass(self.model, HomedModelMixin):
+            return rows.with_action(permission).scoped()
+        reader, unscoped = rows.effective_actor(strict=True)
+        if unscoped:
+            return rows
+        if rows.query.is_empty():
+            return rows._home_delivery(reader)
+        candidates = rows.system_context(reason=HOME_READ_REASON)
+        low, high = candidates.query.low_mark, candidates.query.high_mark
+        candidates.query.clear_limits()
+        condition = self.model.home_filter(candidates, reader, permission)
+        admitted = candidates.filter(condition)._home_delivery(reader)
+        admitted.query.set_limits(low, high)
+        return admitted
 
     def readable_scalar_subquery(
         self,

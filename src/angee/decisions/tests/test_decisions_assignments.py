@@ -101,6 +101,20 @@ def test_admission_selects_one_relation_and_keeps_ordinary_grants(world, monkeyp
     assert check_permission("write", ordinary, actor=world.first).allowed
 
 
+def test_routed_ownerless_admission_cannot_outlive_authority(world):
+    """Workflow Ask's explicit ownership contract also serves direct routed consumers."""
+    with actor_context(world.asker):
+        question = Decision.objects.ask(
+            request(world, assignees=(world.asker,)), actor=world.asker, ownerless=True,
+        )
+    assert question.owner_id is None and question.requester_id is None
+    assert question.with_actor(world.asker).has_access("write")
+    delete_relationship(RelationshipTuple(to_object_ref(world.scope), "writer", to_subject_ref(world.asker)))
+    assert assignments(question, "review_assignees") == {world.asker.pk}
+    assert not question.with_actor(world.asker).has_access("write")
+    assert not question.has_access("read")
+
+
 def test_assignment_queries_select_the_kind_owner(world):
     mine = Decision.objects.ask(request(world), actor=world.asker)
     theirs = Decision.objects.ask(request(world, assignees=(world.second,)), actor=world.asker)

@@ -43,7 +43,9 @@ Vendor = apps.get_model("integrate", "Vendor")
 def assert_access(row, actor, action, allowed):
     """Object checks and SQL scopes must agree on the same row."""
     assert row.with_actor(actor).has_access(action) is allowed, (row._meta.label, actor.username, action)
-    assert type(row).objects.with_actor(actor).with_action(action).scoped().filter(pk=row.pk).exists() is allowed
+    assert type(row).objects.including_trashed().with_actor(actor).with_action(action).scoped().filter(
+        pk=row.pk,
+    ).exists() is allowed
 
 
 SENDER_HISTORY = "query SenderHistory($model: String!, $id: ID!) { history(model: $model, id: $id) { total } }"

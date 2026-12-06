@@ -47,7 +47,7 @@ from django.contrib.contenttypes.models import ContentType
 from django.contrib.postgres.search import SearchQuery
 from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.core.mail import DNS_NAME, make_msgid
-from django.db import DEFAULT_DB_ALIAS, IntegrityError, NotSupportedError, models, transaction
+from django.db import IntegrityError, NotSupportedError, models, transaction
 from django.db.models.deletion import ProtectedError
 from django.db.models.functions import MD5, Coalesce, Greatest
 from django.db.models.lookups import In
@@ -66,7 +66,6 @@ from rebac import (
     to_subject_ref,
 )
 from rebac.actors import is_anonymous_actor, is_sudo
-from rebac.backends import backend
 from rebac.resources import model_resource_type
 
 from angee.base.email_addresses import ADDRESS_WHITESPACE
@@ -989,7 +988,7 @@ class ThreadQuerySet[ThreadT: Thread](
         of threads; each call costs a fixed number of queries.
         """
 
-        rows = list(self.order_by().select_related("title").only("pk", "modality", "title__text"))
+        rows = list(self.through_home().order_by().select_related("title").only("pk", "modality", "title__text"))
         labels = {thread.pk: thread.display_title for thread in rows}
         untitled = {thread.pk: thread.modality for thread in rows if not labels[thread.pk]}
         actor = self.actor() or current_actor()
@@ -1854,16 +1853,8 @@ class ThreadFollowerManager[ThreadFollowerT: ThreadFollower](_ThreadFollowerMana
                 allowed[(content_type_id, follower_party_id)] = record_ids
                 continue
             subject = to_subject_ref(accounts[follower_party_id])
-            predicate = backend().queryset_filter(
-                model=model,
-                subject=subject,
-                action=model.thread_read_access,
-                using=DEFAULT_DB_ALIAS,
-            )
             readable = (
-                model._base_manager.filter(predicate, pk__in=record_ids)
-                if predicate is not None
-                else require_rebac_queryset(model, actor=subject)
+                model._default_manager.including_trashed().with_actor(subject)
                 .with_action(model.thread_read_access)
                 .filter(pk__in=record_ids)
                 .scoped()
@@ -2773,7 +2764,7 @@ class MessageQuerySet[MessageT: Message](
     def for_thread(self, thread: Any) -> Self:
         """Return messages belonging to one thread."""
 
-        return self.filter(thread_id__in=thread.member_threads().values("pk"))
+        return self.filter(thread_id__in=thread.member_threads().values("pk")).through_home()
 
     def for_channel(self, channel: Any) -> Self:
         """Return the messages that belong to ``channel`` — the purge-scope predicate.
@@ -3415,7 +3406,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
             files = tuple(attachments)
             readable = set(
                 apps.get_model("storage", "File").objects.with_actor(actor)
-                .filter(pk__in=[file.pk for file in files]).values_list("pk", flat=True)
+                .filter(pk__in=[file.pk for file in files]).through_home().values_list("pk", flat=True)
             ) if files else set()
             if any(file.pk not in readable for file in files):
                 raise PermissionDenied("Sending an attachment requires reading its file.")
@@ -4337,7 +4328,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
             raise PermissionDenied("Authentication required.")
         with transaction.atomic():
             row = (
-                self.with_actor(actor).with_action(self.model.delivery_action_permission).lock_if_supported()
+                self.with_actor(actor).with_action(self.model.delivery_action_permission).scoped().lock_if_supported()
                 .get(pk=message.pk)
             )
             row.require_revision(expected_revision)
@@ -5802,23 +5793,25 @@ class PartQuerySet[PartT: Part](_PartContentWrites[PartT], ThreadBindingWrites, 
         parsed ``message/rfc822`` level regardless of multipart depth; skip raw
         message wrappers and deeper forwarded content without parsing file bytes.
 
-        Selection stays lazy, preserving actor, filters, ordering and later writes.
+        Selection stays lazy, preserving actor, filters and ordering.
         Each Part use is retained even when several uses share a File.
         """
 
-        return self.attachments().alias(_attachment_skip=self._attached_file_reason()).filter(_attachment_skip="")
+        return self.through_home().attachments().alias(
+            _attachment_skip=self._attached_file_reason(),
+        ).filter(_attachment_skip="")
 
     def attached_file_skip_counts(self) -> dict[str, int]:
         """Count each skipped file use by the same first matching reason as selection."""
 
-        rows = self.attachments().annotate(_attachment_skip=self._attached_file_reason()).exclude(
+        rows = self.through_home().attachments().annotate(_attachment_skip=self._attached_file_reason()).exclude(
             _attachment_skip="",
-        ).order_by().values("_attachment_skip").annotate(count=models.Count("pk"))
+        ).order_by().values("_attachment_skip").annotate(count=models.Count("pk")).filter(count__gt=0)
         return {row["_attachment_skip"]: row["count"] for row in rows}
 
     def _attached_file_reason(self) -> AttachedFileSkipReason:
         actor, bypass = self.effective_actor(strict=True)
-        tree = self.model.objects
+        tree = self.model.objects.filter(message_id__in=self.through_home().order_by().values("message_id"))
         readable = (tree.system_context(reason="messaging attached-file lineage for an elevated queryset")
                     if bypass else tree.with_actor(actor)).scoped_for_aggregate()
         return AttachedFileSkipReason(readable)

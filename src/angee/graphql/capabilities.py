@@ -19,6 +19,7 @@ from strawberry.extensions import FieldExtension
 from strawberry.types.field import StrawberryField
 from strawberry_django.fields.field import StrawberryDjangoField
 
+from angee.base.models.homed import HomedModelMixin
 from angee.base.permissions import declared_rebac_definition, require_rebac_queryset
 
 _ACTOR = "_angee_permission_actor"
@@ -68,7 +69,7 @@ def held_permissions(
         annotations = permission_annotations(owner, names)
         values = (
             require_rebac_queryset(owner, actor=actor)
-            .filter(pk=record.pk).annotate(**annotations).values(*annotations).first()
+            .filter(pk=record.pk).scoped().annotate(**annotations).values(*annotations).first()
             or {}
         )
     return frozenset(name for name in names if values.get(f"_angee_permission_{name}"))
@@ -147,12 +148,15 @@ def permission_expression(queryset: models.QuerySet[Any], name: str) -> models.E
     without an actor holds nothing, as does an unpinned queryset inside
     ``system_context``, whose relation actor REBAC leaves unset.
     """
-    return _actor_permission(queryset.model, name, relation_actor(queryset))
+    return _actor_permission(queryset.model, name, queryset.actor() or relation_actor(queryset))
 
 
 def _actor_permission(model: type[models.Model], name: str, actor: Any) -> models.Expression:
     if actor is None:
         return models.Value(False)
+    if issubclass(model, HomedModelMixin) and name in model.homed_permissions:
+        rows = model._default_manager.filter(pk=models.OuterRef("pk")).through_home(actor=actor, permission=name)
+        return models.Exists(rows)
     return native_permission_expression(model, name, actor=actor)
 
 

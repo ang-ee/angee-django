@@ -1,0 +1,215 @@
+"""Reference-policy equivalence and bounded production SQL for homed records.
+
+Run on the composed extraction host with projects, posts and tags installed.
+The company-role seat uses IAM's native group subject set, the same public
+contract consumer company roles contribute; no company model lives in Angee.
+"""
+
+from __future__ import annotations
+
+import json
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+from django.apps import apps
+from django.core.exceptions import EmptyResultSet
+from django.db import models
+from rebac import PermissionDenied, actor_context, generic_target, system_context, to_subject_ref
+from rebac.backends import backend
+from rebac.resources import model_resource_type
+
+from angee.base.models.homed import HomedModelMixin
+from angee.base.querysets import query_batch_size
+from angee.base.testing.permissions import grant_test_relation
+from angee.extraction.acquisition import PageCarrier
+from angee.extraction.testing.fixtures import evidence as evidence
+from angee.graphql.capabilities import permission_annotations
+from angee.iam.testing import create_user
+from angee.projects.testing.fixtures import activity_catalog as activity_catalog
+from angee.storage.testing import drive as drive
+
+pytest_plugins = ["angee.provenance.testing.fixtures"]
+
+FAMILIES = {
+    "storage": ("File",),
+    "messaging": (
+        "Thread", "Message", "Part", "Recipient", "Reaction", "MessageEdge", "ThreadFollower", "ThreadAttachment",
+    ),
+    "extraction": ("Extraction", "ExtractionSource", "ExtractionPage", "ExtractionPart"),
+    "projects": ("Activity",),
+    "tags": ("TagAssignment",),
+    "posts": ("PostMetrics",),
+}
+
+
+@pytest.fixture
+def homes(evidence, activity_catalog):
+    retain, evidence_values = evidence
+    owner = evidence_values["actor"]
+    seats = {name: create_user(f"home-{name}", audience="guest" if name in {"guest", "viewer", "nobody"} else "member")
+             for name in ("member", "company_role", "guest", "viewer", "nobody")}
+    seats["owner"] = owner
+    get = apps.get_model
+    with system_context(reason="fixtures.load"):
+        group = get("iam", "Group").objects.create(name="Company reviewers")
+        grant_test_relation(group, "member", seats["company_role"])
+        roots = [get("projects", name).objects.create(title=f"Home {name}", owner=owner)
+                 for name in ("Project", "Task")]
+        for role, seat in (("viewer", seats["member"]), ("viewer", seats["guest"]), ("viewer", group)):
+            grant_test_relation(roots[0], role, seat)
+        grant_test_relation(roots[1], "viewer", seats["viewer"])
+        handle = get("parties", "Handle").objects.create(platform="email", value="home@example.test")
+        party = get("parties", "Party").objects.for_user(owner)
+        tag = get("tags", "Tag").objects.create(name="Home evidence")
+        for root in roots:
+            thread_model = get("messaging", "Thread")
+            thread = thread_model.objects.create(**generic_target(root).lookups(thread_model, "home"))
+            message = get("messaging", "Message").objects.create(thread=thread)
+            other = get("messaging", "Message").objects.create(thread=thread)
+            get("messaging", "Part").objects.create(message=message, type="text/plain")
+            get("messaging", "Recipient").objects.create(message=message, handle=handle)
+            get("messaging", "Reaction").objects.create(message=message, handle=handle, reaction="ok")
+            get("messaging", "MessageEdge").objects.create(src=message, dst=other)
+            get("messaging", "ThreadFollower").objects.create(thread=thread, party=party)
+            attachment = get("messaging", "ThreadAttachment")
+            attachment.objects.create(
+                thread=thread, role="source", **generic_target(root).lookups(attachment, "target"),
+            )
+            get("posts", "PostMetrics").objects.create(message=message)
+            assignment = get("tags", "TagAssignment")
+            assignment.objects.create(tag=tag, **generic_target(root).lookups(assignment, "target"))
+            get("projects", "Activity").objects.schedule(
+                root, title="Review", assignee=seats["member"] if root == roots[0] else owner,
+            )
+    for root in roots:
+        occurrence = evidence_values["target"].with_actor(owner).occurrence(root)
+        sources = (replace(evidence_values["sources"][0], file=occurrence),)
+        retained = retain(target=occurrence, sources=sources,
+                          pages=(PageCarrier(source_position=0, page_position=0, width=10, height=10, dpi=72),))
+        revised = retain(target=occurrence, sources=sources, base=retained, request_key="revision")
+        for revision in (retained, revised):
+            assert revision.root == root
+            for related in (revision.sources, revision.parts, revision.pages):
+                assert related.for_home(root, actor=owner).exists()
+    with system_context(reason="fixtures.load"):
+        grant_test_relation(evidence_values["target"], "viewer", seats["viewer"])
+        personal = get("messaging", "Thread").objects.create(owner=owner)
+        grant_test_relation(personal, "viewer", seats["viewer"])
+        get("messaging", "Message").objects.create(thread=personal)
+    return seats, roots
+
+
+@pytest.fixture
+def reference_only(monkeypatch):
+    """Any native read compilation of a homed type must be an explicit oracle."""
+    active = backend()
+    reference = active.queryset_filter
+
+    def guarded(*, model, action, **kwargs):
+        if issubclass(model, HomedModelMixin) and action == "read":
+            raise AssertionError(f"Production compiled {model._meta.label}#read instead of through_home().")
+        return reference(model=model, action=action, **kwargs)
+
+    monkeypatch.setattr(active, "queryset_filter", guarded)
+    return reference
+
+
+@pytest.mark.parametrize("family", FAMILIES)
+def test_home_family_equals_full_policy(homes, reference_only, family):
+    seats, _roots = homes
+    for name in FAMILIES[family]:
+        model = apps.get_model(family, name)
+        for seat, actor in seats.items():
+            union = reference_only(model=model, subject=to_subject_ref(actor), action="read", using="default")
+            expected = set(model._base_manager.filter(union).values_list("pk", flat=True))
+            if seat in {"owner", "member", "company_role", "guest", "viewer"}:
+                assert expected, (model, seat, "fixture must exercise an admitted home")
+            else:
+                assert not expected, (model, seat)
+            actual = model.objects.through_home(actor=actor)
+            assert set(actual.values_list("pk", flat=True)) == expected, (model, seat)
+            assert {row.pk for row in actual} == expected, (model, seat)
+            automatic = model.objects.with_actor(actor)
+            assert set(automatic.values_list("pk", flat=True)) == expected
+            assert {row.pk for row in automatic.iterator()} == expected
+            assert automatic.count() == len(expected)
+            assert automatic.exists() == bool(expected)
+            assert automatic.aggregate(total=models.Count("pk"))["total"] == len(expected)
+            nested = model._base_manager.filter(pk__in=model.objects.with_actor(actor).values("pk"))
+            assert set(nested.values_list("pk", flat=True)) == expected
+            with actor_context(actor):
+                assert {row.pk for row in model.objects.all()} == expected
+            for row in model._base_manager.all():
+                assert row.with_actor(actor).has_access("read") == (row.pk in expected), (model, seat, row.pk)
+
+
+def test_home_actor_and_read_scope_cannot_authorize_writes(homes, reference_only):
+    seats, roots = homes
+    model = apps.get_model("messaging", "Message")
+    assert query_batch_size(model.objects.with_actor(seats["member"])) > 0
+    with actor_context(seats["nobody"]):
+        rows = model.objects.with_actor(seats["member"]).through_home()
+        assert rows.exists()
+        assert not rows.with_actor(seats["nobody"]).through_home().exists()
+        assert list(model.objects.for_home(roots[0], actor=seats["member"]))
+    with pytest.raises(PermissionDenied, match="Home read admission"):
+        rows.update(metadata={})
+    row = rows.first()
+    assert row.actor() == to_subject_ref(seats["member"])
+    assert not row.is_sudo()
+    with pytest.raises(PermissionDenied):
+        row.require_access("write")
+
+
+def test_require_access_system_precedes_ambient_but_not_explicit_actor(homes):
+    seats, roots = homes
+    home = type(roots[0])._base_manager.get(pk=roots[0].pk)
+    with actor_context(seats["nobody"]), system_context(reason="fixtures.load"):
+        home.require_access("write")
+        with pytest.raises(PermissionDenied):
+            home.require_access("write", seats["nobody"])
+
+
+def test_permission_projections_and_related_managers_use_homes(homes, reference_only):
+    seats, roots = homes
+    for actor in (seats["owner"], seats["member"], seats["nobody"]):
+        with actor_context(actor):
+            for app, names in FAMILIES.items():
+                model = apps.get_model(app, names[0])
+                rows = model.objects.annotate(**permission_annotations(model, ("read", "write")))
+                for row in rows:
+                    assert row._angee_permission_read
+                    assert row._angee_permission_write == row.has_access("write")
+            root = type(roots[0])._base_manager.get(pk=roots[0].pk).with_actor(actor)
+            assert root.tag_assignments.exists() == (actor != seats["nobody"])
+
+
+def sql_size(rows):
+    try:
+        return len(rows.query.get_compiler(using="default").as_sql()[0])
+    except EmptyResultSet:
+        return 0
+
+
+def test_production_read_width_budget(homes, reference_only):
+    seats, _roots = homes
+    actor = seats["member"]
+    sizes = {}
+    guarded = {}
+    for model in apps.get_models():
+        resource_type = model_resource_type(model)
+        if not resource_type:
+            continue
+        production = model._default_manager.all().through_home(actor=actor)
+        after = sql_size(production)
+        guarded[resource_type] = after
+        assert after <= 120_000, (resource_type, after)
+        if issubclass(model, HomedModelMixin):
+            union = reference_only(model=model, subject=to_subject_ref(actor), action="read", using="default")
+            sizes[resource_type] = {"before": sql_size(model._base_manager.filter(union)), "after": after}
+    assert len(sizes) == 16
+    output = Path(__file__).resolve().parents[4] / ".test-hosts/home"
+    output.mkdir(parents=True, exist_ok=True)
+    (output / "widths.json").write_text(json.dumps(sizes, indent=2, sort_keys=True) + "\n")
+    (output / "guarded-widths.json").write_text(json.dumps(guarded, indent=2, sort_keys=True) + "\n")

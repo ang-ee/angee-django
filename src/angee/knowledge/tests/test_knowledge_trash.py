@@ -56,7 +56,7 @@ def vault() -> Any:
 
 
 def test_manager_trashes_a_folder_and_active_lists_omit_its_whole_subtree(vault: Any) -> None:
-    """Active lists and search omit trash; an authorized by-id read retains access."""
+    """Trash removes ordinary readers' access; managers can inspect and restore it."""
 
     assert _visible(vault.reader) == ["Notes", "Plan", "Projects"]
     outcome = _run(TRASH, {"id": vault.folder.sqid, "reason": "  Superseded  ", "confirm": True}, vault.owner_user)
@@ -64,7 +64,8 @@ def test_manager_trashes_a_folder_and_active_lists_omit_its_whole_subtree(vault:
 
     for user in (vault.reader, vault.editor):
         with actor_context(user):
-            assert vault.folder.with_actor(user).check_access("read").allowed
+            assert not vault.folder.with_actor(user).check_access("read").allowed
+            assert not Page.objects.including_trashed().filter(pk=vault.folder.pk).exists()
             assert not Page.objects.filter(pk=vault.folder.pk).exists()
         assert _visible(user) == ["Notes"]
         data = _query(
@@ -81,7 +82,7 @@ def test_manager_trashes_a_folder_and_active_lists_omit_its_whole_subtree(vault:
         assert data == {
             "pages_aggregate": {"aggregate": {"count": 1}},
             "search_pages": [{"title": "Notes"}],
-            "pages_by_pk": {"title": "Projects"},
+            "pages_by_pk": None,
         }
 
     removed = _query(

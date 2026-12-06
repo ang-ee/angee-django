@@ -46,7 +46,6 @@ from angee.base.permissions import (
     RecordGrant,
     declared_grants,
     declared_rebac_definition,
-    instance_actor,
 )
 from angee.base.querysets import row_lock_paths
 from angee.base.refs import RecordRef, render_reference
@@ -599,10 +598,11 @@ class AngeeModel(
         A concrete requester always clears instance sudo and scopes the check.
         """
 
-        actor = actor or instance_actor(self)
         if actor is None:
-            if self.is_sudo() or is_sudo():
-                return None
+            actor, unscoped = self.effective_actor(strict=True)
+            if unscoped:
+                return actor
+        if actor is None:
             raise PermissionDenied(f"Denied: {permission!r} requires an actor.")
         self.with_actor(actor)
         if not self.has_access(permission):

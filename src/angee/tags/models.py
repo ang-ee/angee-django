@@ -43,7 +43,7 @@ from django.contrib.contenttypes.models import ContentType
 from django.core import checks
 from django.core.exceptions import NON_FIELD_ERRORS, ValidationError
 from django.db import models, transaction
-from rebac import GenericTarget, generic_target
+from rebac import GenericTarget, PermissionDenied, generic_target
 from rebac.field_backing import canonical_model
 from rebac.resources import model_for_resource_type
 
@@ -51,6 +51,7 @@ from angee.base.fields.ordering import FractionalRankField
 from angee.base.fields.text import ColorField
 from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeDataModel
+from angee.base.models.homed import HomedModelMixin
 from angee.base.models.identity import instance_from_public_id
 from angee.base.models.inputs import InputExtensionsMixin
 from angee.base.models.merge import MergeableMixin
@@ -241,7 +242,13 @@ class TagAssignmentQuerySet[AssignmentT: TagAssignment](AngeeHistoryQuerySet[Ass
     def for_record(self, record: models.Model) -> Self:
         """Return the edges on one row, keyed by its canonical generic target."""
 
-        return self.filter(**generic_target(record).lookups(self.model, "target"))
+        target = record.tag_root()
+        home = target.content_type.get_object_for_this_type(pk=target.object_id)
+        rows = self.filter(**generic_target(record).lookups(self.model, "target"))
+        try:
+            return rows.for_home(home)
+        except PermissionDenied:
+            return rows.none()
 
     def by_tag(self) -> Self:
         """Order edges as their tags list: the tag model's own ordering, through ``tag``."""
@@ -290,16 +297,15 @@ class TagAssignmentManager[AssignmentT: TagAssignment](_TagAssignmentManagerBase
         target = self.resolve_target(target_type, target_id)
         if target is None:
             return self.none()
-        return self.filter(**target.lookups(self.model, "target"))
+        return self.filter(**target.lookups(self.model, "target")).through_home()
 
     def attach(self, target_type: str, target_id: str, tag_ids: list[str]) -> list[Any]:
         """Attach each tag to the target row, idempotently per edge.
 
         Fails fast with :class:`ValueError` on an unresolvable target or tag (an
         unreadable row is indistinguishable from a missing one, by design); the
-        edge's ``create`` gate enforces the target owner's declared tag authority.
-        Each new edge is judged as it is saved (:meth:`TagAssignment.save`); a
-        refusal attaches nothing.
+        home is admitted once for the batch. Each new edge retains the structural
+        checks in :meth:`TagAssignment.save`; a refusal attaches nothing.
         """
 
         target = self.resolve_target(target_type, target_id)
@@ -308,31 +314,48 @@ class TagAssignmentManager[AssignmentT: TagAssignment](_TagAssignmentManagerBase
         tag_rows = [self._tag_for_id(tag_id) for tag_id in tag_ids]
         lookups = target.lookups(self.model, "target")
         with transaction.atomic():
-            self.lock_record(target.content_type.pk, target.object_id)
+            record = self.lock_record(target.content_type.pk, target.object_id)
             self.lock_tags(tag_row.pk for tag_row in tag_rows)
-            return [self.get_or_create(tag=tag_row, **lookups)[0] for tag_row in tag_rows]
+            with self.editing(record) as edges:
+                return [edges.get_or_create(tag=tag_row, **lookups)[0] for tag_row in tag_rows]
 
     def detach(self, target_type: str, target_id: str, tag_ids: list[str]) -> int:
         """Detach each tag from the target row; return the number of edges removed.
 
-        Target and tags resolve as in :meth:`attach`; the edge's ``delete`` gate
-        enforces the target owner's declared tag authority.
+        Target and tags resolve as in :meth:`attach`; the same home write gate
+        admits removing the selected edges.
         """
 
         target = self.resolve_target(target_type, target_id)
         if target is None:
             raise ValueError("tag target not found")
         tag_pks = [self._tag_for_id(tag_id).pk for tag_id in tag_ids]
-        deleted, _by_model = self.filter(tag_id__in=tag_pks, **target.lookups(self.model, "target")).delete()
+        with transaction.atomic():
+            record = self.lock_record(target.content_type.pk, target.object_id)
+            with self.editing(record) as edges:
+                deleted, _by_model = edges.filter(tag_id__in=tag_pks, **target.lookups(self.model, "target")).delete()
         return deleted
+
+    @contextmanager
+    def editing(self, record: models.Model) -> Iterator[Any]:
+        """Admit one locked tagged home for this owner's batch persistence."""
+
+        candidate = self.model(**generic_target(record).lookups(self.model, "target"))
+        candidate.bind_tag_root(record)
+        actor, bypass = self.get_queryset().effective_actor(strict=True)
+        if bypass:
+            yield self.get_queryset()
+            return
+        with candidate.with_actor(actor).home_write("create", reason="tags.assignment.write"):
+            yield self.system_context(reason="tags.assignment.write")
 
     def set_for(self, record: models.Model, tag_ids: Iterable[str]) -> None:
         """Make ``record``'s tags exactly ``tag_ids``: attach the missing ones, detach the rest.
 
         Runs in the save of an owner's insert or update carrying the ``tags``
-        input, under the same actor: the edge gates require its declared tag authority
-        for each tag added or removed. Removals run before additions, and each new
-        edge is judged as it is saved (:meth:`TagAssignment.save`), so a swap within
+        input, under the same actor: the home gate admits the batch once.
+        Removals run before additions, and each new edge is structurally judged
+        as it is saved (:meth:`TagAssignment.save`), so a swap within
         a category's maximum succeeds and a result over it leaves the record's tags
         as they were.
         """
@@ -341,13 +364,14 @@ class TagAssignmentManager[AssignmentT: TagAssignment](_TagAssignmentManagerBase
         target = generic_target(record)
         lookups = target.lookups(self.model, "target")
         with transaction.atomic():
-            self.lock_record(target.content_type.pk, target.object_id)
-            current = set(self.filter(**lookups).values_list("tag_id", flat=True))
-            added = sorted(wanted - current)
-            self.lock_tags(added)
-            self.filter(tag_id__in=current - wanted, **lookups).delete()
-            for tag_pk in added:
-                self.create(tag_id=tag_pk, **lookups)
+            record = self.lock_record(target.content_type.pk, target.object_id)
+            with self.editing(record) as edges:
+                current = set(edges.filter(**lookups).values_list("tag_id", flat=True))
+                added = sorted(wanted - current)
+                self.lock_tags(added)
+                edges.filter(tag_id__in=current - wanted, **lookups).delete()
+                for tag_pk in added:
+                    edges.create(tag_id=tag_pk, **lookups)
 
     def require_category_maximum(
         self,
@@ -482,7 +506,7 @@ class TagAssignmentManager[AssignmentT: TagAssignment](_TagAssignmentManagerBase
             for row in rows:
                 wanted |= models.Q(content_type_id=row.content_type.pk, object_id=row.object_id)
             found: dict[tuple[Any, Any], set[Any]] = {}
-            for content_type_id, object_id, tag_id in self.filter(wanted).values_list(
+            for content_type_id, object_id, tag_id in self.filter(wanted).through_home().values_list(
                 "content_type_id", "object_id", "tag_id",
             ):
                 found.setdefault((content_type_id, object_id), set()).add(tag_id)
@@ -507,7 +531,7 @@ class TagAssignmentManager[AssignmentT: TagAssignment](_TagAssignmentManagerBase
         return tag_row.canonical()
 
 
-class TagAssignment(HistoryMixin, AuditMixin, RecordRefMixin, AngeeDataModel, concrete=True):
+class TagAssignment(HomedModelMixin, HistoryMixin, AuditMixin, RecordRefMixin, AngeeDataModel, concrete=True):
     """Polymorphic edge attaching one :class:`Tag` to a record of a taggable type.
 
     The ``target`` generic foreign key stores :func:`rebac.generic_target`. Each
@@ -515,6 +539,9 @@ class TagAssignment(HistoryMixin, AuditMixin, RecordRefMixin, AngeeDataModel, co
     the edge by its record (``permissions.zed``); :meth:`check` requires those
     relations and the models composing :class:`TaggedModel` to match.
     """
+
+    homed_permissions = {**HomedModelMixin.homed_permissions, "create": "write", "delete": "write"}
+    system_write_reasons = ("tags.assignment.create", "tags.assignment.write")
 
     history_revert_permission = "delete"
     merge_policy = MergePolicy.MOVE
@@ -588,7 +615,8 @@ class TagAssignment(HistoryMixin, AuditMixin, RecordRefMixin, AngeeDataModel, co
             record = edges.lock_record(self.content_type_id, self.object_id)
             self.bind_tag_root(record)
             category = edges.lock_tags([self.tag_id]).get(self.tag_id)
-            super().save(*args, **kwargs)
+            with self.home_write("create", reason="tags.assignment.create"):
+                super().save(*args, **kwargs)
             if category is not None:
                 edges.require_category_maximum(
                     models.Q(content_type=self.content_type_id, object_id=self.object_id, tag__category=category),

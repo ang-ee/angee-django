@@ -114,7 +114,7 @@ def _tag_edges_prefetch(info: strawberry.Info) -> models.Prefetch:
     tags: models.QuerySet[TagModel] = require_rebac_queryset(Tag, actor=actor).with_action("read")
     tags = optimize(run_type_get_queryset(tags, field.django_type, info), info)
     assignments = cast("TagAssignmentQuerySet[Any]", require_rebac_queryset(TagAssignment, actor=actor))
-    edges = assignments.with_action("read").by_tag().prefetch_related(
+    edges = assignments.with_action("read").through_home().by_tag().prefetch_related(
         models.Prefetch("tag", queryset=tags),
     )
     links = canonical_link_path(field.origin_django_type.model) if field.origin_django_type else ()

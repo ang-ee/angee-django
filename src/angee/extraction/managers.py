@@ -289,7 +289,7 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
             ]
         page_values = []
         file_model = self.model._meta.apps.get_model("storage.File")
-        readable_files = file_model.objects.with_actor(actor).with_action("read")
+        readable_files = file_model.objects.through_home(actor=actor)
         for page in pages:
             carrier = None
             if page.image_file_id:

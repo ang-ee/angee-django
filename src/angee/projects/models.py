@@ -36,6 +36,7 @@ from angee.base.fields.state import StateField
 from angee.base.models.audit import AuditMixin, retained_set_null
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.hierarchy import HierarchyMixin, HierarchyQuerySet
+from angee.base.models.homed import HomedModelMixin
 from angee.base.models.identity import instances_from_public_ids
 from angee.base.models.locks import ImmutableFieldsMixin, OptimisticLockMixin
 from angee.base.models.merge import MergeableMixin
@@ -45,7 +46,7 @@ from angee.base.models.refs import RecordRefMixin
 from angee.base.models.rules import lock_binding_targets
 from angee.base.models.timestamps import update_fields_with_auto_now
 from angee.base.models.trash import TrashMixin, TrashQuerySet
-from angee.base.permissions import actor_user_id, require_save_allowed, scoped_relation_read, user_subject_ref
+from angee.base.permissions import actor_user_id, scoped_relation_read, user_subject_ref
 from angee.base.querysets import MergeableQuerySet
 from angee.base.serialization import strip_null_bytes
 from angee.base.validators import validate_value
@@ -849,7 +850,7 @@ class ActivityQuerySet[ActivityT: Activity](AngeeHistoryQuerySet[ActivityT]):
 
     def for_record(self, record: models.Model, *, include_done: bool = True) -> Self:
         self.model.validate_target(record)
-        rows = self.filter(self.model.record_filter(record))
+        rows = self.for_home(record)
         return rows if include_done else rows.filter(state=self.model.State.OPEN)
 
     def assigned_to(self, actor: Any) -> Self:
@@ -858,7 +859,7 @@ class ActivityQuerySet[ActivityT: Activity](AngeeHistoryQuerySet[ActivityT]):
         user_id = actor_user_id(to_subject_ref(actor)) if actor is not None else None
         if user_id is None:
             return self.none()
-        return self.with_actor(actor).with_action("read").filter(assignee_id=user_id)
+        return self.filter(assignee_id=user_id).through_home(actor=actor)
 
 
 _ActivityManagerBase = AngeeHistoryManager.from_queryset(ActivityQuerySet)
@@ -890,9 +891,9 @@ class ActivityManager[ActivityT: Activity](_ActivityManagerBase[ActivityT]):
             )
             if actor is not None and not elevated:
                 row.with_actor(actor)
-            require_save_allowed(row)
-            row.full_clean(validate_unique=False, validate_constraints=False)
-            row.save()
+            with row.home_write("create", reason="projects.activity.schedule"):
+                row.full_clean(validate_unique=False, validate_constraints=False)
+                row.save()
         return row
 
     def log(self, record: Any, *, activity_type: str, occurred_on: Any, note: str) -> ActivityT:
@@ -1827,8 +1828,15 @@ class ActivityType(AuditMixin, AngeeDataModel, concrete=True):
         return f"{kind.name} done: {title}"
 
 
-class Activity(RecordRefMixin, HistoryMixin, AngeeDataModel, concrete=True):
+class Activity(HomedModelMixin, RecordRefMixin, HistoryMixin, AngeeDataModel, concrete=True):
     """An assigned action under one record, readable only with that record."""
+
+    homed_permissions = {**HomedModelMixin.homed_permissions, "create": "comment", "delete": "write"}
+    homed_conditional = {"write": ("read", "assignee"), "comment": ("read", "assignee")}
+    system_write_reasons = (
+        "projects.activity.schedule", "projects.activity.assign",
+        "projects.activity.complete", "projects.activity.drop",
+    )
 
     binding_fields = ("root_content_type_id", "root_object_id")
     objects = ActivityManager()
@@ -1896,13 +1904,13 @@ class Activity(RecordRefMixin, HistoryMixin, AngeeDataModel, concrete=True):
                 raise ValidationError({"assignee": "The assignee must be able to read the record."})
 
     def assign(self, assignee: Any) -> Self:
-        self.assignee_id = assignee.pk if isinstance(assignee, models.Model) else assignee
-        self.save(update_fields=("assignee", "updated_at"))
+        with self.home_write("write", reason="projects.activity.assign"):
+            self.assignee_id = assignee.pk if isinstance(assignee, models.Model) else assignee
+            self.save(update_fields=("assignee", "updated_at"))
         return self
 
     def complete(self, *, feedback: str = "") -> Self:
-        self.require_access("write")
-        with transaction.atomic():
+        with transaction.atomic(), self.home_write("write", reason="projects.activity.complete"):
             self.refresh_from_db(from_queryset=type(self).system_queryset(lock=("self",)))
             if self.state == self.State.DONE:
                 return self
@@ -1923,8 +1931,7 @@ class Activity(RecordRefMixin, HistoryMixin, AngeeDataModel, concrete=True):
         return self
 
     def drop(self) -> Self:
-        self.require_access("write")
-        with transaction.atomic():
+        with transaction.atomic(), self.home_write("write", reason="projects.activity.drop"):
             self.refresh_from_db(from_queryset=type(self).system_queryset(lock=("self",)))
             if self.state == self.State.DROPPED:
                 return self
