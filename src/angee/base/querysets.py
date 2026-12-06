@@ -8,12 +8,14 @@ from itertools import batched
 from typing import Any, Self, TypeVar, cast
 
 from asgiref.sync import sync_to_async
+from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import EmptyResultSet, ValidationError
 from django.db import connection, models
 from django.db.models.expressions import BaseExpression
 from django.db.models.functions import Coalesce, RowNumber
 from django.db.models.query import ModelIterable
 from rebac import PermissionDenied, current_actor, generic_target
+from rebac.field_backing import canonical_model
 from rebac.managers import RebacQuerySet, TrackedQuerySet
 from rebac.relation_loading import selected_related_paths
 from rebac.resources import model_resource_type
@@ -402,13 +404,14 @@ class AngeeQuerySet(
     def scoped(self) -> Self:
         """Use home admission at the shared eager-scope boundary."""
 
-        if issubclass(self.model, HomedModelMixin):
+        if issubclass(self.model, HomedModelMixin) and self.model.uses_home_permission(self._home_permission):
             return self.through_home(permission=self._home_permission)
         return super().scoped()
 
     def _home_evaluation(self) -> Self:
         """Adapt Django evaluation to the home owner through public REBAC scopes."""
-        if issubclass(self.model, HomedModelMixin) and not self.effective_actor(strict=True)[1]:
+        if (issubclass(self.model, HomedModelMixin) and not self.effective_actor(strict=True)[1]
+            and self.model.uses_home_permission(self._home_permission)):
             return self.through_home(permission=self._home_permission)
         return self
 
@@ -416,7 +419,8 @@ class AngeeQuerySet(
         # Django's materialization hook covers lists, get(), values(), indexing
         # and prefetch. Keep its cache on the original selection, keyed by its
         # reader; never replace the caller's query with an elevated query.
-        if not issubclass(self.model, HomedModelMixin) or self.effective_actor(strict=True)[1]:
+        if (not issubclass(self.model, HomedModelMixin) or self.effective_actor(strict=True)[1]
+            or not self.model.uses_home_permission(self._home_permission)):
             return super()._fetch_all()
         actor = self.effective_actor(strict=True)[0]
         if self._result_cache is None or self._home_result_actor != actor:
@@ -458,8 +462,30 @@ class AngeeQuerySet(
         reader, unscoped = source.effective_actor(strict=True)
         if unscoped:
             return rows
+        if (not self.model.uses_home_permission(permission, bounded=True)
+            or not self.model.bounded_home_permission_matches(canonical_model(type(home)) or type(home), permission)):
+            return rows.with_action(permission).scoped()
         home.require_access(self.model.homed_permissions[permission], reader)
         return rows._home_delivery(reader)
+
+    def for_homes(
+        self, model: type[models.Model], record_ids: Sequence[Any], *, actor: Any = None, permission: str = "read",
+    ) -> Self:
+        """Read children of these canonical homes, checking only this home type.
+
+        Supplied ids bound the selection; they never prove permission. The home
+        queryset still admits the reader, including for already scoped pages.
+        """
+        if not issubclass(self.model, HomedModelMixin):
+            raise TypeError(f"{self.model._meta.label} does not declare a home.")
+        target = canonical_model(model) or model
+        pointer = self.model.home_pointer()
+        rows = self.filter(**{
+            pointer.ct_field: ContentType.objects.db_manager(self.db).get_for_model(target),
+            f"{pointer.fk_field}__in": record_ids,
+        })
+        homes = target._default_manager.including_trashed().using(self.db).filter(pk__in=record_ids)
+        return rows.through_home(actor=actor, permission=permission, homes=homes)
 
     def _home_delivery(self, actor: Any) -> Self:
         rows = self.system_context(reason=HOME_READ_REASON)
@@ -468,7 +494,9 @@ class AngeeQuerySet(
             rows._iterable_class = _HomeReadIterable
         return rows
 
-    def through_home(self, *, actor: Any = None, permission: str = "read") -> Self:
+    def through_home(
+        self, *, actor: Any = None, permission: str = "read", homes: models.QuerySet | None = None,
+    ) -> Self:
         """Read homed rows through their present home types and native direct arms.
 
         Candidate type discovery is eager; row selection remains a lazy queryset.
@@ -483,12 +511,15 @@ class AngeeQuerySet(
         reader, unscoped = rows.effective_actor(strict=True)
         if unscoped:
             return rows
+        if (not self.model.uses_home_permission(permission, bounded=homes is not None)
+            or (homes is not None and not self.model.bounded_home_permission_matches(homes.model, permission))):
+            return rows.with_action(permission).scoped()
         if rows.query.is_empty():
             return rows._home_delivery(reader)
-        candidates = rows.system_context(reason=HOME_READ_REASON)
+        candidates = rows if homes is not None else rows.system_context(reason=HOME_READ_REASON)
         low, high = candidates.query.low_mark, candidates.query.high_mark
         candidates.query.clear_limits()
-        condition = self.model.home_filter(candidates, reader, permission)
+        condition = self.model.home_filter(candidates, reader, permission, homes=homes)
         admitted = candidates.filter(condition)._home_delivery(reader)
         admitted.query.set_limits(low, high)
         return admitted

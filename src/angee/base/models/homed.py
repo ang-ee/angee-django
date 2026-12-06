@@ -10,10 +10,14 @@ from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ImproperlyConfigured
 from django.db import models
-from rebac import CheckResult, PermissionDenied, generic_target, to_object_ref
+from rebac import CheckResult, PermissionDenied, PermissionDepthExceeded, generic_target, to_object_ref
 from rebac.backends import backend
+from rebac.conf import app_settings
 from rebac.resources import model_resource_type
 from rebac.schema import FieldBinding
+from rebac.schema.introspection import permission_sources
+from rebac.schema.walker import WalkContext, eval_expr, find_permission, find_relation
+from rebac.types import SubjectRef
 
 HOME_READ_REASON = "base.homed.read"
 """Read-only discovery and delivery after the home's permission admission."""
@@ -39,6 +43,8 @@ class HomedModelMixin(models.Model):
     """Additional home permission intersected with a native local relation."""
     homed_related: ClassVar[Mapping[str, tuple[str, str]]] = {}
     """Additional permission on one concrete foreign-key target."""
+    homed_bounded_only: ClassVar[bool] = False
+    """Keep native scopes except when a caller explicitly supplies the homes."""
 
     class Meta:
         abstract = True
@@ -71,7 +77,81 @@ class HomedModelMixin(models.Model):
         )
 
     @classmethod
-    def home_filter(cls, rows: Any, actor: Any, permission: str) -> models.Q:
+    def uses_home_permission(cls, permission: str, *, bounded: bool = False) -> bool:
+        """Admit bounded-only children only while their declared and effective policies agree.
+
+        Existing homed owners retain their automatic decomposition. Bounded-only
+        owners keep native REBAC admission for ordinary queries and overrides.
+        Home policies are always checked through their native scope.
+        """
+        from angee.base.permissions import declared_rebac_definition, effective_rebac_definition
+
+        if not cls.homed_bounded_only:
+            return True
+        if not bounded:
+            return False
+        if not any(permission in mapping for mapping in (
+            cls.homed_permissions, cls.homed_direct, cls.homed_conditional, cls.homed_related,
+        )):
+            return False
+        declared, effective = declared_rebac_definition(cls), effective_rebac_definition(cls)
+        return bool(declared and effective and declared.relations == effective.relations and (
+            {item.name: item.expression for item in declared.permissions}
+            == {item.name: item.expression for item in effective.permissions}
+        ))
+
+    @classmethod
+    def bounded_home_permission_matches(cls, model: type[models.Model], permission: str) -> bool:
+        """Prove a bounded-only permission equals the one home check before decomposing it.
+
+        Native introspection limits its inputs to unfiltered arrows on the same
+        pointer and permission. Those arrows are one Boolean for this home type
+        (all other types are absent). The native walker checks both values;
+        intersections, exclusions and authored stricter rules cannot widen it.
+        """
+        if not cls.homed_bounded_only:
+            return True
+        schema = backend().schema()
+        resource_type = model_resource_type(cls)
+        definition = schema.get_definition(resource_type)
+        term = find_permission(definition, permission) if definition is not None else None
+        if term is None or permission not in cls.homed_permissions:
+            return False
+        sources = permission_sources(schema, resource_type, permission)
+        if sources.direct_relations or sources.builtins:
+            return False
+        applicable = set()
+        for via, action in sources.arrows:
+            relation = find_relation(definition, via)
+            if (relation is None or not isinstance(relation.backing, FieldBinding)
+                or relation.backing.path != cls.homed_field or relation.backing.filters
+                or action != cls.homed_permissions[permission]
+                or any(subject.relation or subject.wildcard or subject.with_caveat or subject.id
+                       for subject in relation.allowed_subjects)):
+                return False
+            if any(subject.type == model_resource_type(model) for subject in relation.allowed_subjects):
+                applicable.add(via)
+        for admitted in (False, True):
+            def arrow(_ctx, _definition, _resource_id, via, _target, _depth, _constraint):
+                return admitted and via in applicable
+
+            context = WalkContext(
+                schema=schema, subject=SubjectRef.of("homed/proof", "home"), context=None, missing=set(),
+                depth_limit=app_settings.REBAC_DEPTH_LIMIT,
+                resolve_relation=lambda *_args: False, resolve_arrow=arrow,
+            )
+            try:
+                answer = eval_expr(term.expression, definition=definition, resource_id="", depth=0, ctx=context)
+            except PermissionDepthExceeded:
+                return False
+            if answer != admitted:
+                return False
+        return True
+
+    @classmethod
+    def home_filter(
+        cls, rows: Any, actor: Any, permission: str, *, homes: models.QuerySet | None = None,
+    ) -> models.Q:
         """Build one native actor-scoped id subquery per home type present."""
 
         pointer = cls.home_pointer()
@@ -84,15 +164,16 @@ class HomedModelMixin(models.Model):
         # Discovery does not lock evidence. PostgreSQL rejects FOR UPDATE on
         # these DISTINCT projections; the delivered queryset keeps its lock.
         candidates.query.select_for_update = False
-        try:
-            bounded = list(candidates.values_list(ct_column, pointer.fk_field).distinct()[:2])
-        except ValueError as error:
-            if "reference to an outer query" not in str(error):
-                raise
-            # A correlated selection cannot execute alone. Discover a safe
-            # superset of types; the outer query retains all its correlations.
-            candidates = cls._default_manager.system_context(reason=HOME_READ_REASON).using(rows.db).order_by()
-            bounded = []
+        bounded = []
+        if homes is None:
+            try:
+                bounded = list(candidates.values_list(ct_column, pointer.fk_field).distinct()[:2])
+            except ValueError as error:
+                if "reference to an outer query" not in str(error):
+                    raise
+                # A correlated selection cannot execute alone. Discover a safe
+                # superset of types; the outer query retains all its correlations.
+                candidates = cls._default_manager.system_context(reason=HOME_READ_REASON).using(rows.db).order_by()
         if len(bounded) == 1 and home_permission is not None:
             type_id, object_id = bounded[0]
             if type_id is not None and object_id is not None:
@@ -106,7 +187,10 @@ class HomedModelMixin(models.Model):
                             pass
                         else:
                             return models.Q(**{ct_column: type_id, pointer.fk_field: object_id})
-        type_ids = candidates.values_list(ct_column, flat=True).distinct()
+        type_ids = (
+            [ContentType.objects.db_manager(rows.db).get_for_model(homes.model).pk]
+            if homes is not None else candidates.values_list(ct_column, flat=True).distinct()
+        )
         for type_id in sorted(key for key in type_ids if key is not None):
             content_type = ContentType.objects.db_manager(rows.db).get_for_id(type_id)
             model = content_type.model_class()
@@ -114,13 +198,17 @@ class HomedModelMixin(models.Model):
                 continue
             # Default managers may hide trash independently of permission. The
             # home policy, including its manager exception, decides admission.
-            homes = model._default_manager.including_trashed().using(rows.db)
+            targets = homes if homes is not None else model._default_manager.including_trashed().using(rows.db)
             if home_permission is not None:
-                readable = homes.through_home(actor=actor, permission=home_permission).order_by().values("pk")
+                readable = targets.through_home(actor=actor, permission=home_permission).order_by().values("pk")
+                if homes is not None:
+                    readable = list(readable.values_list("pk", flat=True))
                 admitted |= models.Q(**{ct_column: type_id, f"{pointer.fk_field}__in": readable})
             if conditional is not None:
                 action, relation = conditional
-                readable = homes.through_home(actor=actor, permission=action).order_by().values("pk")
+                readable = targets.through_home(actor=actor, permission=action).order_by().values("pk")
+                if homes is not None:
+                    readable = list(readable.values_list("pk", flat=True))
                 admitted |= models.Q(**{ct_column: type_id, f"{pointer.fk_field}__in": readable}) & (
                     backend().queryset_filter(model=cls, subject=actor, action=relation, using=rows.db)
                 )
@@ -136,7 +224,7 @@ class HomedModelMixin(models.Model):
     def check_access(self, action: str, *, context: Any = None, consistency: Any = None) -> CheckResult:
         """Check the persisted home and the native direct arms, never their union."""
 
-        if action not in self.homed_permissions and action not in self.homed_direct:
+        if self.homed_bounded_only or (action not in self.homed_permissions and action not in self.homed_direct):
             return super().check_access(action, context=context, consistency=consistency)
         actor, unscoped = self.effective_actor(strict=True)
         if unscoped:

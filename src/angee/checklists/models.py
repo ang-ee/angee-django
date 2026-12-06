@@ -38,7 +38,7 @@ from django.contrib.contenttypes.models import ContentType
 from django.core import checks
 from django.core.exceptions import ValidationError
 from django.db import models
-from rebac import current_actor, generic_target
+from rebac import current_actor, current_evaluator, generic_target
 from rebac.field_backing import canonical_model
 from rebac.resources import model_resource_type
 
@@ -48,6 +48,7 @@ from angee.base.models.append_only import AppendOnlyModel
 from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.derived import DerivedFrom
+from angee.base.models.homed import HomedModelMixin
 from angee.base.models.merge_references import MergePolicy
 from angee.base.models.refs import RecordRefMixin
 from angee.base.permissions import declared_rebac_definition
@@ -90,6 +91,7 @@ class _ListedPage:
         self.records = records
         self.reader = reader
         self.assessments = assessments
+        self.scope = current_evaluator()
 
     @cached_property
     def cited(self) -> dict[tuple[str, str], models.Model]:
@@ -224,19 +226,24 @@ class ChecklistMixin(models.Model):
 
     def _checklist_projection(self) -> ChecklistAssessment:
         """Reuse a page's assessment only for its GraphQL reader."""
-        remembered = _READER.get(self, "assessment", current_actor())
-        return remembered if isinstance(remembered, ChecklistAssessment) else self.checklist_assessment()
+        page = self._listed_checklist_page(current_actor())
+        return page.assessments[self.pk] if page is not None else self.checklist_assessment()
+
+    def _listed_checklist_page(self, reader: Any) -> _ListedPage | None:
+        page = _READER.get(self, "page", reader)
+        scope = current_evaluator()
+        return page if scope is not None and isinstance(page, _ListedPage) and page.scope is scope else None
 
     def _checklist_cited(self, assessed: ChecklistAssessment) -> Mapping[tuple[str, str], models.Model]:
         """The readable records ``assessed``'s results cite: from the page's one read, or read for this row."""
         reader = current_actor()
-        page = _READER.get(self, "page", reader)
+        page = self._listed_checklist_page(reader)
         return page.cited if isinstance(page, _ListedPage) else _cited_records([assessed], reader)
 
     def _checklist_waits(self) -> Mapping[str, ChecklistWait]:
         """What this row's items wait on for the reader: from the page's one read, or read for this row."""
         reader = current_actor()
-        page = _READER.get(self, "page", reader)
+        page = self._listed_checklist_page(reader)
         if isinstance(page, _ListedPage):
             return page.waiting.get(self.pk, {})
         return self.checklist_waiting(actor=reader)
@@ -244,10 +251,13 @@ class ChecklistMixin(models.Model):
     @classmethod
     def _remember_checklist_page(cls, records: Sequence[Self], reader: Any) -> None:
         """Read this page coherently and remember each answer only for its reader."""
+        if current_evaluator() is not None and all(
+            record._listed_checklist_page(reader) is not None for record in records
+        ):
+            return
         assessments = _result_model().objects.assess_page(cls, [record.pk for record in records], actor=reader)
         page = _ListedPage(cls, records, reader, assessments)
         for record in records:
-            _READER.remember(record, "assessment", reader, assessments[record.pk])
             _READER.remember(record, "page", reader, page)
 
 
@@ -257,7 +267,7 @@ def _result_model() -> type[ChecklistResult]:
     return model
 
 
-class ChecklistResult(AppendOnlyModel, AuditMixin, RecordRefMixin, AngeeDataModel, concrete=True):
+class ChecklistResult(HomedModelMixin, AppendOnlyModel, AuditMixin, RecordRefMixin, AngeeDataModel, concrete=True):
     """One recorded outcome of one checklist item on one record.
 
     The ``record`` generic foreign key stores :func:`rebac.generic_target`; the
@@ -271,6 +281,9 @@ class ChecklistResult(AppendOnlyModel, AuditMixin, RecordRefMixin, AngeeDataMode
     """
 
     system_written = ('create', 'update', 'delete')
+    homed_field = "record"
+    homed_permissions = {"read": "read"}
+    homed_bounded_only = True
     system_write_reasons = (
         "checklists.record",
         "checklists.delete",

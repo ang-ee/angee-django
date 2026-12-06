@@ -26,6 +26,7 @@ from django.test.utils import CaptureQueriesContext, isolate_apps
 from rebac import (
     RelationshipTuple,
     actor_context,
+    evaluator_scope,
     system_context,
     to_object_ref,
     to_subject_ref,
@@ -680,11 +681,6 @@ def test_the_node_projection_reads_the_rule_with_readable_evidence(world: Any) -
 def test_prefetched_assessment_rechecks_when_a_reused_row_changes_reader(world: Any) -> None:
     _record(world, "owner", "passed", "Visible to the auditor.", evidence=(world.report,))
     _record(world, "signature", "risk", "Private result.", evidence=(world.hidden,))
-    [row] = Inspection.objects.with_actor(world.auditor).filter(pk=world.inspection.pk).prefetch_related(
-        models.Prefetch(
-            "_checklist_page", queryset=ChecklistResult.objects.with_actor(world.auditor), to_attr="page_read",
-        ),
-    )
 
     @strawberry.type
     class HandResolvedQuery:
@@ -698,9 +694,15 @@ def test_prefetched_assessment_rechecks_when_a_reused_row_changes_reader(world: 
         [returned] = result_data(execute_schema(schema, _DOCUMENT, user=actor))["inspections"]
         return {item["key"]: item for item in returned["checklist"]["items"]}
 
-    with actor_context(world.auditor), CaptureQueriesContext(connection) as captured:
-        loaded = row._checklist_projection()
-    assert not captured
+    with actor_context(world.auditor), evaluator_scope():
+        [row] = Inspection.objects.with_actor(world.auditor).filter(pk=world.inspection.pk).prefetch_related(
+            models.Prefetch(
+                "_checklist_page", queryset=ChecklistResult.objects.with_actor(world.auditor), to_attr="page_read",
+            ),
+        )
+        with CaptureQueriesContext(connection) as captured:
+            loaded = row._checklist_projection()
+        assert not captured
     assert {item.key: item.status for item in loaded.items}["owner"] == "passed"
     auditor = items(world.auditor)
     assert auditor["owner"]["status"] == "passed" and auditor["owner"]["evidence"]
@@ -738,6 +740,93 @@ def test_empty_checklist_page_executes_only_the_root_read(world: Any) -> None:
     assert all("checklist_input" not in query["sql"] for query in captured)
 
 
+def test_page_assessment_is_shared_by_reader_on_the_listed_instances(world: Any) -> None:
+    _record(world, "owner", "risk", "Inspect the owner.")
+    rows = list(Inspection.objects.with_actor(world.reader).filter(pk=world.inspection.pk))
+    with actor_context(world.reader), evaluator_scope():
+        Inspection._remember_checklist_page(rows, world.reader)
+        with CaptureQueriesContext(connection) as repeated:
+            Inspection._remember_checklist_page(rows, world.reader)
+            assert rows[0]._checklist_projection().status == "risk"
+    assert not repeated
+    _record(world, "owner", "conflict", "A new request sees the new result.")
+    with actor_context(world.reader), evaluator_scope():
+        Inspection._remember_checklist_page(rows, world.reader)
+        assert rows[0]._checklist_projection().status == "conflict"
+    with actor_context(world.outsider):
+        Inspection._remember_checklist_page(rows, world.outsider)
+        assert rows[0]._checklist_projection().status == "not_checked"
+
+
+
+def test_a_page_without_an_evaluator_is_not_a_cross_request_cache(world: Any) -> None:
+    _record(world, "owner", "risk")
+    rows = list(Inspection.objects.with_actor(world.reader).filter(pk=world.inspection.pk))
+    with actor_context(world.reader):
+        Inspection._remember_checklist_page(rows, world.reader)
+    _record(world, "owner", "conflict")
+    with actor_context(world.reader):
+        assert rows[0]._checklist_projection().status == "conflict"
+
+def test_page_assessment_bounds_the_result_read_to_its_canonical_homes(world: Any) -> None:
+    _record(world, "owner", "risk", "Inspect the owner.")
+    with system_context(reason="tests.checklists.other_homes"):
+        notice = Notice.objects.create(text="Other home type")
+        notice.checklist_record("wording", "conflict")
+    with CaptureQueriesContext(connection) as queries:
+        assessed = ChecklistResult.objects.assess_page(Inspection, [world.inspection.pk], actor=world.reader)
+    assert assessed[world.inspection.pk].status == "risk"
+    statements = [query["sql"] for query in queries if 'AS "_statuses"' in query["sql"]]
+    assert len(statements) == 1
+    assert Notice._meta.db_table not in statements[0]
+    assert Shipment._meta.db_table not in statements[0]
+
+
+def test_bounded_results_admit_only_requested_readable_homes(world: Any) -> None:
+    result = _record(world, "owner", "risk")
+    with system_context(reason="tests.checklists.bounded_homes"):
+        hidden = Inspection.objects.create(name="Hidden")
+        omitted = Inspection.objects.create(name="Omitted")
+        for home in (hidden, omitted):
+            home.checklist_record("owner", "conflict")
+        Notice.objects.create(text="Other type").checklist_record("wording", "conflict")
+    _grant(omitted, "reader", world.reader)
+    ids = [world.inspection.pk, hidden.pk]
+
+    def shown(actor):
+        return set(ChecklistResult.objects.for_homes(Inspection, ids, actor=actor).values_list("pk", flat=True))
+
+    assert shown(world.reader) == {result.pk}
+    assert shown(world.outsider) == set()
+    override = _override("read", SchemaOverride.KIND_TIGHTEN, "root__checklistdemo_inspection->manage")
+    try:
+        assert shown(world.reader) == set()
+        assert shown(world.writer) == {result.pk}
+    finally:
+        override.delete()
+
+
+@pytest.mark.parametrize("expression", (
+    "root__checklistdemo_inspection->manage",
+    "root__checklistdemo_inspection->read - root__checklistdemo_inspection->read",
+))
+def test_bounded_results_keep_a_stricter_authored_policy(world: Any, expression: str) -> None:
+    from angee.base.permissions import effective_rebac_definition
+
+    _record(world, "owner", "risk")
+    override = _override("read", SchemaOverride.KIND_TIGHTEN, expression)
+    try:
+        # Treat the real effective rule as the authored declaration: equality
+        # alone is insufficient proof that a home reader can read the result.
+        definition = effective_rebac_definition(ChecklistResult)
+        with patch("angee.base.permissions.declared_rebac_definition", return_value=definition):
+            assert not ChecklistResult.objects.for_homes(
+                Inspection, [world.inspection.pk], actor=world.reader,
+            ).exists()
+    finally:
+        override.delete()
+
+
 # On committed grants, as a request reads them. While a transaction holds grant writes it
 # has not committed, django-zed-rebac 0.35 reads the actor's grant profile at each compile
 # (those rows may roll back), so inside the test's own transaction this page cost 15
@@ -755,7 +844,7 @@ def test_the_node_projection_reads_a_page_in_a_flat_statement_budget(
 
     monkeypatch.setattr(Inspection, "checklist_waiting_page", classmethod(counted))
 
-    def page(size: int, document: str = _DOCUMENT) -> int:
+    def page(size: int, document: str = _DOCUMENT):
         with system_context(reason="tests.checklists.page"):
             for index in range(size - Inspection.objects.count()):
                 extra = Inspection.objects.create(name=f"Crane {index}", notes="")
@@ -764,7 +853,7 @@ def test_the_node_projection_reads_a_page_in_a_flat_statement_budget(
                     extra.checklist_record("owner", "passed", evidence=(world.report,))
         read = measure_graphql_document(_schema(), document, {}, actor=world.writer)
         assert len(read.data["inspections"]) == size
-        return read.statements
+        return read
 
     _record(world, "owner", "passed", evidence=(world.report,))
     measure_graphql_document(_schema(), _DOCUMENT, {}, actor=world.writer)
@@ -773,7 +862,7 @@ def test_the_node_projection_reads_a_page_in_a_flat_statement_budget(
     # One assessment statement carries the page's statuses; the records its results cite are read once for the
     # page, and what its items wait on is asked once for the page, not once per row.
     one, many = page(1), page(25)
-    assert one == many and one > bare.statements + 1
+    assert one.statements == many.statements and one.statements > bare.statements + 3
     assert waits == [1, 25]
     # A list that shows statuses reads neither the cited records nor the waits, also when it names what each
     # item cites: a citation's model and id come from the assessment, and only its label reads the record.
@@ -782,7 +871,12 @@ def test_the_node_projection_reads_a_page_in_a_flat_statement_budget(
           status groups { key status } items { status evidence { model id } }
         } } }
     """
-    assert page(25, statuses) == bare.statements + 1
+    projected = page(25, statuses)
+    # One page token read, one bounded home read, one assessment and two native audit writes
+    # for its status and latest-result projections of the admitted result scope.
+    assert projected.statements == bare.statements + 5
+    assert sum('AS "_statuses"' in sql for sql in projected.sql) == 1
+    assert sum('INSERT INTO "rebac_permissionauditevent"' in sql for sql in projected.sql) == 2
     assert waits == [1, 25]
 
 
@@ -813,14 +907,15 @@ def test_a_child_declares_items_on_the_rows_its_canonical_parent_carries(world: 
     rows = CraneInspection.objects.with_actor(world.writer)
     assert rows.annotate(status=checklist_status(rows)).values_list("status", flat=True).get() == "risk"
     rows = CraneInspection.objects.with_actor(world.writer).filter(pk=crane.pk)
-    [row] = rows.prefetch_related(
-        models.Prefetch(
-            "_checklist_page", queryset=ChecklistResult.objects.with_actor(world.writer), to_attr="page_assessment"
-        ),
-    )
-    with actor_context(world.writer), CaptureQueriesContext(connection) as captured:
-        assert row._checklist_projection() == assessed
-    assert not captured
+    with actor_context(world.writer), evaluator_scope():
+        [row] = rows.prefetch_related(
+            models.Prefetch(
+                "_checklist_page", queryset=ChecklistResult.objects.with_actor(world.writer), to_attr="page_assessment"
+            ),
+        )
+        with CaptureQueriesContext(connection) as captured:
+            assert row._checklist_projection() == assessed
+        assert not captured
     with pytest.raises(ValidationError):
         with actor_context(world.writer):
             world.inspection.checklist_record("load", "passed")
@@ -1204,14 +1299,17 @@ def test_deleting_a_multi_table_child_deletes_its_results_once(world: Any, delet
 
 
 def test_assessing_one_record_reads_statuses_and_results_in_one_statement(world: Any) -> None:
-    """An unoptimized read (a mutation payload) costs the record fetch's one revision guard and one statement."""
+    """A scalar payload keeps one assessment statement plus its bounded home admission."""
 
     _record(world, "owner", "passed", "Owner confirmed.", evidence=(world.report,))
     _record(world, "signature", "risk", "Signature smudged.", evidence=(world.hidden,))
     _assess(world, world.auditor)
     with CaptureQueriesContext(connection) as captured:
         assessed = _assess(world, world.auditor)
-    assert len(captured) <= 2
+    # One revision witness, one bounded home read, one assessment, two native audits.
+    assert len(captured) <= 5
+    assert sum('AS "_statuses"' in query["sql"] for query in captured) == 1
+    assert sum('INSERT INTO "rebac_permissionauditevent"' in query["sql"] for query in captured) == 2
     items = {item.key: item for item in assessed.items}
     assert (items["owner"].status, items["owner"].detail) == ("passed", "Owner confirmed.")
     loaded = items["owner"].result
