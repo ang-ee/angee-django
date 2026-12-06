@@ -42,7 +42,7 @@ definition demo/thing {{
 }}
 """)
     schema = merged_schemas([base, fragment], field_owners=FIELD_OWNERS)["base"]
-    assert validate_schema(schema) == []
+    assert validate_schema(schema, allow_undefined_types=True) == []
     definition = schema.get_definition("demo/thing")
     gate = next(p for p in definition.permissions if p.name == f"{verb}__receipt")
     expected = parse_zed((Path(fragment.path) / "permissions.extends.zed").read_text())

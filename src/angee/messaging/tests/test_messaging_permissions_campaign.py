@@ -149,6 +149,34 @@ def test_the_policy_decides_every_messaging_permission(db, channel_home):
                 assert_access(row, actor, permission, seat in {"owner", "admin"})
 
 
+@pytest.mark.parametrize("channel_home", [False, True])
+def test_message_edge_delete_requires_its_root_manager_not_destination_authority(db, channel_home):
+    """A destination deleter and a source editor cannot remove another root's edge."""
+
+    owner, destination_owner, editor = (
+        make_user(f"edge-delete-{name}") for name in ("owner", "destination-owner", "editor")
+    )
+    with system_context(reason="fixtures.load"):
+        vendor = Vendor.objects.create(slug="edge-delete", display_name="Edge deletion")
+        channel = Channel.objects.create(vendor=vendor, owner=owner, backend_class="manual")
+        source_thread = Thread.objects.create(channel=channel) if channel_home else Thread.objects.create(owner=owner)
+        destination_thread = Thread.objects.create(owner=destination_owner)
+        source = Message.objects.create(thread=source_thread)
+        destination = Message.objects.create(thread=destination_thread)
+        edge = MessageEdge.objects.create(src=source, dst=destination, kind="quote")
+    root = channel.integration_ptr if channel_home else source_thread
+    grant(root, "viewer", destination_owner)
+    grant(root, "editor", editor)
+    assert_access(destination, destination_owner, "delete", True)
+    for user in (destination_owner, editor):
+        assert_access(edge, user, "read", True)
+        assert_access(edge, user, "delete", False)
+        with pytest.raises(PermissionDenied):
+            edge.with_actor(user).delete()
+        assert MessageEdge.objects.with_actor(owner).filter(pk=edge.pk).exists()
+    assert_access(edge, owner, "delete", True)
+
+
 def test_channel_thread_is_ownerless_and_channel_transfer_moves_delete_access(db):
     owner, successor = make_user("channel-owner"), make_user("channel-successor")
     with system_context(reason="test.messaging.channel-thread"):

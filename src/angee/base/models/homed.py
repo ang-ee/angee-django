@@ -41,8 +41,6 @@ class HomedModelMixin(models.Model):
     homed_direct: ClassVar[Mapping[str, str]] = {}
     homed_conditional: ClassVar[Mapping[str, tuple[str, str]]] = {}
     """Additional home permission intersected with a native local relation."""
-    homed_related: ClassVar[Mapping[str, tuple[str, str]]] = {}
-    """Additional permission on one concrete foreign-key target."""
     homed_bounded_only: ClassVar[bool] = False
     """Keep native scopes except when a caller explicitly supplies the homes."""
 
@@ -91,7 +89,7 @@ class HomedModelMixin(models.Model):
         if not bounded:
             return False
         if not any(permission in mapping for mapping in (
-            cls.homed_permissions, cls.homed_direct, cls.homed_conditional, cls.homed_related,
+            cls.homed_permissions, cls.homed_direct, cls.homed_conditional,
         )):
             return False
         declared, effective = declared_rebac_definition(cls), effective_rebac_definition(cls)
@@ -214,11 +212,6 @@ class HomedModelMixin(models.Model):
                 )
         if direct := cls.homed_direct.get(permission):
             admitted |= backend().queryset_filter(model=cls, subject=actor, action=direct, using=rows.db)
-        if related := cls.homed_related.get(permission):
-            field, action = related
-            target = cls._meta.get_field(field).related_model
-            readable = target._default_manager.through_home(actor=actor, permission=action).values("pk")
-            admitted |= models.Q(**{f"{field}__in": readable})
         return admitted
 
     def check_access(self, action: str, *, context: Any = None, consistency: Any = None) -> CheckResult:
@@ -257,16 +250,6 @@ class HomedModelMixin(models.Model):
                                                    context=context, consistency=consistency).allowed
                         ):
                             return CheckResult.has()
-        if related := self.homed_related.get(action):
-            field, permission = related
-            relation = type(self)._meta.get_field(field)
-            key = (
-                type(self)._base_manager.using(self._state.db).values_list(relation.attname, flat=True).get(pk=self.pk)
-            )
-            if relation.related_model._default_manager.filter(pk=key).through_home(
-                actor=actor, permission=permission,
-            ).exists():
-                return CheckResult.has()
         if direct := self.homed_direct.get(action):
             return backend().check_access(subject=actor, resource=to_object_ref(self), action=direct,
                                           context=context, consistency=consistency)

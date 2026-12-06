@@ -139,6 +139,20 @@ def test_only_page_deleters_get_the_trash_verbs(vault: Any) -> None:
     assert _run(TRASH, {"id": own.sqid, "reason": "", "confirm": True}, vault.owner_user)["ok"] is False
 
 
+def test_trash_row_flag_tracks_live_state_in_model_and_queryset_reads(vault: Any) -> None:
+    """The constant guard conceals trash from readers and editors, retaining managers."""
+
+    for trashed in (False, True, False):
+        if trashed:
+            vault.folder.with_actor(vault.owner_user).trash(reason="Superseded")
+        elif vault.folder.is_trashed:
+            vault.folder.with_actor(vault.owner_user).restore()
+        for user in (vault.owner_user, vault.reader, vault.editor):
+            allowed = not trashed or user == vault.owner_user
+            assert vault.folder.with_actor(user).has_access("read") is allowed
+            assert Page.objects.including_trashed().with_actor(user).filter(pk=vault.folder.pk).exists() is allowed
+
+
 def test_restore_never_regrants_access_revoked_meanwhile(vault: Any) -> None:
     """Restoring brings a page back under today's permissions only."""
 

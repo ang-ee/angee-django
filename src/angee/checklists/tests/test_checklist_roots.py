@@ -58,6 +58,20 @@ def test_native_recorder_binds_evidence_to_the_canonical_checked_root(roots, cal
     assert not ChecklistEvidence.objects.with_actor(roots.source_reader).filter(pk=evidence.pk).exists()
 
 
+@pytest.mark.parametrize("permission", ("read", "comment", "write", "manage", "create", "delete"))
+def test_composed_permissions_admit_only_the_checked_root_authority(roots, permission):
+    """Both initially empty definitions inherit the checked root, never the evidence source."""
+
+    with actor_context(roots.writer):
+        result = roots.checked.checklist_record("owner", "passed", evidence=(roots.source,))
+    evidence = ChecklistEvidence.objects.with_actor(roots.writer).get(result=result)
+    for row in (result, evidence):
+        for actor, allowed in ((roots.writer, True), (roots.source_reader, False)):
+            assert row.with_actor(actor).has_access(permission) is allowed
+            rows = type(row).objects.with_actor(actor).with_action(permission).scoped()
+            assert rows.filter(pk=row.pk).exists() is allowed
+
+
 def test_root_authority_does_not_admit_unreadable_source_evidence(roots):
     write_relationships([
         RelationshipTuple(to_object_ref(roots.checked.inspection_ptr), "writer", to_subject_ref(roots.reader)),

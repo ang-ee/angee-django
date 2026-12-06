@@ -2778,7 +2778,6 @@ class MessageEdge(ThreadRootMixin, AuditMixin, AngeeDataModel, concrete=True):
     direction indexes back the bulk BFS.
     """
 
-    homed_related = {"delete": ("dst", "delete")}
     system_written = ('create', 'update', 'delete')
     system_write_reasons = Part.system_write_reasons
     root_message_field = "src"

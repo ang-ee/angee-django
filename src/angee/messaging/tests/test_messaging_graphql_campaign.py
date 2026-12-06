@@ -89,7 +89,7 @@ def test_fragment_counts_include_only_readable_messages_and_parts(db, campaign_s
 
 
 @pytest.mark.parametrize("endpoint", [0, 1])
-def test_generic_message_delete_removes_cross_channel_quote_for_either_endpoint_owner(
+def test_generic_message_delete_requires_cross_channel_quote_root_authority(
     db, campaign_schema, endpoint,
 ):
     owners = [make_user(f"delete-endpoint-{index}") for index in range(2)]
@@ -98,9 +98,17 @@ def test_generic_message_delete_removes_cross_channel_quote_for_either_endpoint_
         channels = [Channel.objects.create(vendor=vendor, owner=owner, backend_class="manual") for owner in owners]
         messages = [Message.objects.create(channel=channel) for channel in channels]
         edge = MessageEdge.objects.create(src=messages[0], dst=messages[1], kind="quote")
-    result = result_data(execute_schema(campaign_schema, """
+    mutation = """
         mutation Delete($id: String!) { delete_messages_by_pk(id: $id) { id } }
-    """, {"id": messages[endpoint].sqid}, user=owners[endpoint]))
+    """
+    variables = {"id": messages[endpoint].sqid}
+    if endpoint == 1:
+        denied = execute_schema(campaign_schema, mutation, variables, user=owners[endpoint])
+        assert denied.errors and denied.errors[0].extensions["code"] == "PERMISSION_DENIED"
+        assert MessageEdge._base_manager.filter(pk=edge.pk).exists()
+        assert Message._base_manager.filter(pk__in=[message.pk for message in messages]).count() == 2
+        grant(channels[0].integration_ptr, "manager", owners[endpoint])
+    result = result_data(execute_schema(campaign_schema, mutation, variables, user=owners[endpoint]))
     assert result["delete_messages_by_pk"] == {"id": messages[endpoint].sqid}
     assert not MessageEdge._base_manager.filter(pk=edge.pk).exists()
     assert not Message._base_manager.filter(pk=messages[endpoint].pk).exists()
