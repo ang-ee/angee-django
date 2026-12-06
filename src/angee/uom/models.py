@@ -39,7 +39,6 @@ from django.db.models.lookups import Exact
 
 from angee.base.managers import AngeeManager
 from angee.base.models.base import AngeeDataModel
-from angee.base.models.roles import role_anchor
 from angee.base.models.trash import ArchiveMixin, ArchiveQuerySet
 from angee.base.querysets import AngeeQuerySet
 from angee.resources.mixins import ResourceLoadMixin
@@ -92,6 +91,7 @@ class UomCategory(ResourceLoadMixin, AngeeDataModel, concrete=True):
         verbose_name = "unit of measure category"
         verbose_name_plural = "unit of measure categories"
         rebac_resource_type = "uom/category"
+        rebac_display_fields = ('id',)
 
     def __str__(self) -> str:
         """Return the category name for Django displays."""
@@ -150,6 +150,7 @@ class Uom(ResourceLoadMixin, ArchiveMixin, AngeeDataModel, concrete=True):
         verbose_name = "unit of measure"
         verbose_name_plural = "units of measure"
         rebac_resource_type = "uom/uom"
+        rebac_display_fields = ('id',)
         constraints = (
             models.CheckConstraint(condition=models.Q(ratio__gt=0), name="%(app_label)s_uom_ratio_positive"),
             models.CheckConstraint(
@@ -285,7 +286,3 @@ class Uom(ResourceLoadMixin, ArchiveMixin, AngeeDataModel, concrete=True):
         return to_uom.quantize((qty * self.ratio + self.offset - to_uom.offset) / to_uom.ratio)
 
 
-UomRole = role_anchor("uom/role")
-"""The ``uom/role`` anchor: its const ``admin`` arm resolves a platform admin as
-an effective uom manager. See :func:`angee.base.models.roles.role_anchor`.
-"""

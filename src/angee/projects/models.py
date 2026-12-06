@@ -845,7 +845,7 @@ class TaskQuerySet[TaskT: Task](
     def promoted_phase_expression(self) -> models.expressions.BaseExpression:
         """Project only the phase name admitted by the task's narrow permission."""
 
-        tasks = self.with_action("read_promoted_phase")
+        tasks = self.with_action('read')
         return (
             tasks.filter(pk=models.OuterRef("pk"))
             .order_by()
@@ -1048,7 +1048,7 @@ class Project(
 
     sqid_prefix = "prj_"
     owned_relations = ("milestones",)
-    rebac_grantable = {"reader": "share", "editor": "share"}
+    rebac_grantable = {'viewer': 'share', 'commenter': 'share', 'editor': 'share', 'manager': 'share'}
 
     class ProjectStatus(models.TextChoices):
         """Coarse project lifecycle states."""
@@ -1779,7 +1779,7 @@ class Milestone(
         actor, bypass = self.effective_actor(strict=True)
         with transaction.atomic():
             locked = type(self).system_queryset(lock=("self",)).get(pk=self.pk)
-            if not bypass and not locked.with_actor(actor).has_access("reach"):
+            if not bypass and not locked.with_actor(actor).has_access('write'):
                 raise PermissionDenied("Reach access to the milestone is required.")
             if expected_revision is not None:
                 locked.require_revision(expected_revision)
@@ -1823,6 +1823,7 @@ class ActivityType(AuditMixin, AngeeDataModel, concrete=True):
         abstract = True
         ordering = ("name", "key")
         rebac_resource_type = "projects/activity_type"
+        rebac_display_fields = ('id',)
 
     def __str__(self) -> str:
         return self.name
@@ -1839,8 +1840,8 @@ class ActivityType(AuditMixin, AngeeDataModel, concrete=True):
 class Activity(AngeeDataModel, concrete=True):
     """An action under a record, reserved for the cutover from record-bound tasks.
 
-    No resource type, public surface or producer is installed in R1. The
-    cutover owns the assignee's record-read precondition and state transitions.
+    The interim policy binds this table; the activity area owns its producers,
+    assignee preconditions and state transitions.
     """
 
     class State(models.TextChoices):
@@ -1874,6 +1875,7 @@ class Activity(AngeeDataModel, concrete=True):
 
     class Meta:
         abstract = True
+        rebac_resource_type = "projects/activity"
         indexes = (models.Index(fields=("root_content_type", "root_object_id")),)
 
 
@@ -1911,7 +1913,7 @@ class Task(
     thread_post_access = "comment"
     owner_container = "project"
     immutable_fields: ClassVar[tuple[str, ...]] = ("visibility",)
-    rebac_grantable = {"reader": "share", "editor": "share"}
+    rebac_grantable = {'viewer': 'share', 'commenter': 'share', 'editor': 'share', 'manager': 'share'}
     # A repetition's lineage stays on the original retained identity.
     merge_policies: ClassVar[Mapping[str, Any]] = {"repeated_from": MergePolicy.KEEP}
 
@@ -2792,7 +2794,7 @@ class Task(
     @classmethod
     def visibility_permission(cls, value: str) -> str:
         """The visibility verb's permission for one declared audience."""
-        return "narrow" if value == cls.TaskVisibility.RESTRICTED else "widen"
+        return "manage"
 
     @classmethod
     def visibility_blockers(cls, value: str) -> tuple[tuple[models.Q, Callable[[], ValidationError]], ...]:
@@ -2871,8 +2873,8 @@ class Task(
             return
         if reference.subject_id == "*":
             raise RecordAccessSubjectRefused()
-        candidate = candidate_relationships(self, "subject_read")
-        if candidate is None or not candidate.allows(reference, "subject_read"):
+        candidate = candidate_relationships(self, 'read')
+        if candidate is None or not candidate.allows(reference, 'read'):
             raise RecordAccessSubjectRefused()
 
     def thread_audience_members(self) -> Iterable[AudienceMember]:

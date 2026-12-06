@@ -1,0 +1,51 @@
+// @rebac_package: extraction_projects
+// @rebac_schema_revision: 1
+use typechecking
+
+definition extraction/extraction {
+    relation root__projects_project: projects/project // rebac:field=root
+    relation root__projects_task: projects/task // rebac:field=root
+
+    permission comment = (root__projects_project->comment + root__projects_task->comment)
+    permission create = (root__projects_project->manage + root__projects_task->manage)
+    permission delete = (root__projects_project->manage + root__projects_task->manage)
+    permission manage = (root__projects_project->manage + root__projects_task->manage)
+    permission read = (root__projects_project->read + root__projects_task->read)
+    permission write = (root__projects_project->write + root__projects_task->write)
+}
+
+definition extraction/extraction_page {
+    relation root__projects_project: projects/project // rebac:field=root
+    relation root__projects_task: projects/task // rebac:field=root
+
+    permission comment = (root__projects_project->comment + root__projects_task->comment)
+    permission create = (root__projects_project->manage + root__projects_task->manage)
+    permission delete = (root__projects_project->manage + root__projects_task->manage)
+    permission manage = (root__projects_project->manage + root__projects_task->manage)
+    permission read = (root__projects_project->read + root__projects_task->read)
+    permission write = (root__projects_project->write + root__projects_task->write)
+}
+
+definition extraction/extraction_part {
+    relation root__projects_project: projects/project // rebac:field=root
+    relation root__projects_task: projects/task // rebac:field=root
+
+    permission comment = (root__projects_project->comment + root__projects_task->comment)
+    permission create = (root__projects_project->manage + root__projects_task->manage)
+    permission delete = (root__projects_project->manage + root__projects_task->manage)
+    permission manage = (root__projects_project->manage + root__projects_task->manage)
+    permission read = (root__projects_project->read + root__projects_task->read)
+    permission write = (root__projects_project->write + root__projects_task->write)
+}
+
+definition extraction/extraction_source {
+    relation root__projects_project: projects/project // rebac:field=root
+    relation root__projects_task: projects/task // rebac:field=root
+
+    permission comment = (root__projects_project->comment + root__projects_task->comment)
+    permission create = (root__projects_project->manage + root__projects_task->manage)
+    permission delete = (root__projects_project->manage + root__projects_task->manage)
+    permission manage = (root__projects_project->manage + root__projects_task->manage)
+    permission read = (root__projects_project->read + root__projects_task->read)
+    permission write = (root__projects_project->write + root__projects_task->write)
+}

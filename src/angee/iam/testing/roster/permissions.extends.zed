@@ -1,25 +1,13 @@
 // @rebac_package: iam_roster_test
 // @rebac_schema_revision: 1
 
-// Account actions follow the bound team's live roster. Preview authority stays
-// with IAM's platform-admin rule; this fragment contributes no preview arm.
-// The role manages people: `list` admits it to the whole directory and to every
-// account's restricted fields. `write` reaches only the name fields: IAM's
-// field gates keep identity, credential and authority columns with administrators.
 definition auth/user {
     relation manager: extcontrib/role // rebac:const=manager
 
     permission create = manager->effective_member
-    permission list = manager->effective_member
     permission write = manager->effective_member
-    permission issue_password = manager->effective_member
-    permission reset_password = manager->effective_member
-    permission set_active = manager->effective_member
-    permission rename = manager->effective_member
 }
 
-// The role is elevated: its holders' accounts are protected from account actions,
-// including other managers'.
 definition iam/protected {
     relation manager: extcontrib/role // rebac:const=manager
 

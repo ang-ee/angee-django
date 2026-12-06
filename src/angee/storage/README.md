@@ -6,47 +6,16 @@ in `recordEdges`. `record_files` returns attachments only when the actor can rea
 the record and each file. The file keeps its own permissions; attaching it never
 grants file access.
 
-A record type accepts attachments once its owner declares it on
-`storage/file_attachment` from its `permissions.extends.zed`: one relation backed
-by the edge's `target`, unioned into `target_write`, so attaching requires write
-on the record and an undeclared type is refused. To enable record-scoped uploads
-as well, declare a reverse `GenericRelation` on the canonical, REBAC-typed record
-owner and contribute a matching `read_granted`/`write_granted` arm to
-`storage/file`. The relation path must target that model, and the arm must filter
-`visibility: record`. Storage alone derives `read`, `write` and `share`, which
-withhold a trashed file from everyone who cannot delete it; `storage.E001` refuses
-an arm on those. For example, if `example/record` owns the canonical row:
+The interim policy gives each file a stored `home` and the closed permission
+ladder. A bridge that depends on storage and the home type contributes that
+home's read, comment, write and manage arrows in `permissions.extends.zed`.
+`delete` and `share` remain derived from `manage` and sealed by `storage.E001`.
+Direct file sharing uses `viewer`, `commenter`, `editor` and `manager`.
 
-```python
-file_attachments = GenericRelation("storage.FileAttachment", related_query_name="example_record")
-```
-
-```zed
-definition storage/file_attachment {
-    relation record: example/record // rebac:field=target
-    permission target_write = record->write
-}
-
-definition storage/file {
-    relation record: example/record // rebac:field={"path":"attachments__example_record","filters":{"visibility":"record"}}
-    permission read_granted = record->read
-    permission write_granted = record->write
-}
-```
-
-A record-scoped file takes its access from its records. Its drive and folder
-grant nothing, and its owner (the uploader, by default) holds it only while the
-upload is a draft, then manages it only while its records let the owner write it.
-Whoever loses the record therefore loses its record files; besides the records,
-only the file's direct viewers and admins reach it. Widening it back to inherited
-makes its drive, folder and owner count again.
-
-The model owner decides record read/write permissions. Storage checks the
-effective arm before accepting a record upload, `record_files` offers uploads
-(`can_upload`) only where it exists and the actor can write the record, and the
-group uses the existing `file_upload_begin` record target with `visibility: RECORD`. The group is the
-`related#groups/storage.files` child of the framework's Related tab; a product
-narrowing `record#aside` with `only` keeps it by listing `related`.
+Attachment edges retain record references but no longer lend access through
+reverse attachment queries. Record upload and binding behavior must be adapted
+by the storage area package to populate the authored home; the framework wiring
+does not restore the former attachment authorization scheme.
 
 Upload lives on the group label through `render(context, label)` and
 `PaneLabelPopover`. The group component owns one `useStorageUpload` instance

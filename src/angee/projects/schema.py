@@ -61,8 +61,8 @@ Folder = apps.get_model("storage", "Folder")
 Party = apps.get_model("parties", "Party")
 User = get_user_model()
 
-_PROJECT_PERMISSIONS = ("write", "share", "delete", "transfer")
-_TASK_PERMISSIONS = ("write", "share", "delete", "narrow", "widen", "comment")
+_PROJECT_PERMISSIONS = ("write", "share", "delete", 'manage')
+_TASK_PERMISSIONS = ("write", "share", "delete", 'manage', 'manage', "comment")
 strawberry.enum(ProjectSetupState)
 
 _PROJECT_EXTENSION_FILTER_FIELDS = declared_hasura_resource_fields(
@@ -359,7 +359,7 @@ class MilestoneType(AuthoredRefMixin, AngeeNode):
     created_at: auto
     updated_at: auto
     revision: auto
-    permissions = capabilities.permissions_field(("write", "reach"))
+    permissions = capabilities.permissions_field(("write",))
 
     project: ProjectType | None = actor_scoped_to_one("project")
 
@@ -915,7 +915,7 @@ class ProjectTaskActionMutation:
     ) -> ActionResult:
         """Record the first reached receipt on an authorized milestone."""
 
-        target = authorized_permission_target(info, Milestone, id, "reach")
+        target = authorized_permission_target(info, Milestone, id, 'write')
         target.mark_reached(expected_revision=expected_revision)
         return ActionResult(ok=True, message="Milestone reached.", id=target.sqid)
 
@@ -945,7 +945,7 @@ class ProjectTaskActionMutation:
     ) -> ActionResult:
         """Transfer or clear the project's owner while retaining attribution."""
 
-        target = authorized_permission_target(info, Project, id, "transfer")
+        target = authorized_permission_target(info, Project, id, 'manage')
         user = authorized_permission_target(info, User, owner, "read") if owner is not None else None
         target.transfer_ownership(user)
         return ActionResult(ok=True, message="Project ownership transferred.", id=target.sqid)
@@ -960,7 +960,7 @@ class ProjectTaskActionMutation:
     ) -> ActionResult:
         """Transfer or clear the task's owner while retaining attribution."""
 
-        target = authorized_permission_target(info, Task, id, "transfer")
+        target = authorized_permission_target(info, Task, id, 'manage')
         user = authorized_permission_target(info, User, owner, "read") if owner is not None else None
         target.transfer_ownership(user)
         return ActionResult(ok=True, message="Task ownership transferred.", id=target.sqid)

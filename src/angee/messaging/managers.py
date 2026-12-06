@@ -65,7 +65,7 @@ from rebac import (
     system_context,
     to_subject_ref,
 )
-from rebac.actors import current_sudo_reason, is_anonymous_actor, is_sudo
+from rebac.actors import is_anonymous_actor, is_sudo
 from rebac.backends import backend
 from rebac.resources import model_resource_type
 
@@ -79,7 +79,6 @@ from angee.base.models.trash import TrashQuerySet
 from angee.base.pagination import InvalidKeysetCursor, KeysetOrder, KeysetPage
 from angee.base.permissions import (
     actor_user_id,
-    purpose_read_holds,
     reader_queryset,
     relation_read_queryset,
     require_rebac_queryset,
@@ -94,7 +93,7 @@ from angee.base.querysets import (
     query_batch_size,
     row_lock_queryset,
 )
-from angee.base.refs import generic_pointer_model, generic_pointer_target
+from angee.base.refs import generic_pointer_model, generic_pointer_target, redacted_reference
 from angee.base.search import SEARCH_CONFIG, stamp_search_vector
 from angee.base.serialization import STRINGIFIED_JSON, canonical_json, strip_null_bytes
 from angee.base.signals import mute_changes, publish_change
@@ -127,7 +126,6 @@ from angee.messaging.constants import (
     DELIVERY_TASK_EXPIRES,
     MAX_DELIVERY_ATTEMPTS,
     MAX_RECONCILE_ATTEMPTS,
-    ORIGINAL_AUTHOR_WRITE_REASON,
     RECONCILE_BACKOFF,
     SYSTEM_CHANNEL_BACKEND,
     SYSTEM_CHANNEL_XREF,
@@ -850,17 +848,6 @@ def _channel_cascade_children(channel: Any) -> tuple[tuple[Any, models.Q], ...]:
     )
 
 
-def _inbox_action(model: type[models.Model]) -> str:
-    """``read_inbox`` while the effective policy proves it stands in for ``read`` there, else ``read``.
-
-    An override on a thread or message ``read`` or ``read_inbox``, or a store not yet
-    synced to messaging's declaration, keeps the inbox on ``read``
-    (``purpose_read_holds``); overrides meant for both reads target ``read_granted``.
-    """
-
-    return "read_inbox" if purpose_read_holds(model, "read_inbox") else "read"
-
-
 class ThreadQuerySet[ThreadT: Thread](
     MergeableQuerySet[ThreadT], OwnerQuerySet[ThreadT], AngeeHistoryQuerySet[ThreadT],
 ):
@@ -907,7 +894,7 @@ class ThreadQuerySet[ThreadT: Thread](
         caller's; a verb that needs another selects it after this one.
         """
 
-        return self.filter(self.inbox_q()).with_action(_inbox_action(self.model))
+        return self.filter(self.inbox_q()).with_action("read")
 
     @staticmethod
     def inbox_q(through: str = "") -> models.Q:
@@ -2157,8 +2144,8 @@ class MessagePointers(InstancePrefetch):
     """A notification list's narrow message context, read once for the hint's reader.
 
     Hint it through ``ThreadNotification.message_pointers_prefetch``: each listed
-    notification gets its message, or ``None`` when the reader no longer reads the
-    message's threaded record (``ThreadNotificationManager.message_pointers``).
+    notification gets its own message projection, retaining only identity when
+    the reader no longer reads its record or message.
     """
 
     def related(
@@ -2195,8 +2182,8 @@ class ThreadNotificationManager[ThreadNotificationT: ThreadNotification](
     def message_pointers(self, rows: Sequence[Any], actor: Any) -> dict[Any, Any]:
         """Each notification's narrow message context by pk, checking read once per distinct attached record.
 
-        Elevated bookkeeping loads never authorize a message. Only a current
-        recipient who can still read its threaded record gets the pointer.
+        Elevated bookkeeping loads never authorize a message. A current
+        recipient gets identity alone when either message or record is hidden.
         Record-less inbox rows have no record pointer.
         """
 
@@ -2206,11 +2193,14 @@ class ThreadNotificationManager[ThreadNotificationT: ThreadNotification](
         rows = [row for row in rows if str(row.user_id) == str(recipient_id)]
         if not rows:
             return {}
+        message_model = apps.get_model("messaging", "Message")
+        readable = message_model.objects.with_actor(actor).filter(pk=models.OuterRef("pk"))
         with system_context(reason="messaging.notification.message_pointers"):
             messages = {
                 message.pk: message
-                for message in apps.get_model("messaging", "Message")
+                for message in message_model
                 ._base_manager.filter(pk__in={row.message_id for row in rows})
+                .annotate(_inbox_message_readable=models.Exists(readable))
                 .select_related("subtype")
             }
             attachments = list(
@@ -2250,8 +2240,12 @@ class ThreadNotificationManager[ThreadNotificationT: ThreadNotification](
                 target = attachment.target
                 allowed[key] = isinstance(target, ThreadedModelMixin) and target.thread_reader_allowed(actor)
             message = messages.get(row.message_id)
-            if allowed[key] and message is not None and not message.is_trashed:
+            if message is not None and not message.is_trashed:
+                visible = allowed[key] and message._inbox_message_readable and message.thread_id == row.thread_id
+                if not visible:
+                    message = redacted_reference(type(message), message.pk, actor=actor, using=message._state.db)
                 message._inbox_attachment = attachment
+                message._inbox_record_readable = visible
                 pointers[row.pk] = message
         senders = {
             sender.pk: sender
@@ -2274,7 +2268,7 @@ class ThreadNotificationManager[ThreadNotificationT: ThreadNotification](
 
         if actor is None or actor.is_authenticated is False:
             raise PermissionDenied("Authentication required.")
-        row = self.with_actor(actor).with_action("read_inbox").lock_if_supported().filter(pk=notification.pk).first()
+        row = self.with_actor(actor).with_action('read').lock_if_supported().filter(pk=notification.pk).first()
         if row is None or str(row.user_id) != str(actor.pk):
             raise PermissionDenied("Notification inbox access required.")
         if row.read_at is None:
@@ -2621,52 +2615,13 @@ class ReactionManager[ReactionT: Reaction](AngeeHistoryManager[ReactionT]):
         return len(rows)
 
 
-class _MessageProofWrites[RowT: Message](models.QuerySet[RowT]):
-    """Keep Message proof owner-only even when row policy is disabled."""
-
-    def bulk_create(
-        self,
-        objs: Iterable[RowT],
-        batch_size: int | None = None,
-        ignore_conflicts: bool = False,
-        update_conflicts: bool = False,
-        update_fields: Collection[str] | None = None,
-        unique_fields: Collection[str] | None = None,
-    ) -> list[RowT]:
-        """Use native compose or chatter to stamp original author proof."""
-        rows = list(objs)
-        if current_sudo_reason() != ORIGINAL_AUTHOR_WRITE_REASON and (
-            any(row.original_author_id is not None for row in rows)
-            or {"original_author", "original_author_id"}.intersection(update_fields or ())
-        ):
-            raise PermissionDenied("Original author proof is recorded by native Messaging writes.")
-        return super().bulk_create(rows, batch_size, ignore_conflicts, update_conflicts, update_fields, unique_fields)
-
-    def update(self, **kwargs: Any) -> int:
-        self._require_proof_write(kwargs)
-        return super().update(**kwargs)
-
-    def bulk_update(self, objs: Iterable[RowT], fields: Iterable[str], batch_size: int | None = None) -> int:
-        fields = tuple(fields)
-        self._require_proof_write(fields)
-        return super().bulk_update(objs, fields, batch_size=batch_size)
-
-    @staticmethod
-    def _require_proof_write(fields: Iterable[str]) -> None:
-        if ({"original_author", "original_author_id"}.intersection(fields)
-                and current_sudo_reason() != ORIGINAL_AUTHOR_WRITE_REASON):
-            raise PermissionDenied("Original author proof is recorded by native Messaging writes.")
-
-
-class MessageUnscopedQuerySet[MessageT: Message](_MessageProofWrites[MessageT], MergeableUnscopedQuerySet[MessageT]):
-    """Django base-manager writes also respect reserved Message proof."""
-
-
-MessageUnscopedManager = MergeableUnscopedManager.from_queryset(MessageUnscopedQuerySet)
+# Historical imports retain the canonical guarded base-manager implementation.
+MessageUnscopedQuerySet = MergeableUnscopedQuerySet
+MessageUnscopedManager = MergeableUnscopedManager
 
 
 class MessageQuerySet[MessageT: Message](
-    _MessageProofWrites[MessageT], MergeableQuerySet[MessageT], TrashQuerySet[MessageT], AngeeQuerySet[MessageT],
+    MergeableQuerySet[MessageT], TrashQuerySet[MessageT], AngeeQuerySet[MessageT],
 ):
     """Chainable read scopes for chatter/ingest messages."""
 
@@ -2807,7 +2762,7 @@ class MessageQuerySet[MessageT: Message](
         replaces the caller's; a verb that needs another selects it after this one.
         """
 
-        return self.filter(self.inbox_q()).with_action(_inbox_action(self.model))
+        return self.filter(self.inbox_q()).with_action("read")
 
     @staticmethod
     def inbox_q(through: str = "") -> models.Q:
@@ -5500,8 +5455,8 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
 
         Delegates to ``File.objects.ingest_bytes`` — the storage owner's
         server-side byte intake (draft → write → finalize) — so the attachment
-        lands content-addressed and ``Part.file`` resolves. Its ``owner`` grants
-        the channel owner access; ``created_by`` remains actor attribution.
+        lands content-addressed and ``Part.file`` resolves. Message files are
+        ownerless; ``created_by`` remains actor attribution.
         ``filename`` is the resolved part name (the caller derives one when the
         source gave none); on a content-addressed dedup hit the existing File keeps
         its first name, so the reliable per-message name lives on ``Part.name``.
@@ -5513,7 +5468,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
         file, _created = file_model.objects.ingest_bytes(
             parsed.content,
             filename=filename or fallback_attachment_name(parsed.type),
-            owner_id=created_by_id,
+            owner_id=None,
         )
         return file
 

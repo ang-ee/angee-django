@@ -382,10 +382,10 @@ class Calendar(OwnerMixin, ArchiveMixin, StatementsMixin, HistoryMixin, AngeeDat
 
     sqid_prefix = "cal_"
 
-    rebac_grantable = {"reader": "share", "editor": "share", "free_busy": "share"}
+    rebac_grantable = {'viewer': 'share', 'commenter': 'share', 'editor': 'share', 'manager': 'share'}
 
     person_stances_once_stated = True
-    statement_write_permission = "write_statements"
+    statement_write_permission = 'write'
     record_links = RetainedGenericRelation(
         "integrate.RecordLink", content_type_field="target_content_type", object_id_field="target_object_id"
     )
@@ -674,7 +674,7 @@ class CalendarEventQuerySet(AngeeHistoryQuerySet[Any]):
                 "occurrence_write": permission_expression(self.model, "write", actor=actor),
             }
         calendar_zone = CalendarQuerySet.effective_timezone_expression("calendar__")
-        rows = self.with_action("see_busy").annotate(**granted, occurrence_calendar_zone=calendar_zone)
+        rows = self.with_action('read').annotate(**granted, occurrence_calendar_zone=calendar_zone)
         result: list[EventOccurrence] = []
         for moment in rows.moments(window_start, window_end):
             event = cast(Any, moment.event)

@@ -1,9 +1,13 @@
 // @rebac_package: storage_suite
-// @rebac_schema_revision: 1
+// @rebac_schema_revision: 2
+use typechecking
 
-definition storage/file_attachment {
-    relation drive: storage/drive // rebac:field=target
-    relation mti_parent: mtidemo/parent // rebac:field=target
+definition storage/file {
+    relation home__mtidemo_parent: mtidemo/parent // rebac:field=home
 
-    permission target_write = drive->write + mti_parent->write
+    permission comment = home__mtidemo_parent->comment
+    permission create = home__mtidemo_parent->write
+    permission manage = home__mtidemo_parent->manage
+    permission read = home__mtidemo_parent->read
+    permission write = home__mtidemo_parent->write
 }

@@ -118,7 +118,7 @@ def test_run_reader_gets_graph_without_workflow_or_version_read(schema, executio
     run.with_actor(actor).grant_record_access("reader", reader)
     run_until(run)
     visible = read_graph(schema, run, reader)
-    assert visible["version"] is None
+    assert visible["version"] == {"id": run.version.sqid}
     node = graph_nodes(visible)[0]
     assert node["label"] == "Retained failure"
     assert node["step_run"]["failure_reason"] == "Rejected by the fixture."

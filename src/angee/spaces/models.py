@@ -18,13 +18,14 @@ from django.core.exceptions import ValidationError
 from django.db import models, router, transaction
 from django.utils.text import slugify
 from django_compose.models import Composable
-from rebac import PermissionDenied, current_actor
+from rebac import PermissionDenied, current_actor, system_context
 
 from angee.base.fields.state import StateField
 from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.hierarchy import HierarchyMixin
 from angee.base.models.ownership import OwnerMixin
+from angee.base.permissions import instance_actor
 from angee.messaging.models import AudienceMember, NotificationPolicy, ThreadAudienceMixin
 from angee.parties.mixins import MembershipDecisionMixin
 from angee.provenance.contrib.angee.history import HistoryMixin
@@ -129,6 +130,10 @@ class Membership(MembershipDecisionMixin, AuditMixin, HistoryMixin, AngeeDataMod
     REBAC access.
     """
 
+    system_written = ('create', 'update', 'delete')
+    binding_fields = ("group_id", "party_id")
+    binding_move_reasons = ("merge",)
+
     sqid_prefix = "mbr_"
 
     class MembershipRole(models.TextChoices):
@@ -158,12 +163,44 @@ class Membership(MembershipDecisionMixin, AuditMixin, HistoryMixin, AngeeDataMod
     subtype_keys = models.JSONField(blank=True, default=list)
     objects = MembershipManager()
 
+    def confirm(self) -> None:
+        """Record an authorized roster decision under its audited writer."""
+
+        self.require_access("write")
+        with system_context(reason="spaces.membership.confirm"):
+            try:
+                self.sudo(reason="spaces.membership.confirm")
+                super().confirm()
+            finally:
+                self.unsudo()
+
     @transaction.atomic
     def dismiss(self) -> None:
         """End follows whose team read disappears with this roster seat."""
 
-        super().dismiss()
+        self.require_access("write")
+        with system_context(reason="spaces.membership.dismiss"):
+            try:
+                self.sudo(reason="spaces.membership.dismiss")
+                super().dismiss()
+            finally:
+                self.unsudo()
         apps.get_model("messaging", "ThreadFollower").objects.end_unreadable_for_party(self.party)
+
+    def set_role(self, role: Any) -> Self:
+        """Change a roster role with today's row and field permissions."""
+
+        with transaction.atomic():
+            locked = type(self).system_queryset(lock=("self",)).get(pk=self.pk)
+            locked.require_access("write", instance_actor(self))
+            if locked.role != role:
+                locked.require_access("write__role")
+                locked.role = role
+                locked.full_clean(validate_unique=False, validate_constraints=False)
+                with system_context(reason="spaces.membership.role"):
+                    locked.sudo(reason="spaces.membership.role").save(update_fields=("role", "updated_at"))
+                    locked.unsudo()
+            return locked
 
     @transaction.atomic
     def delete(self, *args: Any, **kwargs: Any) -> tuple[int, dict[str, int]]:
@@ -200,7 +237,7 @@ class Membership(MembershipDecisionMixin, AuditMixin, HistoryMixin, AngeeDataMod
             raise PermissionDenied("An acting user is required to set notification preferences.")
         with transaction.atomic():
             locked = type(self).system_queryset(lock=("self",)).get(pk=self.pk).with_actor(actor)
-            if not locked.has_access("set_notifications"):
+            if not locked.has_access('write'):
                 raise PermissionDenied("Only the membership holder can set notification preferences.")
             locked.notification_policy = policy
             locked.subtype_keys = list(subtype_keys)

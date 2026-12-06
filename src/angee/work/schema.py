@@ -84,7 +84,7 @@ class WorkQueueType(AngeeNode):
     auto_close_months: auto
     created_at: auto
     updated_at: auto
-    permissions = permissions_field(("read", "write", "share"))
+    permissions = permissions_field(("read", "write", "manage"))
 
     parent: SpaceGroupType | None = actor_scoped_to_one("parent")
     default_stage: "WorkStageType | None" = actor_scoped_to_one("default_stage")
@@ -287,7 +287,7 @@ def remove_task(info: strawberry.Info, task: PublicID, expected_revision: int, r
 def restore_task(info: strawberry.Info, task: PublicID, expected_revision: int) -> ActionResult:
     """Restore a task from shared trash as a ``restore`` holder."""
 
-    target = authorized_permission_target(info, Task, task, "restore")
+    target = authorized_permission_target(info, Task, task, 'write')
     target.restore(expected_revision=expected_revision)
     return ActionResult(ok=True, message="Task restored.", id=target.sqid)
 

@@ -974,7 +974,7 @@ class TaskWorkQuerySet[TaskT: TaskWork](ProjectTaskQuerySet[TaskT]):
     def removed_for(self, actor: Any, *, queue: Any = None, parent: Any = None) -> Self:
         """Select shared trash the actor may restore, excluding merge redirects, latest removal first."""
 
-        rows = self.with_actor(actor).with_action("restore").scoped().trashed().filter(merged_into__isnull=True)
+        rows = self.with_actor(actor).with_action('write').scoped().trashed().filter(merged_into__isnull=True)
         if queue is not None:
             rows = rows.filter(queue=queue)
         if parent is not None:
@@ -1509,7 +1509,7 @@ class TaskWork(StagedModelMixin[Stage], StateTransitionsMixin, Composable, exten
     def restore(self, *, expected_revision: int | None = None) -> Any:
         """Restore the task from shared trash."""
 
-        self._require_work_action(expected_revision, permission="restore")
+        self._require_work_action(expected_revision, permission='write')
         super().restore()
         return self
 

@@ -117,7 +117,7 @@ def test_generated_delete_reports_live_record_links_and_deletes_after_release(li
     variables = {"id": project.public_id, "confirm": False}
     preview = result_data(execute_schema(schema, LINKED_DELETE, variables, user=admin))["linked_projects_delete"]
     assert preview["has_blockers"]
-    assert preview["blocked"] == [{"label": str(RecordLink._meta.verbose_name_plural), "count": 1}]
+    assert preview["blocked"] == [{"label": str(RecordLink._meta.verbose_name_plural), "count": 1}], preview
     confirmed = result_data(execute_schema(schema, LINKED_DELETE, {**variables, "confirm": True}, user=admin))
     assert confirmed["linked_projects_delete"] == preview
     assert Project._base_manager.filter(pk=project.pk).exists()
@@ -171,7 +171,7 @@ def test_generated_delete_preview_never_releases_push_links(linked_deletion):
 
 
 def test_generated_delete_returns_a_late_reference_refusal_after_rollback(linked_deletion):
-    """A receiver-time refusal remains readable even if its link rolls back with the delete."""
+    """A rolled-back link retains a refusal, without claiming a readable stored identity."""
 
     schema, admin, stream = linked_deletion
     with system_context(reason="tests.deletion.late_reference"):
@@ -189,7 +189,8 @@ def test_generated_delete_returns_a_late_reference_refusal_after_rollback(linked
     finally:
         pre_delete.disconnect(hold_during_delete, sender=Project)
     assert preview["has_blockers"]
-    assert preview["blocked"] == [{"label": str(RecordLink._meta.verbose_name_plural), "count": 1}]
+    assert preview["blocked"] == []
+    assert preview["refusals"] == ["Deletion was refused by a related record; nothing was deleted."]
     assert Project._base_manager.filter(pk=project.pk).exists()
     assert not RecordLink._base_manager.filter(stream=stream, external_key="late").exists()
 
@@ -294,7 +295,7 @@ def test_generated_delete_keeps_a_held_child_or_trashed_record(linked_deletion, 
             schema, document, {"id": target.public_id, "confirm": confirm}, user=admin,
         ))[f"{root}_delete"]
         assert preview["has_blockers"]
-        assert preview["blocked"] == [{"label": str(RecordLink._meta.verbose_name_plural), "count": 1}]
+        assert preview["blocked"] == [{"label": str(RecordLink._meta.verbose_name_plural), "count": 1}], preview
         assert model._base_manager.filter(pk=target.pk).exists()
         if model is MtiChild:
             assert MtiParent._base_manager.filter(pk=target.pk).exists()

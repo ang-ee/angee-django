@@ -40,7 +40,11 @@
        "id": "msg_request",
        "message_type": "EMAIL",
        "preview": "Please add me.",
-       "sender": null,
+       "sender": {
+        "display_name": "parties.Handle hdl_1",
+        "id": "hdl_1",
+        "value": null
+       },
        "thread": {
         "id": "thr_support",
         "modality": "EMAIL_THREAD"
@@ -83,14 +87,26 @@
       "preview": "Your access is ready.",
       "recipients": [
        {
-        "handle": null,
+        "handle": {
+         "display_name": "parties.Handle hdl_1",
+         "id": "hdl_1",
+         "value": null
+        },
         "id": "rcp_1",
         "role": "TO"
        }
       ],
       "revision": 7,
       "scheduled_at": null,
-      "sender": null,
+      "sender": {
+       "avatar": null,
+       "display_name": "parties.Handle hdl_2",
+       "id": "hdl_2",
+       "merged_into": null,
+       "party": null,
+       "party_link_confirmed": null,
+       "value": null
+      },
       "sent_at": null,
       "starred": false,
       "status": "FAILED",
@@ -124,7 +140,11 @@
        "id": "msg_request",
        "message_type": "EMAIL",
        "preview": "Please add me.",
-       "sender": null,
+       "sender": {
+        "display_name": "parties.Handle hdl_1",
+        "id": "hdl_1",
+        "value": null
+       },
        "thread": {
         "id": "thr_support",
         "modality": "EMAIL_THREAD"
@@ -167,14 +187,26 @@
       "preview": "One more thing.",
       "recipients": [
        {
-        "handle": null,
+        "handle": {
+         "display_name": "parties.Handle hdl_1",
+         "id": "hdl_1",
+         "value": null
+        },
         "id": "rcp_2",
         "role": "TO"
        }
       ],
       "revision": 5,
       "scheduled_at": null,
-      "sender": null,
+      "sender": {
+       "avatar": null,
+       "display_name": "parties.Handle hdl_2",
+       "id": "hdl_2",
+       "merged_into": null,
+       "party": null,
+       "party_link_confirmed": null,
+       "value": null
+      },
       "sent_at": null,
       "starred": false,
       "status": "UNCERTAIN",
@@ -274,7 +306,15 @@
       ],
       "revision": 7,
       "scheduled_at": null,
-      "sender": null,
+      "sender": {
+       "avatar": null,
+       "display_name": "parties.Handle hdl_2",
+       "id": "hdl_2",
+       "merged_into": null,
+       "party": null,
+       "party_link_confirmed": null,
+       "value": null
+      },
       "sent_at": null,
       "starred": false,
       "status": "FAILED",
@@ -373,7 +413,15 @@
       ],
       "revision": 5,
       "scheduled_at": null,
-      "sender": null,
+      "sender": {
+       "avatar": null,
+       "display_name": "parties.Handle hdl_2",
+       "id": "hdl_2",
+       "merged_into": null,
+       "party": null,
+       "party_link_confirmed": null,
+       "value": null
+      },
       "sent_at": null,
       "starred": false,
       "status": "UNCERTAIN",
@@ -1835,7 +1883,7 @@
      "can_choose_credential": {
       "filter": null,
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "can_choose_credential",
@@ -1850,7 +1898,7 @@
      "can_connect": {
       "filter": null,
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "can_connect",
@@ -1865,7 +1913,7 @@
      "can_disconnect": {
       "filter": null,
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "can_disconnect",
@@ -1880,7 +1928,7 @@
      "can_pause": {
       "filter": null,
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "can_pause",
@@ -1895,7 +1943,7 @@
      "can_resume": {
       "filter": null,
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "can_resume",
@@ -1910,7 +1958,7 @@
      "can_retry_discovery": {
       "filter": null,
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "can_retry_discovery",
@@ -1925,7 +1973,7 @@
      "config": {
       "filter": null,
       "kind": "json",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "config",
@@ -1940,7 +1988,7 @@
      "created_at": {
       "filter": null,
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "created_at",
@@ -1970,7 +2018,7 @@
      "discovery_pending": {
       "filter": null,
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "discovery_pending",
@@ -1985,7 +2033,7 @@
      "discovery_ready": {
       "filter": null,
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "discovery_ready",
@@ -2054,7 +2102,7 @@
        "values": []
       },
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "has_open_decisions",
@@ -2124,7 +2172,7 @@
      "is_oauth_connectable": {
       "filter": null,
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "is_oauth_connectable",
@@ -2154,7 +2202,7 @@
      "is_syncing": {
       "filter": null,
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "is_syncing",
@@ -2169,7 +2217,7 @@
      "kind": {
       "filter": null,
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "kind",
@@ -2217,7 +2265,7 @@
      "last_sync_items": {
       "filter": null,
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "last_sync_items",
@@ -2232,7 +2280,7 @@
      "last_sync_summary": {
       "filter": null,
       "kind": "json",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "last_sync_summary",
@@ -2287,7 +2335,7 @@
        "values": []
       },
       "kind": "enum",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "lifecycle",
@@ -2317,7 +2365,7 @@
      "open_failure_count": {
       "filter": null,
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "open_failure_count",
@@ -2399,7 +2447,7 @@
      "permissions": {
       "filter": null,
       "kind": "list",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "permissions",
@@ -2469,7 +2517,7 @@
        "values": []
       },
       "kind": "enum",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "runtime_status",
@@ -2533,7 +2581,7 @@
      "stream_count": {
       "filter": null,
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "stream_count",
@@ -2563,7 +2611,7 @@
      "sync_error": {
       "filter": null,
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "sync_error",
@@ -2593,7 +2641,7 @@
      "sync_progress": {
       "filter": null,
       "kind": "json",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "sync_progress",
@@ -2675,7 +2723,7 @@
        "values": []
       },
       "kind": "enum",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "sync_stage",
@@ -2715,7 +2763,7 @@
      "sync_status": {
       "filter": null,
       "kind": "enum",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "sync_status",
@@ -2837,7 +2885,7 @@
        "values": []
       },
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "updated_at",
@@ -2864,7 +2912,7 @@
        "values": []
       },
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "waits_on_me",
@@ -4547,7 +4595,7 @@
      "can_delete": {
       "filter": null,
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "can_delete",
@@ -4562,7 +4610,7 @@
      "can_edit": {
       "filter": null,
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "can_edit",
@@ -4608,7 +4656,7 @@
      "channel_vendor_name": {
       "filter": null,
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "channel_vendor_name",
@@ -4641,7 +4689,7 @@
        "values": []
       },
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "created_at",
@@ -4658,7 +4706,7 @@
      "delivery_actions": {
       "filter": null,
       "kind": "list",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "delivery_actions",
@@ -4673,7 +4721,7 @@
      "delivery_attempts": {
       "filter": null,
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "delivery_attempts",
@@ -4743,7 +4791,7 @@
        "values": []
       },
       "kind": "enum",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "direction",
@@ -4786,7 +4834,7 @@
      "edges": {
       "filter": null,
       "kind": "list",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": null,
       "scalar": null,
@@ -4796,7 +4844,7 @@
      "external_id": {
       "filter": null,
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "external_id",
@@ -4811,7 +4859,7 @@
      "feed_order_key": {
       "filter": null,
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "feed_order_key",
@@ -4836,7 +4884,7 @@
        "values": []
       },
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "has_open_decisions",
@@ -4904,7 +4952,7 @@
      "is_locally_written": {
       "filter": null,
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "is_locally_written",
@@ -4949,7 +4997,7 @@
        "values": []
       },
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "is_trashed",
@@ -5008,7 +5056,7 @@
        "values": []
       },
       "kind": "enum",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "message_type",
@@ -5087,7 +5135,7 @@
      "needaction": {
       "filter": null,
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "needaction",
@@ -5121,7 +5169,7 @@
      "parts": {
       "filter": null,
       "kind": "list",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": null,
       "scalar": null,
@@ -5131,7 +5179,7 @@
      "permissions": {
       "filter": null,
       "kind": "list",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "permissions",
@@ -5234,7 +5282,7 @@
        "values": []
       },
       "kind": "enum",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "platform",
@@ -5337,7 +5385,7 @@
        "values": []
       },
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "preview",
@@ -5352,7 +5400,7 @@
      "reaction_groups": {
       "filter": null,
       "kind": "list",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": null,
       "scalar": null,
@@ -5379,7 +5427,7 @@
      "recipients": {
       "filter": null,
       "kind": "list",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": null,
       "scalar": null,
@@ -5404,7 +5452,7 @@
      "revision": {
       "filter": null,
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "revision",
@@ -5557,7 +5605,7 @@
      "starred": {
       "filter": null,
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "starred",
@@ -5628,7 +5676,7 @@
        "values": []
       },
       "kind": "enum",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "status",
@@ -5705,7 +5753,7 @@
      "tags": {
       "filter": null,
       "kind": "list",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": null,
       "scalar": null,
@@ -5832,7 +5880,7 @@
      "trash_reason": {
       "filter": null,
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "trash_reason",
@@ -5877,7 +5925,7 @@
      "updated_at": {
       "filter": null,
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "updated_at",
@@ -5902,7 +5950,7 @@
        "values": []
       },
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "waits_on_me",
@@ -6502,7 +6550,7 @@
      "cid": {
       "filter": null,
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "cid",
@@ -6517,7 +6565,7 @@
      "created_at": {
       "filter": null,
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "created_at",
@@ -6585,7 +6633,7 @@
        "values": []
       },
       "kind": "enum",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "disposition",
@@ -6711,7 +6759,7 @@
        "values": []
       },
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "has_open_decisions",
@@ -6806,7 +6854,7 @@
        "values": []
       },
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "name",
@@ -6852,7 +6900,7 @@
      "position": {
       "filter": null,
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "position",
@@ -6932,7 +6980,7 @@
        "values": []
       },
       "kind": "enum",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "role",
@@ -6995,7 +7043,7 @@
        "values": []
       },
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "type",
@@ -7020,7 +7068,7 @@
        "values": []
       },
       "kind": "scalar",
-      "nullable": false,
+      "nullable": true,
       "relation": null,
       "row": {
        "path": "waits_on_me",
@@ -7176,7 +7224,15 @@
          "preview": "A quote, please.",
          "reaction_groups": [],
          "scheduled_at": null,
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_1",
+          "id": "hdl_1",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "sent_at": null,
          "status": "SYNCED"
         }
@@ -7212,7 +7268,15 @@
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
-          "sender": null,
+          "sender": {
+           "avatar": null,
+           "display_name": "parties.Handle hdl_1",
+           "id": "hdl_1",
+           "merged_into": null,
+           "party": null,
+           "party_link_confirmed": null,
+           "value": null
+          },
           "thread": {
            "id": "thr_support",
            "modality": "EMAIL_THREAD"
@@ -7253,7 +7317,15 @@
          "preview": "Sent from the desk's own mail client.",
          "reaction_groups": [],
          "scheduled_at": null,
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_2",
+          "id": "hdl_2",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "sent_at": null,
          "status": "SYNCED"
         },
@@ -7273,7 +7345,15 @@
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
-          "sender": null,
+          "sender": {
+           "avatar": null,
+           "display_name": "parties.Handle hdl_1",
+           "id": "hdl_1",
+           "merged_into": null,
+           "party": null,
+           "party_link_confirmed": null,
+           "value": null
+          },
           "thread": {
            "id": "thr_support",
            "modality": "EMAIL_THREAD"
@@ -7314,7 +7394,15 @@
          "preview": "Done: you are in.",
          "reaction_groups": [],
          "scheduled_at": null,
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_2",
+          "id": "hdl_2",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "sent_at": "2026-11-24T09:10:00+00:00",
          "status": "SENT"
         },
@@ -7334,7 +7422,15 @@
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
-          "sender": null,
+          "sender": {
+           "avatar": null,
+           "display_name": "parties.Handle hdl_1",
+           "id": "hdl_1",
+           "merged_into": null,
+           "party": null,
+           "party_link_confirmed": null,
+           "value": null
+          },
           "thread": {
            "id": "thr_support",
            "modality": "EMAIL_THREAD"
@@ -7375,7 +7471,15 @@
          "preview": "Reminder.",
          "reaction_groups": [],
          "scheduled_at": "2026-11-24T09:15:00+00:00",
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_2",
+          "id": "hdl_2",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "sent_at": null,
          "status": "DRAFT"
         },
@@ -7395,7 +7499,15 @@
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
-          "sender": null,
+          "sender": {
+           "avatar": null,
+           "display_name": "parties.Handle hdl_1",
+           "id": "hdl_1",
+           "merged_into": null,
+           "party": null,
+           "party_link_confirmed": null,
+           "value": null
+          },
           "thread": {
            "id": "thr_support",
            "modality": "EMAIL_THREAD"
@@ -7436,7 +7548,15 @@
          "preview": "One more thing.",
          "reaction_groups": [],
          "scheduled_at": null,
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_2",
+          "id": "hdl_2",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "sent_at": null,
          "status": "UNCERTAIN"
         },
@@ -7456,7 +7576,15 @@
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
-          "sender": null,
+          "sender": {
+           "avatar": null,
+           "display_name": "parties.Handle hdl_1",
+           "id": "hdl_1",
+           "merged_into": null,
+           "party": null,
+           "party_link_confirmed": null,
+           "value": null
+          },
           "thread": {
            "id": "thr_support",
            "modality": "EMAIL_THREAD"
@@ -7497,7 +7625,15 @@
          "preview": "Checking with the team.",
          "reaction_groups": [],
          "scheduled_at": "2026-11-24T09:14:00+00:00",
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_2",
+          "id": "hdl_2",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "sent_at": null,
          "status": "QUEUED"
         },
@@ -7517,7 +7653,15 @@
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
-          "sender": null,
+          "sender": {
+           "avatar": null,
+           "display_name": "parties.Handle hdl_1",
+           "id": "hdl_1",
+           "merged_into": null,
+           "party": null,
+           "party_link_confirmed": null,
+           "value": null
+          },
           "thread": {
            "id": "thr_support",
            "modality": "EMAIL_THREAD"
@@ -7558,7 +7702,15 @@
          "preview": "Your access is ready.",
          "reaction_groups": [],
          "scheduled_at": null,
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_2",
+          "id": "hdl_2",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "sent_at": null,
          "status": "FAILED"
         },
@@ -7578,7 +7730,15 @@
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
-          "sender": null,
+          "sender": {
+           "avatar": null,
+           "display_name": "parties.Handle hdl_1",
+           "id": "hdl_1",
+           "merged_into": null,
+           "party": null,
+           "party_link_confirmed": null,
+           "value": null
+          },
           "thread": {
            "id": "thr_support",
            "modality": "EMAIL_THREAD"
@@ -7619,7 +7779,15 @@
          "preview": "We are on it.",
          "reaction_groups": [],
          "scheduled_at": null,
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_2",
+          "id": "hdl_2",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "sent_at": null,
          "status": "QUEUED"
         },
@@ -7639,7 +7807,15 @@
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
-          "sender": null,
+          "sender": {
+           "avatar": null,
+           "display_name": "parties.Handle hdl_1",
+           "id": "hdl_1",
+           "merged_into": null,
+           "party": null,
+           "party_link_confirmed": null,
+           "value": null
+          },
           "thread": {
            "id": "thr_support",
            "modality": "EMAIL_THREAD"
@@ -7695,7 +7871,15 @@
          "preview": "Copying the whole team.",
          "reaction_groups": [],
          "scheduled_at": null,
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_1",
+          "id": "hdl_1",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "sent_at": null,
          "status": "SYNCED"
         },
@@ -7715,7 +7899,15 @@
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
-          "sender": null,
+          "sender": {
+           "avatar": null,
+           "display_name": "parties.Handle hdl_1",
+           "id": "hdl_1",
+           "merged_into": null,
+           "party": null,
+           "party_link_confirmed": null,
+           "value": null
+          },
           "thread": {
            "id": "thr_support",
            "modality": "EMAIL_THREAD"
@@ -7771,7 +7963,15 @@
          "preview": "Who can see this?",
          "reaction_groups": [],
          "scheduled_at": null,
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_1",
+          "id": "hdl_1",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "sent_at": null,
          "status": "SYNCED"
         },
@@ -7823,7 +8023,15 @@
          "preview": "Please add me.",
          "reaction_groups": [],
          "scheduled_at": null,
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_1",
+          "id": "hdl_1",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "sent_at": null,
          "status": "SYNCED"
         }
@@ -7886,7 +8094,15 @@
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
-          "sender": null,
+          "sender": {
+           "avatar": null,
+           "display_name": "parties.Handle hdl_1",
+           "id": "hdl_1",
+           "merged_into": null,
+           "party": null,
+           "party_link_confirmed": null,
+           "value": null
+          },
           "thread": {
            "id": "thr_support",
            "modality": "EMAIL_THREAD"
@@ -7927,7 +8143,15 @@
          "preview": "Sent from the desk's own mail client.",
          "reaction_groups": [],
          "scheduled_at": null,
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_2",
+          "id": "hdl_2",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "sent_at": null,
          "status": "SYNCED"
         },
@@ -7947,7 +8171,15 @@
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
-          "sender": null,
+          "sender": {
+           "avatar": null,
+           "display_name": "parties.Handle hdl_1",
+           "id": "hdl_1",
+           "merged_into": null,
+           "party": null,
+           "party_link_confirmed": null,
+           "value": null
+          },
           "thread": {
            "id": "thr_support",
            "modality": "EMAIL_THREAD"
@@ -7988,7 +8220,15 @@
          "preview": "Done: you are in.",
          "reaction_groups": [],
          "scheduled_at": null,
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_2",
+          "id": "hdl_2",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "sent_at": "2026-11-24T09:10:00+00:00",
          "status": "SENT"
         },
@@ -8008,7 +8248,15 @@
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
-          "sender": null,
+          "sender": {
+           "avatar": null,
+           "display_name": "parties.Handle hdl_1",
+           "id": "hdl_1",
+           "merged_into": null,
+           "party": null,
+           "party_link_confirmed": null,
+           "value": null
+          },
           "thread": {
            "id": "thr_support",
            "modality": "EMAIL_THREAD"
@@ -8049,7 +8297,15 @@
          "preview": "Reminder.",
          "reaction_groups": [],
          "scheduled_at": "2026-11-24T09:15:00+00:00",
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_2",
+          "id": "hdl_2",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "sent_at": null,
          "status": "DRAFT"
         },
@@ -8069,7 +8325,15 @@
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
-          "sender": null,
+          "sender": {
+           "avatar": null,
+           "display_name": "parties.Handle hdl_1",
+           "id": "hdl_1",
+           "merged_into": null,
+           "party": null,
+           "party_link_confirmed": null,
+           "value": null
+          },
           "thread": {
            "id": "thr_support",
            "modality": "EMAIL_THREAD"
@@ -8110,7 +8374,15 @@
          "preview": "One more thing.",
          "reaction_groups": [],
          "scheduled_at": null,
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_2",
+          "id": "hdl_2",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "sent_at": null,
          "status": "UNCERTAIN"
         },
@@ -8130,7 +8402,15 @@
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
-          "sender": null,
+          "sender": {
+           "avatar": null,
+           "display_name": "parties.Handle hdl_1",
+           "id": "hdl_1",
+           "merged_into": null,
+           "party": null,
+           "party_link_confirmed": null,
+           "value": null
+          },
           "thread": {
            "id": "thr_support",
            "modality": "EMAIL_THREAD"
@@ -8171,7 +8451,15 @@
          "preview": "Checking with the team.",
          "reaction_groups": [],
          "scheduled_at": "2026-11-24T09:14:00+00:00",
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_2",
+          "id": "hdl_2",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "sent_at": null,
          "status": "QUEUED"
         },
@@ -8191,7 +8479,15 @@
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
-          "sender": null,
+          "sender": {
+           "avatar": null,
+           "display_name": "parties.Handle hdl_1",
+           "id": "hdl_1",
+           "merged_into": null,
+           "party": null,
+           "party_link_confirmed": null,
+           "value": null
+          },
           "thread": {
            "id": "thr_support",
            "modality": "EMAIL_THREAD"
@@ -8232,7 +8528,15 @@
          "preview": "Your access is ready.",
          "reaction_groups": [],
          "scheduled_at": null,
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_2",
+          "id": "hdl_2",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "sent_at": null,
          "status": "FAILED"
         },
@@ -8252,7 +8556,15 @@
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
-          "sender": null,
+          "sender": {
+           "avatar": null,
+           "display_name": "parties.Handle hdl_1",
+           "id": "hdl_1",
+           "merged_into": null,
+           "party": null,
+           "party_link_confirmed": null,
+           "value": null
+          },
           "thread": {
            "id": "thr_support",
            "modality": "EMAIL_THREAD"
@@ -8293,7 +8605,15 @@
          "preview": "We are on it.",
          "reaction_groups": [],
          "scheduled_at": null,
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_2",
+          "id": "hdl_2",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "sent_at": null,
          "status": "QUEUED"
         },
@@ -8313,7 +8633,15 @@
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
-          "sender": null,
+          "sender": {
+           "avatar": null,
+           "display_name": "parties.Handle hdl_1",
+           "id": "hdl_1",
+           "merged_into": null,
+           "party": null,
+           "party_link_confirmed": null,
+           "value": null
+          },
           "thread": {
            "id": "thr_support",
            "modality": "EMAIL_THREAD"
@@ -8369,7 +8697,15 @@
          "preview": "Copying the whole team.",
          "reaction_groups": [],
          "scheduled_at": null,
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_1",
+          "id": "hdl_1",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "sent_at": null,
          "status": "SYNCED"
         },
@@ -8389,7 +8725,15 @@
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
-          "sender": null,
+          "sender": {
+           "avatar": null,
+           "display_name": "parties.Handle hdl_1",
+           "id": "hdl_1",
+           "merged_into": null,
+           "party": null,
+           "party_link_confirmed": null,
+           "value": null
+          },
           "thread": {
            "id": "thr_support",
            "modality": "EMAIL_THREAD"
@@ -8445,7 +8789,15 @@
          "preview": "Who can see this?",
          "reaction_groups": [],
          "scheduled_at": null,
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_1",
+          "id": "hdl_1",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "sent_at": null,
          "status": "SYNCED"
         },
@@ -8497,7 +8849,15 @@
          "preview": "Please add me.",
          "reaction_groups": [],
          "scheduled_at": null,
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_1",
+          "id": "hdl_1",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "sent_at": null,
          "status": "SYNCED"
         }
@@ -8614,7 +8974,15 @@
          "preview": "Sent from the desk's own mail client.",
          "reaction_groups": [],
          "scheduled_at": null,
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_2",
+          "id": "hdl_2",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "sent_at": null,
          "status": "SYNCED"
         },
@@ -8683,7 +9051,15 @@
          "preview": "Done: you are in.",
          "reaction_groups": [],
          "scheduled_at": null,
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_2",
+          "id": "hdl_2",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "sent_at": "2026-11-24T09:10:00+00:00",
          "status": "SENT"
         },
@@ -8752,7 +9128,15 @@
          "preview": "Reminder.",
          "reaction_groups": [],
          "scheduled_at": "2026-11-24T09:15:00+00:00",
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_2",
+          "id": "hdl_2",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "sent_at": null,
          "status": "DRAFT"
         },
@@ -8821,7 +9205,15 @@
          "preview": "One more thing.",
          "reaction_groups": [],
          "scheduled_at": null,
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_2",
+          "id": "hdl_2",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "sent_at": null,
          "status": "UNCERTAIN"
         },
@@ -8890,7 +9282,15 @@
          "preview": "Checking with the team.",
          "reaction_groups": [],
          "scheduled_at": "2026-11-24T09:14:00+00:00",
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_2",
+          "id": "hdl_2",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "sent_at": null,
          "status": "QUEUED"
         },
@@ -8959,7 +9359,15 @@
          "preview": "Your access is ready.",
          "reaction_groups": [],
          "scheduled_at": null,
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_2",
+          "id": "hdl_2",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "sent_at": null,
          "status": "FAILED"
         },
@@ -9028,7 +9436,15 @@
          "preview": "We are on it.",
          "reaction_groups": [],
          "scheduled_at": null,
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_2",
+          "id": "hdl_2",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "sent_at": null,
          "status": "QUEUED"
         },
@@ -9377,7 +9793,15 @@
          "preview": "A quote, please.",
          "reaction_groups": [],
          "scheduled_at": null,
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_1",
+          "id": "hdl_1",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "sent_at": null,
          "status": "SYNCED"
         }
@@ -9413,7 +9837,15 @@
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
-          "sender": null,
+          "sender": {
+           "avatar": null,
+           "display_name": "parties.Handle hdl_1",
+           "id": "hdl_1",
+           "merged_into": null,
+           "party": null,
+           "party_link_confirmed": null,
+           "value": null
+          },
           "thread": {
            "id": "thr_support",
            "modality": "EMAIL_THREAD"
@@ -9454,7 +9886,15 @@
          "preview": "Sent from the desk's own mail client.",
          "reaction_groups": [],
          "scheduled_at": null,
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_2",
+          "id": "hdl_2",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "sent_at": null,
          "status": "SYNCED"
         },
@@ -9474,7 +9914,15 @@
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
-          "sender": null,
+          "sender": {
+           "avatar": null,
+           "display_name": "parties.Handle hdl_1",
+           "id": "hdl_1",
+           "merged_into": null,
+           "party": null,
+           "party_link_confirmed": null,
+           "value": null
+          },
           "thread": {
            "id": "thr_support",
            "modality": "EMAIL_THREAD"
@@ -9515,7 +9963,15 @@
          "preview": "Done: you are in.",
          "reaction_groups": [],
          "scheduled_at": null,
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_2",
+          "id": "hdl_2",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "sent_at": "2026-11-24T09:10:00+00:00",
          "status": "SENT"
         },
@@ -9535,7 +9991,15 @@
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
-          "sender": null,
+          "sender": {
+           "avatar": null,
+           "display_name": "parties.Handle hdl_1",
+           "id": "hdl_1",
+           "merged_into": null,
+           "party": null,
+           "party_link_confirmed": null,
+           "value": null
+          },
           "thread": {
            "id": "thr_support",
            "modality": "EMAIL_THREAD"
@@ -9576,7 +10040,15 @@
          "preview": "Reminder.",
          "reaction_groups": [],
          "scheduled_at": "2026-11-24T09:15:00+00:00",
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_2",
+          "id": "hdl_2",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "sent_at": null,
          "status": "DRAFT"
         },
@@ -9596,7 +10068,15 @@
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
-          "sender": null,
+          "sender": {
+           "avatar": null,
+           "display_name": "parties.Handle hdl_1",
+           "id": "hdl_1",
+           "merged_into": null,
+           "party": null,
+           "party_link_confirmed": null,
+           "value": null
+          },
           "thread": {
            "id": "thr_support",
            "modality": "EMAIL_THREAD"
@@ -9637,7 +10117,15 @@
          "preview": "One more thing.",
          "reaction_groups": [],
          "scheduled_at": null,
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_2",
+          "id": "hdl_2",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "sent_at": null,
          "status": "UNCERTAIN"
         },
@@ -9657,7 +10145,15 @@
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
-          "sender": null,
+          "sender": {
+           "avatar": null,
+           "display_name": "parties.Handle hdl_1",
+           "id": "hdl_1",
+           "merged_into": null,
+           "party": null,
+           "party_link_confirmed": null,
+           "value": null
+          },
           "thread": {
            "id": "thr_support",
            "modality": "EMAIL_THREAD"
@@ -9698,7 +10194,15 @@
          "preview": "Checking with the team.",
          "reaction_groups": [],
          "scheduled_at": "2026-11-24T09:14:00+00:00",
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_2",
+          "id": "hdl_2",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "sent_at": null,
          "status": "QUEUED"
         },
@@ -9718,7 +10222,15 @@
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
-          "sender": null,
+          "sender": {
+           "avatar": null,
+           "display_name": "parties.Handle hdl_1",
+           "id": "hdl_1",
+           "merged_into": null,
+           "party": null,
+           "party_link_confirmed": null,
+           "value": null
+          },
           "thread": {
            "id": "thr_support",
            "modality": "EMAIL_THREAD"
@@ -9759,7 +10271,15 @@
          "preview": "Your access is ready.",
          "reaction_groups": [],
          "scheduled_at": null,
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_2",
+          "id": "hdl_2",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "sent_at": null,
          "status": "FAILED"
         },
@@ -9779,7 +10299,15 @@
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
-          "sender": null,
+          "sender": {
+           "avatar": null,
+           "display_name": "parties.Handle hdl_1",
+           "id": "hdl_1",
+           "merged_into": null,
+           "party": null,
+           "party_link_confirmed": null,
+           "value": null
+          },
           "thread": {
            "id": "thr_support",
            "modality": "EMAIL_THREAD"
@@ -9820,7 +10348,15 @@
          "preview": "We are on it.",
          "reaction_groups": [],
          "scheduled_at": null,
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_2",
+          "id": "hdl_2",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "sent_at": null,
          "status": "QUEUED"
         },
@@ -9840,7 +10376,15 @@
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
-          "sender": null,
+          "sender": {
+           "avatar": null,
+           "display_name": "parties.Handle hdl_1",
+           "id": "hdl_1",
+           "merged_into": null,
+           "party": null,
+           "party_link_confirmed": null,
+           "value": null
+          },
           "thread": {
            "id": "thr_support",
            "modality": "EMAIL_THREAD"
@@ -9896,7 +10440,15 @@
          "preview": "Copying the whole team.",
          "reaction_groups": [],
          "scheduled_at": null,
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_1",
+          "id": "hdl_1",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "sent_at": null,
          "status": "SYNCED"
         },
@@ -9916,7 +10468,15 @@
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
-          "sender": null,
+          "sender": {
+           "avatar": null,
+           "display_name": "parties.Handle hdl_1",
+           "id": "hdl_1",
+           "merged_into": null,
+           "party": null,
+           "party_link_confirmed": null,
+           "value": null
+          },
           "thread": {
            "id": "thr_support",
            "modality": "EMAIL_THREAD"
@@ -9972,7 +10532,15 @@
          "preview": "Who can see this?",
          "reaction_groups": [],
          "scheduled_at": null,
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_1",
+          "id": "hdl_1",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "sent_at": null,
          "status": "SYNCED"
         },
@@ -10024,7 +10592,15 @@
          "preview": "Please add me.",
          "reaction_groups": [],
          "scheduled_at": null,
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_1",
+          "id": "hdl_1",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "sent_at": null,
          "status": "SYNCED"
         }
@@ -10303,7 +10879,15 @@
          "id": "msg_request",
          "message_type": "EMAIL",
          "preview": "Please add me.",
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_1",
+          "id": "hdl_1",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "thread": {
           "id": "thr_support",
           "modality": "EMAIL_THREAD"
@@ -10344,7 +10928,15 @@
         "preview": "Thanks, adding you now.",
         "reaction_groups": [],
         "scheduled_at": null,
-        "sender": null,
+        "sender": {
+         "avatar": null,
+         "display_name": "parties.Handle hdl_2",
+         "id": "hdl_2",
+         "merged_into": null,
+         "party": null,
+         "party_link_confirmed": null,
+         "value": null
+        },
         "sent_at": null,
         "status": "QUEUED"
        },
@@ -10364,7 +10956,15 @@
          "id": "msg_request",
          "message_type": "EMAIL",
          "preview": "Please add me.",
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_1",
+          "id": "hdl_1",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "thread": {
           "id": "thr_support",
           "modality": "EMAIL_THREAD"
@@ -10405,7 +11005,15 @@
         "preview": "Sent from the desk's own mail client.",
         "reaction_groups": [],
         "scheduled_at": null,
-        "sender": null,
+        "sender": {
+         "avatar": null,
+         "display_name": "parties.Handle hdl_2",
+         "id": "hdl_2",
+         "merged_into": null,
+         "party": null,
+         "party_link_confirmed": null,
+         "value": null
+        },
         "sent_at": null,
         "status": "SYNCED"
        },
@@ -10425,7 +11033,15 @@
          "id": "msg_request",
          "message_type": "EMAIL",
          "preview": "Please add me.",
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_1",
+          "id": "hdl_1",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "thread": {
           "id": "thr_support",
           "modality": "EMAIL_THREAD"
@@ -10466,7 +11082,15 @@
         "preview": "Done: you are in.",
         "reaction_groups": [],
         "scheduled_at": null,
-        "sender": null,
+        "sender": {
+         "avatar": null,
+         "display_name": "parties.Handle hdl_2",
+         "id": "hdl_2",
+         "merged_into": null,
+         "party": null,
+         "party_link_confirmed": null,
+         "value": null
+        },
         "sent_at": "2026-11-24T09:10:00+00:00",
         "status": "SENT"
        },
@@ -10486,7 +11110,15 @@
          "id": "msg_request",
          "message_type": "EMAIL",
          "preview": "Please add me.",
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_1",
+          "id": "hdl_1",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "thread": {
           "id": "thr_support",
           "modality": "EMAIL_THREAD"
@@ -10527,7 +11159,15 @@
         "preview": "Reminder.",
         "reaction_groups": [],
         "scheduled_at": "2026-11-24T09:15:00+00:00",
-        "sender": null,
+        "sender": {
+         "avatar": null,
+         "display_name": "parties.Handle hdl_2",
+         "id": "hdl_2",
+         "merged_into": null,
+         "party": null,
+         "party_link_confirmed": null,
+         "value": null
+        },
         "sent_at": null,
         "status": "DRAFT"
        },
@@ -10547,7 +11187,15 @@
          "id": "msg_request",
          "message_type": "EMAIL",
          "preview": "Please add me.",
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_1",
+          "id": "hdl_1",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "thread": {
           "id": "thr_support",
           "modality": "EMAIL_THREAD"
@@ -10588,7 +11236,15 @@
         "preview": "One more thing.",
         "reaction_groups": [],
         "scheduled_at": null,
-        "sender": null,
+        "sender": {
+         "avatar": null,
+         "display_name": "parties.Handle hdl_2",
+         "id": "hdl_2",
+         "merged_into": null,
+         "party": null,
+         "party_link_confirmed": null,
+         "value": null
+        },
         "sent_at": null,
         "status": "UNCERTAIN"
        },
@@ -10608,7 +11264,15 @@
          "id": "msg_request",
          "message_type": "EMAIL",
          "preview": "Please add me.",
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_1",
+          "id": "hdl_1",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "thread": {
           "id": "thr_support",
           "modality": "EMAIL_THREAD"
@@ -10649,7 +11313,15 @@
         "preview": "Checking with the team.",
         "reaction_groups": [],
         "scheduled_at": "2026-11-24T09:14:00+00:00",
-        "sender": null,
+        "sender": {
+         "avatar": null,
+         "display_name": "parties.Handle hdl_2",
+         "id": "hdl_2",
+         "merged_into": null,
+         "party": null,
+         "party_link_confirmed": null,
+         "value": null
+        },
         "sent_at": null,
         "status": "QUEUED"
        },
@@ -10669,7 +11341,15 @@
          "id": "msg_request",
          "message_type": "EMAIL",
          "preview": "Please add me.",
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_1",
+          "id": "hdl_1",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "thread": {
           "id": "thr_support",
           "modality": "EMAIL_THREAD"
@@ -10710,7 +11390,15 @@
         "preview": "Your access is ready.",
         "reaction_groups": [],
         "scheduled_at": null,
-        "sender": null,
+        "sender": {
+         "avatar": null,
+         "display_name": "parties.Handle hdl_2",
+         "id": "hdl_2",
+         "merged_into": null,
+         "party": null,
+         "party_link_confirmed": null,
+         "value": null
+        },
         "sent_at": null,
         "status": "FAILED"
        },
@@ -10730,7 +11418,15 @@
          "id": "msg_request",
          "message_type": "EMAIL",
          "preview": "Please add me.",
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_1",
+          "id": "hdl_1",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "thread": {
           "id": "thr_support",
           "modality": "EMAIL_THREAD"
@@ -10771,7 +11467,15 @@
         "preview": "We are on it.",
         "reaction_groups": [],
         "scheduled_at": null,
-        "sender": null,
+        "sender": {
+         "avatar": null,
+         "display_name": "parties.Handle hdl_2",
+         "id": "hdl_2",
+         "merged_into": null,
+         "party": null,
+         "party_link_confirmed": null,
+         "value": null
+        },
         "sent_at": null,
         "status": "QUEUED"
        },
@@ -10791,7 +11495,15 @@
          "id": "msg_request",
          "message_type": "EMAIL",
          "preview": "Please add me.",
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_1",
+          "id": "hdl_1",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "thread": {
           "id": "thr_support",
           "modality": "EMAIL_THREAD"
@@ -10847,7 +11559,15 @@
         "preview": "Copying the whole team.",
         "reaction_groups": [],
         "scheduled_at": null,
-        "sender": null,
+        "sender": {
+         "avatar": null,
+         "display_name": "parties.Handle hdl_1",
+         "id": "hdl_1",
+         "merged_into": null,
+         "party": null,
+         "party_link_confirmed": null,
+         "value": null
+        },
         "sent_at": null,
         "status": "SYNCED"
        },
@@ -10867,7 +11587,15 @@
          "id": "msg_request",
          "message_type": "EMAIL",
          "preview": "Please add me.",
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_1",
+          "id": "hdl_1",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "thread": {
           "id": "thr_support",
           "modality": "EMAIL_THREAD"
@@ -10923,7 +11651,15 @@
         "preview": "Who can see this?",
         "reaction_groups": [],
         "scheduled_at": null,
-        "sender": null,
+        "sender": {
+         "avatar": null,
+         "display_name": "parties.Handle hdl_1",
+         "id": "hdl_1",
+         "merged_into": null,
+         "party": null,
+         "party_link_confirmed": null,
+         "value": null
+        },
         "sent_at": null,
         "status": "SYNCED"
        },
@@ -10975,7 +11711,15 @@
         "preview": "Please add me.",
         "reaction_groups": [],
         "scheduled_at": null,
-        "sender": null,
+        "sender": {
+         "avatar": null,
+         "display_name": "parties.Handle hdl_1",
+         "id": "hdl_1",
+         "merged_into": null,
+         "party": null,
+         "party_link_confirmed": null,
+         "value": null
+        },
         "sent_at": null,
         "status": "SYNCED"
        }
@@ -11031,7 +11775,15 @@
          "id": "msg_sales_request",
          "message_type": "EMAIL",
          "preview": "A quote, please.",
-         "sender": null,
+         "sender": {
+          "avatar": null,
+          "display_name": "parties.Handle hdl_1",
+          "id": "hdl_1",
+          "merged_into": null,
+          "party": null,
+          "party_link_confirmed": null,
+          "value": null
+         },
          "thread": {
           "id": "thr_sales",
           "modality": "EMAIL_THREAD"
@@ -11072,7 +11824,15 @@
         "preview": "Quote attached soon.",
         "reaction_groups": [],
         "scheduled_at": null,
-        "sender": null,
+        "sender": {
+         "avatar": null,
+         "display_name": "parties.Handle hdl_3",
+         "id": "hdl_3",
+         "merged_into": null,
+         "party": null,
+         "party_link_confirmed": null,
+         "value": null
+        },
         "sent_at": null,
         "status": "QUEUED"
        },
@@ -11124,7 +11884,15 @@
         "preview": "A quote, please.",
         "reaction_groups": [],
         "scheduled_at": null,
-        "sender": null,
+        "sender": {
+         "avatar": null,
+         "display_name": "parties.Handle hdl_1",
+         "id": "hdl_1",
+         "merged_into": null,
+         "party": null,
+         "party_link_confirmed": null,
+         "value": null
+        },
         "sent_at": null,
         "status": "SYNCED"
        }

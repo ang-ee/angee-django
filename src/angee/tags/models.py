@@ -48,7 +48,7 @@ from django.core.exceptions import NON_FIELD_ERRORS, ValidationError
 from django.db import models, transaction
 from rebac import GenericTarget, generic_target
 from rebac.field_backing import canonical_model
-from rebac.resources import model_for_resource_type, model_resource_type
+from rebac.resources import model_for_resource_type
 
 from angee.base.fields.ordering import FractionalRankField
 from angee.base.fields.text import ColorField
@@ -59,9 +59,7 @@ from angee.base.models.inputs import InputExtensionsMixin
 from angee.base.models.merge import MergeableMixin
 from angee.base.models.merge_references import MergePolicy
 from angee.base.models.refs import RecordRefMixin
-from angee.base.models.roles import role_anchor
 from angee.base.models.trash import ArchiveMixin, ArchiveQuerySet
-from angee.base.permissions import declared_rebac_definition
 from angee.base.querysets import AngeeQuerySetMixin, MergeableQuerySet
 from angee.provenance.contrib.angee.history import HistoryMixin
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager, AngeeHistoryMergeableUnscopedManager
@@ -101,6 +99,7 @@ class TagCategory(HistoryMixin, ArchiveMixin, AngeeDataModel, concrete=True):
         abstract = True
         ordering = ("position", "name", "sqid")
         rebac_resource_type = "tags/tag_category"
+        rebac_display_fields = ('id',)
         verbose_name_plural = "tag categories"
         constraints = (
             models.UniqueConstraint(fields=("position",), name="%(app_label)s_category_position"),
@@ -204,6 +203,7 @@ class Tag(HistoryMixin, MergeableMixin, ArchiveMixin, AngeeDataModel, concrete=T
         abstract = True
         ordering = ("name", "sqid")
         rebac_resource_type = "tags/tag"
+        rebac_display_fields = ('id',)
 
     def __str__(self) -> str:
         """Return the tag name for Django displays."""
@@ -594,14 +594,13 @@ class TagAssignment(HistoryMixin, AuditMixin, RecordRefMixin, AngeeDataModel, co
 
     @classmethod
     def check(cls, **kwargs: Any) -> list[checks.CheckMessage]:
-        """Require the taggable models and this edge's declared target types to match exactly.
+        """Require taggable models to own their canonical tag edges.
 
         A taggable model composes :class:`TaggedModel` on its canonical model,
-        the topmost REBAC-typed MTI ancestor its edges key on. Each needs a
-        ``target``-backed relation on this edge's definition, or no actor can tag
-        it; each declared target needs :class:`TaggedModel`, or its edges escape
-        the record's ``tags`` field and its delete cascade. Read compiled schema
-        declarations so the check also runs before database provisioning.
+        the topmost REBAC-typed MTI ancestor its edges key on. Authorization follows
+        the stored ``root`` independently of the tagged
+        target. Native REBAC checks validate those root backings; the target
+        retains its ``tags`` field and delete cascade.
         """
 
         errors = super().check(**kwargs)
@@ -620,28 +619,6 @@ class TagAssignment(HistoryMixin, AuditMixin, RecordRefMixin, AngeeDataModel, co
                     hint="Compose TaggedModel on the topmost REBAC-typed MTI ancestor.",
                     obj=model,
                     id="tags.E001",
-                )
-            )
-        declared = set(cls.declared_target_models(definition_for=declared_rebac_definition).values())
-        for owner in sorted(owners - declared, key=attrgetter("_meta.label")):
-            errors.append(
-                checks.Error(
-                    f"{owner._meta.label} composes TaggedModel, but {model_resource_type(cls)} declares no "
-                    f"relation for {model_resource_type(owner)}.",
-                    hint="Declare the type's `target`-backed relation and its target_read and target_write "
-                    "arms in the owning addon's permissions.extends.zed.",
-                    obj=owner,
-                    id="tags.E002",
-                )
-            )
-        for target in sorted(declared - owners, key=attrgetter("_meta.label")):
-            errors.append(
-                checks.Error(
-                    f"{model_resource_type(cls)} declares a relation for {model_resource_type(target)}, but "
-                    f"{target._meta.label} does not compose TaggedModel.",
-                    hint="Compose TaggedModel on the model, or remove the relation.",
-                    obj=cls,
-                    id="tags.E003",
                 )
             )
         return errors
@@ -685,7 +662,3 @@ def _assignments(model: type[models.Model]) -> TagAssignmentManager[Any]:
     return assignment_model.objects
 
 
-TagRole = role_anchor("tags/role", name="TagRole")
-"""The ``tags/role`` anchor: its const ``admin`` arm resolves a platform admin as
-an effective tags manager. See :func:`angee.base.models.roles.role_anchor`.
-"""

@@ -33,7 +33,7 @@ export function ProposalStatements({ proposals, loading = false, labels }: Propo
     {!loading && !proposals.length ? <EmptyState title={t("comparison.empty.title")}
       description={t("comparison.empty.description")} /> : null}
     <div className="grid gap-3">
-      {proposals.filter((proposal) => holdsPermission(proposal, "read_offer")).map((proposal) => {
+      {proposals.filter((proposal) => holdsPermission(proposal, "read")).map((proposal) => {
         const own = proposalIsOwn(proposal, user?.id);
         const editable = own && holdsPermission(proposal, "write") && !preview.viewAs && !preview.pending;
         const name = proposalColumnLabel(proposal, t("comparison.responder"));

@@ -236,22 +236,13 @@ connect-with-account action (Google's does).
 
 ## Access
 
-A calendar is the access root of its events.
-
-- The calendar's **owner** (its creator by default, transferable) reads, writes,
-  shares and deletes it, and transfers it.
-- The **holder** (the user of the person whose calendar it is) reads, writes,
-  shares and deletes it, even when system work created it.
-- **Sharing** grants `reader`, `editor` or `free_busy` through the generic
-  record-access surface; the owner, the holder and editors share. A `free_busy` grantee reads
-  no event: the occurrence read shows them busy time only, without title or
-  details, and nothing for free events.
-- An event's readers read its attendees' addresses.
-- **Platform admins** reach every calendar.
-- **Consumers** widen `read_granted`, `write`, `share`, `delete` and `transfer` from
-  their own `permissions.extends.zed`, as a company scope does.
-- **Writable calendars:** the `calendars` resource filters on `writable` (the
-  viewer's `write`), which is what an event may be added to.
+The interim calendar policy uses `read`, `comment`, `write`, `manage`, `create`,
+`delete` and `share`. The calendar owner and platform administrators manage it;
+sharing offers `viewer`, `commenter`, `editor` and `manager`. Events and attendees
+follow their stored calendar root. Occurrence lookup uses `read`; the separate
+free/busy permission is retired. A bridge contributes only the typed root/home
+arms its dependency closure owns. The calendars resource's `writable` filter
+continues to follow `write`.
 
 ## Web
 

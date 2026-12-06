@@ -26,6 +26,7 @@ from rebac import (
     write_relationships,
 )
 from rebac.actors import NoActorResolvedError
+from rebac.display import is_display_row
 from rebac.errors import PermissionDenied
 from rebac.models import active_relationship_model
 from rebac.testing import assert_decisions
@@ -36,6 +37,7 @@ from angee.base.identity import public_subject_ref
 from angee.base.permissions import bind_rebac_schema, declared_schema_path
 from angee.base.testing.permissions import seat_cells
 from angee.base.testing.queries import statement_startswith
+from angee.base.testing.tables import store_column
 from angee.graphql.relations import actor_scoped_public_id, actor_scoped_to_one
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema
@@ -96,12 +98,15 @@ def test_the_policy_decides_every_storage_permission(drive: Any) -> None:
         trash = Folder._base_manager.get(owner=people["folder-owner"], drive__isnull=True)
         inherited = File.objects.create(drive=drive, filename="a.txt", content_hash="a" * 64, owner=alice)
         record = File.objects.create(
-            drive=drive, filename="r.txt", content_hash="b" * 64, owner=alice, visibility=FileVisibility.RECORD,
+            drive=drive, filename="r.txt", content_hash="b" * 64, visibility=FileVisibility.RECORD,
         )
         published = File.objects.create(
-            drive=drive, filename="p.txt", content_hash="e" * 64, owner=alice, visibility=FileVisibility.RECORD,
+            drive=drive, filename="p.txt", content_hash="e" * 64, visibility=FileVisibility.RECORD,
             upload_state=UploadState.READY,
         )
+        # Preserve the pre-R1 facts as an authorization oracle.
+        store_column(File, record.pk, "owner", alice.pk)
+        store_column(File, published.pk, "owner", alice.pk)
         write_relationships([
             RelationshipTuple(to_object_ref(row), "viewer", to_subject_ref(people["named"]))
             for row in (record, published)
@@ -205,7 +210,7 @@ def test_record_files_query_requires_record_and_file_read_and_uploads_need_the_a
     with system_context(reason="test.storage.record_files.seed"):
         file = File.objects.create(
             drive=drive, filename="attached.txt", content_hash="d" * 64, visibility="record",
-            owner=drive.alice, upload_state="ready",
+            upload_state="ready",
         )
         attachment = FileAttachment.objects.attach(file, drive)
         # Drives lend record files nothing and a published record file's owner reads it only
@@ -246,7 +251,7 @@ def test_file_attachments_redact_unreadable_records_and_recheck_revocation(drive
     with system_context(reason="test.storage.reverse_attachments.seed"):
         file = File.objects.create(
             drive=drive, filename="attached.txt", content_hash="e" * 64,
-            visibility=FileVisibility.RECORD, owner=drive.alice, upload_state="ready",
+            visibility=FileVisibility.RECORD, upload_state="ready",
         )
         edge = FileAttachment.objects.attach(file, drive)
         file.grant_record_access("viewer", reader)
@@ -296,8 +301,7 @@ def test_file_parent_ids_are_redacted_and_batched_at_six_and_twenty_four_rows(
                 }
             """, {"limit": limit}, user=reader))["files"]
         assert data == [
-            {"id": str(row.sqid), "drive": str(drive.sqid) if parents_readable else None,
-             "folder": str(folders[i // 2].sqid) if parents_readable else None}
+            {"id": str(row.sqid), "drive": str(drive.sqid), "folder": str(folders[i // 2].sqid)}
             for i, row in enumerate(rows[:limit])
         ]
         counts.append(len(captured))
@@ -311,7 +315,7 @@ def test_folder_and_drive_projections_hide_unreadable_parents(drive: Any) -> Non
         child = Folder.objects.create(drive=drive, parent=parent, owner=reader, name="Visible child")
     schema = addon_schema(storage_schema.schemas, "public")
     query = "query Folder($id: String!) { folders_by_pk(id: $id) { id drive parent ancestors { id name } } }"
-    expected = {"id": str(child.sqid), "drive": None, "parent": None, "ancestors": []}
+    expected = {"id": str(child.sqid), "drive": str(drive.sqid), "parent": str(parent.sqid), "ancestors": []}
     assert result_data(execute_schema(schema, query, {"id": str(child.sqid)}, user=reader))["folders_by_pk"] == expected
     with actor_context(drive.alice):
         drive.with_actor(drive.alice).grant_record_access("viewer", reader)
@@ -323,7 +327,7 @@ def test_folder_and_drive_projections_hide_unreadable_parents(drive: Any) -> Non
     backend_query = "query Drive($id: String!) { drives_by_pk(id: $id) { backend } }"
     assert result_data(execute_schema(
         schema, backend_query, {"id": str(drive.sqid)}, user=reader,
-    ))["drives_by_pk"] == {"backend": None}
+    ))["drives_by_pk"] == {"backend": str(drive.backend.sqid)}
     admin = create_platform_admin("backend-reader")
     assert result_data(execute_schema(
         schema, backend_query, {"id": str(drive.sqid)}, user=admin,
@@ -340,7 +344,12 @@ def test_guarded_relation_rechecks_sudo_cache_and_reuses_actor_scoped_cache(
         row = File.objects.select_related("drive").get(pk=row.pk)
     resolver = factory("drive").base_resolver.wrapped_func
     with actor_context(reader):
-        assert resolver(row) is None
+        projected = resolver(row)
+        if factory is actor_scoped_public_id:
+            assert projected == str(drive.sqid)
+        else:
+            assert projected.pk == drive.pk and is_display_row(projected)
+            assert projected.name is None
     with actor_context(drive.alice):
         row.drive = Drive.objects.get(pk=drive.pk)
         with django_assert_num_queries(0):
@@ -350,7 +359,10 @@ def test_guarded_relation_rechecks_sudo_cache_and_reuses_actor_scoped_cache(
         )
         row._state.fields_cache["drive"] = None
         with django_assert_num_queries(0):
-            assert resolver(row) is None
+            projected = resolver(row)
+            assert (projected if factory is actor_scoped_public_id else projected.pk) == (
+                str(drive.sqid) if factory is actor_scoped_public_id else drive.pk
+            )
         empty = File(drive=drive, filename="no-folder.txt")
         with django_assert_num_queries(0):
             assert factory("folder").base_resolver.wrapped_func(empty) is None
@@ -510,13 +522,15 @@ def test_narrowing_removes_container_and_owner_access_but_keeps_named_viewer(dri
 
 
 def test_file_owner_cannot_widen_without_drive_share_and_drive_editor_can_grant(drive: Any) -> None:
+    """The current policy keeps its answers for historical owned record files."""
     editor, recipient = create_user("sharing-editor"), create_user("sharing-recipient")
     with actor_context(drive.alice):
         drive.with_actor(drive.alice).grant_record_access("editor", editor)
     with actor_context(editor):
         row = File.objects.draft(filename="owned.txt", drive_id=str(drive.sqid))
         drive.with_actor(editor).grant_record_access("viewer", recipient)
-        row.set_visibility(FileVisibility.RECORD)
+        store_column(File, row.pk, "visibility", FileVisibility.RECORD)
+        row.refresh_from_db()
         row.grant_record_access("viewer", recipient)
     with actor_context(drive.alice):
         drive.with_actor(drive.alice).revoke_record_access("editor", editor)

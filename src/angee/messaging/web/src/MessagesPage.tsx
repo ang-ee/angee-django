@@ -55,7 +55,7 @@ export function HeldDraftActions({ ids, rows }: { ids: ReadonlySet<string>; rows
   const [busy, setBusy] = React.useState(false);
   const busyRef = React.useRef(false);
   const { limit, isError } = useActionSelectionLimit();
-  const available = rows.length === ids.size && rows.every((row) => holdsPermission(row, "send_held") && typeof row.revision === "number");
+  const available = rows.length === ids.size && rows.every((row) => holdsPermission(row, "write") && typeof row.revision === "number");
   // While the limit loads the verbs are pending (the Button's own busy state), not explained by copy.
   const limitPending = limit === undefined && !isError;
   const reason = isError ? t("messages.selectionError") : limit === undefined ? undefined : ids.size > limit

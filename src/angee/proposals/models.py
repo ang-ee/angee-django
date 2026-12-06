@@ -50,8 +50,7 @@ from angee.base.grants import write_grants
 from angee.base.models.audit import AuditMixin, retained_set_null
 from angee.base.models.base import AngeeDataModel, AngeeModel
 from angee.base.models.locks import ImmutableFieldsMixin, OptimisticLockMixin
-from angee.base.models.ownership import OwnerQuerySet
-from angee.base.models.roles import role_anchor
+from angee.base.models.ownership import OwnerMixin, OwnerQuerySet
 from angee.base.models.transitions import StateTransitions, save_state, transition
 from angee.base.permissions import actor_user_id, instance_actor, subject_reaches_user, user_subject_ref
 from angee.base.prefetch import prefetched
@@ -378,11 +377,8 @@ class _RosterProjection(TypedDict):
     _roster_track_status: str | None
 
 
-class Call(AngeeDataModel, concrete=True):
-    """The shared solicitation brief; an empty, unmapped table until the cutover.
-
-    TODO(R2): compose OwnerMixin when the call's owner/transfer policy lands;
-    its mandatory checks require that policy. Topics and chatter move then too.
+class Call(OwnerMixin, AngeeDataModel, concrete=True):
+    """The shared solicitation brief, bound to the interim permission policy.
     """
 
     sqid_prefix = "pcl_"
@@ -395,13 +391,11 @@ class Call(AngeeDataModel, concrete=True):
 
     class Meta:
         abstract = True
+        rebac_resource_type = "proposals/call"
 
 
 class Note(AngeeDataModel, concrete=True):
-    """Storage for a round manager's sealed note, inactive until its R2 policy lands.
-
-    No resource type, public surface or writer is installed in R1. In R2 every
-    access level requires the round's manage; proposal and topic are references.
+    """A round manager's sealed note; proposal and topic are references.
     """
 
     sqid_prefix = "pnt_"
@@ -421,6 +415,7 @@ class Note(AngeeDataModel, concrete=True):
 
     class Meta:
         abstract = True
+        rebac_resource_type = "proposals/note"
 
 
 class Round(
@@ -450,11 +445,7 @@ class Round(
 
     sqid_prefix = "rnd_"
     thread_team_field: ClassVar[str | None] = "team"
-    rebac_grantable = {
-        "reader": "share",
-        "evaluator": "share",
-        "proposal_viewer": "share",
-    }
+    rebac_grantable = {'viewer': 'share', 'commenter': 'share', 'editor': 'share', 'manager': 'share'}
     immutable_fields = (
         "task_id",
         "project_id",
@@ -697,11 +688,11 @@ class Round(
     def roster(self, *, permitted: bool | None = None, status: bool | None = None) -> list[RosterEntry]:
         """Use batched permission answers and prefetched scalar facts on lists."""
         if permitted is None:
-            permitted = self.has_access("see_roster")
+            permitted = self.has_access('read')
         if not permitted:
             return []
         if status is None:
-            status = self.has_access("roster_status")
+            status = self.has_access('read')
         return [
             RosterEntry(row.responder_id, row._roster_name, row._roster_track_status if status else None)
             for row in prefetched(self, _ROSTER, type(self).roster_prefetch)
@@ -944,7 +935,7 @@ class Round(
         idempotency_key: str | None = None,
     ) -> Any:
         """Ask one replay-safe question with anonymous content attribution."""
-        if not self.has_access("ask"):
+        if not self.has_access('comment'):
             raise PermissionDenied("Round ask access is required.")
         manager = self.has_access("manage")
         asker_id = actor_user_id(instance_actor(self))
@@ -1032,7 +1023,7 @@ class Round(
         expected_revision: int | None = None,
     ) -> Any:
         """Edit unpassed content under the same anonymous actor as creation."""
-        if not self.has_access("ask"):
+        if not self.has_access('comment'):
             raise PermissionDenied("Round ask access is required.")
         manager = self.has_access("manage")
         actor_id = actor_user_id(instance_actor(self))
@@ -1502,6 +1493,12 @@ class Topic(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True):
     sqid_prefix = "top_"
     immutable_fields = ("round_id", "key")
 
+    call = models.ForeignKey(
+        "proposals.Call", null=True, blank=True, default=None, db_default=None,
+        on_delete=models.PROTECT, related_name="topics", editable=False,
+    )
+    """The shared brief owning this topic's permission root."""
+
     round = models.ForeignKey(
         "proposals.Round",
         on_delete=models.CASCADE,
@@ -1816,7 +1813,7 @@ class Proposal(HistoryMixin, OptimisticLockMixin, ImmutableFieldsMixin, AuditMix
     """One responder's structured response; its private work lives on ``track``."""
 
     sqid_prefix = "prp_"
-    rebac_grantable = {"reader": "share"}
+    rebac_grantable = {'viewer': 'share', 'commenter': 'share', 'editor': 'share', 'manager': 'share'}
     immutable_fields = (
         "round_id",
         "responder_id",
@@ -2053,7 +2050,7 @@ class Proposal(HistoryMixin, OptimisticLockMixin, ImmutableFieldsMixin, AuditMix
         """Project the gated track scalar in the proposal list query."""
         if actor is None:
             return models.Value(None, output_field=models.CharField())
-        rows = cls.objects.with_actor(actor).with_action("read_track_status").scoped_for_aggregate()
+        rows = cls.objects.with_actor(actor).with_action('read').scoped_for_aggregate()
         return models.Subquery(rows.filter(pk=models.OuterRef("pk")).values("track__status")[:1])
 
     def track_status(self) -> str | None:
@@ -2163,7 +2160,7 @@ class Proposal(HistoryMixin, OptimisticLockMixin, ImmutableFieldsMixin, AuditMix
     def withdraw(self, expected_revision: int | None = None) -> Self:
         """Withdraw one submitted Proposal under the Round-first lock order."""
 
-        if not self.has_access("withdraw"):
+        if not self.has_access('write'):
             raise PermissionDenied("Proposal withdraw access is required.")
         if self.pk is None:
             raise ValidationError("A saved proposal is required.")
@@ -2312,7 +2309,7 @@ class Proposal(HistoryMixin, OptimisticLockMixin, ImmutableFieldsMixin, AuditMix
     def publish_track(self, expected_revision: int | None = None) -> Project:
         """Publish the private track to this Round's responders, idempotently."""
 
-        if not self.has_access("publish"):
+        if not self.has_access('write'):
             raise PermissionDenied("Proposal publish access is required.")
         if self.pk is None:
             raise ValidationError("A saved proposal is required.")
@@ -2424,7 +2421,6 @@ class Proposal(HistoryMixin, OptimisticLockMixin, ImmutableFieldsMixin, AuditMix
 class ProjectProposalAccess(Composable, extends="projects.Project"):
     """Grant proposal visibility from one Project without owning its policy."""
 
-    rebac_grantable = {"proposal_viewer": "share"}
 
     def apply_setup(self, *, round: Mapping[str, Any] | None = None, **options: Any) -> None:
         """Provision the declared round after the project's template acts."""
@@ -2526,7 +2522,6 @@ class ProjectProposalAccess(Composable, extends="projects.Project"):
 class TaskProposalAccess(ImmutableFieldsMixin, Composable, extends="projects.Task"):
     """Contribute question facts and track-item sharing to the task owner."""
 
-    rebac_grantable = {"proposal_viewer": "share"}
 
     @classmethod
     def visibility_audience_fields(cls) -> tuple[str, ...]:
@@ -2741,7 +2736,7 @@ class TaskProposalAccess(ImmutableFieldsMixin, Composable, extends="projects.Tas
 
     def set_responder_share(self, shared: bool, expected_revision: int | None = None) -> Any:
         """Share a track item with every current responder or clear that audience."""
-        if not self.has_access("widen" if shared else "narrow"):
+        if not self.has_access('manage' if shared else 'manage'):
             raise PermissionDenied("The task audience permission is required.")
         with transaction.atomic(), system_context(reason="proposals.task.responder_share"):
             locked = type(self).objects.lock_if_supported().get(pk=self.pk)
@@ -2928,8 +2923,6 @@ class FileProposalAccess(Composable, extends="storage.File"):
             self.drive.validate_record_access_subject(relation, subject)
 
 
-ProposalsRole = role_anchor("proposals/role")
-"""Table-less REBAC anchor for global proposal-viewer membership."""
 
 
 class Answer(OptimisticLockMixin, ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True):
@@ -2937,7 +2930,7 @@ class Answer(OptimisticLockMixin, ImmutableFieldsMixin, AuditMixin, AngeeDataMod
 
     sqid_prefix = "ans_"
     immutable_fields = ("proposal_id", "topic_id", "visibility", "shared_with_responders")
-    rebac_grantable = {"reader": "manage"}
+    rebac_grantable = {}
 
     proposal = models.ForeignKey(
         "proposals.Proposal",
@@ -2992,7 +2985,7 @@ class Answer(OptimisticLockMixin, ImmutableFieldsMixin, AuditMixin, AngeeDataMod
 
     def allowed_visibility(self, *, narrow: bool | None = None, manage: bool | None = None) -> list[str]:
         """Use the verb's ordered audience contract for both choices and writes."""
-        narrow = self.has_access("narrow") if narrow is None else narrow
+        narrow = self.has_access('manage') if narrow is None else narrow
         manage = self.has_access("manage") if manage is None else manage
         if not narrow:
             return []
@@ -3009,7 +3002,7 @@ class Answer(OptimisticLockMixin, ImmutableFieldsMixin, AuditMixin, AngeeDataMod
             visibility = AnswerVisibility(value)
         except ValueError:
             raise ValidationError({"visibility": "Unknown answer audience."}) from None
-        if not self.has_access("narrow"):
+        if not self.has_access('manage'):
             raise PermissionDenied("Answer narrow access is required.")
         manager = self.has_access("manage")
         with transaction.atomic():
@@ -3030,7 +3023,7 @@ class Answer(OptimisticLockMixin, ImmutableFieldsMixin, AuditMixin, AngeeDataMod
 
     def set_responder_share(self, shared: bool, expected_revision: int | None = None) -> Self:
         """Set one live responder audience without per-person shares."""
-        if not self.has_access("manage" if shared else "narrow"):
+        if not self.has_access("manage" if shared else 'manage'):
             raise PermissionDenied("The answer audience permission is required.")
         with transaction.atomic():
             locked = (

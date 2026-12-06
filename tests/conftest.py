@@ -59,7 +59,6 @@ from angee.storage.models import File as AbstractFile
 from angee.storage.models import FileAttachment as AbstractFileAttachment
 from angee.storage.models import Folder as AbstractFolder
 from angee.storage.models import MimeType as AbstractMimeType
-from angee.storage.models import StorageRole as AbstractStorageRole
 from angee.workflows.triggers import RecordChangedOptIn, TriggerGrantTarget
 from tests import (
     extraction_models,  # noqa: F401 -- register shared FK targets before database setup
@@ -419,23 +418,6 @@ class FileAttachment(AbstractFileAttachment):
         rebac_resource_type = "storage/file_attachment"
 
 
-class StorageRole(AbstractStorageRole):
-    """Concrete table-less REBAC anchor for the ``storage/role`` namespace.
-
-    The composer emits this anchor in the runtime; the bare test env must
-    register it too so the const-backed ``admin`` arm of ``storage/role`` (reached
-    for a non-member through ``storage/backend``/``storage/drive``'s
-    ``manager->effective_member``) resolves to a deny instead of raising
-    ``SchemaError``. ``managed = False`` — never a table, only a type anchor.
-    """
-
-    class Meta(AbstractStorageRole.Meta):
-        """Django model options for the canonical test storage role anchor."""
-
-        abstract = False
-        managed = False
-        app_label = "storage"
-        rebac_resource_type = "storage/role"
 
 
 # Register the projects concretes only after their storage FK targets above.

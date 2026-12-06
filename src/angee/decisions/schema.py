@@ -91,7 +91,7 @@ class DecisionType(AngeeNode):
     display_name: str = strawberry_django.field(resolver=AngeeNode.display_name, only=["kind"])
     is_open: bool = strawberry_django.field(only=["verdict"])
     is_overdue: bool = strawberry_django.field(only=["verdict", "due_at"])
-    permissions = permissions_field(("act",))
+    permissions = permissions_field(("write",))
 
     @strawberry_django.field(only=["context"], prefetch_related=[_contexts])
     def context(self, info: strawberry.Info) -> JSON:
@@ -125,7 +125,7 @@ _DECISIONS = hasura_model_resource(
     filter_expressions={
         "is_open": Decision.objects.open_expression(),
         "is_overdue": Decision.objects.overdue_expression(),
-        "can_act": partial(permission_expression, name="act"),
+        "can_act": partial(permission_expression, name="write"),
     },
 )
 _RECORDS = hasura_model_resource(
@@ -159,7 +159,7 @@ class DecisionMutation:
         self, info: strawberry.Info, id: PublicID, chosen: list[str], revision: int, values: JSON | None = None,
         on_behalf_of: JSON | None = None, evidence: JSON | None = None, note: str = "",
     ) -> DecideResult:
-        decision = authorized_permission_target(info, Decision, id, "act")
+        decision = authorized_permission_target(info, Decision, id, "write")
         actor = get_current_user(info)
         answered = decision.decide(
             actor=actor, revision=revision, chosen=chosen, values=values,

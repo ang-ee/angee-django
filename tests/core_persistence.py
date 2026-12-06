@@ -12,6 +12,7 @@ from rebac.backends import reset_backend
 from rebac.schema import parse_zed
 from rebac.testing import install_schema
 
+from angee.base.managers import AngeeUnscopedManager
 from angee.base.models.base import AngeeModel
 from angee.base.models.locks import ImmutableFieldsMixin, OptimisticLockMixin
 from angee.base.models.ownership import ItemOwnershipMixin, OwnerMixin, OwnerQuerySet
@@ -71,6 +72,7 @@ class OwnedRow(OwnerMixin, HistoryMixin, AngeeModel):
 
 
 class ReceiptRow(ImmutableFieldsMixin):
+    objects = AngeeUnscopedManager()
     immutable_fields = ("identity", "recipient_id", "external_id")
     identity = models.CharField(max_length=40)
     recipient = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, on_delete=models.SET_NULL)
@@ -79,6 +81,7 @@ class ReceiptRow(ImmutableFieldsMixin):
 
     class Meta:
         app_label = "scopedemo"
+        base_manager_name = "objects"
 
 
 class TrashRow(TrashMixin, TimestampMixin):

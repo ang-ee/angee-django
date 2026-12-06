@@ -43,7 +43,7 @@ export function ChangeFileVisibilityAction() {
   const visibilityOptions = useEnumOptions("storage.File", "visibility", { casing: "upper" });
   const [change, state] = useRecordChromeActionOutcome("set_file_visibility");
   const options = visibilityOptions.filter(({ value }) => record && (
-    (value === "INHERITED" && holdsPermission(record, "inherit_visibility"))
+    (value === "INHERITED" && holdsPermission(record, "manage"))
     || (value === "RECORD" && holdsPermission(record, "write"))
   ));
   if (!record || !recordId || formReadOnly || options.length === 0) return null;

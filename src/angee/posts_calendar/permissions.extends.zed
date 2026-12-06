@@ -1,0 +1,14 @@
+// @rebac_package: posts_calendar
+// @rebac_schema_revision: 1
+use typechecking
+
+definition posts/post_metrics {
+    relation root__calendar_event: calendar/event // rebac:field=root
+
+    permission comment = root__calendar_event->comment
+    permission create = root__calendar_event->manage
+    permission delete = root__calendar_event->manage
+    permission manage = root__calendar_event->manage
+    permission read = root__calendar_event->read
+    permission write = root__calendar_event->write
+}

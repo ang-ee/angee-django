@@ -111,7 +111,7 @@ class BrandKitPublicQuery:
     def default_brand_kit_colors(self) -> BrandKitColorsType | None:
         """Return the default kit's colours under the ``read_colors`` disclosure, or ``None`` with no default kit."""
 
-        kits = BrandKit.objects.with_action("read_colors").only(*BrandKitModel.THEME_COLORS)
+        kits = BrandKit.objects.with_action('read').only(*BrandKitModel.THEME_COLORS)
         return cast("BrandKitColorsType | None", kits.default())
 
 

@@ -29,6 +29,7 @@ _Settings = TypedDict(
         "REBAC_STRICT_MODE": bool,
         "REBAC_LINT_BARE_PREFETCH": bool,
         "REBAC_FIELD_READ_MODE": str,
+        "REBAC_DISPLAY_FIELDS": str,
         "REBAC_ALLOW_SUDO": bool,
         "REBAC_SUPERUSER_BYPASS": bool,
         "ANGEE_PUBLIC_ORIGIN": str,
@@ -58,6 +59,7 @@ SETTINGS: _Settings = {
     "REBAC_STRICT_MODE": True,
     "REBAC_LINT_BARE_PREFETCH": False,
     "REBAC_FIELD_READ_MODE": "redact",
+    "REBAC_DISPLAY_FIELDS": "fallback",
     "REBAC_ALLOW_SUDO": True,
     # Administrator reach is expressed in schema relations, so every actor uses grants.
     "REBAC_SUPERUSER_BYPASS": False,

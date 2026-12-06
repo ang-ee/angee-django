@@ -27,7 +27,7 @@ TOOL_GRANT_RESOURCE_TYPE = "agents/tool_grant"
 """REBAC definition for primary-keyed MCPTool catalogue rows."""
 
 TOOL_ROLE_RELATION = "role"
-"""Stored tool-bundle relation resolved through ToolRole.effective_member."""
+"""Stored tool-bundle relation resolved through ToolRole.member."""
 
 
 def tool_grant_ref(server_sqid: str, tool_name: str) -> ObjectRef:

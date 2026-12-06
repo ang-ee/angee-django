@@ -32,7 +32,6 @@ from angee.base.models.locks import ImmutableFieldsMixin
 from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.refs import RecordRefMixin
-from angee.base.models.roles import role_anchor
 from angee.base.permissions import require_save_allowed
 from angee.provenance.contrib.angee.history import HistoryMixin
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager
@@ -648,5 +647,3 @@ class TaskPortfolio(Composable, extends="projects.Task"):
         abstract = True
 
 
-PortfolioRole = role_anchor("portfolio/role")
-"""Table-less REBAC anchor for the const-backed portfolio-admin namespace."""

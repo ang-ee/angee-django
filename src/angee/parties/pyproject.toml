@@ -14,11 +14,6 @@ dynamic = ["entry-points"]
 path = "install/010_provenance.rule.yaml"
 adopt = "key"
 
-[[tool.angee.resources.install]]
-path = "install/020_statement_source_grants.yaml"
-kind = "grants"
-depends_on = ["install/010_provenance.rule.yaml"]
-
 [[tool.angee.resources.master]]
 path = "master/010_parties.relationshipkind.yaml"
 adopt = "slug"

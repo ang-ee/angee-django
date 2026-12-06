@@ -1,18 +1,27 @@
-// The checklist type's results and the evidence it records, as a consumer declares them.
 // @rebac_package: checklistdemo
-// @rebac_schema_revision: 3
-
-definition checklists/result {
-    relation inspection: checklistdemo/inspection // rebac:field=record
-    relation notice: checklistdemo/notice // rebac:field=record
-    relation shipment: checklistdemo/shipment // rebac:field=record
-
-    permission target_read  = inspection->read + notice->read + shipment->read
-    permission target_write = inspection->write + notice->write + shipment->write
-}
+// @rebac_schema_revision: 4
+use typechecking
 
 definition checklists/evidence {
-    relation report: checklistdemo/report // rebac:field=record
+    relation root__checklistdemo_report: checklistdemo/report // rebac:field=record
 
-    permission record_read = report->read
+    permission comment = root__checklistdemo_report->comment
+    permission create = root__checklistdemo_report->manage
+    permission delete = root__checklistdemo_report->manage
+    permission manage = root__checklistdemo_report->manage
+    permission read = root__checklistdemo_report->read
+    permission write = root__checklistdemo_report->write
+}
+
+definition checklists/result {
+    relation root__checklistdemo_inspection: checklistdemo/inspection // rebac:field=record
+    relation root__checklistdemo_notice: checklistdemo/notice // rebac:field=record
+    relation root__checklistdemo_shipment: checklistdemo/shipment // rebac:field=record
+
+    permission comment = ((root__checklistdemo_inspection->comment + root__checklistdemo_notice->comment) + root__checklistdemo_shipment->comment)
+    permission create = ((root__checklistdemo_inspection->manage + root__checklistdemo_notice->manage) + root__checklistdemo_shipment->manage)
+    permission delete = ((root__checklistdemo_inspection->manage + root__checklistdemo_notice->manage) + root__checklistdemo_shipment->manage)
+    permission manage = ((root__checklistdemo_inspection->manage + root__checklistdemo_notice->manage) + root__checklistdemo_shipment->manage)
+    permission read = ((root__checklistdemo_inspection->read + root__checklistdemo_notice->read) + root__checklistdemo_shipment->read)
+    permission write = ((root__checklistdemo_inspection->write + root__checklistdemo_notice->write) + root__checklistdemo_shipment->write)
 }

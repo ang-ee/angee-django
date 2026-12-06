@@ -190,8 +190,9 @@ def test_a_fixture_loaded_raw_keeps_the_creation_time_it_carries() -> None:
     fixture = serializers.serialize("json", [imported()])
     TrashRow.objects.all().delete()
 
-    for loaded in serializers.deserialize("json", fixture):
-        loaded.save()
+    with system_context(reason="fixtures.load"):
+        for loaded in serializers.deserialize("json", fixture):
+            loaded.save()
 
     assert TrashRow.objects.get().created_at == SOURCE_CREATED
 

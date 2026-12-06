@@ -81,6 +81,7 @@ from angee.base.models.locks import ImmutableFieldsMixin
 from angee.base.models.merge_references import ForeignKeyReference, MergePolicy, references
 from angee.base.models.ownership import OwnerMixin, OwnerQuerySet
 from angee.base.models.refs import RecordRefMixin
+from angee.base.models.rules import system_write_reason
 from angee.base.models.transitions import StateTransitions, save_state, transition
 from angee.base.permissions import actor_user_id, instance_actor, require_save_allowed
 from angee.base.querysets import row_lock_queryset
@@ -457,6 +458,7 @@ class OAuthClient(ImplementationChoicesMixin, ImplDefaultsMixin, AuditMixin, Ang
         abstract = True
         ordering = ("slug", "environment")
         rebac_resource_type = "integrate/oauth_client"
+        rebac_display_fields = ('id',)
         constraints = (
             models.UniqueConstraint(
                 fields=("slug", "environment"),
@@ -1824,7 +1826,7 @@ class Credential(AuditMixin, AngeeDataModel, concrete=True):
         own admission, such as the IMAP connection's credential edit.
         """
 
-        self.require_access("replace_secret")
+        self.require_access('manage')
         if confirmed is not True:
             raise ValidationError({"confirmed": "Confirm replacing this credential's secret."})
         if not self.replacement_fields:
@@ -2264,6 +2266,7 @@ class Vendor(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=True):
         abstract = True
         ordering = ("slug",)
         rebac_resource_type = "integrate/vendor"
+        rebac_display_fields = ('id',)
 
     def __str__(self) -> str:
         """Return the display label used by Django surfaces."""
@@ -2547,7 +2550,7 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
     install is inserted with ``save(ownerless=True)`` and keeps no owner.
     """
 
-    rebac_grantable = {"reader": "write"}
+    rebac_grantable = {'viewer': 'share', 'commenter': 'share', 'editor': 'share', 'manager': 'share'}
     integration_create_mode: ClassVar[IntegrationCreateMode | None] = None
 
     Lifecycle = IntegrationLifecycle
@@ -3080,10 +3083,10 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
         """Operator Resume reuses an attached grant and never substitutes for consent."""
 
         return (
-            "resume"
+            "write"
             in held_permissions(
                 self,
-                ("resume",),
+                ('write',),
                 model=apps.get_model("integrate", "Integration"),
             )
             and not self.is_reconnect_required
@@ -3097,10 +3100,10 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
         """Retry only failed, settled discovery with an attached healthy grant."""
 
         return (
-            "retry_discovery"
+            "write"
             in held_permissions(
                 self,
-                ("retry_discovery",),
+                ('write',),
                 model=apps.get_model("integrate", "Integration"),
             )
             and self.lifecycle
@@ -6673,6 +6676,8 @@ class RecordLink(
     or failed write; a null outbox state means no write is pending.
     """
 
+    system_written = ('create', 'update', 'delete')
+
     # A link's history is sync evidence read through its target: no timeline of its own.
     timeline_subject = False
     history = ModelHistory(inherit=True, excluded_fields=("local_version",))
@@ -6874,9 +6879,16 @@ class RecordLink(
                 self.status = LinkStatus.CURRENT if self.applied_base_id else LinkStatus.OBSERVED
 
     def on_sync_state_saved(self, locked: Self) -> None:
+        """Record an authorized failure decision under the integration writer."""
+
         locked.update_sync_status()
-        fields = ["inbound", "outbox_state", "outbox_retry_at", "outbox_last_error", "status"]
-        locked.save(update_fields=[*fields, "updated_at"])
+        fields = ["inbound", "outbox_state", "outbox_retry_at", "outbox_last_error", "status", "updated_at"]
+        if system_write_reason(locked) is None:
+            locked.require_access("write", instance_actor(self))
+            with system_context(reason="integrate.record.failure"):
+                locked.sudo(reason="integrate.record.failure").save(update_fields=fields)
+        else:
+            locked.save(update_fields=fields)
         for name in fields:
             setattr(self, name, getattr(locked, name))
 
@@ -7085,7 +7097,13 @@ class RecordLink(
         with exempt_from_discovery(), transaction.atomic():
             locked = self._lock_sync_state()
             locked.pinned = pinned
-            locked.save(update_fields=["pinned", "updated_at"])
+            fields = ["pinned", "updated_at"]
+            if system_write_reason(locked) is None:
+                locked.require_access("write", instance_actor(self))
+                with system_context(reason="integrate.record.pin"):
+                    locked.sudo(reason="integrate.record.pin").save(update_fields=fields)
+            else:
+                locked.save(update_fields=fields)
             self.pinned = pinned
 
     @property

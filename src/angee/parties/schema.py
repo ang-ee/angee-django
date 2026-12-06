@@ -85,7 +85,7 @@ _ORGANIZATION_EXTENSION_PUBLIC_ID_FIELDS = tuple(
 
 # What a person's and an organization's record form reads: `write` (editable), `delete` (Trash and
 # Restore), `share` (Share) and `merge_away` ("Merge into…").
-_PARTY_PERMISSIONS = ("delete", "merge_away", "share", "write")
+_PARTY_PERMISSIONS = ("delete", "manage", "write")
 
 
 def _display_avatar_prefetch(name: str) -> Callable[[strawberry.Info], Prefetch]:

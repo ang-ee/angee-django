@@ -391,13 +391,12 @@ its attempts (`delivery_attempts`) and, for whoever may act on it, why it last
 failed (`delivery_error`). See [the delivery owner](../src/angee/messaging/delivery.py).
 
 **Chatter** — a record's own conversation: the thread a `ThreadAttachment` with
-the `chatter` role binds to one record, read through that record's read
-(`messaging/thread#chatter_read`). A `source` attachment instead retains an
+the `chatter` role binds to one record, authorized by the thread's stored home. A `source` attachment instead retains an
 existing conversation as evidence for a record and changes nothing about who
 reads it. See [the thread attachment owner](../src/angee/messaging/managers.py).
 
 **Messaging inbox** — a person's channel and direct conversations and their
-messages, outside every record's chatter, read under `read_inbox`
+messages, outside every record's chatter, read under `read`
 (`ThreadQuerySet.inbox`, `MessageQuerySet.inbox`); `MessageInbox` owns its
 search, groups and pages. Distinct from the decisions **Inbox**. See
 [the inbox owner](../src/angee/messaging/inbox.py).

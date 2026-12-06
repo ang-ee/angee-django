@@ -53,8 +53,6 @@ class PartiesConfig(AppConfig):
         trashed, confirmed or contested one as it is and re-resolves stale ones,
         at most ``HandleManager.REPAIR_LIMIT`` holders a run (past that, the
         provision log says how many remain and the next provision continues);
-        ``grant_directory_owner_contact_reads`` grants each directory's owner the
-        read of its contacts where missing (connecting grants it);
         ``backdate_parties_from_sources`` moves each party's creation time back to
         the earliest its directory records' stored payloads state
         (``PartyManager.backdate_from_sources``). All are idempotent, so a
@@ -67,7 +65,6 @@ class PartiesConfig(AppConfig):
             except KeyRepairIncomplete as incomplete:
                 context.stderr.write(str(incomplete))
         context.call("resolve_stale_owners")
-        context.call("grant_directory_owner_contact_reads")
         context.call("backdate_parties_from_sources")
 
     def ready(self) -> None:

@@ -22,7 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from rebac import current_actor
 
 from angee.base.pagination import valid_page_size
-from angee.base.permissions import actor_user_id, contextual_action_holds
+from angee.base.permissions import actor_user_id
 from angee.messaging.managers import MessageQuerySet
 
 
@@ -202,11 +202,8 @@ class MessageInbox:
         inside the separately scoped eligible messages.
         """
 
-        contextual = contextual_action_holds(apps.get_model("messaging", "Part"), "read_inbox")
-        parts = self.collection("messaging", "Part", action="read_inbox" if contextual else None)
+        parts = self.collection("messaging", "Part", action="read")
         if messages is None:
-            if contextual:
-                return parts.filter(self.eligible("message__"))
             messages = self.messages
         return parts.filter(message_id__in=Subquery(messages.order_by().values("pk")))
 

@@ -6,12 +6,11 @@ from functools import partial
 
 from angee.base.checks import check_sealed_permissions
 
-DERIVED_PERMISSIONS = {"storage/file": ("read", "write", "share", "inherit_visibility")}
+DERIVED_PERMISSIONS = {"storage/file": ("delete", "share")}
 """File permissions whose expressions storage seals against fragment extensions.
 
-``read``, ``write`` and ``share`` withhold a trashed file from everyone who
-cannot delete it; fragments widen their ``*_granted`` arms instead.
-``inherit_visibility`` admits only the drive's sharers to restore inheritance.
+Fragments extend the closed ladder through a file's home. Deletion and sharing
+remain derived from ``manage`` on the owning definition.
 """
 
 check_derived_permissions = partial(

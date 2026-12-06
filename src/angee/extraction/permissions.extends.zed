@@ -1,0 +1,51 @@
+// @rebac_package: extraction
+// @rebac_schema_revision: 1
+use typechecking
+
+definition extraction/extraction {
+    relation root__integrate_integration: integrate/integration // rebac:field=root
+    relation root__parties_party: parties/party // rebac:field=root
+
+    permission comment = (root__integrate_integration->comment + root__parties_party->comment)
+    permission create = (root__integrate_integration->manage + root__parties_party->manage)
+    permission delete = (root__integrate_integration->manage + root__parties_party->manage)
+    permission manage = (root__integrate_integration->manage + root__parties_party->manage)
+    permission read = (root__integrate_integration->read + root__parties_party->read)
+    permission write = (root__integrate_integration->write + root__parties_party->write)
+}
+
+definition extraction/extraction_page {
+    relation root__integrate_integration: integrate/integration // rebac:field=root
+    relation root__parties_party: parties/party // rebac:field=root
+
+    permission comment = (root__integrate_integration->comment + root__parties_party->comment)
+    permission create = (root__integrate_integration->manage + root__parties_party->manage)
+    permission delete = (root__integrate_integration->manage + root__parties_party->manage)
+    permission manage = (root__integrate_integration->manage + root__parties_party->manage)
+    permission read = (root__integrate_integration->read + root__parties_party->read)
+    permission write = (root__integrate_integration->write + root__parties_party->write)
+}
+
+definition extraction/extraction_part {
+    relation root__integrate_integration: integrate/integration // rebac:field=root
+    relation root__parties_party: parties/party // rebac:field=root
+
+    permission comment = (root__integrate_integration->comment + root__parties_party->comment)
+    permission create = (root__integrate_integration->manage + root__parties_party->manage)
+    permission delete = (root__integrate_integration->manage + root__parties_party->manage)
+    permission manage = (root__integrate_integration->manage + root__parties_party->manage)
+    permission read = (root__integrate_integration->read + root__parties_party->read)
+    permission write = (root__integrate_integration->write + root__parties_party->write)
+}
+
+definition extraction/extraction_source {
+    relation root__integrate_integration: integrate/integration // rebac:field=root
+    relation root__parties_party: parties/party // rebac:field=root
+
+    permission comment = (root__integrate_integration->comment + root__parties_party->comment)
+    permission create = (root__integrate_integration->manage + root__parties_party->manage)
+    permission delete = (root__integrate_integration->manage + root__parties_party->manage)
+    permission manage = (root__integrate_integration->manage + root__parties_party->manage)
+    permission read = (root__integrate_integration->read + root__parties_party->read)
+    permission write = (root__integrate_integration->write + root__parties_party->write)
+}

@@ -2,18 +2,18 @@
 
 ``ChatterDoc`` is a document that composes
 :class:`~angee.messaging.models.ThreadedModelMixin`: a real REBAC resource whose
-``read``/``write``/``post`` permissions diverge, so the messaging tests can drive
+``read``/``write``/``comment`` permissions diverge, so the messaging tests can drive
 the surface-isolation scenarios that ``ThreadedTicket`` (ungated — ``can_post``
 always allows) cannot:
 
 - **part 1** — an actor granted ``writer`` may change a tracked field (``write``)
-  but may not post comments (``post``); native history captures the edit
+  but may not post comments (``comment``); native history captures the edit
   without consulting ``can_post``.
 - **part 3** — a user with no grant cannot read the record, so its record tasks are
   unreachable: the task schema derives them from the record's chatter read and
   write (``angee.projects.testing.chatter``), independently of the task's grants.
 
-``thread_post_access`` is overridden to ``"post"`` so post access diverges from the
+``thread_post_access`` is overridden to ``"comment"`` so post access diverges from the
 ``"write"`` that authorizes saving a tracked field; ``thread_read_access`` keeps its
 ``"read"`` default.
 """
@@ -36,7 +36,7 @@ class ChatterDoc(SqidMixin, AuditMixin, HistoryMixin, ThreadedModelMixin, AngeeM
     """A gated document that opts into record chatter with post-access divergence."""
 
     sqid_prefix = "cdc_"
-    thread_post_access = "post"
+    thread_post_access = "comment"
 
     title = models.CharField(max_length=160)
     status = models.CharField(

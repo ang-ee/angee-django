@@ -39,7 +39,7 @@ from rebac.models.relationship import (
     RelationshipRegistryQuerySet,
 )
 from rebac.resources import model_for_resource_type, model_resource_type, resource_id_attr, stores_rows
-from rebac.roles import ROLE_EFFECTIVE_MEMBER, ROLE_INCLUDES_RELATION, ROLE_RELATION, ROLE_TYPE_SUFFIX, is_role_type
+from rebac.roles import ROLE_INCLUDES_RELATION, ROLE_RELATION, ROLE_TYPE_SUFFIX, is_role_type
 from rebac.schema import (
     Definition,
     Schema,
@@ -60,7 +60,7 @@ IAM_OVERVIEW_DEFAULT_PEEK_LIMIT = 6
 IAM_OVERVIEW_MAX_PEEK_LIMIT = 100
 PERMISSION_HUB_LIST_CAP = 1000
 PRINCIPAL_GRANT_PAGE_SIZE = 50
-PRIVILEGED_PERMISSION_NAMES = frozenset({"admin", "create", "write", "delete"})
+PRIVILEGED_PERMISSION_NAMES = frozenset({"manage", "create", "write", "delete"})
 PROTECTED_ACCOUNTS = ObjectRef("iam/protected", "main")
 """IAM's Zed set of elevated accounts; consumers union their elevated roles into its ``member``."""
 
@@ -80,7 +80,7 @@ def platform_admin_holders() -> frozenset[str] | None:
     """
 
     role = platform_admin_role()
-    return _user_holders(role, ROLE_EFFECTIVE_MEMBER) if role is not None else frozenset()
+    return _user_holders(role, ROLE_RELATION) if role is not None else frozenset()
 
 
 def protected_account_holders() -> frozenset[str] | None:
@@ -93,7 +93,7 @@ def member_only_roles() -> tuple[tuple[ObjectRef, str], ...]:
     """IAM's mandatory platform role plus the composed user's additional role scopes."""
 
     role = platform_admin_role()
-    mandatory = ((role, ROLE_EFFECTIVE_MEMBER),) if role is not None else ()
+    mandatory = ((role, ROLE_RELATION),) if role is not None else ()
     return (*mandatory, *get_user_model().extra_member_only_roles())
 
 
@@ -144,7 +144,7 @@ def guard_guest_grants(grants: tuple[RelationshipTuple, ...], *, using: str) -> 
             direct.add(subject.subject_id)
         elif is_role_type(subject.subject_type) or subject.subject_type == group_subject_type():
             holders = _user_holders(
-                subject.object, subject.optional_relation or ROLE_EFFECTIVE_MEMBER,
+                subject.object, subject.optional_relation or ROLE_RELATION,
             )
             if holders is None:
                 raise ValidationError("Member-only role grants require named account subjects.")
@@ -190,7 +190,7 @@ def subject_has_role(subject: SubjectRef | None, role: ObjectRef) -> bool:
         rebac_backend()
         .check_access(
             subject=subject,
-            action=ROLE_EFFECTIVE_MEMBER,
+            action=ROLE_RELATION,
             resource=role,
         )
         .allowed

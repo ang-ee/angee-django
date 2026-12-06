@@ -7,7 +7,6 @@ than from the sequence test module.
 
 from angee.sequence.models import Sequence as AbstractSequence
 from angee.sequence.models import SequenceCounter as AbstractSequenceCounter
-from angee.sequence.models import SequenceRole as AbstractSequenceRole
 
 
 class Sequence(AbstractSequence):
@@ -35,16 +34,3 @@ class SequenceCounter(AbstractSequenceCounter):
 
 
 
-class SequenceRole(AbstractSequenceRole):
-    """Concrete table-less REBAC anchor for the ``sequence/role`` namespace.
-
-    The composer emits this anchor in the runtime; the bare test runtime
-    registers it so the const-backed ``admin`` arm resolves. ``managed = False``:
-    never a table, only a type anchor.
-    """
-
-    class Meta(AbstractSequenceRole.Meta):
-        abstract = False
-        managed = False
-        app_label = "sequence"
-        rebac_resource_type = "sequence/role"

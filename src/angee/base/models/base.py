@@ -19,6 +19,7 @@ from rebac import (
     to_object_ref,
 )
 from rebac.actors import current_sudo_reason, is_sudo, to_subject_ref
+from rebac.display import is_display_row
 from rebac.errors import NoActorResolvedError, PermissionDenied
 from rebac.field_visibility import redacted_fields
 from rebac.managers import RebacManager
@@ -48,12 +49,12 @@ from angee.base.permissions import (
     instance_actor,
 )
 from angee.base.querysets import row_lock_paths
+from angee.base.refs import RecordRef, render_reference
 from angee.base.signals import record_access_granted, record_access_revoked
 
 if TYPE_CHECKING:
     from rebac import ObjectRef
 
-    from angee.base.refs import RecordRef
 
 _ModelT = TypeVar("_ModelT", bound=models.Model)
 
@@ -696,6 +697,9 @@ class AngeeDataModel(SqidMixin, AngeeModel):
 def record_display_label(record: models.Model) -> str:
     """Ask an Angee record for its label, preserving Django's string fallback."""
 
+    if is_display_row(record):
+        reference = RecordRef.from_instance(record)
+        return render_reference(reference.model_label, reference.public_id)
     return record.record_display_label if isinstance(record, AngeeModel) else str(record)
 
 

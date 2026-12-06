@@ -47,10 +47,7 @@ from rebac import (
     PermissionDenied,
     SubjectRef,
     actor_context,
-    backend,
     system_context,
-    to_object_ref,
-    to_subject_ref,
 )
 from rebac.mixins import RebacModelBase
 
@@ -66,7 +63,6 @@ from angee.base.models.identity import public_id_of
 from angee.base.models.locks import ImmutableFieldsMixin
 from angee.base.models.merge import MergeableMixin, merge_maintenance
 from angee.base.models.ownership import OwnerMixin
-from angee.base.models.roles import role_anchor
 from angee.base.models.trash import TrashMixin
 from angee.base.permissions import actor_user_id, instance_actor, reader_queryset
 from angee.base.prefetch import prefetched
@@ -131,7 +127,7 @@ class Party(
 
     _angee_base = AngeeHistoryMergeableUnscopedManager()
 
-    rebac_grantable = {"reader": "share", "identity_reader": "share"}
+    rebac_grantable = {'viewer': 'share', 'commenter': 'share', 'editor': 'share', 'manager': 'share'}
 
     owned_relations = ("addresses", "relationships")
 
@@ -226,7 +222,7 @@ class Party(
         historical_queryset=PartyStatementQuerySet,
     )
     same_as = PairAspect(link="integrate.RecordLink")
-    MERGED_PERMISSION = "merge_away"
+    MERGED_PERMISSION = 'delete'
     """A merge retires the party merged away to the trash: its write, but only a contact admin's of the roles."""
     retains_merged = True
 
@@ -912,7 +908,7 @@ class Organization(Composable, metaclass=RebacModelBase, inherits="parties.Party
 
 
 class Handle(
-    ResourceLoadMixin, MergeableMixin, HistoryMixin, TaggedModel, ImmutableFieldsMixin, AuditMixin, AngeeDataModel,
+    ResourceLoadMixin, MergeableMixin, HistoryMixin, TaggedModel, ImmutableFieldsMixin, OwnerMixin, AngeeDataModel,
     concrete=True,
 ):
     """A reachable address or handle of a party on one platform.
@@ -947,7 +943,7 @@ class Handle(
 
     _angee_base = AngeeHistoryMergeableUnscopedManager()
 
-    rebac_grantable = {"reader": "share"}
+    rebac_grantable = {}
     retains_merged = True
 
     class Platform(models.TextChoices):
@@ -2083,6 +2079,7 @@ class RelationshipKind(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=T
         abstract = True
         ordering = ("slug",)
         rebac_resource_type = "parties/relationship_kind"
+        rebac_display_fields = ('id',)
 
     def __str__(self) -> str:
         """Return the kind's forward label for Django displays."""
@@ -2313,7 +2310,7 @@ class Directory(Bridge, inherits="integrate.Integration"):
     """
 
     integration_create_mode: ClassVar[IntegrationCreateMode | None] = IntegrationCreateMode.CONNECT
-    rebac_grantable = {"contact_reader": "share"}
+    rebac_grantable = {}
 
     objects = DirectoryManager()
 
@@ -2350,34 +2347,6 @@ class Directory(Bridge, inherits="integrate.Integration"):
 
         return self.backend.test_connection()
 
-    def grant_owner_contact_read(self) -> bool:
-        """Grant this directory's owner ``contact_reader``, the read of its contacts; return whether it was missing.
-
-        The one writer of that grant, a decision made when the directory is
-        connected: ``Directory.objects.connect`` calls it for the connecting
-        owner, and the provision repair (``DirectoryManager.grant_owner_contact_reads``)
-        for every existing directory. It is system work and idempotent: an owner
-        who already reads the contacts (granted, or through a group) is granted
-        nothing. A transfer does not move it: a person grants a later owner
-        through the record-access surface, and the previous owner keeps the
-        grant until someone removes it. A grant that follows ownership would be
-        written by the transfer's owner, a ``transfer_ownership`` override on
-        the directory calling this for the new owner and revoking the previous
-        one in the transfer's transaction.
-        """
-
-        if self.owner_id is None:
-            return False
-        owner = to_subject_ref(self.owner)
-        with system_context(reason="parties.directory.owner_contact_read"):
-            if backend().check_access(subject=owner, action="contact_read", resource=to_object_ref(self)).allowed:
-                return False
-            self.system_grant_record_access("contact_reader", owner)
-        return True
 
 
-PartiesRole = role_anchor("parties/role")
-"""The ``parties/role`` anchor: ``contact_reader``, ``contact_manager`` and ``contact_admin`` hold on every party
-what a per-record ``reader``, ``editor`` and owner hold on one (``permissions.zed``). See
-:func:`angee.base.models.roles.role_anchor`.
-"""
+

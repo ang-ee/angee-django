@@ -32,6 +32,7 @@ import re
 import secrets
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from contextlib import nullcontext
 from datetime import datetime
 from io import Reader
 from pathlib import Path
@@ -83,9 +84,8 @@ from angee.base.models.hierarchy import HierarchyMixin, HierarchyQuerySet
 from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import ItemOwnershipMixin, OwnerMixin, OwnerQuerySet
 from angee.base.models.refs import RecordRefMixin
-from angee.base.models.roles import role_anchor
 from angee.base.models.trash import ArchiveMixin, ArchiveQuerySet, TrashMixin, TrashQuerySet
-from angee.base.permissions import DirectRecordAccess, actor_user_id, user_subject_ref
+from angee.base.permissions import actor_user_id
 from angee.base.querysets import row_lock_queryset
 from angee.provenance.contrib.angee.history import HistoryMixin
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager, AngeeHistoryUnscopedManager
@@ -190,6 +190,7 @@ class Backend(AuditMixin, ArchiveMixin, AngeeDataModel, concrete=True):
         abstract = True
         ordering = ("slug",)
         rebac_resource_type = "storage/backend"
+        rebac_display_fields = ('id',)
 
     def __str__(self) -> str:
         """Return the operator-facing backend label."""
@@ -308,19 +309,15 @@ class DriveManager[DriveT: Drive](_DriveManagerBase[DriveT]):
         An ownerless volume on the default backend (:meth:`create_on_default_backend`),
         so images land wherever the deployment keeps its files, apart from any user
         file. It owns its items, so an image stays ownerless whoever ingests it: an
-        acting user never becomes its owner. Its one grant, ``viewer`` to every
-        signed-in user (``auth/user:*``), is written when it is provisioned: whoever
-        holds an image's id reads it, while which image a record shows stays with
-        that record's readers. A drive
-        already holding the slug serves only while it keeps that shape, with no
-        other grant and no file anyone owns: an operator's drive of the name is
-        refused and logged, so images never deduplicate onto its files nor open it
-        to every user. ``None`` then, and while there is no default drive to
+        acting user never becomes its owner. The interim policy accepts no
+        wildcard viewer grant, so provisioning adds no read grant. A drive
+        already holding the slug serves only while it owns its items and has
+        no direct grants or owned files; a conflicting drive is refused and logged.
+        ``None`` then, and while there is no default drive to
         provision it beside (a fresh database before resources load).
         """
 
         slug = str(settings.ANGEE_STORAGE_IMAGE_DRIVE)
-        everyone = DirectRecordAccess(relation="viewer", subject=user_subject_ref(user_id="*"))
         with system_context(reason="storage.drive.image_drive"):
             drive = self.model.system_queryset().filter(slug=slug).first()
             if drive is None:
@@ -332,15 +329,9 @@ class DriveManager[DriveT: Drive](_DriveManagerBase[DriveT]):
             if drive is None:
                 return None
             grants = set(drive.system_direct_record_access())
-            if grants - {everyone} or drive.files.exclude(owner=None).exists():
+            if grants or not drive.owns_items or drive.files.exclude(owner=None).exists():
                 logger.error("Drive %r holds grants or owned files, so it cannot serve as the image drive.", slug)
                 return None
-            if not grants:
-                drive.system_grant_record_access(everyone.relation, everyone.subject)
-            if not drive.owns_items:
-                # A drive provisioned before it owned its items gains that at its next use.
-                drive.owns_items = True
-                drive.save(update_fields=["owns_items", "updated_at"])
             return drive
 
 
@@ -354,7 +345,7 @@ class Drive(OwnerMixin, ItemOwnershipMixin, ArchiveMixin, AngeeDataModel, concre
     underneath.
     """
 
-    rebac_grantable = {"editor": "share", "viewer": "share"}
+    rebac_grantable = {'viewer': 'share', 'commenter': 'share', 'editor': 'share', 'manager': 'share'}
 
     class Visibility(models.TextChoices):
         """Disclosure tiers, dormant until the policy cutover."""
@@ -870,6 +861,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
         visibility: FileVisibility | str = "inherited",
         record: models.Model | None = None,
         owner_id: Any = None,
+        ownerless: bool = False,
     ) -> FileT:
         """Reserve a DRAFT File targeting a backend key, or return the dedup hit.
 
@@ -927,6 +919,8 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
                     .first()
                 )
                 if existing is not None:
+                    if ownerless and existing.owner_id is not None:
+                        raise exceptions.UploadConflict("The existing bytes belong to a personal file.")
                     if target is not None:
                         self._attach_record(attachments, existing, target)
                     if existing.is_trashed:
@@ -951,9 +945,9 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
                 row.full_clean()
             except ValidationError as error:
                 raise exceptions.UploadError(f"invalid file request: {error}") from error
-            row.save()
+            row.save(ownerless=ownerless)
             if target is not None:
-                self._attach_record(attachments, row, target)
+                self._attach_record(attachments, row, target, new_file=True)
                 # After the edge authorized the record, so the arm reveals nothing.
                 if visibility == FileVisibility.RECORD:
                     attachments.require_record_arm(target)
@@ -962,11 +956,11 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
         return row
 
     @staticmethod
-    def _attach_record(attachments: Any, file: Any, target: GenericTarget) -> None:
+    def _attach_record(attachments: Any, file: Any, target: GenericTarget, *, new_file: bool = False) -> None:
         """Insert the upload's record edge under the actor; a refused edge denies the upload."""
 
         try:
-            attachments._attach(file, target)
+            attachments._attach(file, target, new_file=new_file)
         except PermissionDenied as error:
             raise exceptions.UploadRecordDenied() from error
 
@@ -1069,6 +1063,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
                 folder_id=folder_id,
                 content_hash=digest,
                 owner_id=owner_id,
+                ownerless=owner_id is None,
             )
             if row.upload_state == UploadState.READY:
                 row._grant_dedup_reach(owner_id)
@@ -1096,6 +1091,8 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
                     visibility=FileVisibility.INHERITED,
                 ).first()
                 if winner is not None:
+                    if owner_id is None and winner.owner_id is not None:
+                        raise exceptions.UploadConflict("The existing bytes belong to a personal file.")
                     winner._grant_dedup_reach(owner_id)
                     result = winner
                 else:
@@ -1400,8 +1397,9 @@ class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, co
     """
 
     _upload_nonce: str | None = None
+    binding_fields = ("drive_id",)
 
-    rebac_grantable = {"viewer": "share"}
+    rebac_grantable = {'viewer': 'share', 'commenter': 'share', 'editor': 'share', 'manager': 'share'}
     owner_container = "drive"
 
     home_content_type = models.ForeignKey(
@@ -1485,6 +1483,18 @@ class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, co
 
         return self.title or self.filename
 
+    def insert_owner_default(self) -> Any:
+        """Record files retain attribution, but never acquire personal ownership."""
+
+        return None if self.visibility == FileVisibility.RECORD else super().insert_owner_default()
+
+    def validate_persistence(
+        self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
+    ) -> None:
+        super().validate_persistence(previous, fields=fields, reason=reason)
+        if self.visibility == FileVisibility.RECORD and self.owner_id is not None:
+            raise ValidationError({"owner": "Record files must be ownerless."})
+
     def save(self, *args: Any, **kwargs: Any) -> None:
         submitted = kwargs.get("update_fields")
         fields = sorted({_READY_CONTENT_FIELDS[key] for key in (
@@ -1546,12 +1556,16 @@ class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, co
             raise PermissionDenied("File visibility requires an acting user.")
         with transaction.atomic():
             locked = type(self).system_queryset(lock=("self",)).get(pk=self.pk)
-            permission = "inherit_visibility" if visibility == FileVisibility.INHERITED else "write"
+            permission = "manage" if visibility == FileVisibility.INHERITED else "write"
             if not locked.with_actor(actor).has_access(permission):
                 raise PermissionDenied("You cannot change file visibility.")
             if locked.visibility != visibility:
                 locked.visibility = visibility
-                locked.sudo(reason="storage.file.set_visibility").save(update_fields=["visibility"])
+                fields = ["visibility"]
+                if visibility == FileVisibility.RECORD:
+                    locked.owner_id = None
+                    fields.append("owner")
+                locked.sudo(reason="storage.file.set_visibility").save(update_fields=fields)
             self.visibility = locked.visibility
         return self
 
@@ -2131,18 +2145,20 @@ class FileAttachmentManager[AttachmentT: FileAttachment](_FileAttachmentManagerB
             raise ValueError("File attachment target model is unavailable.")
         row_lock_queryset(target_model).get(pk=target.object_id)
 
-    def _attach(self, file: Any, target: GenericTarget, *, label: str = "") -> AttachmentT:
+    def _attach(self, file: Any, target: GenericTarget, *, label: str = "", new_file: bool = False) -> AttachmentT:
         """Get or insert one edge under the ambient actor, after its verb locked the target.
 
         ``attach`` also requires file read; ``draft`` encloses the new file and
         its edge in one transaction.
         """
 
-        attachment, _created = self.get_or_create(
-            file_id=file.pk,
-            **target.lookups(self.model, "target"),
-            defaults={"label": label},
-        )
+        lookups = {"file_id": file.pk, **target.lookups(self.model, "target")}
+        if new_file:
+            # Drive write admitted the draft; target write still decides its
+            # first edge before that edge supplies the ownerless file's access.
+            self.model(**lookups).require_access("create")
+        with system_context(reason="storage.file.draft.attach") if new_file else nullcontext():
+            attachment, _created = self.get_or_create(**lookups, defaults={"label": label})
         return attachment
 
 
@@ -2160,6 +2176,8 @@ class FileAttachment(AuditMixin, RecordRefMixin, HistoryMixin, AngeeDataModel, c
     """
 
     merge_policy = MergePolicy.MOVE
+    binding_fields = ("file_id", "content_type_id", "object_id")
+    binding_move_reasons = ("merge",)
     merge_identity = (("file", "content_type", "object_id"),)
 
     sqid_prefix = "fat_"
@@ -2195,13 +2213,6 @@ class FileAttachment(AuditMixin, RecordRefMixin, HistoryMixin, AngeeDataModel, c
         return self.label or f"attachment:{self.file_id}"
 
 
-StorageRole = role_anchor("storage/role")
-"""Table-less REBAC type anchor for the ``storage/role`` namespace.
-
-The const-backed ``admin`` relation on ``storage/role`` (``permissions.zed``)
-registers through this anchor's ``rebac_resource_type`` (``rebac.E009``); the row
-is never created or read. See :func:`angee.base.models.roles.role_anchor`.
-"""
 
 
 def _mime_row(file_model: type[Any], mime_type: str) -> Any | None:

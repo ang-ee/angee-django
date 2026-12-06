@@ -30,7 +30,7 @@ class Note(RecordChangedOptIn, OwnerMixin, AuditMixin, ThreadedModelMixin, Histo
     def record_changed_grant_targets(cls, trigger: Any) -> tuple[TriggerGrantTarget, ...]:
         """Let this workflow principal publish notes through the example's role."""
         return (TriggerGrantTarget(
-            ObjectRef("notes/role", "trigger_editor"), "member", "effective_member",
+            ObjectRef("notes/role", "trigger_editor"), "member", "member",
             ObjectRef("angee/role", "admin"),
         ),)
 

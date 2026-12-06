@@ -195,7 +195,7 @@ class Workflow(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, An
     """
 
     resource_class = WorkflowDefinitionResource
-    rebac_grantable = {"editor": "write", "viewer": "write", "starter": "write", "operator": "write"}
+    rebac_grantable = {'viewer': 'share', 'commenter': 'share', 'editor': 'share', 'manager': 'share'}
     sqid_prefix = "wfl_"
     service_user_prefix = "workflow"
 
@@ -339,7 +339,7 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
     """One actor's execution of one immutable graph against an optional record."""
 
     merge_policy = MergePolicy.KEEP
-    rebac_grantable = {"reader": "write", "operator": "write"}
+    rebac_grantable = {}
     sqid_prefix = "wfr_"
 
     version = models.ForeignKey("workflows.WorkflowVersion", on_delete=models.PROTECT, related_name="runs")
@@ -962,7 +962,7 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
             return False
         with system_context(reason="workflows.reprocess_policy"):
             workflow = self.policy_version.workflow
-        return bool(workflow.with_actor(actor).has_access("start"))
+        return bool(workflow.with_actor(actor).has_access('comment'))
 
     class Meta:
         """Django options for execution identity and terminal timestamps."""
@@ -1024,6 +1024,8 @@ class StepRun(AngeeDataModel, concrete=True):
 
     ``rank`` stores graph order for query sorting without reparsing the version.
     """
+
+    system_written = ('create', 'update', 'delete')
 
     awaited_run = models.ForeignKey(
         "workflows.WorkflowRun", on_delete=models.PROTECT, null=True, blank=True, related_name="waiters",
@@ -1462,6 +1464,8 @@ _StepAttemptManager = AngeeHistoryManager.from_queryset(StepAttemptQuerySet)
 class StepAttempt(AngeeDataModel, concrete=True):
     """One committed claim, closed once the attempt finishes."""
 
+    system_written = ('create', 'update', 'delete')
+
     sqid_prefix = "wsa_"
 
     step_run = models.ForeignKey("workflows.StepRun", on_delete=models.CASCADE, related_name="attempts")
@@ -1501,6 +1505,8 @@ class StepAttempt(AngeeDataModel, concrete=True):
 class StepRecord(RecordRefMixin, AngeeDataModel, concrete=True):
     """One record used by a step, or supplied by its run's trigger."""
 
+    system_written = ('create', 'update', 'delete')
+
     merge_policy = MergePolicy.KEEP
     sqid_prefix = "wsrec_"
 
@@ -1533,6 +1539,8 @@ class StepRecord(RecordRefMixin, AngeeDataModel, concrete=True):
 
 class StepWatch(RecordRefMixin, HistoryMixin, AngeeDataModel, concrete=True):
     """One transactional observation and its durable, coalesced wake obligation."""
+
+    system_written = ('create', 'update', 'delete')
 
     merge_policy = MergePolicy.MOVE
     merge_identity = (("step_run", "content_type", "object_id"),)
@@ -1873,6 +1881,8 @@ class TriggerEvent(RecordRefMixin, AngeeDataModel, concrete=True):
     An occurrence row names no record. Only the latest due occurrence awaits
     admission; earlier ones are skipped, never admitted.
     """
+
+    system_written = ('create', 'update', 'delete')
 
     merge_policy = MergePolicy.KEEP
     sqid_prefix = "wfe_"

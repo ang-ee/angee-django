@@ -1444,8 +1444,8 @@ def test_non_admin_instantiates_and_provisions_with_private_inference(settings: 
         "can_chat": False,
         "model_configured": True,
         "permissions": ["instantiate"],
-        "model": None,
-        "inference_credential": None,
+        "model": {"id": str(model.sqid), "display_name": f"agents.InferenceModel {model.sqid}", "provider": None},
+        "inference_credential": {"id": str(provider.credential.sqid)},
         "workspace_template": None,
     }
     admin_template = _data(execute_schema(console, detail, variables, user=admin))["agents_by_pk"]
@@ -1474,7 +1474,9 @@ def test_non_admin_instantiates_and_provisions_with_private_inference(settings: 
             "message": "Provisioned in process.",
         }
     instance = _data(execute_schema(console, detail, variables, user=instantiator))["agents_by_pk"]
-    assert instance["model"] is None
+    assert instance["model"] == {
+        "id": str(model.sqid), "display_name": f"agents.InferenceModel {model.sqid}", "provider": None,
+    }
     assert instance["model_configured"] is True
     assert instance["inference_credential"] is None
     assert instance["lifecycle"] == "READY"

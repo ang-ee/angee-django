@@ -349,10 +349,7 @@ class Vault(OwnerMixin, TrashMixin, HistoryMixin, AngeeDataModel, concrete=True)
     two-ended edges; editor and role reach stay administrative.
     """
 
-    rebac_grantable = {
-        "viewer": "share",
-        "contributor": "share",
-    }
+    rebac_grantable = {'viewer': 'share', 'commenter': 'share', 'editor': 'share', 'manager': 'share'}
 
     PEOPLE: ClassVar[str] = "knowledge.vault_people"
     """The resource handle of the people vault, provisioned by knowledge's install tier (``for_resource``).
@@ -435,7 +432,7 @@ class VaultContributionManager[ContributionT: VaultContribution](AngeeHistoryMan
                 raise ValidationError("A source or destination vault is unavailable.")
             locked_destination = locked[destination.pk]
             try:
-                locked_destination.with_actor(actor).require_access("contribute")
+                locked_destination.with_actor(actor).require_access('write')
             except PermissionDenied as error:
                 raise ValidationError("Choose a destination folder you may contribute to.") from error
             contributions = []
@@ -734,7 +731,7 @@ class PageManager[PageT: Page](_PageManagerBase[PageT]):
         if actor is None:
             raise MissingActorError("Checking a knowledge contribution requires an actor.")
         try:
-            destination.with_actor(actor).require_access("contribute")
+            destination.with_actor(actor).require_access('write')
         except PermissionDenied as error:
             raise ValidationError("Choose a destination folder you may contribute to.") from error
         if destination.kind != self.model.PageKind.FOLDER:
@@ -915,7 +912,7 @@ class Page(
     readers who cannot delete them and leave their titles free meanwhile.
     """
 
-    rebac_grantable = {"viewer": "write"}
+    rebac_grantable = {'viewer': 'share', 'commenter': 'share', 'editor': 'share', 'manager': 'share'}
 
     sqid_prefix = "pg_"
     hierarchy_scope_fields = ("vault",)
@@ -1528,7 +1525,7 @@ class MarkdownPageManager[MarkdownT: MarkdownPage](_MarkdownPageManager[Markdown
 
         copies = []
         with write_group():
-            with system_context(reason="knowledge.vault.clone.markdown"):
+            with system_context(reason="resources.import"):
                 for source in bodies:
                     page = pages[source.pk]
                     body = self.model(
@@ -1539,8 +1536,11 @@ class MarkdownPageManager[MarkdownT: MarkdownPage](_MarkdownPageManager[Markdown
                         body_hash=source.body_hash,
                         word_count=source.word_count,
                     )
-                    body.save_base(raw=True, force_insert=True)
-                    copies.append(body.with_actor(actor))
+                    copies.append(body)
+                with self.model.import_bodies(copies, using=self.db):
+                    for body in copies:
+                        body.save_base(raw=True, force_insert=True)
+                        body.with_actor(actor)
             apps.get_model("knowledge", "Link").objects.rebuild_many(copies)
             send_created_batch(
                 sender=self.model, instances=copies, using=self.db, knowledge_backlinks_rebuilt=True,

@@ -81,31 +81,12 @@ confirmed opening verb.
 
 ## The people directory
 
-- **Names for everyone signed in.** `auth/user#read` is `authenticated`, so a
-  record embedding an account (assignee, owner, requester, `run_as`) shows its display name to every reader. The web draws the
-  avatar's initials from that name. Records that carry a label instead resolve
-  the same IAM label elevated (`angee.iam.identity`).
-- **Restricted fields** are field gates on `read_private` (`self + list`):
-  username, email, last sign-in, staff and active state, and UI preferences.
-  The person and people managers read them; for anyone else they are null.
-  `display_name` stays IAM's label: the full name, or, for an account with no
-  name, its sign-in name, on every surface.
-- **The full list is for people managers.** `auth/user#list` admits platform
-  admins, the named readers of the whole directory (`iam/directory:main#reader`)
-  or of one account (`directory_reader`), and the roles a consumer unions in.
-  `UserManager.directory` and the `users` resource's `directory` filter list
-  their rows; the managed people list applies that filter, so it is empty,
-  without an error, for anyone who manages no one. Neither reader relation
-  accepts a wildcard, and the demo resources seed no directory reader.
-- **Pickers offer colleagues.** `auth/user#colleague` is the person's own
-  account and every account for people managers. Parties adds the active people
-  whose identity the member reads (thread followers, task requesters). A
-  relation declared on `auth/user` makes every write to its backing rows need
-  `write` on the account, so team and space rosters, whose moderators edit
-  memberships, contribute no arm.
-  `UserManager.colleagues` scopes the `users` resource and the `colleagues`
-  query. Their search and ordering use the sign-in name and email only where
-  the viewer reads them.
+The interim policy scopes both directory and picker queries through
+`auth/user#read`: an account reads itself, and platform administrators read
+accounts. Private columns retain `read__<field>` gates for the account and
+writers. `UserManager.directory` and `UserManager.colleagues` use this same
+closed permission. Counterparty listings are deferred to area packages.
+
 - **Query axes.** Gated columns are never filters, sorts or groups. The `users`
   resource filters activity through its `active` expression, REBAC's
   `readable("is_active")`, which is NULL wherever the viewer cannot read the

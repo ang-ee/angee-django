@@ -1151,7 +1151,7 @@ class _Backlinks(InstancePrefetch):
         self, instances: list[Any], queryset: models.QuerySet[Any],
     ) -> tuple[list[tuple[tuple[str, str], list[Any]]], Callable[[Any], object], Callable[[Any], object]]:
         identities = {
-            row.pk: (str(row.kind), row.key) for row in instances if "preview" in held_permissions(row, ("preview",))
+            row.pk: (str(row.kind), row.key) for row in instances if "read" in held_permissions(row, ('read',))
         }
         keys: dict[str, set[str]] = {}
         for kind, key in identities.values():
@@ -1390,6 +1390,7 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
         abstract = True
         ordering = ("kind", "key", "language", "is_baseline", "sqid")
         rebac_resource_type = "messaging_templates/message_template"
+        rebac_display_fields = ('id',)
         constraints = (
             models.UniqueConstraint(
                 fields=("kind", "key", "language"),
@@ -1570,7 +1571,7 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
         sample's render.
         """
 
-        if (refused := _lacking(self, "preview")) is not None:
+        if (refused := _lacking(self, 'read')) is not None:
             return refused
         return self.send_refusal()
 
@@ -1826,7 +1827,7 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
         sample or patch.
         """
 
-        self.require_access("preview")
+        self.require_access('read')
         if patch is not None:
             self.require_access("write")
         row = self if patch is None else self._patched(patch)

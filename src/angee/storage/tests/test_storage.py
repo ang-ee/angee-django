@@ -45,6 +45,7 @@ from tests.scopedemo.models import NativeAttachmentTarget
 from angee.base.models.identity import public_id_of
 from angee.base.models.trash import ARCHIVE_FLAG_FIELD, ArchiveMixin, ArchiveQuerySet
 from angee.base.permissions import DirectRecordAccess
+from angee.base.testing.tables import store_column
 from angee.graphql import records
 from angee.graphql.data.resource_fields import is_archive_field, is_trash_field
 from angee.graphql.schema import GraphQLSchemas
@@ -618,9 +619,11 @@ def test_a_fragment_grant_cannot_reach_a_trashed_file(drive: Any) -> None:
         task = Task.objects.create(title="Spec", project=project, owner=drive.alice)
         row = File.objects.create(
             drive=drive, filename="spec.txt", content_hash="a" * 64, storage_path="spec.txt",
-            visibility=storage_models.FileVisibility.RECORD, owner=drive.alice, upload_state=UploadState.READY,
+            visibility=storage_models.FileVisibility.RECORD, upload_state=UploadState.READY,
         )
         FileAttachment.objects.attach(row, task)
+        # Historical facts remain a policy oracle; new writes refuse this owner.
+        store_column(File, row.pk, "owner", drive.alice.pk)
         write_relationships([
             RelationshipTuple(resource=to_object_ref(project), relation="editor", subject=to_subject_ref(editor)),
         ])
@@ -631,8 +634,7 @@ def test_a_fragment_grant_cannot_reach_a_trashed_file(drive: Any) -> None:
         return (*(bound.has_access(action) for action in ("read", "write", "share")), listed)
 
     assert reach(editor) == reach(drive.alice) == (True, True, True, True)
-    with actor_context(drive.alice):
-        File.objects.get(pk=row.pk).delete()
+    store_column(File, row.pk, "is_trashed", True)
     assert reach(editor) == (False, False, False, False)
     assert reach(drive.alice) == (True, True, True, True)
     assert check_derived_permissions() == []
@@ -647,9 +649,10 @@ def test_a_trashed_record_file_stays_with_its_owner_only_while_the_owner_writes_
         task = Task.objects.create(title="Spec", project=project, owner=drive.alice)
         row = File.objects.create(
             drive=drive, filename="spec.txt", content_hash="b" * 64, storage_path="spec.txt",
-            visibility=storage_models.FileVisibility.RECORD, owner=owner, upload_state=UploadState.READY,
+            visibility=storage_models.FileVisibility.RECORD, upload_state=UploadState.READY,
         )
         FileAttachment.objects.attach(row, task)
+        store_column(File, row.pk, "owner", owner.pk)
         write_relationships([
             RelationshipTuple(resource=to_object_ref(task), relation="reader", subject=to_subject_ref(owner)),
         ])
@@ -660,8 +663,7 @@ def test_a_trashed_record_file_stays_with_its_owner_only_while_the_owner_writes_
         return (*(bound.has_access(action) for action in ("read", "write", "share", "delete", "transfer")), listed)
 
     assert reach() == (True, False, False, False, False, True), "a task reader reads its record file"
-    with system_context(reason="test storage trash the record file"):
-        File._base_manager.filter(pk=row.pk).update(is_trashed=True)
+    store_column(File, row.pk, "is_trashed", True)
     assert reach() == (False,) * 6, "reading the task does not keep a trashed record file"
     with system_context(reason="test storage the owner writes the task"):
         write_relationships([
@@ -678,8 +680,9 @@ def test_an_admin_keeps_a_record_file_it_owns_without_writing_its_records(drive:
     with system_context(reason="test storage admin-owned record file"):
         row = File.objects.create(
             drive=drive, filename="orphan.txt", content_hash="c" * 64, storage_path="orphan.txt",
-            visibility=storage_models.FileVisibility.RECORD, owner=admin, upload_state=UploadState.READY,
+            visibility=storage_models.FileVisibility.RECORD, upload_state=UploadState.READY,
         )
+    store_column(File, row.pk, "owner", admin.pk)
     bound = row.with_actor(admin)
     assert not FileAttachment._base_manager.filter(file=row).exists()
     assert [bound.has_access(action) for action in ("delete", "transfer", "write__owner")] == [True] * 3
@@ -708,7 +711,10 @@ def test_a_record_upload_follows_its_task_while_an_inherited_file_stays_its_owne
         cv = File.objects.all().from_public_id(str(draft.sqid)).finalize(
             expected_hash=PNG_SHA256, expected_size=len(PNG_BYTES),
         )
-    assert (cv.upload_state, cv.owner_id, personal.owner_id) == (UploadState.READY, uploader.pk, uploader.pk)
+    assert (cv.upload_state, cv.owner_id, personal.owner_id) == (UploadState.READY, None, uploader.pk)
+
+    # Retain the previous release's owned-row authorization witness.
+    store_column(File, cv.pk, "owner", uploader.pk)
 
     def reach(row: Any) -> tuple[bool, ...]:
         bound = row.with_actor(uploader)
@@ -1348,12 +1354,12 @@ def test_file_factory_validates_hidden_constraint_rows_before_insert(drive: Any)
     with system_context(reason="test.storage.hidden_reservation"):
         hidden = File.objects.create(
             drive=drive,
-            owner=hidden_owner,
             filename="hidden.txt",
             content_hash=digest,
             storage_path="hidden/reservation",
             visibility=storage_models.FileVisibility.RECORD,
         )
+        store_column(File, hidden.pk, "owner", hidden_owner.pk)
     assert not hidden.with_actor(drive.alice).has_access("read")
     with actor_context(drive.alice), patch("angee.storage.models.secrets.token_hex", return_value=digest):
         with pytest.raises(exceptions.UploadError, match="invalid file request") as raised:
@@ -2397,7 +2403,7 @@ def test_drive_local_file_path_uses_readable_live_file_and_native_location(drive
 def test_file_purge_if_unretained_keeps_a_committed_message_part(drive: Any) -> None:
     with system_context(reason="test.storage.retained_message_file"):
         file, created = File.objects.ingest_bytes(
-            b"retained by message", filename="retained.txt", drive_id=str(drive.sqid), owner_id=drive.alice.pk,
+            b"retained by message", filename="retained.txt", drive_id=str(drive.sqid),
         )
         message = Message.objects.create(message_type="email", direction="inbound")
         part = Part.objects.create(message=message, file=file, type="text/plain")
@@ -2407,3 +2413,98 @@ def test_file_purge_if_unretained_keeps_a_committed_message_part(drive: Any) -> 
     part.refresh_from_db()
     assert part.file_id == file.pk
     assert File._base_manager.filter(pk=file.pk).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("kind", ["record", "message"])
+@pytest.mark.parametrize("path", ["save", "save_base", "async", "bulk_update", "conflict_update", "update"])
+def test_scoped_files_cannot_acquire_an_owner_on_any_write_path(drive, kind, path):
+    """Even an audited writer cannot give scoped content a personal grant root."""
+    with system_context(reason="test.storage.scoped_file"):
+        row = File(drive=drive, filename="scoped.txt", content_hash="d" * 64, storage_path="scoped")
+        if kind == "record":
+            row.visibility = storage_models.FileVisibility.RECORD
+        row.save(ownerless=True)
+        if kind == "message":
+            message = Message.objects.create(message_type="email", direction="inbound")
+            Part.objects.create(message=message, file=row, type="text/plain")
+        row.owner_id = drive.alice.pk
+        with pytest.raises(ValidationError):
+            if path == "save":
+                row.save(update_fields=["owner"])
+            elif path == "save_base":
+                row.save_base(update_fields=["owner"])
+            elif path == "async":
+                async_to_sync(row.asave)(update_fields=["owner"])
+            elif path == "bulk_update":
+                File.objects.bulk_update([row], ["owner"])
+            elif path == "conflict_update":
+                File.objects.bulk_create([row], update_conflicts=True, update_fields=["owner"], unique_fields=["pk"])
+            else:
+                File.objects.filter(pk=row.pk).update(owner_id=drive.alice.pk)
+    row.refresh_from_db()
+    assert row.owner_id is None
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("path", ["save", "save_base", "async", "bulk_create", "conflict_update"])
+def test_owned_record_file_inserts_are_refused(drive, path):
+    row = File(drive=drive, owner=drive.alice, visibility=storage_models.FileVisibility.RECORD,
+               filename="forged.txt", content_hash="e" * 64, storage_path="forged")
+    with system_context(reason="test.storage.scoped_file"), pytest.raises(ValidationError):
+        if path == "save":
+            row.save()
+        elif path == "save_base":
+            row.save_base()
+        elif path == "async":
+            async_to_sync(row.asave)()
+        else:
+            File.objects.bulk_create([row], **(
+                {"update_conflicts": True, "update_fields": ["owner"], "unique_fields": ["drive", "content_hash"]}
+                if path == "conflict_update" else {}
+            ))
+    assert not File._base_manager.filter(content_hash="e" * 64).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("path", ["save", "save_base", "async", "bulk_create"])
+def test_a_message_part_cannot_retain_a_personally_owned_file(drive, path):
+    with system_context(reason="test.storage.message_file"):
+        file = File.objects.create(drive=drive, owner=drive.alice, filename="personal", content_hash="f" * 64)
+        message = Message.objects.create(message_type="email", direction="inbound")
+        part = Part(message=message, file=file, type="text/plain")
+        with pytest.raises(ValidationError):
+            if path == "save":
+                part.save()
+            elif path == "save_base":
+                part.save_base()
+            elif path == "async":
+                async_to_sync(part.asave)()
+            else:
+                Part.objects.bulk_create([part])
+        assert not Part.objects.filter(message=message).exists()
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("path", ["save", "save_base", "async", "bulk_update", "conflict_update", "update"])
+def test_a_message_part_cannot_be_repointed_to_a_personal_file(drive, path):
+    with system_context(reason="test.storage.message_file"):
+        file = File.objects.create(drive=drive, owner=drive.alice, filename="personal", content_hash="f" * 64)
+        message = Message.objects.create(message_type="email", direction="inbound")
+        part = Part.objects.create(message=message, type="text/plain")
+        part.file = file
+        with pytest.raises(ValidationError):
+            if path == "save":
+                part.save(update_fields=["file"])
+            elif path == "save_base":
+                part.save_base(update_fields=["file"])
+            elif path == "async":
+                async_to_sync(part.asave)(update_fields=["file"])
+            elif path == "bulk_update":
+                Part.objects.bulk_update([part], ["file"])
+            elif path == "conflict_update":
+                Part.objects.bulk_create([part], update_conflicts=True, update_fields=["file"], unique_fields=["pk"])
+            else:
+                Part.objects.filter(pk=part.pk).update(file=file)
+        part.refresh_from_db()
+        assert part.file_id is None

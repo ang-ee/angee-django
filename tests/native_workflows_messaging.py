@@ -408,7 +408,7 @@ class MessageTriggerTests(TransactionTestCase):
 
         with (
             patch.object(AngeeQuerySet, "select_for_update", count_lock),
-            patch.object(StepWatch.objects, "record_change") as observed,
+            patch.object(StepWatch.objects, "record_changes") as observed,
         ):
             self.ingest()
         # Source capture requests a no-key lock. Part writes check the original author's proof under a full lock.
@@ -476,7 +476,7 @@ class MessageTriggerTests(TransactionTestCase):
                 context_value=SimpleNamespace(request=SimpleNamespace(user=self.other)),
             )
         self.assertIsNone(hidden.errors, hidden.errors)
-        self.assertEqual(hidden.data["trigger_by_pk"], {"id": trigger_id, "channel": None})
+        self.assertEqual(hidden.data["trigger_by_pk"], {"id": trigger_id, "channel": {"id": self.channel.sqid}})
         Trigger.objects.enable(trigger, actor=self.admin)
         message = self.ingest()
         self.assertEqual(Trigger.objects.drain(), 1)

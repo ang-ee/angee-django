@@ -84,7 +84,9 @@ def test_participants_and_step_operators_read_the_decision(schema, linked_decisi
     assert result_data(execute_schema(schema, query, user=stranger)) == {"steprun": [], "decisions": []}
     run.with_actor(owner).grant_record_access("reader", stranger)
     assert result_data(execute_schema(schema, query, user=stranger)) == {
-        "steprun": [{"id": step.sqid, "decision": None}], "decisions": [],
+        "steprun": [{"id": step.sqid, "decision": {
+            "id": decision.sqid, "is_open": None, "permissions": None,
+        }}], "decisions": [],
     }
     data = result_data(execute_schema(schema, query, user=assignee))
     assert data["steprun"] == [] and data["decisions"] == [{"id": decision.sqid}]
@@ -117,7 +119,7 @@ def test_decision_waiting_runs_compose_node_labels_and_nested_run_selection(sche
             "id": step.sqid, "node_label": step.node_label, "map_index": step.map_index,
             "is_mapped": False, "status": "WAITING",
             "run": {"id": run.sqid, "display_name": str(run), "version": (
-                {"workflow": {"display_name": workflow.name}} if viewer == owner else None
+                {"workflow": {"display_name": workflow.name}} if viewer == owner else {"workflow": None}
             )},
         }]
     assert result_data(execute_schema(schema, query, {"decision": decision.sqid}, user=stranger)) == {"steprun": []}

@@ -9,7 +9,6 @@ from django.db import models
 
 from angee.portfolio.models import Initiative as AbstractInitiative
 from angee.portfolio.models import InitiativeProject as AbstractInitiativeProject
-from angee.portfolio.models import PortfolioRole as AbstractPortfolioRole
 from angee.portfolio.models import Product as AbstractProduct
 from angee.portfolio.models import Release as AbstractRelease
 from angee.portfolio.models import Update as AbstractUpdate
@@ -28,14 +27,6 @@ class Product(AbstractProduct):
 
 
 
-class PortfolioRole(AbstractPortfolioRole):
-    """Native role anchor needed by actor-scoped portfolio reads."""
-
-    class Meta(AbstractPortfolioRole.Meta):
-        abstract = False
-        managed = False
-        app_label = "portfolio"
-        rebac_resource_type = "portfolio/role"
 
 
 

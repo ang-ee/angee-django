@@ -421,7 +421,7 @@ def test_duplicate_retry_action_records_requesting_operator(schema, callers, reg
     )["workflowrun"]
     assert facts == [
         {
-            "version": None,
+            "version": {"id": run.version.sqid},
             "can_reprocess": False,
             "step_runs": [{"can_retry": True, "requires_duplicate_acknowledgement": True}],
         }
@@ -734,7 +734,7 @@ def test_step_rows_follow_graph_order_even_when_database_order_differs(schema, c
             )
         )["workflowrun"][0]
         assert [row["node_key"] for row in data["step_runs"]] == expected
-        assert (data["version"] is None) is (actor == operator)
+        assert data["version"] == {"id": run.version.sqid}
 
 
 @pytest.mark.parametrize("relation,visible", [("viewer", True), ("starter", False), ("operator", False)])

@@ -23,6 +23,7 @@ from rebac.roles import grant as grant_role
 from tests.webformsdemo.targets import TagTarget
 
 from angee.base.models.identity import public_id_of
+from angee.base.testing.tables import store_column
 from angee.iam.testing import create_platform_admin, create_user
 from angee.provenance.checks import check_merge_history
 from angee.webforms import models as webforms_models
@@ -274,7 +275,7 @@ def test_a_form_that_points_at_an_unpublished_version_takes_no_submission() -> N
 
     form, version = published()
     with system_context(reason="webforms tests setup"):
-        FormVersion.objects.filter(pk=version.pk).owner_update(published_at=None)
+        store_column(FormVersion, version.pk, "published_at", None)
 
     with pytest.raises(FormUnavailable):
         receive(form)

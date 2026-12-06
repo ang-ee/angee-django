@@ -77,7 +77,7 @@ function MessageTemplateForm({
       id: "preview",
       label: t("tab.preview"),
       presentation: "full-bleed",
-      visibleWhen: (record) => holdsPermission(record, "preview"),
+      visibleWhen: (record) => holdsPermission(record, "read"),
       // The pane's toolbar row is the shared pane toolbar's, as every pane's is; the strip names the tab.
       render: ({ recordId, active, form, focusField, fieldLabel }) => (
         <PaneToolbarHost>

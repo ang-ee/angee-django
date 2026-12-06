@@ -27,10 +27,10 @@ table or column and the addon keeps no private registry.
 
 The data-changing steps run in DATABASE mode. Read, file and offer act as the
 workflow actor. The contribution step asks as that actor, then creates accepted
-copies as the active person who answered. Destination writers receive decision
-`read_granted` and `owner_eligible` only for questions of kind
-`knowledge_contribution`; a writer of the same page gains no access to any
-other kind of question.
+copies as the active person who answered. Decisions use their own stored root
+and the closed `read`/`write` permissions. The interim policy no longer lends
+question authority through the destination-writer relation; the knowledge area
+package owns the corresponding workflow admission changes.
 
 The install tier ships the published `knowledge_research` and
 `knowledge_contribution` workflows, an ownerless agent named **Knowledge

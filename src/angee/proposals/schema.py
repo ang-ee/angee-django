@@ -169,7 +169,7 @@ class ProposalRoundType(AuthoredRefMixin, AngeeNode):
     revision: auto
     roster_visibility: str | None
     clarification_askers: str | None
-    permissions = permissions_field(("manage", "write", "respond", "ask"))
+    permissions = permissions_field(("manage", "write", 'comment'))
     team: SpaceGroupType | None = actor_scoped_to_one("team")
     opens_after: MilestoneType | None = actor_scoped_to_one("opens_after")
     clarifications_shared_until: MilestoneType | None = actor_scoped_to_one("clarifications_shared_until")
@@ -189,17 +189,17 @@ class ProposalRoundType(AuthoredRefMixin, AngeeNode):
             "_angee_permission_actor": lambda info: permission_annotations(Round, ())["_angee_permission_actor"],
             **{
                 f"_angee_permission_{name}": partial(_permission_annotation, Round, name)
-                for name in ("see_roster", "roster_status")
+                for name in ("read",)
             },
         },
         prefetch_related=lambda info: Round.roster_prefetch(),
     )
     def roster(self) -> list[RoundRosterEntry]:
         """Compose batched native gates with the round's prefetched roster."""
-        held = held_permissions(cast(Any, self), ("see_roster", "roster_status"))
+        held = held_permissions(cast(Any, self), ('read',))
         return [
             RoundRosterEntry(user=_user_id(row.user_id), name=row.name, track_status=row.track_status)
-            for row in cast(Any, self).roster(permitted="see_roster" in held, status="roster_status" in held)
+            for row in cast(Any, self).roster(permitted="read" in held, status="read" in held)
         ]
 
     name: auto
@@ -271,13 +271,13 @@ class TaskProposalsFields:
     @strawberry_django.field(
         annotate={
             "_angee_permission_actor": lambda info: permission_annotations(Task, ())["_angee_permission_actor"],
-            "_angee_permission_widen": partial(_permission_annotation, Task, "widen"),
+            "_angee_permission_widen": partial(_permission_annotation, Task, "manage"),
             "_clarification_widen_blocker": lambda info: Task.clarification_widen_blocker_expression(),
         },
     )
     def clarification_widen_blocker(self) -> str | None:
         """Explain blocked publication only to a viewer allowed to widen."""
-        if "widen" not in held_permissions(cast(Any, self), ("widen",)):
+        if "manage" not in held_permissions(cast(Any, self), ('manage',)):
             return None
         return cast(Any, self)._clarification_widen_blocker
 
@@ -315,7 +315,7 @@ class ProposalFields(AuthoredRefMixin, AngeeNode):
     disclosed_at: auto
     track_published_at: auto
     retired_at: auto
-    permissions = permissions_field(("write", "publish", "withdraw", "share", "read_offer"))
+    permissions = permissions_field(("write", "share", 'read'))
 
     @strawberry_django.field(annotate={"_track_status": lambda info: Proposal.track_status_expression(current_actor())})
     def track_status(self) -> str | None:
@@ -371,10 +371,10 @@ class ProposalType(ProposalFields):
         only=["responder_id"],
         annotate={
             "_angee_permission_actor": lambda info: permission_annotations(Proposal, ())["_angee_permission_actor"],
-            "_angee_permission_read__responder": lambda info: permission_annotations(
+            "_angee_permission_read": lambda info: permission_annotations(
                 Proposal,
-                ("read__responder",),
-            )["_angee_permission_read__responder"],
+                ("read",),
+            )["_angee_permission_read"],
         },
     )
     def responder(self) -> strawberry.ID | None:
@@ -382,10 +382,10 @@ class ProposalType(ProposalFields):
 
         return (
             _user_id(cast(Any, self).responder_id)
-            if "read__responder"
+            if "read"
             in held_permissions(
                 cast(Any, self),
-                ("read__responder",),
+                ("read",),
             )
             else None
         )
@@ -438,16 +438,16 @@ class ProposalAnswerType(AuthoredRefMixin, AngeeNode):
     @strawberry_django.field(only=["visibility"], annotate={
         "_angee_permission_actor": lambda info: permission_annotations(Answer, ())["_angee_permission_actor"],
         **{f"_angee_permission_{name}": partial(_permission_annotation, Answer, name)
-           for name in ("narrow", "manage")},
+           for name in ("manage",)},
     })
     def allowed_visibility(self) -> list[AnswerVisibility]:
         """Project the answer verb's permission-dependent choices."""
-        held = held_permissions(cast(Any, self), ("narrow", "manage"))
+        held = held_permissions(cast(Any, self), ('manage',))
         return [AnswerVisibility(value) for value in cast(Any, self).allowed_visibility(
-            narrow="narrow" in held, manage="manage" in held,
+            narrow="manage" in held, manage="manage" in held,
         )]
 
-    permissions = permissions_field(("write", "narrow", "manage"))
+    permissions = permissions_field(("write", 'manage'))
 
     body: auto
     created_at: auto
@@ -585,7 +585,7 @@ class ProposalActionMutation:
         expected_revision: int | None = None,
     ) -> ActionResult:
         """Select an answer audience through its owner."""
-        row = authorized_permission_target(info, Answer, answer, "narrow")
+        row = authorized_permission_target(info, Answer, answer, 'manage')
         row.set_visibility(visibility, expected_revision)
         return ActionResult(ok=True, message="Answer audience changed.", id=row.sqid)
 
@@ -599,7 +599,7 @@ class ProposalActionMutation:
         expected_revision: int | None = None,
     ) -> ActionResult:
         """Set the live responder audience on an answer."""
-        row = authorized_permission_target(info, Answer, answer, "manage" if shared else "narrow")
+        row = authorized_permission_target(info, Answer, answer, "manage" if shared else 'manage')
         row.set_responder_share(shared, expected_revision)
         return ActionResult(ok=True, message="Answer responder audience changed.", id=row.sqid)
 
@@ -613,7 +613,7 @@ class ProposalActionMutation:
         expected_revision: int | None = None,
     ) -> ActionResult:
         """Set the live responder audience on a track task."""
-        row = authorized_permission_target(info, Task, task, "widen" if shared else "narrow")
+        row = authorized_permission_target(info, Task, task, 'manage' if shared else 'manage')
         row.set_responder_share(shared, expected_revision)
         return ActionResult(ok=True, message="Task responder audience changed.", id=row.sqid)
 
@@ -631,7 +631,7 @@ class ProposalActionMutation:
         idempotency_key: str | None = None,
     ) -> ActionResult:
         """Return only the question id, including replays after surrender."""
-        row = authorized_permission_target(info, Round, round, "ask")
+        row = authorized_permission_target(info, Round, round, 'comment')
         task = row.ask(
             title, body, audience, _clarification_recipient(info, recipient, responders), idempotency_key
         )
@@ -650,7 +650,7 @@ class ProposalActionMutation:
         expected_revision: int | None = None,
     ) -> ActionResult:
         """Dispatch pre-pass editing to the round."""
-        row = authorized_permission_target(info, Round, round, "ask")
+        row = authorized_permission_target(info, Round, round, 'comment')
         question = Task.system_queryset().from_public_id(str(task))
         if question is None:
             raise ValidationError({"task": "Question was not found."})
@@ -719,8 +719,8 @@ class ProposalActionMutation:
         """Close one Round with disjoint accepted and partial selections."""
 
         target = authorized_action_target(info, Round, round, "write")
-        accepted_rows = [authorized_action_target(info, Proposal, value, "evaluate") for value in accepted]
-        partial_rows = [authorized_action_target(info, Proposal, value, "evaluate") for value in partial]
+        accepted_rows = [authorized_action_target(info, Proposal, value, 'write') for value in accepted]
+        partial_rows = [authorized_action_target(info, Proposal, value, 'write') for value in partial]
         target.close(outcome, accepted=accepted_rows, partial=partial_rows, expected_revision=expected_revision)
         return ActionResult(ok=True, message="Proposal round closed.", id=target.sqid)
 
@@ -771,7 +771,7 @@ class ProposalActionMutation:
     ) -> ActionResult:
         """Withdraw one submitted Proposal as responder or facilitator."""
 
-        target = authorized_permission_target(info, Proposal, proposal, "withdraw")
+        target = authorized_permission_target(info, Proposal, proposal, 'write')
         target.withdraw(expected_revision=expected_revision)
         return ActionResult(ok=True, message="Proposal withdrawn.", id=target.sqid)
 
@@ -806,7 +806,7 @@ class ProposalActionMutation:
     ) -> ActionResult:
         """Publish a validated private track to the Round's responders."""
 
-        target = authorized_permission_target(info, Proposal, proposal, "publish")
+        target = authorized_permission_target(info, Proposal, proposal, 'write')
         track = target.publish_track(expected_revision=expected_revision)
         return ActionResult(ok=True, message="Proposal track published.", id=track.sqid)
 

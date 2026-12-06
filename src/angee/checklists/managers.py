@@ -835,7 +835,7 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         """
 
         self._checklist(record)
-        return self._allows(record, "target_read") and self._allows(record, "create")
+        return self._allows(record, 'read') and self._allows(record, "create")
 
     def _require_policy(
         self, record: ChecklistMixin, action: str, findings: tuple[ChecklistFinding, ...] = (),
@@ -864,7 +864,7 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
     def revision(self, record: ChecklistMixin) -> str | None:
         """Capture the exact canonical read token in the authorized evaluation snapshot."""
         self._checklist(record)
-        self._require_policy(record, "target_read")
+        self._require_policy(record, 'read')
         return self._revision(record)
 
     @staticmethod
@@ -937,13 +937,15 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         """Write one admitted result at ``token`` with its evidence links."""
 
         evidence_model = _evidence_model()
-        result = self.create(
-            key=finding.key,
-            status=finding.status,
-            detail=finding.detail,
-            revision=token,
+        result = self.model(
+            key=finding.key, status=finding.status, detail=finding.detail, revision=token,
             **generic_target(record).lookups(self.model, "record"),
         )
+        if not is_sudo():
+            result.require_access("create")
+        with system_context(reason="checklists.record"):
+            result.sudo(reason="checklists.record").save(force_insert=True)
+            result.unsudo()
         if links:
             with system_context(reason="checklists.record_evidence"):
                 evidence_model.objects.bulk_create(

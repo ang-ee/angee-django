@@ -242,7 +242,11 @@ def check_ownership(
     app_configs: Sequence[AppConfig] | None = None,
     **kwargs: object,
 ) -> list[checks.CheckMessage]:
-    """Reject models using the reserved owner relation without its model capability."""
+    """Require OwnerMixin for a policy backed by the transferable owner column.
+
+    A policy may also call a live account fact or a domain user relation its
+    owner. Native REBAC checks validate those attribute and field backings.
+    """
 
     del kwargs
     models = (
@@ -256,8 +260,10 @@ def check_ownership(
             if definition is not None
             else None
         )
-        if owner_relation is not None and (
-            not issubclass(model, OwnerMixin) or owner_relation.backing != FieldBinding(path="owner")
+        if (
+            owner_relation is not None
+            and owner_relation.backing == FieldBinding(path="owner")
+            and not issubclass(model, OwnerMixin)
         ):
             errors.append(
                 checks.Error(

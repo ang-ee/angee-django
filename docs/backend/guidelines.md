@@ -734,27 +734,19 @@ data through REBAC, never a queryset bypass.
   and SQL read scopes are evaluated against the Django rows themselves, which no
   remote tuple store can see. Do not mirror column facts into tuples to make a
   remote backend viable.
-- **Permission fragments widen `read_granted`; the owner derives `read`.**
-  Consumer addons union their additional read arms into the resource owner's
-  `read_granted` permission. The owning definition alone derives `read`, so its
-  withholding and other final policy cannot be bypassed or copied by fragments.
-  An owner that reads for a narrower purpose names a second extension point:
-  [`messaging/thread`](../../src/angee/messaging/permissions.zed) takes grants for
-  any conversation in `read_granted` and a record's read of its own chatter in
-  `chatter_read`, and its inbox checks `read_inbox`, which skips the chatter arms.
-  An owner seals the permissions it derives this way through the base
-  [sealed-permission check](../../src/angee/base/checks.py)
-  (`check_sealed_permissions`), which refuses a fragment that changes one:
-  messaging's [`check_messaging_seals`](../../src/angee/messaging/checks.py)
-  (`messaging.E003`) seals the thread and message `read` and `read_inbox`, and,
-  in its `SEALED` map, the permissions kept closed to fragments because each
-  applies the system channel's seal or `& read`, which an appended arm would
-  escape. The thread's `write` is the known open one, and a thread's
-  `read_granted` is not sealed on system threads: widening it reaches system mail
-  too ([messaging's README](../../src/angee/messaging/README.md#system-mail)).
-  Storage's [`check_derived_permissions`](../../src/angee/storage/checks.py)
-  (`storage.E001`) also seals `inherit_visibility`, so only the drive's sharers
-  can restore file inheritance.
+- **Permission fragments follow the owning dependency closure.** The interim
+  policy exposes `read`, `comment`, `write`, `manage`, `create`, `delete` and
+  `share`, plus declared field gates. Fragments add typed `home` or `root` arms
+  to these permissions; they belong to an addon whose dependency closure contains
+  both ends. Use an existing bridge where possible. The resource owner retains
+  its sealed permissions: storage seals file `delete` and `share`, messaging
+  seals thread `delete` and `share`, and IAM seals account management and
+  protected field gates. The native composer and
+  [sealed-permission checks](../../src/angee/base/checks.py) enforce those
+  declarations. Grants use the relations actually declared by that resource;
+  grantable roots ordinarily expose `viewer`, `commenter`, `editor`, `manager`.
+  Child resources follow their stored root, and delegation targets that owner.
+
 - **One user identity for authorization and attribution.** An
   `AUTH_USER_MODEL` row identifies each execution actor. Workflows use their linked
   `kind=service` user for trigger admission and triggered runs; source-declared
@@ -778,7 +770,7 @@ data through REBAC, never a queryset bypass.
   agent's linked service user. That subject holds the agent's tool and record
   grants and performs every inference turn. `AgentTurn.created_by` retains the
   submitting person for attribution and trusted domain context. Session
-  record-access grants separate conversation readers, contributors and inspectors.
+  record-access grants expose viewers and commenters; management follows the session policy.
   Opening a published source record still requires the viewer's own read access.
   Service users satisfy `authenticated` and
   `auth/user:*` like other users. `actor_user_id` converts the canonical PK
@@ -847,36 +839,24 @@ data through REBAC, never a queryset bypass.
   delegates to native REBAC checks. An explicit actor stays bound to the instance;
   omitting it preserves native instance and ambient scope precedence. Verbs resolve
   attribution separately when they need to record a requesting actor.
-- **Names for everyone; the directory for people managers.** Every signed-in
-  subject reads an account's name (`auth/user#read` is `authenticated`), so
-  records embed people freely. The sign-in name, email, last sign-in, staff and
-  active state and preferences are field gates for the person and people
-  managers (`read_private`). The full list follows `auth/user#list`: platform
-  admins, named directory readers and the roles a consumer unions in. Pickers
-  follow `auth/user#colleague`: the person, people managers' full directory,
-  and the identity arms owners contribute from their fragments. An arm is a
-  relation on `auth/user`, so its backing rows' writers need `write` on the
-  account; keep it to rows only identity flows write.
-  Human-only membership pickers use the user collection's people. IAM owns the group model and declares its native
-  default subject relation as `member`; `to_subject_ref(group)` supplies the
-  canonical subject set. Group membership accepts people and service users.
-  Members can discover their groups and inspect their membership and bindings;
-  platform admins can discover all groups. Group mutations enforce the group's
-  write permission.
+- **Account discovery follows account read.** IAM's directory and picker queries
+  use `auth/user#read`: the account itself and platform administrators in the
+  interim policy. Private fields retain their `read__<field>` gates. Group
+  membership is the native `auth/group#member` subject set, and group mutations
+  use `write`. Broader counterparty listings belong to later area work.
+
 - **Roles are schema; groups are data.** Addons declare named role anchors and
   their reach. The hub derives its role catalogue from native schema
   introspection, including roles with no members. An IAM group with bindings
   is a dynamic composite role: grant its `auth/group#member` set relations on
   records and membership in declared roles. Runtime data chooses memberships
   and grants; schema remains the only source of new permission arms.
-- **Relations constrain stored subjects; permissions compute their reach.** A
-  role hierarchy stores a plain role subject (`relation includes: <ns>/role`)
-  and expands it with `includes->effective_member`. Likewise, a resource stores
-  a role relation, optionally restricted to a fixed role ID
-  (`relation manager: <ns>/role:<id>`), and arrows through `effective_member`;
-  never name a permission such as `#effective_member` in a relation's allowed
-  subject types. Usersets backed by relations, such as `auth/group#member`,
-  remain valid stored subjects.
+- **Relations constrain stored subjects; permissions compute their reach.**
+  The interim role anchors declare `member`; use that relation for role checks
+  and reverse lookup. `auth/group#member` is a valid stored userset. A permission
+  name cannot be stored as a subject relation. Extra consumer role types must
+  declare their own shape explicitly; the framework supplies no implicit role
+  hierarchy or `effective_member` permission.
 - **Membership has one store and one writer.** Use `rebac.memberships` for
   direct memberships in groups and role containers. IAM's model and hub own
   authorization and subject-existence policy; the library owns tuple
@@ -924,44 +904,17 @@ data through REBAC, never a queryset bypass.
   `create_user` stays the trusted bootstrap and OIDC path.
 - **Managed accounts change through IAM's account actions.** `User.set_active`,
   `rename`, `issue_password`, `reset_password` and `set_account_password` lock
-  the row through `User.lock_for_account_action`, which checks the action's own Zed
-  permission, the expected revision and the shared refusals
-  (`account_action_refusals`: IAM's person-kind and protected-account blockers,
-  which no override drops, then the action's own `User.account_action_blockers`),
-  then write elevated; the `account_actions`
-  projection batches the same conditions and names each action by its permission.
-  The actions are an open set: a donor adds its action by extending
-  `User.account_actions` and `account_action_blockers` through `super()`, as
-  [`iam_messaging`](../../src/angee/iam_messaging/models.py) does for the
-  emailed sign-in link, and unions its permission into
-  `auth/user#active_account_granted` or `#nonstaff_account_granted`; IAM seals
-  the disclosures it derives from them (`angee.iam.E004`). Start-up refuses an
-  action offered twice or not declared on the composed `auth/user`
-  (`angee.iam.E005`). These actions refuse a protected
-  account: staff, superusers, the actor's own and effective members of
-  `iam/protected:main#member`, except Set password admits another person's protected
-  account for a concrete platform-administrator user. Self
-  still requires Change password; non-person accounts remain refused.
-  A consumer marks an elevated role by unioning it
-  into that permission from its fragment, never by mirroring holders; see
-  [`tests/extcontrib`](../../tests/extcontrib/permissions.extends.zed). It
-  gives its role IAM's own actions the same way. An action another addon
-  contributes is that addon's own permission declaration, which the merge lets
-  no other fragment extend, so no consumer role can be given it yet: the
-  emailed sign-in link is for platform administrators. Generic
-  updates pass `write` and `write__<field>` gates on changed fields only;
-  protected accounts additionally need `administer`. Generic updates do not
-  accept `password`; use `set_user_password` with the observed revision.
-  Its sealed Zed permission intersects `admin->member`, `write` and
-  `write__password`, so the model and projection check one permission. Permission
-  and account kind are checked before password validation or hashing. Extending
-  `administer` never widens this audience. Successful sets log only the verb and
-  actor/target public ids after commit through IAM's logger. Actor-requested
-  creation, Set password and Change password share `User._set_validated_password`,
-  with the user as Django's validator context; trusted bootstrap/resource
-  factories retain their native behavior. **Change password** verifies the actor's current
-  password and keeps only the requesting session's auth hash current; see the
-  [IAM password contract](../../src/angee/iam/README.md#chosen-passwords).
+  the row through `User.lock_for_account_action`. The shared owner checks
+  `auth/user#manage`, the expected revision and `account_action_refusals`, then
+  writes elevated. Projections reuse the same conditions; activity and staff
+  checks use native `readable(field)` expressions and fail closed on redaction.
+  Donors extend `User.account_actions` and `account_action_blockers` through
+  `super()`, as `iam_messaging` does for sign-in links. Business action names
+  are not separate permission names. Start-up checks uniqueness and the declared
+  manage permission. Generic updates retain `write` and `write__<field>` gates;
+  protected accounts additionally require manage. Password changes use the
+  dedicated IAM verbs and password field gate, preserving their validation,
+  expected revision, audit and session behavior.
 - **Read derived facts from their owner.** Native live ORM backing exposes
   user kind/activity, roster roles and selected tools without tuple mirrors.
   Platform administration is an ordinary `angee/role:admin#member` grant to a
@@ -969,35 +922,26 @@ data through REBAC, never a queryset bypass.
   `User.is_superuser` never creates or replaces role membership. Hosts may
   separately opt into the library's native superuser bypass.
   Bulk inserts and updates therefore take effect without a reconciliation
-  command. Human-only proposal evaluation intersects
-  authority with `iam/kind:person#active_member`, including admin authority;
-  ordinary read/share grants and service requesters remain valid.
+  command. Domain eligibility remains with the action owner; the interim
+  policy does not define a separate `iam/kind` role anchor.
 - **Visibility and access are REBAC-native, always.** Put relations and
   permission arms on the model's zed and let the store scope reads; never stand
   authorization up with a Python provider, `visible_to` projection, or queryset
   filter. Scope roles live on the scope definition, and scoped models derive
-  arms from them (`scope->viewer` for read, `scope->editor` for write).
-- **A child listed within readable parents authorizes each parent once.** Declare
-  a contextual action that is exactly one arrow to the parent action the listing
-  reads (`messaging/part#read_inbox = message->read_inbox`), keep direct child
-  grants on `read`, and select the parent population with relation-path predicates
-  from its owner (`MessageInbox.eligible("message__")`), never a second, separately
-  scoped parent subquery. [`contextual_action_holds`](../../src/angee/base/permissions.py)
-  admits the action only while the effective policy proves it: the child action
-  stays exactly the arrow, and every parent purpose read it reaches
-  (`messaging/message#read_inbox`, then `messaging/thread#read_inbox`) is stated as
-  declared ([`purpose_read_holds`](../../src/angee/base/permissions.py)); otherwise
-  the caller keeps `read` inside the scoped parent population, and the inbox reads
-  threads and messages under `read`. A result population whose own rules read the
-  actor's rows (canonical copies, sender scope) stays a scoped subquery.
+  arms from them (`root->read` for read, `root->write` for write).
+- **A child listing checks the child's declared read.** Scope parents and children
+  through native `with_action("read")`. The interim policy has no separate inbox
+  read permission or contextual-read shortcut. Record references remain redacted
+  unless their target is independently readable.
+
 - A `read__<field>`-gated field is never filterable, sortable, groupable, or aggregatable.
   Filter or order on its gate's terms instead: a named filter expression or
   queryset alias built with REBAC's `queryset.readable(field)` is NULL wherever
   the actor lacks the gate, as IAM's `active` filter is. A rule that must filter on a gated column for everyone (pickers offer
   only active people) is a deliberate disclosure: declare it in Zed with a
   filtered constant on the model's own column and a permission that names it,
-  then match by primary key against that permission's rows, as IAM's
-  `active_account` and `UserQuerySet.active_people` do. No bypass, no audit row.
+  then match by primary key against that permission's rows. Account-state
+  eligibility inside an already authorized account action is owned by IAM. No bypass, no audit row.
   Uniqueness and constraint validation compare a row with every row, so
   native `RebacMixin` runs them under a named system context
   once the actor holds the write's access (`create` on the unsaved candidate,
@@ -1148,22 +1092,13 @@ data through REBAC, never a queryset bypass.
   (`relation admin: angee/role // rebac:const=admin`, no tuple or FK) resolving
   membership in `angee/role:admin`. Admin-gate a table-less/synthetic resource
   with a `managed=False` abstract anchor model (passes `rebac.E009`, emits no
-  table) plus that const admin, and keep an `| angee/role:admin#member` arm in
-  `member` or `rebac.W004` fires.
-- **Const-backing is the one canon for tuple-free role reach.** A resource that
-  grants a *named* role (e.g. `storage_admin`, `<consumer>_reviewer`) declares a
-  const-backed relation to the role namespace and arrows through
-  `effective_member`: `relation manager: storage/role // rebac:const=storage_admin`
-  with `permission … = manager->effective_member` (mirror of `admin->member`).
-  A stored, per-resource relationship may instead restrict its allowed subject
-  to a fixed plain role (`relation manager: storage/role:storage_admin`) and
-  arrow through `manager->effective_member`; this retains the tuple. Appending
-  the computed `#effective_member` permission to that allowed subject is invalid.
-  The const *target* role namespace needs its own `definition` + `managed=False`
-  anchor model (like the resource's const admin), because a **non-member** check
-  walks the arrow into `<ns>/role#admin`; without the anchor that const cannot
-  resolve and the evaluator raises instead of returning a clean deny. Bump the
-  package `@rebac_schema_revision` when migrating a def to the const shape.
+  table) plus its declared const-backed access relation.
+- **Const-backing owns tuple-free role reach.** A resource's `admin` relation
+  points to `angee/role:admin`, and `admin->member` follows the authored role.
+  The target definition and tableless anchor must be installed in the declaring
+  addon's dependency closure. Grant roots use their own viewer/commenter/editor/
+  manager relations; the interim policy has no global storage/contact role
+  families. Bump the package revision when a backing changes.
 - **A consumer addon contributes domain relations to another addon's definition
   additively — never by editing the target zed.** The owning addon's
   `permissions.zed` declares the *seam* (for example, the in-repo spaces addon
@@ -1211,9 +1146,8 @@ data through REBAC, never a queryset bypass.
   a read shape beyond that API is verified in both modes in the one cross-storage
   module, [`src/angee/iam/tests/test_iam_permission_hub_graphql.py`](../../src/angee/iam/tests/test_iam_permission_hub_graphql.py),
   by parametrizing `REBAC_LOCAL_BACKEND_STORAGE` over `registry` and `denormalized`.
-- Derive operator/edge token scope from `<ns>/role:<id>#effective_member` (folds
-  in role-hierarchy `includes`), never `roles_of`/`roleRefs` (a direct-grants UX
-  hint that under-grants).
+- Derive operator/edge token scope from the role's declared `member` relation,
+  including its group subjects. `roles_of`/`roleRefs` are direct-grant UX hints.
 - `rebac sync` persists the zed into DB `Schema*` tables, and the system checks
   gate every subcommand on that persisted state. A relation a sync stored that the
   installed apps no longer declare so is judged as the apps declare it, with
@@ -1502,15 +1436,14 @@ exception closes the rows as failed. Tests inherit a boundary from the root
   template exclusion with their caller's scope rather than letting it be
   replaced. The copied rows are the vocabulary the copy was born with: later
   template edits change only later copies.
-- **Ownership:** `owner` has one spelling. A grant root composes `OwnerMixin`,
-  so `owner` is transferable access in a column and `created_by` remains
-  attribution. Its Zed backs `owner` with that column and declares its transfer
-  permission (`angee.E022`); its `write__owner` gate names that permission
-  (`angee.E027`). No other relation is named `owner` (`angee.E045`): attribution
-  used as access is `relation creator: auth/user // rebac:field=created_by`, a
-  domain role keeps its own word (`user`, `organizer`, `salesperson`, `buyer`),
-  and ownership is never a stored tuple. Change it through `transfer_ownership`;
-  bulk release belongs only to an owning verb that already authorized it. See the
+- **Ownership:** a grant root whose policy uses the `owner` column composes
+  `OwnerMixin`. Attribution remains in `created_by`. Its default transfer
+  permission is `manage`, and `write__owner` declares that gate or a stricter
+  platform-admin gate. Multi-table children delegate to the parent that owns
+  the column. Other definitions may bind a named `owner` relation to their own
+  domain field or identity attribute; the native backing check validates it.
+  Change the ownership column through `transfer_ownership`; bulk release belongs
+  only to an owning verb that already authorized it. See the
   [example notes](../../examples/src/example/notes/permissions.zed).
 - **Delegated field gates:** a definition that delegates to a parent re-declares
   the parent's field gates through that relation, as enforced for ownership by
@@ -1524,9 +1457,23 @@ exception closes the rows as failed. Tests inherit a boundary from the root
   Changing the flag affects later inserts only.
 - **Write-once fields:** `ImmutableFieldsMixin` rejects changes to declared
   fields; only an authorized owning verb grants the next save an allowance.
-  The guard runs only in an instance's `save()`: a queryset `update`,
-  `bulk_update` or a `bulk_create` that updates on conflict writes declared
-  fields unchecked.
+  [`PersistenceRulesMixin` and its queryset](../../src/angee/base/models/rules.py)
+  enforce these declarations on instance, direct `save_base`, async, bulk and
+  collector paths. System-written operations require an audited reason;
+  binding keys additionally require their declared move reason. Raw fixture
+  and import writes require an allow-listed loader scope and still obey
+  structural invariants. Native deserialization retains its row locks through
+  the loader's outer transaction, as Django's `loaddata` does. Conflict updates
+  of protected fields must use checked instance saves. Initialize-once homes and root admission must both hold
+  `lock_binding_targets` on the same target through their check and write.
+  Hierarchy paths are derived by the hierarchy owner under its parent and
+  scope locks; callers never supply an independent path.
+- **Unreadable references retain identity only.** Use the shared
+  [`render_reference`](../../src/angee/base/refs.py) and the native REBAC
+  display-row ledger. Readable labels retain their normal rendering. A hidden
+  reference exposes its type and id, never a cached name or a deferred field
+  that a later resolver could load. SQL scalar projections retain NULL for
+  non-text values and paths whose target identity is itself unreadable.
 - **Archive and trash are different facts.** `ArchiveMixin` soft-hides a row
   from default pickers. `TrashMixin` removes it: who, when and an optional reason
   are stamped and restore re-grants nothing. The model's Zed withholds a trashed

@@ -203,7 +203,7 @@ class StatedRecordMixin(LinkedRecordMixin, StatementsMixin):
     """
 
     person_stances_once_stated = True
-    statement_write_permission = "write_statements"
+    statement_write_permission = 'write'
 
     class Meta:
         abstract = True

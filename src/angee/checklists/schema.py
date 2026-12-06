@@ -211,7 +211,7 @@ class ChecklistResultChangeGate(ChangeReadGate):
         if change.action != "delete":
             assert self.resource_type is not None
             resource = ObjectRef(self.resource_type, change.resource_identifier)
-            held = check_field_access(self.active_backend, subject=self.actor, action="target_read", resource=resource)
+            held = check_field_access(self.active_backend, subject=self.actor, action='read', resource=resource)
             if not held.allowed:
                 return None
         change = self._filter_related_records(change)

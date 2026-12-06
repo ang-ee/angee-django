@@ -99,7 +99,7 @@ def test_map_progress_and_item_identity_follow_retained_execution(schema, map_wo
     operator_view = result_data(execute_schema(schema, query, {"id": run.sqid}, user=operator))
     assert operator_view["steprun"] == visible["steprun"]
     assert operator_view["workflowrun_by_pk"] == {
-        "version": None, "step_runs": visible["workflowrun_by_pk"]["step_runs"],
+        "version": {"id": run.version.sqid}, "step_runs": visible["workflowrun_by_pk"]["step_runs"],
     }
     assert result_data(execute_schema(schema, query, {"id": run.sqid}, user=outsider)) == {
         "steprun": [], "workflowrun_by_pk": None,

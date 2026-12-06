@@ -2,11 +2,13 @@
 
 import hashlib
 from datetime import UTC, datetime, timedelta
+from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
 
 from django.apps import apps
+from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core import checks
 from django.core.exceptions import FieldDoesNotExist
@@ -211,10 +213,15 @@ class ClarificationCase(TransactionTestCase):
             self.assertIsNotNone(held.message_post("Further detail").pk)
 
     def test_task_audience_traverses_reverse_source_proposal(self):
-        with system_context(reason="tests.proposals_clarifications.track_task"):
-            track = self.Project.objects.create(title="Response track", owner=None)
+        with TemporaryDirectory() as root, system_context(reason="tests.proposals_clarifications.track_task"):
+            backend = apps.get_model("storage", "Backend").objects.create(
+                slug="local", backend_class="local", backend_config={"root": root, "base_url": "/media/"},
+            )
+            apps.get_model("storage", "Drive").objects.create(
+                backend=backend, slug=settings.ANGEE_STORAGE_DEFAULT_DRIVE, name="Assets", prefix="assets",
+            )
             proposal = self.Proposal.objects.get(round=self.round, responder=self.recipient)
-            self.Proposal.objects.filter(pk=proposal.pk).update(track=track)
+            track = proposal.create_track()
             task = self.Task.objects.create(project=track, title="Track work")
         question = self.ask()
         document = """query Audience($id: String!) {

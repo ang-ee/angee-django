@@ -42,7 +42,6 @@ from rebac import system_context
 from angee.base.fields.state import StateField
 from angee.base.managers import AngeeManager
 from angee.base.models.base import AngeeDataModel, AngeeModel
-from angee.base.models.roles import role_anchor
 
 
 class PeriodReset(models.TextChoices):
@@ -129,6 +128,7 @@ class Sequence(AngeeDataModel, concrete=True):
         abstract = True
         ordering = ("key",)
         rebac_resource_type = "sequence/sequence"
+        rebac_display_fields = ('id',)
 
     def __str__(self) -> str:
         """Return the sequence key for Django displays."""
@@ -234,7 +234,3 @@ class SequenceCounter(AngeeModel, concrete=True):
         return f"{self.sequence_id}:{self.period or '-'}={self.value}"
 
 
-SequenceRole = role_anchor("sequence/role")
-"""The ``sequence/role`` anchor: its const ``admin`` arm resolves a platform admin
-as an effective sequence manager. See :func:`angee.base.models.roles.role_anchor`.
-"""

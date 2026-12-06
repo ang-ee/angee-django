@@ -795,7 +795,7 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
     @staticmethod
     def _readable_attempt(attempt: ExtractionT, actor: Any) -> ExtractionT:
         bound = attempt.with_actor(actor) if actor is not None else None
-        if bound is None or not bound.has_access("read__result"):
+        if bound is None or not bound.has_access('read'):
             raise PermissionDenied("Read access to retained evidence and its target is required.")
         return bound
 

@@ -63,6 +63,7 @@ from angee.base.models.locks import ImmutableFieldsMixin, OptimisticLockMixin
 from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.refs import RecordRefMixin
+from angee.base.models.rules import lock_binding_targets
 from angee.base.models.trash import TrashMixin
 from angee.base.permissions import require_rebac_queryset, user_subject_ref
 from angee.base.prefetch import prefetched, prefetched_objects
@@ -164,8 +165,8 @@ class Channel(Bridge, inherits="integrate.Integration"):
     own backend and overlay.
     """
 
-    rebac_grantable = {"reader": "write", "replier": "write", "annotator": "write"}
-    reply_permission: ClassVar[str] = "reply"
+    rebac_grantable = {}
+    reply_permission: ClassVar[str] = 'comment'
     """The channel permission that admits sending on it.
 
     An answer (``Message.require_reply``) and a new message (``MessageManager.compose``) both decide it.
@@ -496,7 +497,7 @@ class Thread(
 
         return self.member_threads().aggregate(count=models.Sum("message_count"), latest=models.Max("last_message_at"))
 
-    rebac_grantable = {"reader": "share"}
+    rebac_grantable = {'viewer': 'share', 'commenter': 'share', 'editor': 'share', 'manager': 'share'}
 
     class Modality(models.TextChoices):
         """The structural shape of a thread."""
@@ -645,7 +646,7 @@ class Thread(
         the record.
         A host opts back in per model (a chat room): ``host_broadcasts_changes``, stamped
         from :attr:`ThreadedModelMixin.thread_broadcasts_changes` at attachment, streams
-        the thread's changes to its members (who hold ``messaging/thread.reader``) while
+        the thread's changes to its members (who hold ``messaging/thread.viewer``) while
         every non-opted record thread stays silent.
         """
 
@@ -660,21 +661,21 @@ class Thread(
         return user_subject_ref(user=user, user_id=user_id)
 
     def grant_reader(self, *, user: models.Model | None = None, user_id: Any = None) -> None:
-        """Grant an existing user direct ``reader`` access through the declared share surface."""
+        """Grant an existing user direct ``viewer`` access through the declared share surface."""
 
         self._grant_declared_record_access(
             Thread.record_access_permission,
-            "reader",
+            "viewer",
             self._reader_subject(user=user, user_id=user_id),
             origin="messaging.thread.grant_reader",
         )
 
     def revoke_reader(self, *, user: models.Model | None = None, user_id: Any = None) -> None:
-        """Revoke an existing user's direct ``reader`` access (mirror of :meth:`grant_reader`)."""
+        """Revoke an existing user's direct ``viewer`` access (mirror of :meth:`grant_reader`)."""
 
         self._revoke_declared_record_access(
             Thread.record_access_permission,
-            "reader",
+            "viewer",
             self._reader_subject(user=user, user_id=user_id),
             origin="messaging.thread.revoke_reader",
         )
@@ -685,6 +686,8 @@ class ThreadAttachment(HistoryMixin, AuditMixin, RecordRefMixin, AngeeDataModel,
     """Polymorphic edge attaching one chatter thread to one model row."""
 
     history = ChatterHistory(inherit=True)
+    binding_fields = ("thread_id", "content_type_id", "object_id", "role")
+    binding_move_reasons = ("merge",)
     merge_policy = MergePolicy.MOVE
     on_target_delete = models.CASCADE
     merge_identity = (("thread", "content_type", "object_id", "role"),)
@@ -800,6 +803,16 @@ class FileSourceThreads(Composable, extends="storage.File"):
 
     class Meta:
         abstract = True
+
+    def validate_persistence(
+        self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
+    ) -> None:
+        """A file retained by message content cannot acquire a personal owner."""
+
+        super().validate_persistence(previous, fields=fields, reason=reason)
+        parts = apps.get_model("messaging", "Part").system_queryset()
+        if self.owner_id is not None and self.pk is not None and parts.filter(file_id=self.pk).exists():
+            raise ValidationError({"owner": "Message files must be ownerless."})
 
 
 class ThreadFollower(AuditMixin, HistoryMixin, AngeeDataModel, concrete=True):
@@ -1093,7 +1106,7 @@ class Message(
     """Authorized notification context set by the notification read owner."""
 
     resource_class = MessageResource
-    rebac_grantable = {"reader": "write"}
+    rebac_grantable = {}
     class Direction(models.TextChoices):
         """Whether a message came in, went out, or is internal."""
 
@@ -1208,6 +1221,9 @@ class Message(
     delivery_superseded = models.BooleanField(default=False, editable=False)
     """A retained message whose previous attempt may reconcile but cannot send again."""
     immutable_fields = ("delivery_admission_kind", "delivery_admission", "original_author_id")
+    system_fields = ("original_author_id",)
+    system_field_reasons = {"original_author_id": (ORIGINAL_AUTHOR_WRITE_REASON,)}
+    immutable_write_reasons = system_field_reasons
     delivery_claim = models.UUIDField(null=True, blank=True, editable=False)
     """Committed effect marker and settlement fence for the current provider attempt."""
     delivery_started_at = models.DateTimeField(null=True, blank=True, editable=False)
@@ -1228,25 +1244,18 @@ class Message(
     unscoped_objects = MessageUnscopedManager()
 
     def save(self, *args: Any, **kwargs: Any) -> None:
-        if current_sudo_reason() != ORIGINAL_AUTHOR_WRITE_REASON:
-            fields = kwargs.get("update_fields")
-            if fields is not None:
-                fields = frozenset(fields)
-                kwargs["update_fields"] = fields
-            if (
-                (self._state.adding and self.original_author_id is not None)
-                or "original_author_id" in self._allowed_immutable_fields
-                or (fields is not None and {"original_author", "original_author_id"}.intersection(fields))
-            ):
-                raise PermissionDenied("Original author proof is recorded by native Messaging writes.")
-            if not self._state.adding and fields is None:
-                # Preserve Django's deferred-field behavior without including a
-                # stale proof value when another transaction has invalidated it.
-                kwargs["update_fields"] = {
-                    field.attname for field in self._meta.concrete_fields
-                    if not field.primary_key and not field.generated and field.attname in self.__dict__
-                    and field.attname != "original_author_id"
-                }
+        if (
+            current_sudo_reason() != ORIGINAL_AUTHOR_WRITE_REASON
+            and not self._state.adding and kwargs.get("update_fields") is None
+            and "original_author_id" not in self._allowed_immutable_fields
+        ):
+            # A full edit must not reassert a cached proof invalidated by another
+            # transaction. Explicit proof writes go through the shared rules.
+            kwargs["update_fields"] = {
+                field.attname for field in self._meta.concrete_fields
+                if not field.primary_key and not field.generated and field.attname in self.__dict__
+                and field.attname != "original_author_id"
+            }
         super().save(*args, **kwargs)
 
     def _record_original_author(self, author_id: Any) -> None:
@@ -1374,7 +1383,7 @@ class Message(
             return True
         return bool(self.local_fact("delivery_conflict"))
 
-    delivery_action_permission: ClassVar[str] = "send_held"
+    delivery_action_permission: ClassVar[str] = 'write'
 
     def delivery_actions(self, permissions: Collection[str]) -> list[str]:
         """Delivery recovery verbs admitted by the held permission and retained envelope."""
@@ -2253,6 +2262,20 @@ class Part(AuditMixin, AngeeDataModel, concrete=True):
     forwarded bills arrive); inline images are ``disposition=inline`` + ``cid``.
     """
 
+    system_written = ('create', 'update', 'delete')
+
+    def validate_persistence(
+        self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
+    ) -> None:
+        """Check the file under the same lock used when changing its owner."""
+
+        super().validate_persistence(previous, fields=fields, reason=reason)
+        if self.file_id is not None:
+            file_model = self._meta.get_field("file").related_model
+            with lock_binding_targets([file_model(pk=self.file_id)], using=self._state.db) as locked:
+                if locked[0].owner_id is not None:
+                    raise ValidationError({"file": "Message files must be ownerless."})
+
     class Disposition(models.TextChoices):
         """How a part is presented."""
 
@@ -2380,6 +2403,8 @@ class MessageEdge(AuditMixin, AngeeDataModel, concrete=True):
     direction indexes back the bulk BFS.
     """
 
+    system_written = ('create', 'update', 'delete')
+
     class EdgeKind(models.TextChoices):
         """The type of cross-message relation.
 
@@ -2467,6 +2492,8 @@ class Recipient(AuditMixin, AngeeDataModel, concrete=True):
     the handle, so a system mail to two addresses merged into one handle lists that
     handle twice in its role, a row for each address.
     """
+
+    system_written = ('create', 'update', 'delete')
 
     merge_policies: ClassVar[Mapping[str, Any]] = {"handle": MergePolicy.KEEP}
 

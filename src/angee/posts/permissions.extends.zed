@@ -1,0 +1,14 @@
+// @rebac_package: posts
+// @rebac_schema_revision: 1
+use typechecking
+
+definition posts/post_metrics {
+    relation root__integrate_integration: integrate/integration // rebac:field=root
+
+    permission comment = root__integrate_integration->comment
+    permission create = root__integrate_integration->manage
+    permission delete = root__integrate_integration->manage
+    permission manage = root__integrate_integration->manage
+    permission read = root__integrate_integration->read
+    permission write = root__integrate_integration->write
+}

@@ -16,49 +16,17 @@ from django.utils.log import AdminEmailHandler
 from angee.base.checks import check_sealed_permissions
 from angee.messaging.constants import SYSTEM_MAILER_BACKEND, TRANSPORT_MAILER_ALIAS
 
-DERIVED_READS = {"messaging/thread": ("read", "read_inbox"), "messaging/message": ("read", "read_inbox")}
-"""The reads messaging derives from its extension points, which fragments never extend.
+SEALED = {"messaging/thread": ("share", "delete")}
+"""Sharing and deletion remain derived from the thread's management permission.
 
-Fragments widen ``messaging/thread#read_granted`` with grants that hold for any
-conversation, which both reads take, and ``messaging/thread#chatter_read`` with a
-record's read of its own chatter, which only ``read`` takes; message grants go to
-``messaging/message#read_granted``. An arm unioned straight into a derived read
-reaches one of the two reads and not the other: the inbox would drop a grant
-generic reads keep, or keep one they refuse.
-"""
-
-SEALED = {
-    "messaging/channel": ("read", "reply", "write", "annotate", "delete"),
-    "messaging/thread": ("share", "delete", "annotate"),
-    "messaging/message": ("write", "delete", "annotate"),
-}
-"""The permissions kept closed to other addons' fragments: each applies the system channel's seal or ``& read``.
-
-The composer appends a fragment's arm outside the owner's expression, so an arm on
-one of these would escape its subtraction of ``sealed`` or its intersection with
-``read`` and reach system mail. On the system channel (backend ``system``) the
-channel's permissions admit administrators alone; a system thread's ``share`` and a
-system message's ``write`` admit nobody, so no verb grants on either; their deletes
-keep the administrator arm; each ``annotate`` is its grant ``& read``. Fragments
-widen ``integrate/integration#read`` and ``#write`` instead, which the channel's
-seal subtracts.
-
-The thread's ``write`` is the known open one: fragments extend it, so it is not
-sealed here, and their arms, composed in after its subtraction, hold on a system
-thread that carries what they key on. A thread's ``read_granted`` and
-``chatter_read`` are not sealed on system threads either, so widening them reaches
-system mail as well (messaging's README, System mail).
+Home and root fragments extend the closed ladder directly. Inbox selection and
+row state belong to their querysets, rather than separate permission names.
 """
 
 check_messaging_seals = partial(
-    check_sealed_permissions, "messaging", {
-        resource_type: (*DERIVED_READS.get(resource_type, ()), *SEALED.get(resource_type, ()))
-        for resource_type in sorted({*DERIVED_READS, *SEALED})
-    }, "messaging.E003",
-    "Union the fragment's arm into an extension point the sealed expression composes, "
-    "or grant the need through the fragment's own record's read.",
+    check_sealed_permissions, "messaging", SEALED, "messaging.E003",
+    "Extend the thread's home ladder; sharing and deletion derive from manage.",
 )
-"""``messaging.E003``: the derived thread and message reads, and the permissions the system channel's seal guards."""
 
 
 def check_transport_mailer(

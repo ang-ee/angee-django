@@ -17,6 +17,7 @@ from rebac.watch import KEY_CHUNK
 from rebac.watch import by_key as native_by_key
 
 from angee.base.models.identity import instance_from_public_id
+from angee.base.models.rules import PersistenceRulesQuerySet
 from angee.base.pagination import KeysetOrder, KeysetPage, keyset_signer
 
 _ModelT = TypeVar("_ModelT", bound=models.Model)
@@ -268,7 +269,7 @@ class MergeableQuerySet(CanonicalQuerySet[_ModelT]):
         return self.order_by().values(survivor=self.survivor_id())
 
 
-class AngeeQuerySetMixin(CanonicalQuerySet[_ModelT]):
+class AngeeQuerySetMixin(PersistenceRulesQuerySet[_ModelT], CanonicalQuerySet[_ModelT]):
     """Shared native lookup and locking, preserving each manager's policy.
 
     Every Angee queryset composes it. An owner that has already validated a

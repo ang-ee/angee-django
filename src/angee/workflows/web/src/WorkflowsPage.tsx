@@ -11,7 +11,7 @@ import { TriggersList } from "./TriggersPage";
 export function WorkflowsPage() {
   const t = useWorkflowsT();
   return <ResourceList resource={WORKFLOW_MODEL} hideCreate placement="inline" routed defaultRecordTab={WORKFLOW_STUDIO_TAB_ID} recordTabs={[
-    { id: WORKFLOW_STUDIO_TAB_ID, label: t("studio.title"), visibleWhen: (record) => holdsPermission(record, "monitor"),
+    { id: WORKFLOW_STUDIO_TAB_ID, label: t("studio.title"), visibleWhen: (record) => holdsPermission(record, "read"),
       presentation: "full-bleed", keepMounted: true, render: ({ recordId, active }) => <WorkflowStudio recordId={recordId} active={active} /> },
     { id: "versions", label: t("catalogue.versions"), render: ({ recordId }) =>
       <List resource={WORKFLOW_VERSION_MODEL} scope="local" presentation="embedded"

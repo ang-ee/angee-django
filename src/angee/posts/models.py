@@ -29,6 +29,9 @@ from math import isfinite
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from django.apps import apps
+from django.conf import settings
+from django.contrib.contenttypes.fields import GenericForeignKey
+from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
 from django.db import connection, models, transaction
 from django.db.models.expressions import RawSQL
@@ -176,6 +179,12 @@ class FeedFollow(AuditMixin, HistoryMixin, AngeeDataModel, concrete=True):
 
     sqid_prefix = "ffl_"
 
+    user = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, default=None, db_default=None,
+        on_delete=models.CASCADE, related_name="feed_follows", editable=False,
+    )
+    """The account owning this private subscription."""
+
     feed = models.ForeignKey(
         "posts.Feed",
         on_delete=models.CASCADE,
@@ -241,7 +250,19 @@ class PostMetrics(AuditMixin, AngeeDataModel, concrete=True):
     platform snapshot (no ``F()`` delta), so the feed sync is the single writer.
     """
 
+    system_written = ('create', 'update', 'delete')
+
     sqid_prefix = "pmx_"
+
+    root_content_type = models.ForeignKey(
+        ContentType, null=True, blank=True, default=None, db_default=None,
+        on_delete=models.PROTECT, related_name="+", editable=False,
+    )
+    root_object_id = models.PositiveBigIntegerField(
+        null=True, blank=True, default=None, db_default=None, editable=False,
+    )
+    root = GenericForeignKey("root_content_type", "root_object_id")
+    """Canonical record binding used by the interim permission ladder."""
 
     message = models.OneToOneField(
         "messaging.Message",
@@ -279,6 +300,8 @@ class Quota(AuditMixin, AngeeDataModel, concrete=True):
     ledger and refuses when the budget is insufficient. Enforcement is cooperative —
     the backend must ask before it spends.
     """
+
+    system_written = ('create', 'update', 'delete')
 
     sqid_prefix = "qta_"
 

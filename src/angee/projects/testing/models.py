@@ -47,7 +47,7 @@ class Task(TaskPortfolio, TaskWork, TaskProposalAccess, AbstractTask):
 
     sqid_prefix = "tpt_"
     immutable_fields = AbstractTask.immutable_fields
-    rebac_grantable = {**AbstractTask.rebac_grantable, **TaskProposalAccess.rebac_grantable}
+    rebac_grantable = AbstractTask.rebac_grantable
 
     project = models.ForeignKey(
         "projects.Project",

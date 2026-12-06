@@ -87,7 +87,7 @@ class _AgentACPConsumer(AsyncWebsocketConsumer):
             agent = instance_from_public_id(
                 model,
                 self.scope["url_route"]["kwargs"]["agent"],
-                queryset=model.objects.with_actor(user).with_action("connect"),
+                queryset=model.objects.with_actor(user).with_action('comment'),
             )
             if agent is None or not agent.runs_in_process:
                 return None

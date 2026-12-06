@@ -130,7 +130,7 @@ class ChecklistRunSubject:
             ).prefetch_related("assignees")
         }
         answerable = set(
-            questions.with_action("act").open().filter(pk__in=readable).values_list("pk", flat=True),
+            questions.with_action("write").open().filter(pk__in=readable).values_list("pk", flat=True),
         ) if readable else set()
         for pk, keys in asked.items():
             for key, decision_id in keys.items():

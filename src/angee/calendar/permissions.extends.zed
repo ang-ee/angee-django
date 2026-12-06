@@ -1,34 +1,111 @@
-// Calendar-owned record arms contributed to upstream edge definitions.
 // @rebac_package: calendar
-// @rebac_schema_revision: 2
+// @rebac_schema_revision: 3
+use typechecking
 
-// An event's readers read its attendees' addresses, through the attendee edge,
-// as a thread's readers read its followers.
-definition parties/handle {
-    relation calendar_event: calendar/event // rebac:field=event_attendees__event
+definition messaging/message {
+    relation root__calendar_event: calendar/event // rebac:field=root
 
-    permission read_granted = calendar_event->read
+    permission comment = root__calendar_event->comment
+    permission create = root__calendar_event->comment
+    permission delete = root__calendar_event->write
+    permission manage = root__calendar_event->manage
+    permission read = root__calendar_event->read
+    permission write = root__calendar_event->write
 }
 
-// An event retains source conversations under its writers: the thread
-// attachment edge reaches the event through its GenericForeignKey.
-definition messaging/thread_attachment {
-    relation event: calendar/event // rebac:field=target
+definition messaging/message_edge {
+    relation root__calendar_event: calendar/event // rebac:field=root
 
-    permission target_write = event->write
+    permission comment = root__calendar_event->comment
+    permission create = root__calendar_event->manage
+    permission delete = root__calendar_event->manage
+    permission manage = root__calendar_event->manage
+    permission read = root__calendar_event->read
+    permission write = root__calendar_event->write
 }
 
-// An event's own chatter is read by the event's readers.
+definition messaging/part {
+    relation root__calendar_event: calendar/event // rebac:field=root
+
+    permission comment = root__calendar_event->comment
+    permission create = root__calendar_event->manage
+    permission delete = root__calendar_event->manage
+    permission manage = root__calendar_event->manage
+    permission read = root__calendar_event->read
+    permission write = root__calendar_event->write
+}
+
+definition messaging/reaction {
+    relation root__calendar_event: calendar/event // rebac:field=root
+
+    permission comment = root__calendar_event->comment
+    permission create = root__calendar_event->comment
+    permission delete = root__calendar_event->write
+    permission manage = root__calendar_event->manage
+    permission read = root__calendar_event->read
+    permission write = root__calendar_event->write
+}
+
+definition messaging/recipient {
+    relation root__calendar_event: calendar/event // rebac:field=root
+
+    permission comment = root__calendar_event->comment
+    permission create = root__calendar_event->manage
+    permission delete = root__calendar_event->manage
+    permission manage = root__calendar_event->manage
+    permission read = root__calendar_event->read
+    permission write = root__calendar_event->write
+}
+
 definition messaging/thread {
-    relation record_event: calendar/event // rebac:field={"path":"attachments__calendar_calendarevent","filters":{"attachments__role":"chatter"}}
+    relation home__calendar_event: calendar/event // rebac:field=home
 
-    permission chatter_read = record_event->read
+    permission comment = home__calendar_event->comment
+    permission create = home__calendar_event->comment
+    permission manage = home__calendar_event->manage
+    permission read = home__calendar_event->read
+    permission write = home__calendar_event->write
 }
 
-// An event's tags are read and set by the event's readers and writers.
-definition tags/tag_assignment {
-    relation event: calendar/event // rebac:field=target
+definition messaging/thread_attachment {
+    relation root__calendar_event: calendar/event // rebac:field=root
 
-    permission target_read = event->read
-    permission target_write = event->write
+    permission comment = root__calendar_event->comment
+    permission create = root__calendar_event->write
+    permission delete = root__calendar_event->write
+    permission manage = root__calendar_event->manage
+    permission read = root__calendar_event->read
+    permission write = root__calendar_event->write
+}
+
+definition messaging/thread_follower {
+    relation root__calendar_event: calendar/event // rebac:field=root
+
+    permission comment = root__calendar_event->comment
+    permission create = root__calendar_event->comment
+    permission delete = root__calendar_event->write
+    permission manage = root__calendar_event->manage
+    permission read = root__calendar_event->read
+    permission write = root__calendar_event->write
+}
+
+definition storage/file {
+    relation home__calendar_event: calendar/event // rebac:field=home
+
+    permission comment = home__calendar_event->comment
+    permission create = home__calendar_event->write
+    permission manage = home__calendar_event->manage
+    permission read = home__calendar_event->read
+    permission write = home__calendar_event->write
+}
+
+definition tags/tag_assignment {
+    relation root__calendar_event: calendar/event // rebac:field=root
+
+    permission comment = root__calendar_event->comment
+    permission create = root__calendar_event->write
+    permission delete = root__calendar_event->write
+    permission manage = root__calendar_event->manage
+    permission read = root__calendar_event->read
+    permission write = root__calendar_event->write
 }

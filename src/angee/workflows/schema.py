@@ -118,7 +118,7 @@ class WorkflowType(AngeeNode):
     name: auto
     description: auto
     subject_model: auto
-    permissions = permissions_field(("monitor", "write", "start"))
+    permissions = permissions_field(('read', "write", 'comment'))
     draft: JSON | None
     draft_revision: int | None
     layout: JSON | None
@@ -602,7 +602,7 @@ _WORKFLOW_RESOURCE = hasura_model_resource(
     update=False,
     delete=False,
     filter_expressions={
-        "can_start": partial(permission_expression, name="start"),
+        "can_start": partial(permission_expression, name="comment"),
         "is_published": IsNull(F("published_id"), False),
     },
 )
@@ -783,7 +783,7 @@ class WorkflowActionMutation:
         input: JSON, request_key: str,
     ) -> ActionResult:
         """Admit or replay a manual run through the start and record read scopes."""
-        workflow = authorized_permission_target(info, Workflow, workflow_id, "start")
+        workflow = authorized_permission_target(info, Workflow, workflow_id, 'comment')
         record = authorized_permission_target(info, apps.get_model(subject.model), subject.id, "read")
         run = WorkflowRun.objects.start(
             workflow, actor=get_current_user(info), subject=record, input=input, request_key=request_key,
@@ -925,7 +925,7 @@ class WorkflowStudioQuery:
     @strawberry.field
     def workflow_step_choices(self, info: strawberry.Info, id: PublicID) -> list[WorkflowStepChoice]:
         """Offer registered steps, including internal metadata for retained nodes."""
-        authorized_permission_target(info, Workflow, id, "monitor")
+        authorized_permission_target(info, Workflow, id, 'read')
         return [WorkflowStepChoice.from_step(step) for step in resolve_all_impl_classes(Step)]
 
     @strawberry.field
@@ -936,7 +936,7 @@ class WorkflowStudioQuery:
         configurations: list[WorkflowStepConfiguration],
     ) -> list[WorkflowConfiguredOutcomes]:
         """Project each unfinished node through actor-scoped resolution and its owner."""
-        authorized_permission_target(info, Workflow, id, "monitor")
+        authorized_permission_target(info, Workflow, id, 'read')
         return [
             WorkflowConfiguredOutcomes(
                 node=node,

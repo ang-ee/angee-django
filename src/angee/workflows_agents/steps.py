@@ -179,9 +179,9 @@ class StartConversation(Step[ConversationInput, ConversationOutput, StartConvers
             raise ValidationError("A conversation requires a workflow subject.")
         context = record_view_context(subject)
         prompt = render_prompt(ctx.config.prompt_template, context=context, data=ctx.input.data)
-        agent = ctx.load(apps.get_model("agents", "Agent"), ctx.config.agent, permission="call")
+        agent = ctx.load(apps.get_model("agents", "Agent"), ctx.config.agent, permission='comment')
         ctx.run.version.require_publisher_access((
-            TriggerGrantTarget(to_object_ref(agent), "caller", grant_permission="call"),
+            TriggerGrantTarget(to_object_ref(agent), "commenter", grant_permission='comment'),
         ))
         retained = ConversationState.model_validate(ctx.state) if ctx.state else None
         ungrounded: str | None = None
@@ -204,7 +204,7 @@ class StartConversation(Step[ConversationInput, ConversationOutput, StartConvers
                 session = sessions.objects.start(agent, user=ctx.run.run_as, context=context, actor=ctx.actor)
                 ctx.record(session, "Conversation", operation="created")
             else:
-                session = ctx.load(sessions, ctx.input.session, permission="post", lock=True)
+                session = ctx.load(sessions, ctx.input.session, permission='comment', lock=True)
                 if not session.matches_context(agent=agent, context=context, actor=ctx.actor):
                     raise ValidationError("The conversation belongs to a different agent or subject.")
                 ctx.record(session, "Conversation")
@@ -346,9 +346,9 @@ class AgentCall(Step[PromptInput, Any, AgentCallConfig]):
         if subject is None:
             raise ValidationError("An agent call requires a workflow subject.")
         prompt = render_prompt(ctx.config.prompt_template, context=record_view_context(subject), data=ctx.input.data)
-        agent = ctx.load(apps.get_model("agents", "Agent"), ctx.config.agent, permission="call")
+        agent = ctx.load(apps.get_model("agents", "Agent"), ctx.config.agent, permission='comment')
         ctx.run.version.require_publisher_access((
-            TriggerGrantTarget(to_object_ref(agent), "caller", grant_permission="call"),
+            TriggerGrantTarget(to_object_ref(agent), "commenter", grant_permission='comment'),
         ))
         if blocker := agent.chat_blocker():
             return self.fallback(ctx, blocker)

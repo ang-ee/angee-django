@@ -123,7 +123,7 @@ class CalendarType(AngeeNode):
     updated_at: auto
     party: PartyType | None = actor_scoped_to_one("party")
     owner: UserType | None = actor_scoped_to_one("owner")
-    permissions = permissions_field(("write", "share", "delete", "transfer"))
+    permissions = permissions_field(("write", "share", "delete", 'manage'))
 
 
 @strawberry_django.type(CalendarEvent)
@@ -219,7 +219,7 @@ class FreeBusyChangeReadGate(ChangeReadGate):
         if event is not None or not self.resource_type:
             return event
         resource = change.read_resource or ObjectRef(self.resource_type, change.resource_identifier)
-        busy = check_field_access(self.active_backend, subject=self.actor, action="see_busy", resource=resource)
+        busy = check_field_access(self.active_backend, subject=self.actor, action='read', resource=resource)
         if not busy.allowed:
             return None
         # A free event is no busy time, so free/busy viewers hear of it no more than the occurrence read shows it;

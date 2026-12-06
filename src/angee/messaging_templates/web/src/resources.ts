@@ -16,12 +16,8 @@ export const BRAND_KIT_RELATION = {
 /** The library page's route; its record route is `<name>.record`. */
 export const MESSAGE_TEMPLATES_ROUTE = "messaging_templates.message-templates";
 
-/**
- * Who gets the Settings entry: whoever may preview message templates, an
- * administrator's tool. `create` is not decided at type level (it subtracts the
- * shipped rows), so no session would hold it.
- */
-export const MESSAGE_TEMPLATES_PRESENCE = `${MESSAGE_TEMPLATE_MODEL}#preview`;
+/** The Settings entry follows the template's closed read permission. */
+export const MESSAGE_TEMPLATES_PRESENCE = `${MESSAGE_TEMPLATE_MODEL}#read`;
 
 /**
  * The library's shipped views, on the row facts the resource filters by: the

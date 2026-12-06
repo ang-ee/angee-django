@@ -627,6 +627,7 @@ class Addon(AngeeModel, concrete=True):
         )
         ordering = ("name",)
         rebac_resource_type = "platform/addon"
+        rebac_display_fields = ('id',)
 
     def __str__(self) -> str:
         """Return the addon name for Django displays."""
@@ -670,3 +671,4 @@ class PlatformExplorer(AngeeModel, concrete=True):
         abstract = True
         managed = False
         rebac_resource_type = "platform/explorer"
+        rebac_display_fields = ('id',)

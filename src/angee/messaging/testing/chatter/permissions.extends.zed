@@ -1,18 +1,24 @@
-// Additive permissions for the test chatter record.
 // @rebac_package: chatterdemo
-// @rebac_schema_revision: 1
+// @rebac_schema_revision: 2
+use typechecking
 
-// The record owns its read gate; source evidence never grants conversation read.
-// The record lends its chatter thread read, which the inbox never lists.
 definition messaging/thread {
-    relation chatter_record: chatterdemo/doc // rebac:field={"path":"attachments__chatterdemo_chatterdoc","filters":{"attachments__role":"chatter"}}
+    relation home__chatterdemo_doc: chatterdemo/doc // rebac:field=home
 
-    permission chatter_read = chatter_record->read
+    permission comment = home__chatterdemo_doc->comment
+    permission create = home__chatterdemo_doc->comment
+    permission manage = home__chatterdemo_doc->manage
+    permission read = home__chatterdemo_doc->read
+    permission write = home__chatterdemo_doc->write
 }
 
-// The chatter demo record retains source conversations under its writers.
 definition messaging/thread_attachment {
-    relation chatter_doc: chatterdemo/doc // rebac:field=target
+    relation root__chatterdemo_doc: chatterdemo/doc // rebac:field=root
 
-    permission target_write = chatter_doc->write
+    permission comment = root__chatterdemo_doc->comment
+    permission create = root__chatterdemo_doc->write
+    permission delete = root__chatterdemo_doc->write
+    permission manage = root__chatterdemo_doc->manage
+    permission read = root__chatterdemo_doc->read
+    permission write = root__chatterdemo_doc->write
 }

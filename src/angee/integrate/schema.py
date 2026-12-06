@@ -285,12 +285,12 @@ class CredentialType(AngeeNode):
 
         return cast(list[str], cast(Any, self).editable_fields)
 
-    @strawberry_django.field(only=["kind"], extensions=[PermissionsExtension(("replace_secret",))])
+    @strawberry_django.field(only=["kind"], extensions=[PermissionsExtension(('manage',))])
     def replacement_fields(self) -> list[str]:
         """Project replacement inputs only to an admitted actor, without reading material."""
 
-        allowed = held_permissions(cast(Any, self), ("replace_secret",))
-        return cast(list[str], cast(Any, self).replacement_fields) if "replace_secret" in allowed else []
+        allowed = held_permissions(cast(Any, self), ('manage',))
+        return cast(list[str], cast(Any, self).replacement_fields) if "manage" in allowed else []
 
     @strawberry_django.field(only=["oauth_client"])
     def oauth_client(self) -> CredentialOAuthClientType | None:
@@ -1088,7 +1088,7 @@ class IntegrateCredentialMutation:
     ) -> ActionResult:
         """Replace a non-OAuth credential's material without disclosing it or changing its bindings."""
 
-        credential = authorized_permission_target(info, Credential, id, "replace_secret")
+        credential = authorized_permission_target(info, Credential, id, 'manage')
         credential.replace_secret(_credential_material(data, kind=credential.kind), confirmed=confirmed)
         return ActionResult(ok=True, message="Credential secret replaced.")
 
@@ -1263,7 +1263,7 @@ class IntegrationConnectionMixin:
             "discovery_generation",
             "discovery_completed_at",
         ],
-        extensions=[PermissionsExtension(("resume",), model=Integration)],
+        extensions=[PermissionsExtension(('write',), model=Integration)],
         prefetch_related=[_connection_credential],
     )
     def can_resume(self) -> bool:
@@ -1280,7 +1280,7 @@ class IntegrationConnectionMixin:
             "discovery_generation",
             "discovery_completed_at",
         ],
-        extensions=[PermissionsExtension(("retry_discovery",), model=Integration)],
+        extensions=[PermissionsExtension(('write',), model=Integration)],
         prefetch_related=[_connection_credential],
     )
     def can_retry_discovery(self) -> bool:
@@ -2042,7 +2042,7 @@ class IntegrationActionMutation:
     def retry_discovery(self, info: strawberry.Info, id: PublicID) -> ActionResult:
         """Retry discovery through the integration's bounded handshake owner."""
 
-        integration = authorized_action_target(info, Integration, id, "retry_discovery")
+        integration = authorized_action_target(info, Integration, id, 'write')
         integration.retry_discovery()
         return ActionResult(ok=True, message="Connection discovery requested.")
 

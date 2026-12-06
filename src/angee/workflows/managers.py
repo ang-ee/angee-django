@@ -896,7 +896,7 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
         then readies the node and every other row that runs again.
         """
 
-        actor = workflow.require_access("start", actor)
+        actor = workflow.require_access('comment', actor)
         if actor is None:
             raise PermissionDenied("A run requires an actor.")
         if from_node is not None and reprocess_of is None:

@@ -83,7 +83,6 @@ VISIBLE_PEOPLE_MAX_LIMIT = 100
 VIEWABLE_PEOPLE_MAX_LIMIT = 25
 """Maximum preview results after SQL admission."""
 
-IAMKind = role_anchor("iam/kind", name="IAMKind")
 IAMProtected = role_anchor("iam/protected", name="IAMProtected")
 
 PROTECTED_ACCOUNT_MESSAGE = "This account is protected: it is your own, staff, a superuser, or holds an elevated role."
@@ -301,24 +300,21 @@ class UserQuerySet[UserT: User](_AudienceWritesQuerySet[UserT], AngeeQuerySet[Us
     def active_people(self) -> Self:
         """Return active human user rows.
 
-        Activity is a restricted field (``read__is_active``), yet pickers and
-        preview offer only active people: a deliberate disclosure IAM's Zed
-        declares (``active_account``). An inactive account is absent; its state
-        is never shown. See :meth:`inactive_condition`.
+        Activity is a restricted field (``read__is_active``). Pickers offer
+        only accounts whose readable activity value is true.
         """
 
         actor, unscoped = self.effective_actor()
         return self.people().exclude(self.inactive_condition(None if unscoped else actor))
 
     def inactive_condition(self, actor: Any = None) -> Q:
-        """Match inactive accounts as IAM's Zed discloses them to ``actor`` (``active_account``).
-
-        Without an actor (a system caller) the column decides directly.
-        """
+        """Match inactive or undisclosed accounts; system callers use the column."""
 
         if actor is None:
             return Q(is_active=False)
-        return ~Q(pk__in=self.model._default_manager.with_actor(actor).with_action("active_account").values("pk"))
+        accounts = self.model._default_manager.with_actor(actor)
+        active = accounts.alias(_iam_active=accounts.readable("is_active")).filter(_iam_active=True)
+        return ~Q(pk__in=active.values("pk"))
 
     def search_users(self, search: str) -> Self:
         """Filter users by the fields exposed by IAM identity pickers.
@@ -370,17 +366,16 @@ class UserQuerySet[UserT: User](_AudienceWritesQuerySet[UserT], AngeeQuerySet[Us
         own account is protected from that actor. Generic updates and Set password
         admit administrators (Set password still refuses self); the other account
         actions and view-as refuse every protected account. Staff is
-        a restricted field (``read__is_staff``): within the reach of preview,
-        updates and the account actions, IAM's Zed tells ``actor`` which accounts are
-        not staff (``nonstaff_account``), and every other account counts as
-        protected, so the rule fails closed. A system caller (no actor) reads the
-        column directly.
+        a restricted field (``read__is_staff``): an actor must read a false
+        staff value before an account can be unprotected. A system caller
+        reads the column directly.
         """
 
         if actor is None:
             condition = Q(is_staff=True)
         else:
-            nonstaff = self.model._default_manager.with_actor(actor).with_action("nonstaff_account")
+            accounts = self.model._default_manager.with_actor(actor)
+            nonstaff = accounts.alias(_iam_staff=accounts.readable("is_staff")).filter(_iam_staff=False)
             condition = ~Q(pk__in=nonstaff.values("pk"))
         condition |= Q(is_superuser=True)
         holders = protected_account_holders()
@@ -415,28 +410,20 @@ class UserQuerySet[UserT: User](_AudienceWritesQuerySet[UserT], AngeeQuerySet[Us
         return self.active_people().unprotected(actor)
 
     def directory(self, actor: Any) -> Self:
-        """Return the accounts ``actor`` lists in the people directory, scoped by ``auth/user#list``.
+        """Return accounts through the closed ``auth/user#read`` permission."""
 
-        People managers list every account; anyone else lists nobody.
-        """
-
-        return cast(Self, self.with_actor(actor).with_action("list"))
+        return cast(Self, self.with_actor(actor).with_action('read'))
 
     def colleagues(self, actor: Any) -> Self:
-        """Return the accounts ``actor`` is offered in pickers, scoped by ``auth/user#colleague``.
+        """Offer accounts the actor can read; picker eligibility remains separate."""
 
-        People managers are offered every account; anyone else their own and
-        the arms identity owners contribute, such as the active people whose
-        identity they read through records.
-        """
-
-        return cast(Self, self.with_actor(actor).with_action("colleague"))
+        return cast(Self, self.with_actor(actor).with_action('read'))
 
     def view_as_queryset(self, actor: Any) -> Self:
         """The single admission scope used by the picker and header lookup."""
 
         subject = to_subject_ref(actor)
-        return cast(Self, self.with_actor(subject).with_action("view_as")).preview_candidates(subject)
+        return cast(Self, self.with_actor(subject).with_action('manage')).preview_candidates(subject)
 
     def without_direct_roles(self, grant_rows: Any, role_resource_types: set[str]) -> Self:
         """Return users without direct role memberships in the installed schema."""
@@ -938,6 +925,7 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
         abstract = True
         swappable = "AUTH_USER_MODEL"
         rebac_resource_type = "auth/user"
+        rebac_display_fields = ('id',)
         constraints = [
             models.UniqueConstraint(
                 fields=["email"],
@@ -983,7 +971,7 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
                 raise PermissionDenied("Only a platform administrator may change account audience.")
             if (
                 previous is not None and self.protected_against(actor)
-                and not copy(self).with_actor(actor).has_access("administer")
+                and not copy(self).with_actor(actor).has_access('manage')
             ):
                 raise ValidationError(PROTECTED_ACCOUNT_MESSAGE)
         if value == UserAudience.GUEST and self.pk is not None:
@@ -1097,7 +1085,7 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
         own = cls.objects.own_account_condition(actor)
         annotations: dict[str, models.expressions.BaseExpression] = {}
         for action in cls.account_actions():
-            rows = cls.objects.with_actor(actor).with_action(action).scoped_for_aggregate()
+            rows = cls.objects.with_actor(actor).with_action("manage").scoped_for_aggregate()
             for condition, _error in account_action_refusals(cls, action, protection, inactive, own, system=False):
                 rows = rows.exclude(condition)
             annotations[action] = models.Exists(rows.filter(pk=models.OuterRef("pk")))
@@ -1179,8 +1167,8 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
             user.with_actor(actor)
         elif bypass:
             user.sudo(reason=f"iam.account.{action}")
-        if not user.has_access(action):
-            raise PermissionDenied(f"The {action} permission on this account is required.")
+        if not user.has_access("manage"):
+            raise PermissionDenied("The manage permission on this account is required.")
         if expected_revision is not None:
             user.require_revision(expected_revision)
         if error := user.account_action_error(action, actor):
@@ -1348,7 +1336,7 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
         self.require_access("write")
         if expected_revision is not None:
             self.require_revision(expected_revision)
-        if actor is not None and self.protected_against(actor) and not self.has_access("administer"):
+        if actor is not None and self.protected_against(actor) and not self.has_access('manage'):
             raise ValidationError(PROTECTED_ACCOUNT_MESSAGE)
         update_fields = {field for field, value in changes.items() if getattr(self, field) != value}
         for field in update_fields:

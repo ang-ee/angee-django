@@ -722,7 +722,7 @@ class Dashboard(
     resource_class = BaselineResource
     immutable_fields = ("is_baseline",)
     sqid_prefix = "dsh_"
-    rebac_grantable = {"viewer": "share", "editor": "share"}
+    rebac_grantable = {'viewer': 'share', 'commenter': 'share', 'editor': 'share', 'manager': 'share'}
     owned_relations = ("widgets",)
 
     class DashboardScope(models.TextChoices):

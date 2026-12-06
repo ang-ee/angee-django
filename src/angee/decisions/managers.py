@@ -62,7 +62,7 @@ class DecisionQuerySet[T: Decision](AppendOnlyQuerySet[T], AngeeQuerySet[T]):
         identity = actor_user_id(to_subject_ref(actor)) if actor is not None else None
         if identity is None:
             return self.none()
-        return self.with_actor(actor).with_action("act").open().filter(
+        return self.with_actor(actor).with_action("write").open().filter(
             Q(assignees=identity) | Q(assignees__isnull=True),
         )
 
@@ -81,7 +81,9 @@ class DecisionQuerySet[T: Decision](AppendOnlyQuerySet[T], AngeeQuerySet[T]):
             decisions = tuple(self.only("pk", "assigned_only").order_by("pk"))
             addressed = {decision.pk: decision for decision in decisions if decision.assigned_only}
             holders = {
-                decision.pk: set() if decision.assigned_only else _holders(decision, "act") & _holders(decision, "read")
+                decision.pk: (
+                    set() if decision.assigned_only else _holders(decision, "write") & _holders(decision, "read")
+                )
                 for decision in decisions
             }
             names = self.model._base_manager.filter(pk__in=addressed, assignees__isnull=False)
@@ -90,7 +92,7 @@ class DecisionQuerySet[T: Decision](AppendOnlyQuerySet[T], AngeeQuerySet[T]):
             people = _active_people(holders)
             for pk, decision in addressed.items():
                 people[pk] = [person for person in people[pk]
-                              if check_permission("act", decision, actor=person).allowed
+                              if check_permission("write", decision, actor=person).allowed
                               and check_permission("read", decision, actor=person).allowed]
             return people
 
@@ -145,7 +147,7 @@ class DecisionQuerySet[T: Decision](AppendOnlyQuerySet[T], AngeeQuerySet[T]):
         if identity not in _active_people_among({identity}):
             return rows.none()
         assigned = self.model._base_manager.filter(pk=OuterRef("pk"), assignees=identity)
-        return rows.with_action("act").open().filter(
+        return rows.with_action("write").open().filter(
             Q(assigned_only=False) | Q(Exists(assigned)),
             pk__in=self.model.objects.with_actor(person).values("pk"),
         )
@@ -356,7 +358,7 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
                     ]
                 )
                 if assignees and not any(
-                    check_permission("act", decision, actor=person).allowed for person in assignees
+                    check_permission("write", decision, actor=person).allowed for person in assignees
                 ):
                     raise ValidationError({"assignees": "At least one assignee must be allowed to answer."})
                 publish_change(decision, action="create", update_fields=None)

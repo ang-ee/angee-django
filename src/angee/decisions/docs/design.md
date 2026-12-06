@@ -82,14 +82,10 @@ How the ontology maps to this addon.
   Updatable many-to-many fields replace their set with related public ids (an empty list clears it); one-to-many writes remain refused, and `choose` does not apply inside method arguments.
 - **Attention query:** one queryset helper and one GraphQL filter over `Decision.records`, usable on any model
   with no per-model declaration: records with open decisions, and the open decisions of a record.
-- **Readers:**
-  Assignees, requesters, administrators and operators of the asking step can read
-  the decision; execution read access alone grants no decision read access. Readers
-  are the `read_granted` audience, which consumers widen (an outside party's user)
-  and from which `read` derives.
-  `context` and `proposal` currently share that row visibility. Restricting them
-  to assignees, requesters and administrators requires native field permissions,
-  nullable GraphQL fields and redaction of the proposal-derived `verdict_label`.
+- **Readers:** the interim policy derives `read` from the stored root, owner and
+  platform administrator. Concern references do not lend access. Answering uses
+  `write`, with existing assignment validation in the decision model.
+
 - **Answering:** `decision.decide(actor=actor, chosen=keys)` is the one entry, for humans and agents
   alike, with optional `values={record_id: {field: value}}`. It records those values once in `verdict_values`
   alongside the verdict; it applies nothing itself. The asker applies `choose` from the stored value exactly

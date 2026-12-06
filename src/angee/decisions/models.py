@@ -21,6 +21,7 @@ from angee.base.models.append_only import AppendOnlyModel
 from angee.base.models.base import AngeeDataModel, AngeeModel
 from angee.base.models.derived import DerivedFrom
 from angee.base.models.locks import OptimisticLockMixin
+from angee.base.models.ownership import OwnerMixin
 from angee.base.permissions import actor_user_id, reader_queryset, require_rebac_queryset
 from angee.base.prefetch import ReaderBatch, ReaderMemo
 from angee.base.refs import RecordRef, record_view_refs
@@ -66,7 +67,7 @@ def _user(actor: Any, *, active: bool = True) -> Any:
     return user
 
 
-class Decision(OptimisticLockMixin, AppendOnlyModel, AngeeDataModel, concrete=True):
+class Decision(OwnerMixin, OptimisticLockMixin, AppendOnlyModel, AngeeDataModel, concrete=True):
     """An immutable question; answering records choices without applying them."""
 
     sqid_prefix = "dcn_"
@@ -525,7 +526,7 @@ class Decision(OptimisticLockMixin, AppendOnlyModel, AngeeDataModel, concrete=Tr
         with transaction.atomic():
             with system_context(reason="decisions.decide"):
                 row = rows.filter(pk=self.pk).lock_if_supported().get()
-                row.require_access("act", answering)
+                row.require_access("write", answering)
                 if revision is not None:
                     row.require_revision(revision)
                 if not row.is_open:
@@ -654,6 +655,8 @@ class Decision(OptimisticLockMixin, AppendOnlyModel, AngeeDataModel, concrete=Tr
 
 class DecisionRecord(DerivedFrom, concrete=True):
     """A concern link: decision, canonical content type and object id, with no payload."""
+
+    system_written = ('create', 'update', 'delete')
 
     sqid_prefix = "dcr_"
     decision = models.ForeignKey("decisions.Decision", on_delete=models.CASCADE, related_name="records")

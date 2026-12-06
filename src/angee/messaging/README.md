@@ -536,8 +536,8 @@ through Django's mail API marks its own frame with a bare `@sensitive_variables(
 a named list still shows `send_mail`'s `message` and the wrapper's arguments. The delivery path logs a
 message's id and an error's type, never the message, and the recorded
 `delivery_error` keeps a transport's own text private. Nobody retries or
-acknowledges a system mail whose delivery failed or is uncertain, as its sealed
-`write` refuses both; the release task sends a lost one again. A failed or
+acknowledges a system mail whose delivery failed or is uncertain, when its declared
+`write` permission refuses the action; the release task sends a lost one again. A failed or
 uncertain system mail stays so: once its transient retries are spent, nothing
 tries it again and no person can retry or acknowledge it; the feature that sent
 it sends a new one.
@@ -552,46 +552,13 @@ itself would send), and a recipient the transport cannot carry (`cannot_carry`,
 under its role), so a mail that could never leave is never recorded as sent. A batch is recorded whole or not at all; built with
 `fail_silently`, it logs a refusal and reports none sent.
 
-The system channel holds system mail, live sign-in links among it,
-so administrators alone read it, write, annotate or delete it, and nobody sends
-on it as a person, administrators included: the framework writes it as named
-system work (`MessageManager.compose_as_system`). These are messaging's
-`permissions.zed`, the channel's system seal; `messaging.E003` refuses a
-fragment arm on any of those permissions. Every other way a channel is read is
-closed on it:
+The interim policy authorizes a channel through its Integration and messages
+through their stored root. Threads use their home and direct viewer/commenter/
+editor/manager grants. `messaging.E003` seals thread `share` and `delete`; it no
+longer asserts a separate system-channel or inbox permission model.
 
-| Path | On the system channel |
-|---|---|
-| administrators | read, write, annotate, delete; never send (`reply`) |
-| a channel `reader`, `replier` or `annotator` grant | grants nothing |
-| an integration `reader` on its parent integration | lists the integration row, which holds no mail |
-| a spaces team bound to the channel | grants nothing |
-| a project bound to its integration | grants nothing |
-| its integration's owner, after an administrator transfers it | grants nothing |
-| a workflow trigger's principal | enabling a trigger on it is refused before any grant (`system_only`) |
-
-A system message is trashed only through the shared trash verb, which decides
-`delete` on it: administrators alone. A record's moderation never takes one off
-(`Message.trash_error`): it sits in the system channel's own thread.
-
-No verb shares a system thread or grants on a system message. Nobody shares a
-system thread or writes a system message, administrators included, and none of
-messaging's own arms writes a system thread, so the share verbs and a group or
-project binding of the thread are refused; administrators keep their deletes.
-What still reaches system mail without any verb: a `reader` or `editor` tuple
-written directly and the source-identity rule's principal, which read it, and
-another addon's arm on the thread's `read_granted`, `chatter_read` or `write`,
-which holds whenever a system thread carries what that arm keys on (a group, a
-project binding, a record's chatter edge), which only system code can give it.
-Their reads are not subtracted because the inbox's planned reads cannot afford
-it, and the composer appends the fragments' `write` arms after the seal.
-
-The system channel is system-only (`ChannelBackend.system_only`): it is never
-selected to send from (`ChannelQuerySet.outbound_email`) and never a trigger's
-source. `compose` and `Message.require_reply` decide `reply` on the channel,
-which nobody holds there, so `compose(channel=Channel.objects.system_channel())`
-and an answer to a system message are refused for every person, administrators
-included, with no branch of their own. On the system channel the selection and
-the send agree: neither admits it. Its readers, administrators alone, find it
-among channels as "System mail", its threads in the inbox and its messages in
-timelines.
+The transport's existing `system_only` rules continue to exclude the system
+channel from outbound selection and workflow trigger sources. Sending uses
+`comment`, and existing message mutations use `write`. The old policy's
+system-mail audience guarantees are not supplied by this interim wiring; area
+packages own the remaining inbox and activity preconditions.

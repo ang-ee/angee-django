@@ -25,7 +25,7 @@ export function useAgentInstantiateAction(): React.ReactElement {
     }, (outcome) => outcome ? formSubmitOutcome(actionOutcomeSubmitResult(outcome)) : "unconfirmed"));
   });
   return <Action id="create-from-template" label={t("agent.createFromTemplate")} icon="agent" primary
-    permission="instantiate" run={createAgent} />;
+    permission="read" run={createAgent} />;
 }
 
 /** The agent fields its lifecycle actions read: verb eligibility and the conflicting instance. */
@@ -95,7 +95,7 @@ export function useAgentLifecycleActions(): React.ReactElement[] {
       label={t("provisioning.provision")}
       icon="plus"
       primary
-      permission="provision"
+      permission="manage"
       visibleWhen={eligible("can_provision")}
       run={provision}
     />,

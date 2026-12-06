@@ -750,7 +750,7 @@ _USER_RESOURCE = hasura_model_resource(
     record_search_fields=("first_name", "last_name"),
     filter_expressions={
         "active": methodcaller("readable", "is_active"),
-        "directory": partial(permission_expression, name="list"),
+        "directory": partial(permission_expression, name="read"),
     },
     sortable=["first_name", "last_name"],
     aggregatable=["id"],

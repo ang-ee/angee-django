@@ -100,8 +100,10 @@ class Extraction(RetainedEvidence, AuditMixin, AngeeDataModel, concrete=True):
     root = GenericForeignKey("root_content_type", "root_object_id")
     """Dormant canonical binding; populate with ``rebac.generic_target(record).lookups(Model, "root")``."""
 
+    system_written = ('create', 'update', 'delete')
+
     sqid_prefix = "ext_"
-    rebac_grantable = {"viewer": "share"}
+    rebac_grantable = {}
     revision = models.PositiveIntegerField(default=1, editable=False)
     lineage = models.ForeignKey("extraction.ExtractionLineage", on_delete=models.PROTECT, related_name="revisions")
     reuse_key = models.CharField(max_length=64, unique=True, editable=False)
@@ -520,6 +522,8 @@ class ExtractionSource(DerivedFrom, concrete=True):
 
     record_ref_name = "record"
 
+    system_written = ('create', 'update', 'delete')
+
     sqid_prefix = "exs_"
     extraction = models.ForeignKey("extraction.Extraction", on_delete=models.PROTECT, related_name="sources")
     file = models.ForeignKey(
@@ -578,6 +582,8 @@ class ExtractionPage(RetainedEvidence, AngeeDataModel, concrete=True):
     root = GenericForeignKey("root_content_type", "root_object_id")
     """Dormant canonical binding; populate with ``rebac.generic_target(record).lookups(Model, "root")``."""
 
+    system_written = ('create', 'update', 'delete')
+
     sqid_prefix = "exp_"
     extraction = models.ForeignKey("extraction.Extraction", on_delete=models.PROTECT, related_name="pages")
     source = models.ForeignKey("extraction.ExtractionSource", on_delete=models.PROTECT, related_name="pages")
@@ -617,6 +623,8 @@ class ExtractionPart(RetainedEvidence, AngeeDataModel, concrete=True):
     )
     root = GenericForeignKey("root_content_type", "root_object_id")
     """Dormant canonical binding; populate with ``rebac.generic_target(record).lookups(Model, "root")``."""
+
+    system_written = ('create', 'update', 'delete')
 
     sqid_prefix = "exr_"
     extraction = models.ForeignKey("extraction.Extraction", on_delete=models.PROTECT, related_name="parts")

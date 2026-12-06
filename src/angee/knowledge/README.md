@@ -168,29 +168,12 @@ merge reversal.
 
 ## The people vault
 
-Knowledge's install tier provisions one vault for people, `Vault.PEOPLE`
-(`knowledge.vault_people`, resolved by `Vault.objects.for_resource`). It is
-unowned: platform admins administer it (read, write, delete, share and
-transfer), and knowledge's own vault roles reach it as they reach every vault: a
-`vault_viewer` reads it, a `vault_editor` writes it, a `vault_admin` or
-`knowledge_admin` also deletes it; a platform admin may transfer it to a person,
-who then owns it. Parties' roles reach it by grant rows its install tier writes
-beside it (`install/020_knowledge.vault_grants.yaml`), each on the vault relation
-named for the parties role it holds: a contact reader reads it
-(`contact_reader`), a contact manager writes it (`contact_manager`), a contact
-admin also removes its pages (`contact_admin`,
-through `knowledge/vault#page_delete`, which also keeps a trashed page readable
-to restore it, and lends nothing while the vault itself is trashed) but never
-the vault, whose removal would refuse every importer its `for_resource`
-(`delete` in place of `page_delete` in the extension, one line a deployment's
-architect may flip, lets a contact admin remove the vault); share and
-transfer stay with its owner and platform admins. A deployment may grant more
-with a vault's ordinary grants: an operator shares `viewer` or `contributor`
-with a user or a group's members. Vault contribution edges use their own
-two-ended resource rather than the vault's share surface; `editor` remains
-administrative through the Permissions Hub or a consumer addon's
-`kind = "grants"` install resource (`{resource: knowledge.vault_people,
-relation: editor, subject: <a user's xref, or auth/group:<id>#member>}`).
+Knowledge's install tier provisions the unowned people vault
+(`knowledge.vault_people`). Platform administrators manage it. Its ordinary
+record grants are `viewer`, `commenter`, `editor` and `manager`, delegated through
+`share`. The interim policy has no global contact or vault roles, so install
+resources add no such role grants. Record bindings inherit their page or vault
+root; a party link by itself does not grant access.
 
 A person's pages sit in a folder page bound to their party under the `folder`
 role (`RecordBindingManager.party_folder`); people add pages below it with the

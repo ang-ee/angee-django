@@ -23,6 +23,7 @@ from rebac.testing import assert_decisions
 
 from angee.base.models.identity import public_id_of
 from angee.base.testing.permissions import seat_cells
+from angee.base.testing.tables import store_column
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema
 from angee.iam.testing import create_platform_admin
@@ -136,9 +137,9 @@ def test_the_policy_decides_every_messaging_permission(db):
         backend_row = Backend.objects.create(slug="messaging-policy", label="Policy", backend_class="local")
         drive = Drive.objects.create(backend=backend_row, slug="messaging-policy", name="Policy")
         source_file = File.objects.create(drive=drive, filename="s.txt", content_hash="a" * 64,
-                                          owner=seats["file-owner"], visibility="record")
+                                          visibility="record")
         part_file = File.objects.create(drive=drive, filename="p.txt", content_hash="b" * 64,
-                                        owner=seats["file-owner"], visibility="record")
+                                        visibility="record")
         source = ThreadAttachment.objects.create(
             thread=thread, role="source", content_type=ContentType.objects.get_for_model(File),
             object_id=source_file.pk,
@@ -148,6 +149,10 @@ def test_the_policy_decides_every_messaging_permission(db):
             thread=thread, message=message, user=seats["recipient"], created_by=author,
         )
         part = Part.objects.create(message=message, position=0, file=part_file, created_by=author)
+        # The R1 policy oracle retains its historical owned rows without using a now-forbidden writer.
+        for legacy in (source_file, part_file):
+            store_column(File, legacy.pk, "owner", seats["file-owner"].pk)
+            legacy.refresh_from_db()
         edge = MessageEdge.objects.create(src=channel_message, dst=message, kind="quote", created_by=author)
         recipient_row = Recipient.objects.create(message=channel_message, handle=handle)
         reaction = Reaction.objects.create(message=message, handle=handle, reaction="ok", created_by=author)
@@ -321,7 +326,7 @@ def test_a_record_chatter_thread_lends_its_creator_nothing_beyond_the_record(db)
         backend_row = Backend.objects.create(slug="chatter-creator", label="Chatter", backend_class="local")
         drive = Drive.objects.create(backend=backend_row, slug="chatter-creator", name="Chatter")
         cv = File.objects.create(
-            drive=drive, filename="cv.pdf", content_hash="c" * 64, owner=poster, upload_state="ready",
+            drive=drive, filename="cv.pdf", content_hash="c" * 64, upload_state="ready",
         )
         message = Message.objects.create(thread=thread, created_by=poster)
         part = Part.objects.create(message=message, position=0, file=cv, created_by=poster)

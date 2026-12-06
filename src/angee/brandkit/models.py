@@ -397,6 +397,7 @@ class BrandKit(ResourceLoadMixin, HistoryMixin, AngeeDataModel, concrete=True):
         abstract = True
         ordering = ("-is_default", "name", "sqid")
         rebac_resource_type = "brandkit/brand_kit"
+        rebac_display_fields = ('id',)
         constraints = (
             models.UniqueConstraint(
                 fields=("is_default",),

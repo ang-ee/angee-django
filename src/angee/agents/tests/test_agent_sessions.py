@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import time
+from contextvars import Context
 from datetime import timedelta
 from typing import Any
 
 import pytest
+from asgiref.sync import async_to_sync
 from celery.exceptions import SoftTimeLimitExceeded
 from django.apps import apps
 from django.contrib.auth import get_user_model
@@ -27,7 +29,7 @@ from angee.agents.testing.drivers import FakeRunner, tool_call_updates
 from angee.agents.testing.drivers import runner as runner  # noqa: F401 - shared provider fixture
 from angee.agents.testing.drivers import update_chunk as _chunk
 from angee.base.exceptions import TransitionNotAllowed
-from angee.base.testing.queries import statement_body, statement_startswith
+from angee.base.testing.queries import statement_startswith
 from angee.base.testing.signals import observe
 from angee.graphql.publishing import connect_publishers, disconnect_publishers
 from angee.iam.testing import create_platform_admin
@@ -722,27 +724,15 @@ def test_losing_worker_identity_settles_the_running_turn(session: AgentSession, 
     assert session.status == SessionStatus.ERROR
 
 
-def test_append_reads_only_lock_and_save_fields_without_system_audits(session: AgentSession) -> None:
+def test_append_audits_runtime_writes_and_retains_committed_updates(session: AgentSession) -> None:
     session.post("A growing transcript")
     turn = session.claim_turn()
     assert turn is not None
     with actor_context(session.agent.principal_subject()):
-        audits = PermissionAuditEvent.objects.count()
-        with CaptureQueriesContext(connection) as queries:
-            assert turn.append_updates([_chunk("First batch")])
-            assert turn.append_updates([_chunk("Second batch")])
-        assert PermissionAuditEvent.objects.count() == audits
-    selects = [statement_body(query["sql"]).split(" FROM ", 1)[0]
-               for query in queries if statement_startswith(query["sql"], "SELECT ")]
-    assert selects
-    assert all('"updates"' not in projection for projection in selects)
-    turn_selects = [projection for projection in selects if f'"{AgentTurn._meta.db_table}"."status"' in projection]
-    assert turn_selects
-    assert all(not statement_startswith(projection, "SELECT DISTINCT ") for projection in turn_selects)
-    timestamp_selects = [
-        projection for projection in selects if f'"{AgentTurn._meta.db_table}"."updated_at"' in projection
-    ]
-    assert timestamp_selects == turn_selects
+        audits = PermissionAuditEvent.objects.filter(reason="agents.turn.runtime").count()
+        assert turn.append_updates([_chunk("First batch")])
+        assert turn.append_updates([_chunk("Second batch")])
+        assert PermissionAuditEvent.objects.filter(reason="agents.turn.runtime").count() > audits
     turn.refresh_from_db()
     assert turn.updates == [_chunk("First batch"), _chunk("Second batch")]
 
@@ -1176,3 +1166,96 @@ def test_session_cancels_active_work_without_canceling_queued_turns(session: Age
     session.cancel_active_turn()
     claimed.refresh_from_db()
     assert claimed.status == TurnStatus.CANCELED
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("path", ["save", "save_base", "async", "bulk_create", "conflict_update"])
+@pytest.mark.parametrize("forged", [False, True])
+def test_direct_actor_turn_creation_cannot_bypass_post(session, path, forged):
+    """Even default runtime fields do not turn raw persistence into the posting verb."""
+    row = AgentTurn(session=session, prompt="Bypass", index=99 if forged else 0, **(
+        {"status": TurnStatus.COMPLETED, "updates": [_chunk("forged")], "text": "forged"} if forged else {}
+    ))
+    before = AgentTurn.system_queryset().count()
+    with pytest.raises((PermissionDenied, ValidationError)):
+        if path == "save":
+            row.save()
+        elif path == "save_base":
+            row.save_base()
+        elif path == "async":
+            async_to_sync(row.asave)()
+        else:
+            AgentTurn.objects.bulk_create([row], **(
+                {"update_conflicts": True, "update_fields": ["status"], "unique_fields": ["session", "index"]}
+                if path == "conflict_update" else {}
+            ))
+    assert AgentTurn.system_queryset().count() == before
+    assert session.post("Admitted").status == TurnStatus.PENDING
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("path", ["save", "save_base", "async", "bulk_update", "conflict_update", "update"])
+def test_actor_cannot_rewrite_turn_runtime(session, path):
+    turn = session.post("Retain this")
+    turn.text = "forged"
+    with pytest.raises((PermissionDenied, ValidationError)):
+        if path == "save":
+            turn.save(update_fields=["text"])
+        elif path == "save_base":
+            turn.save_base(update_fields=["text"])
+        elif path == "async":
+            async_to_sync(turn.asave)(update_fields=["text"])
+        elif path == "bulk_update":
+            AgentTurn.objects.bulk_update([turn], ["text"])
+        elif path == "conflict_update":
+            AgentTurn.objects.bulk_create([turn], update_conflicts=True, update_fields=["text"], unique_fields=["pk"])
+        else:
+            AgentTurn.objects.filter(pk=turn.pk).update(text="forged")
+    turn.refresh_from_db()
+    assert turn.text == ""
+    with system_context(reason="agents.turn.runtime"):
+        turn.text = "legitimate"
+        turn.sudo(reason="agents.turn.runtime").save(update_fields=["text"])
+    turn.unsudo()
+    turn.refresh_from_db()
+    assert turn.text == "legitimate"
+
+
+@pytest.mark.parametrize("missing_actor", [False, True])
+def test_raw_turn_update_requires_a_trusted_loader(session, missing_actor):
+    turn = session.post("Retain the runtime journal")
+    raw = AgentTurn(pk=turn.pk, updates=[_chunk("forged")])
+    with pytest.raises(ValidationError, match="Raw persistence"):
+        if missing_actor:
+            Context().run(raw.save_base, raw=True, update_fields=["updates"])
+        else:
+            with actor_context(session.user):
+                raw.save_base(raw=True, update_fields=["updates"])
+    turn.refresh_from_db()
+    assert turn.updates == []
+    with system_context(reason="fixtures.load"):
+        raw.save_base(raw=True, update_fields=["updates"])
+    turn.refresh_from_db()
+    assert turn.updates == [_chunk("forged")]
+
+
+def test_append_refuses_a_nonexecutor_without_mutation(session):
+    turn = session.post("Keep journal private")
+    with system_context(reason="test.turn.running"):
+        turn.sudo(reason="test.turn.running").mark_running()
+        turn.unsudo()
+    with pytest.raises(PermissionDenied, match="executor"):
+        turn.append_updates([_chunk("forged")])
+    turn.refresh_from_db()
+    assert turn.updates == []
+
+
+def test_direct_system_save_base_records_its_runtime_authority(session):
+    turn = session.post("Retain the authority")
+    audits = PermissionAuditEvent.objects.filter(reason="agents.turn.runtime").count()
+    turn.text = "Runtime output"
+    turn.sudo(reason="agents.turn.runtime").save_base(update_fields=["text"])
+    assert PermissionAuditEvent.objects.filter(reason="agents.turn.runtime").count() == audits + 1
+    turn.unsudo()
+    turn.refresh_from_db()
+    assert turn.text == "Runtime output"

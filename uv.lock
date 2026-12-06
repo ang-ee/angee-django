@@ -29,6 +29,10 @@ members = [
     "angee-decisions-celery",
     "angee-decisions-messaging",
     "angee-extraction",
+    "angee-extraction-calendar",
+    "angee-extraction-knowledge",
+    "angee-extraction-projects",
+    "angee-extraction-proposals",
     "angee-graphql",
     "angee-iam",
     "angee-iam-integrate-oidc",
@@ -61,6 +65,9 @@ members = [
     "angee-pm",
     "angee-portfolio",
     "angee-posts",
+    "angee-posts-calendar",
+    "angee-posts-projects",
+    "angee-posts-proposals",
     "angee-projects",
     "angee-projects-calendar",
     "angee-proposals",
@@ -165,6 +172,10 @@ dependencies = [
     { name = "angee-decisions-celery" },
     { name = "angee-decisions-messaging" },
     { name = "angee-extraction" },
+    { name = "angee-extraction-calendar" },
+    { name = "angee-extraction-knowledge" },
+    { name = "angee-extraction-projects" },
+    { name = "angee-extraction-proposals" },
     { name = "angee-graphql" },
     { name = "angee-iam" },
     { name = "angee-iam-integrate-oidc" },
@@ -197,6 +208,9 @@ dependencies = [
     { name = "angee-pm" },
     { name = "angee-portfolio" },
     { name = "angee-posts" },
+    { name = "angee-posts-calendar" },
+    { name = "angee-posts-projects" },
+    { name = "angee-posts-proposals" },
     { name = "angee-projects" },
     { name = "angee-projects-calendar" },
     { name = "angee-proposals" },
@@ -303,6 +317,10 @@ requires-dist = [
     { name = "angee-decisions-celery", editable = "src/angee/decisions_celery" },
     { name = "angee-decisions-messaging", editable = "src/angee/decisions_messaging" },
     { name = "angee-extraction", editable = "src/angee/extraction" },
+    { name = "angee-extraction-calendar", editable = "src/angee/extraction_calendar" },
+    { name = "angee-extraction-knowledge", editable = "src/angee/extraction_knowledge" },
+    { name = "angee-extraction-projects", editable = "src/angee/extraction_projects" },
+    { name = "angee-extraction-proposals", editable = "src/angee/extraction_proposals" },
     { name = "angee-graphql", editable = "src/angee/graphql" },
     { name = "angee-iam", editable = "src/angee/iam" },
     { name = "angee-iam-integrate-oidc", editable = "src/angee/iam_integrate_oidc" },
@@ -335,6 +353,9 @@ requires-dist = [
     { name = "angee-pm", editable = "src/angee/pm" },
     { name = "angee-portfolio", editable = "src/angee/portfolio" },
     { name = "angee-posts", editable = "src/angee/posts" },
+    { name = "angee-posts-calendar", editable = "src/angee/posts_calendar" },
+    { name = "angee-posts-projects", editable = "src/angee/posts_projects" },
+    { name = "angee-posts-proposals", editable = "src/angee/posts_proposals" },
     { name = "angee-projects", editable = "src/angee/projects" },
     { name = "angee-projects-calendar", editable = "src/angee/projects_calendar" },
     { name = "angee-proposals", editable = "src/angee/proposals" },
@@ -922,6 +943,66 @@ requires-dist = [
     { name = "jsonpointer", specifier = ">=3.1" },
     { name = "pillow", specifier = ">=11.0" },
     { name = "pypdfium2", specifier = ">=4.30" },
+]
+
+[[package]]
+name = "angee-extraction-calendar"
+version = "3.0.0"
+source = { editable = "src/angee/extraction_calendar" }
+dependencies = [
+    { name = "angee-calendar" },
+    { name = "angee-extraction" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "angee-calendar", editable = "src/angee/calendar" },
+    { name = "angee-extraction", editable = "src/angee/extraction" },
+]
+
+[[package]]
+name = "angee-extraction-knowledge"
+version = "3.0.0"
+source = { editable = "src/angee/extraction_knowledge" }
+dependencies = [
+    { name = "angee-extraction" },
+    { name = "angee-knowledge" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "angee-extraction", editable = "src/angee/extraction" },
+    { name = "angee-knowledge", editable = "src/angee/knowledge" },
+]
+
+[[package]]
+name = "angee-extraction-projects"
+version = "3.0.0"
+source = { editable = "src/angee/extraction_projects" }
+dependencies = [
+    { name = "angee-extraction" },
+    { name = "angee-projects" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "angee-extraction", editable = "src/angee/extraction" },
+    { name = "angee-projects", editable = "src/angee/projects" },
+]
+
+[[package]]
+name = "angee-extraction-proposals"
+version = "3.0.0"
+source = { editable = "src/angee/extraction_proposals" }
+dependencies = [
+    { name = "angee-extraction" },
+    { name = "angee-proposals" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "angee-extraction", editable = "src/angee/extraction" },
+    { name = "angee-proposals", editable = "src/angee/proposals" },
 ]
 
 [[package]]
@@ -1716,6 +1797,51 @@ requires-dist = [
     { name = "angee-provenance", editable = "src/angee/provenance" },
     { name = "angee-web", editable = "src/angee/web" },
     { name = "django-compose", specifier = ">=0.1.0.dev15,<0.2" },
+]
+
+[[package]]
+name = "angee-posts-calendar"
+version = "3.0.0"
+source = { editable = "src/angee/posts_calendar" }
+dependencies = [
+    { name = "angee-calendar" },
+    { name = "angee-posts" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "angee-calendar", editable = "src/angee/calendar" },
+    { name = "angee-posts", editable = "src/angee/posts" },
+]
+
+[[package]]
+name = "angee-posts-projects"
+version = "3.0.0"
+source = { editable = "src/angee/posts_projects" }
+dependencies = [
+    { name = "angee-posts" },
+    { name = "angee-projects" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "angee-posts", editable = "src/angee/posts" },
+    { name = "angee-projects", editable = "src/angee/projects" },
+]
+
+[[package]]
+name = "angee-posts-proposals"
+version = "3.0.0"
+source = { editable = "src/angee/posts_proposals" }
+dependencies = [
+    { name = "angee-posts" },
+    { name = "angee-proposals" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "angee-posts", editable = "src/angee/posts" },
+    { name = "angee-proposals", editable = "src/angee/proposals" },
 ]
 
 [[package]]
