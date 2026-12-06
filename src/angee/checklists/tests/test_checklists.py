@@ -1,8 +1,8 @@
 """Checklists: declared items, recorded results, the read rule and the one status rule.
 
 ``tests.checklistdemo`` declares a checklist type (an inspection whose name and
-notes the checklist reads) and an evidence type (a report), and their relations
-on the checklists definitions, as a consumer addon does. Results are recorded
+notes the checklist reads), its root-backed permission arms, and a source
+evidence type (a report), as a consumer addon does. Results are recorded
 under the actor that holds the inspection's write and reads the report.
 """
 
@@ -264,7 +264,7 @@ def test_recording_refuses_an_undeclared_key_or_status(world: Any, key: str, sta
     assert not ChecklistResult._base_manager.exists()
 
 
-def test_recording_requires_the_records_write_and_readable_declared_evidence(world: Any) -> None:
+def test_recording_requires_the_records_write_and_readable_canonical_evidence(world: Any) -> None:
     with pytest.raises(PermissionDenied):
         _record(world, "owner", "passed", actor=world.reader)
     with pytest.raises(PermissionDenied):
@@ -274,7 +274,7 @@ def test_recording_requires_the_records_write_and_readable_declared_evidence(wor
     with pytest.raises(PermissionDenied):
         _record(world, "owner", "passed", evidence=(world.report,), actor=other)
     with pytest.raises(ValidationError):
-        _record(world, "owner", "passed", evidence=(world.inspection,))
+        _record(world, "owner", "passed", evidence=(ContentType.objects.get_for_model(Inspection),))
     with pytest.raises(PermissionDenied):
         world.inspection.checklist_record("owner", "passed")
     assert not ChecklistResult._base_manager.exists()
@@ -295,7 +295,7 @@ def test_an_actor_can_record_with_the_records_read_and_write_and_is_told_without
 # The read rule.
 
 
-def test_a_result_shows_only_when_its_record_and_every_evidence_link_are_readable(world: Any) -> None:
+def test_a_result_follows_its_checked_root_while_source_references_keep_their_identity(world: Any) -> None:
     _record(world, "owner", "passed", evidence=(world.report,))
     _record(world, "signature", "risk", "Signature smudged.", evidence=(world.report, world.hidden))
     _record(world, "totals", "conflict", "Totals differ.")
@@ -305,8 +305,8 @@ def test_a_result_shows_only_when_its_record_and_every_evidence_link_are_readabl
     }
     assert by_actor == {
         "writer": {"owner": "passed", "signature": "risk", "totals": "conflict", "marker": "not_checked"},
-        "auditor": {"owner": "passed", "signature": "not_checked", "totals": "conflict", "marker": "not_checked"},
-        "reader": {"owner": "not_checked", "signature": "not_checked", "totals": "conflict", "marker": "not_checked"},
+        "auditor": {"owner": "passed", "signature": "risk", "totals": "conflict", "marker": "not_checked"},
+        "reader": {"owner": "passed", "signature": "risk", "totals": "conflict", "marker": "not_checked"},
         "outsider": {
             "owner": "not_checked",
             "signature": "not_checked",
@@ -320,13 +320,14 @@ def test_a_result_shows_only_when_its_record_and_every_evidence_link_are_readabl
     ]
 
 
-def test_an_unreadable_latest_result_never_falls_back_to_an_older_readable_one(world: Any) -> None:
+def test_the_latest_result_wins_even_when_its_source_is_unreadable(world: Any) -> None:
     _record(world, "owner", "passed", evidence=(world.report,))
     assert _statuses(_assess(world, world.auditor))["owner"] == "passed"
-    _record(world, "owner", "passed", "Rechecked privately.", evidence=(world.hidden,))
+    latest = _record(world, "owner", "risk", "Rechecked with private evidence.", evidence=(world.hidden,))
     assessed = _assert_parity(world, world.auditor)
     owner = next(item for item in assessed.items if item.key == "owner")
-    assert (owner.status, owner.result, owner.detail) == ("not_checked", None, "No check result is available.")
+    assert (owner.status, owner.result, owner.detail) == ("risk", latest, "Rechecked with private evidence.")
+    assert _statuses(_assess(world, world.outsider))["owner"] == "not_checked"
 
 
 # The status rule.
@@ -410,8 +411,8 @@ def test_completion_reads_the_token_and_whether_every_declared_item_has_a_result
     # A finding that needs attention is a result too: the item was checked at this token.
     _record(world, "totals", "risk", "Rounding differs.", evidence=(world.hidden,))
     assert as_system() == (first, True)
-    # A reader counts only the results they may read; the auditor cannot read the evidence of one.
-    assert completion(Inspection.objects.with_actor(world.auditor)) == (first, False)
+    # Root readers count the results even when a cited source has a narrower audience.
+    assert completion(Inspection.objects.with_actor(world.auditor)) == (first, True)
 
     with system_context(reason="tests.checklists.content"):
         Inspection.objects.filter(pk=world.inspection.pk).update(notes="Revised survey")
@@ -458,7 +459,7 @@ def test_categories_take_the_strongest_status_and_all_not_applicable_reads_not_a
 def test_a_retired_key_counts_only_while_it_needs_attention(world: Any, status: str, summary: str) -> None:
     for key in ("owner", "signature", "totals", "marker"):
         _record(world, key, "passed")
-    with system_context(reason="tests.checklists.retired"):
+    with system_context(reason="fixtures.load"):
         ChecklistResult.objects.create(
             key="retired",
             status=status,
@@ -670,7 +671,9 @@ def test_the_node_projection_reads_the_rule_with_readable_evidence(world: Any) -
         {"model": "checklistdemo.Report", "id": world.report.sqid, "label": str(world.report)},
     ]
     assert items["owner"]["waiting"] is None, "an inspection's items wait on nobody"
-    assert (items["signature"]["status"], items["signature"]["evidence"]) == ("not_checked", [])
+    assert (items["signature"]["status"], items["signature"]["evidence"]) == (
+        "risk", [{"model": "checklistdemo.Report", "id": world.hidden.sqid, "label": ""}],
+    )
 
 
 def test_prefetched_assessment_rechecks_when_a_reused_row_changes_reader(world: Any) -> None:
@@ -700,10 +703,15 @@ def test_prefetched_assessment_rechecks_when_a_reused_row_changes_reader(world: 
     assert {item.key: item.status for item in loaded.items}["owner"] == "passed"
     auditor = items(world.auditor)
     assert auditor["owner"]["status"] == "passed" and auditor["owner"]["evidence"]
-    assert auditor["signature"]["status"] == "not_checked"
+    assert auditor["signature"]["status"] == "risk"
+    assert auditor["signature"]["evidence"][0]["label"] == ""
     reader = items(world.reader)
-    assert reader["owner"]["status"] == "not_checked" and not reader["owner"]["evidence"]
-    assert reader["owner"]["detail"] != "Visible to the auditor."
+    assert reader["owner"]["status"] == "passed"
+    assert reader["owner"]["evidence"] == [
+        {"model": "checklistdemo.Report", "id": world.report.sqid, "label": ""},
+    ]
+    assert reader["owner"]["detail"] == "Visible to the auditor."
+    assert auditor["owner"]["evidence"][0]["label"] == str(world.report)
 
     with system_context(reason="tests.checklists.reused_elevated"):
         elevated = {item.key: item for item in row._checklist_projection().items}
@@ -784,7 +792,8 @@ def test_the_timeline_lists_results_as_their_reader_reads_them(world: Any) -> No
     assert kind.occurs(world.inspection)
     rows = list(kind.queryset(world.inspection, world.auditor))
     assert [row.key for row in rows] == ["owner"]
-    assert list(kind.queryset(world.inspection, world.reader)) == []
+    assert [row.key for row in kind.queryset(world.inspection, world.reader)] == ["owner"]
+    assert list(kind.queryset(world.inspection, world.outsider)) == []
     [presentation] = kind.present(rows).values()
     assert (presentation.title, presentation.detail) == ("Owner known: Passed", "Owner confirmed.")
     assert list(kind.records(rows[0])) == [(Inspection, world.inspection.pk)]
@@ -854,7 +863,7 @@ def test_deleting_an_evidence_record_deletes_every_result_it_supports(world: Any
     }
 
 
-def test_an_anonymous_reader_never_sees_a_result_its_evidence_hides(world: Any) -> None:
+def test_an_anonymous_reader_follows_the_public_checked_root(world: Any) -> None:
     with system_context(reason="tests.checklists.notice"):
         notice = Notice.objects.create(text="Opening hours")
     _grant(notice, "writer", world.writer)
@@ -862,7 +871,8 @@ def test_an_anonymous_reader_never_sees_a_result_its_evidence_hides(world: Any) 
     with actor_context(world.writer):
         notice.checklist_record("wording", "passed", "Reviewed.", evidence=(world.report,))
     with actor_context(anonymous):
-        assert [item.status for item in notice.checklist_assessment().items] == ["not_checked"]
+        assert [item.status for item in notice.checklist_assessment().items] == ["passed"]
+        assert not Report.objects.filter(pk=world.report.pk).exists()
     with actor_context(world.writer):
         notice.checklist_record("wording", "risk", "Recorded without evidence.")
     with actor_context(anonymous):
@@ -926,11 +936,9 @@ def test_the_timeline_shows_a_records_checks_as_one_line_for_its_newest_round(wo
     assert line.detail == "Doesn't match: Totals agree · Worth a look: Signature present · Not settled: Printed marker"
     assert folded == 3
 
-    # A reader counts what they may read: the auditor cannot read the evidence behind the conflict.
-    line, folded = checks(world.auditor)
-    assert line.title == "1 passed, 1 worth a look, 1 not settled"
-    assert line.detail == "Worth a look: Signature present · Not settled: Printed marker"
-    assert folded == 2
+    # The checked root owns both readers' chronology; source readability is independent.
+    auditor_line, auditor_folded = checks(world.auditor)
+    assert (auditor_line.title, auditor_line.detail, auditor_folded) == (line.title, line.detail, folded)
 
     # A later round is the line; the earlier one folds under it. A round of one result reads as that result.
     with system_context(reason="tests.checklists.content"):
@@ -944,13 +952,16 @@ def test_the_timeline_shows_a_records_checks_as_one_line_for_its_newest_round(wo
 
 
 def test_the_timeline_is_a_chronology_of_each_readable_result(world: Any) -> None:
-    """Unlike the status rule, the chronology keeps an older readable result when the latest is hidden."""
+    """The chronology retains older results; the status rule selects only the newest."""
 
     _record(world, "owner", "passed", "Older green.", evidence=(world.report,))
     _record(world, "owner", "conflict", "Private conflict.", evidence=(world.hidden,))
-    assert _statuses(_assess(world, world.auditor))["owner"] == "not_checked"
+    assert _statuses(_assess(world, world.auditor))["owner"] == "conflict"
     rows = list(ChecklistResultKind().queryset(world.inspection, world.auditor))
-    assert [(row.key, row.status, row.detail) for row in rows] == [("owner", "passed", "Older green.")]
+    assert [(row.key, row.status, row.detail) for row in rows] == [
+        ("owner", "conflict", "Private conflict."), ("owner", "passed", "Older green."),
+    ]
+    assert not ChecklistResultKind().queryset(world.inspection, world.outsider).exists()
 
 
 @pytest.mark.parametrize("path", ["instance", "queryset"])
@@ -1060,10 +1071,10 @@ def _override(permission: str, kind: str, expression: str) -> SchemaOverride:
     [
         pytest.param(SchemaOverride.KIND_TIGHTEN, "nil", {"writer": set(), "reader": set()}, id="tightened"),
         pytest.param(
-            SchemaOverride.KIND_EXTEND,
-            "target_read",
-            {"writer": {"owner", "signature"}, "reader": {"owner", "signature"}},
-            id="extended-past-hidden-evidence",
+            SchemaOverride.KIND_TIGHTEN,
+            "root__checklistdemo_inspection->manage",
+            {"writer": {"owner", "signature"}, "reader": set()},
+            id="restricted-to-root-managers",
         ),
     ],
 )
@@ -1085,7 +1096,7 @@ def test_statuses_show_what_the_effective_read_admits_under_an_override(
             for name, actor in readers.items()
         }
 
-    assert statuses() == {"writer": {"owner", "signature"}, "reader": {"signature"}}
+    assert statuses() == {"writer": {"owner", "signature"}, "reader": {"owner", "signature"}}
     override = _override("read", kind, expression)
     try:
         assert statuses() == shown
@@ -1095,7 +1106,7 @@ def test_statuses_show_what_the_effective_read_admits_under_an_override(
             _assert_parity(world, actor)
     finally:
         override.delete()
-    assert statuses() == {"writer": {"owner", "signature"}, "reader": {"signature"}}
+    assert statuses() == {"writer": {"owner", "signature"}, "reader": {"owner", "signature"}}
 
 
 def test_a_recording_checks_its_evidence_before_it_takes_the_records_lock(
@@ -1162,7 +1173,7 @@ def test_deleting_evidence_costs_a_constant_per_supported_result(world: Any) -> 
     # its record-edge policy (RecordLink), the workflows run stop, the change publication and the
     # timeline refresh, 14 statements. The first result also reads the results and deletes the
     # rows. Before the edge index was read once per revision, each result cost 56.
-    assert one - none <= 20
+    assert one - none <= 20, (none, one, three)
     assert three - one <= 2 * 14
 
 
@@ -1202,7 +1213,7 @@ def test_assessing_one_record_reads_statuses_and_results_in_one_statement(world:
         getattr(stored, field.attname) for field in ChecklistResult._meta.concrete_fields
     ]
     assert [(ref.model, ref.id) for ref in items["owner"].evidence] == [("checklistdemo.Report", world.report.sqid)]
-    assert (items["signature"].status, items["signature"].result) == ("not_checked", None)
+    assert items["signature"].status == "risk" and items["signature"].result is not None
 
 
 def test_a_stale_batch_cannot_replace_current_findings_or_lose_successful_siblings(world: Any) -> None:
@@ -1247,7 +1258,7 @@ def test_explicit_supersession_needs_current_readable_replacement_findings(world
         Inspection, "checklist",
         classmethod(lambda cls: declaration.extend(supersessions={"retired": ("owner", "signature")})),
     )
-    with system_context(reason="tests.checklists.retired"):
+    with system_context(reason="fixtures.load"):
         old = ChecklistResult.objects.create(
             key="retired", status="risk", detail="Historical finding.", revision="",
             content_type=ContentType.objects.get_for_model(Inspection), object_id=world.inspection.pk,
@@ -1261,9 +1272,9 @@ def test_explicit_supersession_needs_current_readable_replacement_findings(world
     visible = _assert_parity(world, world.writer)
     assert visible.status == "passed"
     assert "retired" not in [item.key for item in visible.items]
-    hidden = _assert_parity(world, world.reader)
-    assert hidden.status == "risk"
-    assert "retired" in [item.key for item in hidden.items]
+    reader = _assert_parity(world, world.reader)
+    assert reader.status == "passed"
+    assert "retired" not in [item.key for item in reader.items]
 
     with system_context(reason="tests.checklists.supersession.inputs"):
         Inspection.objects.filter(pk=world.inspection.pk).update(notes="Current inspection")

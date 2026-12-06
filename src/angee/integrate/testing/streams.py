@@ -32,17 +32,14 @@ def failure_state(failure: SyncFailure, **values: Any) -> SyncFailure:
             link = failure.link
             assert link is not None
             state = link.outbox_last_error
-            fields = ["outbox_last_error"]
             if "retry_at" in values:
                 link.outbox_retry_at = values["retry_at"]
-                fields.append("outbox_retry_at")
         else:
             state = owner.inbound[failure.slot]
-            fields = ["inbound"]
         state.update(
             {key: value.isoformat() if isinstance(value, datetime) else value for key, value in values.items()}
         )
-        owner.save(update_fields=fields)
+        owner.on_sync_state_saved(owner)
     return next(row for row in owner.failures() if row.slot == failure.slot)
 
 

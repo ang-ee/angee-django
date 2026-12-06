@@ -40,6 +40,7 @@ from rebac.actors import is_sudo
 from rebac.conf import app_settings
 from rebac.field_backing import canonical_model
 from rebac.relation_loading import relation_actor
+from rebac.schema.cache import schema_operation
 
 from angee.base.expressions import JSONArraySubquery
 from angee.base.managers import AngeeManager
@@ -544,8 +545,8 @@ class ChecklistStatuses(models.Func):
 class LatestResult:
     """A record's latest readable result for one item, with the records that produced it.
 
-    Every evidence reference is readable by the reader the result was read for:
-    one hidden link would have hidden the result (``checklists/result#read``).
+    Source references accompany the result; displaying each source's label
+    still requires that source's own read permission.
     """
 
     result: ChecklistResult
@@ -739,8 +740,8 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
 
         The key must be declared by the record's checklist, and ``status`` must be
         an outcome of :class:`~angee.checklists.contracts.ChecklistStatus`: ``not_checked``
-        is the absence of a result, never one. Each evidence record must be of a type
-        the recording addon declares on ``checklists/evidence``, and readable by the
+        is the absence of a result, never one. Each evidence record must have a
+        canonical identity and be readable by the
         recording actor; actorless recording requires a named system context. The
         result's own ``create`` gate requires the record type's declared write.
 
@@ -908,8 +909,8 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
     ) -> list[models.Model]:
         """Check that ``finding`` may be recorded and return its evidence records, each once.
 
-        The item is declared, the status is an outcome, every evidence record is
-        of a declared type and readable by the recording actor. It only reads,
+        The item is declared, the status is an outcome, every evidence record has
+        a canonical identity and is readable by the recording actor. It only reads,
         so a recorder calls it before it takes the record's lock.
         """
 
@@ -968,24 +969,26 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
     def delete_supported_by(self, evidence: models.Model) -> int:
         """Delete every result ``evidence`` supports, with all their links, whoever deletes it.
 
-        A result with several links goes when any one goes: its read depended on
-        all of them. Returns the number of results deleted.
+        A result with several links goes when any one goes: it must not outlive
+        its supporting evidence. Returns the number of results deleted.
         """
 
         links = _evidence_model()._base_manager.filter(**generic_target(evidence).lookups(_evidence_model(), "record"))
+        if not links.exists():
+            return 0
         return self._delete(self.filter(pk__in=links.values("result_id")))
 
+    @schema_operation
     def _delete(self, rows: ChecklistResultQuerySet[ResultT]) -> int:
-        """Delete the selected results through the owner delete, under a named system context.
+        """Delete the selected results through the owner delete, with its own audited queryset.
 
         The deleter of a record needs no authority on its results. Django's
         collector removes their evidence links through the foreign key in batches,
-        and every delete receiver runs: REBAC cleanup, record-edge policy, the
-        change publication and the timeline's refresh of the checked record.
+        and every delete receiver shares one policy snapshot: REBAC cleanup,
+        record-edge policy, change publication and the checked record's timeline refresh.
         """
 
-        with system_context(reason="checklists.delete"):
-            _total, deleted = rows.owner_delete()
+        _total, deleted = rows.sudo(reason="checklists.delete").owner_delete()
         return deleted.get(self.model._meta.label, 0)
 
     def assess_page(
