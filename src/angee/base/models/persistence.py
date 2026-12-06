@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from typing import Any, ClassVar, Self
 
@@ -33,6 +33,15 @@ class PersistenceMixin(PersistenceRulesMixin):
 
         del rows
         yield False
+
+    def save_update(self, write: Callable[[], int]) -> int:
+        """Run an owner-expanded UPDATE within a native save.
+
+        Observers may defer this instance's snapshot to post_save while capturing
+        the other rows. The boundary covers only this write, never signal dispatch.
+        """
+
+        return write()
 
     @classmethod
     def retained_reference_exists(cls, lookup: Mapping[str, Any]) -> bool:

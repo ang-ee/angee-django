@@ -79,8 +79,8 @@ class HistoryQuerySet(models.QuerySet[_ModelT]):
         A write to columns the history excludes (a counter), with at most its
         timestamp stamps, changes no tracked state and records no version. A key
         with no history yet gets its baseline first (:meth:`ModelHistory.record_baselines`).
-        Snapshot reads may batch; the UPDATE stays one statement. A row inside
-        its native save waits for post_save to capture its complete stored state.
+        Ordinary updates batch with snapshot reads. An owner-expanded save
+        UPDATE stays one statement and leaves only its saved row to post_save.
         """
 
         history_model = self.model._meta.concrete_model or self.model
@@ -98,9 +98,10 @@ class HistoryQuerySet(models.QuerySet[_ModelT]):
             current_changeset(required=True, record=True)
             history.record_baselines(history_model, [key for key in captured if key in unrecorded_keys])
             with transaction.atomic(using=self.db, savepoint=False):
-                # Capture may batch reads, but may not split one UPDATE's invariants
-                # across statements (a hierarchy move changes parents and children).
-                count = super(HistoryQuerySet, self.filter(pk__in=keys)).update(**kwargs)
+                # A hierarchy owner's save_update changes parents and descendants
+                # together. Every other update retains the adapter's batch budget.
+                batches = (self.filter(pk__in=keys),) if len(captured) != len(keys) else self.capture_batches(keys)
+                count = sum(super(HistoryQuerySet, rows).update(**kwargs) for rows in batches)
                 history.bulk_history_create(history_model, captured, "~")
                 self._result_cache = None
                 return count

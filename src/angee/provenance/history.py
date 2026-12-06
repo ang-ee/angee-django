@@ -611,7 +611,7 @@ class HistoryMixin(models.Model):
         """Validate attribution before SQL and scope native save dispatch to one group."""
 
         alias = using or router.db_for_write(type(self), instance=self)
-        with transaction.atomic(using=alias, savepoint=not raw), write_group() as group:
+        with transaction.atomic(using=alias, savepoint=not raw), write_group():
             # django-simple-history suppresses capture via an optional instance marker.
             if not raw and not hasattr(self, "skip_history_when_saving"):
                 history = model_history(type(self))
@@ -619,18 +619,7 @@ class HistoryMixin(models.Model):
                     current_changeset(required=True, record=True)
                     if not self._state.adding:
                         history.record_baseline(self)
-            # A model owner may expand this save's UPDATE to related rows. Its
-            # own snapshot still belongs to post_save, after every MTI table is
-            # saved, with native metadata and raw/skip-history semantics intact.
-            saving = {
-                (model._meta.label_lower, self._get_pk_val(model._meta))
-                for model in (self._meta.concrete_model or type(self), *self._meta.all_parents)
-            } - group.saving
-            group.saving.update(saving)
-            try:
-                super().save_base(raw, force_insert, force_update, alias, update_fields)
-            finally:
-                group.saving.difference_update(saving)
+            super().save_base(raw, force_insert, force_update, alias, update_fields)
 
     def delete(self, *args: Any, **kwargs: Any) -> tuple[int, dict[str, int]]:
         """Keep instance and collector receivers in one ephemeral write group."""

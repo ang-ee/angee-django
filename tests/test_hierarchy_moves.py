@@ -204,6 +204,104 @@ def test_reparent_keeps_native_history_metadata(tree):
     assert version.history_user_id == tree.owner.pk
 
 
+@pytest.mark.parametrize("move", [False, True])
+def test_post_save_receiver_update_on_saving_row_is_versioned(drive, move):
+    """A receiver's write after native history capture records its own stored state."""
+
+    model = apps.get_model("storage", "Folder")
+    with actor_context(drive.alice), system_context(reason="fixtures.load"):
+        folder = model.objects.create(drive=drive, name="A")
+        destination = model.objects.create(drive=drive, name="Destination")
+
+    def receiver(sender, instance, **kwargs):
+        with system_context(reason="fixtures.load"):
+            model.objects.filter(pk=instance.pk).update(description="from receiver")
+
+    post_save.connect(receiver, sender=model, weak=False)
+    try:
+        with actor_context(drive.alice):
+            folder.name = "B"
+            if move:
+                folder.sudo(reason="hierarchy.reparent")
+                folder.parent = destination
+            folder.save()
+    finally:
+        post_save.disconnect(receiver, sender=model)
+    folder.refresh_from_db()
+    assert folder.description == "from receiver"
+    assert list(folder.history.order_by("history_id").values_list("name", "description")) == [
+        ("A", ""), ("B", ""), ("B", "from receiver"),
+    ]
+    assert folder.history.latest("history_id").path == folder.path
+    assert_tree(model)
+
+
+def test_post_save_receiver_can_save_the_moved_instance_again(tree):
+    """The completed move is consumed before post_save can issue another save."""
+
+    label = "name" if tree.model._meta.model_name == "folder" else "title"
+    counts = {row.pk: row.history.count() for row in (tree.branch, tree.child, tree.leaf)}
+    saved = []
+
+    def receiver(sender, instance, **kwargs):
+        if saved:
+            return
+        saved.append(instance)
+        setattr(instance, label, "From receiver")
+        instance.save(update_fields=[label])
+
+    post_save.connect(receiver, sender=tree.model, weak=False)
+    try:
+        with actor_context(tree.owner), CaptureQueriesContext(connection) as queries:
+            branch = tree.branch.sudo(reason="hierarchy.reparent")
+            branch.parent = tree.destination
+            branch.save(update_fields=["parent"])
+    finally:
+        post_save.disconnect(receiver, sender=tree.model)
+    assert saved == [branch]
+    assert branch._hierarchy_move is None
+    assert len(hierarchy_updates(queries, tree.model)) == 1
+    branch.refresh_from_db()
+    assert getattr(branch, label) == "From receiver"
+    assert branch.history.count() == counts[branch.pk] + 2
+    assert getattr(branch.history.latest("history_id"), label) == "From receiver"
+    for row in (tree.child, tree.leaf):
+        assert row.history.count() == counts[row.pk] + 1
+    assert_tree(tree.model)
+
+
+def test_failed_reparent_clears_move_before_retry(tree):
+    """A failed UPDATE rolls back paths and capture, then leaves no pending move."""
+
+    moved = (tree.branch, tree.child, tree.leaf)
+    before = {row.pk: (row.parent_id, row.path, row.history.count()) for row in moved}
+    table = connection.ops.quote_name(tree.model._meta.db_table)
+
+    def fail_after_update(execute, sql, params, many, context):
+        result = execute(sql, params, many, context)
+        body = statement_body(sql)
+        if body.startswith(f"UPDATE {table} SET ") and '"path" =' in body.split(" WHERE ", 1)[0]:
+            raise RuntimeError("move write failed")
+        return result
+
+    with actor_context(tree.owner):
+        branch = tree.branch.sudo(reason="hierarchy.reparent")
+        branch.parent = tree.destination
+        with connection.execute_wrapper(fail_after_update), pytest.raises(RuntimeError, match="move write failed"):
+            branch.save(update_fields=["parent"])
+        assert branch._hierarchy_move is None
+        assert branch.path == before[branch.pk][1]
+        for row in moved:
+            row.refresh_from_db()
+            assert (row.parent_id, row.path, row.history.count()) == before[row.pk]
+        branch.parent = tree.destination
+        branch.save(update_fields=["parent"])
+    assert branch._hierarchy_move is None
+    for row in moved:
+        assert row.history.count() == before[row.pk][2] + 1
+    assert_tree(tree.model)
+
+
 def test_reparent_keeps_native_skip_history_local_to_the_saved_row(tree):
     before = tree.branch.history.count()
     child_before = tree.child.history.count()

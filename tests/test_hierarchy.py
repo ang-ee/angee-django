@@ -456,6 +456,25 @@ def test_empty_path_materialization_never_cascades() -> None:
 
 
 @pytest.mark.django_db
+def test_empty_path_materialization_refuses_existing_descendants() -> None:
+    """An unmaterialized parent cannot leave its children's root-based paths behind."""
+
+    with system_context(reason="test hierarchy empty parent path"):
+        parent = HierNode.objects.create(name="parent")
+        models.QuerySet.update(HierNode.objects.filter(pk=parent.pk), path="")
+        parent.refresh_from_db()
+        child = HierNode.objects.create(name="child", parent=parent)
+        HierNode.objects.create(name="grandchild", parent=child)
+        HierNode.objects.create(name="unrelated")
+        before = list(HierNode.objects.order_by("pk").values_list("pk", "parent_id", "path"))
+        with pytest.raises(ValidationError, match="unmaterialized.*children") as error:
+            parent.save()
+        assert "path" in error.value.message_dict
+        assert parent.path == ""
+        assert list(HierNode.objects.order_by("pk").values_list("pk", "parent_id", "path")) == before
+
+
+@pytest.mark.django_db
 def test_reparent_into_own_subtree_is_rejected_as_cycle() -> None:
     """A node cannot become its own descendant — a field-named ValidationError."""
 

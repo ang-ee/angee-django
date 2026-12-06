@@ -341,7 +341,9 @@ class HierarchyMixin(PersistenceMixin):
     ``ValidationError`` before an overlong path reaches the database. Widening
     a concrete column requires a migration in every affected consumer.
     Maintenance writes go through the shared queryset capture path. History
-    includes these writes; replay derives paths again from the restored parents.
+    includes these writes. History replay currently refuses a changed retained
+    path, including a reparent revert or restoration of a deleted tree row;
+    those operations need replay through the hierarchy owner.
     """
 
     path_segment_width: ClassVar[int] = 12
@@ -666,6 +668,8 @@ class HierarchyMixin(PersistenceMixin):
         })
         if isinstance(subtree, RebacQuerySet) and (reason := system_write_reason(self)) is not None:
             subtree = subtree.sudo(reason=reason)
+        if not old_path and owner.system_queryset().using(kwargs["using"]).filter(parent_id=self.pk).exists():
+            raise ValidationError({"path": "Cannot materialize an unmaterialized node with existing children."})
         # Empty paths hold only their own row, never the whole table via LIKE '%'.
         subtree = subtree.filter(path__startswith=old_path) if old_path else subtree.filter(pk=self.pk)
         descendant_paths = list(subtree.order_by("pk").values_list("path", flat=True))
@@ -679,12 +683,11 @@ class HierarchyMixin(PersistenceMixin):
             )
         self.path = new_path
         replacement = Concat(Value(new_path), Substr("path", len(old_path) + 1)) if old_path else Value(new_path)
-        previous_move = self._hierarchy_move
         self._hierarchy_move = (subtree, replacement, stored)
         try:
             super().save_base(**kwargs)
         finally:
-            self._hierarchy_move = previous_move
+            self._hierarchy_move = None
 
     def _do_update(
         self, base_qs: models.QuerySet[Any], using: str, pk_val: Any,
@@ -716,7 +719,12 @@ class HierarchyMixin(PersistenceMixin):
                 hasattr(value, "resolve_expression") or value != getattr(stored, field.attname)
             )
         }
-        if not self._write_hierarchy_path(subtree, replacement, **updates):
+        try:
+            count = self.save_update(lambda: self._write_hierarchy_path(subtree, replacement, **updates))
+        finally:
+            # The next save from a receiver must use its own committed state.
+            self._hierarchy_move = None
+        if not count:
             return []
         if returning_fields:
             return list(base_qs.filter(pk=pk_val).values_list(*(field.attname for field in returning_fields)))

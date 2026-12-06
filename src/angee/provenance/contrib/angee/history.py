@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager, nullcontext
 from itertools import groupby
 from typing import TYPE_CHECKING, Any, ClassVar, Self
@@ -39,7 +39,7 @@ from angee.base.models.merge_references import MergeContractMixin
 from angee.base.models.persistence import PersistenceMixin
 from angee.base.models.trash import TrashMixin
 from angee.base.permissions import candidate_relationships
-from angee.provenance.context import changeset_model
+from angee.provenance.context import changeset_model, write_group
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager, AngeeHistoryUnscopedManager
 from angee.provenance.history import BASELINE_REASON, UNLOADED
 from angee.provenance.history import HistoryMixin as CaptureHistoryMixin
@@ -522,6 +522,24 @@ class HistoryMixin(CaptureHistoryMixin, PersistenceMixin, RebacTrackedMixin, His
                     row.__dict__["skip_history_when_saving"] = previous
         if rows:
             get_history_manager_for_model(cls).bulk_history_create(rows)
+
+    def save_update(self, write: Callable[[], int]) -> int:
+        """Leave only this owner-expanded write's saved row to its native receiver.
+
+        MTI child values and native history metadata are complete at post_save.
+        Other writes, including those made by receivers, capture independently.
+        """
+
+        with write_group() as group:
+            saving = {
+                (model._meta.label_lower, self._get_pk_val(model._meta))
+                for model in (self._meta.concrete_model or type(self), *self._meta.all_parents)
+            } - group.saving
+            group.saving.update(saving)
+            try:
+                return super().save_update(write)
+            finally:
+                group.saving.difference_update(saving)
 
     def history_tables(self) -> tuple[type[models.Model], ...]:
         """Return the concrete tables participating in this record's history."""
