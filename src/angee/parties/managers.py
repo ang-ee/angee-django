@@ -2182,7 +2182,11 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         party_ids: Iterable[int],
         handle_ids: Iterable[int],
     ) -> tuple[dict[int, Any], dict[int, Any]]:
-        """Lock Handles, competing Parties and statements in bounded key batches."""
+        """Lock Handles, all retained Parties and statements in bounded key batches.
+
+        A removed holder still participates in identity resolution and recounting;
+        the public listing default must not drop it from this structural lock set.
+        """
         with system_context(reason="parties.identity.lock"):
             handle_model = apps.get_model("parties", "Handle")
             party_model = apps.get_model("parties", "Party")
@@ -2196,7 +2200,7 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
                     statements.filter(handle_id__in=statement_handles.values("pk")).values_list("subject_id", flat=True)
                 )
             parties: dict[int, Any] = {}
-            for party_batch in by_key(party_model.objects.all(), sorted(ids)):
+            for party_batch in by_key(party_model.objects.including_trashed(), sorted(ids)):
                 parties.update((row.pk, row) for row in party_batch.order_by("pk").lock_if_supported())
             for statement_handles in by_key(handle_model._base_manager.all(), sorted(handles)):
                 keys = list(

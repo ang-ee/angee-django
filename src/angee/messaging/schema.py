@@ -2357,7 +2357,7 @@ def _record_thread_payload(
     removed_message_count = None
     if record_access[1]:
         removed_message_count = (
-            Message.objects.sudo(reason="messaging.record_thread.removed_count").for_thread(thread).trashed().count()
+            Message.objects.including_trashed().sudo(reason="messaging.record_thread.removed_count").for_thread(thread).trashed().count()
             if thread is not None
             else 0
         )

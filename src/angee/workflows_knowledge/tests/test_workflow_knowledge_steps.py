@@ -307,7 +307,7 @@ def test_shipped_workflows_start_on_the_console_base_page_subject(
     }
 
 
-def test_installed_call_grant_lets_a_nonadministrator_reach_no_answer_without_a_model(
+def test_human_starter_requires_the_agent_comment_permission(
     installed_workflows: tuple[Any, dict[str, Any]],
 ) -> None:
     administrator, workflows = installed_workflows
@@ -332,6 +332,15 @@ def test_installed_call_grant_lets_a_nonadministrator_reach_no_answer_without_a_
     )
     run_until(run)
 
+    run.refresh_from_db()
+    assert run.status == "failed"
+    with actor_context(administrator):
+        writer = apps.get_model("resources", "Resource").objects.resolve("workflows_knowledge.knowledge_writer")
+    writer.with_actor(administrator).grant_record_access("commenter", starter)
+    run = WorkflowRun.objects.start(
+        workflow, actor=starter, subject=subject, input={"destination": public_id_of(destination)},
+    )
+    run_until(run)
     assert_succeeded(run)
     run.refresh_from_db()
     assert (run.outcome, run.outcome_reads_as, run.output) == (
@@ -523,6 +532,26 @@ def test_file_pages_refuses_a_composed_title_over_the_page_limit(
     assert not Page.system_queryset().filter(vault=vault, title__startswith="x").exists()
 
 
+@pytest.mark.parametrize("standing", [False, True])
+@pytest.mark.parametrize("end", ["cancel", "delete"])
+def test_contribution_shares_end_with_the_run_and_do_not_follow_later_writers(contribution_world, standing, end):
+    world = contribution_world
+    if standing:
+        world.source_vault.with_actor(world.contributor).grant_record_access("viewer", world.editor)
+    run, _step, _decision = start_contribution(world)
+    late = create_user("late-contribution-editor")
+    world.destination_vault.with_actor(world.destination_owner).grant_record_access("editor", late)
+    assert MarkdownPage.objects.with_actor(world.editor).filter(pk=world.source.pk).exists()
+    assert not MarkdownPage.objects.with_actor(late).filter(pk=world.source.pk).exists()
+    if end == "cancel":
+        WorkflowRun.objects.cancel(run, actor=world.admin)
+        run.refresh_from_db()
+        assert run.status == "canceled"
+    else:
+        run.with_actor(world.admin).delete()
+    assert MarkdownPage.objects.with_actor(world.editor).filter(pk=world.source.pk).exists() is standing
+
+
 def test_contribution_grants_source_read_then_the_editor_accepts_and_owns_the_copy(
     contribution_world: SimpleNamespace,
 ) -> None:
@@ -588,7 +617,7 @@ def test_contribution_grants_source_read_then_the_editor_accepts_and_owns_the_co
     assert step.notes == [{
         "tone": "info",
         "message": (
-            "People who can write 'Shared handbook' can now read and clone all of "
+            "Current writers of 'Shared handbook' received viewer shares on "
             '"Contributor\'s vault".'
         ),
     }]
@@ -613,7 +642,7 @@ def test_declined_contribution_creates_no_copy_and_reads_as_neutral(
     )
     assert Page.system_queryset().filter(vault=world.destination_vault).count() == before
     assert not StepRecord.system_queryset().filter(step_run=step, operation="created").exists()
-    assert MarkdownPage.objects.with_actor(world.editor).filter(pk=world.source.pk).exists()
+    assert not MarkdownPage.objects.with_actor(world.editor).filter(pk=world.source.pk).exists()
 
 
 def test_withdrawn_contribution_creates_no_copy_and_reads_as_declined(
@@ -843,7 +872,7 @@ def test_taken_destination_title_is_refused_before_a_question_is_opened(
     assert run.status == "failed"
     assert run.failure_reason == "A page titled 'Contributed page' already exists in this vault."
     assert not StepRun.system_queryset().filter(run=run, decision__isnull=False).exists()
-    assert MarkdownPage.objects.with_actor(world.editor).filter(pk=world.source.pk).exists()
+    assert not MarkdownPage.objects.with_actor(world.editor).filter(pk=world.source.pk).exists()
 
 
 def test_destination_writers_do_not_gain_unassigned_decisions(

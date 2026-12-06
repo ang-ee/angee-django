@@ -608,6 +608,19 @@ class InferenceModelManager[ModelT: InferenceModel](AngeeHistoryManager[ModelT])
             return chosen
         return next(iter(self.usable(actor, role)), None) if catalogue_default else None
 
+    def add_catalogue(self, **values: Any) -> ModelT:
+        """Create a manually configured catalogue entry as its provider manager."""
+
+        fields = {self.model._meta.get_field(name).name for name in values}
+        if fields - {"provider", *self.model.catalogue_fields}:
+            raise ValidationError("Only catalogue configuration may be supplied.")
+        row = self.model(**values)
+        row.provider.require_access("manage", self.get_queryset().actor())
+        row.full_clean()
+        with system_context(reason="agents.inference_model.configure"), transaction.atomic():
+            row.save()
+        return row
+
     def sync_from_provider(self, provider: Any) -> int:
         """Upsert one row per model the provider advertises (non-destructive).
 
@@ -635,7 +648,14 @@ class InferenceModel(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=Tru
     system_write_reasons = (
         "agents.inference_model.sync",
         "agents.inference_model.embedding_dimensions",
+        "agents.inference_model.configure",
     )
+
+    catalogue_fields: ClassVar[tuple[str, ...]] = (
+        "publisher", "name", "display_name", "description", "model_use", "is_default",
+        "status", "context_window", "max_output_tokens", "capabilities", "config",
+    )
+    """Operator configuration; discovery and measured dimensions have separate writers."""
 
     catalogue = True
     catalogue_tier = "demo"
@@ -676,6 +696,32 @@ class InferenceModel(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=Tru
         """Return the model's display label."""
 
         return self.display_name or self.name
+
+    def configure(self, **values: Any) -> Self:
+        """Persist only supplied catalogue configuration as its manager."""
+
+        fields = {self._meta.get_field(name).name for name in values}
+        if fields - set(self.catalogue_fields):
+            raise ValidationError("Only catalogue configuration may be changed.")
+        self.require_access("manage")
+        actor = instance_actor(self)
+        with transaction.atomic():
+            stored = type(self).system_queryset().lock_if_supported().get(pk=self.pk)
+            if actor is not None:
+                stored.require_access("manage", actor)
+            for name, value in values.items():
+                setattr(stored, name, value)
+            stored.full_clean()
+            with system_context(reason="agents.inference_model.configure"):
+                copy(stored).sudo(reason="agents.inference_model.configure").save(update_fields=fields)
+        for name in values:
+            setattr(self, name, getattr(stored, name))
+        return self
+
+    def set_status(self, status: InferenceModelStatus | str) -> None:
+        """Retire or restore availability without persisting unrelated instance edits."""
+
+        self.configure(status=InferenceModelStatus(status))
 
     @property
     def provider_model_name(self) -> str:

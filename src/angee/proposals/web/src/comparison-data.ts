@@ -1,5 +1,6 @@
 import {
   refineResourceName,
+  rowValueAtPath,
   useModelMetadata,
   type Row,
 } from "@angee/metadata";
@@ -84,7 +85,7 @@ export function useRoundComparisonData(roundId: string): RoundComparisonState {
   const answerResource = answerMetadata?.resource ?? null;
 
   const roundFields = React.useMemo(
-    () => refineFieldsFromPaths(["id", "name", "status", "opening_policy", "permissions", "can_open", "can_admit", "revision"]),
+    () => refineFieldsFromPaths(["id", "call.id", "name", "status", "opening_policy", "permissions", "can_open", "can_admit", "revision"]),
     [],
   );
   const topicFields = React.useMemo(
@@ -124,17 +125,18 @@ export function useRoundComparisonData(roundId: string): RoundComparisonState {
     meta: { fields: roundFields },
     queryOptions: { enabled: Boolean(roundId) && roundResource !== null },
   });
+  const callId = roundRun.result ? rowValueAtPath(roundRun.result, "call.id") : null;
   const topicRun = useList<RowRecord, HttpError>({
     resource: refineResourceName(topicResource),
     dataProviderName: topicResource?.schemaName,
     pagination: { mode: "off" },
-    filters: [{ field: "round", operator: "eq", value: roundId }],
+    filters: [{ field: "call", operator: "eq", value: callId }],
     sorters: [
       { field: "sort_order", order: "asc" },
       { field: "key", order: "asc" },
     ],
     meta: { fields: topicFields },
-    queryOptions: { enabled: Boolean(roundId) && topicResource !== null },
+    queryOptions: { enabled: typeof callId === "string" && topicResource !== null },
   });
   const proposalRun = useList<RowRecord, HttpError>({
     resource: refineResourceName(proposalResource),

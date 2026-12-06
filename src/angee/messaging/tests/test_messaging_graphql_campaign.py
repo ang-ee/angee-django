@@ -53,6 +53,7 @@ def test_thread_reader_gets_identity_for_private_to_one_relations(
         hidden_parent = Part.objects.create(message=parent, position=0)
         _storage_drive(tmp_path, owner=owner)
         private_file, _created = StorageFile.objects.ingest_bytes(b"Private attachment", filename="private.txt")
+        private_file = private_file.occurrence(message.root)
         Part.objects.create(message=message, parent=hidden_parent, position=0, file=private_file)
     grant(thread, "viewer", viewer)
     result = result_data(execute_schema(campaign_schema, """

@@ -144,7 +144,9 @@ def reader_queryset(source: type[models.Model] | RebacQuerySet[Any], actor: Any)
     return (rows.with_actor(actor) if actor is not None else rows).with_action("read")
 
 
-def relation_read_queryset[M: models.Model](model: type[M], source: models.QuerySet[Any]) -> RebacQuerySet[M]:
+def relation_read_queryset[M: models.Model](
+    model: type[M] | RebacQuerySet[M], source: models.QuerySet[Any],
+) -> RebacQuerySet[M]:
     """``model``'s ``read`` queryset for the rows ``source`` relates to, read as ``source`` reads.
 
     This is the one rule for an actorless relation read. The reader is REBAC's
@@ -158,11 +160,13 @@ def relation_read_queryset[M: models.Model](model: type[M], source: models.Query
     """
 
     if isinstance(source, EmptyQuerySet):
-        return require_rebac_queryset(model, actor=None).with_action("read").none()
+        return reader_queryset(model, None).none()
     return reader_queryset(model, relation_actor(source))
 
 
-def scoped_relation_read[M: models.Model](model: type[M], source: models.QuerySet[Any]) -> RebacQuerySet[M]:
+def scoped_relation_read[M: models.Model](
+    model: type[M] | RebacQuerySet[M], source: models.QuerySet[Any],
+) -> RebacQuerySet[M]:
     """:func:`relation_read_queryset`, eagerly scoped for SQL subquery consumers.
 
     An emptied ``source`` stays an empty, unscoped queryset: there is no reader to
@@ -364,11 +368,12 @@ class CandidateRelationships:
     definition: Definition
     required: frozenset[str]
     relationships: dict[str, tuple[SubjectRef, ...] | None]
+    parents: tuple[CandidateRelationships, ...] = ()
 
     def allows(self, subject: Any, action: str) -> bool:
         """Whether ``subject`` may perform ``action`` on the candidate these relations describe."""
 
-        return check_new(
+        return all(parent.allows(subject, action) for parent in self.parents) and check_new(
             subject=to_subject_ref(subject), action=action, resource_type=self.resource_type,
             relationships=self.relationships,
         ).allowed
@@ -387,7 +392,19 @@ def candidate_relationships(instance: models.Model, action: str) -> CandidateRel
         return None
     required = frozenset(relation_dependencies(schema, resource_type, action))
     relationships = proposed_forward_relationships(instance, definition, required_relations=required)
-    return CandidateRelationships(resource_type, definition, required, relationships)
+    parents = []
+    if action == "write":
+        # A Django MTI save writes inherited columns on their owning tables too.
+        # A child's root arrow otherwise reads the old persisted parent. Check
+        # the proposed parent values as well, retaining the child's own gates.
+        for parent in instance._meta.parents:
+            proposed = parent(**{
+                field.attname: getattr(instance, field.attname) for field in parent._meta.concrete_fields
+            })
+            proposed._state.db = instance._state.db
+            if candidate := candidate_relationships(proposed, action):
+                parents.append(candidate)
+    return CandidateRelationships(resource_type, definition, required, relationships, tuple(parents))
 
 
 def require_save_allowed(instance: models.Model, *, update_fields: Iterable[str] | None = None) -> None:

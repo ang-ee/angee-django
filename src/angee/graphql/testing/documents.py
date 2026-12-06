@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -15,6 +16,7 @@ from django.http import HttpResponse
 from django.test import RequestFactory
 from django.test.utils import CaptureQueriesContext
 from rebac import actor_context
+from rebac.middleware import ActorMiddleware
 
 from graphql import DocumentNode, Source, parse
 
@@ -48,6 +50,17 @@ def graphql_request(user: Any, *, session: bool = False) -> Any:
     if session:
         SessionMiddleware(lambda _request: HttpResponse()).process_request(request)
     return request
+
+
+def execute_view(request: Any, view: Callable[..., HttpResponse], *args: Any, **kwargs: Any) -> HttpResponse:
+    """Dispatch a RequestFactory request through native actor middleware and its view hook."""
+
+    def dispatch(active: Any) -> HttpResponse:
+        middleware.process_view(active, view, args, kwargs)
+        return view(active, *args, **kwargs)
+
+    middleware = ActorMiddleware(dispatch)
+    return middleware(request)
 
 
 def execute_schema(

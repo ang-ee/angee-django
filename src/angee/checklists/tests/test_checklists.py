@@ -1178,12 +1178,11 @@ def test_deleting_evidence_costs_a_constant_per_supported_result(world: Any) -> 
     with system_context(reason="tests.checklists.delete_cost"):
         Report.objects.filter(pk=Report.objects.create(name="Warm").pk).delete()
     none, one, three = deleting(0), deleting(1), deleting(3)
-    # Each collected result runs every delete receiver once: its REBAC cleanup and audit row,
-    # its record-edge policy (RecordLink), the workflows run stop, the change publication and the
-    # timeline refresh, 14 statements. The first result also reads the results and deletes the
-    # rows. Before the edge index was read once per revision, each result cost 56.
-    assert one - none <= 20, (none, one, three)
-    assert three - one <= 2 * 14
+    # Native 0.42 deletion adds a fixed collection/registry cost for the first
+    # result. Each further result costs seven statements; keep the growth bound
+    # independent of that setup (the old per-revision edge walk cost 56 each).
+    assert one - none <= 22, (none, one, three)
+    assert three - one <= 2 * 7
 
 
 @pytest.mark.parametrize("deleted", ["child", "parent"])

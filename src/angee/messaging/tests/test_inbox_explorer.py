@@ -65,22 +65,25 @@ def test_file_backlinks_allow_empty_files_and_deduplicate_authorized_messages(tm
     hidden_account = make_integration(other.username, model=Channel, owner=other)
     File = apps.get_model("storage", "File")
     with system_context(reason="seed readable file without message uses"):
-        drive = _storage_drive(tmp_path, owner=owner)
-        file = File.objects.create(drive=drive, filename="brief.pdf", content_hash="a" * 64)
+        _storage_drive(tmp_path, owner=owner)
+        file, _ = File.objects.ingest_bytes(b"brief", filename="brief.pdf")
+        file = file.occurrence(account)
     target = f"file:{file.sqid}"
     with actor_context(owner):
         empty = InboxRelated(Message.objects.all().explorer(), target).page()
         assert (empty.rows, empty.count, empty.message_count) == ([], 0, 0)
-    with system_context(reason="seed repeated, hidden and draft file uses"):
+    with system_context(reason="fixtures.load"):
         messages = [Message._base_manager.create(
             created_by=other if index == 2 else owner,
             channel=hidden_account if index == 2 else account,
             status="draft" if index == 3 else "synced", sent_at=T0 + timedelta(days=index),
         ) for index in range(4)]
+        hidden_file = file.occurrence(hidden_account)
         for message in messages:
             for position in range(2):
                 Part._base_manager.create(
-                    created_by=message.created_by, message=message, file=file,
+                    created_by=message.created_by, message=message,
+                    file=hidden_file if message is messages[2] else file,
                     name="original-brief.pdf", disposition="attachment", position=position,
                 )
     with actor_context(owner):
@@ -92,13 +95,15 @@ def test_file_backlinks_allow_empty_files_and_deduplicate_authorized_messages(tm
         assert [message.pk for message in first.messages] == [messages[1].pk]
         assert all(row.part.file_id == file.pk for row in [*first.rows, *second.rows])
     with actor_context(other):
-        related = InboxRelated(Message.objects.all().explorer(), target, str(messages[2].sqid))
+        with pytest.raises(ValueError, match="Related content unavailable"):
+            InboxRelated(Message.objects.all().explorer(), target).page()
+        related = InboxRelated(Message.objects.all().explorer(), f"file:{hidden_file.sqid}", str(messages[2].sqid))
         assert related.summary().count == 1
         page = related.page()
         assert (page.count, page.message_count) == (1, 1)
         assert [row.message_id for row in page.rows] == [str(messages[2].sqid)]
         assert [message.pk for message in page.messages] == [messages[2].pk]
-        assert all(row.part.file_id == file.pk for row in page.rows)
+        assert all(row.part.file_id == hidden_file.pk for row in page.rows)
     stranger = User.objects.create_user(audience="member", username="explorer-file-stranger")
     with actor_context(stranger):
         with pytest.raises(ValueError, match="Related content unavailable"):
@@ -112,16 +117,11 @@ def test_attachment_page_cost_does_not_grow_with_its_rows(tmp_path):
     hidden_account = make_integration(stranger.username, model=Channel, owner=stranger)
     File = apps.get_model("storage", "File")
     with system_context(reason="fixtures.load"):
-        drive = _storage_drive(tmp_path, owner=reader)
-        hidden_drive = apps.get_model("storage", "Drive")._base_manager.create(
-            backend=drive.backend, slug="hidden", name="Hidden", prefix="hidden", created_by=stranger,
-        )
-        own = range(0, 30, 2)  # files in the reader's drive; a stranger owns the rest
+        _storage_drive(tmp_path, owner=reader)
         files = [
-            File.objects.create(
-                drive=drive if index in own else hidden_drive,
-                filename=f"f{index}.pdf", content_hash=f"{index:064x}",
-            )
+            File.objects.ingest_bytes(
+                f"body-{index}".encode(), filename=f"f{index}.pdf",
+            )[0].occurrence(account if index < 30 else hidden_account)
             for index in range(40)
         ]
         messages = []
@@ -155,7 +155,7 @@ def test_attachment_page_cost_does_not_grow_with_its_rows(tmp_path):
         cost(10)  # warm per-process schema and policy caches
         (narrow_statements, narrow_largest), (wide_statements, wide_largest) = cost(10), cost(25)
         page = results.page(size=25)
-    # The reader reads only part of the files; an unreadable file's use stays a part row.
+    # File occurrences share their message's home; hidden messages lend no file access.
     assert files[0].pk in readable and not readable >= {file.pk for file in files}
     assert (len(page.rows), page.count) == (25, 30)
     assert all((row.file is not None) == (row.part.file_id in readable) for row in page.rows)

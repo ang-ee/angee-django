@@ -5,7 +5,7 @@ rows:
     fields:
       key: knowledge_research
       name: Contribute pages from a knowledge brief
-      description: Plan and draft pages, then link the brief's vault to the destination and ask its writers to accept copies.
+      description: Plan and draft pages, then share the source vault with the destination's writers and ask them to accept copies.
       subject_model: knowledge.Page
       publish: true
       draft:
@@ -109,7 +109,7 @@ rows:
     fields:
       key: knowledge_contribution
       name: Contribute a knowledge page
-      description: Link this page's vault to a destination and ask its writers to accept a copy.
+      description: Share this page's vault with the destination's writers and ask them to accept a copy.
       subject_model: knowledge.Page
       publish: true
       draft:

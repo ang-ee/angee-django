@@ -1,7 +1,7 @@
 """Canonical concrete portfolio models for the bare-Django test runtime.
 
 Permission queries resolve the portfolio backings (release products,
-initiative placements), so register the models from conftest before Django
+initiative placements), so register the models during model population, before Django
 creates the test database.
 """
 

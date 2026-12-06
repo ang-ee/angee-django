@@ -7,7 +7,7 @@ from rebac import PermissionDenied, actor_context, system_context
 from rebac.backends import backend
 from rebac.models import active_relationship_model
 
-from angee.work.testing.fixtures import WorkCase, withhold_assignees
+from angee.work.testing.fixtures import WorkCase
 
 
 class TaskAccessTests(WorkCase):
@@ -27,8 +27,10 @@ class TaskAccessTests(WorkCase):
             self.assertTrue(self.scoped(task, user))
         for user in (self.owner, self.assignee):
             self.assertTrue(self.scoped(task, user, "write"))
-        with system_context(reason="tests.work.null_stage"):
-            self.Task._base_manager.filter(pk=task.pk).update(stage=None, visibility="inherited")
+        with actor_context(self.owner):
+            self.as_user(task).set_visibility("inherited")
+        with system_context(reason="fixtures.load"):
+            self.Task._base_manager.filter(pk=task.pk).update(stage=None)
         self.assertFalse(self.scoped(task, self.member))
 
     def test_stage_position_controls_order(self):
@@ -39,7 +41,7 @@ class TaskAccessTests(WorkCase):
             [earlier.pk, later.pk],
         )
 
-    def test_member_comments_and_moderator_assigns(self):
+    def test_member_comments_and_task_manager_assigns(self):
         task = self.task()
         self.assertTrue(self.scoped(task, self.member, "comment"))
         self.assertFalse(self.scoped(task, self.member, "write"))
@@ -59,6 +61,12 @@ class TaskAccessTests(WorkCase):
             self.as_user(task, self.moderator).message_unlink(other.with_actor(self.moderator))
             assigned = self.as_user(task, self.moderator)
             assigned.assignee = self.assignee
+            with self.assertRaises(PermissionDenied):
+                assigned.save(update_fields=("assignee", "updated_at"))
+        self.share(task, self.moderator, "manager")
+        with actor_context(self.moderator):
+            assigned = self.as_user(task, self.moderator)
+            assigned.assignee = self.assignee
             assigned.save(update_fields=("assignee", "updated_at"))
         with actor_context(self.member), self.assertRaises(PermissionDenied):
             assigned = self.as_user(task, self.member)
@@ -67,14 +75,6 @@ class TaskAccessTests(WorkCase):
         task.refresh_from_db()
         self.assertEqual(task.assignee_id, self.assignee.pk)
 
-    def test_queue_withheld_fragment_keeps_the_manager_exception(self):
-        withhold_assignees(self)
-        self.task(assignee=self.member)
-        self.task(assignee=self.moderator)
-        ordinary = self.task()
-        for row in (self.queue, self.stages["Ready"], ordinary):
-            self.assertFalse(self.scoped(row, self.member))
-            self.assertTrue(self.scoped(row, self.moderator))
 
     def test_all_permissions_have_actor_scoped_querysets(self):
         for model in (self.Task, self.Queue, self.Stage, self.Cycle, self.Project, self.Milestone, self.Link):
@@ -95,7 +95,7 @@ class TaskAccessTests(WorkCase):
 class PublicQueueTests(WorkCase):
 
     __test__ = True
-    def test_public_creation_and_withheld_outsider(self):
+    def test_public_queue_reads_do_not_grant_write(self):
         """Requires the spaces owner's public visibility filtered constant."""
         with system_context(reason="tests.work.public_queue"):
             queue = self.Queue.objects.create(
@@ -103,9 +103,8 @@ class PublicQueueTests(WorkCase):
             )
         task = self.task(queue=queue, stage=None)
         self.assertTrue(self.scoped(task, self.outsider))
-        withhold_assignees(self)
-        self.task(queue=queue, stage=None, assignee=self.outsider)
-        self.assertFalse(self.scoped(task, self.outsider))
+        self.assertFalse(self.scoped(task, self.outsider, "write"))
+        self.assertFalse(self.scoped(task, self.outsider, "manage"))
 
 
 class QueuePermissionsTests(WorkCase):
@@ -125,7 +124,7 @@ class QueuePermissionsTests(WorkCase):
             for user, expected in (
                 (self.member, ("read",)),
                 (self.moderator, ("read", "write")),
-                (self.manager, ("read", "share", "write")),
+                (self.manager, ("manage", "read", "write")),
             ):
                 # Warm schema and permission caches independently of list size.
                 self.graphql(query, {}, user=user)

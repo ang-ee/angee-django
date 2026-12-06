@@ -27,12 +27,10 @@ from rebac import (
     system_context,
     to_object_ref,
     to_subject_ref,
-    user_subject_type,
 )
 from rebac.backends import backend
 from rebac.field_backing import canonical_model
 
-from angee.base.exceptions import RecordAccessSubjectRefused
 from angee.base.fields.ordering import FractionalRankExhausted, FractionalRankField
 from angee.base.fields.state import StateField
 from angee.base.models.audit import AuditMixin, retained_set_null
@@ -44,9 +42,10 @@ from angee.base.models.merge import MergeableMixin
 from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import ItemOwnershipMixin, OwnerMixin, OwnerQuerySet
 from angee.base.models.refs import RecordRefMixin
+from angee.base.models.rules import lock_binding_targets
 from angee.base.models.timestamps import update_fields_with_auto_now
 from angee.base.models.trash import TrashMixin, TrashQuerySet
-from angee.base.permissions import actor_user_id, candidate_relationships, require_save_allowed
+from angee.base.permissions import actor_user_id, require_save_allowed, scoped_relation_read, user_subject_ref
 from angee.base.querysets import MergeableQuerySet
 from angee.base.serialization import strip_null_bytes
 from angee.base.validators import validate_value
@@ -821,37 +820,20 @@ class TaskQuerySet[TaskT: Task](
         projects = self.model._meta.get_field("project").related_model
         return models.Exists(projects._base_manager.filter(pk=models.OuterRef("project_id"), is_template=True))
 
-    def for_record_filter(self, record: Any, *, include_done: bool = True) -> models.Q:
-        """Subject membership and optional open state, independent of task authorization."""
-
-        predicate = models.Q(**generic_target(record).lookups(self.model, "subject"))
-        return predicate if include_done else predicate & models.Q(status=self.model.TaskStatus.OPEN)
-
-    def for_record(self, record: Any, *, include_done: bool = True) -> Self:
-        """Return ``record``'s tasks this queryset reads: open first, then by due date and title.
-
-        The task schema answers who reads them through its declared subject.
-        """
-
-        self.model.validate_target(record)
-        tasks = self.filter(self.for_record_filter(record, include_done=include_done))
-        closed = models.Case(
-            models.When(status=self.model.TaskStatus.OPEN, then=models.Value(0)),
-            default=models.Value(1),
-            output_field=models.IntegerField(),
-        )
-        return tasks.order_by(closed, F("due_date").asc(nulls_last=True), "title", "sqid")
-
     def promoted_phase_expression(self) -> models.expressions.BaseExpression:
-        """Project only the phase name admitted by the task's narrow permission."""
+        """Project the phase name only when both the task and phase are readable."""
 
-        tasks = self.with_action('read')
+        project_model = self.model._meta.get_field("promoted_projects").related_model
+        phase_model = project_model._meta.get_field("current_milestone").related_model
+        actor, _elevated = self.effective_actor()
+        phases = phase_model.objects.filter(pk=models.OuterRef("promoted_projects__current_milestone_id"))
         return (
-            tasks.filter(pk=models.OuterRef("pk"))
+            self.with_action("read").filter(pk=models.OuterRef("pk"))
             .order_by()
-            .readable_scalar_subquery(
-                "promoted_projects__current_milestone__name",
+            .annotate(
+                _readable_phase=phases.readable_scalar_subquery("name", actor=actor),
             )
+            .readable_scalar_subquery("_readable_phase", actor=actor)
         )
 
 
@@ -859,80 +841,72 @@ _TaskManagerBase = AngeeHistoryManager.from_queryset(TaskQuerySet)
 
 
 class TaskManager[TaskT: Task](_TaskManagerBase[TaskT]):
-    """Own record tasks: tasks whose subject is a declared record.
+    """Importable task collection manager, also composed by the Work addon."""
 
-    permissions.zed derives a record task's access from its record, so these
-    verbs write under the actor and the task schema refuses a record the actor
-    cannot write.
-    """
+
+class ActivityQuerySet[ActivityT: Activity](AngeeHistoryQuerySet[ActivityT]):
+    """Record-local activity reads and the assignee's own work list."""
+
+    def for_record(self, record: models.Model, *, include_done: bool = True) -> Self:
+        self.model.validate_target(record)
+        rows = self.filter(self.model.record_filter(record))
+        return rows if include_done else rows.filter(state=self.model.State.OPEN)
+
+    def assigned_to(self, actor: Any) -> Self:
+        """Start with this account's rows, then narrow by each root's current read scope."""
+
+        user_id = actor_user_id(to_subject_ref(actor)) if actor is not None else None
+        if user_id is None:
+            return self.none()
+        return self.with_actor(actor).with_action("read").filter(assignee_id=user_id)
+
+
+_ActivityManagerBase = AngeeHistoryManager.from_queryset(ActivityQuerySet)
+
+
+class ActivityManager[ActivityT: Activity](_ActivityManagerBase[ActivityT]):
+    """Create record activities; assignment never grants access to the record."""
 
     def schedule(
-        self,
-        record: Any,
-        *,
-        title: str,
-        assignee: Any = None,
-        due_date: Any = None,
-        note: str = "",
-        activity_type: str | None = None,
-    ) -> TaskT:
-        """Create an open record task, assigned to ``assignee`` or the actor and due today by default."""
-
-        if isinstance(record, self.model) and record.subject_object_id is not None:
-            # Its access is its record's: a task about it would answer to nobody's.
-            raise ValidationError("A record task takes no record tasks of its own.")
+        self, record: Any, *, title: str, assignee: Any = None, due_date: Any = None,
+        note: str = "", activity_type: str | None = None,
+    ) -> ActivityT:
+        self.model.validate_target(record)
         title = strip_null_bytes(title or "").strip()
         if not title:
-            raise ValidationError({"title": "A record task needs a title."})
+            raise ValidationError({"title": "An activity needs a title."})
+        actor, elevated = self.get_queryset().effective_actor()
         assignee_id = assignee.pk if isinstance(assignee, models.Model) else assignee
-        assignee_id = assignee_id or actor_user_id(current_actor())
+        assignee_id = assignee_id or actor_user_id(actor)
         if assignee_id is None:
-            raise ValidationError({"assignee": "A record task needs an assignee."})
+            raise ValidationError({"assignee": "An activity needs an assignee."})
         kinds = self.model.activity_type.field.related_model
         with transaction.atomic():
-            self.model.validate_target(record)
-            task = self.model(
-                title=title,
-                note=strip_null_bytes(note or ""),
-                assignee_id=assignee_id,
+            row = self.model(
+                title=title, note=strip_null_bytes(note or ""), assignee_id=assignee_id,
                 due_date=due_date or timezone.localdate(),
-                **generic_target(record).lookups(self.model, "subject"),
-                activity_type_id=strip_null_bytes(activity_type or kinds.DEFAULT_KEY),
+                activity_type_id=activity_type or kinds.DEFAULT_KEY,
+                **generic_target(record).lookups(self.model, "root"),
             )
-            # Decided first: a caller who may not write the record runs none of its field validators.
-            require_save_allowed(task)
-            task.full_clean(validate_unique=False, validate_constraints=False)
-            task.save()
-        return task
+            if actor is not None and not elevated:
+                row.with_actor(actor)
+            require_save_allowed(row)
+            row.full_clean(validate_unique=False, validate_constraints=False)
+            row.save()
+        return row
 
-    def log(self, record: Any, *, activity_type: str, occurred_on: Any, note: str) -> TaskT:
-        """Record one exchange about ``record`` that already happened, as a done task of its type.
-
-        The note's first line is the title; completing the task posts the rest on
-        the record's chatter.
-        """
-
-        note = strip_null_bytes(note or "")
-        first_line, _newline, rest = note.strip().partition("\n")
-        title = first_line.strip()
-        if not title:
-            raise ValidationError({"note": "A logged exchange needs a nonempty first line."})
-        if occurred_on is None:
-            raise ValidationError({"due_date": "The day the exchange happened is required."})
-        length = self.model.title.field.max_length
-        assert length is not None
-        if len(title) > length:
-            title, rest = title[: length - 1] + "…", note
+    def log(self, record: Any, *, activity_type: str, occurred_on: Any, note: str) -> ActivityT:
+        note = strip_null_bytes(note or "").strip()
+        title, _newline, rest = note.partition("\n")
+        if not title or occurred_on is None:
+            raise ValidationError("A logged activity needs a note and occurrence date.")
         with transaction.atomic():
-            task = self.schedule(
-                record,
-                title=title,
-                note=note,
-                due_date=occurred_on,
-                activity_type=activity_type,
+            row = self.schedule(
+                record, title=title[:self.model.title.field.max_length], note=note,
+                activity_type=activity_type, due_date=occurred_on,
             )
-            task.complete(feedback=rest.strip())
-        return task
+            row.complete(feedback=rest.strip())
+        return row
 
 
 class LinkManager[LinkT: Link](AngeeHistoryManager[LinkT]):
@@ -996,11 +970,22 @@ class LinkManager[LinkT: Link](AngeeHistoryManager[LinkT]):
         return link
 
 
-class ProjectBindingManager[BindingT: ProjectBinding](AngeeHistoryManager[BindingT]):
-    """Own project-container bindings; ``permissions.zed`` authorizes both ends."""
+class ProjectBindingQuerySet[BindingT: ProjectBinding](AngeeHistoryQuerySet[BindingT]):
+    """Project navigation selected through its readable owner."""
+
+    def readable(self) -> Self:
+        projects = scoped_relation_read(self.model.project.field.related_model, self)
+        return self.filter(project_id__in=projects.values("pk"))
+
+
+_ProjectBindingManagerBase = AngeeHistoryManager.from_queryset(ProjectBindingQuerySet)
+
+
+class ProjectBindingManager[BindingT: ProjectBinding](_ProjectBindingManagerBase[BindingT]):
+    """Navigation links written after both endpoints authorize."""
 
     def validate_target(self, target: models.Model) -> None:
-        """Reject a resource outside the declared types; an integration binds only as a messaging channel."""
+        """Only containers declaring the reverse navigation collection accept links."""
 
         self.model.validate_target(target)
         if canonical_model(type(target)) is apps.get_model("integrate", "Integration") and not (
@@ -1009,27 +994,32 @@ class ProjectBindingManager[BindingT: ProjectBinding](AngeeHistoryManager[Bindin
             raise ValidationError({"target": "Project bindings reach an integration only through its channel."})
 
     def bind(self, *, project: models.Model, target: models.Model) -> BindingT:
-        """Idempotently persist one canonical binding under the actor.
-
-        The binding's ``create`` requires share on the project and the resource
-        type's own grant authority through the relation declared for it.
-        """
+        """Link two saved containers without granting access to either."""
 
         if project.pk is None or target.pk is None:
             raise ValidationError("A project binding requires saved project and target rows.")
         self.validate_target(target)
-        binding, _created = self.get_or_create(project=project, **generic_target(target).lookups(self.model, "target"))
-        return binding
+        actor, elevated = self.effective_actor(strict=True)
+        with transaction.atomic(), lock_binding_targets([project, target]):
+            if not elevated:
+                require_binding_access(target=target.with_actor(actor), project=project.with_actor(actor))
+            with system_context(reason="projects.binding.bind"):
+                binding, _created = self.system_context(reason="projects.binding.bind").get_or_create(
+                    project=project, **generic_target(target).lookups(self.model, "target"),
+                )
+        return binding.with_actor(actor) if actor is not None and not elevated else binding
 
     def unbind(self, *, project: models.Model, target: models.Model) -> int:
-        """Delete an admitted binding; an absent or out-of-scope binding returns zero.
+        """Remove navigation after checking both endpoints' current grant authority."""
 
-        Native scoped deletion checks the same authority as ``bind`` on every
-        affected row. It never probes a hidden binding outside the actor scope.
-        """
-
-        key = generic_target(target).lookups(self.model, "target")
-        deleted, _by_model = self.filter(project=project, **key).delete()
+        actor, elevated = self.effective_actor(strict=True)
+        with transaction.atomic(), lock_binding_targets([project, target]):
+            if not elevated:
+                require_binding_access(target=target.with_actor(actor), project=project.with_actor(actor))
+            key = generic_target(target).lookups(self.model, "target")
+            deleted, _by_model = self.filter(project=project, **key).system_context(
+                reason="projects.binding.unbind",
+            ).delete()
         return deleted
 
 
@@ -1428,7 +1418,7 @@ class Project(
         """Compose readable setup evidence; optional addons add their own acts."""
 
         milestones = apps.get_model("projects", "Milestone").objects.with_actor(actor).scoped()
-        bindings = apps.get_model("projects", "ProjectBinding").objects.with_actor(actor).scoped()
+        bindings = apps.get_model("projects", "ProjectBinding").objects.with_actor(actor).readable()
         return Q(models.Exists(milestones.filter(pk=models.OuterRef("current_milestone_id")))) & Q(
             models.Exists(
                 bindings.filter(
@@ -1809,10 +1799,10 @@ class Milestone(
 
 
 class ActivityType(AuditMixin, AngeeDataModel, concrete=True):
-    """Resource-declared kinds of record task; tasks keep the stable key."""
+    """Resource-declared kinds of activity; activities keep the stable key."""
 
     DEFAULT_KEY: ClassVar[str] = "todo"
-    """The plain to-do projects seeds: a record task's kind when none is named."""
+    """The plain to-do projects seeds: an activity's kind when none is named."""
 
     sqid_prefix = "act_"
     key = models.SlugField(max_length=64, unique=True)
@@ -1830,19 +1820,18 @@ class ActivityType(AuditMixin, AngeeDataModel, concrete=True):
 
     @classmethod
     def completion_line(cls, kind: Self | None, title: str) -> str:
-        """Return the record chatter line announcing a done record task of ``kind``."""
+        """Return the record chatter line announcing a completed activity of ``kind``."""
 
         if kind is None or kind.key == cls.DEFAULT_KEY:
             return f"Done: {title}"
         return f"{kind.name} done: {title}"
 
 
-class Activity(AngeeDataModel, concrete=True):
-    """An action under a record, reserved for the cutover from record-bound tasks.
+class Activity(RecordRefMixin, HistoryMixin, AngeeDataModel, concrete=True):
+    """An assigned action under one record, readable only with that record."""
 
-    The interim policy binds this table; the activity area owns its producers,
-    assignee preconditions and state transitions.
-    """
+    binding_fields = ("root_content_type_id", "root_object_id")
+    objects = ActivityManager()
 
     class State(models.TextChoices):
         """The activity's completion state."""
@@ -1853,22 +1842,21 @@ class Activity(AngeeDataModel, concrete=True):
 
     sqid_prefix = "avt_"
     root_content_type = models.ForeignKey(
-        ContentType, null=True, blank=True, default=None, db_default=None,
+        ContentType,
         on_delete=models.PROTECT, related_name="+", editable=False,
     )
-    root_object_id = models.PositiveBigIntegerField(
-        null=True, blank=True, default=None, db_default=None, editable=False,
-    )
+    root_object_id = models.PositiveBigIntegerField(editable=False)
     root = GenericForeignKey("root_content_type", "root_object_id")
     """Canonical record identity, assigned through ``rebac.generic_target``."""
-    title = models.CharField(max_length=240, default="", db_default="", editable=False)
+    title = models.CharField(max_length=240)
+    note = models.TextField(blank=True, default="")
     assignee = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, blank=True, default=None, db_default=None,
-        on_delete=models.SET_NULL, related_name="+", editable=False,
+        on_delete=models.SET_NULL, related_name="+",
     )
     activity_type = models.ForeignKey(
         "projects.ActivityType", to_field="key", null=True, blank=True, default=None, db_default=None,
-        on_delete=models.PROTECT, related_name="+", editable=False,
+        on_delete=models.PROTECT, related_name="+",
     )
     due_date = models.DateField(null=True, blank=True, default=None, db_default=None, editable=False)
     state = StateField(choices_enum=State, default=State.OPEN, db_default=State.OPEN, editable=False)
@@ -1876,14 +1864,81 @@ class Activity(AngeeDataModel, concrete=True):
     class Meta:
         abstract = True
         rebac_resource_type = "projects/activity"
+        ordering = ("-state", "due_date", "pk")
         indexes = (models.Index(fields=("root_content_type", "root_object_id")),)
+
+
+    def __str__(self) -> str:
+        return self.title
+
+    def validate_persistence(
+        self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
+    ) -> None:
+        super().validate_persistence(previous, fields=fields, reason=reason)
+        if self.root_content_type_id is None or self.root_object_id is None:
+            raise ValidationError({"root": "An activity requires a record."})
+        model = self.root_content_type.model_class()
+        if model is None:
+            raise ValidationError({"root": "The activity record is unavailable."})
+        root = model(pk=self.root_object_id)
+        self.validate_target(root)
+        target = generic_target(root)
+        with lock_binding_targets([root], using=self._state.db):
+            pass
+        if (target.content_type.pk, target.object_id) != (self.root_content_type_id, self.root_object_id):
+            raise ValidationError({"root": "Use the record's canonical identity."})
+        if self.assignee_id is not None and (
+            previous is None or ("assignee_id" in fields and previous.assignee_id != self.assignee_id)
+        ):
+            if not model.objects.with_actor(user_subject_ref(user_id=self.assignee_id)).filter(
+                pk=self.root_object_id,
+            ).exists():
+                raise ValidationError({"assignee": "The assignee must be able to read the record."})
+
+    def assign(self, assignee: Any) -> Self:
+        self.assignee_id = assignee.pk if isinstance(assignee, models.Model) else assignee
+        self.save(update_fields=("assignee", "updated_at"))
+        return self
+
+    def complete(self, *, feedback: str = "") -> Self:
+        self.require_access("write")
+        with transaction.atomic():
+            self.refresh_from_db(from_queryset=type(self).system_queryset(lock=("self",)))
+            if self.state == self.State.DONE:
+                return self
+            if self.state != self.State.OPEN:
+                raise ValidationError("Only an open activity can be completed.")
+            self.state = self.State.DONE
+            self.save(update_fields=("state", "updated_at"))
+            with system_context(reason="projects.activity.complete"):
+                record = self.root
+                kind = self.activity_type
+            if isinstance(record, ThreadedModelMixin):
+                line = type(self).activity_type.field.related_model.completion_line(kind, self.title)
+                record.message_system_post(
+                    body=f"{line}\n\n{feedback}" if feedback else line,
+                    message_type=apps.get_model("messaging", "Message").MessageKind.NOTIFICATION,
+                    subtype_key="activity_done",
+                )
+        return self
+
+    def drop(self) -> Self:
+        self.require_access("write")
+        with transaction.atomic():
+            self.refresh_from_db(from_queryset=type(self).system_queryset(lock=("self",)))
+            if self.state == self.State.DROPPED:
+                return self
+            if self.state != self.State.OPEN:
+                raise ValidationError("Only an open activity can be dropped.")
+            self.state = self.State.DROPPED
+            self.save(update_fields=("state", "updated_at"))
+        return self
 
 
 class Task(
     HierarchyMixin,
     MergeableMixin,
     TrashMixin,
-    RecordRefMixin,
     TaggedModel,
     ImmutableFieldsMixin,
     OwnerMixin,
@@ -1895,7 +1950,7 @@ class Task(
     AngeeDataModel,
     concrete=True,
 ):
-    """The platform's one table for a discrete human action.
+    """Planned project work, including standalone tasks.
 
     ``due_date`` is the local day lists, boards and timelines read; ``due_at`` is
     the aware instant a due rule gives when time of day matters (``RuleDatedMixin``).
@@ -1908,9 +1963,6 @@ class Task(
     due_instant_field = "due_at"
     MERGED_PERMISSION = "write"
     retains_merged = True
-    merge_policy = MergePolicy.MOVE
-    on_target_delete = models.CASCADE
-    thread_post_access = "comment"
     owner_container = "project"
     immutable_fields: ClassVar[tuple[str, ...]] = ("visibility",)
     rebac_grantable = {'viewer': 'share', 'commenter': 'share', 'editor': 'share', 'manager': 'share'}
@@ -2120,7 +2172,7 @@ class Task(
         "projects.Project",
         null=True,
         blank=True,
-        on_delete=models.SET_NULL,
+        on_delete=retained_set_null,
         related_name="tasks",
     )
     milestone = models.ForeignKey(
@@ -2170,31 +2222,16 @@ class Task(
     sub_sort_order = FractionalRankField()
     done_at = models.DateTimeField(null=True, blank=True, db_index=True)
     dropped_at = models.DateTimeField(null=True, blank=True, db_index=True)
-    subject_content_type = models.ForeignKey(
-        ContentType,
-        null=True,
-        blank=True,
-        on_delete=models.PROTECT,
-        related_name="+",
-    )
-    subject_object_id = models.PositiveBigIntegerField(null=True, blank=True)
-    subject = GenericForeignKey("subject_content_type", "subject_object_id")
-    """The record this action is about; independent of its optional conversation."""
-    activity_type = models.ForeignKey(
-        "projects.ActivityType",
-        to_field="key",
-        null=True,
-        blank=True,
-        on_delete=models.PROTECT,
-        related_name="tasks",
-    )
     links = GenericRelation(
         "projects.Link",
         content_type_field="content_type",
         object_id_field="object_id",
         related_query_name="task",
     )
-    file_attachments = GenericRelation("storage.FileAttachment", related_query_name="task")
+    files = GenericRelation(
+        "storage.File", content_type_field="home_content_type", object_id_field="home_object_id",
+        related_query_name="task",
+    )
 
     def apply_lifecycle(self, *, member: Mapping[str, Any], values: Mapping[str, Any], statement: Any | None) -> None:
         """Apply the surviving lifecycle stance through the lifecycle verbs.
@@ -2279,13 +2316,6 @@ class Task(
         ordering = ("project", "sort_order", "sub_sort_order", "sqid")
         rebac_resource_type = "projects/task"
         constraints: ClassVar[list[models.BaseConstraint] | tuple[models.BaseConstraint, ...]] = (
-            models.CheckConstraint(
-                condition=(
-                    Q(subject_content_type__isnull=True, subject_object_id__isnull=True)
-                    | Q(subject_content_type__isnull=False, subject_object_id__isnull=False)
-                ),
-                name="ck_%(app_label)s_%(class)s_subject_pair",
-            ),
             models.UniqueConstraint(
                 fields=("project", "sort_order"),
                 name="uq_%(app_label)s_%(class)s_project_rank",
@@ -2299,7 +2329,6 @@ class Task(
         )
         indexes = (
             *HierarchyMixin.Meta.indexes,
-            models.Index(fields=("subject_content_type", "subject_object_id", "status", "due_date")),
             models.Index(fields=("assignee", "status", "due_date")),
         )
 
@@ -2343,7 +2372,7 @@ class Task(
     def repetition_values(self) -> dict[str, Any]:
         """Values the next task of this task's repeating rule carries; contributors extend through ``super()``.
 
-        It keeps this task's place, subject, audience, owner, people and rule;
+        It keeps this task's place, audience, owner, people and rule;
         its ranks, lifecycle, date, subtasks and direct shares are its own.
         """
 
@@ -2351,8 +2380,6 @@ class Task(
             "project_id": self.project_id,
             "milestone_id": self.milestone_id,
             "parent_id": self.parent_id,
-            "subject_content_type_id": self.subject_content_type_id,
-            "subject_object_id": self.subject_object_id,
             "visibility": self.visibility,
             "owner_id": self.owner_id,
             "title": self.title,
@@ -2361,7 +2388,6 @@ class Task(
             "assignee_id": self.assignee_id,
             "assignee_role": self.assignee_role,
             "delegate_id": self.delegate_id,
-            "activity_type_id": self.activity_type_id,
             "due_rule": self.due_rule,
         }
 
@@ -2449,7 +2475,6 @@ class Task(
             "assignee_id": self.assignee_id,
             "assignee_role": self.assignee_role,
             "delegate_id": self.delegate_id,
-            "activity_type_id": self.activity_type_id,
             "due_rule": self.due_rule,
             "sort_order": self.sort_order,
             "sub_sort_order": self.sub_sort_order,
@@ -2648,14 +2673,9 @@ class Task(
         The verbs and the batched ``task_actions`` projection share these
         conditions, so a control is offered exactly where its verb admits it.
         Contributors extend them through ``super()``; a verb checks them after
-        its idempotent replay, so a blocker never refuses a no-op. A record task
-        completes or cancels only while open: its record already carries the
-        completion post.
+        its idempotent replay, so a blocker never refuses a no-op.
         """
 
-        if action in ("complete", "drop"):
-            closed = Q(subject_object_id__isnull=False) & ~Q(status=cls.TaskStatus.OPEN)
-            return ((closed, {"status": "Reopen this record task first."}),)
         return ()
 
     @classmethod
@@ -2685,7 +2705,6 @@ class Task(
     def complete(self, *, feedback: str = "") -> Task:
         """Mark this task done, idempotently preserving its first completion time.
 
-        A record task announces the completion, with ``feedback``, on its record.
         """
 
         with transaction.atomic():
@@ -2698,8 +2717,6 @@ class Task(
             cast(Any, self).dropped_reason = None
             self.dropped_at = None
             self.save(update_fields=("status", "done_at", "dropped_reason", "dropped_at", "updated_at"))
-            if self.status == self.TaskStatus.DONE:  # survivorship may re-apply a source's stance in the save
-                self.post_completion(feedback)
         return self
 
     def _lock_lifecycle(self) -> None:
@@ -2716,35 +2733,6 @@ class Task(
         """Write the lifecycle state; a projecting capability may guard this field."""
 
         self.status = status
-
-    def post_completion(self, feedback: str = "") -> None:
-        """Announce this record task's completion, with ``feedback``, on its record's chatter.
-
-        Every lifecycle that completes a task calls it once, after the transition;
-        a task about no record posts nothing.
-        """
-
-        if self.subject_object_id is None:
-            return
-        # Structural: whoever completes a record task reads its record.
-        with system_context(reason="projects.task.post_completion"):
-            record = self.subject
-        if not isinstance(record, ThreadedModelMixin):
-            return
-        kinds = type(self).activity_type.field.related_model
-        body = kinds.completion_line(self.activity_type, self.title)
-        feedback = strip_null_bytes(feedback or "").strip()
-        record.message_system_post(
-            body=f"{body}\n\n{feedback}" if feedback else body,
-            message_type=apps.get_model("messaging", "Message").MessageKind.NOTIFICATION,
-            subtype_key="activity_done",
-        )
-
-    def _message_after_create(self) -> None:
-        """A record task keeps its conversation on the record, not a thread of its own."""
-
-        if self.subject_object_id is None:
-            super()._message_after_create()
 
     def drop(self, reason: str | TaskDroppedReason) -> Task:
         """Drop this task for ``reason``, idempotently preserving the drop time."""
@@ -2850,32 +2838,6 @@ class Task(
         for condition, error in self.visibility_blockers(value):
             if type(self).system_queryset().filter(condition, pk=self.pk).exists():
                 raise error()
-
-    def validate_record_access_subject(self, relation: str, subject: Any) -> None:
-        """Refuse a record task's account holder who cannot read its record.
-
-        The task schema hides a record task from anyone who cannot read the
-        record, so such an assignee or grantee would hold a task they never see.
-        Group holders are not resolved: members who cannot read the record simply
-        do not see the task. An elevated write (a seed or a migration) assigns
-        within grants it manages itself.
-        """
-
-        super().validate_record_access_subject(relation, subject)
-        reference = to_subject_ref(subject)
-        if (
-            self.subject_object_id is None
-            or reference.optional_relation
-            or reference.subject_type != user_subject_type()
-        ):
-            return
-        if self.effective_actor()[1]:
-            return
-        if reference.subject_id == "*":
-            raise RecordAccessSubjectRefused()
-        candidate = candidate_relationships(self, 'read')
-        if candidate is None or not candidate.allows(reference, 'read'):
-            raise RecordAccessSubjectRefused()
 
     def thread_audience_members(self) -> Iterable[AudienceMember]:
         """Notify the current assignee's existing party without creating a follower."""
@@ -3050,16 +3012,16 @@ class Participant(HistoryMixin, AuditMixin, AngeeDataModel, concrete=True):
 
 
 class ProjectBinding(HistoryMixin, AuditMixin, RecordRefMixin, AngeeDataModel, concrete=True):
-    """One explicit projects-owned statement that a resource belongs to a project.
+    """A navigation link to a container; never an input to permission policy.
 
-    The resource is stored at :func:`rebac.generic_target`. ``permissions.zed``
-    backs one relation per bindable type with ``target`` and requires share on
-    the project and the type's own grant authority to create or delete a
-    binding, so bindings are written under the actor through
-    :meth:`ProjectBindingManager.bind`; a type no relation names is refused. A
-    binding is not moved: the library refuses a retargeting save under an actor.
+    The container opts in through ProjectBindingsMixin. Changes use the manager's
+    bind/unbind verbs; each endpoint retains its own access ladder.
     """
 
+    system_written = ("create", "update", "delete")
+    system_write_reasons = ("projects.binding.bind", "projects.binding.unbind", "merge")
+    binding_fields = ("project_id", "content_type_id", "object_id")
+    binding_move_reasons = ("merge",)
     history_revert_permission = "delete"
     merge_policy = MergePolicy.MOVE
     merge_identity = (("project", "content_type", "object_id"),)
@@ -3081,7 +3043,6 @@ class ProjectBinding(HistoryMixin, AuditMixin, RecordRefMixin, AngeeDataModel, c
 
         abstract = True
         ordering = ("project", "content_type", "object_id", "sqid")
-        rebac_resource_type = "projects/project_binding"
         constraints: ClassVar[list[models.BaseConstraint] | tuple[models.BaseConstraint, ...]] = (
             models.UniqueConstraint(
                 fields=("project", "content_type", "object_id"),
@@ -3089,6 +3050,15 @@ class ProjectBinding(HistoryMixin, AuditMixin, RecordRefMixin, AngeeDataModel, c
             ),
         )
         indexes = (models.Index(fields=("content_type", "object_id")),)
+
+    @classmethod
+    def declared_target_models(cls, **kwargs: Any) -> dict[str, type[models.Model]]:
+        """The containers opting into project navigation, independent of REBAC types."""
+
+        return {
+            model._meta.label_lower: model for model in apps.get_models()
+            if issubclass(model, ProjectBindingsMixin) and canonical_model(model) is model
+        }
 
     def clean(self) -> None:
         """Require a live, declared resource."""

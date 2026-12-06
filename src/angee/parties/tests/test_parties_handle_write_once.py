@@ -3,7 +3,7 @@
 A held message reads its addresses from its handles when it is sent, so a field
 write of one of them would send another person's message somewhere else. A merge
 sends every later message to the merged address to the kept one, so a person
-merges another spelling or alias only, unless they are a platform administrator.
+merges another spelling or alias, or manages both contacts.
 """
 
 from __future__ import annotations
@@ -387,11 +387,12 @@ def test_a_seed_that_would_keep_a_second_live_handle_of_an_address_stops_its_loa
         assert keyed.pk != seeded.pk
 
 
-MERGE_REFUSAL = "Only a platform administrator merges two different addresses; merge their contacts instead."
+MERGE_REFUSAL = "Managing both contacts is required to merge different addresses; merge their contacts instead."
 MERGES = {
     # seat: whether its merge of a handle into the kept one lands, for (an alias, another address)
-    "creator": (True, False),
+    "creator": (True, True),
     "party editor": (False, False),
+    "party manager": (True, True),
     "platform administrator": (True, True),
     "outsider": (False, False),
     "system fold": (True, True),
@@ -409,6 +410,7 @@ def merging(db: None) -> tuple[dict[str, Any], dict[str, Any]]:
 
     del db
     creator = create_user("merge-creator")
+    editor = create_user("merge-contact-editor")
     manager = create_user("merge-contact-manager")
     with system_context(reason="tests.parties.write_once.merging"):
         party = Party._base_manager.create(display_name="Client Example", created_by=creator)
@@ -422,10 +424,12 @@ def merging(db: None) -> tuple[dict[str, Any], dict[str, Any]]:
         }
         for handle in handles.values():
             Party.objects.assert_handle(party, handle, asserted_by=creator)
-        party.grant_record_access("editor", manager)
+        party.grant_record_access("editor", editor)
+        party.grant_record_access("manager", manager)
     actors = {
         "creator": creator,
-        "party editor": manager,
+        "party editor": editor,
+        "party manager": manager,
         "platform administrator": create_platform_admin("merge-platform-administrator"),
         "outsider": create_user("merge-outsider"),
     }
@@ -438,7 +442,7 @@ def merging(db: None) -> tuple[dict[str, Any], dict[str, Any]]:
 def test_who_may_merge_which_handles(
     merging: tuple[dict[str, Any], dict[str, Any]], seat: str, pair: str, keys: str,
 ) -> None:
-    """A person merges another spelling or alias into a handle; only a platform administrator merges another address.
+    """A person merges another spelling or alias; managing both roots admits merging different addresses.
 
     The rule computes each person-matching key from the value, so rows whose stored keys the repair has not reached
     yet (stale, each its own) decide as they will once it has.

@@ -290,8 +290,12 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
 
     def ask(
         self, request: DecisionRequest, *, actor: Any, evidence_readers: Sequence[Any] = (),
+        ownerless: bool = False,
     ) -> Any:
         """Admit one question after checking its participants' standing read access.
+
+        ``ownerless`` composes the native ownership choice for questions raised
+        by another lifecycle: its actor gains no implicit answer authority.
 
         Named system work may supply evidence readers for an actorless question
         without a requester or assignees. These readers prove standing access
@@ -366,7 +370,8 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
             with system_context(reason="decisions.ask"):
                 # Capture admission only after its immutable concern links exist.
                 with mute_changes():
-                    decision = self.create(**values, **prepared)
+                    decision = self.model(**values, **prepared)
+                    decision.save(ownerless=ownerless, using=self.db)
                 decision.assigned_people.set(assignees)
                 link = apps.get_model("decisions", "DecisionRecord")
                 link.objects.bulk_create(
@@ -408,7 +413,9 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
                 raise ValidationError({"revision": "The decision has changed; reload it."})
             if rows.filter(rows.held_by_requesting_records_filter()).exists():
                 raise ValidationError({"decision": "Its requesting owner retains this question; replace it there."})
-            replacement = self.ask(request, actor=actor, evidence_readers=evidence_readers)
+            replacement = self.ask(
+                request, actor=actor, evidence_readers=evidence_readers, ownerless=row.owner_id is None,
+            )
             _row, _withdrawing, closed = row._withdraw(actor=actor, reason=reason, superseded_by=replacement)
             if not closed:
                 raise ValidationError({"revision": "The decision has changed; reload it."})

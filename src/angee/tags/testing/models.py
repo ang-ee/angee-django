@@ -1,7 +1,7 @@
 """Canonical concrete tags models for the bare-Django test runtime.
 
 Permission queries resolve the tag assignment backings, so register the models
-from conftest before Django creates the test database. One concrete model per
+during Django model population, before permission signals connect. One concrete model per
 resource type.
 """
 

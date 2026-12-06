@@ -26,8 +26,8 @@ class TaskLabelQueryBudgetTests(TransactionTestCase):
         call_command("rebac", "sync", verbosity=0)
         task_model = apps.get_model("projects", "Task")
         with system_context(reason="projects label query budget fixture"):
-            owner = get_user_model().objects.create_user(username="task-label-owner")
-            outsider = get_user_model().objects.create_user(username="task-label-outsider")
+            owner = get_user_model().objects.create_user(username="task-label-owner", audience="member")
+            outsider = get_user_model().objects.create_user(username="task-label-outsider", audience="member")
             # A task is a hierarchy row: its path derives on save, so the fixture inserts one by one.
             tasks = [
                 task_model.objects.create(

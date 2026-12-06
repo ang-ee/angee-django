@@ -81,7 +81,7 @@ Organization = apps.get_model("parties", "Organization")
 Part = apps.get_model("messaging", "Part")
 Party = apps.get_model("parties", "Party")
 Person = apps.get_model("parties", "Person")
-ProjectTask = apps.get_model("projects", "Task")
+Activity = apps.get_model("projects", "Activity")
 Reaction = apps.get_model("messaging", "Reaction")
 Recipient = apps.get_model("messaging", "Recipient")
 StorageFile = apps.get_model("storage", "File")
@@ -1403,8 +1403,60 @@ def _record_holders(doc: Any, **holders: Any) -> None:
     ])
 
 
+@pytest.mark.usefixtures("activity_catalog")
+def test_activity_completion_notifies_the_records_activity_followers() -> None:
+    """Completing a record activity delivers to the record's followers of that subtype."""
+
+    user_model = get_user_model()
+    with system_context(reason="test threaded model activity notification setup"):
+        author = user_model.objects.create_user(
+            audience="member", username="activity-author", email="activity-author@example.com",
+        )
+        watcher = user_model.objects.create_user(
+            audience="member", username="activity-watcher", email="activity-watcher@example.com",
+        )
+        doc = ChatterDoc.objects.create(title="Activity notification")
+        _record_holders(doc, writer=author, reader=watcher)
+        doc.message_subscribe(user=watcher, notification_policy="email", subtype_keys=("activity_done",))
+
+    with actor_context(author):
+        record = ChatterDoc.objects.get(pk=doc.pk)
+        activity = Activity.objects.schedule(record, title="Call customer", due_date=_AT.date())
+        activity.complete(feedback="Done.")
+
+    notification = ThreadNotification._base_manager.select_related("message", "message__subtype").get(user=watcher)
+    assert notification.notification_type == "email"
+    assert notification.message.subtype is not None
+    assert notification.message.subtype.key == "activity_done"
 
 
+@pytest.mark.usefixtures("activity_catalog")
+def test_agent_activity_completion_posts_system_message_with_service_user(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An agent completing a record activity posts the record's log as its service user."""
+
+    user_model = get_user_model()
+    with system_context(reason="test.messaging.agent_activity.setup"):
+        owner = user_model.objects.create_user(
+            username="activity-agent-owner",
+            email="activity-agent-owner@example.com",
+        )
+        agent = Agent.objects.create(name="Activity Agent", owner=owner)
+        service_user_id = agent.user_id
+        doc = ChatterDoc.objects.create(title="Agent activity")
+        _record_holders(doc, reader=owner, writer=agent.user)
+        activity = Activity.objects.schedule(doc, title="Close the loop", assignee=owner, due_date=_AT.date())
+
+    with actor_context(agent.principal_subject()):
+        Activity.objects.get(pk=activity.pk).complete(feedback="Handled by agent.")
+
+    message = Message._base_manager.get(subtype__key="activity_done")
+    assert message.created_by_id == service_user_id  # a system post, never the acting agent
+    assert message.message_type == Message.MessageKind.NOTIFICATION
+    assert message.subtype is not None
+    assert message.subtype.key == "activity_done"
+    assert Part._base_manager.select_related("fragment").get(message=message).fragment.text == (
+        "Done: Close the loop\n\nHandled by agent."
+    )
 
 
 def test_threaded_model_post_accepts_storage_attachments(db: None, tmp_path: Path) -> None:
@@ -1432,7 +1484,9 @@ def test_threaded_model_post_accepts_storage_attachments(db: None, tmp_path: Pat
     assert body_part.fragment.text == "See attached."
     assert attachment_part.disposition == "attachment"
     assert attachment_part.name == "brief.txt"
-    assert attachment_part.file_id == file.pk
+    assert attachment_part.file_id != file.pk
+    assert attachment_part.file.blob_id == file.blob_id
+    assert attachment_part.file.home == ticket
     assert attachment_part.file.size_bytes == len(b"Attachment body")
 
 
@@ -1615,6 +1669,43 @@ def test_threaded_model_history_uses_persisted_update_fields(db: None) -> None:
         assert Message._base_manager.count() == 0
 
 
+@pytest.mark.usefixtures("activity_catalog")
+def test_threaded_model_schedules_and_completes_an_activity() -> None:
+    """A threaded record carries activities; completing one logs it on the record."""
+
+    user_model = get_user_model()
+    with system_context(reason="test threaded model record activity setup"):
+        user = user_model.objects.create_user(audience="member", username="assignee", email="assignee@example.com")
+        ticket = ChatterDoc.objects.create(title="Record activity case")
+        _record_holders(ticket, writer=user)
+
+    with actor_context(user):
+        ticket = ChatterDoc.objects.get(pk=ticket.pk)
+        activity = Activity.objects.schedule(
+            ticket,
+            title="Call customer",
+            note="Ask about the rollout.",
+            due_date=_AT.date(),
+            activity_type="call",
+        )
+
+    activity.refresh_from_db()
+    assert activity.assignee_id == user.pk
+    assert activity.root == ticket
+    assert (activity.title, activity.note, activity.due_date) == ("Call customer", "Ask about the rollout.", _AT.date())
+    assert activity.activity_type_id == "call"
+    assert activity.state == "open"
+    with actor_context(user):
+        assert list(Activity.objects.for_record(ticket)) == [activity]
+        completed = activity.complete(feedback="Customer confirmed.")
+
+    completed.refresh_from_db()
+    assert completed.state == "done"
+    message = Message._base_manager.get(subtype__key="activity_done")
+    assert message.thread_id == ThreadAttachment._base_manager.get(object_id=ticket.pk).thread_id
+    assert Part._base_manager.select_related("fragment").get(message=message).fragment.text == (
+        "Call done: Call customer\n\nCustomer confirmed."
+    )
 
 
 @pytest.mark.django_db(transaction=True)

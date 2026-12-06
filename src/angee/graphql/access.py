@@ -17,6 +17,7 @@ from rebac.schema import Definition
 from rebac.schema.walker import field_gated_actions
 
 from angee.base.models.identity import instance_from_public_id
+from angee.base.models.trash import TrashMixin
 from angee.base.permissions import effective_rebac_definition, require_rebac_queryset, user_subject_ref
 from angee.graphql.data.contracts import DataResourceMetadata
 from angee.graphql.events import ChangeEvent, ChangePayload
@@ -42,7 +43,9 @@ def warm_read_scopes(resources: Iterable[DataResourceMetadata]) -> None:
     scoped = dict.fromkeys(resource.model for resource in resources if resource.model and resource.resource_type)
     with evaluator_scope():
         for model in scoped:
-            backend().queryset_filter(model=model, subject=actor, action="read", using=router.db_for_read(model))
+            # Explicit trash reads compose delete permission with the normal row scope.
+            for action in ("read", "delete") if issubclass(model, TrashMixin) else ("read",):
+                backend().queryset_filter(model=model, subject=actor, action=action, using=router.db_for_read(model))
 
 
 def actor_can_read(resource: ObjectRef) -> bool:

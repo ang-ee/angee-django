@@ -365,11 +365,14 @@ class AngeeModel(
 
     def grant_record_access(
         self, relation: str, subject: models.Model | SubjectRef, *, origin: str = "base.record_access.grant",
+        mark: str | None = None,
     ) -> None:
         """Idempotently grant ``subject`` one declared direct relation."""
 
         self.validate_record_access_target()
-        self._grant_declared_record_access(type(self).record_access_permission, relation, subject, origin=origin)
+        self._grant_declared_record_access(
+            type(self).record_access_permission, relation, subject, origin=origin, mark=mark,
+        )
 
     def _grant_declared_record_access(
         self,
@@ -377,12 +380,13 @@ class AngeeModel(
         relation: str,
         subject: models.Model | SubjectRef,
         *, origin: str = "base.record_access.grant",
+        mark: str | None = None,
     ) -> None:
         """Grant through one model class's own record-share declaration."""
 
         permission = permission_for(relation)
         self.require_access(permission)
-        self._write_declared_record_access(relation, subject, origin=origin)
+        self._write_declared_record_access(relation, subject, origin=origin, mark=mark)
 
     def system_grant_record_access(self, relation: str, subject: models.Model | SubjectRef) -> None:
         """Grant one declared direct relation for a framework flow its owner already authorized.
@@ -413,6 +417,7 @@ class AngeeModel(
 
     def _write_declared_record_access(
         self, relation: str, subject: models.Model | SubjectRef, *, origin: str = "base.record_access.grant",
+        mark: str | None = None,
     ) -> None:
         """Keep fresh subject admission and the native relationship write under owner locks."""
 
@@ -429,6 +434,7 @@ class AngeeModel(
             target.validate_record_access_subject(relation, subject)
             write_grants(
                 origin=origin,
+                mark=mark,
                 grants=[
                     RelationshipTuple(
                         resource=to_object_ref(target),

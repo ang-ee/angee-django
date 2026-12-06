@@ -33,7 +33,7 @@ def task_project(db: None) -> tuple[Any, Any, Any, Any]:
     with actor_context(owner):
         project = Project.objects.create(title="Edges")
         task = Task.objects.create(project=project, title="Linked")
-        project.grant_record_access("reader", reader)
+        project.grant_record_access("viewer", reader)
     return owner, reader, outsider, task
 
 
@@ -91,8 +91,8 @@ def bindable(db: None) -> dict[str, Any]:
     vault = vault_for(owner, name="Bound")
     with actor_context(owner):
         project = Project.objects.create(title="Bindings")
-        project.grant_record_access("editor", writer)
-        project.grant_record_access("reader", reader)
+        project.grant_record_access("manager", writer)
+        project.grant_record_access("viewer", reader)
         task = Task.objects.create(project=project, title="Not bindable")
     _grant(vault, "editor", writer)
     return {
@@ -120,7 +120,9 @@ def test_binding_create_and_delete_take_share_on_both_ends(bindable: dict[str, A
     assert ProjectBinding._base_manager.filter(pk=binding.pk).exists()
     for actor, visible in ((reader, True), (outsider, False)):
         with actor_context(actor), CaptureQueriesContext(connection) as queries:
-            rows = list(ProjectBinding.objects.filter(**generic_target(drive).lookups(ProjectBinding, "target")))
+            rows = list(ProjectBinding.objects.readable().filter(
+                **generic_target(drive).lookups(ProjectBinding, "target"),
+            ))
         assert [row.pk for row in rows] == ([binding.pk] if visible else [])
         assert sum(ProjectBinding._meta.db_table in query["sql"] for query in queries.captured_queries) == 1
     with actor_context(owner):
@@ -149,13 +151,12 @@ def test_binding_refuses_undeclared_targets_and_moves(bindable: dict[str, Any]) 
             ProjectBinding.objects.filter(pk=binding.pk).update(object_id=bindable["drive"].pk)
     with system_context(reason="test.bindings.system"):
         # System writes still enter declared edges, and `target` canonicalizes on save.
-        row = ProjectBinding(project=project, target=bindable["vault"])
-        row.save()
+        row = ProjectBinding.objects.bind(project=project, target=bindable["vault"])
         assert (row.content_type, row.object_id) == (
             generic_target(bindable["vault"]).content_type, bindable["vault"].pk,
         )
         assert ProjectBinding.objects.filter(project=project).count() == 2
-        assert bindable["vault"].with_actor(bindable["writer"]).has_access("share")
+        assert not bindable["vault"].with_actor(bindable["writer"]).has_access("share")
         task_key = generic_target(task).lookups(ProjectBinding, "target")
         assert not ProjectBinding._base_manager.filter(**task_key).exists()
 
@@ -164,9 +165,9 @@ def test_project_folder_keeps_its_own_binding_gate(bindable: dict[str, Any]) -> 
     project, folder, writer = bindable["project"], bindable["folder"], bindable["writer"]
     with actor_context(writer):
         project.folder = folder
-        with pytest.raises(PermissionDenied, match="Write access to the resource"):
+        with pytest.raises(PermissionDenied, match="Share access to the resource"):
             project.save(update_fields=("folder", "updated_at"))
     with actor_context(bindable["owner"]):
         project.folder = folder
         project.save(update_fields=("folder", "updated_at"))
-    assert folder.with_actor(writer).has_access("write")
+    assert not folder.with_actor(writer).has_access("write")

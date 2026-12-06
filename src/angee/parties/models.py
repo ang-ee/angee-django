@@ -65,7 +65,6 @@ from angee.base.models.ownership import OwnerMixin
 from angee.base.models.trash import TrashMixin
 from angee.base.permissions import actor_user_id, instance_actor, reader_queryset
 from angee.base.prefetch import prefetched
-from angee.iam.roles import platform_admin_role, subject_has_role
 from angee.integrate.mixins import LinkedRecordMixin, StatedRecordMixin
 from angee.integrate.models import Bridge, IntegrationCreateMode
 from angee.parties.backends import DirectoryBackend
@@ -477,7 +476,10 @@ class Party(
         if unknown := (set(overrides) | set(filled)) - allowed:
             names = ", ".join(sorted(str(name) for name in unknown))
             raise ValidationError({"field_overrides": f"Unsupported merge field(s): {names}."})
-        survivor = most_derived_concrete(self).with_actor(instance_actor(self))
+        actor = instance_actor(self)
+        survivor = most_derived_concrete(self)
+        if actor is not None:
+            survivor.with_actor(actor)
         other = most_derived_concrete(source)
         kept = {}
         for name in sorted(allowed):
@@ -488,6 +490,14 @@ class Party(
         decided = {
             name for name, value in kept.items() if name in overrides or name in filled or value != getattr(other, name)
         }
+        if actor is None:
+            # A mechanical fold keeps its chosen values without inventing a person's stance.
+            edits = [name for name in sorted(decided) if getattr(survivor, name) != kept[name]]
+            for name in edits:
+                setattr(survivor, name, kept[name])
+            if edits:
+                survivor.save(update_fields=[*edits, "updated_at"])
+            return
         pinned = set(decided) if confirmed is None else (decided & set(confirmed)) | set(overrides)
         for manager in survivor.statement_managers():
             for aspect, declaration in manager.model.statement_aspects.items():
@@ -751,8 +761,10 @@ class Party(
         fills = self.merge_values(merged) if fill_empty else {}
         for row in merged:
             self.keep_merge_fields(row, field_overrides, fills=fills, confirmed=confirmed_fields)
-            pair = self.same_as.for_pair(self, row).with_actor(instance_actor(self))
-            pair.confirm_statement(aspect="same_as", values={})
+            actor = instance_actor(self)
+            if actor is not None:
+                pair = self.same_as.for_pair(self, row).with_actor(actor)
+                pair.confirm_statement(aspect="same_as", values={})
             # The merge decides the pair, so a directory's proposal of it is moot.
             apps.get_model("parties", "Party").objects.withdraw_directory_match(self, row)
 
@@ -1420,12 +1432,12 @@ class Handle(
         caller gave. So a person's merge (:meth:`~angee.base.models.merge.MergeableMixin.merge`, which
         binds the kept handle to its actor) admits only another spelling or alias of
         the kept address, the same person-matching key, unless that actor is a
-        platform administrator: an effective member of the configured admin role.
+        manager of every involved handle through its current party authority.
         The key is computed from each row's value
         (:meth:`normalize_value`), never read from the stored column, which the key
         repair may not have reached, and a phone rule's fallback (a value's bare
         digits, :meth:`is_fallback_key`) names no one address, so it is never another
-        spelling. Anyone else merges the contacts, which says two addresses reach one
+        spelling. Other actors merge the contacts, which says two addresses reach one
         person and moves no address. System work (``fold``, as
         ``HandleManager.reidentify`` folds an ``@lid`` into its number) merges any two
         handles on one platform.
@@ -1439,10 +1451,12 @@ class Handle(
         spelled = not self.is_fallback_key(self.platform, key) and all(
             self.normalize_value(row.platform, row.value) == key for row in merged
         )
-        admin_role = platform_admin_role()
-        if not elevated and not spelled and not (admin_role is not None and subject_has_role(actor, admin_role)):
+        if not elevated and not spelled and not all(
+            row.party_id is not None and row.party.with_actor(actor).has_access("manage")
+            for row in (self, *merged)
+        ):
             raise ValidationError(
-                "Only a platform administrator merges two different addresses; merge their contacts instead."
+                "Managing both contacts is required to merge different addresses; merge their contacts instead."
             )
         apps.get_model("parties", "Party").objects.lock_identity_rows(
             party_ids=(), handle_ids=(self.pk, *(row.pk for row in merged)),
@@ -1476,7 +1490,7 @@ class Handle(
         """Redirect the merged handle, then recompute both handles' parties after the shared reference moves.
 
         A person's merge writes the redirect as that person (``MergeableMixin.merge``),
-        and a contact administrator writes a handle only through the party it reaches.
+        and a contact manager writes a handle only through the party it reaches.
         The moves have taken the merged handle's statements to the kept one, so its
         resolution clears that party: redirecting first keeps the write the merge
         authorized. The redirect's history version still names the former party;
@@ -2188,6 +2202,13 @@ class Relationship(TrashMixin, PartyAspectMixin, HistoryMixin, AuditMixin, Angee
 
     objects = RelationshipManager()
     sqid_prefix = "rel_"
+
+    def statement_link_targets(self) -> tuple[models.Model, ...]:
+        """Either persisted endpoint's profile may report this relationship."""
+
+        row = type(self)._base_manager.select_related("party", "other_party").get(pk=self.pk)
+        return (row.party,) if row.other_party_id is None else (row.party, row.other_party)
+
     statements = StatementRecords(
         link="integrate.RecordLink",
         aspects={

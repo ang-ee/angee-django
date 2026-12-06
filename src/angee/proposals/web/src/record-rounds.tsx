@@ -134,6 +134,7 @@ export const roundRecordContainers = {
   [`${ROUND_MODEL}#sections`]: {
     "proposals.round-topics": {
       sequence: 10,
+      requiredFields: ["call.id"],
       content: <Tab id="topics" label={tabLabel("round.tabs.topics")} icon={<Glyph decorative name="proposals-response" />}><RoundTopicsPanel /></Tab>,
     },
     "proposals.round-proposals": {

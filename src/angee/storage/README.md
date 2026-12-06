@@ -1,21 +1,24 @@
 # Record files
 
-Storage contributes a **Files** group in Related on the record routes of types that
-accept attachments: those whose resource metadata lists `storage.FileAttachment`
-in `recordEdges`. `record_files` returns attachments only when the actor can read
-the record and each file. The file keeps its own permissions; attaching it never
-grants file access.
+Storage contributes a **Files** group to records that declare a canonical
+`storage/file.home` relation in their policy. `record_files` checks record read,
+then lists readable files at that home. Its `can_upload` projection requires a
+declared File home and record write.
 
-The interim policy gives each file a stored `home` and the closed permission
-ladder. A bridge that depends on storage and the home type contributes that
-home's read, comment, write and manage arrows in `permissions.extends.zed`.
-`delete` and `share` remain derived from `manage` and sealed by `storage.E001`.
-Direct file sharing uses `viewer`, `commenter`, `editor` and `manager`.
+`File.home` is a binding key. New files use their folder, drive, or canonical
+record/message root. Place files retain their owner; record and message files
+are ownerless, with `created_by` retained as attribution. Storage drives disclose
+through `visibility` (`private`, `workspace`, `signed_in`), gated by drive manage.
+The image drive uses `signed_in` and writes no wildcard grants.
 
-Attachment edges retain record references but no longer lend access through
-reverse attachment queries. Record upload and binding behavior must be adapted
-by the storage area package to populate the authored home; the framework wiring
-does not restore the former attachment authorization scheme.
+`file.occurrence(record)` requires file read and record
+write. It creates or reuses an occurrence in that record's home. Another record
+gets another File row sharing the same verified `Blob`, so adding an attachment
+never extends the original file's audience. A draft upload supplies `record`;
+there is no independent per-file visibility setting. `File.move(folder)` moves
+a place occurrence with source manage and destination write; record occurrences
+stay bound to their record. Ordinary saves and collection writers cannot rehome
+files. Purging an occurrence retains shared bytes until their last reference.
 
 Upload lives on the group label through `render(context, label)` and
 `PaneLabelPopover`. The group component owns one `useStorageUpload` instance
@@ -27,7 +30,7 @@ drill-in, with the way back to Links; its link names the file's record page, whi
 modified click follows.
 
 The file page contributes `storage.File#groups/storage.attached-to`. Forward and
-reverse reads share `FileAttachmentType`; the reverse read checks file access and
+reverse reads share `FileType`; `file_occurrences` lists readable files sharing the Blob and
 uses the shared record-reference projection to redact
 unreadable targets. `RecordReferenceRow` resolves metadata-owned labels in one
 bounded cached query per model and follows registered record routes; targets
@@ -65,8 +68,7 @@ For model callers, `File.delete()` moves the file to the trash and `File.purge()
 permanently removes it. Folders retain their resource delete surface.
 
 Folders compose the native hierarchy and transferable ownership, scoped to their
-drive. Files, folders and FileAttachment edges retain changeset history; a merge
-can restore an attachment's former target without moving the file's bytes.
+drive. Files and folders retain changeset history.
 Ready files keep their verified content identity through ordinary model and
 collection writes. Filename and metadata can continue to change. External
 indexing is the native exception for storage that owns a mutable source key.

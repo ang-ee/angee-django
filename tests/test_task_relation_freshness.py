@@ -39,7 +39,6 @@ class FreshnessTask(TaskWork, AbstractTask):
     owner_container = None
     assignee = standalone_relation(AbstractTask, "assignee")
     delegate = standalone_relation(AbstractTask, "delegate")
-    activity_type = standalone_relation(AbstractTask, "activity_type")
     project = models.ForeignKey(Scope, null=True, blank=True, on_delete=models.SET_NULL)
     milestone = models.ForeignKey(FreshnessMilestone, null=True, blank=True, on_delete=models.SET_NULL)
     queue = models.ForeignKey(Scope, null=True, blank=True, on_delete=models.SET_NULL)
@@ -47,7 +46,7 @@ class FreshnessTask(TaskWork, AbstractTask):
     cycle = None
     cycle_id = None
     links = None
-    file_attachments = None
+    files = None
     thread_attachments = None
     thread_create_autofollow_author = False
 

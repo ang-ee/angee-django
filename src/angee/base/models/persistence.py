@@ -77,7 +77,9 @@ class PersistenceMixin(PersistenceRulesMixin):
         """Return an elevated unscoped queryset with the shared lock contract."""
 
         model = cls
-        queryset = model._default_manager.get_queryset()
+        # Native manager construction retains the declared queryset class and
+        # routing, without default listing filters such as the trash mask.
+        queryset = models.Manager.get_queryset(model._default_manager)
         if isinstance(queryset, RebacQuerySet):
             queryset = queryset.system_context(reason=f"{model._meta.label_lower}.system_queryset")
         if lock is None:

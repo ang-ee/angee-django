@@ -309,7 +309,7 @@ a GraphQL schema contribution for the frontend data-view layer. It is a UI/API
 surface, not an import file.
 
 **Record edge** — a polymorphic edge model (`RecordRefMixin`, such as
-`storage.FileAttachment`) whose schema relations declare the record types it
+`storage.File`) whose schema relations declare the record types it
 may target. A data resource's `recordEdges` lists the edges its records can
 carry; record surfaces for one edge apply only there.
 

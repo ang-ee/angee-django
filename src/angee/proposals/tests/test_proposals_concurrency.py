@@ -39,12 +39,6 @@ def test_proposal_delete_waits_for_round_without_blocking_submission(
     """A round holder can submit while deletion waits, then deletion retains the receipt."""
 
     round = campaign.round(target_kind="task" if path == "task_cascade" else "project")
-    if path == "project_cascade":
-        # Release the milestone's independent PROTECT relation so this exercises
-        # the proposal receiver rather than failing during Django collection.
-        with system_context(reason="tests.proposals.concurrent_delete.target"):
-            round.clarifications_shared_until = None
-            round.save(update_fields=("clarifications_shared_until",))
     proposal = campaign.admit(round, "responder")
 
     def delete() -> None:

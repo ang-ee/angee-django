@@ -69,6 +69,7 @@ from angee.base.pagination import MAX_PAGE_SIZE, valid_page_size
 from angee.base.permissions import declared_rebac_definition, relation_read_queryset, require_save_allowed
 from angee.base.querysets import AngeeQuerySet, row_lock_paths
 from angee.graphql.access import assert_no_gated_read_fields
+from angee.graphql.capabilities import permission_expression
 from angee.graphql.constants import PUBLIC_ID_FIELD_NAME
 from angee.graphql.data.contracts import (
     DataAggregateMeasureMetadata,
@@ -969,6 +970,8 @@ def _model_queryset(
 
     def get_queryset(info: strawberry.Info) -> models.QuerySet[Any]:
         del info
+        if issubclass(model, TrashMixin):
+            return model._default_manager.including_trashed()
         return model._default_manager.all()
 
     return get_queryset
@@ -2012,7 +2015,7 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
             queryset = with_record_reference_access(queryset)
         return with_filter_aliases(queryset)
 
-    def prepare_filters(queryset: models.QuerySet[Any], predicate: models.Q) -> models.QuerySet[Any]:
+    def prepare_filter_aliases(queryset: models.QuerySet[Any], predicate: models.Q) -> models.QuerySet[Any]:
         """Build only expressions referenced by the native, resolved predicate."""
         selected = predicate.referenced_base_fields
         aliases: dict[str, BaseExpression] = {}
@@ -2029,6 +2032,18 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
                 )
             aliases[name] = expression
         return queryset.alias(**aliases) if aliases else queryset
+
+    def prepare_filters(queryset: models.QuerySet[Any], predicate: models.Q) -> models.QuerySet[Any]:
+        """Hide trash by default; explicit trash facets require each row's delete permission."""
+
+        if issubclass(model, TrashMixin):
+            if TRASH_FLAG_FIELD not in predicate.referenced_base_fields:
+                queryset = queryset.untrashed()
+            else:
+                queryset = queryset.filter(
+                    models.Q(**{TRASH_FLAG_FIELD: False}) | models.Q(permission_expression(queryset, "delete")),
+                )
+        return prepare_filter_aliases(queryset, predicate)
 
     def read_queryset(info: strawberry.Info) -> models.QuerySet[Any]:
         return prepare_queryset(read_source(info))
@@ -2139,7 +2154,7 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
             queryset = apply_ordering(queryset, order_by, id_column=id_column, sortable_aliases=sortable_aliases)
             partition = _group_partition(model, drills, [group.key for group in batch.groups])
             # A drill through a declared filter expression reads that expression's alias.
-            queryset = prepare_filters(queryset, partition.predicate)
+            queryset = prepare_filter_aliases(queryset, partition.predicate)
             queryset = _relation_scalar_queryset(queryset, (drill.field for drill in drills), render=True)
             return _first_rows_per_group(
                 queryset,

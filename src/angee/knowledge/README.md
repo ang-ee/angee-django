@@ -27,32 +27,17 @@ lexical backends return page-only hits.
 
 ## Vault roles and contributions
 
-Vault access has four direct roles. Page reads and writes inherit from the
-vault; creating a page still requires vault `write`, never a folder-local grant.
+Vaults declare viewer, commenter, editor and manager shares. Pages inherit the
+vault's read/comment/write/manage ladder; creating a page requires vault write.
+Contribution requires comment on a live destination and share on every source.
 
-| Role | Read | Contribute pages for review | Write and create pages |
-|---|---:|---:|---:|
-| Owner | Yes | Yes | Yes |
-| Editor | Yes | Yes | Yes |
-| Contributor | Yes | Yes | No |
-| Viewer | Yes | No | No |
-
-`contributor` is a share-managed relation for a user or a group's members.
-`contribute` is `(contributor - withheld) + write` on a vault and inherits to
-its pages. An owner retains `contribute` on the trashed vault through `write`,
-but the page permission subtracts the vault's `withheld`: nobody contributes a
-page while its vault is trashed.
-
-A **vault contribution** is a two-ended edge from a source vault to a
-destination vault. Every current and future active person who can write that
-destination may then read and clone the whole source vault, not only the pages
-named in a contribution. Service users do not gain that access. The edge is
-standing: a decline does not remove it, and a person removed from the source
-vault keeps reading while they still write the destination. Creating it
-requires `share` on the source and `contribute` on the live destination. A
-source sharer or destination writer can end it. Both sides can list readable
-edges through the knowledge GraphQL resource; no console screen manages them
-yet.
+An offer grants explicit viewer shares on each source vault to the destination's
+current active human writers, by name, and names those people as reviewers.
+Future destination writers gain no source access. The shared grant writer marks
+the shares for the contribution's workflow run. Ending that run releases its
+origins without removing standing grants or another active contribution's share.
+The source manager may revoke a share at any time through ordinary sharing.
+There is no separate contribution resource or vault-to-vault audience relation.
 
 An accepted copy stores its source in the nullable `Page.copied_from` field.
 Readers who can also read that source see “copied from <title>” in the page

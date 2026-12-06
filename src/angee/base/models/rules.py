@@ -221,6 +221,15 @@ class PersistenceRulesMixin(models.Model):
         if errors:
             raise ValidationError(errors)
 
+    @classmethod
+    def validate_bulk_insert(
+        cls, candidates: list[Any], *, fields: frozenset[str], reason: str | None,
+    ) -> None:
+        """Validate every insertion; owners may share checks of identical bindings."""
+
+        for candidate in candidates:
+            candidate.validate_persistence(None, fields=fields, reason=reason)
+
     @sensitive_variables()
     def save_base(
         self,
@@ -387,8 +396,7 @@ class PersistenceRulesQuerySet[_ModelT: models.Model](models.QuerySet[_ModelT]):
                     ):
                         raise ValidationError("Conflict updates require checked instance saves for protected fields.")
                 fields = frozenset(field.attname for field in self.model._meta.concrete_fields)
-                for candidate in candidates:
-                    cast(PersistenceRulesMixin, candidate).validate_persistence(None, fields=fields, reason=reason)
+                self.model.validate_bulk_insert(candidates, fields=fields, reason=reason)
             return super().bulk_create(
                 candidates, batch_size, ignore_conflicts, update_conflicts, update_fields, unique_fields
             )

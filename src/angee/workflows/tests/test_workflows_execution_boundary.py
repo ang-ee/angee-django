@@ -65,6 +65,7 @@ def test_only_a_real_waiter_requires_delivery_configuration(review):
     actor, people, sent, question = review
     _run, step = start_review(review)
     waiting = questions(step)[0]
+    assert waiting.owner_id is None
     request = independent_request(actor, people, question.review_subject)
     ordinary = Decision.objects.ask(request, actor=actor)
     to_replace = Decision.objects.ask(request, actor=actor)

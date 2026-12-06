@@ -271,7 +271,8 @@ class Source(AuditMixin, AngeeDataModel, concrete=True):
     :meth:`materialize_spec`.
     """
 
-    system_written = ('create', 'update', 'delete')
+    # Source coordinates are operator configuration; only the sync receipt is derived.
+    system_fields = ("last_synced_at",)
     system_write_reasons = (
         "integrate.vcs_bridge.sync.sources",
         "integrate.source.complete_sync",

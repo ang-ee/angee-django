@@ -182,7 +182,7 @@ def test_an_adopted_persons_stated_name_stays_with_its_source(iam_admin, monkeyp
         identity=contact,
         audience="guest",
     )
-    with system_context(reason="test.imported.contact.statement"):
+    with system_context(reason="fixtures.load"):
         vendor = apps.get_model("integrate", "Vendor").objects.create(slug="adopt-source", display_name="Adopt")
         channel = apps.get_model("messaging", "Channel").objects.create(
             vendor=vendor, owner=iam_admin, backend_class="manual", lifecycle=IntegrationLifecycle.CONNECTED,
@@ -196,7 +196,9 @@ def test_an_adopted_persons_stated_name_stays_with_its_source(iam_admin, monkeyp
         apps.get_model("integrate", "RecordLink").objects.bind_target(link, contact)
         party = apps.get_model("parties", "Party")._base_manager.get(pk=contact.pk)
         party.statements_for("identity").set(
-            aspect="identity", values={"display_name": "Ada Source"}, asserted_by=channel.integration_ptr, link=link,
+            aspect="identity", values={"display_name": "Ada Source"},
+            asserted_by=user if kind == "person" else channel.integration_ptr,
+            link=None if kind == "person" else link,
         )
         user.first_name, user.last_name = "Ada", "Renamed"
         user.save(update_fields=["first_name", "last_name"])

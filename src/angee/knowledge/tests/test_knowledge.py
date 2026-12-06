@@ -39,7 +39,6 @@ Link = apps.get_model("knowledge", "Link")
 MarkdownPage = apps.get_model("knowledge", "MarkdownPage")
 Page = apps.get_model("knowledge", "Page")
 Vault = apps.get_model("knowledge", "Vault")
-VaultContribution = apps.get_model("knowledge", "VaultContribution")
 
 
 @pytest.mark.parametrize("worker", [False, True])
@@ -376,7 +375,7 @@ def test_target_lifecycle_refreshes_exact_title_links_including_bulk_trash(db: N
         assert resolved() == {"Target": None, "target": None, "Renamed": target.pk}
         Page.objects.filter(pk=target.pk).trash()
         assert set(resolved().values()) == {None}
-        Page.objects.filter(pk=target.pk).restore()
+        Page.objects.including_trashed().filter(pk=target.pk).restore()
         assert resolved()["Renamed"] == target.pk
 
 

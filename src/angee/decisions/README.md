@@ -8,7 +8,9 @@ verdict with who stopped it; no verdict is the sole open-state rule.
 
 `Decision.objects.ask(DecisionRequest(...), actor=actor)` admits one question.
 Requests declare `kind`, saved `records`, `proposal`, and optional `assignees`,
-`requester`, `context`, `due_at` and `remind_after`. Assignees default to `()` and requester to `None`.
+`requester`, `context`, `due_at` and `remind_after`. Assignees default to `()` and requester to `None`. Ordinary admission preserves native ownership. Workflow admission passes
+`ownerless=True`: a run actor receives no implicit owner or answer authority.
+Replacing an ownerless question preserves that choice.
 When supplied, assignees must be active and at least one must be permitted to
 answer. Answers use the closed `write` permission. The interim policy derives
 question access from its owner, assignees, requester, explicit grants and platform

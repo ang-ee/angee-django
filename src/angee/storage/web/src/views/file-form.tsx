@@ -1,7 +1,6 @@
-import { holdsPermission } from "@angee/metadata";
 import {
-  Button, Field, FormView, Glyph, Group, RecordActionBar, canonicalOptionValue, mutationDialogValueCodecs, registerForm,
-  useEnumOptions, useRecordChromeActionOutcome, useRecordChromeContext, type RegisteredFormProps,
+  Button, Field, FormView, Glyph, Group, registerForm,
+  useRecordChromeContext, type RegisteredFormProps,
 } from "@angee/ui";
 
 import { useStorageT } from "../i18n";
@@ -17,7 +16,6 @@ function FileForm(props: RegisteredFormProps) {
       <Field name="filename" label={t("file.filename")} readOnly />
       <Field name="created_by_label" label={t("file.author")} widget="userRef" readOnly />
       <Field name="upload_state" label={t("file.stage")} readOnly />
-      <Field name="visibility" label={t("file.visibility")} widget="statusBadge" readOnly />
       <Field name="tags" />
     </Group>
   </FormView>;
@@ -36,23 +34,3 @@ export function DownloadFileAction() {
   </Button>;
 }
 
-/** The file's audience verb, shared by routed preview chrome and registered record forms. */
-export function ChangeFileVisibilityAction() {
-  const t = useStorageT();
-  const { record, recordId, formReadOnly } = useRecordChromeContext();
-  const visibilityOptions = useEnumOptions("storage.File", "visibility", { casing: "upper" });
-  const [change, state] = useRecordChromeActionOutcome("set_file_visibility");
-  const options = visibilityOptions.filter(({ value }) => record && (
-    (value === "INHERITED" && holdsPermission(record, "manage"))
-    || (value === "RECORD" && holdsPermission(record, "write"))
-  ));
-  if (!record || !recordId || formReadOnly || options.length === 0) return null;
-  return <RecordActionBar record={record} actions={[{
-    id: "change-visibility", label: t("file.changeVisibility"), placement: "menu", disabled: state.fetching,
-    args: [{ name: "visibility", label: t("file.visibility"), widget: "select", options,
-      fromContext: ({ record: current }) => canonicalOptionValue(options, current?.visibility) }],
-    submit: (values) => change(recordId, {
-      visibility: mutationDialogValueCodecs.requiredString(canonicalOptionValue(options, values.visibility), "visibility"),
-    }),
-  }]} />;
-}

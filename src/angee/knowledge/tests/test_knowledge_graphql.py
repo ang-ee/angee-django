@@ -26,7 +26,6 @@ knowledge_schema = importlib.import_module("angee.knowledge.schema")
 MarkdownPage = apps.get_model("knowledge", "MarkdownPage")
 Page = apps.get_model("knowledge", "Page")
 Vault = apps.get_model("knowledge", "Vault")
-VaultContribution = apps.get_model("knowledge", "VaultContribution")
 
 
 

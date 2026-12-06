@@ -1,5 +1,5 @@
 import {
-  Glyph, formatSize, isHeicMime, isImageMime, textRoleVariants, useEnumOptions, usePreviewUrl, useResolvedWidget,
+  Glyph, formatSize, isHeicMime, isImageMime, textRoleVariants, usePreviewUrl,
 } from "@angee/ui";
 import type { ReactElement } from "react";
 
@@ -15,8 +15,6 @@ export function fileGalleryCard(row: StorageFileRow): ReactElement {
 
 function FileGalleryCard({ row }: { row: StorageFileRow }): ReactElement {
   const url = usePreviewUrl({ url: row.url, identity: { id: row.id, version: row.content_hash } });
-  const Audience = useResolvedWidget("statusBadge")?.read;
-  const audienceOptions = useEnumOptions("storage.File", "visibility");
   const mime = row.mime_type?.mime_type ?? "";
   const mimeLabel = row.mime_type?.label || mime || "—";
   const icon = row.mime_type?.icon_key || "file";
@@ -40,7 +38,6 @@ function FileGalleryCard({ row }: { row: StorageFileRow }): ReactElement {
         <p className={textRoleVariants({ role: "caption", truncate: true })}>
           {mimeLabel} · {formatSize(row.size_bytes)}
         </p>
-        {Audience ? <Audience value={row.visibility} row={row} field={{ options: audienceOptions }} /> : null}
       </div>
     </>
   );

@@ -739,13 +739,14 @@ data through REBAC, never a queryset bypass.
   `share`, plus declared field gates. Fragments add typed `home` or `root` arms
   to these permissions; they belong to an addon whose dependency closure contains
   both ends. Use an existing bridge where possible. The resource owner retains
-  its sealed permissions: storage seals file `delete` and `share`, messaging
-  seals thread `delete` and `share`, and IAM seals account management and
+  its sealed permissions: messaging seals thread `delete` and `share`, and IAM seals account management and
   protected field gates. The native composer and
   [sealed-permission checks](../../src/angee/base/checks.py) enforce those
   declarations. Grants use the relations actually declared by that resource;
   grantable roots ordinarily expose `viewer`, `commenter`, `editor`, `manager`.
   Child resources follow their stored root, and delegation targets that owner.
+  Storage files inherit access from their canonical `home`; changing a drive's
+  `visibility` requires `manage`. See [storage](../../src/angee/storage/README.md).
 
 - **One user identity for authorization and attribution.** An
   `AUTH_USER_MODEL` row identifies each execution actor. Workflows use their linked
@@ -1298,6 +1299,10 @@ non-authoritative assertion arrives. A subject may name a narrower closed-ladder
 named system work; the writer owns record/link admission and the source remains
 attribution. A delegated person assertion still needs that person's permission
 ([`StatementsMixin.require_statement_write`](../../src/angee/provenance/statements.py)).
+Ordinary evidence links also require source read. Audited integration imports use
+[`RecordLink.authorize_statement`](../../src/angee/integrate/models.py), which verifies
+the asserting integration and target against the persisted link. This admission
+grants the source no ordinary row read or write permission.
 Confirm or dismiss stay explicit.
 Consumers contribute domain aspects through the descriptor's abstract donors: the
 subject source's own declaration finalizes the one statement table (bases, prefix,
@@ -1370,9 +1375,9 @@ operational merge.
 Changes spanning independent documents require their wider owner. Native FK
 relationships order restoration of missing rows. Hierarchy parents are ordered
 also when present, so restoring an earlier tree does not create a temporary cycle;
-other existing rows keep their normal update order. A record task uses its own
-`RecordRefMixin` subject and declared `projects/task` permission arms; chatter is
-an independent capability.
+other existing rows keep their normal update order. An activity uses its
+`RecordRefMixin` root and declared `projects/activity` permission arms; chatter
+is an independent capability.
 
 The [Changeset](../../src/angee/provenance/models.py) owns atomic pre-boundary
 revert and deterministic lossless export. Closing a boundary writes one bookkeeping
@@ -1406,6 +1411,11 @@ attribute exactly. A response status of 400 or more, a GraphQL result with
 `errors` (marked by the [provenance result receiver](../../src/angee/provenance/graphql.py)) or an
 exception closes the rows as failed. Tests inherit a boundary from the root
 `conftest.py`; modules marked `entrypoint_boundaries` exercise the production ones.
+
+Concrete source-test graphs belong in a test app’s `models.py`, before Django
+runs `ready()`. REBAC’s startup relation tracking requires every forward and
+generic target to resolve then; pytest `conftest.py` is too late to register
+those models ([shared test graph](../../tests/models.py)).
 
 - **A row's `created_at` is when it came into being, as its provenance states.**
   A creating owner states a source's creation time for the row's insert
@@ -1480,17 +1490,21 @@ exception closes the rows as failed. Tests inherit a boundary from the root
   itself unreadable remain NULL. Relation group keys also carry the public id.
 - **Archive and trash are different facts.** `ArchiveMixin` soft-hides a row
   from default pickers. `TrashMixin` removes it: who, when and an optional reason
-  are stamped and restore re-grants nothing. The model's Zed withholds a trashed
-  row from everyone but its managers — a constant `trashed` relation filtered on
-  `is_trashed`, subtracted outside any recursive arm (see
-  [knowledge pages](../../src/angee/knowledge/permissions.zed)). The shared
+  are stamped and restore re-grants nothing. The default
+  [`AngeeManager`](../../src/angee/base/managers.py) omits trashed rows; native
+  point permission checks and the base manager retain their ordinary behavior.
+  Explicit trash/restore selection starts with `including_trashed()` and checks
+  `delete`. The shared
   [`trash_record` / `restore_record`](../../src/angee/graphql/trash.py) verbs
   accept a multi-table child's type and act on the same primary key through
   the model storing the flag (`TrashMixin.trash_model()`), checking that
   model's `delete` permission and `trash_targets()` scope.
   [`hasura_model_resource`](../../src/angee/graphql/data/hasura.py) exposes
   each composed mixin's flag without an addon node declaration and marks it
-  `trashable` or `archivable`, including inherited flags. The archive flag is
+  `trashable` or `archivable`, including inherited flags. Its default lists and
+  aggregates exclude trash; explicit trash filters include only rows the actor
+  may delete. Custom trashable read sources start with `including_trashed()` so
+  this shared filter can select both states. The archive flag is
   filterable; flag writes remain the resource's explicit decision, and read
   gates are never bypassed. A removable record's removal action is Move to
   trash when its model is trashable and Delete otherwise.
@@ -1499,10 +1513,7 @@ exception closes the rows as failed. Tests inherit a boundary from the root
   `thread_read_access` and `thread_post_access`) keeps its own
   verbs and narrows the shared ones through `TrashQuerySet.trash_targets()`; a
   sudo read path it owns, such as the chatter transcript, must exclude trashed rows
-  itself. Managers
-  are a positive arm beside the exclusion, never an exclusion inside it: rebac's
-  named-grant scan cannot compile an exclusion that holds another
-  ([tasks](../../src/angee/projects/permissions.zed)).
+  itself.
 
 - **State columns are `StateField`; guarded changes go through transition methods, never direct assignment.**
   [`StateTransitions`](../../src/angee/base/models/transitions.py) owns one transaction around
@@ -2255,6 +2266,12 @@ their owning permission checks and native exact/filter deletion semantics. The
 writer composes REBAC's validation, audit and consistency APIs; IAM's transactional
 receiver enforces member-only roles through the composed user hook. Record-share
 signals retain the model's lock and subject admission and carry the same origin.
+
+Temporary business shares pass a lifecycle `mark` through that same writer.
+[`GrantOrigin`](../../src/angee/base/models/grants.py) attaches the mark to the
+native relationship row; it grants no authority itself. Admitted terminal
+cleanup uses `release_grants`, retaining standing shares and other live origins.
+Native revocation cascades the metadata, so later re-grants are independent.
 
 Direct grants and ownership transfers acquire their model's cooperative
 `lock_for_record_access` hook before fresh subject admission. An addon with a

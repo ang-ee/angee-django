@@ -316,9 +316,9 @@ class Replica:
 
     def enroll(self, person: Any, *, external_key: str | None = None) -> Any:
         """Bind the existing contact fixture through the external-identity owner."""
-        link = RecordLink.objects.observe(self.stream, external_key or f"angee-{person.pk}")
-        link.target = person
-        link.save(update_fields=["target_content_type", "target_object_id"])
+        link = RecordLink.objects.observe(
+            self.stream, external_key or f"angee-{person.pk}", target=person,
+        )
         return link
 
     def reconcile(self, *, page_bound: int = 100) -> int:
@@ -787,7 +787,7 @@ def test_concurrent_vcard_changes_remain_conflicts(
     assert not [request for request in replica.server.requests if request[0] in {"PUT", "DELETE"}]
     if local_deleted:
         assert not Party.objects.canonical().filter(pk=person_pk).exists()
-        assert Party.objects.get(pk=person_pk).is_trashed
+        assert Party.objects.including_trashed().get(pk=person_pk).is_trashed
     else:
         person.refresh_from_db()
         assert person.notes == "Local edit"
@@ -1166,9 +1166,7 @@ def test_a_tombstone_keeps_the_assertions_another_link_of_the_source_still_obser
             kind=StreamKind.RECORD_REPLICA,
             direction=StreamDirection.BIDIRECTIONAL,
         )
-        sibling = replica.enroll(person, external_key="ada-elsewhere")
-        sibling.stream = other
-        sibling.save(update_fields=["stream"])
+        sibling = RecordLink.objects.observe(other, "ada-elsewhere", target=person)
     asserted = Party.statements.model.StatementStatus.ASSERTED
     linked = set(Party.statements.filter(subject_id=person.pk, link=link, status=asserted).values_list("pk", flat=True))
     assert linked
@@ -2011,7 +2009,7 @@ def test_same_origin_private_photo_is_refused_by_pinned_client(
 
     monkeypatch.setattr(httpcore2.SyncBackend, "connect_tcp", unexpected_socket)
     monkeypatch.setattr(
-        "angee.integrate.http.resolved_addresses", lambda host, port: (ipaddress.ip_address("127.0.0.1"),)
+        "angee.integrate.http.resolved_addresses", lambda host, port, **kwargs: (ipaddress.ip_address("127.0.0.1"),)
     )
     contact = ParsedContact(photo=ParsedPhoto(uri="http://private.example/avatar.png", mime="image/png"))
     with real_network(), pytest.raises(CardDavError) as rejected:

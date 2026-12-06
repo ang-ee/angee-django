@@ -185,6 +185,18 @@ def test_expression_conversion_rejects_cross_category_rows(units: SimpleNamespac
     assert converted is None
 
 
+@pytest.mark.parametrize("quantity", [Decimal("6"), Decimal("-6"), Decimal("1")])
+def test_integral_expression_division_keeps_fractional_units(units: SimpleNamespace, quantity: Decimal) -> None:
+    expression = Uom.convert_expression(
+        models.Value(quantity), UomExpressions.from_path(""), _literal_uom(units.dozen),
+    )
+    with system_context(reason="tests.uom.fractional_conversion"):
+        result = Uom.objects.filter(pk=units.each.pk).annotate(converted=expression).values_list(
+            "converted", flat=True,
+        ).get()
+    assert result == units.each.convert(quantity, units.dozen)
+
+
 def test_one_reference_per_category_is_rejected(
     make_category: Callable[..., Any],
     make_uom: Callable[..., Any],

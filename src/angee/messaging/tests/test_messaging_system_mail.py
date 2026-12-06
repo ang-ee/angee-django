@@ -66,7 +66,7 @@ from angee.messaging.testing.fixtures import install_system_channel as _install
 from angee.messaging.testing.fixtures import message_insert_statement as _message_insert
 from angee.messaging.testing.fixtures import reported_secret as _reported_secret
 from angee.messaging.tests.test_messaging_compose import PADDED_DOMAINS, _domain
-from angee.parties.testing.contacts import merge_as_contact_administrator as _merge_as_contact_administrator
+from angee.parties.testing.contacts import merge_as_contact_manager as _merge_as_contact_manager
 from angee.provenance.context import changeset, changeset_model
 from angee.provenance.evidence import EvidenceReference
 
@@ -470,7 +470,7 @@ def _system_mail(system_mailer: Any, entry: str, *addresses: str) -> Any:
 @pytest.mark.parametrize("entry", ["send-mail", "compose-as-system"])
 @pytest.mark.parametrize(
     ("merged_address", "kept_address", "merge"),
-    [("Account@Example.test", "kept@example.net", "contact-administrator"),
+    [("Account@Example.test", "kept@example.net", "contact-manager"),
      ("client.example@gmail.com", "clientexample@gmail.com", "fold")],
     ids=["two-addresses-merged", "an-alias-folded"],
 )
@@ -487,7 +487,7 @@ def test_a_system_mail_to_a_merged_handles_address_is_delivered_to_that_address_
         with system_context(reason="tests.messaging.system_mail.merged"):
             Handle._base_manager.get(pk=kept.pk).fold([Handle._base_manager.get(pk=merged.pk)])
     else:
-        _merge_as_contact_administrator(kept, merged)
+        _merge_as_contact_manager(kept, merged)
     given = merged_address.lower()
     message = _system_mail(system_mailer, entry, given)
     assert _given(message) == [(kept.pk, given)]
@@ -655,7 +655,7 @@ def test_a_sign_in_mail_written_while_its_address_was_merged_is_refused_after_th
     with system_context(reason="tests.messaging.system_mail.revert"):
         merged = Handle.objects.upsert(platform="email", value="account@example.test")
         kept = Handle.objects.upsert(platform="email", value="kept@example.net")
-    _merge_as_contact_administrator(kept, merged)
+    _merge_as_contact_manager(kept, merged)
     written = _system_mail(system_mailer, "compose-as-system", "account@example.test")
     assert _given(written) == [(kept.pk, "account@example.test")]
     _revert_merge(merged)
@@ -665,12 +665,12 @@ def test_a_sign_in_mail_written_while_its_address_was_merged_is_refused_after_th
     assert _deliver(again).to == ["account@example.test"]
 
 
-@pytest.mark.parametrize("merger", ["contact-administrator", "platform-administrator"])
+@pytest.mark.parametrize("merger", ["contact-manager", "platform-administrator"])
 def test_a_system_mail_whose_kept_handle_is_merged_again_before_delivery_is_delivered_to_its_address(
     system_mailer: Any, merger: str,
 ) -> None:
     """The account's address was merged into another when the mail was written; that handle is then merged into a
-    third, by a contact administrator or a platform administrator. The fold re-points the account's redirect at the
+    third, by a contact manager or a platform administrator. The fold re-points the account's redirect at the
     third, the survivor of the row's handle, whose merges still hold the address: the mail goes there."""
 
     with system_context(reason="tests.messaging.system_mail.merged_again"):
@@ -678,11 +678,11 @@ def test_a_system_mail_whose_kept_handle_is_merged_again_before_delivery_is_deli
             Handle.objects.upsert(platform="email", value=value)
             for value in ("account@example.test", "kept@example.net", "outer@example.org")
         )
-    _merge_as_contact_administrator(kept, account)
+    _merge_as_contact_manager(kept, account)
     message = _system_mail(system_mailer, "compose-as-system", "account@example.test")
     assert _given(message) == [(kept.pk, "account@example.test")]
-    if merger == "contact-administrator":
-        _merge_as_contact_administrator(outer, kept)
+    if merger == "contact-manager":
+        _merge_as_contact_manager(outer, kept)
     else:
         administrator = create_platform_admin("system-mail-second-merger")
         with actor_context(administrator):
@@ -704,8 +704,8 @@ def test_a_system_mail_written_on_a_twice_merged_handle_is_refused_after_the_out
             Handle.objects.upsert(platform="email", value=value)
             for value in ("account@example.test", "kept@example.net", "outer@example.org")
         )
-    _merge_as_contact_administrator(kept, account)
-    _merge_as_contact_administrator(outer, kept)
+    _merge_as_contact_manager(kept, account)
+    _merge_as_contact_manager(outer, kept)
     message = _system_mail(system_mailer, "compose-as-system", "account@example.test")
     assert _given(message) == [(outer.pk, "account@example.test")]
     _revert_merge(kept)
@@ -713,12 +713,12 @@ def test_a_system_mail_written_on_a_twice_merged_handle_is_refused_after_the_out
 
 
 def _merged_into_kept() -> tuple[Any, Any]:
-    """``account@example.test`` merged into ``kept@example.net`` by a contact administrator; return both handles."""
+    """``account@example.test`` merged into ``kept@example.net`` by a contact manager; return both handles."""
 
     with system_context(reason="tests.messaging.system_mail.two_mailboxes"):
         account = Handle.objects.upsert(platform="email", value="account@example.test")
         kept = Handle.objects.upsert(platform="email", value="kept@example.net")
-    _merge_as_contact_administrator(kept, account)
+    _merge_as_contact_manager(kept, account)
     return account, kept
 
 
@@ -782,7 +782,7 @@ def test_the_release_meets_the_same_refusal_for_a_system_mail_whose_merge_was_re
     with system_context(reason="tests.messaging.system_mail.revert"):
         merged = Handle.objects.upsert(platform="email", value="account@example.test")
         kept = Handle.objects.upsert(platform="email", value="kept@example.net")
-    _merge_as_contact_administrator(kept, merged)
+    _merge_as_contact_manager(kept, merged)
 
     def refused(name: str, **options: Any) -> None:
         raise OperationalError("[Errno 61] Connection refused")

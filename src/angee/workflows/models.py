@@ -1035,6 +1035,7 @@ class StepRun(AngeeDataModel, concrete=True):
         "workflows.attempt",
         "workflows.tick",
         "workflows.delivery.dispatch",
+        "workflows.delivery.reserve",
         "workflows.delivery.redispatch",
         "workflows.delivery.return_delivery",
         "workflows.lock_run",

@@ -16,6 +16,7 @@ from rebac import (
     actor_context,
     system_context,
     to_object_ref,
+    to_subject_ref,
     write_relationships,
 )
 from rebac.backends import reset_backend
@@ -27,6 +28,7 @@ from angee.base.models.base import AngeeDataModel
 from angee.base.models.hierarchy import HierarchyMixin, HierarchyQuerySet
 from angee.base.models.rules import PersistenceRulesMixin, lock_binding_targets
 from angee.base.querysets import AngeeQuerySet
+from tests.conftest import create_user
 from tests.hierdemo.models import HierNode
 
 
@@ -317,6 +319,7 @@ class ForgeryTree(HierarchyMixin, AngeeDataModel):
 
 @pytest.mark.parametrize("path", ("save", "save_base"))
 def test_editor_without_manage_cannot_forge_lineage(path):
+    editor_user = create_user("lineage-editor")
     install_schema(
         parse_zed("""
         definition auth/user {}
@@ -332,7 +335,7 @@ def test_editor_without_manage_cannot_forge_lineage(path):
     """)
     )
     try:
-        editor = SubjectRef.of("auth/user", "editor")
+        editor = to_subject_ref(editor_user)
         with system_context(reason="test.lineage.setup"):
             source = ForgeryTree.objects.create()
             target = ForgeryTree.objects.create()

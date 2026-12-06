@@ -3,8 +3,9 @@
 from typing import Any
 
 from django.apps import apps
-from django.contrib.auth import get_user_model
 from rebac import ObjectRef, RelationshipTuple, SubjectRef, system_context, write_relationships
+
+from angee.iam.testing import create_user
 
 
 def roster_manager(username: str) -> Any:
@@ -13,8 +14,8 @@ def roster_manager(username: str) -> Any:
     group_model = apps.get_model("spaces", "Group")
     membership_model = apps.get_model("spaces", "Membership")
     person_model = apps.get_model("parties", "Person")
-    actor = get_user_model().objects.create_user(username, f"{username}@example.com")
-    with system_context(reason="test.account.manager"):
+    actor = create_user(username, f"{username}@example.com", password=None)
+    with system_context(reason="fixtures.load"):
         group = group_model.objects.create(name=f"Managers {username}", slug=f"managers-{username}")
         membership = membership_model.objects.create(
             group=group, party=person_model.objects.for_user(actor), role=membership_model.MembershipRole.OWNER,

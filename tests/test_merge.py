@@ -114,15 +114,6 @@ def _tagged_parties(tag: Any) -> list[Any]:
         return sorted(TagAssignment._base_manager.filter(tag=tag).values_list("object_id", flat=True))
 
 
-def _tag_on_tag(tag: Any, target: Any) -> Any:
-    """An edge row pointing at a tag, to stand in for any edge that references a merged record."""
-
-    with system_context(reason="merge test edge on a tag"):
-        return TagAssignment.objects.create(
-            tag=tag, content_type=ContentType.objects.get_for_model(Tag), object_id=target.pk
-        )
-
-
 def test_merging_a_tag_moves_its_assignments_and_collapses_a_duplicate() -> None:
     """Ada keeps one Mobile, Bob gains it, and Mobil remains a historical alias."""
 
@@ -312,15 +303,14 @@ def test_a_record_deleted_while_the_merge_waits_reads_as_gone(monkeypatch: pytes
         Tag.objects.get(pk=mobile.pk).merge(records=[public_id_of(mobil)])
 
 
-def test_an_edge_without_a_merge_policy_blocks_and_its_blockers_project(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_edge_without_a_merge_policy_blocks_and_its_blockers_project() -> None:
     """An undeclared edge pointing at the merged record refuses the merge, and the projection says so."""
 
     mobile, mobil, _ada, _bob = _vocabulary()
-    _tag_on_tag(mobile, mobil)
-    monkeypatch.setattr(TagAssignment, "merge_policy", RecordRefMixin.merge_policy)
+    CustomColumnEdge.objects.create(target=mobil)
     blocked = {tag.pk for condition, _message in Tag.merge_blockers() for tag in Tag._base_manager.filter(condition)}
     assert blocked == {mobil.pk}
-    with actor_context(_curator("merge-blocked")), pytest.raises(ValidationError, match="tag assignments"):
+    with actor_context(_curator("merge-blocked")), pytest.raises(ValidationError, match="custom column edges"):
         Tag.objects.get(pk=mobile.pk).merge(records=[public_id_of(mobil)])
     with system_context(reason="merge test read"):
         assert Tag._base_manager.filter(pk=mobil.pk).exists()
@@ -328,12 +318,12 @@ def test_an_edge_without_a_merge_policy_blocks_and_its_blockers_project(monkeypa
 
 def test_a_kept_edge_stays_on_the_merged_record(monkeypatch: pytest.MonkeyPatch) -> None:
     mobile, mobil, _ada, _bob = _vocabulary()
-    history = _tag_on_tag(mobile, mobil)
-    monkeypatch.setattr(TagAssignment, "merge_policy", MergePolicy.KEEP)
+    history = CustomColumnEdge.objects.create(target=mobil)
+    monkeypatch.setattr(CustomColumnEdge, "merge_policy", MergePolicy.KEEP)
     with actor_context(_curator("merge-keep")):
         Tag.objects.get(pk=mobile.pk).merge(records=[public_id_of(mobil)])
     with system_context(reason="merge test read"):
-        assert TagAssignment._base_manager.get(pk=history.pk).object_id == mobil.pk
+        assert CustomColumnEdge.objects.get(pk=history.pk).target_id == str(mobil.pk)
 
 
 def test_a_clash_outside_the_declared_identity_refuses_rather_than_deletes(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -360,13 +350,12 @@ def test_references_include_hidden_foreign_keys_and_each_edges_policy() -> None:
         and ref.pointer is ref.model.record_ref_field()
     }
     assert edges["tags.TagAssignment"] == MergePolicy.MOVE
-    assert edges["storage.FileAttachment"] == MergePolicy.MOVE
     assert edges["workflows.StepWatch"] == MergePolicy.MOVE
     assert edges["workflows.WorkflowRun"] == MergePolicy.KEEP
     assert edges["integrate.RecordLink"] == MergePolicy.MOVE
     # A merge folds the merged record's chatter into the survivor's (the edge's merge contract).
     assert edges["messaging.ThreadAttachment"] == MergePolicy.MOVE
-    assert edges["projects.Task"] == MergePolicy.MOVE
+    assert edges["projects.Activity"] == MergePolicy.BLOCK
 
 
 def test_a_generic_pointer_no_edge_declares_blocks() -> None:

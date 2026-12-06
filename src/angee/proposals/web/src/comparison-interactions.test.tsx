@@ -37,11 +37,11 @@ const { Provider, clearClients } = createUiTestProviders();
 const topic: ComparisonTopic = { id: "topic-1", name: "Scope", sort_order: 1 };
 const own: ComparisonProposal = {
   id: "proposal-own", responder: { id: "user-own", display_name: "Alice" },
-  permissions: ["write", "read_offer"], revision: 4,
+  permissions: ["write", "read"], revision: 4,
 };
 const other: ComparisonProposal = {
   id: "proposal-other", responder: { id: "user-other", display_name: "Bob" },
-  permissions: ["read_offer"], revision: 3,
+  permissions: ["read"], revision: 3,
 };
 const auth = { user: { id: "user-own", name: "Alice" }, status: "authenticated" as const, hasRole: () => false };
 
@@ -74,7 +74,7 @@ test("own answer saves inside the cell with the selected audience and an observe
   const answer: ComparisonAnswer = {
     id: "answer-1", proposal: { id: own.id }, topic: { id: topic.id },
     body: "First answer", visibility: "ROUND", allowed_visibility: ["ROUND", "RESPONDER"],
-    permissions: ["write", "narrow"], revision: 7,
+    permissions: ["write", "manage"], revision: 7,
   };
   renderView(<RoundComparisonGrid topics={[topic]} proposals={[own]} answers={[answer]} />);
   fireEvent.click(screen.getByRole("button", { name: "Edit Scope" }));

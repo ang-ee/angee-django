@@ -257,8 +257,15 @@ class Uom(ResourceLoadMixin, ArchiveMixin, AngeeDataModel, concrete=True):
         """
 
         result_field = output_field or models.DecimalField(max_digits=26, decimal_places=10)
+        # The SQL decimal literal promotes SQLite's integral NUMERIC storage to
+        # real division, while PostgreSQL retains exact NUMERIC arithmetic.
+        numerator = models.Func(
+            qty * source.ratio + source.offset - destination.offset,
+            template="(%(expressions)s * 1.0)",
+            output_field=result_field,
+        )
         converted = models.ExpressionWrapper(
-            (qty * source.ratio + source.offset - destination.offset) / destination.ratio,
+            numerator / destination.ratio,
             output_field=result_field,
         )
         rounded = Uom.quantize_expression(converted, destination, output_field=result_field)

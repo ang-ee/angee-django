@@ -22,7 +22,8 @@ def test_task_keeps_objects_as_default_manager_beside_the_work_manager() -> None
     assert Task._base_manager.name == "_angee_base"
     assert Task.work.name == "work"
     # The work manager extends the projects task manager rather than replacing it.
-    assert callable(Task.work.schedule)
+    assert callable(Task.work.capture_triage)
+    assert callable(apps.get_model("projects", "Activity").objects.schedule)
 
 
 def test_capture_requires_a_trusted_system_context_and_files_ownerless_triage() -> None:

@@ -37,7 +37,10 @@ def test_fanout_chunks_account_read_gates_and_delivers_exactly_the_readable_half
     with system_context(reason="tests.t3.large_audience"), mute_changes():
         accounts = user_model._base_manager.bulk_create(
             [
-                user_model(username=f"{author.username}-{index}", email=f"{author.username}-{index}@example.test")
+                user_model(
+                    audience="member", username=f"{author.username}-{index}",
+                    email=f"{author.username}-{index}@example.test",
+                )
                 for index in range(size)
             ]
         )
@@ -56,8 +59,8 @@ def test_fanout_chunks_account_read_gates_and_delivers_exactly_the_readable_half
     statements = [statement_body(q["sql"]) for q in gate_queries]
     chunks = [sql for sql in statements if statement_startswith(sql, "SELECT") and "EXISTS(" in sql]
     # Native check_bulk_permissions decides 50 items per batch: statements per batch, not per user.
-    # 0.31 (2 -> 3) splits a batch's bounds at its statement-size budget; registry items compile wider.
-    per_batch = 3
+    # 0.42 splits the current registry policy into four bounded statements per batch.
+    per_batch = 4
     batches = size // 50
     assert len(chunks) == per_batch * batches
     # 0.31 (1 per batch -> 0): actor memberships are predicates of the bound statements, never a separate read.
@@ -82,8 +85,9 @@ def test_fanout_chunks_account_read_gates_and_delivers_exactly_the_readable_half
         )
     assert count == size // 2
     assert set(ThreadNotification._base_manager.filter(message=message).values_list("user_id", flat=True)) == expected
-    # Django owns the INSERT chunk size; the native write gate adds one revision
-    # read. The remaining overhead is four row reads and BEGIN/COMMIT.
+    # Django owns INSERT chunks. Native 0.42 adds revision/savepoint reads;
+    # binding validation locks and audits one message/thread group per batch.
+    # Those 20 fixed statements must not grow with the recipient count.
     fields = [
         field
         for field in ThreadNotification._meta.concrete_fields
@@ -91,4 +95,4 @@ def test_fanout_chunks_account_read_gates_and_delivers_exactly_the_readable_half
     ]
     insert_size = connection.ops.bulk_batch_size(fields, [None] * count)
     # 0.31 (3 -> per_batch gate statements per batch): the audience gate above, without membership reads.
-    assert len(fanout_queries) <= per_batch * batches + 8 + ceil(count / insert_size)
+    assert len(fanout_queries) <= per_batch * batches + 20 + ceil(count / insert_size)

@@ -23,7 +23,6 @@ from tests.extraction_models import Extraction as _Extraction  # noqa: F401 -- r
         ("decisions/decision", "comment"),
         ("extraction/extraction", "read"),
         ("storage/file", "read"),
-        ("storage/file_attachment", "read"),
         ("projects/link", "read"),
         ("messaging/thread", "read"),
     ),

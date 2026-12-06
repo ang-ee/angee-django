@@ -7,7 +7,7 @@ import { projectForm, taskForm } from "./record-forms";
 import { enProjectsMessages } from "./i18n";
 import { PROJECT_MODEL, TASK_MODEL } from "./resources";
 import { ProjectPhaseControl } from "./project-phase";
-import { RecordTasksPane } from "./RecordTasksPane";
+import { RecordActivitiesPane } from "./RecordActivitiesPane";
 
 export {
   MILESTONE_MODEL,
@@ -78,18 +78,18 @@ const projects = defineBaseAddon({
   i18n: { projects: enProjectsMessages },
   widgets: { "projects.phase": { read: ProjectPhaseControl, edit: ProjectPhaseControl, writesOwnValue: true } },
   containers: {
-    // A task's line on the Timeline opens the Tasks tab.
+    // An activity's line on the Timeline opens the Activities tab.
     "timeline#kinds": {
-      "projects.task": { content: { label: "Tasks", icon: "project-task", tone: "info", verb: "Open in Tasks", target: { tab: "projects.tasks", focus: "task" } } },
+      "projects.activity": { content: { label: "Activities", icon: "project-task", tone: "info", verb: "Open in Activities", target: { tab: "projects.activities", focus: "activity" } } },
     },
-    // The direct subject declaration determines which records take tasks.
+    // The root declaration determines which records take activities.
     "record#aside": {
-      "projects.tasks": {
+      "projects.activities": {
         sequence: 20,
         content: {
-          when: (context) => context.route?.recordEdges?.includes(TASK_MODEL) ?? false,
-          label: "Tasks", icon: "project-task",
-          render: (context) => <RecordTasksPane context={context} />,
+          when: (context) => context.route?.recordEdges?.includes("projects.Activity") ?? false,
+          label: "Activities", icon: "project-task",
+          render: (context) => <RecordActivitiesPane context={context} />,
         },
       },
     },

@@ -11,7 +11,6 @@ import strawberry_django
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ObjectDoesNotExist, ValidationError
-from django.db.models import Prefetch
 from graphql import GraphQLError
 from rebac import current_actor
 from rebac.graphql.strawberry_django import optimize
@@ -22,7 +21,6 @@ from strawberry.scalars import JSON
 from strawberry.types import get_object_definition
 from strawberry_django.utils.gql_compat import get_field_arguments
 
-from angee.base.prefetch import prefetched
 from angee.graphql import capabilities
 from angee.graphql.actions import ActionResult, action_guard, authorized_action_target, authorized_permission_target
 from angee.graphql.data.hasura import (
@@ -37,7 +35,7 @@ from angee.graphql.data.hasura import (
 from angee.graphql.ids import PublicID, instance_for_id, optional_public_id
 from angee.graphql.inputs import InputReference, input_values
 from angee.graphql.node import NODE_DISPLAY_NAME_DESCRIPTION, AngeeNode
-from angee.graphql.relations import RecordPointerType, actor_scoped_to_many, actor_scoped_to_one
+from angee.graphql.relations import RecordReferenceNode, actor_scoped_to_many, actor_scoped_to_one
 from angee.graphql.subscriptions import changes
 from angee.iam.audit import AuthoredRefMixin
 from angee.iam.identity import user_public_id
@@ -57,6 +55,7 @@ Participant = apps.get_model("projects", "Participant")
 Link = apps.get_model("projects", "Link")
 ProjectBinding = apps.get_model("projects", "ProjectBinding")
 ActivityType = apps.get_model("projects", "ActivityType")
+Activity = apps.get_model("projects", "Activity")
 Folder = apps.get_model("storage", "Folder")
 Party = apps.get_model("parties", "Party")
 User = get_user_model()
@@ -381,15 +380,6 @@ _TASK_ACTION_ANNOTATIONS = {
 
 
 
-_SUBJECT = "_projects_subject"
-
-
-def _subject_targets(info: strawberry.Info) -> Prefetch:
-    """Read the listed tasks' subjects once per subject type, through the reader's own scope."""
-
-    del info
-    return Task.record_targets_prefetch(current_actor(), to_attr=_SUBJECT)
-
 def _task_annotations(row: Any, info: strawberry.Info, annotations: dict[str, Any]) -> dict[str, Any]:
     """The row's verb annotations: optimized on reads, read once for a mutation payload."""
 
@@ -402,29 +392,6 @@ class TaskProjectionMixin:
 
     setup_state: ProjectSetupState = setup_state_field(Task)
     overdue_milestone_count: int = overdue_milestone_count_field(Task)
-
-    @strawberry_django.field(only=["activity_type_id"])
-    def activity_type(self) -> str | None:
-        """Return the stable key of the task's activity type, if it has one."""
-
-        return cast(Any, self).activity_type_id
-
-    @strawberry_django.field(
-        only=["subject_content_type_id", "subject_object_id"], prefetch_related=[_subject_targets],
-    )
-    def subject(self, info: strawberry.Info) -> RecordPointerType | None:
-        """Project the task's direct subject, labelled as its reader sees it.
-
-        A subject the reader cannot read keeps its public id as its label. A row
-        loaded outside an optimized list reads its own subject the same way.
-        """
-
-        row = cast(Any, self)
-        reference = row.record_ref
-        if not reference.public_id:
-            return None
-        target = prefetched(row, _SUBJECT, lambda: _subject_targets(info))
-        return RecordPointerType.from_reference(reference, label=str(target) if target is not None else "")
 
     @strawberry_django.field(only=Task.visibility_audience_fields())
     def audience_label(self) -> str:
@@ -455,7 +422,7 @@ class TaskProjectionMixin:
 
     @strawberry_django.field(annotate={"_promoted_phase": lambda info: Task.objects.promoted_phase_expression()})
     def promoted_phase(self) -> str | None:
-        """Return only the phase name authorized through read_promoted_phase."""
+        """Return the phase name only through its own read scope."""
 
         return cast(Any, self).promoted_phase()
 
@@ -606,7 +573,7 @@ class ProjectLinkType(AuthoredRefMixin, AngeeNode):
 
 
 @strawberry_django.type(ProjectBinding)
-class ProjectBindingType(AuthoredRefMixin, AngeeNode):
+class ProjectBindingType(AuthoredRefMixin, RecordReferenceNode):
     """GraphQL projection of one explicit project container binding."""
 
     created_at: auto
@@ -614,30 +581,44 @@ class ProjectBindingType(AuthoredRefMixin, AngeeNode):
     project: ProjectType | None = actor_scoped_to_one("project")
 
     @strawberry.field
-    def target_type(self) -> str:
-        """Return the bound target's REBAC resource type."""
+    def target_type(self) -> str | None:
+        """Name the target's resource type only while that target is readable."""
 
-        return cast(Any, self).record_ref.resource_type
+        return cast(Any, self).record_ref.resource_type if RecordReferenceNode.reference_id(self) else None
 
-    @strawberry.field
-    def target_id(self) -> strawberry.ID:
-        """Return the target's stable public id."""
-
-        return cast(strawberry.ID, cast(Any, self).record_public_id)
+    target_id: PublicID | None = strawberry_django.field(
+        resolver=RecordReferenceNode.reference_id, only=["content_type_id", "object_id"],
+    )
 
 
 @strawberry_django.type(ActivityType)
 class ActivityTypeType(AngeeNode):
-    """The installed, resource-declared kinds of record task."""
+    """The installed, resource-declared kinds of activity."""
 
     key: auto
     name: auto
     glyph: auto
 
 
+@strawberry_django.type(Activity)
+class ActivityNode(AuthoredRefMixin, AngeeNode):
+    """A record child; listed only through its record or the assignee's own rows."""
+
+    title: auto
+    note: auto
+    state: auto
+    due_date: auto
+    assignee: UserType | None = actor_scoped_to_one("assignee")
+    permissions = capabilities.permissions_field(("write",))
+
+    @strawberry_django.field(only=["activity_type_id"])
+    def activity_type(self) -> str | None:
+        return cast(Any, self).activity_type_id
+
+
 @strawberry.input
-class RecordTaskScheduleInput:
-    """A record task to schedule."""
+class ActivityScheduleInput:
+    """An activity to schedule."""
 
     model_label: str = strawberry.field(name="model_label")
     record_id: strawberry.ID = strawberry.field(name="record_id")
@@ -649,7 +630,7 @@ class RecordTaskScheduleInput:
 
 
 @strawberry.input
-class RecordTaskLogInput:
+class ActivityLogInput:
     """An exchange that already happened, logged on its record."""
 
     model_label: str = strawberry.field(name="model_label")
@@ -660,78 +641,85 @@ class RecordTaskLogInput:
 
 
 def _record(model_label: str, record_id: strawberry.ID) -> Any:
-    """Resolve a declared subject under its native actor-scoped manager."""
+    """Resolve a declared record root under its native actor-scoped manager."""
 
-    model = Task.declared_target_model(model_label)
+    model = Activity.declared_target_model(model_label)
     record = instance_for_id(model, str(record_id), queryset=model._default_manager.all())
     if record is None:
         raise ObjectDoesNotExist("Record not found.")
     return record
 
 
-def _record_tasks(info: strawberry.Info, model_label: str, record_id: strawberry.ID, include_done: bool) -> Any:
-    """Return the record's tasks the actor reads, optimized for the selected task fields."""
+def _record_activities(info: strawberry.Info, model_label: str, record_id: strawberry.ID, include_done: bool) -> Any:
+    """Return the record's activities the actor reads, optimized for the selected activity fields."""
 
-    model = Task.declared_target_model(model_label)
+    model = Activity.declared_target_model(model_label)
     record = instance_for_id(model, str(record_id), queryset=model._default_manager.all())
     if record is None:
         return []
-    return list(optimize(Task.objects.for_record(record, include_done=include_done), info))
+    return list(optimize(Activity.objects.for_record(record, include_done=include_done), info))
 
 
 @strawberry.type
-class PublicRecordTaskQuery:
-    """A record's tasks as public task nodes."""
+class ActivityQuery:
+    """Activities pinned to a record, or selected from the assignee's own rows."""
 
-    @strawberry.field(name="record_tasks")
-    def record_tasks(
+    @strawberry.field(name="record_activities")
+    def record_activities(
         self, info: strawberry.Info, model_label: str, record_id: strawberry.ID, include_done: bool = True,
-    ) -> list[TaskType]:
-        """Return the record's tasks: open first, then by due date and title."""
+    ) -> list[ActivityNode]:
+        """Return the record's activities: open first, then by due date and identity."""
 
-        return _record_tasks(info, model_label, record_id, include_done)
+        return _record_activities(info, model_label, record_id, include_done)
 
 
-@strawberry.type
-class ConsoleRecordTaskQuery:
-    """A record's tasks as console task nodes."""
-
-    @strawberry.field(name="record_tasks")
-    def record_tasks(
-        self, info: strawberry.Info, model_label: str, record_id: strawberry.ID, include_done: bool = True,
-    ) -> list[ConsoleTaskType]:
-        """Return the record's tasks: open first, then by due date and title."""
-
-        return _record_tasks(info, model_label, record_id, include_done)
+    @strawberry.field
+    def my_activities(self, info: strawberry.Info) -> list[ActivityNode]:
+        return list(optimize(Activity.objects.assigned_to(current_actor()), info))
 
 
 @strawberry.type
-class ProjectRecordTaskMutation:
-    """Schedule and log record tasks; the generic task verbs complete and drop them."""
+class ProjectActivityMutation:
+    """Schedule, log, complete and drop record activities."""
 
-    @strawberry.mutation(name="schedule_record_task")
-    @action_guard("Schedule task failed.")
-    def schedule_record_task(self, info: strawberry.Info, input: RecordTaskScheduleInput) -> ActionResult:
-        """Schedule an open record task."""
+    @strawberry.mutation(name="schedule_activity")
+    @action_guard("Schedule activity failed.")
+    def schedule_activity(self, info: strawberry.Info, input: ActivityScheduleInput) -> ActionResult:
+        """Schedule an open activity."""
 
         record = _record(input.model_label, input.record_id)
         assignee = authorized_permission_target(info, User, input.assignee, "read") if input.assignee else None
-        task = Task.objects.schedule(
+        activity = Activity.objects.schedule(
             record, title=input.title, assignee=assignee, due_date=input.due_date, note=input.note,
             activity_type=input.activity_type,
         )
-        return ActionResult(ok=True, message="Task scheduled.", id=task.sqid)
+        return ActionResult(ok=True, message="Activity scheduled.", id=activity.sqid)
 
-    @strawberry.mutation(name="log_record_task")
+    @strawberry.mutation(name="log_activity")
     @action_guard("Log exchange failed.")
-    def log_record_task(self, info: strawberry.Info, input: RecordTaskLogInput) -> ActionResult:
-        """Log an exchange that already happened as a done record task."""
+    def log_activity(self, info: strawberry.Info, input: ActivityLogInput) -> ActionResult:
+        """Log an exchange that already happened as a done activity."""
 
         record = _record(input.model_label, input.record_id)
-        task = Task.objects.log(
+        activity = Activity.objects.log(
             record, activity_type=input.activity_type, occurred_on=input.occurred_on, note=input.note,
         )
-        return ActionResult(ok=True, message="Exchange logged.", id=task.sqid)
+        return ActionResult(ok=True, message="Exchange logged.", id=activity.sqid)
+
+
+    @strawberry.mutation
+    @action_guard("Activity completion failed.")
+    def complete_activity(self, info: strawberry.Info, id: PublicID, feedback: str = "") -> ActionResult:
+        row = authorized_permission_target(info, Activity, id, "write")
+        row.complete(feedback=feedback)
+        return ActionResult(ok=True, message="Activity completed.", id=row.sqid)
+
+    @strawberry.mutation
+    @action_guard("Activity dismissal failed.")
+    def drop_activity(self, info: strawberry.Info, id: PublicID) -> ActionResult:
+        row = authorized_permission_target(info, Activity, id, "write")
+        row.drop()
+        return ActionResult(ok=True, message="Activity dropped.", id=row.sqid)
 
 
 @strawberry.type
@@ -849,7 +837,7 @@ class ProjectTaskActionMutation:
     @strawberry.mutation
     @action_guard("Complete task failed.")
     def complete_task(self, info: strawberry.Info, id: PublicID, feedback: str = "") -> ActionResult:
-        """Complete one writable task; a record task posts ``feedback`` on its record."""
+        """Complete one writable task."""
 
         target = authorized_action_target(info, Task, id, "write")
         target.complete(feedback=feedback)
@@ -1345,6 +1333,7 @@ _BINDING_RESOURCE = hasura_model_resource(
     ProjectBindingType,
     model=ProjectBinding,
     name="project_bindings",
+    get_queryset=lambda info: ProjectBinding.objects.readable(),
     filterable=["id", "project", "created_at", "updated_at"],
     sortable=["project", "created_at", "updated_at"],
     aggregatable=["id"],
@@ -1401,11 +1390,11 @@ def _projects_schema_bucket(
             _LINK_RESOURCE.query,
             _BINDING_RESOURCE.query,
             _ACTIVITY_TYPE_RESOURCE.query,
-            ConsoleRecordTaskQuery if task_type is ConsoleTaskType else PublicRecordTaskQuery,
+            ActivityQuery,
         ],
         "mutation": [
             ProjectTaskActionMutation,
-            ProjectRecordTaskMutation,
+            ProjectActivityMutation,
             project_resource.mutation,
             _MILESTONE_RESOURCE.mutation,
             task_resource.mutation,

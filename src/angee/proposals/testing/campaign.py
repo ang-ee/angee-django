@@ -15,8 +15,8 @@ from rebac import (
     ObjectRef,
     RelationshipTuple,
     actor_context,
+    generic_target,
     system_context,
-    to_object_ref,
     to_subject_ref,
     write_relationships,
 )
@@ -71,7 +71,7 @@ def proposal_delete_schema() -> Schema:
 def grant(row: Any, relation: str, subject: Any) -> None:
     """Seed a deliberate share using the native portable relationship API."""
     with system_context(reason="tests.proposals.campaign.share"):
-        resource = row if isinstance(row, ObjectRef) else to_object_ref(row)
+        resource = row if isinstance(row, ObjectRef) else generic_target(row).ref
         write_relationships([RelationshipTuple(resource, relation, to_subject_ref(subject))])
 
 
@@ -105,6 +105,7 @@ class ProposalCampaign:
                     username=name,
                     email=f"{name}@example.test",
                     kind="person",
+                    audience="member",
                 )
                 Person.objects.for_user(user)
             self.people[seat] = user
@@ -114,16 +115,19 @@ class ProposalCampaign:
         self.sequence += 1
         with system_context(reason="tests.proposals.campaign.round"):
             project = Project.objects.create(title=f"Review target {self.sequence}", owner=self.person("project-owner"))
-            milestone = Milestone.objects.create(project=project, name="Questions", sort_order=1024)
+            Milestone.objects.create(project=project, name="Planning", sort_order=1024)
             target = project if target_kind == "project" else Task.objects.create(project=project, title="Source")
+            call = apps.get_model("proposals", "Call").objects.create(
+                name=f"Review {self.sequence}", owner=self.person("facilitator"), team=fields.get("team"),
+            )
             return Round.objects.create(
+                call=call,
                 **{target_kind: target},
                 facilitator=self.person("facilitator"),
                 name=f"Review {self.sequence}",
                 opening_policy=RoundOpeningPolicy(policy),
                 last_call_at=self.now + timedelta(days=1),
                 submission_deadline=self.now + timedelta(days=2),
-                clarifications_shared_until=milestone,
                 **fields,
             )
 
@@ -135,14 +139,14 @@ class ProposalCampaign:
     def answer(self, proposal: Any, *, visibility: str = "round", body: str = "Response") -> Any:
         self.sequence += 1
         with system_context(reason="tests.proposals.campaign.answer"):
-            topic = Topic.objects.create(round_id=proposal.round_id, key=f"topic-{self.sequence}", name="Approach")
+            topic = Topic.objects.create(call_id=proposal.round.call_id, key=f"topic-{self.sequence}", name="Approach")
             return Answer.objects.create(
                 proposal=proposal, topic=topic, body=body, visibility=AnswerVisibility(visibility),
             )
 
     def team(self, **seats: str) -> Any:
         self.sequence += 1
-        with system_context(reason="tests.proposals.campaign.team"):
+        with system_context(reason="fixtures.load"):
             group = Group.objects.create(name="Round team", slug=f"{self.prefix}-team-{self.sequence}")
             for seat, role in seats.items():
                 Membership.objects.create(
@@ -158,10 +162,6 @@ class ProposalCampaign:
         with actor_context(actor):
             return as_actor(round, actor).open()
 
-    def ask(self, round: Any, *, seat: str = "responder", **kwargs: Any) -> Any:
-        actor = self.person(seat)
-        with actor_context(actor):
-            return as_actor(round, actor).ask("Question", "Question details", **kwargs)
 
 
 @pytest.fixture

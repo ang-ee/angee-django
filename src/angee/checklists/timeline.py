@@ -107,7 +107,7 @@ class ChecklistResultKind(TimelineKind):
         return result
 
     def records(self, row: Any) -> Iterable[RecordIdentity]:
-        if (model := row.content_type.model_class()) is not None:
+        if (model := ContentType.objects.get_for_id(row.content_type_id).model_class()) is not None:
             yield model, row.object_id
 
 

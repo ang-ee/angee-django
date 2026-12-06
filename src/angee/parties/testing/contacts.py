@@ -9,13 +9,13 @@ from angee.base.models.identity import public_id_of
 from angee.iam.testing import create_platform_admin
 
 
-def merge_as_contact_administrator(kept: Any, merged: Any) -> Any:
-    """Merge ``merged`` into ``kept`` through the handle owner's merge, as a contact administrator, who may merge two
+def merge_as_contact_manager(kept: Any, merged: Any) -> Any:
+    """Merge ``merged`` into ``kept`` through the handle owner's merge, as a contact manager, who may merge two
     different addresses; return the administrator."""
 
     party_model = apps.get_model("parties", "Party")
     handle_model = apps.get_model("parties", "Handle")
-    administrator = create_platform_admin(f"compose-contact-administrator-{merged.pk}")
+    administrator = create_platform_admin(f"compose-contact-manager-{merged.pk}")
     with system_context(reason="tests.messaging.compose.merge"):
         party = party_model._base_manager.create(display_name="Client", created_by=administrator)
         for handle in (kept, merged):

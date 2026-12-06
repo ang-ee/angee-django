@@ -1,6 +1,5 @@
 """Project projections and access-bearing edits compose their existing owners."""
 
-from copy import deepcopy
 
 import pytest
 from django.apps import apps
@@ -8,9 +7,6 @@ from django.core.exceptions import ValidationError
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from rebac import PermissionDenied, actor_context, system_context
-from rebac.backends import backend
-from rebac.schema.parser import parse_zed
-from rebac.testing import install_schema
 
 from angee.base.testing.permissions import explicit_grants as explicit_grants
 from angee.base.testing.permissions import grant_test_relation as grant
@@ -21,7 +17,6 @@ from angee.storage.exceptions import UploadDenied
 Backend = apps.get_model("storage", "Backend")
 Drive = apps.get_model("storage", "Drive")
 File = apps.get_model("storage", "File")
-FileAttachment = apps.get_model("storage", "FileAttachment")
 Group = apps.get_model("spaces", "Group")
 Membership = apps.get_model("spaces", "Membership")
 Milestone = apps.get_model("projects", "Milestone")
@@ -40,7 +35,7 @@ def project_case(explicit_grants, stable_user_factory):
     with system_context(reason="tests.t3.project"):
         project = Project.objects.create(title="Project", owner=owner)
         task = Task.objects.create(title="Item", project=project, owner=owner, assignee=assignee)
-    grant(project, "reader", reader)
+    grant(project, "viewer", reader)
     return owner, reader, assignee, project, task
 
 
@@ -83,7 +78,7 @@ def test_priority_rank_uses_enum_order_in_one_query_per_direction(project_case, 
             assert actual == [ids[choice] for choice in (reversed(choices) if descending else choices)]
 
 
-def test_phase_only_permission_discloses_name_without_project_access(project_case):
+def test_promoted_phase_is_redacted_until_its_project_is_readable(project_case):
     manager, _, _, _, task = project_case
     # The source task's owner is the submitter; the promoted project has another owner.
     submitter = task.assignee
@@ -94,33 +89,16 @@ def test_phase_only_permission_discloses_name_without_project_access(project_cas
         promoted.set_current_milestone(phase)
     task = Task._base_manager.get(pk=task.pk)
     assert task.with_actor(submitter).promoted_phase() is None
-    active = backend()
-    original = active.schema()
-    schema = deepcopy(original)
-    fragment = parse_zed("definition projects/task { permission read_promoted_phase = owner }").definitions[0]
-    schema.definitions = [
-        definition.extend(permission_arms=fragment.permissions)
-        if definition.resource_type == "projects/task"
-        else definition
-        for definition in schema.definitions
-    ]
-    install_schema(schema, backend=active)
-    try:
-        assert task.with_actor(submitter).promoted_phase() == phase.name
-        assert not Project.objects.with_actor(submitter).filter(pk=promoted.pk).exists()
-        assert not Milestone.objects.with_actor(submitter).filter(pk=phase.pk).exists()
-        with actor_context(submitter):
-            assert not task.promoted_projects.exists()
-            query = Task._base_manager.annotate(_promoted_phase=Task.objects.promoted_phase_expression())
-            list(query.values_list("_promoted_phase", flat=True))
-            with CaptureQueriesContext(connection) as queries:
-                values = list(query.filter(pk=task.pk).values_list("_promoted_phase", flat=True))
-            assert values == [phase.name]
-            # 0.31 compiles the scope inline (8 -> 1): the actor sets and six arrow sources are predicates
-            # of the projected row SELECT.
-            assert len(queries) == 1, queries.captured_queries
-    finally:
-        install_schema(original, backend=active)
+    with actor_context(manager):
+        promoted.with_actor(manager).grant_record_access("viewer", submitter)
+    assert task.with_actor(submitter).promoted_phase() == phase.name
+    with actor_context(submitter):
+        query = Task._base_manager.annotate(_promoted_phase=Task.objects.promoted_phase_expression())
+        list(query.values_list("_promoted_phase", flat=True))
+        with CaptureQueriesContext(connection) as queries:
+            values = list(query.filter(pk=task.pk).values_list("_promoted_phase", flat=True))
+        assert values == [phase.name]
+        assert len(queries) == 1, queries.captured_queries
 
 
 def test_record_file_follows_task_and_download_rechecks_after_narrowing(project_case):
@@ -133,12 +111,12 @@ def test_record_file_follows_task_and_download_rechecks_after_narrowing(project_
             filename="record.txt",
             content_hash="b" * 64,
             storage_path="record.txt",
-            visibility="record",
+            home=task,
             owner=None,
             upload_state="ready",
         )
         inherited = File.objects.create(drive=drive, filename="drive.txt", content_hash="c" * 64, owner=None)
-        FileAttachment.objects.attach(record_file, task)
+        record_file.occurrence(task)
     grant(drive, "viewer", reader)
     before = relationship_snapshot()
     token = record_file.issue_download_token(actor=reader)
@@ -154,10 +132,10 @@ def test_record_file_follows_task_and_download_rechecks_after_narrowing(project_
     assert relationship_snapshot() == before
 
 
-def test_project_vault_binding_needs_share_and_drive_inherits_share(project_case, stable_user_factory):
+def test_project_bindings_require_share_and_do_not_lend_access(project_case, stable_user_factory):
     owner, reader, _, project, _ = project_case
     writer = stable_user_factory("moderator")
-    with system_context(reason="tests.t3.project_containers"):
+    with system_context(reason="fixtures.load"):
         team = Group.objects.create(name="Project team", owner=owner)
         Membership.objects.create(
             group=team, party=Person.objects.for_user(writer), role="moderator", is_confirmed=True
@@ -167,9 +145,10 @@ def test_project_vault_binding_needs_share_and_drive_inherits_share(project_case
         destination = Project.objects.create(title="Other project", owner=writer)
         vault = Vault.objects.create(name="Bound vault", owner=owner)
         backend_row = Backend.objects.create(slug="bound-drive", label="Drive", backend_class="local")
-        drive = Drive.objects.create(backend=backend_row, slug="bound-drive", name="Bound drive", owner=None)
+        drive = Drive.objects.create(backend=backend_row, slug="bound-drive", name="Bound drive", owner=owner)
         ProjectBinding.objects.bind(project=project, target=vault)
         ProjectBinding.objects.bind(project=project, target=drive)
+    grant(vault, "editor", writer)
     assert vault.with_actor(writer).has_access("write")
     assert not vault.with_actor(writer).has_access("share")
     before = relationship_snapshot()
@@ -177,12 +156,12 @@ def test_project_vault_binding_needs_share_and_drive_inherits_share(project_case
         ProjectBinding.objects.bind(project=destination.with_actor(writer), target=vault.with_actor(writer))
     for row in (vault, drive):
         assert row.with_actor(owner).has_access("share")
-        assert row.with_actor(reader).has_access("read")
+        assert not row.with_actor(reader).has_access("read")
         assert not row.with_actor(reader).has_access("share")
         with actor_context(owner):
             ProjectBinding.objects.unbind(project=project.with_actor(owner), target=row.with_actor(owner))
         assert not row.with_actor(reader).has_access("read")
-    assert not drive.with_actor(owner).has_access("share")
+    assert drive.with_actor(owner).has_access("share")
     assert relationship_snapshot() == before
 
 

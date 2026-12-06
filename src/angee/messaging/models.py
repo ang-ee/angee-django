@@ -496,8 +496,15 @@ class Thread(
 
     _angee_base = ThreadUnscopedManager()
 
+    merge_policies = {"home": MergePolicy.KEEP}
     immutable_fields = ("home_content_type", "home_object_id")
     binding_fields = ("home_content_type", "home_object_id")
+
+    @classmethod
+    def blocks_target_delete(cls, target: type[models.Model]) -> bool:
+        """Record chatter is removed by its attachment owner's teardown."""
+
+        return not issubclass(target, ThreadedModelMixin)
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         # An explicit NULL is a bridge's homeless choice, including when a source
@@ -1043,16 +1050,6 @@ class FileSourceThreads(Composable, extends="storage.File"):
 
     class Meta:
         abstract = True
-
-    def validate_persistence(
-        self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
-    ) -> None:
-        """A file retained by message content cannot acquire a personal owner."""
-
-        super().validate_persistence(previous, fields=fields, reason=reason)
-        parts = apps.get_model("messaging", "Part").system_queryset()
-        if self.owner_id is not None and self.pk is not None and parts.filter(file_id=self.pk).exists():
-            raise ValidationError({"owner": "Message files must be ownerless."})
 
 
 class ThreadFollower(ThreadRootMixin, AuditMixin, HistoryMixin, AngeeDataModel, concrete=True):
@@ -2353,6 +2350,22 @@ class ThreadNotification(ThreadBindingMixin, AuditMixin, AngeeDataModel, concret
         """A recipient receipt names one message and its actual thread forever."""
 
         super().validate_persistence(previous, fields=fields, reason=reason)
+        self._validate_message_binding()
+
+    @classmethod
+    def validate_bulk_insert(
+        cls, candidates: list[Self], *, fields: frozenset[str], reason: str | None,
+    ) -> None:
+        """Fanout checks each distinct message/thread/attachment binding once."""
+
+        bindings = {}
+        for row in candidates:
+            super(ThreadNotification, row).validate_persistence(None, fields=fields, reason=reason)
+            bindings[row.message_id, row.thread_id, row.attachment_id] = row
+        for row in bindings.values():
+            row._validate_message_binding()
+
+    def _validate_message_binding(self) -> None:
         thread_model = apps.get_model("messaging", "Thread")
         with lock_binding_targets([thread_model(pk=self.thread_id)], using=self._state.db) as locked:
             messages = apps.get_model("messaging", "Message")._base_manager.using(self._state.db)
@@ -2556,14 +2569,22 @@ class Part(ThreadRootMixin, AuditMixin, AngeeDataModel, concrete=True):
     def validate_persistence(
         self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
     ) -> None:
-        """Check the file under the same lock used when changing its owner."""
+        """A byte part retains an ownerless occurrence at its message's root."""
 
         super().validate_persistence(previous, fields=fields, reason=reason)
         if self.file_id is not None:
             file_model = self._meta.get_field("file").related_model
             with lock_binding_targets([file_model(pk=self.file_id)], using=self._state.db) as locked:
-                if locked[0].owner_id is not None:
+                file = locked[0]
+                if file.owner_id is not None:
                     raise ValidationError({"file": "Message files must be ownerless."})
+                message_model = self._meta.get_field("message").related_model
+                with lock_binding_targets([message_model(pk=self.message_id)], using=self._state.db) as messages:
+                    message = messages[0]
+                    if message.root_content_type_id is None or (
+                        file.home_content_type_id, file.home_object_id,
+                    ) != (message.root_content_type_id, message.root_object_id):
+                        raise ValidationError({"file": "A message file must belong to the message's root."})
 
     class Disposition(models.TextChoices):
         """How a part is presented."""

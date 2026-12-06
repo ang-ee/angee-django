@@ -36,7 +36,6 @@ from django.test import RequestFactory
 from django.test.utils import CaptureQueriesContext, override_settings
 from rebac import actor_context, system_context, to_object_ref, to_subject_ref
 from rebac.backends import backend
-from rebac.middleware import ActorMiddleware
 from rebac.roles import grant as grant_role
 
 from angee.base.identity import public_data_id_field
@@ -49,7 +48,7 @@ from angee.graphql.data.metadata import readable_model_field_names
 from angee.graphql.data.resource_fields import resource_field_kind, resource_field_widget
 from angee.graphql.events import ChangePayload
 from angee.graphql.schema import GraphQLSchemas
-from angee.graphql.testing.documents import execute_schema, graphql_request
+from angee.graphql.testing.documents import execute_schema, execute_view, graphql_request
 from angee.graphql.testing.documents import result_data as _data
 from angee.graphql.testing.schemas import schema_addon as SchemaAddon
 from angee.graphql.views import graphql_endpoint
@@ -2039,7 +2038,7 @@ from django.conf import settings
 from angee.integrate.autoconfig import SETTINGS as INTEGRATE_SETTINGS
 from angee.provenance.autoconfig import SETTINGS as PROVENANCE_SETTINGS
 settings.configure(
-    INSTALLED_APPS=["django.contrib.contenttypes", "rebac", "native_oidc"],
+    INSTALLED_APPS=["django.contrib.contenttypes", "rebac", "angee.base", "native_oidc"],
     AUTH_USER_MODEL="native_oidc.User",
     DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}},
     SECRET_KEY="oidc-disconnect-policy",
@@ -2193,7 +2192,7 @@ def test_view_as_target_has_no_pinned_admitting_actor(
         HTTP_X_ANGEE_VIEW_AS=_user_public_id(target),
     )
     request.user = admin
-    response = ActorMiddleware(lambda active: graphql_endpoint(active, name))(request)
+    response = execute_view(request, graphql_endpoint, name)
     assert json.loads(response.content) == {"data": {"target_authority": False}}
     assert request.user is admin
     assert not hasattr(request, "view_as")
@@ -2220,7 +2219,7 @@ def test_view_as_unknown_operation_uses_strawberry_bad_request(
         data={"query": "query Existing { hello }", "operationName": "Missing"},
     )
     request.user = admin
-    response = ActorMiddleware(lambda active: graphql_endpoint(active, name))(request)
+    response = execute_view(request, graphql_endpoint, name)
     assert response.status_code == 400
     assert request.user is admin
     assert not hasattr(request, "view_as")
@@ -2272,7 +2271,7 @@ def test_view_as_denial_is_audited_and_missing_admission_fails_closed(
         HTTP_X_ANGEE_VIEW_AS="unknown-public-id",
     )
     request.user = admin
-    response = ActorMiddleware(lambda active: graphql_endpoint(active, "public"))(request)
+    response = execute_view(request, graphql_endpoint, "public")
     assert response.status_code == 403
     message = next(record for record in caplog.records if "view-as denied" in record.message)
     assert message.levelname == "WARNING"

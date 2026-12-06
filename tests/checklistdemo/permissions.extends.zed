@@ -1,5 +1,5 @@
 // @rebac_package: checklistdemo
-// @rebac_schema_revision: 5
+// @rebac_schema_revision: 6
 use typechecking
 
 definition checklists/evidence {
@@ -8,7 +8,7 @@ definition checklists/evidence {
     relation root__checklistdemo_shipment: checklistdemo/shipment // rebac:field=root
 
     permission comment = ((root__checklistdemo_inspection->comment + root__checklistdemo_notice->comment) + root__checklistdemo_shipment->comment)
-    permission create = ((root__checklistdemo_inspection->manage + root__checklistdemo_notice->manage) + root__checklistdemo_shipment->manage)
+    permission create = ((root__checklistdemo_inspection->write + root__checklistdemo_notice->write) + root__checklistdemo_shipment->write)
     permission delete = ((root__checklistdemo_inspection->manage + root__checklistdemo_notice->manage) + root__checklistdemo_shipment->manage)
     permission manage = ((root__checklistdemo_inspection->manage + root__checklistdemo_notice->manage) + root__checklistdemo_shipment->manage)
     permission read = ((root__checklistdemo_inspection->read + root__checklistdemo_notice->read) + root__checklistdemo_shipment->read)
@@ -21,7 +21,7 @@ definition checklists/result {
     relation root__checklistdemo_shipment: checklistdemo/shipment // rebac:field=record
 
     permission comment = ((root__checklistdemo_inspection->comment + root__checklistdemo_notice->comment) + root__checklistdemo_shipment->comment)
-    permission create = ((root__checklistdemo_inspection->manage + root__checklistdemo_notice->manage) + root__checklistdemo_shipment->manage)
+    permission create = ((root__checklistdemo_inspection->write + root__checklistdemo_notice->write) + root__checklistdemo_shipment->write)
     permission delete = ((root__checklistdemo_inspection->manage + root__checklistdemo_notice->manage) + root__checklistdemo_shipment->manage)
     permission manage = ((root__checklistdemo_inspection->manage + root__checklistdemo_notice->manage) + root__checklistdemo_shipment->manage)
     permission read = ((root__checklistdemo_inspection->read + root__checklistdemo_notice->read) + root__checklistdemo_shipment->read)

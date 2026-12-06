@@ -6687,11 +6687,11 @@ class RecordLink(
     system_written = ('create', 'update', 'delete')
     system_write_reasons = (
         "integrate.record.observe",
+        "integrate.record.bind_target",
+        "integrate.record.revalidate",
         "integrate.record.release_targets",
         "integrate.record.settle",
         "integrate.record.promote",
-        "integrate.record.bind_target",
-        "integrate.record.revalidate",
         "integrate.record.mark_absent",
         "integrate.record.tombstone",
         "integrate.record.failure",
@@ -6718,6 +6718,39 @@ class RecordLink(
     stream = models.ForeignKey("integrate.SyncStream", on_delete=models.PROTECT, related_name="links")
 
     presentation_related: ClassVar[tuple[str, ...]] = ("stream__integration",)
+
+    def statement_target_keys(self) -> set[tuple[int, str]]:
+        """Canonical targets this persisted receipt can substantiate.
+
+        Protocol addons may add targets from their own retained associations.
+        The statement writer always calls this on a freshly loaded receipt.
+        """
+
+        if self.target_content_type_id is None:
+            return set()
+        return {(self.target_content_type_id, self.target_object_id)}
+
+    def authorize_statement(self, subject: Any, source: SubjectRef) -> None:
+        """An audited import may assert only through its own persisted target link.
+
+        This grants no row read/write access to an integration principal. Human
+        assertions keep the ordinary subject-write and evidence-read checks.
+        """
+
+        if StatementSourceMixin.is_trusted_system_source(source):
+            stored = type(self)._base_manager.select_related("stream__integration").get(pk=self.pk)
+            targets = {
+                (content_type.pk, str(object_id))
+                for content_type, object_id in map(generic_pointer_target, subject.statement_link_targets())
+            }
+            if (
+                source == to_subject_ref(stored.stream.integration)
+                and str(source) == stored.asserted_by
+                and bool(stored.statement_target_keys() & targets)
+            ):
+                return
+            raise PermissionDenied("An import must cite its own persisted link to the asserted subject.")
+        super().authorize_statement(subject, source)
 
     @property
     def statement_source_label(self) -> str:
@@ -6850,15 +6883,6 @@ class RecordLink(
             if not open_only or row.is_open:
                 rows.append(row)
         return tuple(rows)
-
-    def require_statement_source(self, source: SubjectRef) -> None:
-        """Admit a system assertion only through its source's persisted stream link."""
-
-        if is_sudo():
-            stored = type(self).system_queryset().select_related("stream__integration").get(pk=self.pk)
-            if source == stored.asserting_source():
-                return
-        super().require_statement_source(source)
 
     def asserting_source(self) -> SubjectRef:
         """The principal this link's observations assert as: its retained stamp, else its integration."""

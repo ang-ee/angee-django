@@ -10,7 +10,7 @@ vi.mock("@angee/refine", async (original) => ({
 import { AppRuntimeProvider, CHATTER_CONTAINERS, InAppLinkProvider, RelatedCountProbe, RelatedPane, containersFromChildren, createRouteHref, type ChatterViewContext } from "@angee/ui";
 import { createUiTestProviders } from "@angee/ui/testing";
 import { testDataResource, testQueryField, testResourceQuery } from "@angee/metadata/testing";
-import { StorageFileAttachments } from "./data/documents";
+import { StorageFileOccurrences } from "./data/documents";
 import { fileAttachedToGroup } from "./FileAttachedToPane";
 
 const { Provider, clearClients } = createUiTestProviders({
@@ -40,7 +40,7 @@ function Group() {
 function reads(count: number, attachments: readonly object[]) {
   sdk.query.mockImplementation((_document: unknown, variables?: { groups?: string[] }) => variables?.groups
     ? { data: { related_counts: [{ group: "storage.attached-to", count }] } }
-    : { data: { file_attachments: attachments } });
+    : { data: { file_occurrences: attachments } });
 }
 
 test("the Attached to label counts its readable edges and rows use their shared reference labels and hrefs", async () => {
@@ -49,7 +49,7 @@ test("the Attached to label counts its readable edges and rows use their shared 
     { id: "fat_hidden", model_label: null, record_id: null },
   ]);
   const view = render(<Group />);
-  expect(sdk.query).toHaveBeenCalledWith(StorageFileAttachments, { file: "fil_1" }, { enabled: true, models: ["storage.FileAttachment"] });
+  expect(sdk.query).toHaveBeenCalledWith(StorageFileOccurrences, { file: "fil_1" }, { enabled: true, models: ["storage.File"] });
   expect(screen.getByText("Attached to").closest("li")?.textContent).toBe("Attached to· 1");
   const row = await screen.findByRole("link", { name: "Record rec_1" });
   expect(row.getAttribute("href")).toBe("/records/rec_1");
@@ -78,6 +78,6 @@ test("the Attached to badge counts its declared related count without the attach
     "storage.File#groups": { "storage.attached-to": fileAttachedToGroup },
   }) }}><RelatedCountProbe id="related" context={context} onCount={onCount} /></AppRuntimeProvider>);
   expect(sdk.query).toHaveBeenCalledWith(expect.anything(), { model: "storage.File", id: "fil_1", groups: ["storage.attached-to"] }, expect.anything());
-  expect(sdk.query).not.toHaveBeenCalledWith(StorageFileAttachments, expect.anything(), expect.anything());
+  expect(sdk.query).not.toHaveBeenCalledWith(StorageFileOccurrences, expect.anything(), expect.anything());
   expect(onCount).toHaveBeenLastCalledWith("related", 2);
 });

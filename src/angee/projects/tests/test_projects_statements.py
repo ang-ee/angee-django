@@ -15,12 +15,8 @@ from django.db.models import ProtectedError
 from django.utils import timezone
 from rebac import (
     PermissionDenied,
-    RelationshipTuple,
     actor_context,
     system_context,
-    to_object_ref,
-    to_subject_ref,
-    write_relationships,
 )
 
 from angee.base.fields.ordering import FractionalRankField
@@ -28,7 +24,6 @@ from angee.graphql.deletion import DeletePreview
 from angee.integrate.states import StreamKind
 from angee.integrate.testing.records import current_stream, make_integration
 from angee.messaging.backends import ManualChannelBackend
-from angee.messaging.testing.chatter.models import ChatterDoc
 from angee.projects.events import project_status_changed
 from angee.projects.mappings import ProjectFieldMapping, ProjectMappingConfig, TaskFieldMapping, TaskMappingConfig
 from angee.provenance.context import changeset
@@ -85,7 +80,7 @@ class Source:
 
 
 def _person(username: str) -> Any:
-    return get_user_model().objects.create_user(username=username, email=f"{username}@example.test")
+    return get_user_model().objects.create_user(username=username, email=f"{username}@example.test", audience="member")
 
 
 def _project(owner: Any, **values: Any) -> Any:
@@ -241,7 +236,7 @@ def test_a_stated_lifecycle_moves_a_queued_task_to_the_stage_that_projects_it() 
 
 
 def test_a_source_states_and_reads_only_the_rows_it_links() -> None:
-    """Admission is ``write_statements`` alone: a project's source reaches none of the rows its access lends."""
+    """Trusted evidence admits only its persisted target and grants no ordinary row access."""
 
     owner = _person("lent-owner")
     project = _project(owner)
@@ -261,6 +256,29 @@ def test_a_source_states_and_reads_only_the_rows_it_links() -> None:
     assert task.title == "Local task" and not task.carries_statements() and not milestone.carries_statements()
     for model, row in ((Project, project), (Task, task), (Milestone, milestone)):
         assert not model.objects.with_actor(source.integration).filter(pk=row.pk).exists()
+
+
+@pytest.mark.parametrize("mismatch", ("source", "unsaved-target", "untrusted-context"))
+def test_source_assertions_require_matching_persisted_evidence_and_audited_context(mismatch: str) -> None:
+    owner = _person("evidence-owner")
+    project, other = _project(owner), _project(owner, body="Other")
+    source, foreign = Source("evidence"), Source("foreign-evidence")
+    link = source.link(project)
+    asserted_by = source.integration
+    if mismatch == "source":
+        asserted_by = foreign.integration
+    elif mismatch == "unsaved-target":
+        link = source.link(other)
+        link.target = project
+    boundary = (
+        actor_context(source.integration) if mismatch == "untrusted-context"
+        else system_context(reason="tests.projects.statements.evidence")
+    )
+    with boundary, pytest.raises(PermissionDenied):
+        project.statements_for("identity").set(
+            aspect="identity", values={"title": "Forged", "body": ""}, asserted_by=asserted_by, link=link,
+        )
+    assert not project.carries_statements()
 
 
 def test_a_person_edit_on_a_local_row_stays_an_ordinary_deletable_save() -> None:
@@ -418,16 +436,13 @@ def test_a_persons_pause_on_an_authoritative_project_announces_only_the_survivin
 
 @pytest.mark.usefixtures("activity_catalog")
 @pytest.mark.parametrize("queued", [True, False])
-def test_a_record_task_completion_an_authoritative_source_reverts_posts_nothing(queued: bool) -> None:
-    """The completion post follows the surviving state: none when the source reopens, one when the person wins.
-
-    A task scheduled by a person lands in their personal queue (the work verbs); a system's stays queue-less.
-    """
+def test_task_completion_does_not_post_record_activity_messages(queued: bool) -> None:
+    """Statement-backed tasks keep their lifecycle without emitting activity completion messages."""
 
     owner = _person("record-closer")
     project = _project(owner)
     with actor_context(owner) if queued else system_context(reason="tests.projects.statements.schedule"):
-        task = Task.objects.schedule(Project.objects.get(pk=project.pk), title="Call the client", assignee=owner)
+        task = Task.objects.create(project=project, title="Call the client", assignee=owner, owner=owner)
     assert (task.queue_id is not None) == queued
     source = Source("record-closer", authoritative=True)
     source.state(task, "lifecycle", status=Task.TaskStatus.OPEN)
@@ -440,12 +455,12 @@ def test_a_record_task_completion_an_authoritative_source_reverts_posts_nothing(
 
     SyncStream.objects.set_authoritative(source.stream, False)
     task.refresh_from_db()
-    assert task.status == Task.TaskStatus.DONE and posts.count() == 1
+    assert task.status == Task.TaskStatus.DONE and not posts.exists()
 
 
 @pytest.mark.usefixtures("activity_catalog")
 def test_a_stated_row_and_every_row_its_statements_name_are_retained() -> None:
-    """Deletion is refused with a reason, including a record's cascade onto its stated record task."""
+    """Deletion retains a stated row and every record its source statements name."""
 
     owner = _person("retained-owner")
     project = _project(owner)
@@ -465,14 +480,6 @@ def test_a_stated_row_and_every_row_its_statements_name_are_retained() -> None:
         with pytest.raises(ProtectedError):
             Project._base_manager.get(pk=project.pk).delete()
 
-    with system_context(reason="tests.projects.statements.record"):
-        doc = ChatterDoc.objects.create(title="Stated record")
-        write_relationships([RelationshipTuple(to_object_ref(doc), "manager", to_subject_ref(owner))])
-    with actor_context(owner):
-        record_task = Task.objects.schedule(ChatterDoc.objects.get(pk=doc.pk), title="Follow up", assignee=owner)
-    source.state(record_task, "identity", title="Follow up, imported", note="")
-    with system_context(reason="tests.projects.statements.cascade"), pytest.raises(ProtectedError):
-        ChatterDoc._base_manager.get(pk=doc.pk).delete()
 
 
 def test_a_plain_streams_first_assertion_overwrites_an_earlier_local_edit() -> None:
@@ -518,24 +525,6 @@ def test_a_dismissed_lifecycle_reopens_the_task_and_stays_on_top() -> None:
     assert task.status == Task.TaskStatus.OPEN
 
 
-@pytest.mark.usefixtures("activity_catalog")
-def test_a_subjects_source_never_reaches_the_record_tasks_about_it() -> None:
-    """A party's source states the party; a record task about it lends that source nothing (``*_as_subject``)."""
-
-    owner = _person("party-subject-owner")
-    with system_context(reason="tests.projects.statements.party"):
-        party = Person.objects.create(display_name="Stated person", owner=owner)
-    source = Source("party-subject")
-    source.link(party)
-    with actor_context(owner):
-        task = Task.objects.schedule(Person._default_manager.get(pk=party.pk), title="About the person")
-    with system_context(reason="tests.projects.statements.party"), pytest.raises(PermissionDenied):
-        task.statements_for("identity").set(
-            aspect="identity", values={"title": "Stated through the party", "note": ""}, asserted_by=source.integration
-        )
-    task.refresh_from_db()
-    assert task.title == "About the person" and not task.carries_statements()
-    assert not Task.objects.with_actor(source.integration).filter(pk=task.pk).exists()
 
 
 def test_pull_mapping_resolves_optional_relations_and_preserves_local_statements(

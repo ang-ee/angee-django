@@ -1,9 +1,8 @@
 """A system claim through a parties rule source, under each REBAC relationship storage.
 
-A rule source writes a party through its membership of
-``provenance/role:parties_statement_source``, a stored grant the install tier
-writes into the session baseline. Each case switches storage through
-``relationship_storage``, which carries that baseline into the requested one.
+A persisted rule source writes inside its owning named system scope. It needs
+no retired source role and acquires no general Party read or write permission.
+Each case exercises the native relationship storage selected by the host.
 """
 
 from __future__ import annotations
@@ -43,7 +42,7 @@ def _claimant(name: str, *, held: bool) -> tuple[Any, Any]:
 @pytest.mark.parametrize("storage", ["denormalized", "registry"])
 @pytest.mark.parametrize("held", [False, True], ids=["nobody-holds-the-address", "another-person-holds-it"])
 def test_a_system_claim_through_a_rule_source_is_admitted_in_either_storage(db: None, storage: str, held: bool) -> None:
-    """The baseline's grant admits the rule source in either storage, on an address held or not."""
+    """The named system writer admits the rule in either storage, on an address held or not."""
 
     del db
     with relationship_storage(storage):

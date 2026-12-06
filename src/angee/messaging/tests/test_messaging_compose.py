@@ -52,7 +52,7 @@ from angee.messaging.testing.fixtures import NO_TRANSPORT as NO_TRANSPORT
 from angee.messaging.testing.fixtures import refused_composition as _refused
 from angee.messaging.tests.test_messaging import _storage_drive
 from angee.messaging_integrate_imap.parser import parse_message
-from angee.parties.testing.contacts import merge_as_contact_administrator as _merge_as_contact_administrator
+from angee.parties.testing.contacts import merge_as_contact_manager as _merge_as_contact_manager
 from angee.provenance.context import changeset, changeset_model
 from angee.provenance.contrib.angee.exceptions import CreationKeyConflict
 from angee.storage.signals import file_content_replacing
@@ -333,7 +333,7 @@ def test_removing_a_content_referent_clears_proof(desk: Any, referent: str) -> N
     assert message.original_author_id == desk.owner_id
     with system_context(reason="tests.messaging.removed.content"):
         if referent == "file":
-            attachment.purge()
+            Part.objects.get(message=message, file__isnull=False).file.purge()
         else:
             part = Part.objects.get(message=message, fragment__isnull=False)
             fragment = part.fragment
@@ -679,7 +679,7 @@ def test_a_recipient_no_compose_was_handed_that_the_transport_cannot_carry_fails
     desk: Any, settings: Any, path: str, address: str, reason: str,
 ) -> None:
     """Only an address no compose was handed reaches the delivery uncarried: one an answer inherits from its parent,
-    which inbound mail stores as it came, and the kept handle a contact administrator merged a person's address
+    which inbound mail stores as it came, and the kept handle a contact manager merged a person's address
     into. The compose writes it, its row recording no address, and the delivery is refused with the reason a person
     can act on, never the codec's error."""
 
@@ -691,7 +691,7 @@ def test_a_recipient_no_compose_was_handed_that_the_transport_cannot_carry_fails
         with system_context(reason="tests.messaging.compose.uncarried"):
             merged = Handle.objects.upsert(platform="email", value="client@example.test")
             kept = Handle.objects.upsert(platform="email", value=address)
-        _merge_as_contact_administrator(kept, merged)
+        _merge_as_contact_manager(kept, merged)
         message = Message.objects.compose(
             channel=desk, to=["client@example.test"], text="Hi.", actor=desk.owner, queued=True,
         )
@@ -1408,7 +1408,7 @@ def test_ingest_writes_each_recipient_on_its_messages_thread(db: None) -> None:
     _assert_recipients_on_their_messages_threads()
 
 
-STATEMENTS = {1: 99, 20: 365}
+STATEMENTS = {1: 124, 20: 504}
 """Statements one compose to 1 and to 20 known recipients executes: the measured count is the ceiling."""
 
 
@@ -1416,7 +1416,7 @@ def test_a_compose_executes_a_bounded_number_of_statements_per_known_recipient(d
     """Known recipients resolve in one read; what each further one costs is its recipient row's own insert.
 
     That insert runs the REBAC relation checks for its thread and message and the
-    timeline's invalidation (about fourteen statements); a new address adds the
+    timeline's invalidation plus canonical root locks (twenty statements); a new address adds the
     handle owner's create.
     """
 
@@ -1607,7 +1607,7 @@ def _rows_and_addresses(message: Any) -> list[tuple[Any, str]]:
 
 @pytest.mark.parametrize(
     ("merged_address", "kept_address", "merge"),
-    [("client@example.test", "mine@example.net", "contact-administrator"),
+    [("client@example.test", "mine@example.net", "contact-manager"),
      ("client.example@gmail.com", "clientexample@gmail.com", "fold")],
     ids=["two-addresses-merged", "an-alias-folded"],
 )
@@ -1624,7 +1624,7 @@ def test_a_persons_mail_to_a_merged_handles_address_follows_the_merge_to_the_kep
         with system_context(reason="tests.messaging.compose.merge"):
             Handle._base_manager.get(pk=kept.pk).fold([Handle._base_manager.get(pk=merged.pk)])
     else:
-        _merge_as_contact_administrator(kept, merged)
+        _merge_as_contact_manager(kept, merged)
     followed = Message.objects.compose(channel=desk, to=[merged_address], text="Hi.", actor=desk.owner, queued=True)
     typed = Message.objects.compose(channel=desk, to=[kept_address.upper()], text="Hi.", actor=desk.owner,
                                     queued=True)
@@ -1653,7 +1653,7 @@ def test_a_persons_mail_to_two_addresses_merged_into_one_handle_is_one_row_and_o
         kept = Handle.objects.upsert(platform="email", value="kept@example.net")
         merged = [Handle.objects.upsert(platform="email", value=value) for value in typed if value != kept.value]
     for handle in merged:
-        _merge_as_contact_administrator(kept, handle)
+        _merge_as_contact_manager(kept, handle)
     message = Message.objects.compose(channel=desk, to=list(typed), text="Hi.", actor=desk.owner, queued=True)
     assert _rows_and_addresses(message) == [(kept.pk, recorded)]
     assert _delivered(message)["To"] == "kept@example.net"
@@ -1688,7 +1688,7 @@ def test_a_persons_message_written_while_two_addresses_were_merged_still_goes_to
     with system_context(reason="tests.messaging.compose.merge"):
         merged = Handle.objects.upsert(platform="email", value="client@example.test")
         kept = Handle.objects.upsert(platform="email", value="mine@example.net")
-    _merge_as_contact_administrator(kept, merged)
+    _merge_as_contact_manager(kept, merged)
     message = Message.objects.compose(channel=desk, to=["client@example.test"], text="Hi.", actor=desk.owner,
                                       queued=True)
     assert _rows_and_addresses(message) == [(kept.pk, "")]

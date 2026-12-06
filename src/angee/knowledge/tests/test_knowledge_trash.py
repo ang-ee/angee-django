@@ -1,4 +1,4 @@
-"""Trash is a presentation filter; policy access survives trash and restore."""
+"""Trash hides page listings; only deleters browse and restore removed pages."""
 
 from __future__ import annotations
 
@@ -46,6 +46,8 @@ def vault() -> Any:
         vault.with_actor(owner).grant_record_access("viewer", reader)
         vault.with_actor(owner).grant_record_access("editor", editor)
     with actor_context(owner):
+        vault.grant_record_access("viewer", reader)
+        vault.grant_record_access("editor", editor)
         folder = Page.objects.create_in(vault, title="Projects", kind=Page.PageKind.FOLDER)
         Page.objects.create_in(vault, title="Plan", parent=folder, body="octopus roadmap")
         Page.objects.create_in(vault, title="Notes", body="octopus sightings")
@@ -61,6 +63,9 @@ def test_manager_trashes_a_folder_and_active_lists_omit_its_whole_subtree(vault:
     assert outcome == {"ok": True, "message": "Moved to the trash.", "validation_errors": None}
 
     for user in (vault.reader, vault.editor):
+        with actor_context(user):
+            assert vault.folder.with_actor(user).check_access("read").allowed
+            assert not Page.objects.filter(pk=vault.folder.pk).exists()
         assert _visible(user) == ["Notes"]
         data = _query(
             """
@@ -96,6 +101,9 @@ def test_manager_trashes_a_folder_and_active_lists_omit_its_whole_subtree(vault:
     ]
     assert len({row["trashed_at"] for row in removed}) == 1
     assert all(row["trashed_by_label"] and "delete" in row["permissions"] for row in removed)
+    roots = "query { pages(where: {is_trashed: {_eq: true}, removed_root: {_eq: true}}) { title } }"
+    assert _query(roots, {}, vault.owner_user)["pages"] == [{"title": "Projects"}]
+    assert _query(roots, {}, vault.reader)["pages"] == []
     search = _query(
         'query Search($vault: ID!) { search_pages(vault: $vault, query: "octopus") { title } }',
         {"vault": vault.sqid},
@@ -134,8 +142,8 @@ def test_restore_never_regrants_access_revoked_meanwhile(vault: Any) -> None:
     """Restoring brings a page back under today's permissions only."""
 
     assert _run(TRASH, {"id": vault.folder.sqid, "reason": "", "confirm": True}, vault.owner_user)["ok"] is True
-    with system_context(reason="test.knowledge.trash.revoke"):
-        vault.with_actor(vault.owner_user).revoke_record_access("viewer", vault.reader)
+    with actor_context(vault.owner_user):
+        vault.revoke_record_access("viewer", vault.reader)
     assert _run(RESTORE, {"id": vault.folder.sqid}, vault.owner_user)["ok"] is True
     assert _visible(vault.reader) == []
     assert _visible(vault.editor) == ["Notes", "Plan", "Projects"]
@@ -149,7 +157,7 @@ def test_trashed_title_is_free_until_restore(vault: Any) -> None:
         Page.objects.create_in(vault, title="Projects", kind=Page.PageKind.FOLDER)
     refused = _run(RESTORE, {"id": vault.folder.sqid}, vault.owner_user)
     assert refused["ok"] is False
-    assert Page.objects.as_user(vault.owner_user).get(pk=vault.folder.pk).is_trashed
+    assert Page.objects.including_trashed().as_user(vault.owner_user).get(pk=vault.folder.pk).is_trashed
 
 
 def test_folder_restore_brings_back_only_pages_trashed_with_it(vault: Any) -> None:
@@ -160,7 +168,7 @@ def test_folder_restore_brings_back_only_pages_trashed_with_it(vault: Any) -> No
         Page.objects.create_in(vault, title="Archive", parent=plan, kind=Page.PageKind.FOLDER)
     assert _run(TRASH, {"id": plan.sqid, "reason": "first", "confirm": True}, vault.owner_user)["ok"] is True
     assert _run(TRASH, {"id": vault.folder.sqid, "reason": "later", "confirm": True}, vault.owner_user)["ok"] is True
-    archive = Page.objects.as_user(vault.owner_user).get(title="Archive")
+    archive = Page.objects.including_trashed().as_user(vault.owner_user).get(title="Archive")
     assert (archive.is_trashed, archive.trash_reason) == (True, "first")
     assert _run(RESTORE, {"id": archive.sqid}, vault.owner_user)["ok"] is False
 

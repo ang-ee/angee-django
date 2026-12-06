@@ -18,54 +18,51 @@ export const SetTaskVisibilityDocument = graphql(`
   }
 `);
 
-// Record tasks: the task schema derives their access from the record. The generic
-// task verbs complete and drop them; a completion or a logged exchange posts on the
-// record's chatter, so the chatter's reads refresh with the task's.
-export const RECORD_TASK_MODELS = ["projects.Task", "projects.ActivityType", "messaging.Message"] as const;
+// Activities belong to their record. Completion posts on that record's chatter.
+export const RECORD_ACTIVITY_MODELS = ["projects.Activity", "projects.ActivityType", "messaging.Message"] as const;
 
-export const RecordTaskFields = graphql(`
-  fragment RecordTaskFields on ConsoleTaskType {
+export const RecordActivityFields = graphql(`
+  fragment RecordActivityFields on ActivityNode {
     id
     title
     note
-    status
+    state
     due_date
-    done_at
     activity_type
     assignee { id username display_name }
-    task_actions
+    permissions
   }
 `);
 
-export const RecordTasksDocument = graphql(`
-  query ProjectsRecordTasks($modelLabel: String!, $recordId: ID!) {
-    record_tasks(model_label: $modelLabel, record_id: $recordId) { ...RecordTaskFields }
+export const RecordActivitiesDocument = graphql(`
+  query ProjectsRecordActivities($modelLabel: String!, $recordId: ID!) {
+    record_activities(model_label: $modelLabel, record_id: $recordId) { ...RecordActivityFields }
     activity_types { id key name glyph }
   }
 `);
 
-export const ScheduleRecordTaskDocument = graphql(`
-  mutation ProjectsScheduleRecordTask(
+export const ScheduleRecordActivityDocument = graphql(`
+  mutation ProjectsScheduleRecordActivity(
     $modelLabel: String!, $recordId: ID!, $title: String!, $note: String = "", $dueDate: Date,
     $activityType: String
   ) {
-    schedule_record_task(input: {
+    schedule_activity(input: {
       model_label: $modelLabel, record_id: $recordId, title: $title, note: $note, due_date: $dueDate,
       activity_type: $activityType
     }) { ok message validation_errors id }
   }
 `);
 
-export const LogRecordTaskDocument = graphql(`
-  mutation ProjectsLogRecordTask(
+export const LogRecordActivityDocument = graphql(`
+  mutation ProjectsLogRecordActivity(
     $modelLabel: String!, $recordId: ID!, $activityType: String!, $occurredOn: Date!, $note: String!
   ) {
-    log_record_task(input: {
+    log_activity(input: {
       model_label: $modelLabel, record_id: $recordId, activity_type: $activityType, occurred_on: $occurredOn,
       note: $note
     }) { ok message validation_errors id }
   }
 `);
 
-export type RecordTasksPayload = DocumentType<typeof RecordTasksDocument>;
-export type RecordTaskRow = RecordTasksPayload["record_tasks"][number];
+export type RecordActivitiesPayload = DocumentType<typeof RecordActivitiesDocument>;
+export type RecordActivityRow = RecordActivitiesPayload["record_activities"][number];

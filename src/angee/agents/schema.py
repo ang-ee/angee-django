@@ -566,6 +566,21 @@ _INFERENCE_PROVIDER_RESOURCE = hasura_model_resource(
     },
 )
 
+class InferenceModelWriteBackend(AngeeHasuraWriteBackend):
+    """Dispatch catalogue configuration to its admitted model writers."""
+
+    def _require_create(self, info: strawberry.Info, values: dict[str, Any]) -> None:
+        self.model(**values).require_access("create")
+
+    def _create_decided(self, info: strawberry.Info, values: dict[str, Any]) -> Any:
+        del info
+        return self.model.objects.add_catalogue(**values)
+
+    def _update_row(self, info: strawberry.Info, instance: Any, data: dict[str, Any]) -> Any:
+        del info
+        return instance.configure(**data)
+
+
 _INFERENCE_MODEL_RESOURCE = hasura_model_resource(
     InferenceModelType,
     model=InferenceModel,
@@ -574,38 +589,14 @@ _INFERENCE_MODEL_RESOURCE = hasura_model_resource(
     sortable=["provider", "publisher", "name", "display_name", "model_use", "is_default", "status", "updated_at"],
     aggregatable=["id", "context_window", "max_output_tokens"],
     groupable=["provider", "provider__name", "model_use", "status"],
-    insertable=[
-        "provider",
-        "publisher",
-        "name",
-        "display_name",
-        "description",
-        "model_use",
-        "is_default",
-        "status",
-        "context_window",
-        "max_output_tokens",
-        "capabilities",
-        "config",
-    ],
-    updatable=[
-        "publisher",
-        "name",
-        "display_name",
-        "description",
-        "model_use",
-        "is_default",
-        "status",
-        "context_window",
-        "max_output_tokens",
-        "capabilities",
-        "config",
-    ],
+    insertable=["provider", *InferenceModel.catalogue_fields],
+    updatable=InferenceModel.catalogue_fields,
+    delete=False,
     field_id_decode={
         "provider": public_pk_decoder(InferenceProvider),
         "publisher": public_pk_decoder(Vendor),
     },
-    write_backend=AngeeHasuraWriteBackend(
+    write_backend=InferenceModelWriteBackend(
         InferenceModel,
         public_id_fields=("provider", "publisher"),
     ),

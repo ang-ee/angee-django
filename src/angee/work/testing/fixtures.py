@@ -1,16 +1,12 @@
 """Shared fixtures for work contracts on the isolated, emitted model graph."""
 
-from copy import deepcopy
 from types import SimpleNamespace
 
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.test import TransactionTestCase, override_settings
-from rebac import RelationshipTuple, actor_context, system_context, to_object_ref, to_subject_ref, write_relationships
-from rebac.backends import backend
+from rebac import RelationshipTuple, actor_context, generic_target, system_context, to_subject_ref, write_relationships
 from rebac.roles import grant
-from rebac.schema.parser import parse_zed
-from rebac.testing import install_schema
 
 from angee.graphql.testing.documents import graphql_request
 
@@ -33,7 +29,7 @@ class WorkCase(TransactionTestCase):
                 setattr(self, name, apps.get_model(app, name))
         for name in ("owner", "manager", "moderator", "member", "viewer", "assignee", "reader", "outsider", "admin"):
             setattr(self, name, self.person(name))
-        with system_context(reason="tests.work.setup"):
+        with system_context(reason="fixtures.load"):
             grant(actor=self.admin, role="angee/role:admin")
             self.queue = self.Queue.objects.create(
                 name="Operations",
@@ -76,7 +72,7 @@ class WorkCase(TransactionTestCase):
         )
 
     def membership(self, user, *, queue=None, role="member", **fields):
-        with system_context(reason="tests.work.membership"):
+        with system_context(reason="fixtures.load"):
             return self.Membership.objects.create(
                 group=(queue or self.queue).group_ptr,
                 party=self.Person._base_manager.get(user=user),
@@ -97,9 +93,9 @@ class WorkCase(TransactionTestCase):
     def as_user(self, row, user=None):
         return type(row)._base_manager.get(pk=row.pk).with_actor(user or self.owner)
 
-    def share(self, row, user, relation="reader"):
+    def share(self, row, user, relation="viewer"):
         with system_context(reason="tests.work.share"):
-            write_relationships([RelationshipTuple(to_object_ref(row), relation, to_subject_ref(user))])
+            write_relationships([RelationshipTuple(generic_target(row).ref, relation, to_subject_ref(user))])
 
     def scoped(self, row, user, permission="read"):
         rows = type(row).objects.with_actor(user).with_action(permission).scoped().filter(pk=row.pk)
@@ -128,19 +124,3 @@ class WorkCase(TransactionTestCase):
         return result.data
 
 
-def withhold_assignees(case: TransactionTestCase) -> None:
-    """Contribute a test-only queue exclusion through the native fragment seam."""
-    original = backend().schema()
-    schema = deepcopy(original)
-    fragment = parse_zed("""definition work/queue {
-        relation excluded: auth/user // rebac:field=tasks__assignee
-        permission withheld = excluded
-    }""").definitions[0]
-    schema.definitions = [
-        definition.extend(relations=fragment.relations, permission_arms=fragment.permissions)
-        if definition.resource_type == "work/queue"
-        else definition
-        for definition in schema.definitions
-    ]
-    install_schema(schema)
-    case.addCleanup(install_schema, original)

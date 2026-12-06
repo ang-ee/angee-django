@@ -76,6 +76,7 @@ from angee.agents.testing.roles import Role
 from angee.agents_integrate_anthropic.backend import AnthropicInferenceBackend
 from angee.agents_integrate_ollama.backend import OllamaInferenceBackend
 from angee.agents_integrate_openai.backend import OpenAIInferenceBackend
+from angee.iam.testing import create_user
 from angee.integrate.credentials import CredentialKind
 from angee.integrate.testing.records import make_integration
 from angee.integrate_vcs.testing import REPOS
@@ -208,6 +209,27 @@ def test_inference_provider_materializes_backend_defaults(db: None) -> None:
     )
 
     assert provider.name == "Anthropic"
+
+
+def test_catalogue_retirement_is_bounded_and_survives_discovery(db: None) -> None:
+    provider = _provider(
+        "retirement", backend_class="stub_inference",
+        config={"stub_models": [{"handle": "retained-model", "model_use": "chat"}]},
+    )
+    provider.refresh_models()
+    with system_context(reason="tests.inference_catalogue.retire"):
+        model = InferenceModel.objects.get(provider=provider, name="retained-model")
+        model.name = "unpersisted-edit"
+        model.set_status("retired")
+    provider.refresh_models()
+    model.refresh_from_db()
+    assert model.name == "retained-model"
+    assert model.status == "retired"
+    outsider = create_user("catalogue-status-outsider")
+    with pytest.raises(PermissionDenied):
+        model.with_actor(outsider).set_status("available")
+    model.refresh_from_db()
+    assert model.status == "retired"
 
 
 def test_manual_backend_advertises_no_models(db: None) -> None:

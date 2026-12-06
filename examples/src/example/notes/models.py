@@ -56,7 +56,10 @@ class Note(RecordChangedOptIn, OwnerMixin, AuditMixin, ThreadedModelMixin, Histo
     reviewer = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
     )
-    file_attachments = GenericRelation("storage.FileAttachment", related_query_name="note")
+    files = GenericRelation(
+        "storage.File", content_type_field="home_content_type", object_id_field="home_object_id",
+        related_query_name="note",
+    )
 
     class Meta:
         """Django model options."""

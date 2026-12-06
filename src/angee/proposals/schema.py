@@ -20,11 +20,9 @@ from strawberry.scalars import JSON
 from angee.base.models.locks import StaleRevisionError
 from angee.graphql.actions import (
     ActionResult,
-    ActionSelectionInput,
     action_guard,
     authorized_action_target,
     authorized_permission_target,
-    many_actions,
 )
 from angee.graphql.capabilities import held_permissions, permission_annotations, permissions_field
 from angee.graphql.data.hasura import (
@@ -48,12 +46,13 @@ from angee.parties.schema import PartyType
 from angee.projects.models import Project as ProjectModel
 from angee.projects.schema import MilestoneType, ProjectType, TaskType
 from angee.proposals.inputs import RoundTemplate, TopicTemplate
-from angee.proposals.models import AnswerVisibility, PassAudience, QuestionAudience, RoundOpeningPolicy
+from angee.proposals.models import AnswerVisibility, RoundOpeningPolicy
 from angee.proposals.models import Round as RoundModel
-from angee.provenance.contrib.angee.exceptions import CreationKeyConflict
 from angee.spaces.schema import SpaceGroupType
 
 Round = apps.get_model("proposals", "Round")
+Call = apps.get_model("proposals", "Call")
+Note = apps.get_model("proposals", "Note")
 Topic = apps.get_model("proposals", "Topic")
 Proposal = apps.get_model("proposals", "Proposal")
 Answer = apps.get_model("proposals", "Answer")
@@ -69,7 +68,7 @@ User = get_user_model()
 
 RoundOutcome = Round._meta.get_field("outcome").choices_enum
 strawberry.enum(cast(Any, RoundOutcome))
-for enum in (RoundOpeningPolicy, AnswerVisibility, QuestionAudience, PassAudience):
+for enum in (RoundOpeningPolicy, AnswerVisibility):
     strawberry.enum(cast(Any, enum))
 
 
@@ -124,20 +123,6 @@ class RoundRosterEntry:
 
 
 @strawberry.type
-class ClarificationRecipient:
-    """An unanswered recipient reference, scoped by the question projection."""
-
-    user: strawberry.ID | None
-    name: str
-
-
-def _clarification_waiting(self: Any) -> list[ClarificationRecipient]:
-    return [
-        ClarificationRecipient(user=_user_id(value["id"]), name=value["name"]) for value in self.clarification_waiting()
-    ]
-
-
-@strawberry.type
 class RemovedShare:
     """One share identified by its canonical resource, relation and subject."""
 
@@ -162,17 +147,24 @@ class ResponderRemovalResult(ActionResult):
         return self._reported
 
 
+@strawberry_django.type(Call)
+class ProposalCallType(AuthoredRefMixin, AngeeNode):
+    name: auto
+    body: auto
+    owner: UserType | None = actor_scoped_to_one("owner")
+    team: SpaceGroupType | None = actor_scoped_to_one("team")
+
+
 @strawberry_django.type(Round)
 class ProposalRoundType(AuthoredRefMixin, AngeeNode):
     """Round row with independently gated settings and roster projections."""
 
     revision: auto
+    call: ProposalCallType | None = actor_scoped_to_one("call")
     roster_visibility: str | None
-    clarification_askers: str | None
     permissions = permissions_field(("manage", "write", 'comment'))
     team: SpaceGroupType | None = actor_scoped_to_one("team")
     opens_after: MilestoneType | None = actor_scoped_to_one("opens_after")
-    clarifications_shared_until: MilestoneType | None = actor_scoped_to_one("clarifications_shared_until")
 
     @strawberry_django.field(annotate={"_can_open": lambda info: Round.can_open_expression(current_actor())})
     def can_open(self) -> bool:
@@ -236,50 +228,9 @@ class ProposalRoundType(AuthoredRefMixin, AngeeNode):
         return _user_id(cast(Any, self).closed_by_id)
 
 
-def question_attention_field(model: Any, *, passed_on: bool = False) -> Any:
-    """Bind the same recipient-scope annotation to task and project fields."""
-
-    name = "_questions_passed_on" if passed_on else "_questions_waiting_for_me"
-
-    def resolve(root: Any) -> int:
-        return getattr(root, name)
-
-    return strawberry_django.field(resolver=resolve, annotate={
-        name: lambda info: model.question_attention_expression(current_actor(), passed_on=passed_on),
-    })
-
-
 @strawberry.type
 class TaskProposalsFields:
-    """Shared declarations on both task schema nodes."""
-
-    questions_waiting_for_me: int = question_attention_field(Task)
-    questions_passed_on: int = question_attention_field(Task, passed_on=True)
-
-    clarification_round: ProposalRoundType | None = actor_scoped_to_one("clarification_round")
-    clarification_asker: UserType | None = actor_scoped_to_one("clarification_asker")
-    clarification_by_manager: auto
-    clarification_surrendered: auto
-    clarification_default_visibility: auto
-    clarification_passed_at: auto
     shared_with_responders: auto
-    clarification_waiting = strawberry_django.field(
-        resolver=_clarification_waiting,
-        annotate={"_clarification_waiting": lambda info: Task.clarification_waiting_expression(current_actor())},
-    )
-
-    @strawberry_django.field(
-        annotate={
-            "_angee_permission_actor": lambda info: permission_annotations(Task, ())["_angee_permission_actor"],
-            "_angee_permission_widen": partial(_permission_annotation, Task, "manage"),
-            "_clarification_widen_blocker": lambda info: Task.clarification_widen_blocker_expression(),
-        },
-    )
-    def clarification_widen_blocker(self) -> str | None:
-        """Explain blocked publication only to a viewer allowed to widen."""
-        if "manage" not in held_permissions(cast(Any, self), ('manage',)):
-            return None
-        return cast(Any, self)._clarification_widen_blocker
 
 
 @strawberry_django.type(Task, name="TaskType", extend=True)
@@ -303,7 +254,7 @@ class ProposalTopicType(AuthoredRefMixin, AngeeNode):
     created_at: auto
     updated_at: auto
 
-    round: ProposalRoundType | None = actor_scoped_to_one("round")
+    call: ProposalCallType | None = actor_scoped_to_one("call")
 
 
 @strawberry_django.type(Proposal)
@@ -402,8 +353,6 @@ class ConsoleProposalType(ProposalFields):
 class ProjectAttentionFields:
     """Project summaries compose the question owner's recipient scopes."""
 
-    questions_waiting_for_me: int = question_attention_field(Project)
-    questions_passed_on: int = question_attention_field(Project, passed_on=True)
 
     @strawberry_django.field(graphql_type=ProposalRoundType | None)
     @staticmethod
@@ -473,20 +422,6 @@ class ProposalReviewType(AuthoredRefMixin, AngeeNode):
 
         return _user_id(cast(Any, self).reviewer_id)
 
-
-@action_guard("Resolve question failed.")
-def resolve_proposal_clarification(
-    info: strawberry.Info, task: PublicID, expected_revision: int,
-) -> ActionResult:
-    """Resolve a question through its round's management verb."""
-
-    question = authorized_permission_target(info, Task, task, "write")
-    round = question.clarification_round
-    if round is None:
-        raise ValidationError({"task": "Choose a clarification question."})
-    round = round.with_actor(current_actor())
-    result = round.resolve_clarification(question, expected_revision=expected_revision)
-    return ActionResult(ok=True, message="Question resolved.", id=result.sqid)
 
 @strawberry.type
 class ProposalActionMutation:
@@ -616,83 +551,6 @@ class ProposalActionMutation:
         row = authorized_permission_target(info, Task, task, 'manage' if shared else 'manage')
         row.set_responder_share(shared, expected_revision)
         return ActionResult(ok=True, message="Task responder audience changed.", id=row.sqid)
-
-    @strawberry.mutation
-    @action_guard("Question creation failed.", errors=(CreationKeyConflict,))
-    def ask_proposal_round(
-        self,
-        info: strawberry.Info,
-        round: PublicID,
-        title: str,
-        body: str,
-        audience: QuestionAudience = QuestionAudience("default"),
-        recipient: PublicID | None = None,
-        responders: bool = False,
-        idempotency_key: str | None = None,
-    ) -> ActionResult:
-        """Return only the question id, including replays after surrender."""
-        row = authorized_permission_target(info, Round, round, 'comment')
-        task = row.ask(
-            title, body, audience, _clarification_recipient(info, recipient, responders), idempotency_key
-        )
-        return ActionResult(ok=True, message="Question asked.", id=task.sqid)
-
-    @strawberry.mutation
-    @action_guard("Question edit failed.", errors=(StaleRevisionError,))
-    def edit_proposal_round_clarification(
-        self,
-        info: strawberry.Info,
-        round: PublicID,
-        task: PublicID,
-        title: str,
-        body: str,
-        audience: QuestionAudience | None = None,
-        expected_revision: int | None = None,
-    ) -> ActionResult:
-        """Dispatch pre-pass editing to the round."""
-        row = authorized_permission_target(info, Round, round, 'comment')
-        question = Task.system_queryset().from_public_id(str(task))
-        if question is None:
-            raise ValidationError({"task": "Question was not found."})
-        result = row.edit_clarification(question, title, body, audience, expected_revision)
-        return ActionResult(ok=True, message="Question updated.", id=result.sqid)
-
-    resolve_proposal_clarification = strawberry.mutation(resolver=resolve_proposal_clarification)
-
-    @strawberry.mutation
-    def resolve_proposal_clarifications(
-        self, info: strawberry.Info, selection: list[ActionSelectionInput],
-    ) -> list[ActionResult]:
-        """Resolve selected questions; refusals do not roll back eligible rows."""
-
-        return many_actions(selection, lambda item: resolve_proposal_clarification(
-            info, item.id, item.expected_revision,
-        ))
-
-    @strawberry.mutation
-    @action_guard("Passing question failed.", errors=(StaleRevisionError,))
-    def pass_proposal_round_clarification(
-        self,
-        info: strawberry.Info,
-        round: PublicID,
-        task: PublicID,
-        recipient: PublicID | None = None,
-        responders: bool = False,
-        audience: PassAudience = PassAudience("default"),
-        expected_revision: int | None = None,
-    ) -> ActionResult:
-        """Assign and pass the existing question without copying its content."""
-        row = authorized_permission_target(info, Round, round, "manage")
-        question = Task.system_queryset().from_public_id(str(task))
-        if question is None:
-            raise ValidationError({"task": "Question was not found."})
-        result = row.pass_clarification(
-            question,
-            _clarification_recipient(info, recipient, responders),
-            audience,
-            expected_revision,
-        )
-        return ActionResult(ok=True, message="Question passed.", id=result.sqid)
 
     @strawberry.mutation
     @action_guard("Lift round failed.", errors=(StaleRevisionError,))
@@ -828,15 +686,6 @@ class ProposalActionMutation:
         return ActionResult(ok=True, message="Proposal captured.", id=proposal.sqid)
 
 
-def _clarification_recipient(info: strawberry.Info, recipient: PublicID | None, responders: bool) -> Any:
-    """Decode one explicit user or the round-wide responder audience."""
-    if recipient is not None and responders:
-        raise ValidationError({"recipient": "Choose a user or all responders, not both."})
-    if responders:
-        return "responders"
-    return authorized_permission_target(info, User, recipient, "read") if recipient is not None else None
-
-
 _ROUND_RESOURCE = hasura_model_resource(
     ProposalRoundType,
     model=Round,
@@ -876,6 +725,7 @@ _ROUND_RESOURCE = hasura_model_resource(
     aggregatable=["id"],
     groupable=["task", "project", "facilitator", "requester_party", "opening_policy", "status", "outcome"],
     insertable=[
+        "call",
         "task",
         "project",
         "name",
@@ -885,9 +735,7 @@ _ROUND_RESOURCE = hasura_model_resource(
         "status",
         "team",
         "roster_visibility",
-        "clarification_askers",
         "opens_after",
-        "clarifications_shared_until",
         "last_call_at",
         "submission_deadline",
         *declared_hasura_resource_fields(Round, "hasura_insertable_fields"),
@@ -900,15 +748,13 @@ _ROUND_RESOURCE = hasura_model_resource(
         "submission_deadline",
         "team",
         "roster_visibility",
-        "clarification_askers",
         "opens_after",
-        "clarifications_shared_until",
         *declared_hasura_resource_fields(Round, "hasura_updatable_fields"),
     ],
     field_id_decode={
+        "call": public_pk_decoder(Call),
         "team": public_pk_decoder(Team),
         "opens_after": public_pk_decoder(Milestone),
-        "clarifications_shared_until": public_pk_decoder(Milestone),
         "task": public_pk_decoder(Task),
         "project": public_pk_decoder(Project),
         "facilitator": public_pk_decoder(User),
@@ -919,13 +765,13 @@ _ROUND_RESOURCE = hasura_model_resource(
     write_backend=AngeeHasuraWriteBackend(
         Round,
         public_id_fields=(
+            "call",
             "task",
             "project",
             "facilitator",
             "requester_party",
             "team",
             "opens_after",
-            "clarifications_shared_until",
             *declared_hasura_write_relation_fields(Round),
         ),
     ),
@@ -935,14 +781,14 @@ _TOPIC_RESOURCE = hasura_model_resource(
     ProposalTopicType,
     model=Topic,
     name="proposal_topics",
-    filterable=["id", "round", "key", "name", "created_at", "updated_at"],
-    sortable=["round", "sort_order", "key", "name", "created_at", "updated_at"],
+    filterable=["id", "call", "key", "name", "created_at", "updated_at"],
+    sortable=["call", "sort_order", "key", "name", "created_at", "updated_at"],
     aggregatable=["id", "sort_order"],
-    groupable=["round", "key"],
-    insertable=["round", "key", "name", "hint", "sort_order"],
+    groupable=["call", "key"],
+    insertable=["call", "key", "name", "hint", "sort_order"],
     updatable=["name", "hint", "sort_order"],
-    field_id_decode={"round": public_pk_decoder(Round)},
-    write_backend=AngeeHasuraWriteBackend(Topic, public_id_fields=("round",)),
+    field_id_decode={"call": public_pk_decoder(Call)},
+    write_backend=AngeeHasuraWriteBackend(Topic, public_id_fields=("call",)),
 )
 
 
@@ -1055,7 +901,46 @@ _REVIEW_RESOURCE = hasura_model_resource(
     write_backend=AngeeHasuraWriteBackend(Review, public_id_fields=("proposal", "reviewer")),
 )
 
+@strawberry_django.type(Note)
+class ProposalNoteType(AuthoredRefMixin, AngeeNode):
+    body: auto
+    round: ProposalRoundType = actor_scoped_to_one("round")
+    proposal: ProposalType | None = actor_scoped_to_one("proposal")
+    topic: ProposalTopicType | None = actor_scoped_to_one("topic")
+
+
+@strawberry.type
+class CallNoteMutation:
+    @strawberry.mutation
+    @action_guard("Call creation failed.")
+    def create_proposal_call(
+        self, info: strawberry.Info, name: str, body: str = "", team: PublicID | None = None,
+    ) -> ActionResult:
+        group = authorized_permission_target(info, Team, team, "read") if team else None
+        row = Call.objects.create_brief(name=name, body=body, team=group)
+        return ActionResult(ok=True, message="Call created.", id=row.sqid)
+
+    @strawberry.mutation
+    @action_guard("Note creation failed.")
+    def create_proposal_note(self, info: strawberry.Info, round: PublicID, body: str) -> ActionResult:
+        parent = authorized_permission_target(info, Round, round, "manage")
+        row = Note.objects.record(parent, body=body)
+        return ActionResult(ok=True, message="Note created.", id=row.sqid)
+
+
+_CALL_RESOURCE = hasura_model_resource(
+    ProposalCallType, model=Call, name="proposal_calls", filterable=["id", "name"], sortable=["name"],
+    aggregatable=[], insert=False, update=False, delete=False,
+)
+_NOTE_RESOURCE = hasura_model_resource(
+    ProposalNoteType, model=Note, name="proposal_notes", filterable=["id", "round"], sortable=["id"],
+    aggregatable=[], insert=False, update=False, delete=False,
+)
+
+
 _COMMON_RESOURCE_TYPES = [
+    *_CALL_RESOURCE.types,
+    *_NOTE_RESOURCE.types,
     *_ROUND_RESOURCE.types,
     *_TOPIC_RESOURCE.types,
     *_ANSWER_RESOURCE.types,
@@ -1068,6 +953,8 @@ def _proposals_schema_bucket(proposal_resource: Any, proposal_type: type) -> dic
 
     return {
         "query": [
+            _CALL_RESOURCE.query,
+            _NOTE_RESOURCE.query,
             _ROUND_RESOURCE.query,
             _TOPIC_RESOURCE.query,
             proposal_resource.query,
@@ -1075,6 +962,7 @@ def _proposals_schema_bucket(proposal_resource: Any, proposal_type: type) -> dic
             _REVIEW_RESOURCE.query,
         ],
         "mutation": [
+            CallNoteMutation,
             ProposalActionMutation,
             _ROUND_RESOURCE.mutation,
             _TOPIC_RESOURCE.mutation,

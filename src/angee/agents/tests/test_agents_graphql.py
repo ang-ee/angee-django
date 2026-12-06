@@ -98,6 +98,28 @@ _DELETE_AGENT_PREVIEW = """
 """
 
 
+@pytest.mark.django_db
+def test_catalogue_configuration_mutations_use_the_admitted_writer():
+    admin = _platform_admin("catalogue-lifecycle")
+    provider = _provider("catalogue-lifecycle", owner=admin)
+    console = _schema()
+    create = """mutation($provider: ID!) {
+      insert_inference_models_one(object: {provider: $provider, name: "manual-lifecycle", status: "available"}) {
+        id name status
+      }
+    }"""
+    result = _data(execute_schema(console, create, {"provider": str(provider.sqid)}, user=admin))
+    row = result["insert_inference_models_one"]
+    update = """mutation($id: String!) {
+      update_inference_models_by_pk(pk_columns: {id: $id}, _set: {status: "retired"}) { id name status }
+    }"""
+    result = _data(execute_schema(console, update, {"id": row["id"]}, user=admin))
+    assert result["update_inference_models_by_pk"] == {**row, "status": "RETIRED"}
+    outsider = get_user_model().objects.create_user("catalogue-outsider", audience="member")
+    assert execute_schema(console, create, {"provider": str(provider.sqid)}, user=outsider).errors
+    assert execute_schema(console, update, {"id": row["id"]}, user=outsider).errors
+
+
 def test_agent_hasura_insert_accepts_enum_member_names(db: None) -> None:
     """A console read→write round-trip posts choices columns by member NAME.
 

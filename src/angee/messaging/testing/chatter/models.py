@@ -13,9 +13,8 @@ always allows) cannot:
   unreachable: the task schema derives them from the record's chatter read and
   write (``angee.projects.testing.chatter``), independently of the task's grants.
 
-``thread_post_access`` is overridden to ``"comment"`` so post access diverges from the
-``"write"`` that authorizes saving a tracked field; ``thread_read_access`` keeps its
-``"read"`` default.
+The native ``thread_post_access="comment"`` default diverges from the ``write``
+that authorizes saving a tracked field; thread reads keep their ``read`` default.
 """
 
 from __future__ import annotations
@@ -37,7 +36,6 @@ class ChatterDoc(SqidMixin, AuditMixin, HistoryMixin, ThreadedModelMixin, AngeeM
     """A gated document that opts into record chatter with post-access divergence."""
 
     sqid_prefix = "cdc_"
-    thread_post_access = "comment"
 
     title = models.CharField(max_length=160)
     status = models.CharField(

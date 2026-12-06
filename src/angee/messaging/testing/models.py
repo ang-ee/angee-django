@@ -1,7 +1,7 @@
 """Shared concrete messaging/parties FK targets for the bare-Django test runtime.
 
 Managed posts fixtures refer to these models even when messaging tests are not
-collected. Register this connected model graph from conftest, before Django
+collected. Register this connected model graph during Django model population, before Django
 creates the test database, without depending on a test module's import order.
 """
 

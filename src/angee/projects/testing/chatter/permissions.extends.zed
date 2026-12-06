@@ -1,12 +1,12 @@
 // @rebac_package: projects_test_chatter
-// @rebac_schema_revision: 2
+// @rebac_schema_revision: 3
 use typechecking
 
 definition projects/activity {
     relation root__chatterdemo_doc: chatterdemo/doc // rebac:field=root
 
     permission comment = root__chatterdemo_doc->comment
-    permission create = root__chatterdemo_doc->comment
+    permission create = root__chatterdemo_doc->write
     permission delete = root__chatterdemo_doc->write
     permission manage = root__chatterdemo_doc->manage
     permission read = root__chatterdemo_doc->read

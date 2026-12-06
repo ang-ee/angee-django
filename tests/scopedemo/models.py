@@ -177,6 +177,13 @@ class ScopedDoc(ScopeScopedMixin, AngeeDataModel):
         rebac_resource_type = "scopedemo/doc"
 
 
+class ScopedDocChild(ScopedDoc):
+    """An MTI leaf whose write follows its stored parent."""
+
+    class Meta:
+        rebac_resource_type = "scopedemo/doc_child"
+
+
 class FactoryDocQuerySet(AngeeQuerySet["FactoryDoc"]):
     """Keep a companion row in the same transaction as every document insert."""
 

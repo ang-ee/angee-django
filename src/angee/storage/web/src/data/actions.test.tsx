@@ -39,6 +39,11 @@ vi.mock("@angee/ui", async (importOriginal) => {
   const actual = await importOriginal<typeof import("@angee/ui")>();
   return {
     ...actual,
+    useActionOutcomeMutation: (verb: string) => [async (id: string, input: { folder: string | null }) => {
+      sdk.authoredCalls.push({ verb, id, ...input });
+      if (id === sdk.failedUpdateId) throw new Error("Move refused");
+      return { ok: true };
+    }, { fetching: false }],
     // File removal and restore both delegate to the shared trash owner.
     useTrashRecord: vi.fn(() => ({
       available: true,
@@ -117,15 +122,10 @@ describe("storage file/folder actions", () => {
     sdk.failedUpdateId = null;
   });
 
-  test("file actions move through refine and remove through the shared trash verb without a delete root", async () => {
+  test("file actions use the authorized move and shared trash verbs without a delete root", async () => {
     const onChanged = vi.fn();
     const { result } = renderHook(() => useFileActions({ onChanged }), {
       wrapper: MetadataWrapper,
-    });
-    const [updateFile] = sdk.refineMutations;
-    expect(updateFile).toMatchObject({
-      kind: "update",
-      options: { resource: "files", dataProviderName: "console" },
     });
 
     await act(async () => {
@@ -136,12 +136,13 @@ describe("storage file/folder actions", () => {
     });
 
     expect(sdk.refineMutations.some((mutation) => mutation.kind === "deletePreview")).toBe(false);
-    // The verbs own the error surface: Refine's notification is off on every call.
-    expect(updateFile?.calls).toEqual([
-      { id: "fil_1", values: { folder: "fld_1" }, errorNotification: false },
-      { id: "fil_1", values: { folder: null }, errorNotification: false },
+    expect(sdk.refineMutations).toEqual([]);
+    expect(sdk.authoredCalls).toEqual([
+      { verb: "trash", id: "fil_1", name: "Design" },
+      { verb: "move_file", id: "fil_1", folder: "fld_1" },
+      { verb: "move_file", id: "fil_1", folder: null },
+      { verb: "restore", id: "fil_1" },
     ]);
-    expect(sdk.authoredCalls).toEqual([{ verb: "trash", id: "fil_1", name: "Design" }, { verb: "restore", id: "fil_1" }]);
     expect(onChanged).toHaveBeenCalledTimes(4);
   });
 

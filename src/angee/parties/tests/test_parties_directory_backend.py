@@ -249,10 +249,12 @@ def test_source_admission_requires_system_work_and_its_own_link(pull: Pull) -> N
     other_source = to_subject_ref(make_integration("statement-other", model=Directory))
 
     left.require_statement_write(source)
-    link.require_statement_source(source)
+    link.authorize_statement(left, source)
     Party.same_as.model.objects.for_pair(left.with_actor(source), right)
     with pytest.raises(PermissionDenied):
-        link.require_statement_source(other_source)
+        link.authorize_statement(left, other_source)
+    with pytest.raises(PermissionDenied):
+        link.authorize_statement(right, source)
     with pytest.raises(PermissionDenied):
         left.require_statement_write(stranger)
     with pytest.raises(PermissionDenied):
@@ -262,7 +264,7 @@ def test_source_admission_requires_system_work_and_its_own_link(pull: Pull) -> N
         with pytest.raises(PermissionDenied):
             left.require_statement_write(source)
         with pytest.raises(PermissionDenied):
-            link.require_statement_source(source)
+            link.authorize_statement(left, source)
         with pytest.raises(PermissionDenied):
             Party.same_as.model.objects.for_pair(left.with_actor(source), right)
 

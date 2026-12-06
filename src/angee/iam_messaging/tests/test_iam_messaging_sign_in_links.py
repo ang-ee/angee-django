@@ -39,11 +39,8 @@ from rebac.roles import revoke as revoke_role
 from rebac.schema import parse_zed
 
 import angee.iam_messaging
-from angee.base.build import merged_schemas
 from angee.base.models.identity import public_id_of
 from angee.base.origins import PublicOriginUnavailable
-from angee.base.testing.permissions import permission_addon as _addon
-from angee.base.testing.permissions import permissions_extension_addon as _contrib_addon
 from angee.graphql.testing.documents import execute_schema, graphql_request, result_data
 from angee.graphql.testing.schemas import addon_schema
 from angee.iam import schema as iam_schema
@@ -101,7 +98,7 @@ from angee.messaging.testing.fixtures import (
 from angee.messaging_templates.engine import INVALID_VALUES, VALUE_NOT_PRINTED
 from angee.messaging_templates.testing.faults import failing_render
 from angee.messaging_templates.testing.html import read_html as _reading
-from angee.parties.testing.contacts import merge_as_contact_administrator as _merge_as_contact_administrator
+from angee.parties.testing.contacts import merge_as_contact_manager as _merge_as_contact_manager
 
 BrandKit = apps.get_model("brandkit", "BrandKit")
 SignInLink = apps.get_model("iam_messaging", "SignInLink")
@@ -906,7 +903,7 @@ def test_who_may_send_a_link_to_whom(deliverable, db, issuer, target, outcome, d
         if outcome == _SENDS:
             account.with_actor(actor).issue_sign_in_link()
         elif outcome is PermissionDenied:
-            with pytest.raises(PermissionDenied, match=ISSUE_SIGN_IN_LINK):
+            with pytest.raises(PermissionDenied, match="manage"):
                 account.with_actor(actor).issue_sign_in_link()
         else:
             with pytest.raises(ValidationError, match=outcome):
@@ -929,20 +926,14 @@ def test_a_link_session_records_iams_session_backend_and_outlives_the_link_backe
 
 
 def test_iam_alone_declares_no_sign_in_link_permission(tmp_path: Path) -> None:
-    """IAM's own Zed names no link action; this addon's fragment adds it and unions it into the disclosures."""
+    """The action composes account management; neither addon adds a separate permission."""
 
     declaration = Path(apps.get_app_config("iam").path, "permissions.zed").read_text(encoding="utf-8")
     owned = parse_zed(declaration).get_definition("auth/user")
     assert owned is not None and ISSUE_SIGN_IN_LINK not in {permission.name for permission in owned.permissions}
     assert ISSUE_SIGN_IN_LINK not in declaration
     fragment = Path(apps.get_app_config("iam_messaging").path, "permissions.extends.zed").read_text(encoding="utf-8")
-    iam = _addon(tmp_path, "angee.iam", "permissions.zed", declaration)
-    merged = merged_schemas([iam, _contrib_addon(tmp_path, fragment, name="angee.iam_messaging")])
-    composed = merged["angee.iam"].get_definition("auth/user")
-    assert composed is not None
-    names = {permission.name: permission.raw_text or str(permission.expression) for permission in composed.permissions}
-    assert ISSUE_SIGN_IN_LINK in names
-    assert all(ISSUE_SIGN_IN_LINK in names[point] for point in ("active_account_granted", "nonstaff_account_granted"))
+    assert ISSUE_SIGN_IN_LINK not in fragment
 
 
 def test_setting_a_password_retires_outstanding_links(deliverable, iam_admin, sent):
@@ -1135,15 +1126,15 @@ def test_two_accounts_whose_addresses_differ_only_in_case_share_one_handle_and_k
 
 
 def _merged_away(username: str) -> tuple[Any, Any, Any, Any]:
-    """Merge the handle of the address an account ``username`` will have into another's, as a contact administrator
+    """Merge the handle of the address an account ``username`` will have into another's, as a contact manager
     merges a client's two addresses before the client has an account, then create the account; return it, both
-    handles and the merge's changeset. Once an account holds an address, no contact administrator may give it to a
+    handles and the merge's changeset. Once an account holds an address, no contact manager may give it to a
     client's party, so this merge comes first."""
 
     with system_context(reason="tests.iam_messaging.sign_in_link.merge"):
         merged = Handle.objects.upsert(platform=Handle.Platform.EMAIL, value=f"{username}@example.com")
         kept = Handle.objects.upsert(platform=Handle.Platform.EMAIL, value=f"kept-{username}@example.net")
-    _merge_as_contact_administrator(kept, merged)
+    _merge_as_contact_manager(kept, merged)
     with system_context(reason="tests.iam_messaging.sign_in_link.merge"):
         merge = Handle.history.filter(id=merged.pk).order_by("-history_id").first().changeset
     return _person(username), merged, kept, merge
@@ -1163,10 +1154,10 @@ def test_an_account_whose_address_was_merged_into_another_is_mailed_at_its_own_a
 
 
 @pytest.mark.django_db(transaction=True)
-def test_a_contact_administrators_merge_made_before_the_account_is_not_reverted_once_the_account_holds_its_address(
+def test_a_contact_managers_merge_made_before_the_account_is_not_reverted_once_the_account_holds_its_address(
     deliverable, iam_admin, sent,
 ):
-    """A contact administrator merged the address into a client's handle before the account existed. Reverting that
+    """A contact manager merged the address into a client's handle before the account existed. Reverting that
     merge would give the account's address back to the client's party, which parties refuses while an account holds
     it, so a platform administrator's revert is refused: the merge stands, and the issued link's mail is delivered
     to the account's address."""
@@ -1197,8 +1188,10 @@ def test_a_link_whose_address_merge_is_reverted_before_delivery_goes_to_no_mailb
     target = _person("guest-reverted")
     with system_context(reason="tests.iam_messaging.sign_in_link.merge"):
         own = Handle.objects.upsert(platform=Handle.Platform.EMAIL, value=target.email)
-        Person.objects.for_user(target)
+        person = Person.objects.for_user(target)
         other = Handle.objects.upsert(platform=Handle.Platform.EMAIL, value="other-guest-reverted@example.org")
+        for handle in (own, other):
+            apps.get_model("parties", "Party").objects.assert_handle(person.party_ptr, handle, asserted_by=iam_admin)
     with actor_context(iam_admin):
         Handle._base_manager.get(pk=other.pk).with_actor(iam_admin).merge(records=[public_id_of(own)])
     with system_context(reason="tests.iam_messaging.sign_in_link.merge"):
@@ -1410,8 +1403,9 @@ def _broken(state: str, channel: Any) -> None:
         elif state == "system channel paused":
             channel.pause()
         elif state == "template missing":
-            for row in MessageTemplate._base_manager.filter(key=SIGN_IN_LINK_TEMPLATE):
-                row.delete()
+            with system_context(reason="fixtures.load"):
+                for row in MessageTemplate._base_manager.filter(key=SIGN_IN_LINK_TEMPLATE):
+                    row.delete()
         elif state == "no default brand kit":
             BrandKit.objects.filter(is_default=True).update(is_default=False)
 

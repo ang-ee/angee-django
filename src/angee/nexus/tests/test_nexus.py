@@ -15,7 +15,6 @@ from rebac import (
     actor_context,
     system_context,
 )
-from rebac.roles import grant as grant_role
 
 from angee.base.testing.permissions import grant_test_relation as _grant
 from angee.graphql.testing.documents import assert_private_hasura_insert_access, execute_schema
@@ -231,14 +230,14 @@ def test_a_handle_merge_keeps_correspondence_on_the_merged_handle_for_readers_to
     del db
     owner = User.objects.create_user(audience="member", username="handle-merge-reader")
     with system_context(reason="fixtures.load"):
-        # Alice's old address and her new one: a contact administrator merges them.
-        grant_role(actor=owner, role="angee/role:admin")
+        # Alice's old address and her new one: her contact manager merges them.
         alice, bob = Party._base_manager.create(display_name="Alice", created_by=owner), _party("Bob")
         old, new = (
             Handle._base_manager.create(platform="email", value=value, created_by=owner)
             for value in ("alice@old.example.com", "alice@example.com")
         )
-        Party.objects.assert_handle(alice, new, asserted_by=owner)
+        for handle in (old, new):
+            Party.objects.assert_handle(alice, handle, asserted_by=owner)
         message = _message(
             sender=_handle(bob, "bob@example.com"),
             thread=Thread._base_manager.create(platform="email"),
@@ -740,7 +739,7 @@ def test_party_graph_requires_a_readable_canonical_party_root(db: None) -> None:
         _grant(party, "editor", reader)
 
     with actor_context(reader):
-        assert Party.objects.all().scoped().from_public_id(trashed.public_id) is not None
+        assert Party.objects.including_trashed().scoped().from_public_id(trashed.public_id) is not None
     query = "query PartyGraph($id: ID!) { party_graph(root_id: $id) { nodes } }"
     schema = _schema()
     graph = _data(execute_schema(schema, query, {"id": kept.public_id}, user=reader))["party_graph"]

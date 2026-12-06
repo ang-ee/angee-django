@@ -61,8 +61,8 @@ def _step_record_label(record: Any, role: str) -> str:
     return Truncator(label).chars(field.max_length) if field.max_length is not None else label
 
 
-def _record_vault_contribution(ctx: Any, destination: Any, sources: list[Any]) -> None:
-    """Tell the run reader which standing vault access was established."""
+def _record_contribution_vaults(ctx: Any, destination: Any, sources: list[Any]) -> None:
+    """Tell the run reader which contribution shares were established."""
 
     vault_model = apps.get_model("knowledge", "Vault")
     destination_vault = ctx.load(
@@ -76,7 +76,7 @@ def _record_vault_contribution(ctx: Any, destination: Any, sources: list[Any]) -
             operation="changed",
         )
         ctx.note(
-            f"People who can write {destination_vault.name!r} can now read and clone all of {source.name!r}."
+            f"Current writers of {destination_vault.name!r} received viewer shares on {source.name!r}."
         )
 
 
@@ -264,9 +264,10 @@ class CheckKnowledgeContribution(Step[CheckContributionInput, None, None]):
         source_vault = ctx.load(vault_model, public_id_for(vault_model, subject.vault_id))
         page_model.objects.offer_contribution(
             destination,
+            grant_origin=ctx.run.contribution_grant_origin,
             contributing_vaults=(source_vault,),
         )
-        _record_vault_contribution(ctx, destination, [source_vault])
+        _record_contribution_vaults(ctx, destination, [source_vault])
         return ctx.done()
 
 
@@ -300,15 +301,17 @@ class ContributeKnowledgePages(DecisionStep[ContributePagesInput, ContributePage
             identities = [public_id_of(subject)]
         pages = [ctx.load(page_model, identity) for identity in identities]
 
-        offered = page_model.objects.offer_contribution(destination, pages)
+        offered = page_model.objects.offer_contribution(
+            destination, pages, grant_origin=ctx.run.contribution_grant_origin,
+        )
         source_vaults = {
             item.source_vault: ctx.load(vault_model, item.source_vault)
-            for item in offered
+            for item in offered.pages
         }
-        _record_vault_contribution(ctx, destination, list(source_vaults.values()))
+        _record_contribution_vaults(ctx, destination, list(source_vaults.values()))
         state = {
             "destination": public_id_of(destination),
-            "pages": [item.as_state() for item in offered],
+            "pages": [item.as_state() for item in offered.pages],
         }
         ctx.record(destination, _step_record_label(destination, "Destination folder"))
         return ctx.ask(
@@ -316,6 +319,8 @@ class ContributeKnowledgePages(DecisionStep[ContributePagesInput, ContributePage
                 kind=self.kind,
                 records=(destination,),
                 requester=ctx.actor,
+                assignees=offered.reviewers,
+                assigned_only=True,
                 proposal=DecisionProposal.model_validate(
                     {
                         "alternatives": (
