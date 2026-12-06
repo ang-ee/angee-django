@@ -442,13 +442,9 @@ def _index_record_edges(definition_for: Callable[[type[models.Model]], Definitio
     for edge in sorted(apps.get_models(), key=lambda model: model._meta.label):
         if not issubclass(edge, RecordRefMixin):
             continue
-        if edge.accepts_any_record_target:
-            targets = edge.accepted_target_models(definition_for=definition_for)
-        else:
-            definition = definition_for(edge)
-            if definition is None:
-                continue
-            targets = edge._declared_target_models(definition)
+        if not edge.accepts_any_record_target and definition_for(edge) is None:
+            continue
+        targets = edge.accepted_target_models(definition_for=definition_for)
         for target in targets.values():
             index.setdefault(target, []).append(edge)
     return MappingProxyType({target: tuple(edges) for target, edges in index.items()})

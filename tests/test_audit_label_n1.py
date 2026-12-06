@@ -6,6 +6,7 @@ import importlib
 from typing import Any
 
 import pytest
+from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.db import connection
 from django.test import RequestFactory
@@ -14,8 +15,13 @@ from rebac import RelationshipTuple, actor_context, system_context, to_object_re
 from rebac.models import PermissionAuditEvent
 
 from angee.graphql.testing.documents import execute_schema, result_data
+from angee.graphql.testing.schemas import addon_schema
 from angee.iam.identity import user_display_labels
-from tests.conftest import Page, Vault, addon_schema, create_user, vault_for
+from angee.iam.testing import create_user
+from angee.knowledge.testing import vault_for
+
+Page = apps.get_model("knowledge", "Page")
+Vault = apps.get_model("knowledge", "Vault")
 
 knowledge_schema = importlib.import_module("angee.knowledge.schema")
 
@@ -105,7 +111,7 @@ def test_audited_list_labels_batch_distinct_authors(db: None, selection: str, la
     # Scalar labels stay available to a reader who cannot read the authors' sign-in names.
     with actor_context(alice):
         rows = list(get_user_model().objects.filter(pk__in=[author.pk for author in authors]))
-    assert rows and all(row.username is None for row in rows)
+    assert rows == []
 
 
 def test_audited_label_prefetch_preserves_missing_authors(db: None) -> None:
@@ -158,7 +164,7 @@ def test_vault_owner_labels_batch_distinct_owners(db: None) -> None:
     assert vault_counts[0] == vault_counts[1], "Vault labels must not refetch each deferred name"
     with actor_context(reader):
         rows = list(get_user_model().objects.filter(pk__in=[owner.pk for owner in owners]))
-    assert rows and all(row.username is None for row in rows)
+    assert rows == []
 
 
 def test_user_display_labels_batches_and_primes_request_memo(db: Any) -> None:

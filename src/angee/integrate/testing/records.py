@@ -36,7 +36,9 @@ def make_integration(
     model = model or apps.get_model("integrate", "Integration")
     user_model = get_user_model()
     with system_context(reason="test integrate integration setup"):
-        user = user_model.objects.create_user(username=f"{slug}-owner", email=f"{slug}-owner@example.com")
+        user = user_model.objects.create_user(
+            username=f"{slug}-owner", email=f"{slug}-owner@example.com", audience="member",
+        )
         oauth_client = oauth_clients.create(
             slug=slug,
             display_name=slug.title(),

@@ -22,6 +22,7 @@ from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from rebac import actor_context, system_context
 
+from angee.base.models.refs import record_edges_by_target
 from angee.graphql.schema import SCHEMA_PART_KEYS, GraphQLSchemas
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import schema_addon as SchemaAddon
@@ -125,7 +126,8 @@ def test_shared_public_nodes_stay_untagged() -> None:
     console = _addon_schemas(parties_schema, "console").build("console")._schema
     for name in ("PartyType", "PersonType", "OrganizationType", "HandleType"):
         assert "tags" not in public.get_type(name).fields
-        assert str(console.get_type(name).fields["tags"].type) == "[TagType!]!"
+        expected = "[TagType!]" if name in ("PartyType", "HandleType") else "[TagType!]!"
+        assert str(console.get_type(name).fields["tags"].type) == expected, name
 
 
 def test_metadata_projects_tags_as_a_writable_relation_list() -> None:
@@ -139,6 +141,7 @@ def test_metadata_projects_tags_as_a_writable_relation_list() -> None:
     assert (field.readable, field.creatable, field.updatable) == (True, False, True)
     assert "tags" not in metadata.create_fields
     assert "tags" in metadata.update_fields
+    assert TagAssignment in record_edges_by_target()[File]
 
 
 def test_a_reader_lists_each_rows_tags_in_one_batch_per_page(drive: Any) -> None:

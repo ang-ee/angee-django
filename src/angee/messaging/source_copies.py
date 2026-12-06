@@ -20,7 +20,7 @@ from typing import Any
 from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.db import models
-from rebac import system_context, to_subject_ref
+from rebac import system_context
 
 from angee.base.models.merge import MergeableMixin
 from angee.parties.models import Handle
@@ -98,8 +98,8 @@ def observe_email_identity(message: Any) -> None:
     never one of a thread pair: its readers are the record's, so folding a
     mailbox's thread into it would take that thread out of its owner's inbox and
     put their later mail on the record. Only the message pair is asserted then.
-    System mail is never asserted, on either side: the system channel's seal
-    refuses the rule's write there, so a copy of it in a mailbox stays apart.
+    System mail is excluded on either side, so a copy in a mailbox stays apart.
+    The named system writer owns this admission; the rule records attribution.
     """
 
     message_model = apps.get_model("messaging", "Message")
@@ -109,7 +109,7 @@ def observe_email_identity(message: Any) -> None:
         try:
             source = rule_model.objects.get(key=SOURCE_IDENTITY_RULE)
         except rule_model.DoesNotExist:
-            # The envelope landed before the install resources (the rule and its grants).
+            # The envelope landed before the rule's install resource.
             return
         message = messages.select_related("thread", "channel").filter(pk=message.pk).first()
     if (
@@ -117,16 +117,18 @@ def observe_email_identity(message: Any) -> None:
         or message.channel.system_only
     ):
         return
-    actor = to_subject_ref(source)
     copies = (
-        message_model.objects.with_actor(actor)
+        message_model.objects.sudo(reason=SOURCE_IDENTITY_RULE)
         .with_external_ids((message.external_id,))
         .filter(platform=message.platform, message_type="email", channel__isnull=False)
         .exclude(channel_id=message.channel_id)
         .select_related("thread", "channel")
         .order_by("pk")
     )
-    with changeset(fresh=True, activity="system", change_reason=SOURCE_IDENTITY_RULE, origin=source):
+    with (
+        system_context(reason=SOURCE_IDENTITY_RULE),
+        changeset(fresh=True, activity="system", change_reason=SOURCE_IDENTITY_RULE, origin=source),
+    ):
         for copy in copies:
             if copy.channel is None or copy.channel.system_only:
                 continue
@@ -138,5 +140,5 @@ def observe_email_identity(message: Any) -> None:
             for left, right in pairs:
                 if left is None or right is None or left.pk == right.pk:
                     continue
-                pair = type(left).same_as.for_pair(left.with_actor(actor), right)
+                pair = type(left).same_as.for_pair(left.sudo(reason=SOURCE_IDENTITY_RULE), right)
                 pair.statements.set(aspect="same_as", values={}, asserted_by=source, evidence=evidence)

@@ -25,8 +25,8 @@ pytestmark = pytest.mark.django_db
 def test_narrow_messaging_labels_have_constant_queries_and_preserve_permissions(root: str) -> None:
     """The label's owning model fields load with each authorized result page."""
 
-    owner = get_user_model().objects.create_user(username=f"{root}-label-owner")
-    outsider = get_user_model().objects.create_user(username=f"{root}-label-outsider")
+    owner = get_user_model().objects.create_user(audience="member", username=f"{root}-label-owner")
+    outsider = get_user_model().objects.create_user(audience="member", username=f"{root}-label-outsider")
     at = datetime(2026, 9, 1, tzinfo=UTC)
     with system_context(reason="test.messaging.label.seed"):
         if root == "threads":
@@ -93,7 +93,7 @@ def test_narrow_messaging_labels_have_constant_queries_and_preserve_permissions(
 def test_thread_label_and_selected_title_share_native_loading() -> None:
     """The label hint composes with a title selection and its nullable relation."""
 
-    owner = get_user_model().objects.create_user(username="thread-title-label-owner")
+    owner = get_user_model().objects.create_user(audience="member", username="thread-title-label-owner")
     with system_context(reason="test.messaging.label.title.seed"):
         titled = Thread.objects.create(created_by=owner, title=Fragment.objects.upsert(text="Shared title"))
         untitled = Thread.objects.create(created_by=owner)
@@ -117,8 +117,8 @@ def test_thread_label_and_selected_title_share_native_loading() -> None:
 def test_message_list_starred_costs_constant_queries() -> None:
     """A page of messages answers the reader's star in one query, never one per row."""
 
-    reader = get_user_model().objects.create_user(username="starred-list-reader")
-    other = get_user_model().objects.create_user(username="starred-list-other")
+    reader = get_user_model().objects.create_user(audience="member", username="starred-list-reader")
+    other = get_user_model().objects.create_user(audience="member", username="starred-list-other")
     at = datetime(2026, 9, 1, tzinfo=UTC)
     with system_context(reason="test.messaging.starred.seed"):
         thread = Thread.objects.create(owner=reader, created_by=reader)

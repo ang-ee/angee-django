@@ -1,4 +1,4 @@
-"""A vault manager trashes and restores pages; everyone else loses them entirely."""
+"""Trash is a presentation filter; policy access survives trash and restore."""
 
 from __future__ import annotations
 
@@ -8,7 +8,6 @@ from typing import Any
 import pytest
 from django.apps import apps
 from rebac import actor_context, system_context
-from rebac.roles import grant, revoke
 
 from angee.graphql import records
 from angee.graphql.testing.documents import execute_schema, result_data
@@ -44,8 +43,8 @@ def vault() -> Any:
     owner, reader, editor = (create_user(f"trash-{role}") for role in ("owner", "reader", "editor"))
     vault = vault_for(owner)
     with system_context(reason="test.knowledge.trash.roles"):
-        grant(actor=reader, role="knowledge/role:vault_viewer")
-        grant(actor=editor, role="knowledge/role:vault_editor")
+        vault.with_actor(owner).grant_record_access("viewer", reader)
+        vault.with_actor(owner).grant_record_access("editor", editor)
     with actor_context(owner):
         folder = Page.objects.create_in(vault, title="Projects", kind=Page.PageKind.FOLDER)
         Page.objects.create_in(vault, title="Plan", parent=folder, body="octopus roadmap")
@@ -54,8 +53,8 @@ def vault() -> Any:
     return vault
 
 
-def test_manager_trashes_a_folder_and_readers_lose_its_whole_subtree(vault: Any) -> None:
-    """Lists, counts, search and by-id reads drop the trashed folder and the child trashed with it."""
+def test_manager_trashes_a_folder_and_active_lists_omit_its_whole_subtree(vault: Any) -> None:
+    """Active lists and search omit trash; an authorized by-id read retains access."""
 
     assert _visible(vault.reader) == ["Notes", "Plan", "Projects"]
     outcome = _run(TRASH, {"id": vault.folder.sqid, "reason": "  Superseded  ", "confirm": True}, vault.owner_user)
@@ -66,7 +65,7 @@ def test_manager_trashes_a_folder_and_readers_lose_its_whole_subtree(vault: Any)
         data = _query(
             """
             query Reads($vault: ID!, $id: String!) {
-              pages_aggregate { aggregate { count } }
+              pages_aggregate(where: {is_trashed: {_eq: false}}) { aggregate { count } }
               search_pages(vault: $vault, query: "octopus") { title }
               pages_by_pk(id: $id) { title }
             }
@@ -77,7 +76,7 @@ def test_manager_trashes_a_folder_and_readers_lose_its_whole_subtree(vault: Any)
         assert data == {
             "pages_aggregate": {"aggregate": {"count": 1}},
             "search_pages": [{"title": "Notes"}],
-            "pages_by_pk": None,
+            "pages_by_pk": {"title": "Projects"},
         }
 
     removed = _query(
@@ -136,7 +135,7 @@ def test_restore_never_regrants_access_revoked_meanwhile(vault: Any) -> None:
 
     assert _run(TRASH, {"id": vault.folder.sqid, "reason": "", "confirm": True}, vault.owner_user)["ok"] is True
     with system_context(reason="test.knowledge.trash.revoke"):
-        revoke(actor=vault.reader, role="knowledge/role:vault_viewer")
+        vault.with_actor(vault.owner_user).revoke_record_access("viewer", vault.reader)
     assert _run(RESTORE, {"id": vault.folder.sqid}, vault.owner_user)["ok"] is True
     assert _visible(vault.reader) == []
     assert _visible(vault.editor) == ["Notes", "Plan", "Projects"]
@@ -197,7 +196,8 @@ def test_vault_clone_skips_a_trashed_subtree(vault: Any) -> None:
 def _visible(user: Any) -> list[str]:
     """Return the page titles ``user`` reads through the pages list, sorted."""
 
-    return sorted(row["title"] for row in _query("query { pages { title } }", {}, user)["pages"])
+    rows = _query("query { pages(where: {is_trashed: {_eq: false}}) { title } }", {}, user)["pages"]
+    return sorted(row["title"] for row in rows)
 
 
 def _query(query: str, variables: dict[str, Any], user: Any) -> dict[str, Any]:

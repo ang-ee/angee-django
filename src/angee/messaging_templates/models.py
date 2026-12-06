@@ -33,16 +33,16 @@ person's) and then the default language that has a row, an override before its
 baseline, and else the language of a baseline, English first. A language is
 spelled as parties stores one (:class:`~angee.parties.fields.LanguageCodeField`).
 
-**Access.** Every signed-in actor reads rows; platform administrators create,
+**Access.** Every workspace member reads rows; platform administrators create,
 write and delete rows that are not baselines, read every row's sample and preview
-every row, and nobody but a resource load writes a baseline (``permissions.zed``).
+every row, and only named loaders write a baseline (``validate_persistence``).
 
 **Sending.** :meth:`MessageTemplateManager.send_as_system` renders an effective
 template as named system work and records it on messaging's system channel, which
 delivers it: system mail, which a person's button may cause when the caller's own
 permission decided the send, the causing actor recorded in the caller's changeset.
 :meth:`MessageTemplateManager.send_test` is an administrator's test send of a
-row with its sample to their own address: decided by the row's ``preview``, then
+row with its sample to their own address: decided by the row's ``write``, then
 sent the same way, as named system work, with the administrator recorded as who
 caused it.
 """
@@ -72,6 +72,7 @@ from angee.base.expressions import JSONArraySubquery
 from angee.base.fields.state import StateField
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.locks import ImmutableFieldsMixin
+from angee.base.models.rules import system_write_reason
 from angee.base.models.timestamps import update_fields_with_auto_now
 from angee.base.permissions import require_save_allowed
 from angee.base.prefetch import InstancePrefetch
@@ -886,7 +887,7 @@ class MessageTemplateManager[TemplateT: MessageTemplate](_MessageTemplateManager
         """Send ``row`` with its ``sample`` to ``actor``'s own account address, on the system channel: a test send.
 
         An administrator presses for it, and the system writes the mail: the
-        pressing is decided by the row's ``preview`` alone, as a preview is, and
+        pressing is decided by the row's ``write`` permission, as a preview is, and
         the mail is sent as named system work on :meth:`send_as_system`'s one
         path, under the reason ``messaging_templates.message_template.send_test``,
         with ``actor`` recorded as who caused it (the message's ``created_by``,
@@ -918,13 +919,9 @@ class MessageTemplateManager[TemplateT: MessageTemplate](_MessageTemplateManager
         caller's transaction, as any send's does.
 
         The render reads what ``actor``'s own preview of the row reads: every
-        signed-in reader reads every message template and brand kit, the render
+        workspace member reads every message template and brand kit, the render
         never reads an included row's sample, and the values are the sample of
-        ``row`` as the caller loaded it. Two tests in
-        ``tests/test_messaging_templates_send.py`` hold that condition, over the
-        composed schema and over the rows:
-        ``test_every_signed_in_reader_reads_every_template_and_kit_in_the_composed_schema``
-        and ``test_a_signed_in_user_with_no_grant_reads_every_template_row_and_every_kit``.
+        ``row`` as the caller loaded it.
         It stores what :meth:`send_as_system` stores, for the system channel's readers (messaging's README, "System
         mail"); through every verb those are administrators, who read samples
         and account addresses already. ``actor``'s existing handle for the
@@ -1151,7 +1148,7 @@ class _Backlinks(InstancePrefetch):
         self, instances: list[Any], queryset: models.QuerySet[Any],
     ) -> tuple[list[tuple[tuple[str, str], list[Any]]], Callable[[Any], object], Callable[[Any], object]]:
         identities = {
-            row.pk: (str(row.kind), row.key) for row in instances if "read" in held_permissions(row, ('read',))
+            row.pk: (str(row.kind), row.key) for row in instances if "write" in held_permissions(row, ("write",))
         }
         keys: dict[str, set[str]] = {}
         for kind, key in identities.values():
@@ -1561,7 +1558,7 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
     def send_test_refusal(self) -> Exception | None:
         """What refuses the acting reader's test send of this row (:meth:`MessageTemplateManager.send_test`).
 
-        ``PermissionDenied`` unless the reader holds ``preview`` on the row
+        ``PermissionDenied`` unless the reader holds ``write`` on the row
         (:func:`~angee.graphql.capabilities.held_permissions`, the list's own
         projection when it carries one), an administrator's tool; else
         :meth:`send_refusal`; ``None`` when nothing does. The verb asks
@@ -1571,7 +1568,7 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
         sample's render.
         """
 
-        if (refused := _lacking(self, 'read')) is not None:
+        if (refused := _lacking(self, "write")) is not None:
             return refused
         return self.send_refusal()
 
@@ -1801,7 +1798,7 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
     def preview(self, *, kit: BrandKit | None = None, patch: Mapping[str, Any] | None = None) -> TemplatePreview:
         """Render this row with its ``sample``, or as ``patch`` would save it, and say what a sender should know.
 
-        Requires ``preview`` on the row, and with a ``patch`` also ``write`` and
+        Requires ``write`` on the row, and with a ``patch`` also
         what the save's gates ask of the columns it edits, before anything is
         copied or walked (named system work always may); ``PermissionDenied``
         otherwise. So a patch on a shipped default, which only a resource load
@@ -1827,9 +1824,9 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
         sample or patch.
         """
 
-        self.require_access('read')
+        self.require_access("write")
         if patch is not None:
-            self.require_access("write")
+            self.require_baseline_writer(system_write_reason(self))
         row = self if patch is None else self._patched(patch)
         walk = None
         if patch is not None:
@@ -2001,6 +1998,8 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
         """
 
         del cascaded
+        if self.is_baseline and not type(self).accepts_system_reason(system_write_reason(self)):
+            return "Shipped message templates are written only by their loader."
         rows = type(self).system_queryset()
         if not self.handler.is_named(rows, self.key):
             return None
@@ -2028,6 +2027,18 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
         if not content.get("must_print"):
             del content["must_print"]
         return "sha256:" + canonical_json_sha256(content)
+
+    def require_baseline_writer(self, reason: str | None) -> None:
+        """Shipped defaults are written only by the resource or fixture loader."""
+
+        if self.is_baseline and not self.accepts_system_reason(reason):
+            raise PermissionDenied("Shipped message templates are written only by their loader.")
+
+    def validate_persistence(
+        self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
+    ) -> None:
+        super().validate_persistence(previous, fields=fields, reason=reason)
+        self.require_baseline_writer(reason)
 
     def save(self, *args: Any, **kwargs: Any) -> None:
         """Save the row, deriving ``content_hash`` and stamping a new override's ``baseline_hash``.

@@ -16,3 +16,38 @@ definition chatterdemo/doc {
     permission read = (((manager + writer) + reader) + admin->member)
     permission write = ((manager + writer) + admin->member)
 }
+
+definition chatterdemo/ticket {
+    permission comment = authenticated
+    permission create = authenticated
+    permission delete = authenticated
+    permission manage = authenticated
+    permission read = authenticated
+    permission share = authenticated
+    permission write = authenticated
+}
+
+definition chatterdemo/broadcast_room {
+    relation viewer: auth/user
+    relation commenter: auth/user
+    relation editor: auth/user
+    relation manager: auth/user
+
+    permission comment = commenter + write
+    permission create = authenticated
+    permission delete = manage
+    permission manage = manager
+    permission read = viewer + comment
+    permission share = manage
+    permission write = editor + manage
+}
+
+definition chatterdemo/tracked_parent {
+    permission comment = authenticated
+    permission create = authenticated
+    permission delete = authenticated
+    permission manage = authenticated
+    permission read = authenticated
+    permission share = authenticated
+    permission write = authenticated
+}

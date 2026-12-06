@@ -46,6 +46,7 @@ from angee.base.models.identity import SqidMixin
 from angee.base.models.locks import OptimisticLockMixin
 from angee.base.models.merge_references import MergeContractMixin
 from angee.base.models.persistence import PersistenceMixin
+from angee.base.models.rules import system_write_reason
 from angee.base.models.timestamps import TimestampMixin, update_fields_with_auto_now
 from angee.base.models.trash import TrashMixin, TrashQuerySet
 from angee.base.permissions import instance_actor, reader_queryset, require_rebac_queryset
@@ -664,9 +665,12 @@ class StatementPairManager[T: StatementPair](_StatementPairManagerBase[T]):
         model = _statement_foreign_key(self.model, "left").remote_field.model
         if not all(isinstance(row, model) and row.pk is not None for row in (left, right)) or left.pk == right.pk:
             raise ValidationError("A pair requires two distinct persisted endpoints of its declared model.")
-        actor = instance_actor(left)
+        actor, elevated = left.effective_actor(strict=True)
         for endpoint in (left, right):
-            visible = require_rebac_queryset(model, actor=actor).with_action("read")
+            visible = (
+                model.system_queryset() if elevated
+                else require_rebac_queryset(model, actor=actor).with_action("read")
+            )
             if not visible.filter(pk=endpoint.pk).exists():
                 raise PermissionDenied("A pair requires read on both endpoints.")
         ordered = sorted((left, right), key=lambda endpoint: endpoint.pk)
@@ -676,9 +680,13 @@ class StatementPairManager[T: StatementPair](_StatementPairManagerBase[T]):
                 left_id=ordered[0].pk,
                 right_id=ordered[1].pk,
             )
-            pair.with_actor(actor)
+            if elevated:
+                pair.sudo(reason=system_write_reason(left))
+            else:
+                pair.with_actor(actor)
             if pair.is_trashed:
-                pair.require_statement_write(actor)
+                if not elevated:
+                    pair.require_statement_write(actor)
                 with system_context(reason="statements.pair.restore"):
                     pair.restore()
         return pair
@@ -1127,8 +1135,17 @@ class StatementsMixin(PersistenceMixin, HistoryDocumentMixin):
             subject.lock_subject()
 
     def require_statement_write(self, actor: SubjectRef | None) -> None:
-        """Admit assertions through the subject's native REBAC write scope."""
+        """People need native write; machine sources assert through audited system work.
 
+        Source identity remains attribution, not a grant-bearing user. The
+        calling system writer owns its record/link admission; person assertions
+        retain their write gate even inside a delegated system operation.
+        """
+
+        if actor is not None and is_sudo():
+            kind = StatementSourceMixin.source_kind_for(actor)
+            if kind is not None and kind != SourceKind.PERSON:
+                return
         rows = (
             require_rebac_queryset(type(self), actor=actor)
             .filter(pk=self.pk)

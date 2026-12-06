@@ -90,9 +90,9 @@ def test_native_mailer_open_failure_closes_without_entering_send(monkeypatch: py
 def header_message(db):
     """Retain original metadata and divergent top-level and quoted header Parts."""
     del db
-    with system_context(reason="native source-header fixtures"):
-        owner = get_user_model().objects.create_user(username="header-owner")
-        outsider = get_user_model().objects.create_user(username="header-outsider")
+    with system_context(reason="fixtures.load"):
+        owner = get_user_model().objects.create_user(audience="member", username="header-owner")
+        outsider = get_user_model().objects.create_user(audience="member", username="header-outsider")
         vendor = Vendor.objects.create(slug="source-headers", display_name="Source headers")
         channel = Channel.objects.create(vendor=vendor, owner=owner, backend_class="manual")
         message = Message.objects.create(channel=channel, platform="email", metadata={
@@ -487,7 +487,7 @@ def test_reply_addresses_parse_the_reply_to_in_order_once_per_address_with_displ
     # Without a Reply-To there is nothing: falling back to the sender is the caller's decision.
     assert request.reply_addresses(actor=channel.owner) == {}
     with system_context(reason="tests.messaging.reply_addresses.stranger"):
-        stranger = get_user_model().objects.create_user(username="reply-addresses-stranger")
+        stranger = get_user_model().objects.create_user(audience="member", username="reply-addresses-stranger")
     with pytest.raises(PermissionDenied):
         listed.reply_addresses(actor=stranger)
 
@@ -495,7 +495,7 @@ def test_reply_addresses_parse_the_reply_to_in_order_once_per_address_with_displ
 def test_retained_identity_and_threading_header_parts_never_render_beside_the_owned_ones(mail_desk):
     channel, request = mail_desk
     reply = Message.objects.compose(parent=request, text="Which team?", actor=channel.owner)
-    with system_context(reason="tests.messaging.email_reply.headers"):
+    with system_context(reason="fixtures.load"):
         for position, name in enumerate(("message-id", "in-reply-to", "references"), start=10):
             Part.objects.create(
                 message=reply,

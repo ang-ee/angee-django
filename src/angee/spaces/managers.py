@@ -9,11 +9,9 @@ from django.db import models, transaction
 from rebac import (
     PermissionDenied,
     SubjectRef,
-    check_new,
     current_actor,
     permission_expression,
     system_context,
-    to_subject_ref,
 )
 from rebac.actors import is_sudo
 from rebac.errors import MissingActorError
@@ -22,6 +20,7 @@ from rebac.resources import model_resource_type
 from angee.base.fields.state import enum_member_for
 from angee.base.managers import AngeeManager
 from angee.base.models.hierarchy import HierarchyQuerySet
+from angee.base.permissions import candidate_relationships
 from angee.base.querysets import AngeeQuerySet
 from angee.messaging.managers import ThreadManager, ThreadQuerySet
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager
@@ -83,15 +82,8 @@ class MembershipManager[MembershipT: Membership](_MembershipManagerBase[Membersh
         resource_type = model_resource_type(self.model)
         if actor is None:
             raise MissingActorError(f"Creating {resource_type or self.model._meta.label_lower} requires an actor.")
-        relationships = {"group": (to_subject_ref(group),)}
-        if role in (self.model.MembershipRole.MEMBER, self.model.MembershipRole.VIEWER):
-            relationships[f"{role.value}_of"] = (to_subject_ref(group),)
-        if resource_type is None or not check_new(
-            subject=actor,
-            action="create",
-            resource_type=resource_type,
-            relationships=relationships,
-        ).allowed:
+        candidate = candidate_relationships(self.model(group=group, role=role), "create")
+        if candidate is None or not candidate.allows(actor, "create"):
             raise PermissionDenied(f"Denied: {actor} cannot create {resource_type or self.model._meta.label_lower}")
         return actor
 

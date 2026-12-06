@@ -16,9 +16,9 @@ from rebac.roles import grant as grant_role
 
 
 def create_user(username: str) -> Any:
-    """Create one plain test user whose password is its username."""
+    """Create one workspace-member test user whose password is its username."""
 
-    return get_user_model().objects.create_user(username=username, password=username)
+    return get_user_model().objects.create_user(username=username, password=username, audience="member")
 
 
 def create_platform_admin(username: str, **fields: Any) -> Any:

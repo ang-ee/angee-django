@@ -154,12 +154,9 @@ next load, which first repaints from the device's boot cache.
 ## Access
 
 Every signed-in actor reads kits; platform admins create, edit and delete them.
-Everyone, signed in or not, reads the default kit's ten colours through the
-public `default_brand_kit_colors` root: `read_colors`, a deliberate disclosure on
-the kit's own `is_default` column (a filtered constant, so no tuple is written),
-which no other root reads under. It reaches nothing else of the default kit (not
-its id, name, fonts, logos, footer or voice) and nothing of any other kit
-([permissions](permissions.zed): `brandkit/brand_kit`).
+The public `default_brand_kit_colors` root projects only the default kit's ten
+colours, under the same `read` permission. Anonymous callers receive no kit.
+It exposes no id, name, fonts, logos, footer or voice.
 
 ## Console
 

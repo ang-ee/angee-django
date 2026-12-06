@@ -150,8 +150,8 @@ describe("MessageTemplateForm", () => {
     expect(format?.prefill?.("html", { format: "html" }, loaded)).toEqual({});
     // What switching does is said only to a reader who may write the row, and so switch the format.
     expect(format?.description).toBeUndefined();
-    expect(format?.resolve?.({ permissions: ["delete", "preview", "write"] })).toEqual({ description: M["field.formatHint"] });
-    expect(format?.resolve?.({ permissions: ["preview"] })).toEqual({});
+    expect(format?.resolve?.({ permissions: ["delete", "write"] })).toEqual({ description: M["field.formatHint"] });
+    expect(format?.resolve?.({ permissions: ["write"], is_baseline: true })).toEqual({});
     expect(format?.resolve?.({})).toEqual({});
   });
 
@@ -176,7 +176,7 @@ describe("MessageTemplateForm", () => {
     expect(override?.visibleWhen?.({ can_override: true, is_overridden: false })).toBe(true);
     expect(override?.visibleWhen?.({ can_override: true, is_overridden: true })).toBe(false);
     expect(override?.visibleWhen?.({
-      can_override: false, is_baseline: true, is_overridden: false, permissions: ["preview"],
+      can_override: false, is_baseline: true, is_overridden: false, permissions: ["write"],
     })).toBe(false);
     expect(keep?.visibleWhen?.({ can_keep_override: true, has_updated_default: true })).toBe(true);
     expect(keep?.visibleWhen?.({ can_keep_override: true, has_updated_default: false })).toBe(false);
@@ -188,8 +188,9 @@ describe("MessageTemplateForm", () => {
   test("shows Delete where the row projects delete", () => {
     const form = formDeclaration();
 
-    expect(form.deleteVisibleWhen?.({ permissions: ["delete", "preview", "write"] })).toBe(true);
-    expect(form.deleteVisibleWhen?.({ permissions: ["preview"] })).toBe(false);
+    expect(form.deleteVisibleWhen?.({ permissions: ["delete", "write"] })).toBe(true);
+    expect(form.deleteVisibleWhen?.({ permissions: ["delete", "write"], is_baseline: true })).toBe(false);
+    expect(form.readOnlyWhen?.({ permissions: ["delete", "write"], is_baseline: true })).toBe(true);
   });
 
   test("reads the row facts it shows beside its caller's selection, and puts its Preview pane before its caller's panes", () => {
@@ -203,7 +204,7 @@ describe("MessageTemplateForm", () => {
     expect(form.recordTabs?.map((tab) => tab.id)).toEqual(["preview", "extra"]);
     const preview = form.recordTabs?.[0];
     expect(preview?.presentation).toBe("full-bleed");
-    expect(preview?.visibleWhen?.({ permissions: ["preview"] }, null)).toBe(true);
+    expect(preview?.visibleWhen?.({ permissions: ["write"] }, null)).toBe(true);
     expect(preview?.visibleWhen?.({ permissions: [] }, null)).toBe(false);
   });
 });
@@ -215,8 +216,8 @@ describe("MessageTemplateNotice", () => {
     "notice.shipped", "notice.shippedOverride", "notice.overridden", "notice.defaultUpdated", "notice.keepHint",
     "notice.deleteNew", "notice.live", "notice.deleteDefault",
   ];
-  const shipped = ["preview"];
-  const writable = ["delete", "preview", "write"];
+  const shipped = ["write"];
+  const writable = ["delete", "write"];
 
   /** The notice for one row: its alert role, or null when there is none, and its text. */
   function notice(record: Record<string, unknown>): { role: string | null; text: string } {

@@ -2,7 +2,7 @@
 
 Kits are deployment configuration: setup rows are written under ``system_context``
 and console writes run as a platform admin; every signed-in actor reads kits, and
-everyone reads the default kit's colours on the public schema. The shipped Angee
+signed-in users read the default kit's colours on the public schema. The shipped Angee
 kit's values come from its install-tier file, so every kit here starts from the
 Angee brand and changes only what a test is about.
 """
@@ -38,7 +38,7 @@ from rebac import (
     to_subject_ref,
     write_relationships,
 )
-from rebac.models import PermissionAuditEvent, active_relationship_model
+from rebac.models import PermissionAuditEvent
 from rebac.testing import assert_decisions
 from strawberry.types import get_object_definition
 
@@ -689,7 +689,7 @@ def test_a_brand_colour_no_ink_reads_on_takes_black_text_and_no_warning() -> Non
 
 
 def test_the_policy_decides_every_brand_kit_permission(db: None) -> None:
-    """Every signed-in actor reads kits and everyone the default kit's colours; only a platform admin manages kits."""
+    """Every signed-in actor reads kits and their colours; only a platform admin manages kits."""
 
     del db
     seats = {
@@ -703,46 +703,17 @@ def test_the_policy_decides_every_brand_kit_permission(db: None) -> None:
         seats.__getitem__,
         (default, "read", "admin member", "anonymous"),
         (other, "read", "admin member", "anonymous"),
-        (default, "read_colors", "admin member anonymous", ""),
-        (other, "read_colors", "admin member", "anonymous"),
         (default, "create", "admin", "member anonymous"),
         (default, "write", "admin", "member anonymous"),
         (default, "delete", "admin", "member anonymous"),
     )
     assert_decisions(checks=cells, accessible=(
         (seats["anonymous"], "read", BrandKit, ()),
-        (seats["anonymous"], "read_colors", BrandKit, (default,)),
     ))
-    # The queryset is the enforcement point; the library's `accessible` also lists the filtered
-    # constant's `default` sentinel to an actor who reads every kit, which no queryset returns.
     assert set(BrandKit.objects.with_actor(seats["member"])) == {default, other}
     assert list(BrandKit.objects.with_actor(seats["anonymous"])) == []
-    assert list(BrandKit.objects.with_actor(seats["anonymous"]).with_action("read_colors")) == [default]
 
 
-def test_the_colour_disclosure_follows_the_default_column_and_writes_no_tuple(db: None) -> None:
-    """Making another kit the default moves the anonymous colour read with it; no relationship row backs it."""
-
-    del db
-    anonymous = AnonymousUser()
-    first = _kit("First")
-    second = _kit("Second")
-    assert_decisions(checks=seat_cells(
-        {"anonymous": anonymous}.__getitem__,
-        (first, "read_colors", "anonymous", ""),
-        (second, "read_colors", "", "anonymous"),
-    ))
-
-    with system_context(reason="tests.brandkit.default"):
-        second.is_default = True
-        second.save()
-    assert _default_names() == ["Second"]
-    assert_decisions(checks=seat_cells(
-        {"anonymous": anonymous}.__getitem__,
-        (first, "read_colors", "", "anonymous"),
-        (second, "read_colors", "anonymous", ""),
-    ))
-    assert not active_relationship_model().objects.filter(resource_type="brandkit/brand_kit").exists()
 
 
 # ---------- the console ----------
@@ -899,7 +870,7 @@ CLAY: dict[str, Any] = {
 """A kit whose ten colours all differ from the Angee kit's; the web fragment's mapping tests use the same."""
 
 
-def test_everyone_reads_the_default_kits_colours_and_no_kit_reads_as_none(db: None) -> None:
+def test_only_authenticated_users_read_the_default_kits_colours(db: None) -> None:
     del db
     member = create_user("brandkit-colour-member")
     for user in (member, AnonymousUser()):
@@ -911,11 +882,11 @@ def test_everyone_reads_the_default_kits_colours_and_no_kit_reads_as_none(db: No
     _kit("Angee")
     for user in (member, AnonymousUser()):
         read = result_data(execute_schema(_public_schema(), _DEFAULT_COLORS, user=user))
-        assert read["default_brand_kit_colors"] == CLAY
+        assert read["default_brand_kit_colors"] == (CLAY if user.is_authenticated else None)
 
 
 def test_the_colour_read_is_the_disclosure_and_never_a_bypass(db: None) -> None:
-    """No bypass, no audit row: the public read decides under ``read_colors``, where a ``sudo()`` read is audited."""
+    """No bypass, no audit row: the public read decides under ``read``, where a ``sudo()`` read is audited."""
 
     del db
     _kit("Clay", **CLAY)
@@ -923,7 +894,7 @@ def test_the_colour_read_is_the_disclosure_and_never_a_bypass(db: None) -> None:
     for user in (create_user("brandkit-colour-audit"), AnonymousUser()):
         audited = PermissionAuditEvent.objects.count()
         read = result_data(execute_schema(_public_schema(), _DEFAULT_COLORS, user=user))
-        assert read["default_brand_kit_colors"] == CLAY
+        assert read["default_brand_kit_colors"] == (CLAY if user.is_authenticated else None)
         assert PermissionAuditEvent.objects.count() == audited
 
     audited = PermissionAuditEvent.objects.count()
@@ -954,7 +925,10 @@ def test_reading_the_default_kits_colours_costs_the_same_at_one_and_at_twenty_fi
 
     del db
     schema = _public_schema()
-    seats = {"member": create_user("brandkit-colour-counter"), "anonymous": AnonymousUser()}
+    seats = {
+        "member": create_user("brandkit-colour-counter"),
+        "admin": create_platform_admin("brandkit-colour-counter-admin"),
+    }
     table = BrandKit._meta.db_table
 
     def statements() -> dict[str, int]:

@@ -150,7 +150,7 @@ def _rolled_back() -> Iterator[None]:
 
 
 def _system() -> Any:
-    return system_context(reason="tests.messaging.compose.console_fixture")
+    return system_context(reason="fixtures.load")
 
 
 def _answer(result: Any) -> dict[str, Any]:
@@ -267,15 +267,15 @@ def _world(desk: Any, settings: Any) -> SimpleNamespace:
                                         feed_backend_class="stub", owner=feed_owner, display_name="Announcements")
     with _system():
         channels["archive"].disconnect()
-        # Grants name the channel row itself, whatever kind of channel it is.
+        # Grants name the integration root of every channel kind.
         rows = {name: Channel._base_manager.get(pk=channel.pk) for name, channel in channels.items()}
     seats = {name: create_user(f"composer-fixture-{name}") for name in ("ana", "ben", "dana")}
     seats["cleo"] = desk.owner
-    for name, relation in (("ana", "replier"), ("ana", "reader"), ("ben", "reader"), ("dana", "replier")):
-        grant(rows["support"], relation, seats[name])
-    grant(rows["sales"], "reader", seats["ana"])
+    for name, relation in (("ana", "commenter"), ("ana", "viewer"), ("ben", "viewer"), ("dana", "commenter")):
+        grant(rows["support"].integration_ptr, relation, seats[name])
+    grant(rows["sales"].integration_ptr, "viewer", seats["ana"])
     for name in ("sales", "billing", "archive", "feed"):
-        grant(rows[name], "replier", seats["dana"])
+        grant(rows[name].integration_ptr, "commenter", seats["dana"])
     return SimpleNamespace(channels=channels, seats=seats)
 
 
@@ -458,7 +458,7 @@ def test_the_composer_fixture_is_what_the_server_says(  # noqa: PLR0915 -- one r
         compose(seats["ana"], "reply", **reply)
         compose(seats["ana"], "new", **new_email)
         with _system():
-            channels["support"].revoke_record_access("replier", seats["ana"])
+            channels["support"].integration_ptr.revoke_record_access("commenter", seats["ana"])
         for key, variables in (("reply", reply), ("new", new_email)):
             sends.append({"seat": "anaRevoked", "variables": variables,
                           "answer": compose(seats["ana"], key, **variables)})

@@ -180,7 +180,7 @@ def replica(connection):
 
 @pytest.fixture
 def bridge(db):
-    with system_context(reason="test.notion.sync"):
+    with system_context(reason="fixtures.load"):
         # The stream driver refuses a page while discovery is pending, as admission does.
         yield discovered(make_integration("notion-test", model=NotionConnection))
 
@@ -802,8 +802,11 @@ class NotionFixtureMapping(FieldMapping):
             vault = link.stream.integration.concrete_capability().vault
             target = Page.objects.create_in(vault, title=title)
         if target.title != title or str(target.parent_id or "") != (values["parent"] or ""):
-            target.title, target.parent_id = title, values["parent"]
-            target.save(update_fields=["title", "parent", "updated_at"])
+            parent = Page.objects.get(pk=values["parent"]) if values["parent"] else None
+            if target.parent_id != (parent.pk if parent else None):
+                target.reparent(parent)
+            target.title = title
+            target.save(update_fields=["title", "updated_at"])
         return target
 
 
@@ -1479,7 +1482,7 @@ def test_notion_representation_preserves_native_page_and_child_access(bridge, ap
     viewer = create_user("notion-page-viewer")
     grant_test_relation(bridge.vault, "viewer", viewer)
     source_reader = create_user("notion-source-reader")
-    grant_test_relation(bridge.integration_ptr, "reader", source_reader)
+    grant_test_relation(bridge.integration_ptr, "viewer", source_reader)
     native_child = Page.objects.create_in(
         bridge.vault, title="Native child", parent=database_page, kind=Page.PageKind.FOLDER,
     )

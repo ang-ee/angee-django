@@ -30,8 +30,6 @@ from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from django.apps import apps
 from django.conf import settings
-from django.contrib.contenttypes.fields import GenericForeignKey
-from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
 from django.db import connection, models, transaction
 from django.db.models.expressions import RawSQL
@@ -49,6 +47,7 @@ from angee.base.models.trash import TrashQuerySet
 from angee.base.querysets import MergeableQuerySet
 from angee.integrate.models import IntegrationCreateMode
 from angee.messaging.managers import MessageQuerySet
+from angee.messaging.models import ThreadRootMixin
 from angee.posts.backends import FeedBackend, ParsedPost
 from angee.posts.managers import (
     FeedFollowManager,
@@ -242,7 +241,7 @@ class FeedFollow(AuditMixin, HistoryMixin, AngeeDataModel, concrete=True):
         return f"{self.handle_id} → {self.feed_id}"
 
 
-class PostMetrics(AuditMixin, AngeeDataModel, concrete=True):
+class PostMetrics(ThreadRootMixin, AuditMixin, AngeeDataModel, concrete=True):
     """Rolled-up public engagement counts for one message (the platform snapshot).
 
     Flat one-to-one, not MTI — the counter set overlaps heavily across platforms;
@@ -260,15 +259,8 @@ class PostMetrics(AuditMixin, AngeeDataModel, concrete=True):
 
     sqid_prefix = "pmx_"
 
-    root_content_type = models.ForeignKey(
-        ContentType, null=True, blank=True, default=None, db_default=None,
-        on_delete=models.PROTECT, related_name="+", editable=False,
-    )
-    root_object_id = models.PositiveBigIntegerField(
-        null=True, blank=True, default=None, db_default=None, editable=False,
-    )
-    root = GenericForeignKey("root_content_type", "root_object_id")
-    """Canonical record binding used by the interim permission ladder."""
+    root_message_field = "message"
+    binding_fields = ("message",)
 
     message = models.OneToOneField(
         "messaging.Message",

@@ -17,6 +17,7 @@ from angee.messaging.testing.fixtures import part_tree as part_tree
 
 File = apps.get_model("storage", "File")
 Message = apps.get_model("messaging", "Message")
+Thread = apps.get_model("messaging", "Thread")
 Part = apps.get_model("messaging", "Part")
 Fragment = apps.get_model("messaging", "Fragment")
 
@@ -27,7 +28,7 @@ def test_part_navigation_and_mime_predicates(part_tree: tuple[Message, dict[str,
 
     message, parts = part_tree
     if prefetched:
-        with system_context(reason="messaging part tree prefetch"):
+        with system_context(reason="fixtures.load"):
             message = Message._base_manager.prefetch_related(
                 Prefetch("parts", queryset=Part._base_manager.select_related("fragment").order_by("-pk"))
             ).get(pk=message.pk)
@@ -108,8 +109,8 @@ def test_part_queries_never_follow_cross_message_parent_edges(
     """Malformed foreign parents cannot admit rows from another message."""
 
     message, parts = part_tree
-    with system_context(reason="messaging cross-message part setup"), mute_changes():
-        other = Message.objects.create(platform="email")
+    with system_context(reason="fixtures.load"), mute_changes():
+        other = Message.objects.create(platform="email", thread=Thread.objects.create())
         foreign = Part.objects.create(message=other, parent=parts["plain"], type="text/plain")
         Part.objects.filter(pk=parts["mixed"].pk).update(parent_id=foreign.pk)
     assert Part.objects.ancestors_for_message(message, parts["plain"].pk) == [parts["alternative"], parts["mixed"]]
@@ -130,8 +131,8 @@ def test_part_ties_cycles_and_orphan_components_have_deterministic_order(db: Non
     """Sibling primary keys break ties, and rootless cycles remain finite and visible."""
 
     del db
-    with system_context(reason="messaging cyclic part setup"), mute_changes():
-        message = Message.objects.create(platform="email")
+    with system_context(reason="fixtures.load"), mute_changes():
+        message = Message.objects.create(thread=Thread.objects.create(), platform="email")
         root = Part.objects.create(message=message, position=9)
         left = Part.objects.create(message=message, parent=root, position=0)
         right = Part.objects.create(message=message, parent=root, position=0)
@@ -168,8 +169,8 @@ def test_loaded_tree_answers_each_parent_inside_the_message_without_a_statement(
     """A loaded tree links each part to its parent row; a foreign parent stays unlinked."""
 
     message, parts = part_tree
-    with system_context(reason="messaging part parent setup"), mute_changes():
-        other = Message.objects.create(platform="email")
+    with system_context(reason="fixtures.load"), mute_changes():
+        other = Message.objects.create(platform="email", thread=Thread.objects.create())
         foreign = Part.objects.create(message=other, type="text/plain")
         Part.objects.filter(pk=parts["delivery"].pk).update(parent_id=foreign.pk)
         if prefetched:
@@ -192,8 +193,8 @@ def test_empty_message_and_missing_parent_in_native_prefetch(db: None) -> None:
     """Empty forests and incomplete native prefetches do not invent ancestors."""
 
     del db
-    with system_context(reason="messaging incomplete part setup"), mute_changes():
-        message = Message.objects.create(platform="email")
+    with system_context(reason="fixtures.load"), mute_changes():
+        message = Message.objects.create(thread=Thread.objects.create(), platform="email")
         assert Part.objects.reading_order_for_message(message) == []
         assert Part.objects.children_for_message(message, None) == []
         assert Part.objects.ancestors_for_message(message, 1) == []
@@ -218,7 +219,7 @@ def test_part_database_load_eagerly_fetches_content_without_creating_a_cache(
     """Fragments and file MIME rows use the same one query as the tree load."""
 
     message, parts = part_tree
-    with system_context(reason="messaging part file setup"), mute_changes():
+    with system_context(reason="fixtures.load"), mute_changes():
         _storage_drive(tmp_path, owner=None)
         file, _created = File.objects.ingest_bytes(b"Attached text", filename="note.txt")
         Part.objects.filter(pk=parts["attachment"].pk).update(file_id=file.pk)
@@ -246,7 +247,7 @@ def test_prefetched_tree_reloads_incomplete_fields_and_content(
     """Only complete rows and content caches can bypass the joined read."""
 
     message, parts = part_tree
-    with system_context(reason="messaging cached content setup"), mute_changes():
+    with system_context(reason="fixtures.load"), mute_changes():
         _storage_drive(tmp_path, owner=None)
         file, _created = File.objects.ingest_bytes(b"Attached text", filename="note.txt")
         Part.objects.filter(pk=parts["attachment"].pk).update(file_id=file.pk)
@@ -275,7 +276,7 @@ def test_attach_file_appends_one_part_per_file_and_returns_it_again(
     """A replayed attachment returns the existing part instead of adding a second one."""
 
     message, parts = part_tree
-    with system_context(reason="messaging attach file"), mute_changes():
+    with system_context(reason="fixtures.load"), mute_changes():
         _storage_drive(tmp_path, owner=None)
         file, _created = File.objects.ingest_bytes(b"Attached text", filename="note.txt")
         attached = Part.objects.attach_file(message, file)
@@ -294,8 +295,8 @@ def test_attach_file_appends_one_part_per_file_and_returns_it_again(
 
 def test_body_text_parts_add_quoted_text_in_reading_order_only_on_request(db: None) -> None:
     del db
-    with system_context(reason="test.messaging.quoted_body_text"), mute_changes():
-        message = Message.objects.create()
+    with system_context(reason="fixtures.load"), mute_changes():
+        message = Message.objects.create(thread=Thread.objects.create(), )
         root = Part.objects.create(message=message, type="multipart/mixed")
         parts = [
             Part.objects.create(
@@ -315,9 +316,9 @@ def test_body_text_parts_add_quoted_text_in_reading_order_only_on_request(db: No
 
 
 def test_plain_body_expression_matches_message_reader_across_orphans_cycles_and_roles(db):
-    with system_context(reason="test.messaging.body_projection"), mute_changes():
-        message = Message.objects.create()
-        other = Message.objects.create()
+    with system_context(reason="fixtures.load"), mute_changes():
+        message = Message.objects.create(thread=Thread.objects.create(), )
+        other = Message.objects.create(thread=Thread.objects.create(), )
         foreign = Part.objects.create(message=other)
         root = Part.objects.create(message=message, type="multipart/mixed", position=5)
         first = Part.objects.create(message=message, parent=root, fragment=Fragment.objects.upsert(text="First"))

@@ -1293,11 +1293,11 @@ the row carries a statement (`carries_statements()`). Known debt: the first sour
 assertion on such a row applies over its local values even from a plain stream,
 which contradicts "a plain stream ranks below people" for these rows; the owner-level
 cure is to seed PERSON stances from the row's history attribution when its first
-non-authoritative assertion arrives. A subject whose `write` other rows inherit names
-a narrower `statement_write_permission` (projects' `write_statements`), so admission
-lends a source nothing those rows reach (see [projects](../../src/angee/projects/README.md));
-`statement_source` stays out of every permission another row inherits, a record task's
-`*_as_subject` arms included.
+non-authoritative assertion arrives. A subject may name a narrower closed-ladder
+`statement_write_permission` for person assertions. Machine sources assert through
+named system work; the writer owns record/link admission and the source remains
+attribution. A delegated person assertion still needs that person's permission
+([`StatementsMixin.require_statement_write`](../../src/angee/provenance/statements.py)).
 Confirm or dismiss stay explicit.
 Consumers contribute domain aspects through the descriptor's abstract donors: the
 subject source's own declaration finalizes the one statement table (bases, prefix,

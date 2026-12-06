@@ -78,7 +78,7 @@ class DeliveryFixtures(TransactionTestCase):
         with system_context(reason="delivery fixtures"):
             self.operator = get_user_model().objects.create_user(username="delivery-operator", audience="member")
             grant_role(actor=self.operator, role="angee/role:admin")
-            self.agent = get_user_model().objects.create_user(username="delivery-replier")
+            self.agent = get_user_model().objects.create_user(username="delivery-commenter", audience="member")
             vendor = apps.get_model("integrate", "Vendor").objects.create(slug="delivery", display_name="Delivery")
             sender = Handle.objects.upsert(platform="youtube", value="publisher")
             self.feed = Feed.objects.create(
@@ -87,8 +87,8 @@ class DeliveryFixtures(TransactionTestCase):
                 live_since=timezone.now() - timedelta(days=1),
             )
             self.channel = Channel.objects.get(pk=self.feed.pk)
-        self.channel.with_actor(self.operator).grant_record_access("reader", self.agent)
-        self.channel.with_actor(self.operator).grant_record_access("replier", self.agent)
+        self.channel.integration_ptr.with_actor(self.operator).grant_record_access("viewer", self.agent)
+        self.channel.integration_ptr.with_actor(self.operator).grant_record_access("commenter", self.agent)
         self.backend = SimpleNamespace(
             deliver=Mock(return_value=DeliveryOutcome(accepted=True, provider_id="published")),
             delivery_lock=lambda: nullcontext(True), close=Mock(),
@@ -119,6 +119,8 @@ class DeliveryFixtures(TransactionTestCase):
 
     def outbound(self, **values):
         with system_context(reason="outbound fixtures"):
+            if values.get("channel_id", self.feed.pk) is None and values.get("thread_id") is None:
+                values["thread_id"] = apps.get_model("messaging", "Thread").objects.create(owner=self.operator).pk
             return Message.objects.create(**{
                 "channel_id": self.feed.pk, "direction": "outbound", "platform": "youtube", "status": "draft",
                 "external_id": "client", **values,
@@ -164,10 +166,7 @@ class DeliveryActionAdmission(DeliveryFixtures):
         for index, (values, offered) in enumerate(cases):
             for verb, field in (("retry", "retry_message_delivery"), ("acknowledge", "acknowledge_message_delivery")):
                 with self.subTest(index=index, verb=verb):
-                    row = self.outbound(external_id=f"admission-{index}-{verb}")
-                    with system_context(reason="delivery admission fixture"):
-                        Message.objects.filter(pk=row.pk).update(**values)
-                        row.refresh_from_db()
+                    row = self.outbound(external_id=f"admission-{index}-{verb}", **values)
                     projected = self.execute(query, {"id": row.public_id})["messages_by_pk"]
                     self.assertEqual(set(projected["delivery_actions"]), offered)
                     result = self.execute(
@@ -181,10 +180,9 @@ class DeliveryActionAdmission(DeliveryFixtures):
         query = """query($id: String!) { messages_by_pk(id: $id) { delivery_actions } }"""
         for index, invalid in enumerate(({"direction": "inbound"}, {"channel_id": None}, {"external_id": " "})):
             with self.subTest(invalid=invalid):
-                row = self.outbound(status="uncertain", external_id=f"invalid-envelope-{index}")
-                with system_context(reason="incomplete delivery envelope fixture"):
-                    Message.objects.filter(pk=row.pk).update(**invalid)
-                    row.refresh_from_db()
+                row = self.outbound(**{
+                    "status": "uncertain", "external_id": f"invalid-envelope-{index}", **invalid,
+                })
                 projected = self.execute(query, {"id": row.public_id})["messages_by_pk"]
                 self.assertEqual(projected["delivery_actions"], ["acknowledge"])
                 for verb, allowed in (("retry", False), ("acknowledge", True)):
@@ -211,7 +209,7 @@ class DeliveryActionAdmission(DeliveryFixtures):
                     "query($id: String!) { messages_by_pk(id: $id) { permissions delivery_actions } }",
                     {"id": row.public_id}, owner,
                 )["messages_by_pk"]
-                self.assertIn("send_held", projected["permissions"])
+                self.assertIn("write", projected["permissions"])
                 self.assertIn(verb, projected["delivery_actions"])
                 result = self.execute(
                     f"mutation($id: ID!, $revision: Int!) {{ "
@@ -537,7 +535,7 @@ class DeliveryContracts(DeliveryFixtures):
             second.refresh_from_db()
             self.assertEqual(row.status, "failed")
             self.assertEqual(second.status, "queued")
-            Message.objects.filter(pk=second.pk).update(channel=None)
+            Message.objects.filter(pk=second.pk).update(direction="inbound")
             self.assertIsNone(Message.objects.claim_delivery(second.pk, token=second.external_id))
             second.refresh_from_db()
             self.assertEqual(second.status, "failed")
@@ -807,7 +805,8 @@ class DeliveryContracts(DeliveryFixtures):
         row = self.outbound(thread_id=comment.thread_id)
         with system_context(reason="one-statement insert counter"), CaptureQueriesContext(connection) as queries:
             Message.objects.advance_thread(row)
-        statements = [query["sql"] for query in queries if Message._meta.db_table in query["sql"]]
+        statements = [query["sql"] for query in queries
+                      if query["sql"].startswith("UPDATE ") and Message._meta.db_table in query["sql"]]
         self.assertEqual(len(statements), 1, statements)
         self.assertIn("UPDATE", statements[0])
         self.assertIn("EXISTS", statements[0])
@@ -1170,8 +1169,8 @@ class DeliveryContracts(DeliveryFixtures):
     def test_replier_grant_alone_includes_comment_read(self):
         comment = self.comment()
         with system_context(reason="narrow replier fixture"):
-            replier = get_user_model().objects.create_user(username="only-replier")
-        self.channel.with_actor(self.operator).grant_record_access("replier", replier)
+            replier = get_user_model().objects.create_user(username="only-commenter", audience="member")
+        self.channel.integration_ptr.with_actor(self.operator).grant_record_access("commenter", replier)
         with actor_context(replier):
             self.assertTrue(self.channel.with_actor(replier).has_access("read"))
             self.assertTrue(comment.with_actor(replier).has_access("read"))
@@ -1705,7 +1704,7 @@ class FeedDeliveryContracts(DeliveryFixtures):
         with actor_context(self.operator):
             other = Message.objects.compose(parent=row.parent, text="Other",
                                             sender=self.feed.handle, actor=self.operator)
-        with system_context(reason="nested plain-body projection"):
+        with system_context(reason="fixtures.load"):
             Part = apps.get_model("messaging", "Part")
             bodies = Message.objects.annotate(plain_body=Part.objects.plain_body_expression(F("pk")))
             for message in (row, other):

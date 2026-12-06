@@ -50,7 +50,7 @@ def test_the_people_vault_is_provisioned_once_unowned_and_administered_by_platfo
 
     admin, outsider = create_platform_admin("people-vault-admin"), create_user("people-vault-outsider")
     assert Vault.objects.with_actor(admin).filter(pk=vault.pk).exists()
-    assert vault.as_user(admin).has_access("share") and vault.as_user(admin).has_access("transfer")
+    assert vault.as_user(admin).has_access("share") and vault.as_user(admin).has_access("manage")
     assert not Vault.objects.with_actor(outsider).filter(pk=vault.pk).exists()
 
 
@@ -70,7 +70,7 @@ def test_a_vault_viewer_reads_a_persons_folder_and_note_and_a_reader_of_the_pers
         party = Party.objects.get(pk=person.pk)
     _grant(vault, "viewer", viewer)
     _grant(vault, "editor", editor)
-    _grant(party, "identity_reader", person_reader)
+    _grant(party, "viewer", person_reader)
 
     assert Person.objects.with_actor(person_reader).filter(pk=person.pk).exists()
     for actor, readable in ((viewer, True), (editor, True), (person_reader, False), (owner, False)):
@@ -93,10 +93,11 @@ def test_a_persons_folder_is_made_once_and_found_after_by_a_person_or_an_import(
     person = _person(owner)
     _grant(vault, "editor", editor)
 
-    # Writing the vault is not writing the person: the binding needs both, so nothing is made.
-    with actor_context(editor), pytest.raises(PermissionDenied):
-        RecordBinding.objects.party_folder(person, vault=vault, title="Ada Example (folder)")
-    assert _folders(person) == []
+    # A binding follows its vault, and does not lend access to the person.
+    with actor_context(editor):
+        folder = RecordBinding.objects.party_folder(person, vault=vault, title="Ada Example (folder)")
+        assert not Party.objects.filter(pk=person.pk).exists()
+    assert _folders(person) == [folder.pk]
 
     _grant(vault, "editor", owner)
     with actor_context(owner):

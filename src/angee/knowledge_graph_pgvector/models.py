@@ -193,6 +193,7 @@ class PartySearchSource(IndexState, OptInSearchSelection, SearchSourceMixin, Com
 class Passage(RecordRefMixin, AngeeDataModel, concrete=True):
     """Offsets into a canonical source revision. Unchanged evidence retains its ID."""
 
+    accepts_any_record_target = True
     sqid_prefix = "psg_"
     on_target_delete = models.CASCADE
     merge_policy = MergePolicy.KEEP

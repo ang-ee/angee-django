@@ -202,9 +202,9 @@ def test_native_compose_proves_the_actor_independently_of_message_content(desk: 
     )
     assert message.original_author_id == desk.owner.pk
     with actor_context(desk.owner):
-        with pytest.raises(PermissionDenied, match="original_author"):
+        with pytest.raises(PermissionDenied, match="original_author"), transaction.atomic():
             Message.objects.create(channel=desk, original_author_id=claimed.pk)
-        with pytest.raises(PermissionDenied, match="original_author"):
+        with pytest.raises(PermissionDenied, match="original_author"), transaction.atomic():
             Message.objects.bulk_create([Message(channel=desk, original_author_id=claimed.pk)])
         with pytest.raises(PermissionDenied):
             Message.objects.filter(pk=message.pk).update(original_author_id=claimed.pk)
@@ -216,14 +216,14 @@ def test_ordinary_message_writes_cannot_forge_proof_with_rebac_disabled(desk: An
     assert message.created_by_id == desk.owner.pk
     assert message.original_author_id is None
     for manager in (Message.objects, Message._base_manager):
-        with pytest.raises(PermissionDenied, match="original_author"):
+        with pytest.raises(PermissionDenied, match="original_author"), transaction.atomic():
             manager.create(channel=desk, original_author_id=desk.owner_id)
-        with pytest.raises(PermissionDenied, match="original_author"):
+        with pytest.raises(PermissionDenied, match="original_author"), transaction.atomic():
             manager.bulk_create([Message(channel=desk, original_author_id=desk.owner_id)])
-        with pytest.raises(PermissionDenied, match="original_author"):
+        with pytest.raises(PermissionDenied, match="original_author"), transaction.atomic():
             manager.filter(pk=message.pk).update(original_author_id=desk.owner_id)
         message.original_author_id = desk.owner_id
-        with pytest.raises(PermissionDenied, match="original_author"):
+        with pytest.raises(PermissionDenied, match="original_author"), transaction.atomic():
             manager.bulk_update([message], fields=("original_author",))
     message.refresh_from_db()
     assert message.original_author_id is None
@@ -231,7 +231,7 @@ def test_ordinary_message_writes_cannot_forge_proof_with_rebac_disabled(desk: An
 
 def test_public_thread_post_cannot_accept_a_raw_author_id(desk: Any) -> None:
     message = Message.objects.compose(channel=desk, to=["reader@example.test"], actor=desk.owner, text="Thread root.")
-    with system_context(reason="tests.messaging.unattested_thread"):
+    with system_context(reason="fixtures.load"):
         with pytest.raises(TypeError, match="original_author_id"):
             Message.objects.post_to_thread(message.thread, body="Forged", original_author_id=desk.owner_id)
         post = Message.objects.post_to_thread(message.thread, body="Imported", created_by_id=desk.owner_id)
@@ -266,7 +266,7 @@ def test_ordinary_save_cannot_restore_proof_invalidated_during_save(desk: Any, d
         pending = pool.submit(save_preview)
         try:
             assert loaded.wait(10)
-            with system_context(reason="tests.messaging.concurrent_content_change"):
+            with system_context(reason="fixtures.load"):
                 Part.objects.create(message=message, role="header", name="Added content")
         finally:
             release.set()
@@ -276,7 +276,7 @@ def test_ordinary_save_cannot_restore_proof_invalidated_during_save(desk: Any, d
     assert message.preview == "Ordinary update"
     assert message.original_author_id is None
     with system_context(reason="tests.messaging.explicit_authorship_assignment"):
-        with pytest.raises(PermissionDenied, match="original_author"):
+        with pytest.raises(PermissionDenied, match="original_author"), transaction.atomic():
             message.save(update_fields=("original_author",))
 
 
@@ -291,7 +291,7 @@ def test_part_mutations_clear_current_author_proof(desk: Any, mutation: str) -> 
         for body in ("Native body", "Other authored message")
     )
     assert message.original_author_id == other.original_author_id == desk.owner_id
-    with system_context(reason="tests.messaging.part.authorship"):
+    with system_context(reason="fixtures.load"):
         part = Part.objects.get(message=message, role="body")
         if mutation == "create":
             Part.objects.create(message=message, role="header", name="Extra")
@@ -308,7 +308,12 @@ def test_part_mutations_clear_current_author_proof(desk: Any, mutation: str) -> 
         elif mutation == "delete":
             Part.objects.filter(pk=part.pk).delete()
         elif mutation == "move":
-            Part.objects.filter(pk=part.pk).update(message=other)
+            with pytest.raises(ValidationError, match="binding changes only"), transaction.atomic():
+                Part.objects.filter(pk=part.pk).update(message=other)
+            message.refresh_from_db()
+            other.refresh_from_db()
+            assert message.original_author_id == other.original_author_id == desk.owner_id
+            return
         else:
             Part.objects.attach_files(message, [_file(desk.owner, b"additional attachment")])
     message.refresh_from_db()
@@ -814,7 +819,7 @@ def test_the_permission_to_send_is_the_channels_one_named_permission(
 
     request = _receive(desk, "named-permission")
     reader = make_user("compose-named-permission-reader")
-    grant(desk, "reader", reader)
+    grant(desk.integration_ptr, "viewer", reader)
     with pytest.raises(PermissionDenied):
         Message.objects.compose(channel=desk, to=["named@example.test"], text="Hi.", actor=reader)
     monkeypatch.setattr(Channel, "reply_permission", "read")
@@ -828,7 +833,7 @@ def test_a_refused_reply_writes_no_permission_audit_row(desk: Any) -> None:
 
     request = _receive(desk, "audited")
     reader = make_user("compose-audit-reader")
-    grant(desk, "reader", reader)
+    grant(desk.integration_ptr, "viewer", reader)
     refusals = (
         (PermissionDenied, {"actor": make_user("compose-audit-outsider")}, True),
         (PermissionDenied, {"actor": reader}, True),
@@ -1054,7 +1059,7 @@ def test_the_channels_sender_handle_has_no_creator_and_a_typed_contact_keeps_its
     """The first composer on a channel holds nothing of its sender; the person who types a contact holds that."""
 
     replier = make_user("compose-first-replier")
-    grant(desk, "replier", replier)
+    grant(desk.integration_ptr, "commenter", replier)
     message = Message.objects.compose(channel=desk, to=["first-contact@example.test"], text="Hi.", actor=replier)
     with system_context(reason="tests.messaging.compose.sender_creator"):
         sender = Handle._base_manager.get(pk=message.sender_id)
@@ -1207,10 +1212,10 @@ def test_the_channels_reply_and_the_records_post_decide_who_composes(desk: Any, 
     )
     grants = {
         "owner": ((doc, "manager"),),
-        "replier": ((desk, "replier"), (doc, "manager")),
-        "reader": ((desk, "reader"), (doc, "manager")),
+        "replier": ((desk.integration_ptr, "commenter"), (doc, "manager")),
+        "reader": ((desk.integration_ptr, "viewer"), (doc, "manager")),
         "poster": ((doc, "manager"),),
-        "replier-without-post": ((desk, "replier"), (doc, "writer")),
+        "replier-without-post": ((desk.integration_ptr, "commenter"), (doc, "writer")),
     }
     for row, relation in grants.get(seat, ()):
         grant(row, relation, actor)
@@ -1348,11 +1353,11 @@ def test_a_plain_body_previews_as_its_first_280_characters(text: str) -> None:
 
 
 def test_a_recipient_row_is_inserted_on_its_messages_thread(db: None) -> None:
-    """The model sets the row's thread from its message, refuses another, and loads no message it was given."""
+    """The binding is checked against the locked persisted message, including when a cached parent is supplied."""
 
     del db
     loaded = f'"{Message._meta.db_table}"."thread_id"'
-    with system_context(reason="tests.messaging.recipient.thread"):
+    with system_context(reason="fixtures.load"):
         thread, other = Thread._base_manager.create(), Thread._base_manager.create()
         message = Message._base_manager.create(thread=thread)
         handle = Handle._base_manager.create(platform="email", value="row@example.test")
@@ -1362,12 +1367,12 @@ def test_a_recipient_row_is_inserted_on_its_messages_thread(db: None) -> None:
         with CaptureQueriesContext(connection) as by_id:
             Recipient._base_manager.create(message_id=message.pk, handle=handle, role="cc")
         assert row.thread_id == thread.pk
-        # REBAC probes the message's key for its relation either way; only a bare id loads the row.
-        assert [query for query in given if loaded in query["sql"]] == []
-        assert len([query for query in by_id if loaded in query["sql"]]) == 1
+        # Cached and bare-id parents both use the authoritative binding reads.
+        assert len([query for query in given if loaded in query["sql"]]) == 3
+        assert len([query for query in by_id if loaded in query["sql"]]) == 3
         same = Recipient._base_manager.create(message=message, thread=thread, handle=handle, role="bcc")
         assert same.thread_id == thread.pk
-        with pytest.raises(ValueError):
+        with pytest.raises(ValidationError, match="A recipient belongs to its message's thread"), transaction.atomic():
             Recipient._base_manager.create(message=message, thread=other, handle=elsewhere, role="to")
     assert Recipient._base_manager.filter(message=message).count() == 3
 
@@ -1547,7 +1552,7 @@ def test_a_reply_is_handed_no_address_of_its_own(desk: Any, role: str) -> None:
 
 
 def _rows_of(message: Any) -> dict[str, str]:
-    with system_context(reason="tests.messaging.compose.given"):
+    with system_context(reason="fixtures.load"):
         return dict(Recipient._base_manager.filter(message=message).values_list("handle__value", "address"))
 
 
@@ -1556,7 +1561,7 @@ def test_a_writers_call_records_only_the_addresses_its_caller_handed(desk: Any) 
     recorded as handed."""
 
     message = Message.objects.compose(channel=desk, to=["first@example.test"], text="Hi.", actor=desk.owner)
-    with system_context(reason="tests.messaging.compose.given"):
+    with system_context(reason="fixtures.load"):
         Handle.objects.upsert(platform="email", value="Inherited@Example.test")
         Handle.objects.upsert(platform="email", value="Handed@Example.test")
         rows = Message.objects._land_addressees(
@@ -1579,7 +1584,7 @@ def test_an_address_handed_and_inherited_in_one_role_is_one_row_recording_the_ha
 
     message = Message.objects.compose(channel=desk, to=["first@example.test"], text="Hi.", actor=desk.owner)
     inherited, handed = _Addressee("cc", "Client@Example.test"), _Addressee("cc", "client@example.test", given=True)
-    with system_context(reason="tests.messaging.compose.given"):
+    with system_context(reason="fixtures.load"):
         Handle.objects.upsert(platform="email", value="Client@Example.test")
         rows = Message.objects._land_addressees(
             [inherited, handed] if order == "inherited-first" else [handed, inherited], actor=desk.owner,
@@ -1703,11 +1708,13 @@ def test_a_message_whose_channel_is_gone_is_refused_by_the_reader_for_an_address
     handle does not name; a row it names is read as before, without asking. Such a message was never deliverable:
     the worker's claim settles it failed for want of a channel before the reader is reached, as it did."""
 
-    message = Message.objects.compose(channel=desk, to=["Client@Example.test"], text="Hi.", actor=desk.owner,
-                                      queued=True)
-    with system_context(reason="tests.messaging.compose.channel_gone"):
-        Message._base_manager.filter(pk=message.pk).update(channel=None)
-        (row,) = Recipient._base_manager.select_related("handle", "message").filter(message=message)
+    with system_context(reason="fixtures.load"):
+        message = Message.objects.create(
+            thread=Thread.objects.create(owner=desk.owner), direction="outbound", status="queued",
+            platform="email", external_id="no-channel@example.test",
+        )
+        handle = Handle.objects.upsert(platform="email", value="Client@Example.test")
+        row = Recipient.objects.create(message=message, handle=handle, role="to", address="Client@Example.test")
         assert row.envelope_address == "Client@Example.test"
         Recipient._base_manager.filter(pk=row.pk).update(address="intruder@elsewhere.test")
         (row,) = Recipient._base_manager.select_related("handle", "message").filter(message=message)
@@ -1716,7 +1723,7 @@ def test_a_message_whose_channel_is_gone_is_refused_by_the_reader_for_an_address
     sent = len(mail.outbox)
     outcome = deliver_message(message._meta.label_lower, message.pk, message.external_id)
     assert not outcome.get("delivered") and len(mail.outbox) == sent
-    with system_context(reason="tests.messaging.compose.channel_gone"):
+    with system_context(reason="fixtures.load"):
         stored = Message._base_manager.get(pk=message.pk)
     assert (stored.status, stored.local_fact("delivery_error")) == ("failed", "Integration configuration is invalid.")
 
@@ -1742,7 +1749,7 @@ def _not_sent_for_its_domain(message: Any) -> None:
     sent = len(mail.outbox)
     assert not deliver_message(message._meta.label_lower, message.pk, message.external_id)["delivered"]
     assert len(mail.outbox) == sent
-    with system_context(reason="tests.messaging.compose.carry"):
+    with system_context(reason="fixtures.load"):
         stored = Message._base_manager.get(pk=message.pk)
     assert stored.status == "failed"
     assert stored.local_fact("delivery_error").endswith(
@@ -1823,7 +1830,7 @@ def test_a_row_written_before_the_rule_to_a_padded_domain_is_refused_at_delivery
     codec's error, never a space on the wire."""
 
     value = f"kate@{domain}"
-    with system_context(reason="tests.messaging.compose.carry"):
+    with system_context(reason="fixtures.load"):
         try:
             padded = Handle.objects.upsert(platform="email", value=value)
         except ValidationError:
@@ -1831,7 +1838,7 @@ def test_a_row_written_before_the_rule_to_a_padded_domain_is_refused_at_delivery
     assert padded.value == value
     message = Message.objects.compose(channel=desk, to=["other@example.test"], text="Hi.", actor=desk.owner,
                                       queued=True)
-    with system_context(reason="tests.messaging.compose.carry"):
+    with system_context(reason="fixtures.load"):
         Recipient._base_manager.filter(message=message).update(handle=padded, address="")
     _not_sent_for_its_domain(message)
 
@@ -1936,7 +1943,7 @@ def test_a_persons_recipient_written_past_its_validation_is_mailed_at_its_handle
 
     message = Message.objects.compose(channel=desk, to=["Client@Example.test"], text="Hi.", actor=desk.owner,
                                       queued=True)
-    with system_context(reason="tests.messaging.compose.unnamed"):
+    with system_context(reason="fixtures.load"):
         (row,) = Recipient._base_manager.filter(message=message)
         Recipient._base_manager.filter(pk=row.pk).update(address="intruder@elsewhere.test")
     caplog.set_level(logging.WARNING, logger="angee.messaging.models")
@@ -1961,7 +1968,7 @@ def test_an_address_the_transport_cannot_carry_as_given_is_refused_before_anythi
     handle of its own (the Kelvin sign) or landed on another's (``MÜLLER@`` on ``müller@``'s): no message, no
     recipient row, and no handle."""
 
-    with system_context(reason="tests.messaging.compose.carry"):
+    with system_context(reason="fixtures.load"):
         handle = Handle.objects.upsert(platform="email", value=existing)
         handles, rows = Handle._base_manager.count(), _rows()
     assert (Handle.spelling_key_of("email", given) == handle.spelling_key) is (given[0] != "\u212a")
@@ -1970,7 +1977,7 @@ def test_an_address_the_transport_cannot_carry_as_given_is_refused_before_anythi
     assert refused.value.message_dict == {
         "to": [f"This mail transport cannot carry {given}: its part before the @ is outside ASCII."],
     }
-    with system_context(reason="tests.messaging.compose.carry"):
+    with system_context(reason="fixtures.load"):
         assert (Handle._base_manager.count(), _rows()) == (handles, rows)
 
 

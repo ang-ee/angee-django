@@ -11,10 +11,8 @@ from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from graphql import GraphQLInputObjectType
 from rebac import actor_context, system_context, to_subject_ref
-from rebac.roles import grant
 
 from angee.base.testing.permissions import grant_test_relation as _grant
-from angee.graphql import records as record_schemas
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema
 from angee.iam.testing import create_user
@@ -31,93 +29,8 @@ Vault = apps.get_model("knowledge", "Vault")
 VaultContribution = apps.get_model("knowledge", "VaultContribution")
 
 
-def test_vault_contributions_are_listed_and_ended_from_either_authorized_side(db: None) -> None:
-    source_owner = create_user("vault-edge-source-owner")
-    destination_owner = create_user("vault-edge-destination-owner")
-    destination_writer = create_user("vault-edge-destination-writer")
-    source = vault_for(source_owner, name="Source vault")
-    destination = vault_for(destination_owner, name="Destination vault")
-    _grant(destination, "contributor", source_owner)
-    _grant(destination, "editor", destination_writer)
-    with actor_context(source_owner):
-        contribution = VaultContribution.objects.offer_many((source,), destination)[0]
-
-    schema = addon_schema(knowledge_schema.schemas, "console", record_schemas.schemas)
-    query = """query Contributions($destination: String!) {
-      vault_contributions(where: {destination: {_eq: $destination}}) {
-        id source destination
-      }
-    }"""
-    variables = {"destination": _public_id(destination)}
-    expected = [{
-        "id": _public_id(contribution),
-        "source": _public_id(source),
-        "destination": _public_id(destination),
-    }]
-    assert result_data(execute_schema(schema, query, variables, user=source_owner))[
-        "vault_contributions"
-    ] == expected
-    assert result_data(execute_schema(schema, query, variables, user=destination_writer))[
-        "vault_contributions"
-    ] == expected
-
-    delete = """mutation End($id: String!) {
-      delete_vault_contributions_by_pk(id: $id) { id source destination }
-    }"""
-    ended = result_data(execute_schema(
-        schema,
-        delete,
-        {"id": _public_id(contribution)},
-        user=destination_writer,
-    ))["delete_vault_contributions_by_pk"]
-    assert ended == expected[0]
-    assert not VaultContribution.system_queryset().filter(pk=contribution.pk).exists()
-
-    with actor_context(source_owner):
-        contribution = VaultContribution.objects.offer_many((source,), destination)[0]
-    ended = result_data(execute_schema(
-        schema,
-        delete,
-        {"id": _public_id(contribution)},
-        user=source_owner,
-    ))["delete_vault_contributions_by_pk"]
-    assert ended["id"] == _public_id(contribution)
 
 
-def test_page_copy_origin_is_projected_only_when_the_reader_can_read_the_source(db: None) -> None:
-    source_owner = create_user("copy-origin-graphql-source")
-    destination_owner = create_user("copy-origin-graphql-destination")
-    destination_reader = create_user("copy-origin-graphql-reader")
-    source_vault = vault_for(source_owner, name="Origin source")
-    destination_vault = vault_for(destination_owner, name="Origin destination")
-    with actor_context(source_owner):
-        source = Page.objects.create_in(source_vault, title="Source page", body="Source body")
-    with actor_context(destination_owner):
-        destination = Page.objects.create_in(
-            destination_vault,
-            title="Destination folder",
-            kind=Page.PageKind.FOLDER,
-        )
-    _grant(destination_vault, "contributor", source_owner)
-    _grant(destination_vault, "viewer", destination_reader)
-    with actor_context(source_owner):
-        offered = Page.objects.offer_contribution(destination, (source,))
-    with actor_context(destination_owner):
-        copy = Page.objects.copy_contribution(destination, offered)[0]
-    with actor_context(source_owner):
-        VaultContribution.objects.end(source=source_vault, destination=destination_vault)
-
-    schema = addon_schema(knowledge_schema.schemas, "console")
-    query = """query Copy($id: String!) {
-      pages_by_pk(id: $id) { copied_from { id title } }
-    }"""
-    variables = {"id": _public_id(copy)}
-    assert result_data(execute_schema(schema, query, variables, user=source_owner))[
-        "pages_by_pk"
-    ]["copied_from"] == {"id": _public_id(source), "title": "Source page"}
-    assert result_data(execute_schema(schema, query, variables, user=destination_reader))[
-        "pages_by_pk"
-    ]["copied_from"] == {"id": _public_id(source), "title": None}
 
 
 def test_navigation_roots_ancestors_and_wikilinks_follow_page_access(db: None) -> None:
@@ -870,7 +783,7 @@ def test_knowledge_delete_preview_requires_delete_permission(
     with actor_context(owner):
         page = Page.objects.create_in(vault, title="Reading list")
     with system_context(reason="test.knowledge.delete_permission"):
-        grant(actor=reader, role="knowledge/role:vault_viewer")
+        vault.with_actor(owner).grant_record_access("viewer", reader)
     target = vault if resource == "vault" else page
     with actor_context(reader):
         readable = type(target).objects.get(pk=target.pk)

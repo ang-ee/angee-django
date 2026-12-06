@@ -255,7 +255,7 @@ def test_an_answer_naming_a_channel_is_refused_before_anything_is_read(console: 
 def test_why_delivery_failed_is_read_by_who_may_act_on_it_and_not_by_its_author(console: Any, desk: Any) -> None:
     author, other = make_user("compose-graphql-author"), make_user("compose-graphql-replier")
     for replier in (author, other):
-        grant(desk, "replier", replier)
+        grant(desk.integration_ptr, "commenter", replier)
     composed = _compose(console, author, **_new(desk), idempotency_key="authored")
     _settle(Message._base_manager.get(sqid=composed["id"]), delivery_error="Refused.", delivery_attempts=2)
     read = {seat: _delivery(console, actor, composed["id"], desk)[0]
@@ -267,8 +267,8 @@ def test_why_delivery_failed_is_read_by_who_may_act_on_it_and_not_by_its_author(
 
 def test_whether_one_may_send_on_a_channel_is_answered_to_each_viewer(console: Any, desk: Any) -> None:
     replier, reader = make_user("compose-graphql-sender"), make_user("compose-graphql-reader")
-    grant(desk, "replier", replier)
-    grant(desk, "reader", reader)
+    grant(desk.integration_ptr, "commenter", replier)
+    grant(desk.integration_ptr, "viewer", reader)
     message = _receive(desk, "permissions")
     answers = {seat: _delivery(console, actor, message.public_id, desk)[1]["permissions"]
                for seat, actor in (("replier", replier), ("reader", reader))}
@@ -471,7 +471,7 @@ def test_the_delivery_facts_are_read_with_the_rows_of_every_list_the_composer_re
     """
 
     replier = make_user("compose-graphql-list-replier")
-    grant(desk, "replier", replier)
+    grant(desk.integration_ptr, "commenter", replier)
     conversations = {rows: _conversation(desk, rows) for rows in SIZES}
     for seat, actor in (("owner", desk.owner), ("replier", replier)):
         for name, (document, rows_of) in READS.items():
@@ -505,7 +505,8 @@ def test_whether_one_may_send_is_read_with_the_channels(console: Any, db: None) 
                 if seat == "owner":
                     make_integration(slug, model=Channel, backend_class="email", owner=viewer)
                 else:
-                    grant(make_integration(slug, model=Channel, backend_class="email"), "replier", viewer)
+                    channel = make_integration(slug, model=Channel, backend_class="email")
+                    grant(channel.integration_ptr, "commenter", viewer)
             for fields in ("id", "id permissions"):
                 read = _measured(console, "query Channels { channels { %s } }" % fields, {}, viewer)
                 assert len(read.data["channels"]) == size
@@ -516,7 +517,7 @@ def test_whether_one_may_send_is_read_with_the_channels(console: Any, db: None) 
         assert counts[1, "id"] == counts[25, "id"], (seat, counts)
 
 
-PARENT_READ_STATEMENTS = 4
+PARENT_READ_STATEMENTS = 2
 """What the resolver adds to answer a message: reading the parent under the caller's read, measured.
 
 Both sides answer a parent read fresh, so compose's loads of the parent's thread and sender count on both.

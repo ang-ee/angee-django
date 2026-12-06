@@ -1317,6 +1317,9 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
                     **({"body": mapped["body"]} if mapped["kind"] == Page.PageKind.NOTE else {}),
                 )
             else:
+                if target.parent_id != (parent.pk if parent else None):
+                    target.reparent(parent)
+                fields.pop("parent")
                 for name, value in fields.items():
                     setattr(target, name, value)
                 target.full_clean()

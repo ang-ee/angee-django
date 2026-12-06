@@ -66,7 +66,7 @@ def test_inbox_antijoin_preserves_title_projection_and_null_timestamp_ties() -> 
 def test_inbox_excludes_owned_thread_when_its_record_is_inaccessible() -> None:
     """Generic thread ownership cannot substitute for the parent record's read."""
 
-    owner = get_user_model().objects.create_user(username="inbox-structural-owner")
+    owner = get_user_model().objects.create_user(audience="member", username="inbox-structural-owner")
     with system_context(reason="test.thread.inbox.record.seed"):
         record = ChatterDoc.objects.create(title="Inaccessible record")
         # A record's creation is a history line, not a message: the chatter thread exists from its first use.

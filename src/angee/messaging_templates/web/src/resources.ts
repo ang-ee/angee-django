@@ -16,8 +16,8 @@ export const BRAND_KIT_RELATION = {
 /** The library page's route; its record route is `<name>.record`. */
 export const MESSAGE_TEMPLATES_ROUTE = "messaging_templates.message-templates";
 
-/** The Settings entry follows the template's closed read permission. */
-export const MESSAGE_TEMPLATES_PRESENCE = `${MESSAGE_TEMPLATE_MODEL}#read`;
+/** The Settings entry follows the template's closed write permission. */
+export const MESSAGE_TEMPLATES_PRESENCE = `${MESSAGE_TEMPLATE_MODEL}#write`;
 
 /**
  * The library's shipped views, on the row facts the resource filters by: the

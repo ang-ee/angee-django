@@ -1,9 +1,10 @@
-"""Source conversations attach to a record through the messaging schema's target arms."""
+"""Source conversation edges take authority from their thread; targets are references."""
 
 from typing import Any
 
 import pytest
 from django.apps import apps
+from django.contrib.contenttypes.models import ContentType
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from rebac import (
@@ -34,7 +35,7 @@ def _grant(resource: Any, relation: str, user: Any) -> None:
     write_relationships([RelationshipTuple(to_object_ref(resource), relation, to_subject_ref(user))])
 
 
-def test_source_edge_takes_write_on_the_record_and_lists_in_one_scoped_statement(sourced: dict[str, Any]) -> None:
+def test_source_edge_takes_write_on_its_thread_and_lists_for_the_record(sourced: dict[str, Any]) -> None:
     owner, reader, outsider = sourced["owner"], sourced["reader"], sourced["outsider"]
     task, thread = sourced["task"], sourced["thread"]
     assert thread.with_actor(reader).has_access("read") and not task.with_actor(reader).has_access("write")
@@ -48,9 +49,11 @@ def test_source_edge_takes_write_on_the_record_and_lists_in_one_scoped_statement
     with actor_context(reader), pytest.raises(PermissionDenied):
         ThreadAttachment.objects.unbind_source_thread(task, thread)
     _grant(thread, "editor", reader)
-    with actor_context(reader), pytest.raises(PermissionDenied):
-        # Thread write alone is not record write.
-        ThreadAttachment.objects.bind_source_thread(task, Thread.objects.create())
+    with actor_context(reader):
+        # Source edges are one-ended: a thread writer may reference the record.
+        another = Thread.objects.create()
+        assert ThreadAttachment.objects.bind_source_thread(task, another).thread_id == another.pk
+        assert ThreadAttachment.objects.unbind_source_thread(task, another) == 1
     with actor_context(reader):
         assert [row.pk for row in ThreadAttachment.objects.source_threads_for_record(task)] == [edge.pk]
         key = generic_target(task).lookups(ThreadAttachment, "target")
@@ -92,25 +95,23 @@ def test_source_edge_accepts_a_long_display_label(sourced: dict[str, Any]) -> No
     assert edge.label == "L" * limit
 
 
-def test_source_edge_refuses_undeclared_and_untyped_records(sourced: dict[str, Any]) -> None:
+def test_source_edge_accepts_typed_targets_and_refuses_untyped_records(sourced: dict[str, Any]) -> None:
     owner, thread = sourced["owner"], sourced["thread"]
     vault = vault_for(owner, name="Not attachable")
     with system_context(reason="test.source_threads.untyped"):
         ungated = TrackedRecordParent.objects.create(title="Ungated host")
     with actor_context(owner):
         assert vault.has_access("write") and thread.has_access("read")
-        with pytest.raises(PermissionDenied):
-            ThreadAttachment.objects.bind_source_thread(vault, thread)
+        assert ThreadAttachment.objects.bind_source_thread(vault, thread).pk
         with pytest.raises(ValueError, match="no resource type"):
-            ThreadAttachment.objects.bind_source_thread(ungated, thread)
+            ThreadAttachment.objects.bind_source_thread(ContentType.objects.get_for_model(Thread), thread)
     with system_context(reason="test.source_threads.system"):
-        # System capture still retains evidence on declared types; an ungated host
-        # keeps its own chatter, keyed on its own content type.
+        # A typed fixture host keeps its chatter on its canonical home.
         assert ThreadAttachment.objects.bind_source_thread(sourced["task"], thread).pk
         chatter = ungated.message_thread_attachment(create=True)
         assert (chatter.content_type.model_class(), chatter.object_id) == (TrackedRecordParent, ungated.pk)
         assert ThreadAttachment.objects.for_record(ungated).pk == chatter.pk
-        assert not ThreadAttachment.objects.filter(**generic_target(vault).lookups(ThreadAttachment, "target")).exists()
+        assert ThreadAttachment.objects.filter(**generic_target(vault).lookups(ThreadAttachment, "target")).exists()
 
 
 def test_test_contributor_declares_the_chatter_demo_record(sourced: dict[str, Any]) -> None:
@@ -121,7 +122,7 @@ def test_test_contributor_declares_the_chatter_demo_record(sourced: dict[str, An
     _grant(doc, "writer", writer)
     _grant(doc, "reader", reader)
     _grant(thread, "editor", writer)
-    _grant(thread, "reader", reader)
+    _grant(thread, "viewer", reader)
     with actor_context(writer):
         edge = ThreadAttachment.objects.bind_source_thread(doc, thread)
     with actor_context(reader):

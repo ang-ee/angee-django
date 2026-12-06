@@ -1399,6 +1399,8 @@ class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, co
     ``delete()`` moves the file to the trash; :meth:`purge` is the real delete.
     """
 
+    tag_root_field = "home"
+
     _upload_nonce: str | None = None
     binding_fields = ("drive_id", "folder_id", "owner_id")
     binding_move_reasons = ("storage.file.move", "storage.file.set_visibility", "ownership.transfer")
