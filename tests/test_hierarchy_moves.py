@@ -56,10 +56,12 @@ def tree(request, drive):
     )
 
 
-def assert_tree(model):
+def assert_tree(model, *, allow_empty=False):
     """Derive each expectation solely from persisted parent, key and declared scope."""
     rows = {row.pk: row for row in model._base_manager.all()}
     for row in rows.values():
+        if allow_empty and row.path == "":
+            continue
         parent = rows[row.parent_id] if row.parent_id is not None else None
         prefix = (parent.path or "/") if parent else "/"
         assert row.path == f"{prefix}{row.pk:0{model.path_segment_width}d}/"
@@ -80,6 +82,36 @@ def hierarchy_updates(queries, model):
             if '"path" =' in assignments or '"parent_id" =' in assignments:
                 updates.append(sql)
     return updates
+
+
+def test_create_forest_preserves_lineage_after_each_update(tree, monkeypatch):
+    """Children supplied before parents remain valid across initialization batches."""
+
+    label = "name" if tree.model._meta.model_name == "folder" else "title"
+    scope = tree.model.hierarchy_scope_fields[0]
+    rows = []
+    for parent in (None, tree.destination):
+        for _ in range(8):
+            parent = tree.model(**{label: f"Created {len(rows)}", scope: tree.scope}, parent=parent)
+            rows.append(parent)
+    rows.reverse()
+    # Sixteen rows cross the twelve-row parent/path UPDATE batch boundary.
+    monkeypatch.setattr(type(connection.features), "max_query_params", 64)
+    table = connection.ops.quote_name(tree.model._meta.db_table)
+
+    def check_after_update(execute, sql, params, many, context):
+        result = execute(sql, params, many, context)
+        if statement_body(sql).startswith(f"UPDATE {table} SET "):
+            assert_tree(tree.model, allow_empty=True)
+        return result
+
+    with actor_context(tree.owner), system_context(reason="fixtures.load"), (
+        connection.execute_wrapper(check_after_update)
+    ), CaptureQueriesContext(connection) as queries:
+        created = tree.model.objects.create_forest(rows)
+    assert created == rows
+    assert len(hierarchy_updates(queries, tree.model)) > 1
+    assert_tree(tree.model)
 
 
 @pytest.mark.parametrize("authority", ["actor", "sudo", "unenforced"])

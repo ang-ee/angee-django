@@ -320,18 +320,6 @@ class FolderWriteBackend(HierarchyWriteBackend):
             raise ValueError(str(error)) from error
 
 
-class FileWriteBackend(AngeeHasuraWriteBackend):
-    """Keep refiling on the file's two-ended move verb."""
-
-    def _update_row(self, info: strawberry.Info, instance: Any, data: dict[str, Any]) -> Any:
-        data = dict(data)
-        if "folder_id" in data:
-            folder_id = data.pop("folder_id")
-            if folder_id != instance.folder_id:
-                instance.move_to(None if folder_id is None else Folder(pk=folder_id))
-        return super()._update_row(info, instance, data) if data else instance
-
-
 def _browsable_drives(info: strawberry.Info) -> Any:
     """Return the listed drives: every drive but the image drive."""
 
@@ -431,7 +419,6 @@ _FILE_RESOURCE = hasura_model_resource(
         "folder": public_pk_decoder(Folder),
         "mime_type": public_pk_decoder(MimeType),
     },
-    write_backend=FileWriteBackend(File, public_id_fields=("folder",)),
 )
 _BACKEND_RESOURCE = hasura_model_resource(
     BackendType,

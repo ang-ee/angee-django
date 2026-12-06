@@ -1700,10 +1700,10 @@ those models ([shared test graph](../../tests/models.py)).
   supporting row locks still enforce their supported lock options. Do not set
   private queryset write state or duplicate Django's feature checks.
 - **Hierarchy rows are created through `save()` or `HierarchyQuerySet.create_forest`.**
-  A batch (a cloned page tree) is one INSERT and one parent-and-path UPDATE
-  within the model's path-column width, and each row records one creation version,
-  path included; `save()` hooks do not run, so the caller sends the lifecycle
-  signals it owes.
+  A forest inserts each row once, then initializes parents and paths in
+  parent-first batches so every non-empty path is valid after each statement.
+  Each row records one creation version, path included; `save()` hooks do not
+  run, so the caller sends the lifecycle signals it owes.
   With the default `path.max_length=255`, 19 levels of 12-digit segments fit;
   a create, forest insert, or move beyond the concrete column width raises
   `ValidationError` and rolls back; deeper trees require a wider column and a

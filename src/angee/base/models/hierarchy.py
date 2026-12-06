@@ -137,10 +137,11 @@ class HierarchyQuerySet(models.QuerySet[_HierarchyModelT]):
         """Insert unsaved rows and derive every parent link and path; return them saved.
 
         A row's ``parent`` is a saved row (with its path loaded) or another row of
-        ``rows``, in the same scope. Every row is one INSERT, then one UPDATE sets
-        each parent and path, at any depth the path column holds; each row records one
-        creation version, path included. No row is saved one by one, so ``save()``
-        hooks do not run; the caller sends what lifecycle signals it owes.
+        ``rows``, in the same scope. Each row is inserted once, then parent-first
+        UPDATE batches set its parent and path, keeping every non-empty path valid
+        after each statement. Each row records one creation version, path included.
+        No row is saved one by one, so ``save()`` hooks do not run; the caller
+        sends what lifecycle signals it owes.
         At the default ``max_length=255``, 19 levels of 12-digit segments fit;
         a deeper forest raises ``ValidationError`` and rolls back, and deeper
         trees require a wider column and a migration in each consumer.
@@ -215,7 +216,7 @@ class HierarchyQuerySet(models.QuerySet[_HierarchyModelT]):
                         setattr(row, column.attname, rank)
                 # One filter key plus one key/value CASE pair per initialized column.
                 width = 5 + 2 * len(final_ranks)
-                for chunk in batched(rows, query_batch_size(self, width=width)):
+                for chunk in batched(order, query_batch_size(self, width=width)):
                     # The caller's queryset carries its authority (a sudo) to this write.
                     batch = cast(AngeeQuerySetMixin, self.filter(pk__in=[row.pk for row in chunk]))
                     super(AngeeQuerySetMixin, batch).update(

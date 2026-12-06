@@ -162,7 +162,7 @@ def test_declared_storage_moves_preserve_the_scope_and_derive_paths(drive):
         source.reparent(target)
         assert source.parent_id == target.pk and source.path.startswith(target.path)
         file = File.objects.draft(filename="File", drive_id=str(drive.sqid))
-        file.move_to(target)
+        file.move(target)
         assert file.folder_id == target.pk and file.drive_id == drive.pk
 
 
@@ -196,14 +196,45 @@ def test_graphql_moves_dispatch_to_the_authorized_binding_verb(drive, kind):
     field = "folder" if kind == "file" else "parent"
     module = import_module("angee.knowledge.schema" if kind == "page" else "angee.storage.schema")
     schema = addon_schema(module.schemas, "console")
-    mutation = f"""mutation Move($id: String!, $target: ID!) {{
-      update_{kind}s_by_pk(pk_columns: {{id: $id}}, _set: {{{field}: $target}}) {{ id }}
-    }}"""
+    mutation = (
+        """mutation Move($id: ID!, $target: ID!) {
+          move_file(id: $id, folder: $target) { ok }
+        }"""
+        if kind == "file" else f"""mutation Move($id: String!, $target: ID!) {{
+          update_{kind}s_by_pk(pk_columns: {{id: $id}}, _set: {{{field}: $target}}) {{ id }}
+        }}"""
+    )
     result_data(execute_schema(
         schema, mutation, {"id": source.public_id, "target": target.public_id}, user=drive.alice,
     ))
     source.refresh_from_db()
     assert getattr(source, f"{field}_id") == target.pk
+
+
+def test_graphql_file_updates_cannot_relocate(drive):
+    with actor_context(drive.alice):
+        source = File.objects.draft(filename="Source", drive_id=str(drive.sqid))
+        target = Folder.objects.create_in_drive(drive_id=str(drive.sqid), name="Target")
+    schema = addon_schema(import_module("angee.storage.schema").schemas, "console")
+    refused = execute_schema(
+        schema,
+        """mutation Move($id: String!, $target: ID!) {
+          update_files_by_pk(pk_columns: {id: $id}, _set: {folder: $target}) { id }
+        }""",
+        {"id": source.public_id, "target": target.public_id}, user=drive.alice,
+    )
+    assert refused.errors and any("unknown field 'folder'" in error.message for error in refused.errors)
+    updated = result_data(execute_schema(
+        schema,
+        """mutation Rename($id: String!) {
+          update_files_by_pk(pk_columns: {id: $id}, _set: {title: "Renamed"}) { id title }
+        }""",
+        {"id": source.public_id}, user=drive.alice,
+    ))
+    assert updated["update_files_by_pk"] == {"id": source.public_id, "title": "Renamed"}
+    source.refresh_from_db()
+    assert source.title == "Renamed"
+    assert source.folder_id is None and source.drive_id == drive.pk
 
 
 @pytest.mark.parametrize("queryset", [False, True])
