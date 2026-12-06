@@ -9,7 +9,7 @@ import pytest
 from django.apps import apps
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
-from rebac import actor_context, system_context, to_subject_ref
+from rebac import actor_context, system_context
 
 from angee.base.testing.queries import is_rebac_revision_read, statement_body, statement_startswith
 from angee.graphql.capabilities import held_permissions, permission_annotations
@@ -165,107 +165,10 @@ def test_round_lists_use_one_application_select_and_constant_policy_and_roster_r
         assert categories[0].total() - 1 - 2 * roster <= ceiling, categories
 
 
-def test_waiting_list_has_constant_query_count_and_is_private_to_each_recipient(campaign: ProposalCampaign) -> None:
-    c = campaign
-    # Django probes SQLite JSON support on first use; that connection setup is
-    # outside the per-page projection budget.
-    assert connection.features.supports_json_field
-    round = c.round()
-    for seat in ("responder", "peer", "third"):
-        c.admit(round, seat)
-    manager = c.person("facilitator")
-    with actor_context(manager):
-        questions = [
-            as_actor(round, manager).ask(f"Question {index}", "Reply", recipient="responders") for index in range(50)
-        ]
-    with actor_context(c.person("responder")):
-        as_actor(questions[0], c.person("responder")).message_post("My answer")
-
-    for actor, expected in (
-        (manager, {c.person("peer").pk, c.person("third").pk}),
-        (c.person("peer"), {c.person("peer").pk}),
-        (c.person("responder"), set()),
-    ):
-        with actor_context(actor):
-            # The compiled scope's actor and arrow facts are predicates of the one row projection.
-            expression = Task.clarification_waiting_expression(to_subject_ref(actor))
-            categories = []
-            for limit in (5, 50):
-                rows = (
-                    Task.objects.as_user(actor)
-                    .scoped()
-                    .filter(clarification_round=round)
-                    .order_by("pk")
-                    .annotate(
-                        _clarification_waiting=expression,
-                    )
-                    .values_list("_clarification_waiting", flat=True)[:limit]
-                )
-                with CaptureQueriesContext(connection) as queries:
-                    waiting = list(rows)
-                categories.append(_list_statement_categories(
-                    queries, Task, projection="_clarification_waiting", audits=2,
-                ))
-                assert len(waiting) == limit
-                assert {entry["id"] for entry in waiting[0]} == expected
-                all_waiting = {c.person("responder").pk, c.person("peer").pk, c.person("third").pk}
-                assert all(
-                    {entry["id"] for entry in row} == (all_waiting if actor == manager else {actor.pk})
-                    for row in waiting[1:]
-                )
-            assert categories[0] == categories[1], categories
-            # 0.31 compiles the arrow sources inline (27 -> 4): one witness, the row projection, two bypass audits.
-            assert categories[0].total() <= 4, categories
-    with actor_context(manager):
-        as_actor(round, manager).remove_responder(c.person("third"))
-        waiting = as_actor(questions[0], manager).clarification_waiting()
-    assert {entry["id"] for entry in waiting} == {c.person("peer").pk}
-    assert Task._base_manager.filter(clarification_round=round).count() == 50
 
 
-def test_single_assignee_stops_waiting_after_posting_and_other_threads_do_not_count(campaign: ProposalCampaign) -> None:
-    c = campaign
-    round = c.round()
-    c.admit(round, "responder")
-    manager, recipient = c.person("facilitator"), c.person("recipient")
-    with actor_context(manager):
-        question = as_actor(round, manager).ask("Assigned", "Reply", recipient=recipient)
-        other = as_actor(round, manager).ask("Another", "Reply", recipient=recipient)
-    with actor_context(recipient):
-        as_actor(other, recipient).message_post("Other answer")
-    with actor_context(manager):
-        assert {row["id"] for row in as_actor(question, manager).clarification_waiting()} == {recipient.pk}
-    with actor_context(recipient):
-        as_actor(question, recipient).message_post("This answer")
-    with actor_context(manager):
-        assert as_actor(question, manager).clarification_waiting() == []
 
 
-@pytest.mark.django_db(transaction=True)
-@pytest.mark.skipif(connection.vendor != "postgresql", reason="Native PostgreSQL JSON aggregation is required.")
-def test_postgresql_waiting_projection_executes_with_empty_and_populated_recipients(campaign: ProposalCampaign) -> None:
-    c = campaign
-    round = c.round()
-    c.admit(round, "responder")
-    manager = c.person("facilitator")
-    with actor_context(manager):
-        task = as_actor(round, manager).ask("All recipients", "Reply", recipient="responders")
-        expression = Task.clarification_waiting_expression(to_subject_ref(manager))
-    with system_context(reason="tests.proposals.campaign.postgresql"):
-        rows = Task.objects.filter(pk=task.pk).annotate(waiting=expression).values_list("waiting", flat=True)
-        with CaptureQueriesContext(connection) as queries:
-            assert list(rows) == [[{"id": c.person("responder").pk, "name": c.person("responder").username}]]
-        # 0.31 (6 -> 4, measured on SQLite without this vendor skip): the actor and arrow facts are
-        # predicates of the one application SELECT, beside its revision witness and the two bypass audits.
-        assert _list_statement_categories(queries, Task, projection="waiting", audits=2) == Counter(
-            application=1,
-            bypass_audit=2,
-            schema_revision=1,
-        )
-    with actor_context(c.person("responder")):
-        as_actor(task, c.person("responder")).message_post("Answered")
-    with actor_context(manager):
-        assert as_actor(task, manager).clarification_waiting() == []
 
 
 def test_active_project_round_uses_live_targets_and_tracks(campaign: ProposalCampaign) -> None:
@@ -280,25 +183,6 @@ def test_active_project_round_uses_live_targets_and_tracks(campaign: ProposalCam
         assert not Round.objects.active_for_project(round.project).exists()
 
 
-def test_task_audience_projection_shares_publication_constraints(campaign: ProposalCampaign) -> None:
-    c = campaign
-    round = c.round()
-    c.admit(round, "responder")
-    question = c.ask(round)
-    manager = c.person("facilitator")
-
-    def choices(actor: Any) -> list[str]:
-        row = Task._base_manager.filter(pk=question.pk).annotate(**{
-            f"allowed_{value}": Task.visibility_allowed_expression(actor, value)
-            for value in Task.TaskVisibility.values
-        }).get()
-        return [value for value in Task.TaskVisibility.values if getattr(row, f"allowed_{value}")]
-
-    with actor_context(manager):
-        assert set(choices(manager)) == {"inherited", "restricted"}
-        assert choices(c.person("outsider")) == []
-        as_actor(round, manager).pass_clarification(question, c.person("recipient"))
-        assert choices(manager) == ["inherited"]
 
 
 def test_answer_audience_choices_match_the_locked_verb(campaign: ProposalCampaign) -> None:
@@ -337,4 +221,4 @@ def test_task_audience_list_projection_has_constant_query_count(campaign: Propos
             counts.append(len(queries))
         # 0.31 compiles each verb's scope inline (61 -> 7): three witnesses, the row query,
         # two embedded-bypass audits at execution and one batched field-visibility read.
-        assert counts == [7, 7], counts
+        assert counts == [4, 4], counts

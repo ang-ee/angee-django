@@ -5494,7 +5494,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                     index=nameless[0],
                 )
                 nameless[0] += 1
-            file_ref = self._ingest_file(parsed, created_by_id, filename=part_name)
+            file_ref = self._ingest_file(parsed, filename=part_name, home=message.root)
         elif parsed.text and not parsed.children:
             part_role = part_model.PartRole
             fragment_kind = fragment_model.FragmentKind
@@ -5532,13 +5532,14 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                 nameless=nameless,
             )
 
-    def _ingest_file(self, parsed: ParsedPart, created_by_id: Any, *, filename: str) -> Any:
+    def _ingest_file(self, parsed: ParsedPart, *, filename: str, home: Any) -> Any:
         """Persist attachment bytes through the storage File owner; returns the File or None.
 
         Delegates to ``File.objects.ingest_bytes`` — the storage owner's
         server-side byte intake (draft → write → finalize) — so the attachment
         lands content-addressed and ``Part.file`` resolves. Message files are
-        ownerless; ``created_by`` remains actor attribution.
+        ownerless occurrences in the message's canonical root; ``created_by``
+        remains actor attribution.
         ``filename`` is the resolved part name (the caller derives one when the
         source gave none); on a content-addressed dedup hit the existing File keeps
         its first name, so the reliable per-message name lives on ``Part.name``.
@@ -5547,12 +5548,17 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
         if parsed.content is None:
             return None
         file_model = apps.get_model("storage", "File")
-        file, _created = file_model.objects.ingest_bytes(
+        if home is None:
+            raise ValidationError("Message attachments require an initialized message root.")
+        file, created = file_model.objects.ingest_bytes(
             parsed.content,
             filename=filename or fallback_attachment_name(parsed.type),
             owner_id=None,
         )
-        return file
+        occurrence = file.occurrence(home)
+        if created and occurrence.pk != file.pk:
+            file.purge_if_unretained()
+        return occurrence
 
     def _write_recipients(
         self, message: Any, rows: Iterable[tuple[Any, str, str, Any]], *, created_by_id: Any,
@@ -5946,6 +5952,9 @@ class PartManager[PartT: Part](_PartManagerBase[PartT]):
     ) -> PartT:
         """Append ``file`` to a message whose row the caller holds locked, once."""
 
+        if message.root is None:
+            raise ValidationError("Message attachments require an initialized message root.")
+        file = file.occurrence(message.root)
         existing = self.model._base_manager.filter(message=message, file=file).first()
         if existing is not None:
             return existing

@@ -30,7 +30,9 @@ class TaskRemovalTests(WorkCase):
     def remove(self, task, reason="", user=None):
         task.refresh_from_db()
         variables = {"task": str(task.sqid), "revision": task.revision, "reason": reason}
-        return self.graphql(REMOVE, variables, user=user or self.manager)["remove_task"]
+        outcome = self.graphql(REMOVE, variables, user=user or self.owner)["remove_task"]
+        self.assertTrue(outcome["ok"], outcome)
+        return outcome
 
     def restore(self, task, user=None):
         task.refresh_from_db()
@@ -58,19 +60,21 @@ class TaskRemovalTests(WorkCase):
         self.assertTrue(self.scoped(task, self.reader))
         self.assertFalse(self.restore(task)["ok"])
 
-    def test_queue_writers_manage_shared_trash_and_restore_a_question(self):
+    def test_task_managers_manage_shared_trash_and_restore_a_question(self):
         request = self.task("Ready", title="Request")
         question = self.task("Doing", title="Question", parent=request)
         self.share(question, self.reader)
+        for manager in (self.manager, self.moderator):
+            self.share(question, manager, "manager")
         self.assertTrue(self.remove(question, "Answered elsewhere")["ok"])
         queue = str(self.queue.sqid)
 
         for user in (self.manager, self.moderator):
             self.assertTrue(self.scoped(question, user))
             self.assertTrue(self.scoped(question, user, "write"))
-            self.assertTrue(self.scoped(question, user, "restore"))
+            self.assertTrue(self.scoped(question, user, "delete"))
         for user in (self.reader, self.member, self.viewer, self.outsider):
-            self.assertFalse(self.scoped(question, user, "restore"))
+            self.assertFalse(self.scoped(question, user, "delete"))
             self.assertEqual(self.removed(user, queue=queue), [])
             self.assertEqual(self.removed(user, parent=str(request.sqid)), [])
             self.assertFalse(self.restore(question, user=user)["ok"])
@@ -95,11 +99,11 @@ class TaskRemovalTests(WorkCase):
         self.assertTrue(self.remove(task, user=self.owner)["ok"])
         queue = str(self.queue.sqid)
 
-        self.assertFalse(self.scoped(task, self.manager, "restore"))
+        self.assertFalse(self.scoped(task, self.manager, "delete"))
         self.assertEqual(self.removed(self.manager, queue=queue), [])
         self.assertFalse(self.restore(task, user=self.manager)["ok"])
         self.assertEqual([row["id"] for row in self.removed(self.admin, queue=queue)], [str(task.sqid)])
-        self.assertTrue(self.scoped(task, self.owner, "restore"))
+        self.assertTrue(self.scoped(task, self.owner, "delete"))
         self.assertTrue(self.restore(task, user=self.owner)["ok"])
 
     def test_restore_returns_a_triage_task_to_triage(self):

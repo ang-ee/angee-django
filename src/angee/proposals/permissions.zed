@@ -100,8 +100,6 @@ definition proposals/round {
     permission read = (viewer + comment)
     permission share = manage
     permission write = ((editor + space->write) + manage)
-    permission write__clarification_askers = manage
-    permission write__clarifications_shared_until = manage
     permission write__company = manage
     permission write__company_visible = manage
     permission write__last_call_at = manage

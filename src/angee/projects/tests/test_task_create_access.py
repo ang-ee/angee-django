@@ -43,7 +43,6 @@ class ProjectAccessTask(AbstractTask):
     owner_container = None
     assignee = standalone_relation(AbstractTask, "assignee")
     delegate = standalone_relation(AbstractTask, "delegate")
-    activity_type = standalone_relation(AbstractTask, "activity_type")
     project = models.ForeignKey(Scope, null=True, blank=True, on_delete=models.SET_NULL)
     # The task's statement table copies its structure columns; no reverse accessor
     # beside the production task's.
@@ -119,11 +118,8 @@ def task_create_case(db: None) -> Iterator[tuple[Scope, Any, Any]]:
             permission read = authenticated
             permission write = authenticated
             permission write_statements = write
-            permission narrow = write
-            permission widen = owner
-            permission read_promoted_phase = owner
-            permission transfer = owner
-            permission write__owner = transfer
+            permission manage = owner
+            permission write__owner = manage
         }
         """
     )
@@ -263,10 +259,10 @@ def test_task_visibility_has_no_unvalidated_write_path(
     assert calls == []
     task.with_actor(writer)
     assert task.has_access("write")
-    assert not task.has_access("widen")
+    assert not task.has_access("manage")
     initial_revision, initial_history = task.revision, task.history.count()
     if path == "verb":
-        with pytest.raises(PermissionDenied, match="Widen access"):
+        with pytest.raises(PermissionDenied, match="Manage access"):
             task.set_visibility("inherited")
         assert calls == []
         with pytest.raises(ValidationError, match="Transition refused"):
@@ -311,7 +307,7 @@ def test_task_visibility_transition_and_replay(
     with system_context(reason="tests.task_visibility.insert"):
         task = ProjectAccessTask.objects.create(title="Task", owner=owner)
     initial_revision = task.revision
-    task.with_actor(writer).set_visibility("restricted", expected_revision=initial_revision)
+    task.with_actor(owner).set_visibility("restricted", expected_revision=initial_revision)
     assert task.visibility == "restricted"
     assert task.revision == initial_revision + 1
     task.set_visibility("restricted", expected_revision=task.revision)

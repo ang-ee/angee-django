@@ -67,7 +67,6 @@ function RecordFilesGroup({ context, label }: { context: ChatterViewContext; lab
     if (!files.length || !canUpload) return;
     uploads.upload(Array.from(files), {
       driveId: selectedDriveId,
-      visibility: "RECORD",
       record: { model_label: context.route?.modelLabel ?? "", record_id: context.view.sqid ?? "" },
     });
   }

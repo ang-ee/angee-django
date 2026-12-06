@@ -24,8 +24,8 @@ function operationName(document: unknown): string {
 
 /** The action field each pane operation answers through. */
 const RESULT_FIELDS: Record<string, string> = {
-  ProjectsScheduleRecordTask: "schedule_record_task",
-  ProjectsLogRecordTask: "log_record_task",
+  ProjectsScheduleRecordActivity: "schedule_activity",
+  ProjectsLogRecordActivity: "log_activity",
 };
 
 vi.mock("@angee/ui", async (importOriginal) => {
@@ -33,7 +33,7 @@ vi.mock("@angee/ui", async (importOriginal) => {
   return {
     ...actual,
     useActionResultRun: () => async (fire: () => Promise<unknown>) => fire(),
-    // The shared task verbs: (id, arguments) in, the action outcome out.
+    // The shared activity verbs: (id, arguments) in, the action outcome out.
     useActionOutcomeMutation: (field: string) => [
       vi.fn(async (id: string, args: Record<string, unknown> = {}) => {
         mocks.calls.push({ op: field, vars: { id, ...args } });
@@ -56,30 +56,30 @@ vi.mock("@angee/refine", async (importOriginal) => ({
       // As the server answers a refusal (`ActionResult.from_error`): its message joins every reason.
       const answer = reasons
         ? { ok: false, message: Object.values(reasons).flat().join("; "), validation_errors: reasons, id: null }
-        : { ok: true, message: "Done.", validation_errors: null, id: "tsk_1" };
+        : { ok: true, message: "Done.", validation_errors: null, id: "avt_1" };
       return { [RESULT_FIELDS[op] ?? op]: answer };
     });
     return [mutate, { fetching: false, error: null, reset: vi.fn() }];
   },
 }));
 
-import { RecordTasksPane } from "./RecordTasksPane";
+import { RecordActivitiesPane } from "./RecordActivitiesPane";
 
 function context(sqid = "inv_1"): ChatterViewContext {
   return { route: { modelLabel: "billing.Invoice" }, view: { kind: "record", sqid } } as unknown as ChatterViewContext;
 }
 
-function task(overrides: Record<string, unknown> = {}) {
+function activity(overrides: Record<string, unknown> = {}) {
   return {
-    id: "tsk_1", title: "Chase the credit note", note: "", status: "OPEN", due_date: "2026-03-05", done_at: null,
+    id: "avt_1", title: "Chase the credit note", note: "", state: "OPEN", due_date: "2026-03-05", 
     activity_type: "call", assignee: { id: "usr_1", username: "ada", display_name: "Ada" },
-    task_actions: ["complete", "drop", "reopen"], ...overrides,
+    permissions: ["write"], ...overrides,
   };
 }
 
-function payload(tasks: unknown[]) {
+function payload(activities: unknown[]) {
   return {
-    record_tasks: tasks,
+    record_activities: activities,
     activity_types: [
       { id: "act_1", key: "todo", name: "To do", glyph: "circle-check" },
       { id: "act_2", key: "call", name: "Call", glyph: "phone" },
@@ -88,10 +88,10 @@ function payload(tasks: unknown[]) {
 }
 
 /** A catalog that lists no kind to choose. */
-const NO_KINDS = { record_tasks: [], activity_types: [] };
+const NO_KINDS = { record_activities: [], activity_types: [] };
 
 function paneTree() {
-  return <ToastProvider><ModalsHost><RecordTasksPane context={context()} /></ModalsHost></ToastProvider>;
+  return <ToastProvider><ModalsHost><RecordActivitiesPane context={context()} /></ModalsHost></ToastProvider>;
 }
 
 function renderPane() {
@@ -211,11 +211,11 @@ function submit(mode: Mode) {
   return recorder.calls;
 }
 
-describe("RecordTasksPane", () => {
-  test("lists planned and done tasks behind the scope chips with their type, assignee and day", () => {
+describe("RecordActivitiesPane", () => {
+  test("lists planned and done activities behind the scope chips with their type, assignee and day", () => {
     mocks.data = payload([
-      task({ id: "tsk_done", title: "Sent the reminder", status: "DONE", activity_type: "todo" }),
-      task(),
+      activity({ id: "avt_done", title: "Sent the reminder", state: "DONE", activity_type: "todo" }),
+      activity(),
     ]);
     renderPane();
     const planned = screen.getByRole("region", { name: "Planned" });
@@ -233,7 +233,7 @@ describe("RecordTasksPane", () => {
     fireEvent.submit(screen.getByPlaceholderText("What needs doing").closest("form")!);
     await waitFor(() => expect(mocks.calls).toHaveLength(1));
     expect(mocks.calls[0]).toEqual({
-      op: "ProjectsScheduleRecordTask",
+      op: "ProjectsScheduleRecordActivity",
       vars: {
         modelLabel: "billing.Invoice", recordId: "inv_1", title: "Confirm the IBAN", note: "", dueDate: null,
         activityType: null,
@@ -248,7 +248,7 @@ describe("RecordTasksPane", () => {
     await chooseKind("Call");
     submit("schedule");
     await waitFor(() => expect(mocks.calls).toHaveLength(1));
-    expect(mocks.calls[0]!.op).toBe("ProjectsScheduleRecordTask");
+    expect(mocks.calls[0]!.op).toBe("ProjectsScheduleRecordActivity");
     expect(mocks.calls[0]!.vars.activityType).toBe("call");
   });
 
@@ -259,7 +259,7 @@ describe("RecordTasksPane", () => {
     submit("log");
     await waitFor(() => expect(mocks.calls).toHaveLength(1));
     expect(mocks.calls[0]).toEqual({
-      op: "ProjectsLogRecordTask",
+      op: "ProjectsLogRecordActivity",
       vars: {
         modelLabel: "billing.Invoice", recordId: "inv_1", activityType: "call", occurredOn: formatDateStorage(new Date()),
         note: "Called the supplier\nLeft a voicemail.",
@@ -267,31 +267,31 @@ describe("RecordTasksPane", () => {
     });
   });
 
-  test("completes a planned task through the generic verb with its completion note", async () => {
-    mocks.data = payload([task()]);
+  test("completes a planned activity through the generic verb with its completion note", async () => {
+    mocks.data = payload([activity()]);
     renderPane();
     fireEvent.click(screen.getByRole("button", { name: /Chase the credit note/ }));
     fireEvent.change(screen.getByLabelText("Completion note"), { target: { value: "Supplier confirmed." } });
     fireEvent.click(screen.getByRole("checkbox", { name: "Mark done" }));
     await waitFor(() => expect(mocks.calls).toEqual([
-      { op: "complete_task", vars: { id: "tsk_1", feedback: "Supplier confirmed." } },
+      { op: "complete_activity", vars: { id: "avt_1", feedback: "Supplier confirmed." } },
     ]));
   });
 
-  test("cancels a planned task by dropping it", async () => {
-    mocks.data = payload([task()]);
+  test("cancels a planned activity by dropping it", async () => {
+    mocks.data = payload([activity()]);
     renderPane();
-    fireEvent.click(screen.getByRole("button", { name: "Cancel task" }));
-    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Cancel task" }));
-    await waitFor(() => expect(mocks.calls).toEqual([{ op: "drop_task", vars: { id: "tsk_1", reason: "OBSOLETE" } }]));
+    fireEvent.click(screen.getByRole("button", { name: "Cancel activity" }));
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Cancel activity" }));
+    await waitFor(() => expect(mocks.calls).toEqual([{ op: "drop_activity", vars: { id: "avt_1" } }]));
   });
 
-  test("offers no hand verbs where the task's own verbs admit none", () => {
-    mocks.data = payload([task({ task_actions: [] })]);
+  test("offers no hand verbs where the activity's permissions admit none", () => {
+    mocks.data = payload([activity({ permissions: [] })]);
     renderPane();
     expect(screen.getByRole("region", { name: "Planned" }).textContent).toContain("Chase the credit note");
     expect(screen.queryByRole("checkbox", { name: "Mark done" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Cancel task" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Cancel activity" })).toBeNull();
   });
 
   test("shows the empty state for a record with nothing planned", () => {
@@ -300,7 +300,7 @@ describe("RecordTasksPane", () => {
   });
 
   test("asks for a record outside a record view", () => {
-    render(<ToastProvider><ModalsHost><RecordTasksPane context={{ route: { modelLabel: "billing.Invoice" }, view: { kind: "list" } } as unknown as ChatterViewContext} /></ModalsHost></ToastProvider>);
+    render(<ToastProvider><ModalsHost><RecordActivitiesPane context={{ route: { modelLabel: "billing.Invoice" }, view: { kind: "list" } } as unknown as ChatterViewContext} /></ModalsHost></ToastProvider>);
     expect(screen.getByText("No record selected")).toBeTruthy();
   });
 });
@@ -308,11 +308,11 @@ describe("RecordTasksPane", () => {
 // The keys the two verbs refuse under (the manager's and the model's, camel-cased by the action
 // guard), each with its own reason.
 const REASONS = {
-  title: "A record task needs a title.",
+  title: "An activity needs a title.",
   note: "A logged exchange needs a nonempty first line.",
   dueDate: "The day falls in a closed period.",
   activityType: "Choose a known kind.",
-  assignee: "A record task needs an assignee.",
+  assignee: "An activity needs an assignee.",
 } as const;
 type Key = keyof typeof REASONS;
 type Place = Field | "banner";
@@ -426,7 +426,7 @@ describe("a refused field's reasons, all of them, and a kind the pane does not d
     submit("log");
     await waitFor(() => expect(mocks.calls).toHaveLength(1));
     expect(mocks.calls[0]).toEqual({
-      op: "ProjectsLogRecordTask",
+      op: "ProjectsLogRecordActivity",
       vars: {
         modelLabel: "billing.Invoice", recordId: "inv_1", activityType: "", occurredOn: formatDateStorage(new Date()),
         note: "Called the supplier",
@@ -480,8 +480,8 @@ describe("a catalog that changes while the pane is open: the pane claims and sen
   });
 
   test.each<readonly [Mode, string, unknown]>([
-    ["schedule", "ProjectsScheduleRecordTask", null],
-    ["log", "ProjectsLogRecordTask", ""],
+    ["schedule", "ProjectsScheduleRecordActivity", null],
+    ["log", "ProjectsLogRecordActivity", ""],
   ])("a kind chosen, then the catalog empties: a %s sends no kind", async (mode, op, sent) => {
     const pane = renderPane();
     await fill(mode);

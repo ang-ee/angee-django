@@ -8,14 +8,13 @@ from urllib.parse import urlencode
 import strawberry
 import strawberry_django
 from django.apps import apps
-from django.core.exceptions import ImproperlyConfigured, ObjectDoesNotExist, ValidationError
+from django.core.exceptions import ImproperlyConfigured
 from django.db.models import Prefetch
 from django.urls import reverse
 from graphql import GraphQLError
-from rebac import ObjectRef, PermissionDenied, generic_target, system_context
+from rebac import system_context
 from rebac.resources import model_resource_type
 from strawberry import auto
-from strawberry.permission import BasePermission
 from strawberry.scalars import JSON
 from strawberry_django.optimizer import optimize
 from strawberry_django.utils.requests import get_request
@@ -47,11 +46,11 @@ from angee.graphql.relations import (
 from angee.graphql.subscriptions import changes
 from angee.graphql.view_as import ViewAs
 from angee.iam.audit import AuthoredRefMixin, TrashedRefMixin
-from angee.iam.permissions import RolePermission
+from angee.iam.permissions import ADMIN_PERMISSION_CLASSES
 from angee.storage import exceptions
 from angee.storage.models import File as FileModel
-from angee.storage.models import FileVisibility, FolderQuerySet, UploadState
 from angee.storage.models import Folder as FolderModel
+from angee.storage.models import FolderQuerySet, UploadState
 from angee.tags.schema import TaggedNode, tags_input_extensions
 
 Backend = apps.get_model("storage", "Backend")
@@ -61,10 +60,7 @@ MimeType = apps.get_model("storage", "MimeType")
 File = apps.get_model("storage", "File")
 FileAttachment = apps.get_model("storage", "FileAttachment")
 
-_STORAGE_ADMIN_ROLE = ObjectRef("storage/role", "storage_admin")
-"""Role whose effective members may manage backends and drives."""
 
-strawberry.enum(cast(Any, FileVisibility))
 
 
 @strawberry_django.type(MimeType)
@@ -113,6 +109,7 @@ class DriveType(AngeeNode):
 
     backend: strawberry.ID | None = actor_scoped_public_id("backend")
     owns_items: auto
+    visibility: auto
 
 
 _ANCESTORS = "_storage_ancestors"
@@ -151,7 +148,7 @@ class FolderType(AngeeNode):
 class FileType(AuthoredRefMixin, TrashedRefMixin, AngeeNode):
     """GraphQL projection of a file row."""
 
-    permissions = permissions_field(("read", "write", "share", "delete", 'manage'))
+    permissions = permissions_field(("read", "write", "manage", "share", "delete"))
     """The verbs record chrome gates on (``holdsPermission``), e.g. a contributed
     ``storage.File#actions`` child declaring ``permission: "read"``."""
 
@@ -166,7 +163,6 @@ class FileType(AuthoredRefMixin, TrashedRefMixin, AngeeNode):
     size_bytes: auto
     metadata: JSON
     upload_state: auto
-    visibility: auto
     is_trashed: auto
     created_at: auto
     updated_at: auto
@@ -240,8 +236,8 @@ class StorageQuery:
         """List file-readable edges without granting access through the target.
 
         Which record types carry files is the edge schema's fact, projected to
-        clients as resource metadata; a record-scoped upload also needs the
-        record-file arm and write on the record.
+        clients as resource metadata; an upload requires a declared canonical
+        File home and write on that record.
         """
 
         try:
@@ -255,7 +251,7 @@ class StorageQuery:
             return RecordFilesType(can_upload=False, attachments=[])
         manager = FileAttachment._default_manager
         return RecordFilesType(
-            can_upload=manager.has_record_arm(generic_target(record)) and record.has_access("write"),
+            can_upload=File.declares_target(type(record)) and record.has_access("write"),
             attachments=list(with_record_reference_access(manager.for_record(record))),
         )
 
@@ -279,7 +275,6 @@ class FileUploadBeginInput:
     drive_slug: str = strawberry.field(name="drive_slug", default="")
     folder: PublicID | None = None
     content_hash: str = strawberry.field(name="content_hash", default="")
-    visibility: FileVisibility = cast(FileVisibility, FileVisibility.INHERITED)
     record: FileUploadRecordInput | None = None
 
 
@@ -317,20 +312,6 @@ class FileUploadFinalizePayload:
     file: FileModel | None = strawberry.field(graphql_type=FileType | None, default=None)
     error: str | None = None
     error_code: str | None = strawberry.field(name="error_code", default=None)
-
-
-class StorageAdminPermission(RolePermission):
-    """Allow actors who reach the ``storage_admin`` role.
-
-    Platform admins (``angee/role:admin``) are implicit members through the
-    role's ``member`` union in ``permissions.zed``.
-    """
-
-    role_ref = _STORAGE_ADMIN_ROLE
-    message = "Storage admin permission required."
-
-
-_STORAGE_ADMIN_CLASSES: list[type[BasePermission]] = [StorageAdminPermission]
 
 
 class FolderWriteBackend(HierarchyWriteBackend):
@@ -401,8 +382,8 @@ _DRIVE_RESOURCE = hasura_model_resource(
     sortable=["slug", "name", "created_at", "updated_at"],
     aggregatable=["id"],
     groupable=["is_archived", "created_at"],
-    insertable=["backend", "slug", "name", "description", "prefix", "owns_items"],
-    updatable=["name", "description", "prefix", "is_archived", "owns_items"],
+    insertable=["backend", "slug", "name", "description", "prefix", "owns_items", "visibility"],
+    updatable=["name", "description", "prefix", "is_archived", "owns_items", "visibility"],
     field_id_decode={"backend": public_pk_decoder(Backend)},
     write_backend=AngeeHasuraWriteBackend(Drive, public_id_fields=("backend",)),
 )
@@ -432,7 +413,6 @@ _FILE_RESOURCE = hasura_model_resource(
         "filename",
         "title",
         "upload_state",
-        "visibility",
         "is_trashed",
         "updated_at",
         "drive",
@@ -454,7 +434,7 @@ _FILE_RESOURCE = hasura_model_resource(
     ],
     insert=False,
     delete=False,
-    updatable=["filename", "title", "folder", "metadata"],
+    updatable=["filename", "title", "metadata"],
     # A file reads as its title or filename; that computed label is not filterable,
     # so lists and file pickers search the two columns behind it. The filename
     # leads: every file has one, while a title is optional.
@@ -514,7 +494,6 @@ class StorageMutation:
                 drive_slug=input.drive_slug,
                 folder_id=str(input.folder) if input.folder else "",
                 content_hash=input.content_hash,
-                visibility=input.visibility,
                 record=record,
             )
         except exceptions.UploadError as error:
@@ -525,17 +504,17 @@ class StorageMutation:
         upload_url = f"{reverse('storage_upload')}?{urlencode({'token': token})}"
         return FileUploadBeginPayload(method="proxy", file=row, upload_url=upload_url, upload_token=token)
 
-    @strawberry.mutation(name="set_file_visibility")
-    @action_guard("Could not change file visibility.")
-    def set_file_visibility(self, id: PublicID, visibility: FileVisibility) -> ActionResult:
-        """Dispatch to the visibility owner with one missing-or-denied response."""
+    @strawberry.mutation(name="move_file")
+    @action_guard("Could not move file.")
+    def move_file(self, id: PublicID, folder: PublicID | None = None) -> ActionResult:
+        """Move a place occurrence through its binding owner."""
 
-        try:
-            row = resolve_action_target(File, id, reason="storage.file.visibility_target")
-            row.set_visibility(visibility)
-        except (GraphQLError, ObjectDoesNotExist, PermissionDenied) as error:
-            raise ValidationError("File is unavailable or access is denied.") from error
-        return ActionResult(ok=True, message="File visibility updated.")
+        row = resolve_action_target(File, id, reason="storage.file.move_target")
+        destination = (
+            resolve_action_target(Folder, folder, reason="storage.file.move_folder") if folder is not None else None
+        )
+        row.move(destination)
+        return ActionResult(ok=True, message="File moved.")
 
     @strawberry.mutation(name="file_upload_finalize")
     def file_upload_finalize(self, input: FileUploadFinalizeInput) -> FileUploadFinalizePayload:
@@ -557,7 +536,7 @@ class StorageConsoleMutation:
 
     @strawberry.mutation(
         name="purge_file",
-        permission_classes=_STORAGE_ADMIN_CLASSES,
+        permission_classes=ADMIN_PERMISSION_CLASSES,
     )
     def purge_file(self, id: PublicID) -> bool:
         """Permanently delete one file row and its backend object."""

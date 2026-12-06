@@ -119,7 +119,7 @@ test("the label picker and row drop target share one upload owner, with progress
     target: { files: [new File(["content"], "note.txt", { type: "text/plain" })] },
   });
   expect(sdk.upload).toHaveBeenCalledWith(expect.any(Array), {
-    driveId: "drv_1", visibility: "RECORD",
+    driveId: "drv_1",
     record: { model_label: "example.Record", record_id: "rec_1" },
   });
   fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });

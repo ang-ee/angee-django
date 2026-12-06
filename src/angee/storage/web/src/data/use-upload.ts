@@ -42,7 +42,6 @@ export interface UploadTarget {
   driveId?: string | null;
   driveSlug?: string;
   folderId?: string | null;
-  visibility?: DocumentVariables<typeof StorageFileUploadBegin>["input"]["visibility"];
   record?: DocumentVariables<typeof StorageFileUploadBegin>["input"]["record"];
 }
 
@@ -106,7 +105,6 @@ export function useStorageUpload(
             drive_slug: target.driveSlug ?? "",
             folder: target.folderId ?? null,
             content_hash: contentHash,
-            visibility: target.visibility ?? "INHERITED",
             record: target.record ?? null,
           },
         });

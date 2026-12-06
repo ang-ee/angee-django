@@ -5,11 +5,9 @@ an open set (``User.account_actions``); ``iam_messaging`` adds the emailed
 sign-in link. The OAuth connection
 substrate (``OAuthClient``/``ExternalAccount``/``Credential``) is owned by
 ``integrate``; OIDC login fields are contributed onto that OAuth client by
-``iam_integrate_oidc``. Everyone signed in reads a person's name; restricted
-fields are ``read__<field>`` gates for people managers and the person. IAM's
-people directory (``list``) and pickers (``colleague``) are actor-scoped user
-querysets: REBAC arms authorize rows, while the user collection owns
-active-human filtering, search, ordering, and limits.
+``iam_integrate_oidc``. User rows and fields are policy-scoped. The member-only
+people picker excludes guests, then applies active-human filtering, search,
+ordering and limits. References to unreadable people use shared redaction.
 """
 
 from __future__ import annotations
@@ -415,9 +413,21 @@ class UserQuerySet[UserT: User](_AudienceWritesQuerySet[UserT], AngeeQuerySet[Us
         return cast(Self, self.with_actor(actor).with_action('read'))
 
     def colleagues(self, actor: Any) -> Self:
-        """Offer accounts the actor can read; picker eligibility remains separate."""
+        """Offer readable members to an active member; guests have no directory.
 
-        return cast(Self, self.with_actor(actor).with_action('read'))
+        Holding access to a record never lends access to a person's account.
+        References outside this directory use the shared redaction renderer.
+        """
+
+        own = self.own_account_condition(actor)
+        if own is None:
+            return self.none()
+        rows = self.with_actor(actor).filter(audience=UserAudience.MEMBER)
+        if not self.model.system_queryset().filter(
+            own, audience=UserAudience.MEMBER, is_active=True,
+        ).exists():
+            return rows.none()
+        return cast(Self, rows)
 
     def view_as_queryset(self, actor: Any) -> Self:
         """The single admission scope used by the picker and header lookup."""
@@ -840,7 +850,10 @@ class UserManager[UserT: User](_UserManagerBase[UserT], BaseUserManager[UserT]):
     ) -> list[UserT]:
         """Return ``actor``'s active colleagues after search, ordering, and cap."""
 
-        return list(self.colleagues(actor).picker(search)[: bounded_limit(limit)])
+        if actor is None:
+            return []
+        rows = self.colleagues(actor).picker(search)
+        return list(rows[: bounded_limit(limit)])
 
     def viewable_people(
         self,

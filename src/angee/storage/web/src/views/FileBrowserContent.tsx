@@ -90,11 +90,6 @@ export function FileBrowserContent({
         widget="statusBadge"
       />
       <Column<StorageFileRow>
-        field="visibility"
-        header={t("column.visibility")}
-        widget="statusBadge"
-      />
-      <Column<StorageFileRow>
         field="size_bytes"
         header={t("column.size")}
         align="right"

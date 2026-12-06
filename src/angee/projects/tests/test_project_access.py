@@ -94,7 +94,7 @@ def test_the_policy_decides_every_projects_permission(db: Any) -> None:
     )}
     seats.update(admin=create_platform_admin("projects-policy-admin"), anonymous=AnonymousUser())
     owner = seats["owner"]
-    with system_context(reason="tests.projects.policy.world"):
+    with system_context(reason="fixtures.load"):
         team = Group.objects.create(name="Project team", slug="projects-policy-team")
         for seat, role in (("team-member", "member"), ("team-moderator", "moderator")):
             Membership.objects.create(
@@ -112,11 +112,7 @@ def test_the_policy_decides_every_projects_permission(db: Any) -> None:
                                       visibility="restricted")
         trashed = Task.objects.create(project=project, title="Trashed", owner=seats["task-owner"])
         trashed.trash(reason="Withdrawn")
-        project_task = Task.objects.create(subject=project, title="About the project")
-        private_task = Task.objects.create(subject=private, title="About the restricted task")
-        withheld_task = Task.objects.create(subject=trashed, title="About the trashed task")
         vault = Vault.objects.create(name="Bound vault", owner=seats["vault-owner"])
-        vault_task = Task.objects.create(subject=vault, title="About the vault")
         promoted_from = Task.objects.create(title="Promoted", owner=seats["task-owner"])
         Project.objects.create(title="Promoted project", owner=owner, converted_from=promoted_from)
         activity = ActivityType.objects.create(key="projects-policy-call", name="Call")
@@ -128,7 +124,7 @@ def test_the_policy_decides_every_projects_permission(db: Any) -> None:
         channel = Channel.objects.create(vendor=vendor, owner=owner, backend_class="manual")
         bound_thread = Thread.objects.create()
         record_file = File.objects.create(
-            drive=drive, filename="record.txt", content_hash="a" * 64, visibility="record", owner=None,
+            drive=drive, filename="record.txt", content_hash="a" * 64, home=private, owner=None,
         )
         file_edge = FileAttachment.objects.attach(record_file, private)
         project_chatter = ThreadAttachment.objects.ensure_for_record(project)
@@ -144,8 +140,8 @@ def test_the_policy_decides_every_projects_permission(db: Any) -> None:
             object_id=task.pk,
         )
     grant(project, "editor", seats["editor"])
-    grant(project, "reader", seats["reader"])
-    grant(private, "reader", seats["task-reader"])
+    grant(project, "viewer", seats["reader"])
+    grant(private, "viewer", seats["task-reader"])
     integration = Integration._base_manager.get(pk=channel.pk)
 
     project_readers = "owner editor reader team-member admin"
@@ -195,17 +191,6 @@ def test_the_policy_decides_every_projects_permission(db: Any) -> None:
         (trashed, "withheld_as_subject", "outsider", "anonymous"),
         (trashed, "keeper_as_subject", "task-owner", "assignee"),
         (promoted_from, "read_promoted_phase", "owner", "task-owner"),
-        # record tasks read and write through their subject
-        (project_task, "subject_read", "reader", "outsider"),
-        (project_task, "subject_write", "editor", "reader"),
-        (project_task, "create", "editor", "reader"),
-        (project_task, "read", "reader", "outsider"),
-        (private_task, "subject_read", "task-reader", "reader"),
-        (private_task, "subject_write", "task-owner", "task-reader"),
-        (vault_task, "subject_read", "vault-owner", "owner"),
-        (withheld_task, "subject_withheld", "outsider", "anonymous"),
-        (withheld_task, "subject_keeper", "task-owner", "assignee"),
-        (withheld_task, "read", "task-owner", "outsider"),
         # project-owned rows
         (activity, "read", "outsider", "anonymous"),
         *((activity, action, "admin", "owner") for action in ("create", "write", "delete")),
@@ -253,8 +238,8 @@ def test_the_policy_decides_every_projects_permission(db: Any) -> None:
     assert_decisions(
         checks=cells,
         accessible=(
-            (seats["reader"], "read", Task, (task, project_task)),
-            (seats["task-reader"], "read", Task, (private, private_task)),
+            (seats["reader"], "read", Task, (task,)),
+            (seats["task-reader"], "read", Task, (private,)),
             (seats["reader"], "read", Project, (project,)),
         ),
     )
@@ -281,7 +266,7 @@ def test_task_permissions_are_typed_actor_scoped_and_batched(db: Any) -> None:
         # A hierarchy row derives its path on save, so the batch inserts one by one.
         for _ in range(50):
             Task.objects.create(project=project, owner=owner, assignee=assignee)
-        write_relationships([RelationshipTuple(to_object_ref(project), "reader", to_subject_ref(reader))])
+        write_relationships([RelationshipTuple(to_object_ref(project), "viewer", to_subject_ref(reader))])
     document = """
         query Permissions($limit: Int!) {
           permission_tasks(order_by: [{id: asc}], limit: $limit) { id permissions }
@@ -318,8 +303,8 @@ def test_project_binding_grants_and_revokes_thread_message_access(
 
     del db
     user_model = apps.get_model("iam", "User")
-    owner = user_model.objects.create_user(username="project-owner")
-    editor = user_model.objects.create_user(username="project-editor", kind="service")
+    owner = user_model.objects.create_user(username="project-owner", audience="member")
+    editor = user_model.objects.create_user(username="project-editor", kind="service", audience="member")
     with actor_context(owner):
         project = Project.objects.create(title="Cascade")
     with system_context(reason="tests.project_access.channel"):
@@ -404,8 +389,8 @@ def test_binding_edits_and_deletes_require_authority(db: Any) -> None:
 
     del db
     user_model = apps.get_model("iam", "User")
-    owner = user_model.objects.create_user(username="binding-owner")
-    outsider = user_model.objects.create_user(username="binding-outsider")
+    owner = user_model.objects.create_user(username="binding-owner", audience="member")
+    outsider = user_model.objects.create_user(username="binding-outsider", audience="member")
     with actor_context(owner):
         project = Project.objects.create(title="Protected")
     with system_context(reason="tests.project_access.targets"):

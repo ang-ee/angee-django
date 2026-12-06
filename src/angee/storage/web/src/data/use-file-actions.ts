@@ -1,14 +1,6 @@
-import { type Row } from "@angee/metadata";
-import {
-  useUpdate, type BaseRecord, type HttpError, } from "@refinedev/core";
-import { useBusyRun, useTrashRecord } from "@angee/ui";
-import {
-  refineResourceName,
-  useModelMetadata,
-} from "@angee/metadata";
-import type {
-  DataResourceMetadata,
-} from "@angee/metadata";
+import { useModelMetadata, type DataResourceMetadata } from "@angee/metadata";
+import { runActionResult } from "@angee/refine";
+import { useActionOutcomeMutation, useBusyRun, useTrashRecord } from "@angee/ui";
 
 
 export interface FileActions {
@@ -35,10 +27,10 @@ export function useFileActions(
   const metadata = useModelMetadata(FILE_MODEL);
   const resource = metadata?.resource ?? null;
   const trashRecord = useTrashRecord(resource);
-  const updateFile = useUpdate<RowRecord, HttpError, Record<string, unknown>>({
-    resource: refineResourceName(resource),
+  const [moveFile] = useActionOutcomeMutation("move_file", {
     dataProviderName: resource?.schemaName,
-    invalidates: ["list", "many", "detail"],
+    invalidateModels: [FILE_MODEL],
+    errorNotification: false,
   });
   const { busy, settle } = useBusyRun(onChanged);
 
@@ -57,15 +49,15 @@ export function useFileActions(
     move: (id, folder) =>
       settle(async () => {
         requireFileResource(resource);
-        await updateFile.mutateAsync({ id, values: { folder }, errorNotification: false });
+        const outcome = await moveFile(id, { folder });
+        if (!outcome) return false;
+        runActionResult(outcome);
         return true;
       }, false),
   };
 }
 
 const FILE_MODEL = "storage.File";
-
-type RowRecord = BaseRecord & Row;
 
 function requireFileResource(
   resource: DataResourceMetadata | null,

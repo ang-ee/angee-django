@@ -55,7 +55,6 @@ class ProjectSetupFixture(WorkCase):
                 "facilitator": str(self.manager.sqid), "responders": [str(self.member.sqid)],
                 "team": str(self.queue.group_ptr.sqid),
                 "requester_party": str(self.Person._base_manager.get(user=self.reader).sqid),
-                "clarification_queue": str(self.queue.sqid),
             },
         }
 
@@ -70,7 +69,7 @@ class ProjectSetupFixture(WorkCase):
             milestone["active_stage"] = row("work.Stage", milestone["active_stage"])
         round = values["round"]
         for key, model in (("facilitator", "iam.User"), ("team", "spaces.Group"),
-                           ("requester_party", "parties.Party"), ("clarification_queue", "work.Queue")):
+                           ("requester_party", "parties.Party")):
             if key in round:
                 round[key] = row(model, round[key])
         round["responders"] = [row("iam.User", value) for value in round["responders"]]
@@ -191,10 +190,9 @@ class ProjectSetupCase(ProjectSetupFixture):
             self.assertFalse(data["ok"])
             self.assertFalse(self.Project._base_manager.filter(converted_from=self.source).exists())
 
-    def test_resume_round_fills_missing_requester_and_routing(self):
+    def test_resume_round_fills_missing_requester(self):
         partial = deepcopy(self.configuration)
         partial["round"].pop("requester_party")
-        partial["round"].pop("clarification_queue")
         with actor_context(self.manager):
             project = self.source.with_actor(self.manager).promote_to_project()
             project.apply_setup(**self.native_configuration(partial))
@@ -202,7 +200,6 @@ class ProjectSetupCase(ProjectSetupFixture):
         completed = self.setup_project()
         previous_round.refresh_from_db()
         self.assertEqual(completed.pk, project.pk)
-        self.assertEqual(previous_round.clarification_queue_id, self.queue.pk)
         self.assertEqual(previous_round.requester_party_id, self.requester.pk)
         self.assertEqual(self.Round._base_manager.filter(project=project).count(), 1)
 
@@ -315,56 +312,6 @@ class ProjectSetupCase(ProjectSetupFixture):
         self.assertNotEqual(hidden.pk, self.source.pk)
 
 
-class ProjectAttentionCase(ProjectSetupFixture):
-    """Keep attention correctness and query cost independent of page size."""
-
-    __test__ = True
-
-    def test_attention_counts_follow_answers_and_exclude_unreadable_questions(self):
-        project = self.setup_project()
-        round = self.Round._base_manager.get(project=project)
-        with actor_context(self.member):
-            question = self.as_user(round, self.member).ask("Clarify the request", "Details")
-        query = """query Attention($project: String!, $task: String!) {
-          projects_by_pk(id: $project) { questions_waiting_for_me questions_passed_on }
-          project_tasks_by_pk(id: $task) { questions_waiting_for_me questions_passed_on }
-        }"""
-        variables = {"project": project.sqid, "task": self.source.sqid}
-        waiting = self.graphql(query, variables, user=self.manager)
-        self.assertEqual(waiting["projects_by_pk"], {"questions_waiting_for_me": 1, "questions_passed_on": 0})
-        self.assertEqual(waiting["project_tasks_by_pk"], waiting["projects_by_pk"])
-        with actor_context(self.manager):
-            self.as_user(round, self.manager).pass_clarification(question, self.member)
-        passed = self.graphql(query, variables, user=self.manager)
-        self.assertEqual(passed["projects_by_pk"], {"questions_waiting_for_me": 0, "questions_passed_on": 1})
-        with actor_context(self.member):
-            self.as_user(question, self.member).message_post("Here is the answer")
-        answered = self.graphql(query, variables, user=self.manager)
-        self.assertEqual(answered["projects_by_pk"], {"questions_waiting_for_me": 0, "questions_passed_on": 0})
-        # Project read alone does not reveal questions surrendered to round managers.
-        self.share(project, self.outsider)
-        with actor_context(self.member):
-            self.as_user(round, self.member).ask("Private question", "Details", audience="managers")
-        hidden = self.graphql(query, variables, user=self.outsider)
-        self.assertEqual(hidden["projects_by_pk"], {"questions_waiting_for_me": 0, "questions_passed_on": 0})
-
-    def test_attention_projection_cost_does_not_grow_per_row(self):
-        project = self.setup_project()
-        round = self.Round._base_manager.get(project=project)
-        with actor_context(self.member):
-            for index in range(5):
-                self.as_user(round, self.member).ask(f"Question {index}", "Details")
-        query = """query($limit: Int!) { project_tasks(limit: $limit) {
-          id setup_state questions_waiting_for_me questions_passed_on overdue_milestone_count
-        } }"""
-        counts = []
-        for limit in (1, 5):
-            self.graphql(query, {"limit": limit}, user=self.manager)
-            with CaptureQueriesContext(connection) as queries:
-                rows = self.graphql(query, {"limit": limit}, user=self.manager)["project_tasks"]
-            self.assertEqual(len(rows), limit)
-            counts.append(len(queries))
-        self.assertEqual(counts[0], counts[1])
 
 
 class DashboardVisibilityCase(WorkCase):
@@ -427,33 +374,6 @@ class ServerVerbCase(ProjectSetupFixture):
     def selection(self, *rows):
         return [{"id": str(row.sqid), "expected_revision": row.revision} for row in rows]
 
-    def test_question_widening_keeps_recipient_discussion_and_requester_path_explicit(self):
-        """D35 keeps recipients read/comment-only; D38 assigns requester widening to consumers."""
-        project, round = self.approved_request()
-        self.assertTrue(self.scoped(self.source, self.reader))
-        with actor_context(self.manager):
-            question = self.as_user(round, self.manager).ask("Question", "Details", recipient=self.member)
-        self.assertFalse(self.scoped(question, self.reader))
-        self.assertTrue(self.scoped(question, self.member))
-        self.assertFalse(self.scoped(question, self.member, "write"))
-        with actor_context(self.manager):
-            self.as_user(question, self.manager).set_visibility("inherited")
-        # A consumer contributes any parent-requester path; the framework
-        # proposal fragment grants this widened question to round responders.
-        self.assertFalse(self.scoped(question, self.reader))
-        self.assertFalse(self.scoped(question, self.reader, "comment"))
-        for user in (self.member,):
-            self.assertTrue(self.scoped(question, user))
-            self.assertTrue(self.scoped(question, user, "comment"))
-            for permission in ("write", "share", "delete"):
-                self.assertFalse(self.scoped(question, user, permission))
-        self.assertTrue(self.scoped(question, self.manager, "write"))
-        self.assertFalse(self.scoped(project, self.reader))
-        with actor_context(self.manager):
-            self.as_user(self.need, self.manager).reset_access(
-                confirmed=True, expected_revision=self.need.revision,
-            )
-        self.assertFalse(self.scoped(question, self.reader))
 
     def test_accept_and_decline_many_commit_eligible_rows_and_report_stale_denied_ineligible(self):
         for verb, arguments in (("accept_tasks", ""), ("decline_tasks", ", reason: DECLINED")):
@@ -494,22 +414,3 @@ class ServerVerbCase(ProjectSetupFixture):
         # A trashed row stays with its managers (the shared trash rule), who restore it.
         self.assertTrue(self.Task.objects.with_actor(self.manager).filter(pk=good.pk).exists())
 
-    def test_resolve_many_is_a_manager_operation_with_per_question_revision(self):
-        project = self.setup_project()
-        round = self.Round._base_manager.get(project=project)
-        with actor_context(self.manager):
-            first = self.as_user(round, self.manager).ask("First", "Details", recipient=self.member)
-            second = self.as_user(round, self.manager).ask("Second", "Details", recipient=self.member)
-        mutation = """mutation($selection: [ActionSelectionInput!]!) {
-          resolve_proposal_clarifications(selection: $selection) { ok code }
-        }"""
-        rows = self.graphql(mutation, {"selection": self.selection(first)}, user=self.member)
-        self.assertFalse(rows["resolve_proposal_clarifications"][0]["ok"])
-        selection = self.selection(first, second, self.source)
-        selection[1]["expected_revision"] += 1
-        rows = self.graphql(mutation, {"selection": selection}, user=self.manager)
-        self.assertEqual([row["ok"] for row in rows["resolve_proposal_clarifications"]], [True, False, False])
-        first.refresh_from_db()
-        second.refresh_from_db()
-        self.assertEqual(first.status, "done")
-        self.assertEqual(second.status, "open")

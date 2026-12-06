@@ -2,6 +2,7 @@
 
 from angee.proposals.models import Answer as AbstractAnswer
 from angee.proposals.models import Call as AbstractCall
+from angee.proposals.models import Note as AbstractNote
 from angee.proposals.models import Proposal as AbstractProposal
 from angee.proposals.models import Review as AbstractReview
 from angee.proposals.models import Round as AbstractRound
@@ -75,3 +76,10 @@ class Review(AbstractReview):
         rebac_resource_type = "proposals/review"
 
 
+class Note(AbstractNote):
+    """Concrete manager-only round note."""
+
+    class Meta(AbstractNote.Meta):
+        abstract = False
+        app_label = "proposals"
+        db_table = "test_proposals_note"

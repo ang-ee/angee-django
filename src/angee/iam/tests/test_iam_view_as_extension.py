@@ -20,20 +20,20 @@ definition auth/user {
     relation admin: angee/role // rebac:const=admin
     relation directory_reader: auth/user
 
-    permission view_as = admin->member
-    permission list = directory_reader + admin->member
+    permission manage = admin->member
+    permission read = directory_reader + admin->member
 }
 """
 
 _FRAGMENTS = {
-    "unrelated": "definition auth/user {\n    relation helper: auth/user\n    permission list = helper\n}\n",
-    "relation": "definition auth/user {\n    relation previewer: auth/user\n    permission view_as = previewer\n}\n",
-    "permission": "definition auth/user {\n    permission view_as = list\n}\n",
+    "unrelated": "definition auth/user {\n    relation helper: auth/user\n    permission read = helper\n}\n",
+    "relation": "definition auth/user {\n    relation previewer: auth/user\n    permission manage = previewer\n}\n",
+    "permission": "definition auth/user {\n    permission manage = read\n}\n",
 }
 
 
 @pytest.mark.parametrize("fragment", sorted(_FRAGMENTS))
-def test_check_rejects_any_fragment_arm_on_view_as(tmp_path: Path, fragment: str) -> None:
+def test_check_rejects_any_fragment_arm_on_manage(tmp_path: Path, fragment: str) -> None:
     iam = _addon(tmp_path, "iam", "permissions.zed", _IAM)
     contrib = _contrib_addon(tmp_path, _FRAGMENTS[fragment], name="preview_contrib")
     assert check_view_as_admin_only([iam]) == []
@@ -51,7 +51,7 @@ def test_check_rejects_any_fragment_arm_on_view_as(tmp_path: Path, fragment: str
     else:
         [error] = errors
         assert error.id == "angee.iam.E001"
-        assert "auth/user#view_as differ from angee.iam's declaration" in error.msg
+        assert "auth/user#manage differ from angee.iam's declaration" in error.msg
         assert "preview_contrib" in error.msg
 
 
@@ -62,12 +62,12 @@ def test_a_missing_iam_declaration_is_a_check_error(monkeypatch: pytest.MonkeyPa
     [error] = check_view_as_admin_only()
     assert error.id == "angee.iam.E001"
     assert "iam declares no permissions schema" in error.msg
-    assert "auth/user#view_as" in error.msg
+    assert "auth/user#manage" in error.msg
 
 
 def test_installed_composition_grants_preview_to_platform_admins_only() -> None:
     assert check_view_as_admin_only() == []
 
 
-def test_view_as_check_is_registered_once_by_iam() -> None:
+def test_manage_check_is_registered_once_by_iam() -> None:
     assert sum(candidate is check_view_as_admin_only for candidate in registry.registered_checks) == 1

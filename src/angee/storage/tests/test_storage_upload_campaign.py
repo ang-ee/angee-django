@@ -16,17 +16,15 @@ from django.db import close_old_connections, connection, connections, transactio
 from django.db.utils import OperationalError
 from django.utils import timezone
 from rebac import actor_context, system_context
-from rebac.models import active_relationship_model
 from tests.mtidemo.models import MtiChild, MtiParent
 
-from angee.base.testing.tables import store_column
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema
 from angee.iam.testing import create_platform_admin, create_user
 from angee.knowledge.testing import vault_for
 from angee.storage import exceptions
 from angee.storage import schema as storage_schema
-from angee.storage.models import FileAttachmentManager, FileManager, FileVisibility, UploadState
+from angee.storage.models import FileAttachmentManager, FileManager, UploadState
 from angee.storage.testing import PNG_BYTES, PNG_SHA256
 from angee.storage.testing import drive as drive
 from angee.storage.testing import proxy_upload as _proxy_upload
@@ -74,11 +72,13 @@ def test_failed_upload_never_overwrites_or_deletes_unreadable_legacy_bytes(
     key = drive.object_key(PNG_SHA256, "same.png")
     with system_context(reason="test.storage.legacy.seed"):
         assert drive.storage.save(key, ContentFile(PNG_BYTES)) == key
-        original = File.objects.create(
-            drive=drive, filename="same.png", content_hash=PNG_SHA256,
-            storage_path=key, upload_state=UploadState.READY, visibility=FileVisibility.RECORD,
+        home = apps.get_model("projects", "Task").objects.create(
+            title="Private record", owner=hidden_owner, visibility="restricted",
         )
-        store_column(File, original.pk, "owner", hidden_owner.pk)
+        original = File.objects.create(
+            drive=drive, home=home, filename="same.png", content_hash=PNG_SHA256,
+            storage_path=key, size_bytes=len(PNG_BYTES), upload_state=UploadState.READY,
+        )
     assert not original.with_actor(drive.alice).has_access("read")
     with actor_context(drive.alice):
         draft = File.objects.draft(
@@ -110,40 +110,11 @@ def test_failed_upload_never_overwrites_or_deletes_unreadable_legacy_bytes(
     assert draft.upload_state == UploadState.FAILED
     assert draft.upload_envelope["failure_reason"] == failure
     assert original.upload_state == UploadState.READY
-    assert original.owner_id == hidden_owner.pk
+    assert original.owner_id is None
     assert (tmp_path / key).read_bytes() == PNG_BYTES
     assert not (tmp_path / draft.storage_path).exists()
 
 
-def test_repeated_record_ingest_collisions_leave_no_loser_rows_objects_or_grants(
-    overwriting_drive: Any, tmp_path: Path,
-) -> None:
-    drive = overwriting_drive
-    original = _proxy_upload(drive, PNG_BYTES)
-    with actor_context(drive.alice):
-        # Trashed first: once narrowed, a published record file belongs to its records, not its owner.
-        original.delete()
-        original.set_visibility(FileVisibility.RECORD)
-    other = create_user("colliding-ingest-owner")
-    with system_context(reason="test.storage.collision.baseline"):
-        count = active_relationship_model().objects.count()
-    for _ in range(3):
-        with pytest.raises(exceptions.UploadConflict, match="^identical bytes already exist$") as raised:
-            File.objects.ingest_bytes(
-                PNG_BYTES, filename="test.png", drive_id=str(drive.sqid), owner_id=other.pk,
-            )
-        assert str(original.sqid) not in str(raised.value)
-        with system_context(reason="test.storage.collision.inspect"):
-            assert list(File.objects.values_list("pk", flat=True)) == [original.pk]
-            assert active_relationship_model().objects.count() == count
-            original.refresh_from_db()
-        assert original.visibility == FileVisibility.RECORD
-        assert original.is_trashed
-        assert not original.with_actor(other).has_access("read")
-        assert {p.relative_to(tmp_path).as_posix() for p in tmp_path.rglob("*") if p.is_file()} == {
-            original.storage_path,
-        }
-        assert (tmp_path / original.storage_path).read_bytes() == PNG_BYTES
 
 
 def test_ingest_losing_to_inherited_winner_returns_winner_and_purges_reservation(
@@ -191,7 +162,7 @@ def test_missing_unreadable_unknown_and_untyped_records_have_identical_in_band_d
               }
             }
         """, {"input": {
-            "drive": str(drive.sqid), "filename": "denied.png", "visibility": "RECORD", "record": record,
+            "drive": str(drive.sqid), "filename": "denied.png", "record": record,
         }}, user=drive.alice))["file_upload_begin"]
         for record in records
     ]
@@ -204,16 +175,13 @@ def test_missing_unreadable_unknown_and_untyped_records_have_identical_in_band_d
         assert File.objects.count() == FileAttachment.objects.count() == 0
 
 
-@pytest.mark.parametrize("record_kind", ["absent", "no_arm", "unwritable", "undeclared"])
+@pytest.mark.parametrize("record_kind", ["unwritable", "undeclared"])
 def test_refused_record_drafts_create_neither_file_nor_attachment(
     drive: Any, record_kind: str,
 ) -> None:
     record = None
     expected: type[exceptions.UploadError] = exceptions.UploadError
-    if record_kind == "no_arm":
-        # Attachable and writable, but storage/file has no record-visibility arm for drives.
-        record = drive
-    elif record_kind == "unwritable":
+    if record_kind == "unwritable":
         with system_context(reason="test.storage.denied.target"):
             record = MtiParent.objects.create(title="Unreadable")
         expected = exceptions.UploadRecordDenied
@@ -223,7 +191,7 @@ def test_refused_record_drafts_create_neither_file_nor_attachment(
         expected = exceptions.UploadRecordDenied
     with actor_context(drive.alice), pytest.raises(expected) as raised:
         File.objects.draft(
-            drive_id=str(drive.sqid), filename="record.png", visibility=FileVisibility.RECORD, record=record,
+            drive_id=str(drive.sqid), filename="record.png", record=record,
         )
     assert isinstance(raised.value, exceptions.UploadDenied) == (record_kind in {"unwritable", "undeclared"})
     with system_context(reason="test.storage.record.inspect"):

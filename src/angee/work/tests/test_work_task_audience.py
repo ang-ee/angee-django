@@ -26,7 +26,7 @@ class TaskAudienceTests(WorkCase):
         before = self.ThreadFollower._base_manager.count()
         self.assertEqual(self.recipients(self.post(task)), expected)
         self.assertEqual(self.ThreadFollower._base_manager.count(), before)
-        with system_context(reason="tests.work.audience_preferences"):
+        with system_context(reason="fixtures.load"):
             self.Membership._base_manager.filter(party__person__user=self.member).update(notification_policy="muted")
             self.Membership._base_manager.filter(party__person__user=self.moderator).update(subtype_keys=["created"])
         self.assertEqual(self.recipients(self.post(task)), {self.manager.pk})
@@ -64,7 +64,7 @@ class TaskAudienceTests(WorkCase):
 
     def test_message_post_query_counts_at_two_roster_sizes(self):
         # Measure the public post path, including the recipient read gate.
-        with system_context(reason="tests.work.roster_size"):
+        with system_context(reason="fixtures.load"):
             self.Membership._base_manager.all().delete()
         task = self.task()
         counts = {}

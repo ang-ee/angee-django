@@ -1,3 +1,4 @@
+import { rowValueAtPath } from "@angee/metadata";
 import {
   Column,
   DrawerResourceList,
@@ -22,12 +23,14 @@ interface ProposalShellRow extends StringIdRow {
 /** The round's topics, as the record's own `#sections` tab. */
 export function RoundTopicsPanel(): React.ReactElement {
   const t = useProposalsT();
-  const { recordId } = useRecordChromeContext();
+  const { record } = useRecordChromeContext();
+  const callId = record ? rowValueAtPath(record, "call.id") : null;
+  if (typeof callId !== "string") return <></>;
   return (
     <DrawerResourceList
       resource={TOPIC_MODEL}
-      baseFilter={{ round: { exact: recordId } }}
-      createDefaults={{ round: recordId }}
+      baseFilter={{ call: { exact: callId } }}
+      createDefaults={{ call: callId }}
     >
       <List resource={TOPIC_MODEL} order={{ sort_order: "ASC" }} emptyContent={t("round.topics.empty")}>
         <Column field="sort_order" />
@@ -38,7 +41,7 @@ export function RoundTopicsPanel(): React.ReactElement {
       <Form resource={TOPIC_MODEL}>
         <Field name="name" title />
         <Group columns={2}>
-          <Field name="round" readOnly />
+          <Field name="call" readOnly />
           <Field name="key" createOnly />
           <Field name="sort_order" />
         </Group>

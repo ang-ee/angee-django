@@ -739,13 +739,14 @@ data through REBAC, never a queryset bypass.
   `share`, plus declared field gates. Fragments add typed `home` or `root` arms
   to these permissions; they belong to an addon whose dependency closure contains
   both ends. Use an existing bridge where possible. The resource owner retains
-  its sealed permissions: storage seals file `delete` and `share`, messaging
-  seals thread `delete` and `share`, and IAM seals account management and
+  its sealed permissions: messaging seals thread `delete` and `share`, and IAM seals account management and
   protected field gates. The native composer and
   [sealed-permission checks](../../src/angee/base/checks.py) enforce those
   declarations. Grants use the relations actually declared by that resource;
   grantable roots ordinarily expose `viewer`, `commenter`, `editor`, `manager`.
   Child resources follow their stored root, and delegation targets that owner.
+  Storage files inherit access from their canonical `home`; changing a drive's
+  `visibility` requires `manage`. See [storage](../../src/angee/storage/README.md).
 
 - **One user identity for authorization and attribution.** An
   `AUTH_USER_MODEL` row identifies each execution actor. Workflows use their linked
@@ -1296,8 +1297,8 @@ cure is to seed PERSON stances from the row's history attribution when its first
 non-authoritative assertion arrives. A subject whose `write` other rows inherit names
 a narrower `statement_write_permission` (projects' `write_statements`), so admission
 lends a source nothing those rows reach (see [projects](../../src/angee/projects/README.md));
-`statement_source` stays out of every permission another row inherits, a record task's
-`*_as_subject` arms included.
+`statement_source` stays out of every permission another row inherits, including
+an activity's access through its record root.
 Confirm or dismiss stay explicit.
 Consumers contribute domain aspects through the descriptor's abstract donors: the
 subject source's own declaration finalizes the one statement table (bases, prefix,
@@ -1370,9 +1371,9 @@ operational merge.
 Changes spanning independent documents require their wider owner. Native FK
 relationships order restoration of missing rows. Hierarchy parents are ordered
 also when present, so restoring an earlier tree does not create a temporary cycle;
-other existing rows keep their normal update order. A record task uses its own
-`RecordRefMixin` subject and declared `projects/task` permission arms; chatter is
-an independent capability.
+other existing rows keep their normal update order. An activity uses its
+`RecordRefMixin` root and declared `projects/activity` permission arms; chatter
+is an independent capability.
 
 The [Changeset](../../src/angee/provenance/models.py) owns atomic pre-boundary
 revert and deterministic lossless export. Closing a boundary writes one bookkeeping

@@ -21,6 +21,7 @@ def private_inputs(campaign):
         party = Person.objects.for_user(campaign.person("private-party"))
         message = Message.objects.create(
             platform="email",
+            thread=apps.get_model("messaging", "Thread").objects.create(),
             metadata={"proposal_capture": {"staffing": "A complete response"}},
         )
     return party, message
@@ -40,7 +41,7 @@ def test_identify_requires_proposal_write_and_party_read(campaign):
                 target.identify_party(related)
             assert relationship_snapshot() == grants
             assert Proposal._base_manager.get(pk=proposal.pk).party_id is None
-    grant(party, "reader", responder)
+    grant(party, "viewer", responder)
     with actor_context(outsider):
         # The proposal's pinned requester wins over this unrelated ambient actor.
         target = as_actor(proposal, responder)
@@ -65,7 +66,7 @@ def test_capture_checks_round_message_and_party_before_any_write(campaign):
                 Proposal.objects.capture_from_message(source, target, related)
             assert relationship_snapshot() == grants
         assert (Proposal._base_manager.count(), Answer._base_manager.count()) == baseline
-    grant(message, "reader", manager)
+    grant(message.thread, "viewer", manager)
     with actor_context(manager):
         assert as_actor(message, manager).has_access("read")
         assert not as_actor(party, manager).has_access("read")
@@ -78,7 +79,7 @@ def test_capture_checks_round_message_and_party_before_any_write(campaign):
             )
         assert relationship_snapshot() == grants
     assert (Proposal._base_manager.count(), Answer._base_manager.count()) == baseline
-    grant(party, "reader", manager)
+    grant(party, "viewer", manager)
     with actor_context(outsider):
         captured = Proposal.objects.capture_from_message(
             as_actor(message, outsider),

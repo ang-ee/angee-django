@@ -59,7 +59,6 @@ export interface StorageFileRow extends Record<string, unknown> {
   title: string;
   size_bytes: number;
   upload_state: string;
-  visibility: string;
   is_trashed: boolean;
   created_at: string;
   updated_at: string;

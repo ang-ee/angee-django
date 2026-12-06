@@ -28,7 +28,6 @@ from django.test import Client, RequestFactory
 from django.utils import timezone
 from rebac import (
     RelationshipTuple,
-    SubjectRef,
     actor_context,
     generic_target,
     system_context,
@@ -44,8 +43,6 @@ from tests.scopedemo.models import NativeAttachmentTarget
 
 from angee.base.models.identity import public_id_of
 from angee.base.models.trash import ARCHIVE_FLAG_FIELD, ArchiveMixin, ArchiveQuerySet
-from angee.base.permissions import DirectRecordAccess
-from angee.base.testing.tables import store_column
 from angee.graphql import records
 from angee.graphql.data.resource_fields import is_archive_field, is_trash_field
 from angee.graphql.schema import GraphQLSchemas
@@ -56,7 +53,6 @@ from angee.graphql.views import graphql_endpoint
 from angee.iam.testing import create_platform_admin
 from angee.storage import exceptions
 from angee.storage import models as storage_models
-from angee.storage.checks import check_derived_permissions
 from angee.storage.models import FileManager, FileQuerySet, FolderQuerySet, UploadState
 from angee.storage.signals import file_finalized
 from angee.storage.testing import PNG_BYTES, PNG_SHA256, SVG_BYTES
@@ -76,7 +72,6 @@ Part = apps.get_model("messaging", "Part")
 Project = apps.get_model("projects", "Project")
 Task = apps.get_model("projects", "Task")
 
-EVERYONE_VIEWS = DirectRecordAccess(relation="viewer", subject=SubjectRef.of("auth/user", "*"))
 storage_schema = importlib.import_module("angee.storage.schema")
 
 
@@ -329,7 +324,7 @@ def test_file_attachment_locks_a_native_rebac_target(db: None) -> None:
 
 
 def test_file_attachment_scopes_chain_on_a_narrowed_selection(drive: Any) -> None:
-    """Record and same-content scopes are queryset predicates, so a filtered selection keeps them."""
+    """Record scopes preserve a filtered selection and exclude trashed occurrences."""
 
     with system_context(reason="test storage attachment scopes"):
         record = MtiChild.objects.create(title="Holder", detail="record")
@@ -337,15 +332,11 @@ def test_file_attachment_scopes_chain_on_a_narrowed_selection(drive: Any) -> Non
         live, _created = File.objects.ingest_bytes(b"live", filename="live.txt", drive_id=str(drive.sqid))
         gone, _created = File.objects.ingest_bytes(b"gone", filename="gone.txt", drive_id=str(drive.sqid))
         edges = {file.pk: FileAttachment.objects.attach(file, record, label=file.filename) for file in (live, gone)}
-        same = FileAttachment.objects.attach(live, other)
-        gone.delete()
+        FileAttachment.objects.attach(live, other)
+        edges[gone.pk].file.delete()
 
         assert list(FileAttachment.objects.for_record(record)) == [edges[live.pk]]
         assert not FileAttachment.objects.filter(label="gone.txt").for_record(record).exists()
-        assert set(FileAttachment.objects.with_same_content(live, record)) == {edges[live.pk], same}
-        assert set(FileAttachment.objects.filter(pk=same.pk).with_same_content(live, record)) == {same}
-        draft = File(content_hash="", upload_state=UploadState.DRAFT)
-        assert not FileAttachment.objects.with_same_content(draft, record).exists()
 
 
 @pytest.mark.django_db(transaction=True)
@@ -491,7 +482,9 @@ def test_finalize_emits_post_save_for_change_feed(drive: Any) -> None:
     finally:
         post_save.disconnect(sender=File, dispatch_uid="test.storage.finalize_post_save")
 
-    assert frozenset({"content_hash", "size_bytes", "mime_type", "upload_state", "updated_at"}) in seen
+    assert frozenset({
+        "content_hash", "size_bytes", "mime_type", "upload_state", "blob", "storage_path", "updated_at",
+    }) in seen
 
 
 def test_proxy_upload_token_is_one_shot(drive: Any) -> None:
@@ -540,7 +533,7 @@ def test_proxy_upload_enforces_the_byte_cap(tmp_path: Path, drive: Any, settings
 def test_other_users_cannot_target_the_drive(drive: Any) -> None:
     """An unrelated user cannot draft files into someone else's drive."""
 
-    stranger = get_user_model().objects.create_user(username="storage-bob", email="bob@example.com")
+    stranger = get_user_model().objects.create_user(username="storage-bob", email="bob@example.com", audience="member")
     with actor_context(stranger), pytest.raises(exceptions.UploadError):
         File.objects.draft(filename="nope.bin", drive_id=str(drive.sqid))
 
@@ -581,7 +574,7 @@ def test_upload_naming_only_a_folder_targets_its_drive(tmp_path: Path, drive: An
         row = File.objects.draft(filename="routed.bin", folder_id=str(folder.sqid))
     assert (row.drive_id, row.folder_id) == (other.pk, folder.pk)
 
-    stranger = get_user_model().objects.create_user(username="storage-bob", email="bob@example.com")
+    stranger = get_user_model().objects.create_user(username="storage-bob", email="bob@example.com", audience="member")
     with actor_context(stranger), pytest.raises(exceptions.UploadTargetNotFound):
         File.objects.draft(filename="nope.bin", folder_id=str(folder.sqid))
 
@@ -610,127 +603,12 @@ def test_soft_delete_trash_restore_and_purge(tmp_path: Path, drive: Any) -> None
     assert not (tmp_path / storage_path).exists()
 
 
-def test_a_fragment_grant_cannot_reach_a_trashed_file(drive: Any) -> None:
-    """Fragments widen the granted arms; ``read``, ``write`` and ``share`` keep a trashed file for its deleters."""
-
-    editor = get_user_model().objects.create_user(username="storage-task-editor")
-    with system_context(reason="test storage fragment grant"):
-        project = Project.objects.create(title="Files", owner=drive.alice)
-        task = Task.objects.create(title="Spec", project=project, owner=drive.alice)
-        row = File.objects.create(
-            drive=drive, filename="spec.txt", content_hash="a" * 64, storage_path="spec.txt",
-            visibility=storage_models.FileVisibility.RECORD, upload_state=UploadState.READY,
-        )
-        FileAttachment.objects.attach(row, task)
-        # Historical facts remain a policy oracle; new writes refuse this owner.
-        store_column(File, row.pk, "owner", drive.alice.pk)
-        write_relationships([
-            RelationshipTuple(resource=to_object_ref(project), relation="editor", subject=to_subject_ref(editor)),
-        ])
-
-    def reach(user: Any) -> tuple[bool, ...]:
-        bound = row.with_actor(user)
-        listed = File.objects.with_actor(user).filter(pk=row.pk).exists()
-        return (*(bound.has_access(action) for action in ("read", "write", "share")), listed)
-
-    assert reach(editor) == reach(drive.alice) == (True, True, True, True)
-    store_column(File, row.pk, "is_trashed", True)
-    assert reach(editor) == (False, False, False, False)
-    assert reach(drive.alice) == (True, True, True, True)
-    assert check_derived_permissions() == []
 
 
-def test_a_trashed_record_file_stays_with_its_owner_only_while_the_owner_writes_its_record(drive: Any) -> None:
-    """A trashed record file's owner keeps it through the record's write, not its read."""
-
-    owner = get_user_model().objects.create_user(username="storage-record-owner")
-    with system_context(reason="test storage trashed record file"):
-        project = Project.objects.create(title="Files", owner=drive.alice)
-        task = Task.objects.create(title="Spec", project=project, owner=drive.alice)
-        row = File.objects.create(
-            drive=drive, filename="spec.txt", content_hash="b" * 64, storage_path="spec.txt",
-            visibility=storage_models.FileVisibility.RECORD, upload_state=UploadState.READY,
-        )
-        FileAttachment.objects.attach(row, task)
-        store_column(File, row.pk, "owner", owner.pk)
-        write_relationships([
-            RelationshipTuple(resource=to_object_ref(task), relation="reader", subject=to_subject_ref(owner)),
-        ])
-
-    def reach() -> tuple[bool, ...]:
-        bound = row.with_actor(owner)
-        listed = File.objects.with_actor(owner).filter(pk=row.pk).exists()
-        return (*(bound.has_access(action) for action in ("read", "write", "share", "delete", "transfer")), listed)
-
-    assert reach() == (True, False, False, False, False, True), "a task reader reads its record file"
-    store_column(File, row.pk, "is_trashed", True)
-    assert reach() == (False,) * 6, "reading the task does not keep a trashed record file"
-    with system_context(reason="test storage the owner writes the task"):
-        write_relationships([
-            RelationshipTuple(resource=to_object_ref(task), relation="editor", subject=to_subject_ref(owner)),
-        ])
-    assert reach() == (True,) * 6, "writing the task keeps it, to list, restore and manage"
 
 
-def test_an_admin_keeps_a_record_file_it_owns_without_writing_its_records(drive: Any) -> None:
-    """A platform admin who owns a published record file no record lets it write still manages it as admin."""
-
-    admin = get_user_model().objects.create_user(username="storage-record-admin", audience="member")
-    grant(actor=admin, role="angee/role:admin")
-    with system_context(reason="test storage admin-owned record file"):
-        row = File.objects.create(
-            drive=drive, filename="orphan.txt", content_hash="c" * 64, storage_path="orphan.txt",
-            visibility=storage_models.FileVisibility.RECORD, upload_state=UploadState.READY,
-        )
-    store_column(File, row.pk, "owner", admin.pk)
-    bound = row.with_actor(admin)
-    assert not FileAttachment._base_manager.filter(file=row).exists()
-    assert [bound.has_access(action) for action in ("delete", "transfer", "write__owner")] == [True] * 3
-    assert [bound.has_access(action) for action in ("read", "write", "share")] == [True] * 3
-    assert File.objects.with_actor(admin).filter(pk=row.pk).exists()
 
 
-def test_a_record_upload_follows_its_task_while_an_inherited_file_stays_its_owners(drive: Any) -> None:
-    """The uploader owns a record upload but reaches it only through the task, and loses it with the task."""
-
-    uploader = get_user_model().objects.create_user(username="storage-record-uploader")
-    with system_context(reason="test storage record upload"):
-        project = Project.objects.create(title="Hiring", owner=drive.alice)
-        task = Task.objects.create(title="Candidate", project=project, owner=drive.alice, assignee=uploader)
-        personal, _created = File.objects.ingest_bytes(
-            b"personal notes", filename="notes.txt", owner_id=uploader.pk, drive_id=str(drive.sqid),
-        )
-    with actor_context(drive.alice):
-        drive.with_actor(drive.alice).grant_record_access("editor", uploader)
-    with actor_context(uploader):
-        draft = File.objects.draft(
-            filename="cv.png", mime_type="image/png", size_bytes=len(PNG_BYTES), drive_id=str(drive.sqid),
-            visibility=storage_models.FileVisibility.RECORD, record=task,
-        )
-        File.objects.for_upload_token(draft.issue_upload_token()).receive_bytes(BytesIO(PNG_BYTES))
-        cv = File.objects.all().from_public_id(str(draft.sqid)).finalize(
-            expected_hash=PNG_SHA256, expected_size=len(PNG_BYTES),
-        )
-    assert (cv.upload_state, cv.owner_id, personal.owner_id) == (UploadState.READY, None, uploader.pk)
-
-    # Retain the previous release's owned-row authorization witness.
-    store_column(File, cv.pk, "owner", uploader.pk)
-
-    def reach(row: Any) -> tuple[bool, ...]:
-        bound = row.with_actor(uploader)
-        listed = File.objects.with_actor(uploader).filter(pk=row.pk).exists()
-        return (*(bound.has_access(action) for action in ("read", "write", "share", "delete", "transfer")), listed)
-
-    assert reach(cv) == (True,) * 6, "the assignee manages its upload through the task"
-    token = cv.issue_download_token(actor=uploader)
-    with actor_context(drive.alice):
-        drive.with_actor(drive.alice).revoke_record_access("editor", uploader)
-    with system_context(reason="test storage record upload leaves the task"):
-        Task._base_manager.filter(pk=task.pk).update(assignee=None)
-    assert reach(cv) == (False,) * 6, "losing the task loses its record file, whoever owns it"
-    with pytest.raises(exceptions.UploadDenied):
-        File.objects.for_download_token(token)
-    assert reach(personal) == (True,) * 6, "an inherited file stays its owner's"
 
 
 @pytest.mark.parametrize("schema_name", ["public", "console"])
@@ -773,7 +651,7 @@ def test_storage_console_schema_exposes_file_and_folder_changes() -> None:
 def test_folder_delete_preview_requires_delete_permission(drive: Any, confirm: bool) -> None:
     """A storage reader cannot preview or confirm another owner's folder deletion."""
 
-    reader = get_user_model().objects.create_user(username="storage-delete-reader")
+    reader = get_user_model().objects.create_user(username="storage-delete-reader", audience="member")
     with actor_context(drive.alice):
         target = Folder.objects.create_in_drive(drive_id=str(drive.sqid), name="Retained folder")
     with system_context(reason="test.storage.delete_permission"):
@@ -820,7 +698,7 @@ def test_folder_delete_preview_preserves_confirmation(drive: Any, confirm: bool)
 def test_file_trash_verbs_require_delete_permission(drive: Any, verb: str) -> None:
     """A file reader cannot trash or restore it through the shared verbs."""
 
-    reader = get_user_model().objects.create_user(username="storage-trash-reader")
+    reader = get_user_model().objects.create_user(username="storage-trash-reader", audience="member")
     row = _proxy_upload(drive, PNG_BYTES)
     with system_context(reason="test.storage.trash_permission"):
         write_relationships([
@@ -935,8 +813,8 @@ def test_storage_graphql_purge_accepts_public_id(tmp_path: Path, drive: Any) -> 
         username="storage-graphql-admin",
         email="storage-admin@example.com",
         password="admin",
-    )
-    grant(actor=admin, role="storage/role:storage_admin")
+     audience="member")
+    grant(actor=admin, role="angee/role:admin")
     row = _proxy_upload(drive, PNG_BYTES)
     storage_path = row.storage_path
     result = result_data(
@@ -958,30 +836,25 @@ def test_storage_graphql_purge_accepts_public_id(tmp_path: Path, drive: Any) -> 
 
 
 def test_create_drive_gates_on_the_rebac_create_rule(drive: Any) -> None:
-    """The ``storage/drive`` ``create`` rule authorizes admins and denies others.
-
-    The de-elevated drive Hasura insert carries no GraphQL gate and no elevated write:
-    the id-less insert is authorized by
-    ``create = admin->member + manager->effective_member`` (mirroring
-    ``storage/backend``) against the request actor. Tested at the model owner so the
-    create rule is isolated from FK-read redaction: both arms are const-backed and
-    resolve without a per-object tuple, so a platform admin creates while an
-    unprivileged actor — a member of neither ``angee/role:admin`` nor
-    ``storage/role:storage_admin`` — is denied with ``PermissionDenied`` and an
-    anonymous request resolves no actor. (The storage_admin reach of the ``manager``
-    arm is decided in ``test_the_policy_decides_every_storage_permission``.)
-    """
+    """The native create rule permits members and admins, while guests and anonymous callers are denied."""
 
     admin = create_platform_admin(
         username="storage-create-admin",
         email="create-admin@example.com",
         password="admin",
     )
-    stranger = get_user_model().objects.create_user(username="storage-create-bob", email="create-bob@example.com")
+    stranger = get_user_model().objects.create_user(
+        username="storage-create-guest", email="create-guest@example.com", audience="guest",
+    )
+    member = get_user_model().objects.create_user(username="storage-create-member", audience="member")
 
     with actor_context(admin):
         created = Drive._default_manager.create(backend=drive.backend, slug="admin-drive", name="Admin Drive")
     assert created.pk is not None and str(created.created_by_id) == str(admin.pk)
+    with actor_context(member):
+        assert Drive.objects.create(
+            backend=drive.backend, slug="member-drive", name="Member Drive", prefix="member/",
+        ).pk is not None
 
     with actor_context(stranger), pytest.raises(PermissionDenied):
         Drive._default_manager.create(backend=drive.backend, slug="bob-drive", name="Bob Drive")
@@ -1066,7 +939,9 @@ def test_dedup_restores_a_trashed_hit(drive: Any) -> None:
 def test_ingest_dedup_grants_read_reach_to_second_owner(drive: Any) -> None:
     """A dedup hit reports no creation and grants the requested owner reach to the existing READY row."""
 
-    bob = get_user_model().objects.create_user(username="storage-dedup-bob", email="dedup-bob@example.com")
+    bob = get_user_model().objects.create_user(
+        username="storage-dedup-bob", email="dedup-bob@example.com", audience="member",
+    )
     with system_context(reason="test storage dedup ingest"):
         first, created = File.objects.ingest_bytes(
             PNG_BYTES,
@@ -1090,7 +965,9 @@ def test_ingest_dedup_grants_read_reach_to_second_owner(drive: Any) -> None:
 def test_ingest_dedup_under_another_actor_grants_read_reach_without_share(drive: Any) -> None:
     """A workflow principal that dedups onto another owner's row needs no `share` on that row."""
 
-    bob = get_user_model().objects.create_user(username="storage-dedup-actor-bob", email="dedup-actor-bob@example.com")
+    bob = get_user_model().objects.create_user(
+        username="storage-dedup-actor-bob", email="dedup-actor-bob@example.com", audience="member",
+    )
     with system_context(reason="test storage dedup ingest"):
         first, _created = File.objects.ingest_bytes(
             PNG_BYTES, filename="first.png", owner_id=drive.alice.pk, drive_id=str(drive.sqid),
@@ -1109,7 +986,7 @@ def test_ingest_dedup_under_another_actor_grants_read_reach_without_share(drive:
 def test_file_purge_if_unretained_removes_only_an_unshared_unchanged_unattached_row(drive: Any) -> None:
     """A creation flag never authorizes the purge alone: an edit, a dedup share or an attachment keeps the row."""
 
-    bob = get_user_model().objects.create_user(username="storage-retained-bob")
+    bob = get_user_model().objects.create_user(username="storage-retained-bob", audience="member")
     with system_context(reason="test storage unretained purge"):
         ingest = {"drive_id": str(drive.sqid), "owner_id": drive.alice.pk}
         lone, lone_created = File.objects.ingest_bytes(b"lone", filename="lone.txt", **ingest)
@@ -1120,19 +997,20 @@ def test_file_purge_if_unretained_removes_only_an_unshared_unchanged_unattached_
         current.title = "Kept by another caller"
         current.save(update_fields=["title", "updated_at"])
         File.objects.ingest_bytes(b"shared", filename="again.txt", drive_id=str(drive.sqid), owner_id=bob.pk)
-        FileAttachment.objects.attach(attached, MtiChild.objects.create(title="Holder", detail="record"))
+        edge = FileAttachment.objects.attach(attached, MtiChild.objects.create(title="Holder", detail="record"))
 
         assert lone_created and shared_created
         assert lone.purge_if_unretained()
-        assert [row.purge_if_unretained() for row in (edited, shared, attached)] == [False, False, False]
+        assert [row.purge_if_unretained() for row in (edited, shared, edge.file)] == [False, False, False]
+        assert attached.purge_if_unretained()
         remaining = set(File._base_manager.filter(drive=drive).values_list("pk", flat=True))
-    assert remaining == {edited.pk, shared.pk, attached.pk}
+    assert remaining == {edited.pk, shared.pk, edge.file_id}
 
 
 def test_file_purge_if_unretained_requires_delete_outside_a_system_scope(drive: Any) -> None:
     """An actor without delete on the file cannot discard it, and the row stays."""
 
-    outsider = get_user_model().objects.create_user(username="storage-purge-outsider")
+    outsider = get_user_model().objects.create_user(username="storage-purge-outsider", audience="member")
     with system_context(reason="test storage unretained purge setup"):
         row, _created = File.objects.ingest_bytes(b"kept", filename="kept.txt", drive_id=str(drive.sqid))
     with actor_context(outsider), pytest.raises(PermissionDenied):
@@ -1171,10 +1049,8 @@ def test_the_image_drive_is_provisioned_on_the_default_backend_at_first_use(driv
         )
         assert image.drive_id == images.pk != drive.pk
         assert Drive.objects.image_drive().pk == images.pk
-        assert images.direct_record_access() == (EVERYONE_VIEWS,)
-        # A drive provisioned before it carried its grant gains it at its next use.
-        images.revoke_record_access(EVERYONE_VIEWS.relation, EVERYONE_VIEWS.subject)
-        assert Drive.objects.image_drive().direct_record_access() == (EVERYONE_VIEWS,)
+        assert images.visibility == Drive.DriveVisibility.SIGNED_IN
+        assert images.direct_record_access() == ()
         settings.ANGEE_STORAGE_DEFAULT_DRIVE = "missing"
         settings.ANGEE_STORAGE_IMAGE_DRIVE = "unprovisioned-images"
         assert Drive.objects.image_drive() is None
@@ -1206,7 +1082,7 @@ def test_an_image_drive_provisioned_before_it_owned_its_items_gains_that_at_its_
         assert File.objects.ingest_image(PNG_BYTES).owner_id is None
 
 
-@pytest.mark.parametrize("squatter", ["granted", "writable_by_everyone", "owned_file"])
+@pytest.mark.parametrize("squatter", ["granted", "owned_file"])
 def test_a_drive_that_only_shares_the_image_drives_name_is_refused(drive: Any, squatter: str) -> None:
     """An operator's drive with the slug must not take avatars onto its files or its grantees' reach."""
 
@@ -1214,8 +1090,6 @@ def test_a_drive_that_only_shares_the_image_drives_name_is_refused(drive: Any, s
         squat = Drive.objects.create_on_default_backend(slug="images", name="Team images")
         if squatter == "granted":
             squat.system_grant_record_access("viewer", drive.alice)
-        elif squatter == "writable_by_everyone":
-            squat.system_grant_record_access("editor", EVERYONE_VIEWS.subject)
         else:
             File.objects.ingest_bytes(PNG_BYTES, filename="team.png", owner_id=drive.alice.pk, drive_slug="images")
         assert Drive.objects.image_drive() is None
@@ -1224,12 +1098,12 @@ def test_a_drive_that_only_shares_the_image_drives_name_is_refused(drive: Any, s
 
 
 def test_every_signed_in_user_reads_an_image_and_nothing_else_the_drive_opens(image_drive: Any) -> None:
-    """The image drive's grant lets a user read an image, never write it; anonymous and private files stay shut."""
+    """Signed-in visibility permits image reads; writes, anonymous access and private files stay shut."""
 
     with system_context(reason="test storage image reach"):
         image = File.objects.ingest_image(PNG_BYTES)
         private, _created = File.objects.ingest_bytes(PNG_BYTES, filename="me.png", owner_id=image_drive.alice.pk)
-    stranger = get_user_model().objects.create_user(username="storage-bob", email="bob@example.com")
+    stranger = get_user_model().objects.create_user(username="storage-bob", email="bob@example.com", audience="member")
     with actor_context(stranger):
         assert list(File.objects.filter(pk__in=[image.pk, private.pk]).values_list("pk", flat=True)) == [image.pk]
         with pytest.raises(PermissionDenied):
@@ -1292,7 +1166,9 @@ def test_create_folder_factory_gates_on_drive_write(drive: Any) -> None:
 
     # An unrelated user can't create in a drive they have no write access to
     # (the drive isn't even readable to them, so it resolves as not-found).
-    stranger = get_user_model().objects.create_user(username="storage-dora", email="dora@example.com")
+    stranger = get_user_model().objects.create_user(
+        username="storage-dora", email="dora@example.com", audience="member",
+    )
     with actor_context(stranger), pytest.raises(exceptions.UploadError):
         Folder.objects.create_in_drive(drive_id=str(drive.sqid), name="Sneaky")
 
@@ -1346,30 +1222,6 @@ def test_file_factory_preserves_foreign_key_validation(drive: Any) -> None:
     assert not File._base_manager.exists()
 
 
-def test_file_factory_validates_hidden_constraint_rows_before_insert(drive: Any) -> None:
-    """An admitted factory checks integrity against rows outside its caller's read scope."""
-
-    digest = "c" * 64
-    hidden_owner = get_user_model().objects.create_user(username="storage-hidden-reservation-owner")
-    with system_context(reason="test.storage.hidden_reservation"):
-        hidden = File.objects.create(
-            drive=drive,
-            filename="hidden.txt",
-            content_hash=digest,
-            storage_path="hidden/reservation",
-            visibility=storage_models.FileVisibility.RECORD,
-        )
-        store_column(File, hidden.pk, "owner", hidden_owner.pk)
-    assert not hidden.with_actor(drive.alice).has_access("read")
-    with actor_context(drive.alice), patch("angee.storage.models.secrets.token_hex", return_value=digest):
-        with pytest.raises(exceptions.UploadError, match="invalid file request") as raised:
-            File.objects.draft(filename="new.txt", drive_id=str(drive.sqid))
-    assert isinstance(raised.value.__cause__, ValidationError)
-    assert not hidden.has_access("read")
-    with system_context(reason="test.storage.hidden_reservation.inspect"):
-        assert list(File.objects.values_list("pk", flat=True)) == [hidden.pk]
-        hidden.refresh_from_db()
-    assert hidden.filename == "hidden.txt" and hidden.content_hash == digest
 
 
 def test_file_draft_rebinds_returned_row_to_actor(drive: Any) -> None:
@@ -1624,7 +1476,7 @@ def test_users_get_a_trash_smart_folder(db: None) -> None:
     """Creating a user creates exactly one owned Trash smart folder."""
 
     del db
-    user = get_user_model().objects.create_user(username="storage-carol", email="carol@example.com")
+    user = get_user_model().objects.create_user(username="storage-carol", email="carol@example.com", audience="member")
     folders = Folder._base_manager.filter(owner=user, is_virtual=True)
     assert [folder.smart_kind for folder in folders] == [Folder.SmartKind.TRASH]
     assert folders.get().drive_id is None
@@ -1802,7 +1654,7 @@ def test_file_metadata_merge_requires_write_on_the_file(drive: Any) -> None:
     """Outside a system scope the merge is the actor's own file write."""
 
     file = _proxy_upload(drive, PNG_BYTES)
-    outsider = get_user_model().objects.create_user(username="storage-metadata-outsider")
+    outsider = get_user_model().objects.create_user(username="storage-metadata-outsider", audience="member")
     with actor_context(outsider), pytest.raises(PermissionDenied):
         File._base_manager.get(pk=file.pk).merge_metadata({"outsider": True})
     with actor_context(drive.alice):
@@ -2294,28 +2146,20 @@ def test_folder_tree_validation_saves_valid_parent(drive: Any) -> None:
     assert Folder._base_manager.get(pk=child.pk).parent_id == parent.pk
 
 
-def test_attachment_locks_canonical_target_and_file_before_creation(
-    drive: Any, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """Attachment locks the canonical target, then the file, before its insert."""
+def test_attachment_copies_bytes_to_the_canonical_record_home(drive: Any) -> None:
+    """A polymorphic record owns one independent occurrence of the source bytes."""
 
     row = _proxy_upload(drive, PNG_BYTES)
     with system_context(reason="storage attachment setup"):
         target = MtiChild.objects.create(title="Attached", detail="target")
     canonical = generic_target(target)
-    locks: list[type[models.Model]] = []
-    select_for_update = models.QuerySet.select_for_update
-
-    def capture_lock(queryset: Any, **kwargs: Any) -> Any:
-        locks.append(queryset.model)
-        return select_for_update(queryset, **kwargs)
-
-    with monkeypatch.context() as patch, system_context(reason="storage attachment"):
-        patch.setattr(models.QuerySet, "select_for_update", capture_lock)
+    with system_context(reason="storage attachment"):
         attachment = FileAttachment.objects.attach(row, target)
-    assert locks == [MtiParent, File]
     stored = FileAttachment._base_manager.get(pk=attachment.pk)
-    assert stored.file_id == row.pk
+    assert stored.file_id != row.pk
+    assert stored.file.blob_id == row.blob_id
+    assert stored.file.home_content_type_id == canonical.content_type.pk
+    assert stored.file.home_object_id == canonical.object_id
     assert stored.object_id == target.pk
     assert stored.content_type_id == canonical.content_type.pk
 
@@ -2393,7 +2237,7 @@ def test_drive_local_file_path_uses_readable_live_file_and_native_location(drive
         assert drive.with_actor(drive.alice).local_file_path("Manifest.db") == file.local_path()
         file.trash(reason="local file lookup excludes trash")
         assert drive.local_file_path("Manifest.db") is None
-    stranger = get_user_model().objects.create_user(username="local-path-stranger")
+    stranger = get_user_model().objects.create_user(username="local-path-stranger", audience="member")
     with actor_context(stranger), pytest.raises(PermissionDenied):
         drive.with_actor(stranger).local_file_path("Manifest.db")
 
@@ -2404,8 +2248,10 @@ def test_file_purge_if_unretained_keeps_a_committed_message_part(drive: Any) -> 
         file, created = File.objects.ingest_bytes(
             b"retained by message", filename="retained.txt", drive_id=str(drive.sqid),
         )
-        message = Message.objects.create(message_type="email", direction="inbound")
-        part = Part.objects.create(message=message, file=file, type="text/plain")
+        record = Task.objects.create(title="Message root", owner=drive.alice)
+        message = record.message_system_post(body="File reference", message_type=None, subtype_key="note")
+        part = Part.objects.attach_file(message, file)
+        file = part.file
     assert created and not connection.in_atomic_block
     with system_context(reason="test.storage.cleanup_message_file"):
         assert not file.purge_if_unretained()
@@ -2421,12 +2267,11 @@ def test_scoped_files_cannot_acquire_an_owner_on_any_write_path(drive, kind, pat
     """Even an audited writer cannot give scoped content a personal grant root."""
     with system_context(reason="fixtures.load"):
         row = File(drive=drive, filename="scoped.txt", content_hash="d" * 64, storage_path="scoped")
-        if kind == "record":
-            row.visibility = storage_models.FileVisibility.RECORD
+        root = Task.objects.create(title="Record home", owner=drive.alice) if kind == "record" else (
+            apps.get_model("messaging", "Thread").objects.create()
+        )
+        row.home = root
         row.save(ownerless=True)
-        if kind == "message":
-            message = Message.objects.create(message_type="email", direction="inbound")
-            Part.objects.create(message=message, file=row, type="text/plain")
         row.owner_id = drive.alice.pk
         with pytest.raises(ValidationError):
             if path == "save":
@@ -2448,7 +2293,9 @@ def test_scoped_files_cannot_acquire_an_owner_on_any_write_path(drive, kind, pat
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("path", ["save", "save_base", "async", "bulk_create", "conflict_update"])
 def test_owned_record_file_inserts_are_refused(drive, path):
-    row = File(drive=drive, owner=drive.alice, visibility=storage_models.FileVisibility.RECORD,
+    with system_context(reason="tests.storage.file_root"):
+        record = Task.objects.create(title="Record home", owner=drive.alice)
+    row = File(drive=drive, owner=drive.alice, home=record,
                filename="forged.txt", content_hash="e" * 64, storage_path="forged")
     with system_context(reason="fixtures.load"), pytest.raises(ValidationError):
         if path == "save":
@@ -2459,7 +2306,8 @@ def test_owned_record_file_inserts_are_refused(drive, path):
             async_to_sync(row.asave)()
         else:
             File.objects.bulk_create([row], **(
-                {"update_conflicts": True, "update_fields": ["owner"], "unique_fields": ["drive", "content_hash"]}
+                {"update_conflicts": True, "update_fields": ["owner"],
+                 "unique_fields": ["home_content_type", "home_object_id", "content_hash"]}
                 if path == "conflict_update" else {}
             ))
     assert not File._base_manager.filter(content_hash="e" * 64).exists()
@@ -2470,7 +2318,7 @@ def test_owned_record_file_inserts_are_refused(drive, path):
 def test_a_message_part_cannot_retain_a_personally_owned_file(drive, path):
     with system_context(reason="fixtures.load"):
         file = File.objects.create(drive=drive, owner=drive.alice, filename="personal", content_hash="f" * 64)
-        message = Message.objects.create(message_type="email", direction="inbound")
+        message = Message.objects.create(thread=apps.get_model("messaging", "Thread").objects.create())
         part = Part(message=message, file=file, type="text/plain")
         with pytest.raises(ValidationError):
             if path == "save":
@@ -2489,7 +2337,7 @@ def test_a_message_part_cannot_retain_a_personally_owned_file(drive, path):
 def test_a_message_part_cannot_be_repointed_to_a_personal_file(drive, path):
     with system_context(reason="fixtures.load"):
         file = File.objects.create(drive=drive, owner=drive.alice, filename="personal", content_hash="f" * 64)
-        message = Message.objects.create(message_type="email", direction="inbound")
+        message = Message.objects.create(thread=apps.get_model("messaging", "Thread").objects.create())
         part = Part.objects.create(message=message, type="text/plain")
         part.file = file
         with pytest.raises(ValidationError):

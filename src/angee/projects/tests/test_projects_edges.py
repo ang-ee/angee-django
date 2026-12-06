@@ -33,7 +33,7 @@ def task_project(db: None) -> tuple[Any, Any, Any, Any]:
     with actor_context(owner):
         project = Project.objects.create(title="Edges")
         task = Task.objects.create(project=project, title="Linked")
-        project.grant_record_access("reader", reader)
+        project.grant_record_access("viewer", reader)
     return owner, reader, outsider, task
 
 
@@ -92,7 +92,7 @@ def bindable(db: None) -> dict[str, Any]:
     with actor_context(owner):
         project = Project.objects.create(title="Bindings")
         project.grant_record_access("editor", writer)
-        project.grant_record_access("reader", reader)
+        project.grant_record_access("viewer", reader)
         task = Task.objects.create(project=project, title="Not bindable")
     _grant(vault, "editor", writer)
     return {

@@ -182,7 +182,7 @@ def test_an_adopted_persons_stated_name_stays_with_its_source(iam_admin, monkeyp
         identity=contact,
         audience="guest",
     )
-    with system_context(reason="test.imported.contact.statement"):
+    with system_context(reason="fixtures.load"):
         vendor = apps.get_model("integrate", "Vendor").objects.create(slug="adopt-source", display_name="Adopt")
         channel = apps.get_model("messaging", "Channel").objects.create(
             vendor=vendor, owner=iam_admin, backend_class="manual", lifecycle=IntegrationLifecycle.CONNECTED,

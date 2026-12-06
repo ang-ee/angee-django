@@ -23,7 +23,6 @@ from angee.proposals.testing.campaign import ProposalCampaign, as_actor, grant
 from angee.proposals.testing.campaign import campaign as campaign
 from angee.proposals.testing.campaign import campaign_schema as campaign_schema
 from angee.proposals.testing.campaign import proposal_delete_schema as proposal_delete_schema
-from angee.provenance.contrib.angee.exceptions import CreationKeyConflict
 from angee.provenance.testing import relationship_snapshot
 
 Drive = apps.get_model("storage", "Drive")
@@ -220,8 +219,6 @@ def test_terminal_round_freezes_drafts_but_keeps_unretired_responders(
     assert not as_actor(draft, c.person("responder")).has_access("write")
     with actor_context(c.person("responder")), pytest.raises(PermissionDenied):
         as_actor(draft, c.person("responder")).submit()
-    with actor_context(manager), pytest.raises(ValidationError, match="terminal"):
-        as_actor(round, manager).ask("Too late", "No new questions", recipient="responders")
 
 
 def test_awards_are_exact_replay_safe_and_refuse_drafts_or_foreign_selections(campaign: ProposalCampaign) -> None:
@@ -379,7 +376,7 @@ def test_provisioning_replay_resumes_topics_shells_tracks_and_dedicated_drives(c
             with pytest.raises(ValidationError, match="different"):
                 Round.objects.provision(project, {**template, **replacement}, manager, people)
     assert relationship_snapshot() == before
-    assert Topic._base_manager.filter(round=first).count() == 2
+    assert Topic._base_manager.filter(call=first.call).count() == 2
     shells = list(Proposal._base_manager.filter(round=first).order_by("pk"))
     assert len(shells) == 2
     drives = list(Drive._base_manager.filter(project_bindings__project_id__in=[p.track_id for p in shells]))
@@ -428,7 +425,7 @@ def test_lift_waits_for_the_phase_after_its_boundary_and_backward_moves_never_er
         first = Milestone._base_manager.get(project_id=round.project_id)
         second = Milestone.objects.create(project=round.project, name="Build", sort_order=2048)
         third = Milestone.objects.create(project=round.project, name="Deliver", sort_order=3072)
-        foreign = c.round().clarifications_shared_until
+        foreign = Milestone.objects.get(project_id=c.round().project_id)
         row = Round.objects.get(pk=round.pk)
         row.opens_after = first
         row.save(update_fields=("opens_after",))
@@ -474,7 +471,7 @@ def test_manager_can_lift_any_undisclosed_round_and_reader_sees_receipt(
         as_actor(proposal, manager).submit()
         if state == "canceled":
             round = as_actor(round, manager).cancel()
-    grant(round, "reader", reader)
+    grant(round, "viewer", reader)
     assert as_actor(round, manager).can_open()
     assert not as_actor(round, reader).can_open()
     with actor_context(reader), pytest.raises(PermissionDenied):
@@ -491,88 +488,10 @@ def test_manager_can_lift_any_undisclosed_round_and_reader_sees_receipt(
     assert Proposal._base_manager.get(pk=proposal.pk).disclosed_at == c.now
 
 
-def test_question_replay_is_asker_scoped_and_surrender_does_not_duplicate_content(campaign: ProposalCampaign) -> None:
-    c = campaign
-    round = c.round()
-    c.admit(round, "responder")
-    c.admit(round, "peer")
-    first = c.ask(round, audience="managers", idempotency_key="same-key")
-    replay = c.ask(round, audience="managers", idempotency_key="same-key")
-    other = c.ask(round, seat="peer", audience="managers", idempotency_key="same-key")
-    assert first.pk == replay.pk != other.pk
-    assert Task._base_manager.filter(clarification_round=round).count() == 2
-    assert not as_actor(first, c.person("responder")).has_access("read")
-    with actor_context(c.person("responder")), pytest.raises(CreationKeyConflict) as error:
-        as_actor(round, c.person("responder")).ask(
-            "Question", "Changed body", audience="managers", idempotency_key="same-key"
-        )
-    assert error.value.code == "CREATION_KEY_CONFLICT"
-    assert first.created_by_id is None and first.updated_by_id is None and first.owner_id is None
-    manager = c.person("facilitator")
-    with actor_context(manager), pytest.raises(ValidationError, match="surrendered"):
-        as_actor(round, manager).pass_clarification(first, c.person("peer"))
-    with system_context(reason="tests.proposals.campaign.immutable_question"):
-        row = Task.objects.get(pk=first.pk)
-        row.visibility = "inherited"
-        with pytest.raises(ValidationError, match="immutable"):
-            row.save(update_fields=("visibility",))
 
 
-def test_question_edit_checks_revision_and_first_pass_freezes_content(campaign: ProposalCampaign) -> None:
-    c = campaign
-    round = c.round()
-    c.admit(round, "responder")
-    question = c.ask(round)
-    asker, manager = c.person("responder"), c.person("facilitator")
-    with actor_context(asker):
-        edited = as_actor(round, asker).edit_clarification(
-            question, "Edited", "Edited body", expected_revision=question.revision
-        )
-        assert edited.revision > question.revision
-        with pytest.raises(StaleRevisionError):
-            as_actor(round, asker).edit_clarification(
-                question, "Lost edit", "Lost body", expected_revision=question.revision
-            )
-    with actor_context(manager):
-        passed = as_actor(round, manager).pass_clarification(edited, c.person("recipient"), audience="asker")
-        replay = as_actor(round, manager).pass_clarification(passed, c.person("recipient"), audience="asker")
-        assert (passed.revision, passed.clarification_passed_at) == (replay.revision, replay.clarification_passed_at)
-        with pytest.raises(ValidationError, match="audience"):
-            as_actor(round, manager).pass_clarification(passed, c.person("recipient"), audience="default")
-        with pytest.raises(ValidationError, match="content"):
-            as_actor(round, manager).edit_clarification(passed, "Must not change", "Must not change")
-    assert Task._base_manager.get(pk=question.pk).title == "Edited"
 
 
-def test_question_default_is_snapshotted_at_the_boundary_and_ignores_later_phase_moves(
-    campaign: ProposalCampaign,
-) -> None:
-    c = campaign
-    round = c.round()
-    c.admit(round, "responder")
-    before = c.ask(round)
-    with system_context(reason="tests.proposals.campaign.question_phase"):
-        later = Milestone.objects.create(project=round.project, name="Later", sort_order=2048)
-        Project._base_manager.filter(pk=round.project_id).update(current_milestone=round.clarifications_shared_until)
-    at_boundary = c.ask(round)
-    with system_context(reason="tests.proposals.campaign.question_later"):
-        Project._base_manager.filter(pk=round.project_id).update(current_milestone=later)
-    after = c.ask(round)
-    assert (
-        before.clarification_default_visibility,
-        at_boundary.clarification_default_visibility,
-        after.clarification_default_visibility,
-    ) == ("inherited", "inherited", "restricted")
-    manager = c.person("facilitator")
-    with actor_context(manager):
-        passed = as_actor(round, manager).pass_clarification(before, c.person("recipient"))
-    assert passed.visibility == "inherited"
-    with system_context(reason="tests.proposals.campaign.question_backward"):
-        Project._base_manager.filter(pk=round.project_id).update(current_milestone=None)
-    with actor_context(manager):
-        passed = as_actor(round, manager).pass_clarification(after, c.person("recipient"))
-    assert passed.visibility == "restricted"
-    assert c.ask(round).clarification_default_visibility == "inherited"
 
 
 def test_statement_alone_makes_a_draft_non_deletable(campaign: ProposalCampaign) -> None:
@@ -601,10 +520,6 @@ def test_proposal_delete_receiver_retains_touched_drafts_on_every_path(
 
     c = campaign
     round = c.round(target_kind="task" if path == "task_cascade" else "project")
-    if path == "project_cascade":
-        with system_context(reason="tests.proposals.delete_receiver.target"):
-            round.clarifications_shared_until = None
-            round.save(update_fields=("clarifications_shared_until",))
     proposal = c.admit(round, "responder")
     stale = Proposal._base_manager.get(pk=proposal.pk)
     with actor_context(c.person("responder")):
@@ -727,7 +642,7 @@ def test_proposal_save_leaves_unrelated_deferred_columns_unwritten(campaign: Pro
     round = campaign.round()
     proposal = campaign.admit(round, "responder")
     with system_context(reason="tests.proposals.deferred_save"):
-        topic = Topic.objects.create(round=round, key="scope", name="Original topic", sort_order=1024.0)
+        topic = Topic.objects.create(call=round.call, key="scope", name="Original topic", sort_order=1024.0)
         rows = {"round": (round, "name"), "topic": (topic, "name"), "proposal": (proposal, "staffing")}
         row, field = rows[model_name]
         deferred = type(row)._base_manager.defer("created_at").get(pk=row.pk)
@@ -737,8 +652,10 @@ def test_proposal_save_leaves_unrelated_deferred_columns_unwritten(campaign: Pro
             deferred.save()
         updates = [query["sql"] for query in queries
                    if statement_startswith(query["sql"], f'UPDATE "{row._meta.db_table}"')]
-        assert len(updates) == 1
-        assert '"created_at" =' not in updates[0]
+        # SQLite acquires the required binding lock with an identity UPDATE.
+        writes = [sql for sql in updates if f'"{field}" =' in sql]
+        assert len(writes) == 1
+        assert all('"created_at" =' not in sql for sql in updates)
         stored = type(row)._base_manager.get(pk=row.pk)
         assert getattr(stored, field) == "Changed value"
         assert stored.created_at == row.created_at

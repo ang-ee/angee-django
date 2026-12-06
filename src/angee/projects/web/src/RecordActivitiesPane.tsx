@@ -37,16 +37,16 @@ import type { ActionFieldName } from "@angee/gql/console/actions";
 import type { ChatterViewContext } from "@angee/ui/runtime";
 
 import {
-  LogRecordTaskDocument,
-  RECORD_TASK_MODELS,
-  RecordTasksDocument,
-  ScheduleRecordTaskDocument,
-  type RecordTaskRow,
+  LogRecordActivityDocument,
+  RECORD_ACTIVITY_MODELS,
+  RecordActivitiesDocument,
+  ScheduleRecordActivityDocument,
+  type RecordActivityRow,
 } from "./documents";
 import { useProjectsT } from "./i18n";
-import { isOpenTask, offersTaskAction } from "./task-actions";
 
-export interface RecordTasksPaneProps {
+
+export interface RecordActivitiesPaneProps {
   context: ChatterViewContext;
 }
 
@@ -54,20 +54,20 @@ type Mode = "schedule" | "log";
 
 /** The scheduler/log form's collected values, fired through `useActionForm`. An
  * empty `activityType` schedules the catalog's default kind. */
-interface TaskFormValues {
+interface ActivityFormValues {
   text: string;
   note: string;
   day: string;
   activityType: string;
 }
 
-const EMPTY_FORM: TaskFormValues = { text: "", note: "", day: "", activityType: "" };
+const EMPTY_FORM: ActivityFormValues = { text: "", note: "", day: "", activityType: "" };
 
 /**
  * The fields the form can show, in its order: a refusal's reason under one it draws shows at its
  * control. It draws the kind only when the catalog lists one (`kindShown`).
  */
-const SHOWN_FIELDS: readonly (keyof TaskFormValues)[] = ["text", "note", "activityType", "day"];
+const SHOWN_FIELDS: readonly (keyof ActivityFormValues)[] = ["text", "note", "activityType", "day"];
 
 /**
  * Each verb's name for a form field it does not take under the field's own name: the submit step
@@ -84,12 +84,12 @@ const VERB_NAMES = {
     // its own argument, this line reads `occurredOn` and the submit step reads it here.
     day: "dueDate",
   },
-} as const satisfies Record<Mode, Partial<Record<keyof TaskFormValues, string>>>;
+} as const satisfies Record<Mode, Partial<Record<keyof ActivityFormValues, string>>>;
 
 /** A refusal's reasons moved from the verb's `names` for the fields to the fields; other keys stay. */
 function reasonsOnFields(
   result: FormSubmitResult<ActionOutcome>,
-  names: Readonly<Partial<Record<keyof TaskFormValues, string>>>,
+  names: Readonly<Partial<Record<keyof ActivityFormValues, string>>>,
 ): FormSubmitResult<ActionOutcome> {
   if (result.status !== "invalid") return result;
   const fieldOf = new Map(Object.entries(names).map(([field, name]) => [name, field]));
@@ -101,12 +101,12 @@ function reasonsOnFields(
   return { ...result, issues: { ...result.issues, fieldErrors } };
 }
 
-/** The Tasks tab: the record's open or done tasks as pane rows under a scope
+/** The Activities tab: the record's open or done activities as pane rows under a scope
  * toolbar, a row's note and completion note when opened, then the scheduler and
- * the log for exchanges that already happened. The task schema derives access
- * from the record; the generic task verbs complete and drop, and a completion
+ * the log for exchanges that already happened. The activity schema derives access
+ * from the record; the activity verbs complete and drop, and a completion
  * posts on the record. */
-export function RecordTasksPane({ context }: RecordTasksPaneProps): React.ReactElement {
+export function RecordActivitiesPane({ context }: RecordActivitiesPaneProps): React.ReactElement {
   const t = useProjectsT();
   const uiT = useUiT();
   const modelLabel = context.route?.modelLabel;
@@ -116,15 +116,15 @@ export function RecordTasksPane({ context }: RecordTasksPaneProps): React.ReactE
     () => ({ modelLabel: modelLabel ?? "", recordId: recordId ?? "" }),
     [modelLabel, recordId],
   );
-  const tasksQuery = useAuthoredQuery(RecordTasksDocument, variables, { enabled, models: RECORD_TASK_MODELS });
-  const [scheduleTask] = useAuthoredMutation(ScheduleRecordTaskDocument, { invalidateModels: RECORD_TASK_MODELS });
-  const [logTask] = useAuthoredMutation(LogRecordTaskDocument, { invalidateModels: RECORD_TASK_MODELS });
-  // The generic task verbs close record tasks; the schema admits only the record's writers.
-  const [completeTask, completeState] = useActionOutcomeMutation<ActionFieldName>("complete_task", {
-    invalidateModels: RECORD_TASK_MODELS,
+  const activitiesQuery = useAuthoredQuery(RecordActivitiesDocument, variables, { enabled, models: RECORD_ACTIVITY_MODELS });
+  const [scheduleActivity] = useAuthoredMutation(ScheduleRecordActivityDocument, { invalidateModels: RECORD_ACTIVITY_MODELS });
+  const [logActivity] = useAuthoredMutation(LogRecordActivityDocument, { invalidateModels: RECORD_ACTIVITY_MODELS });
+  // The activity write projection admits assignees who still read the record and record writers.
+  const [completeActivity, completeState] = useActionOutcomeMutation<ActionFieldName>("complete_activity", {
+    invalidateModels: RECORD_ACTIVITY_MODELS,
   });
-  const [dropTask, dropState] = useActionOutcomeMutation<ActionFieldName>("drop_task", {
-    invalidateModels: RECORD_TASK_MODELS,
+  const [dropActivity, dropState] = useActionOutcomeMutation<ActionFieldName>("drop_activity", {
+    invalidateModels: RECORD_ACTIVITY_MODELS,
   });
   const settle = useActionResultRun();
   const confirm = useConfirm();
@@ -134,13 +134,13 @@ export function RecordTasksPane({ context }: RecordTasksPaneProps): React.ReactE
   const [scope, setScope] = React.useState<"open" | "done">("open");
   const [expandedId, setExpandedId] = React.useState<string | null>(null);
   const textRef = React.useRef<HTMLInputElement | null>(null);
-  const kinds = tasksQuery.data?.activity_types ?? [];
+  const kinds = activitiesQuery.data?.activity_types ?? [];
   // The kind is drawn, claimed and checked only when the catalog lists one to choose; with none,
   // a reason under it shows on the banner and the server's answer decides a log's kind.
   const kindShown = kinds.length > 0;
-  const form = useActionForm<TaskFormValues>({
+  const form = useActionForm<ActivityFormValues>({
     defaultValues: EMPTY_FORM,
-    resolver: (values): ResolverResult<TaskFormValues> => {
+    resolver: (values): ResolverResult<ActivityFormValues> => {
       const text = values.text.trim();
       const errors: Record<string, { type: string; message: string }> = {};
       if (!text) errors.text = { type: "required", message: uiT("form.required") };
@@ -157,24 +157,24 @@ export function RecordTasksPane({ context }: RecordTasksPaneProps): React.ReactE
       const kind = kindShown ? activityType : "";
       if (mode === "log") {
         const names = VERB_NAMES.log;
-        const answer = await logTask({
+        const answer = await logActivity({
           ...variables, activityType: kind, [names.text]: note ? `${text}\n${note}` : text,
           // Not `names.day`, the key the log refuses the day under (see `VERB_NAMES`).
           occurredOn: day,
         }, options);
-        return reasonsOnFields(actionOutcomeSubmitResult(extractActionOutcome(answer, "log_record_task")), names);
+        return reasonsOnFields(actionOutcomeSubmitResult(extractActionOutcome(answer, "log_activity")), names);
       }
       const names = VERB_NAMES.schedule;
-      const answer = await scheduleTask({
+      const answer = await scheduleActivity({
         ...variables, [names.text]: text, note, [names.day]: day || null, activityType: kind || null,
       }, options);
-      return reasonsOnFields(actionOutcomeSubmitResult(extractActionOutcome(answer, "schedule_record_task")), names);
+      return reasonsOnFields(actionOutcomeSubmitResult(extractActionOutcome(answer, "schedule_activity")), names);
     },
     onSuccess: () => {
       form.form.reset(EMPTY_FORM);
     },
     toastSuccess: false,
-    genericErrorMessage: mode === "log" ? t("recordTasks.errorLog") : t("recordTasks.errorSchedule"),
+    genericErrorMessage: mode === "log" ? t("recordActivities.errorLog") : t("recordActivities.errorSchedule"),
   });
   // Each field hands the form its control, registered in the form's order: the form library focuses
   // a field its own check refuses, and a refusal's focus reaches it through `setFocus`.
@@ -188,22 +188,22 @@ export function RecordTasksPane({ context }: RecordTasksPaneProps): React.ReactE
   const errorIds = React.useId();
   const kindByKey = React.useMemo(() => new Map(kinds.map((kind) => [kind.key, kind])), [kinds]);
   // The server orders them: open first, then by due date and title.
-  const tasks = tasksQuery.data?.record_tasks ?? [];
-  const open = tasks.filter(isOpenTask);
-  const closed = tasks.filter((task) => !isOpenTask(task));
+  const activities = activitiesQuery.data?.record_activities ?? [];
+  const open = activities.filter(isOpenActivity);
+  const closed = activities.filter((activity) => !isOpenActivity(activity));
   const busy = form.submitting || completeState.fetching || dropState.fetching;
   React.useEffect(() => {
-    if (expandedId && !tasks.some((task) => task.id === expandedId)) setExpandedId(null);
-  }, [expandedId, tasks]);
+    if (expandedId && !activities.some((activity) => activity.id === expandedId)) setExpandedId(null);
+  }, [expandedId, activities]);
 
   if (!enabled) {
-    return <EmptyState icon="project-task" title={t("recordTasks.noRecord")} description={t("recordTasks.noRecordHint")} />;
+    return <EmptyState icon="project-activity" title={t("recordActivities.noRecord")} description={t("recordActivities.noRecordHint")} />;
   }
-  if (tasksQuery.isFetching && tasksQuery.data === undefined) {
-    return <PaneRowsSkeleton className="px-2 py-1" loadingLabel={t("recordTasks.loading")} />;
+  if (activitiesQuery.isFetching && activitiesQuery.data === undefined) {
+    return <PaneRowsSkeleton className="px-2 py-1" loadingLabel={t("recordActivities.loading")} />;
   }
-  if (tasksQuery.error) {
-    return <ErrorBanner title={t("recordTasks.unavailable")} description={t("recordTasks.unavailableHint")} className="m-3" />;
+  if (activitiesQuery.error) {
+    return <ErrorBanner title={t("recordActivities.unavailable")} description={t("recordActivities.unavailableHint")} className="m-3" />;
   }
 
   async function handleSubmit(event: React.FormEvent<HTMLFormElement>): Promise<void> {
@@ -212,62 +212,62 @@ export function RecordTasksPane({ context }: RecordTasksPaneProps): React.ReactE
   }
 
   async function handleComplete(id: string): Promise<void> {
-    const outcome = await settle(() => completeTask(id, { feedback: feedbackById[id] ?? "" }));
+    const outcome = await settle(() => completeActivity(id, { feedback: feedbackById[id] ?? "" }));
     if (outcome?.ok) setFeedbackById(({ [id]: _removed, ...rest }) => rest);
   }
 
-  async function handleCancel(task: RecordTaskRow): Promise<void> {
-    // Dropping is destructive: the shared confirm ceremony names the task first.
-    if (!await confirm({ title: t("recordTasks.cancelTitle", { title: task.title }), body: t("recordTasks.cancelBody"), confirm: t("recordTasks.cancel"), danger: true })) return;
-    await settle(() => dropTask(task.id, { reason: "OBSOLETE" }));
+  async function handleCancel(activity: RecordActivityRow): Promise<void> {
+    // Dropping is destructive: the shared confirm ceremony names the activity first.
+    if (!await confirm({ title: t("recordActivities.cancelTitle", { title: activity.title }), body: t("recordActivities.cancelBody"), confirm: t("recordActivities.cancel"), danger: true })) return;
+    await settle(() => dropActivity(activity.id));
   }
 
   const kindOptions = kinds.map((kind) => ({ value: kind.key, label: kind.name }));
-  const dayLabel = day ? formatDate(day) : t("recordTasks.noDate");
+  const dayLabel = day ? formatDate(day) : t("recordActivities.noDate");
   const shown = scope === "done" ? closed : open;
-  const row = (task: RecordTaskRow) => {
-    const kind = kindByKey.get(task.activity_type ?? "");
-    const taskOpen = isOpenTask(task);
-    const offers = (action: string) => taskOpen && offersTaskAction(task, action);
-    const assignee = task.assignee ? task.assignee.display_name || task.assignee.username : "";
-    const expanded = expandedId === task.id;
+  const row = (activity: RecordActivityRow) => {
+    const kind = kindByKey.get(activity.activity_type ?? "");
+    const taskOpen = isOpenActivity(activity);
+    const canWrite = taskOpen && activity.permissions.includes("write");
+    const assignee = activity.assignee ? activity.assignee.display_name || activity.assignee.username : "";
+    const expanded = expandedId === activity.id;
     return (
-      <li key={task.id}>
+      <li key={activity.id}>
         <PaneRow
-          leading={offers("complete") ? (
+          leading={canWrite ? (
             <Checkbox
               size="sm"
-              aria-label={t("recordTasks.markDone")}
+              aria-label={t("recordActivities.markDone")}
               disabled={busy}
               checked={false}
-              onCheckedChange={(checked) => { if (checked) void handleComplete(task.id); }}
+              onCheckedChange={(checked) => { if (checked) void handleComplete(activity.id); }}
             />
           ) : (
-            <StatusIcon tone={taskOpen ? "muted" : "success"} icon={taskOpen ? kind?.glyph || "project-task" : "circle-check"} size="sm" />
+            <StatusIcon tone={taskOpen ? "muted" : "success"} icon={taskOpen ? kind?.glyph || "project-activity" : "circle-check"} size="sm" />
           )}
-          title={task.title}
+          title={activity.title}
           detail={kind?.name}
-          meta={task.due_date ? formatDate(task.due_date) : undefined}
-          sub={[assignee, dueLabel(task, t)].filter(Boolean).join(" · ")}
-          verb={offers("drop") ? (
-            <PaneLabelAction icon="circle-x" disabled={busy} onClick={() => void handleCancel(task)}>
-              {t("recordTasks.cancel")}
+          meta={activity.due_date ? formatDate(activity.due_date) : undefined}
+          sub={[assignee, dueLabel(activity, t)].filter(Boolean).join(" · ")}
+          verb={canWrite ? (
+            <PaneLabelAction icon="circle-x" disabled={busy} onClick={() => void handleCancel(activity)}>
+              {t("recordActivities.cancel")}
             </PaneLabelAction>
           ) : undefined}
           selected={expanded}
-          onOpen={() => setExpandedId(expanded ? null : task.id)}
+          onOpen={() => setExpandedId(expanded ? null : activity.id)}
         />
         {expanded ? (
           <div className="ml-6 space-y-2 pb-2 pr-1">
-            {task.note ? <p className={textRoleVariants({ role: "meta", className: "whitespace-pre-wrap" })}>{task.note}</p> : null}
-            {offers("complete") ? (
+            {activity.note ? <p className={textRoleVariants({ role: "meta", className: "whitespace-pre-wrap" })}>{activity.note}</p> : null}
+            {canWrite ? (
               <Textarea
-                value={feedbackById[task.id] ?? ""}
-                onChange={(event) => setFeedbackById((current) => ({ ...current, [task.id]: event.currentTarget.value }))}
+                value={feedbackById[activity.id] ?? ""}
+                onChange={(event) => setFeedbackById((current) => ({ ...current, [activity.id]: event.currentTarget.value }))}
                 rows={2}
                 resize="none"
-                aria-label={t("recordTasks.feedback")}
-                placeholder={t("recordTasks.feedback")}
+                aria-label={t("recordActivities.feedback")}
+                placeholder={t("recordActivities.feedback")}
               />
             ) : null}
           </div>
@@ -280,38 +280,38 @@ export function RecordTasksPane({ context }: RecordTasksPaneProps): React.ReactE
     <div className="flex min-h-0 flex-1 flex-col">
       <PaneToolbar
         scope={<>
-          <ScopeChip label={t("recordTasks.open")} count={open.length} active={scope === "open"} onClick={() => setScope("open")} />
-          <ScopeChip label={t("recordTasks.closed")} count={closed.length} active={scope === "done"} onClick={() => setScope("done")} />
+          <ScopeChip label={t("recordActivities.open")} count={open.length} active={scope === "open"} onClick={() => setScope("open")} />
+          <ScopeChip label={t("recordActivities.closed")} count={closed.length} active={scope === "done"} onClick={() => setScope("done")} />
         </>}
-        actions={[{ icon: "calendar", label: t("recordTasks.schedule"), onClick: () => { setMode("schedule"); textRef.current?.focus(); } }]}
+        actions={[{ icon: "calendar", label: t("recordActivities.schedule"), onClick: () => { setMode("schedule"); textRef.current?.focus(); } }]}
       />
       <div className="min-h-0 flex-1 overflow-y-auto px-2 py-1">
         {shown.length > 0 ? (
-          <section aria-label={scope === "done" ? t("recordTasks.closed") : t("recordTasks.open")}>
+          <section aria-label={scope === "done" ? t("recordActivities.closed") : t("recordActivities.open")}>
             <PaneRows>{shown.map(row)}</PaneRows>
           </section>
         ) : (
-          <EmptyState icon="project-task" title={t("recordTasks.emptyTitle")} description={t("recordTasks.emptyHint")} />
+          <EmptyState icon="project-activity" title={t("recordActivities.emptyTitle")} description={t("recordActivities.emptyHint")} />
         )}
       </div>
       <FormRoot onSubmit={handleSubmit} className="space-y-2 border-t border-border-subtle p-3">
         <SegmentedControl<Mode>
-          aria-label={t("recordTasks.tab")}
+          aria-label={t("recordActivities.tab")}
           value={mode}
           onValueChange={(next) => setMode(next)}
           options={[
-            { value: "schedule", label: t("recordTasks.mode.schedule") },
-            { value: "log", label: t("recordTasks.mode.log") },
+            { value: "schedule", label: t("recordActivities.mode.schedule") },
+            { value: "log", label: t("recordActivities.mode.log") },
           ]}
         />
         <FieldRoot invalid={Boolean(textError)}>
           <FieldRoot.Label className="sr-only">
-            {mode === "log" ? t("recordTasks.logNote") : t("recordTasks.title")}
+            {mode === "log" ? t("recordActivities.logNote") : t("recordActivities.title")}
           </FieldRoot.Label>
           <FieldRoot.Control
             {...textField}
             ref={(element: HTMLInputElement | null) => { textField.ref(element); textRef.current = element; }}
-            placeholder={mode === "log" ? t("recordTasks.logNote") : t("recordTasks.title")}
+            placeholder={mode === "log" ? t("recordActivities.logNote") : t("recordActivities.title")}
           />
           {textError ? <FieldRoot.Error match>{textError.message}</FieldRoot.Error> : null}
         </FieldRoot>
@@ -322,8 +322,8 @@ export function RecordTasksPane({ context }: RecordTasksPaneProps): React.ReactE
             {...noteField}
             rows={2}
             resize="none"
-            aria-label={t("recordTasks.note")}
-            placeholder={t("recordTasks.note")}
+            aria-label={t("recordActivities.note")}
+            placeholder={t("recordActivities.note")}
             aria-invalid={noteError ? true : undefined}
             aria-describedby={noteError ? `${errorIds}-note` : undefined}
           />
@@ -335,8 +335,8 @@ export function RecordTasksPane({ context }: RecordTasksPaneProps): React.ReactE
             <FieldRoot invalid={Boolean(typeError)} className="min-w-0 flex-1">
               <Select
                 triggerRef={typeField.ref}
-                aria-label={t("recordTasks.type")}
-                placeholder={t("recordTasks.type")}
+                aria-label={t("recordActivities.type")}
+                placeholder={t("recordActivities.type")}
                 options={kindOptions}
                 value={typeField.value}
                 onValueChange={(value) => typeField.onChange(value)}
@@ -355,7 +355,7 @@ export function RecordTasksPane({ context }: RecordTasksPaneProps): React.ReactE
               }}
               selected={dateFromValue(day)}
               label={dayLabel}
-              ariaLabel={mode === "log" ? t("recordTasks.occurredOn") : t("recordTasks.dueDate")}
+              ariaLabel={mode === "log" ? t("recordActivities.occurredOn") : t("recordActivities.dueDate")}
               open={dateOpen}
               onOpenChange={setDateOpen}
               onSelectDate={(date) => dayField.onChange(formatDateStorage(date) ?? "")}
@@ -372,7 +372,7 @@ export function RecordTasksPane({ context }: RecordTasksPaneProps): React.ReactE
                     }}
                   >
                     <Glyph name="x" />
-                    {t("recordTasks.clearDate")}
+                    {t("recordActivities.clearDate")}
                   </Button>
                 ) : null
               }
@@ -381,7 +381,7 @@ export function RecordTasksPane({ context }: RecordTasksPaneProps): React.ReactE
           </FieldRoot>
           <Button type="submit" variant="primary" size="sm" disabled={form.submitting}>
             <Glyph name={mode === "log" ? "check" : "calendar"} />
-            {mode === "log" ? t("recordTasks.log") : t("recordTasks.schedule")}
+            {mode === "log" ? t("recordActivities.log") : t("recordActivities.schedule")}
           </Button>
         </div>
         <ErrorBanner {...form.banner} messages={form.formErrors} />
@@ -391,11 +391,15 @@ export function RecordTasksPane({ context }: RecordTasksPaneProps): React.ReactE
 }
 
 /** Overdue and due-today are derived from the due date, never stored. */
-function dueLabel(task: RecordTaskRow, t: ReturnType<typeof useProjectsT>): string {
-  if (task.status === "DROPPED") return t("recordTasks.dropped");
-  if (task.status !== "OPEN" || !task.due_date) return "";
+function dueLabel(activity: RecordActivityRow, t: ReturnType<typeof useProjectsT>): string {
+  if (activity.state === "DROPPED") return t("recordActivities.dropped");
+  if (activity.state !== "OPEN" || !activity.due_date) return "";
   const today = formatDateStorage(new Date()) ?? "";
-  if (task.due_date < today) return t("recordTasks.overdue");
-  if (task.due_date === today) return t("recordTasks.today");
+  if (activity.due_date < today) return t("recordActivities.overdue");
+  if (activity.due_date === today) return t("recordActivities.today");
   return "";
+}
+
+function isOpenActivity(activity: RecordActivityRow): boolean {
+  return activity.state === "OPEN";
 }

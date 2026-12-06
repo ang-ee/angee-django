@@ -18,7 +18,7 @@ from angee.decisions.timeline import DecisionKind
 from angee.iam.testing import create_platform_admin, create_user
 from angee.knowledge.testing import vault_for
 from angee.nexus.timeline import CorrespondenceKind
-from angee.projects.timeline import TaskKind
+from angee.projects.timeline import ActivityKind
 from angee.provenance.context import changeset
 from angee.provenance.timeline import ChangeKind
 from angee.timeline.reading import Timeline
@@ -129,10 +129,13 @@ def test_attention_population_writes_no_permission_audit_event(review, settings)
     """The page statement and standalone attention avoid audits, before payload hydration."""
     owner, reviewers, _, question = review
     run, _step = start_review(review)
-    write_relationships([RelationshipTuple(to_object_ref(run), "reader", to_subject_ref(reviewers[0]))])
-    task = apps.get_model("projects", "Task")
+    with system_context(reason="fixtures.load"):
+        write_relationships([
+            RelationshipTuple(to_object_ref(run.version.workflow), "viewer", to_subject_ref(reviewers[0])),
+        ])
+    activity = apps.get_model("projects", "Activity")
     with actor_context(owner):
-        task.objects.schedule(question.review_subject.with_actor(owner), title="Attention", assignee=reviewers[0])
+        activity.objects.schedule(question.review_subject.with_actor(owner), title="Attention", assignee=reviewers[0])
     settings.ANGEE_TIMELINE_KINDS = [
         "angee.workflows.timeline.timeline_kinds", "angee.decisions.timeline.timeline_kinds",
         "angee.projects.timeline.timeline_kinds",
@@ -141,7 +144,7 @@ def test_attention_population_writes_no_permission_audit_event(review, settings)
     with actor_context(reviewers[0]), CaptureQueriesContext(connection) as queries:
         timeline = Timeline(question.review_subject, reviewers[0])
         selected, children = timeline._read(kinds=None, needs_me=False, anchor=None, limit=25)
-        assert {row["_result_kind"] for row in selected} == {"workflows.run", "projects.task"}
+        assert {row["_result_kind"] for row in selected} == {"workflows.run", "projects.activity"}
         assert all(row["_result_needs"] for row in selected)
         assert any(child.kind == "decisions.decision" for counts in children.values() for child in counts)
         assert timeline.attention() == 2
@@ -152,17 +155,17 @@ def test_attention_population_writes_no_permission_audit_event(review, settings)
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.usefixtures("activity_catalog")
-def test_unrelated_tasks_do_not_compile_a_branch():
-    owner = create_platform_admin("task-occurrence-owner")
+def test_unrelated_activities_do_not_compile_a_branch():
+    owner = create_platform_admin("activity-occurrence-owner")
     present = vault_for(owner)
-    absent = vault_for(create_user("task-occurrence-other"))
-    task = apps.get_model("projects", "Task")
+    absent = vault_for(create_user("activity-occurrence-other"))
+    activity = apps.get_model("projects", "Activity")
     with actor_context(owner):
-        task.objects.schedule(present.with_actor(owner), title="Only on this record")
-    kind = TaskKind()
+        activity.objects.schedule(present.with_actor(owner), title="Only on this record")
+    kind = ActivityKind()
     assert_occurs(kind, present, True, None)
     assert_occurs(kind, absent, False, None)
-    assert_branch_omitted(kind, absent, owner, task)
+    assert_branch_omitted(kind, absent, owner, activity)
 
 
 @pytest.mark.django_db(transaction=True)

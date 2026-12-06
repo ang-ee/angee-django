@@ -33,7 +33,7 @@ Vault = apps.get_model("knowledge", "Vault")
 @pytest.fixture
 def queue_case(explicit_grants, stable_user_factory):
     people = {role: stable_user_factory(role) for role in ("owner", "assignee", "member", "manager", "reader", "admin")}
-    with system_context(reason="tests.t3.queue"):
+    with system_context(reason="fixtures.load"):
         grant_role(actor=people["admin"], role="angee/role:admin")
         queue = Queue.objects.create(name="Requests", key="T3", owner=people["manager"])
         for role, membership in (("member", "member"), ("manager", "moderator")):
@@ -44,14 +44,15 @@ def queue_case(explicit_grants, stable_user_factory):
                 is_confirmed=True,
             )
         task = Task.objects.create(title="Request", queue=queue, owner=people["owner"], assignee=people["assignee"])
-    grant(task, "reader", people["reader"])
+    grant(task, "viewer", people["reader"])
     return people, queue, task
 
 
 @pytest.mark.parametrize("role", ("manager", "assignee"))
 def test_trash_revokes_held_instances_and_all_list_shapes(queue_case, role):
-    """A held instance re-checks after trash: the queue manager keeps every shape, the assignee loses them."""
+    """A held instance re-checks after trash: the task manager keeps every shape, the assignee loses them."""
     people, _, task = queue_case
+    grant(task, "manager", people["manager"])
     actor = people[role]
     held = Task.objects.with_actor(actor).get(pk=task.pk)
     with system_context(reason="tests.t3.evidence"):
@@ -89,7 +90,7 @@ def test_trash_revokes_held_instances_and_all_list_shapes(queue_case, role):
     assert Task.objects.with_actor(actor).filter(pk=task.pk).exists()
 
 
-@pytest.mark.parametrize("role,allowed", (("member", False), ("manager", True)))
+@pytest.mark.parametrize("role,allowed", (("member", False), ("manager", False), ("owner", True)))
 def test_assignment_is_a_share_and_old_assignee_loses_access(queue_case, role, allowed):
     people, _, task = queue_case
     with actor_context(people[role]):

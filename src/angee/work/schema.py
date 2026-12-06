@@ -285,9 +285,9 @@ def remove_task(info: strawberry.Info, task: PublicID, expected_revision: int, r
 
 @action_guard("Restore task failed.")
 def restore_task(info: strawberry.Info, task: PublicID, expected_revision: int) -> ActionResult:
-    """Restore a task from shared trash as a ``restore`` holder."""
+    """Restore a task under the shared trash owner's delete permission."""
 
-    target = authorized_permission_target(info, Task, task, 'write')
+    target = authorized_permission_target(info, Task, task, "delete")
     target.restore(expected_revision=expected_revision)
     return ActionResult(ok=True, message="Task restored.", id=target.sqid)
 

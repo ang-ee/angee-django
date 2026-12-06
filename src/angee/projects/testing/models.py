@@ -3,6 +3,7 @@
 from django.db import models
 
 from angee.portfolio.models import ProjectPortfolio, TaskPortfolio
+from angee.projects.models import Activity as AbstractActivity
 from angee.projects.models import ActivityType as AbstractActivityType
 from angee.projects.models import Link as AbstractLink
 from angee.projects.models import Milestone as AbstractMilestone
@@ -57,14 +58,13 @@ class Task(TaskPortfolio, TaskWork, TaskProposalAccess, AbstractTask):
         related_name="tasks",
     )
 
-    class Meta(AbstractTask.Meta, TaskProposalAccess.Meta):
+    class Meta(AbstractTask.Meta):
         abstract = False
         base_manager_name = "_angee_base"
         app_label = "projects"
         constraints = (
             *AbstractTask.Meta.constraints,
             *TaskWork.Meta.constraints,
-            *TaskProposalAccess.Meta.constraints,
         )
         db_table = "test_projects_task"
         rebac_resource_type = "projects/task"
@@ -98,13 +98,22 @@ class Project(ProjectPortfolio, ProjectWork, ProjectProposalAccess, AbstractProj
 
 
 class ActivityType(AbstractActivityType):
-    """Concrete activity-type catalog for record tasks."""
+    """Concrete activity-type catalog for record activities."""
 
     class Meta(AbstractActivityType.Meta):
         abstract = False
         app_label = "projects"
         db_table = "test_projects_activity_type"
         rebac_resource_type = "projects/activity_type"
+
+
+class Activity(AbstractActivity):
+    """Concrete record activity for the shared source graph."""
+
+    class Meta(AbstractActivity.Meta):
+        abstract = False
+        app_label = "projects"
+        db_table = "test_projects_activity"
 
 
 class ProjectBinding(AbstractProjectBinding):

@@ -4,7 +4,7 @@ The decision table runs every kind of actor (each role, a manager through a grou
 the owner, a per-record editor, a directory's contact reader, a platform admin and
 nobody) against every row the roles reach: a person and their party, an
 organization, a handle, an address, a relationship, a folder, a circle and its
-membership, the people vault and a page in it, a record task about the party and
+membership, the people vault and a page in it, a record activity about the party and
 the directory. A directory's contact readers keep exactly what they read before
 roles existed, and each actor's read of a person and an organization projects
 what the table holds.
@@ -40,7 +40,7 @@ Party = apps.get_model("parties", "Party")
 Person = apps.get_model("parties", "Person")
 RecordBinding = apps.get_model("knowledge", "RecordBinding")
 Resource = apps.get_model("resources", "Resource")
-Task = apps.get_model("projects", "Task")
+Activity = apps.get_model("projects", "Activity")
 Vault = apps.get_model("knowledge", "Vault")
 
 ROLES = ("contact_reader", "contact_manager", "contact_admin")
@@ -50,8 +50,8 @@ parties_schema = importlib.import_module("angee.parties.schema")
 @pytest.fixture
 def world(contacts: SimpleNamespace) -> SimpleNamespace:
     """The contacts world, a holder of each role (and a manager through a group), a per-record editor, a user
-    with no role, the people vault, an address-book folder, a circle with a membership, a record task and a
-    colleague's own person with a handle and a task about them."""
+    with no role, the people vault, an address-book folder, a circle with a membership, a record activity and a
+    colleague's own person with a handle and a activity about them."""
 
     users = get_user_model()
     c = contacts
@@ -70,15 +70,15 @@ def world(contacts: SimpleNamespace) -> SimpleNamespace:
         book = Folder.objects.create(name="Book", owner=c.owner, created_by=c.owner)
         circle = Circle.objects.create(name="Close", owner=c.owner, created_by=c.owner)
         membership = CircleMember.objects.create(circle=circle, party=c.person_party, created_by=c.owner)
-        task = Task.objects.create(subject=c.person_party, title="About Ada", owner=c.outsider)
+        activity = Activity.objects.create(root=c.person_party, title="About Ada")
         # A colleague's own person, which the contacts' owner keeps, with a handle the owner asserted.
         account = Person.objects.create(
             display_name="Lin Colleague", created_by=c.owner, user=users.objects.create_user(username="role-colleague")
         )
         account_handle = Handle.objects.create(platform="phone", value="+15550199", created_by=c.owner)
         Party.objects.assert_handle(Party.objects.get(pk=account.pk), account_handle, asserted_by=c.owner)
-        account_task = Task.objects.create(
-            subject=Party.objects.get(pk=account.pk), title="About Lin", owner=c.outsider
+        account_activity = Activity.objects.create(
+            root=Party.objects.get(pk=account.pk), title="About Lin"
         )
     Resource.objects.load_addons((apps.get_app_config("knowledge"),), tiers=[Resource.Tier.INSTALL])
     with system_context(reason="tests.parties_roles.vault"):
@@ -97,10 +97,10 @@ def world(contacts: SimpleNamespace) -> SimpleNamespace:
         book=book,
         circle=circle,
         membership=membership,
-        task=task,
+        activity=activity,
         account=account,
         account_handle=account_handle,
-        account_task=account_task,
+        account_activity=account_activity,
     )
 
 
@@ -131,12 +131,12 @@ def _rows(w: SimpleNamespace) -> dict[str, Any]:
         "circle member": w.membership,
         "vault": w.vault,
         "vault page": w.note,
-        "task": w.task,
+        "activity": w.activity,
         "directory": w.directory,
         "account person": w.account,
         "account party": Party.objects.sudo(reason="tests.parties_roles.rows").get(pk=w.account.pk),
         "account handle": w.account_handle,
-        "account task": w.account_task,
+        "account activity": w.account_activity,
         "account user": w.account.user,
     }
 
@@ -209,9 +209,9 @@ MATRIX: dict[str, dict[str, tuple[str, ...]]] = {
         "write": ("manager", "admin", "group manager", "platform"),
         "delete": ("admin", "platform"),
     },
-    # A record task about the party (its own owner is someone else): the party lends its per-record holders what
+    # An ownerless activity about the party: the party lends its per-record holders what
     # they hold on it, and the roles read it but write none (parties/party#role_write_as_subject).
-    "task": {
+    "activity": {
         "read": (*ROLE_HOLDERS, "owner", "editor", "platform"),
         "write": ("owner", "editor", "platform"),
         "share": ("owner", "editor", "platform"),
@@ -243,7 +243,7 @@ MATRIX: dict[str, dict[str, tuple[str, ...]]] = {
         "transfer": ("owner", "platform"),
     },
     "account handle": {"read": ("owner", "platform"), "write": ("owner", "platform"), "delete": ("owner", "platform")},
-    "account task": {"read": ("owner", "platform"), "write": ("owner", "platform")},
+    "account activity": {"read": ("owner", "platform"), "write": ("owner", "platform")},
     # Their identity is what pickers show: every role holder still finds the colleague.
     "account user": {"colleague": (*ROLE_HOLDERS, "owner", "platform")},
     # A contact admin reads every directory and shares who reads its contacts; changing and removing one stay with

@@ -49,7 +49,7 @@ FIRST_SLOT = datetime(2026, 12, 10, 19, tzinfo=UTC)
 
 def _user(name: str) -> Any:
     with system_context(reason="tests.projects.templates.user"):
-        return User.objects.create_user(username=name, email=f"{name}@example.test")
+        return User.objects.create_user(username=name, email=f"{name}@example.test", audience="member")
 
 
 def _grant(resource: Any, relation: str, user: Any) -> None:
@@ -226,7 +226,7 @@ def test_creating_needs_template_read_and_a_template(template: SimpleNamespace) 
     outsider, reader = _user("template-outsider"), _user("template-reader")
     with actor_context(outsider), pytest.raises(PermissionDenied):
         Project.objects.create_from_template(template.project.with_actor(outsider), idempotency_key="denied")
-    _grant(template.project, "reader", reader)
+    _grant(template.project, "viewer", reader)
     copy = _create(template.project, reader)
     assert Project._base_manager.get(pk=copy.pk).owner_id == reader.pk
     with pytest.raises(ValidationError, match="template"):
@@ -342,8 +342,8 @@ def test_a_task_born_project_needs_write_on_the_task() -> None:
     with actor_context(owner):
         plan = Project.objects.create(title="Intake template", is_template=True)
         source = Task.objects.create(title="Someone else's request")
-    _grant(plan, "reader", reader)
-    _grant(source, "reader", reader)
+    _grant(plan, "viewer", reader)
+    _grant(source, "viewer", reader)
     with actor_context(reader), pytest.raises(PermissionDenied):
         Project.objects.create_from_template(
             Project.objects.get(pk=plan.pk),

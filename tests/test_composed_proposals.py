@@ -12,5 +12,5 @@ def test_proposals_with_work_but_without_its_bridge(tmp_path: Path, subtests: py
         tmp_path,
         subtests,
         app=("angee.proposals", "angee.work"),
-        sqlite=("angee.proposals.tests.test_proposals_clarifications.WithWorkTests",),
+        sqlite=("angee.proposals.tests.test_proposals_calls_notes.CallWithWorkTests",),
     )

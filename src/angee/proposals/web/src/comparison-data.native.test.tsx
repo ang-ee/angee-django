@@ -24,7 +24,7 @@ test("the comparison's two-key orders reach the server as lists in their priorit
     fetch: async (_input, init) => {
       requests.push(JSON.parse(String(init?.body)));
       return new Response(JSON.stringify({ data: {
-        rounds_by_pk: { id: "rnd_1" },
+        rounds_by_pk: { id: "rnd_1", call: { id: "pcl_1" } },
         topics: [{ id: "top_1" }], topics_aggregate: { aggregate: { count: 1 } },
         proposals: [{ id: "prp_1" }], proposals_aggregate: { aggregate: { count: 1 } },
         answers: [], answers_aggregate: { aggregate: { count: 0 } },
@@ -39,6 +39,6 @@ test("the comparison's two-key orders reach the server as lists in their priorit
   // The stock provider merges sorters into one object; the install policy patches it (`patches/refinedev-hasura-7.0.1.patch`).
   const unpatched = "@refinedev/hasura is not patched: install it through packages/scripts/pnpm-policy.cjs";
   // Topics by their position, then key; proposals by state, then age: each key its own object, in that order.
-  expect(read("topics"), unpatched).toMatchObject({ where: { _and: [{ round: { _eq: "rnd_1" } }] }, order_by: [{ sort_order: "asc" }, { key: "asc" }] });
+  expect(read("topics"), unpatched).toMatchObject({ where: { _and: [{ call: { _eq: "pcl_1" } }] }, order_by: [{ sort_order: "asc" }, { key: "asc" }] });
   expect(read("proposals"), unpatched).toMatchObject({ where: { _and: [{ round: { _eq: "rnd_1" } }] }, order_by: [{ state: "asc" }, { created_at: "asc" }] });
 });

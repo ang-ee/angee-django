@@ -17,7 +17,6 @@ from rebac import (
     SubjectRef,
     actor_context,
     backend,
-    evaluator_scope,
     system_context,
     to_object_ref,
     to_subject_ref,
@@ -207,38 +206,25 @@ def test_thread_and_system_record_grants_name_the_calling_flow(iam_admin, django
         thread.with_actor(iam_admin).grant_reader(user=guest)
         thread.with_actor(iam_admin).revoke_reader(user=guest)
         with system_context(reason="test.caller.grant"):
-            thread.system_grant_record_access("reader", guest)
+            thread.system_grant_record_access("viewer", guest)
         with system_context(reason="test.caller.revoke"):
-            thread.system_revoke_record_access("reader", guest)
-    target = str(RelationshipTuple(resource=to_object_ref(thread), relation="reader", subject=to_subject_ref(guest)))
+            thread.system_revoke_record_access("viewer", guest)
+    target = str(RelationshipTuple(resource=to_object_ref(thread), relation="viewer", subject=to_subject_ref(guest)))
     reasons = PermissionAuditEvent.objects.filter(target_repr=target).order_by("pk").values_list("reason", flat=True)
     assert list(reasons) == [
         "messaging.thread.grant_reader", "messaging.thread.revoke_reader", "test.caller.grant", "test.caller.revoke",
     ]
 
 
-def test_current_permission_answers_ignore_the_new_audience(iam_admin):
-    """R1 leaves every declared action on these existing resources unchanged."""
-
-    person = User.objects.create_user("unchanged-policy")
-    with actor_context(person):
-        project = apps.get_model("projects", "Project").objects.create(title="Current policy")
-    resources = (to_object_ref(person), to_object_ref(project), ADMIN)
-
-    def answers():
-        with evaluator_scope():
-            engine = backend()
-            return {
-                (str(resource), permission.name): engine.check_access(
-                    subject=to_subject_ref(person), resource=resource, action=permission.name,
-                ).allowed
-                for resource in resources
-                for permission in engine.schema().get_definition(resource.resource_type).permissions
-            }
-
-    guest_answers = answers()
+def test_member_audience_is_required_to_create_projects(iam_admin):
+    person = User.objects.create_user("classified-policy")
+    project_model = apps.get_model("projects", "Project")
+    with actor_context(person), pytest.raises(PermissionDenied):
+        project_model.objects.create(title="Guest project")
     person.with_actor(iam_admin).update_account({"audience": "member"})
-    assert answers() == guest_answers
+    with actor_context(person):
+        project = project_model.objects.create(title="Member project")
+    assert project.owner_id == person.pk
 
 
 def test_audience_guard_keeps_noop_and_partial_saves_and_rejects_invalid_values(iam_admin):
@@ -352,7 +338,7 @@ def test_grant_transaction_and_audit_follow_the_write_database(monkeypatch, djan
     original_router = router.db_for_write
     monkeypatch.setattr(router, "db_for_write", lambda owner, **hints:
                         alias if owner is model else original_router(owner, **hints))
-    grant = RelationshipTuple(resource=ObjectRef("iam/directory", "main"), relation="reader",
+    grant = RelationshipTuple(resource=ObjectRef("projects/project", "1"), relation="viewer",
                               subject=to_subject_ref(User.objects.create_user("routed-guest")))
 
     @contextmanager

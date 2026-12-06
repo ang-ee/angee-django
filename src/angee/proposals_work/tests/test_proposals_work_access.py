@@ -35,7 +35,9 @@ def test_the_policy_decides_every_proposals_permission(campaign: ProposalCampaig
     viewer_role = ObjectRef("proposals/role", "proposal_viewer")
     with system_context(reason="tests.proposals.policy.parties"):
         requester_party = Person.objects.for_user(u("requester"))
-        service = type(u("outsider")).objects.create_user(username=f"{c.prefix}-service", kind="service")
+        service = type(u("outsider")).objects.create_user(
+            username=f"{c.prefix}-service", kind="service", audience="member",
+        )
 
     # Round one: opened, answers and tracks, a named roster, a round team and a requester.
     team = c.team(**{"moderator": "moderator", "member": "member", "team-viewer": "viewer",
@@ -47,10 +49,10 @@ def test_the_policy_decides_every_proposals_permission(campaign: ProposalCampaig
     prop_former = c.admit(round1, "former")
     with system_context(reason="tests.proposals.policy.round1"):
         Project._base_manager.filter(pk=project1.pk).update(team=c.team(**{"project-member": "member"}))
-        topic = Topic.objects.create(round=round1, key="approach", name="Approach")
+        topic = Topic.objects.create(call=round1.call, key="approach", name="Approach")
         a_round, a_resp, a_sealed, a_live = (
             Answer.objects.create(
-                proposal=prop_r, topic=Topic.objects.create(round=round1, key=key, name=key), visibility=visibility,
+                proposal=prop_r, topic=Topic.objects.create(call=round1.call, key=key, name=key), visibility=visibility,
             )
             for key, visibility in (("a", "round"), ("b", "responder"), ("c", "sealed"), ("d", "responder"))
         )
@@ -63,11 +65,8 @@ def test_the_policy_decides_every_proposals_permission(campaign: ProposalCampaig
         (a_sealed, "reader", "answer-reader"), (viewer_role, "member", "global-viewer"),
     ):
         grant(row, relation, u(seat) if isinstance(seat, str) else seat)
-    q_shared, q_trash = c.ask(round1, seat="peer"), c.ask(round1, seat="peer")
-    q_hidden = c.ask(round1, audience="managers")
     manager = u("facilitator")
     with actor_context(manager):
-        q_assigned = as_actor(round1, manager).ask("Assigned", "Reply", recipient=u("responder"))
         as_actor(round1, manager).message_post("Kickoff")
         for proposal in (prop_r, prop_p):
             as_actor(proposal, manager).submit()
@@ -81,10 +80,8 @@ def test_the_policy_decides_every_proposals_permission(campaign: ProposalCampaig
             project=prop_r.track, title="Withdrawn work", owner=u("track-owner"), visibility="restricted",
         )
         trashed_task.trash(reason="Withdrawn")
-        record_task = Task.objects.create(subject=round1, title="Chase the round")
-        q_trash.trash(reason="Withdrawn")
         attachment = ThreadAttachment._base_manager.get(content_type=ContentType.objects.get_for_model(Round))
-        # A retired seat that later moderates the round team manages it, but its questions stay withheld.
+        # A retired seat that later moderates the round team manages it, with current manager authority.
         Membership.objects.create(group=team, party=Person.objects.for_user(u("former")), role="moderator",
                                   is_confirmed=True)
         type(manager)._base_manager.filter(pk=u("inactive-moderator").pk).update(is_active=False)
@@ -124,7 +121,6 @@ def test_the_policy_decides_every_proposals_permission(campaign: ProposalCampaig
             (round1, "evaluate", "evaluator", "facilitator responder"),
             (round1, "respond", "responder drafter", "retired outsider"),
             (round1, "ask", "responder facilitator", "outsider evaluator"),
-            (round1, "discuss_clarification", "outsider", "anonymous"),
             (round1, "roster_status", "facilitator", "responder"),
             (round2, "roster_status", "responder peer", "outsider"),
             (round1, "see_roster", "responder", "outsider"),
@@ -141,7 +137,6 @@ def test_the_policy_decides_every_proposals_permission(campaign: ProposalCampaig
             (round1, "share", "facilitator", "responder"),
             (round1, "delete", "facilitator", "responder"),
             (round1, "read__roster_visibility", "facilitator", "responder"),
-            (round1, "read__clarification_askers", "facilitator", "responder"),
             # proposals/topic
             (topic, "read", "responder", "outsider"),
             *((topic, action, "facilitator", "responder") for action in ("create", "write", "delete")),
@@ -196,24 +191,7 @@ def test_the_policy_decides_every_proposals_permission(campaign: ProposalCampaig
             (prop2_r.track, "read", "responder", "peer"),
             (prop_r.track, "write", "responder facilitator", "peer"),
             (prop_r.track, "share", "facilitator", "responder"),
-            # projects/task: record tasks, questions and track tasks
-            (record_task, "subject_read", "facilitator", "responder"),
-            (record_task, "subject_write", "facilitator", "responder"),
-            (q_shared, "read_granted", "responder", "outsider"),
-            (q_shared, "read", "responder drafter project-owner project-member facilitator",
-             "retired member evaluator outsider"),
-            (q_shared, "withheld", "retired former", "responder"),
-            (q_shared, "read", "", "former"),
-            (q_shared, "share_granted", "facilitator", "responder"),
-            (q_shared, "widen", "facilitator project-owner", "responder"),
-            (q_shared, "narrow", "peer", "responder"),
-            (q_shared, "comment", "peer facilitator", "responder project-owner"),
-            (q_shared, "comment_withheld", "project-owner", "responder"),
-            (q_shared, "read__clarification_asker", "facilitator peer", "responder"),
-            (q_assigned, "write_withheld", "responder", "peer"),
-            (q_assigned, "comment", "responder", "peer"),
-            (q_hidden, "read", "facilitator", "responder peer"),
-            (q_trash, "read", "admin project-owner", "facilitator peer"),
+            # projects/task: proposal track tasks
             (track_task, "write", "facilitator responder", "outsider"),
             (track_task, "share", "facilitator", "outsider"),
             (trashed_task, "read", "track-owner admin", "facilitator"),
