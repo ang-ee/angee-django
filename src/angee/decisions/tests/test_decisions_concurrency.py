@@ -28,7 +28,9 @@ pytestmark = [
 
 @pytest.fixture
 def people():
-    requester, reviewer, lead = (create_user(f"concurrent-{role}") for role in ("requester", "reviewer", "lead"))
+    requester, reviewer, lead = (
+        create_user(f"concurrent-{role}", audience="member") for role in ("requester", "reviewer", "lead")
+    )
     subject = vault_for(requester)
     write_relationships(
         [RelationshipTuple(to_object_ref(subject), "viewer", to_subject_ref(person)) for person in (reviewer, lead)]

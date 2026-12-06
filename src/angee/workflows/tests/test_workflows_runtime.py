@@ -418,7 +418,8 @@ def test_retry_waits_its_doubling_backoff_and_closes_each_attempt_once(execution
             assert runner.wake() == int(not delay)
             if delay:
                 # The database clock cannot be moved, so the wake time moves back to it.
-                steps.filter(pk=row.pk).update(wake_at=F("wake_at") - delay)
+                with system_context(reason="fixtures.load"):
+                    steps.system_context(reason="fixtures.load").filter(pk=row.pk).update(wake_at=F("wake_at") - delay)
                 assert runner.wake() == 1
         attempts = min(failures + 1, max_attempts)
         succeeded = failures < max_attempts
@@ -502,10 +503,10 @@ def test_body_rollback_for_returned_failure(execution, register_step):
 def test_publication_and_start_keep_requesting_actor_attribution(execution, explicit_actor):
     """An explicit requester overrides the pinned actor; ambient context does not."""
     admin, _ = execution
-    operator = create_user("publication_operator")
+    operator = create_user("publication_operator", audience="member")
     workflow = load_workflow(document("entry"), key="attribution", actor=admin, publish=False)
     workflow.grant_record_access("editor", operator)
-    workflow.grant_record_access("starter", operator)
+    workflow.grant_record_access("commenter", operator)
 
     with actor_context(operator):
         actor = operator if explicit_actor else None
@@ -532,7 +533,7 @@ def test_start_requires_an_actor_even_with_system_access(execution):
 
 
 def test_a_continued_workflow_is_started_by_the_continuing_workflows_principal(execution):
-    """``continues`` lets the continuing workflow's principal start this one, and nobody else's."""
+    """A named commenter grant admits only the continuing workflow principal."""
     actor, _ = execution
     importer = load_workflow(document("entry"), key="continued_import", actor=actor)
     receiver = load_workflow(document("entry"), key="continuing_receiver", actor=actor)
@@ -543,13 +544,13 @@ def test_a_continued_workflow_is_started_by_the_continuing_workflows_principal(e
         other = Workflow._base_manager.get(pk=other.pk)
         principal, outsider = receiver.user, other.user
     with pytest.raises(PermissionDenied):
-        importer.require_access("start", principal)
+        importer.require_access("comment", principal)
     write_relationships([RelationshipTuple(
-        resource=to_object_ref(importer), relation="continues", subject=to_subject_ref(receiver),
+        resource=to_object_ref(importer), relation="commenter", subject=to_subject_ref(principal),
     )])
-    importer.require_access("start", principal)
+    importer.require_access("comment", principal)
     with pytest.raises(PermissionDenied):
-        importer.require_access("start", outsider)
+        importer.require_access("comment", outsider)
     with actor_context(principal):
         run = WorkflowRun.objects.start(importer, actor=principal)
     assert run.run_as_id == principal.pk
@@ -561,7 +562,7 @@ def test_workflow_verbs_deny_an_explicit_outsider_and_preserve_the_pinned_actor(
     workflow = load_workflow(document("entry"), key="ambient_requester", actor=admin)
     run = WorkflowRun.objects.start(workflow, actor=admin)
     run_until(run)
-    outsider = create_user("ambient_outsider")
+    outsider = create_user("ambient_outsider", audience="member")
 
     with actor_context(outsider):
         with pytest.raises(PermissionDenied, match="'write'"):
@@ -575,7 +576,7 @@ def test_workflow_verbs_deny_an_explicit_outsider_and_preserve_the_pinned_actor(
             Workflow.objects.publish(
                 workflow.with_actor(admin), expected_revision=workflow.draft_revision, actor=outsider
             )
-        with pytest.raises(PermissionDenied, match="'start'"):
+        with pytest.raises(PermissionDenied, match="'comment'"):
             WorkflowRun.objects.start(workflow.with_actor(admin), actor=outsider)
         with pytest.raises(PermissionDenied, match="'write'"):
             WorkflowRun.objects.reprocess(run.with_actor(admin), actor=outsider)
@@ -620,12 +621,13 @@ def test_constraints_and_actor_admission(execution):
     """State constraints and workflow start permissions remain enforced."""
     actor, _ = execution
     workflow = load_workflow(document("entry"), key="constraints", actor=actor)
-    with pytest.raises(PermissionDenied, match="'start'"):
-        WorkflowRun.objects.start(workflow, actor=create_user("outsider"))
+    with pytest.raises(PermissionDenied, match="'comment'"):
+        WorkflowRun.objects.start(workflow, actor=create_user("outsider", audience="member"))
     run = WorkflowRun.objects.start(workflow, actor=actor)
     row = StepRun.system_queryset().get(run=run)
     with pytest.raises(IntegrityError), transaction.atomic(), system_context(reason="test.invalid_state"):
-        StepRun.objects.filter(pk=row.pk).update(status="running")
+        with system_context(reason="fixtures.load"):
+            StepRun.objects.filter(pk=row.pk).update(status="running")
     with system_context(reason="test.invalid_body_context"):
         assert runner.execute(row.pk)
     attempt = StepAttempt.system_queryset().get(step_run=row)
@@ -647,13 +649,15 @@ def test_attempt_result_and_wait_companions_are_database_invariants(execution):
         {"wake_at": Now()},
     )
     for values in invalid_waits:
-        with pytest.raises(IntegrityError), transaction.atomic(), system_context(reason="test.wait_constraint"):
-            StepRun.objects.filter(pk=row.pk).update(**values)
+        with pytest.raises(IntegrityError), transaction.atomic(), system_context(reason="fixtures.load"):
+            with system_context(reason="fixtures.load"):
+                StepRun.objects.filter(pk=row.pk).update(**values)
     assert runner.execute(row.pk)
     attempt = StepAttempt.system_queryset().get(step_run=row)
     for values in ({"result": None}, {"finished_at": None}):
         with pytest.raises(IntegrityError), transaction.atomic(), system_context(reason="test.attempt_constraint"):
-            StepAttempt.objects.filter(pk=attempt.pk).update(**values)
+            with system_context(reason="fixtures.load"):
+                StepAttempt.objects.filter(pk=attempt.pk).update(**values)
 
 
 @pytest.mark.django_db(transaction=True)
@@ -818,29 +822,6 @@ def test_reprocess_rejects_nonterminal_runs(execution, step):
     assert WorkflowRun.system_queryset().filter(version__workflow=workflow).count() == 1
 
 
-@pytest.mark.parametrize("run_access,workflow_access", [(False, True), (True, False), (True, True)])
-def test_reprocess_requires_operator_access_and_acts_as_requester(execution, run_access, workflow_access):
-    """Reprocessing needs both capabilities and records the requesting operator as principal."""
-    admin, _ = execution
-    operator = create_user("reprocess_operator")
-    workflow = load_workflow(document("entry"), key="operator_reprocess", actor=admin)
-    run = WorkflowRun.objects.start(workflow, actor=admin)
-    run_until(run)
-    if run_access:
-        run.with_actor(admin).grant_record_access("operator", operator)
-    if workflow_access:
-        workflow.with_actor(admin).grant_record_access("starter", operator)
-    if not run_access or not workflow_access:
-        with pytest.raises(PermissionDenied, match="write" if not run_access else "start"):
-            WorkflowRun.objects.reprocess(run, actor=operator)
-        assert WorkflowRun.system_queryset().filter(version__workflow=workflow).count() == 1
-    else:
-        with actor_context(operator):
-            replay = WorkflowRun.objects.reprocess(run.with_actor(operator))
-        assert replay.pk != run.pk and replay.run_as_id == operator.pk != run.run_as_id
-        assert replay.version_id == run.version_id and replay.request_key is None
-
-
 def test_failed_attempt_retains_bound_input_and_database_start_time(execution, register_step):
     """The body savepoint never rolls back the attempt's bound input or clock."""
     actor, _ = execution
@@ -919,9 +900,9 @@ def test_a_retryable_database_failure_is_told_to_a_reader_in_the_engines_words(e
 def test_start_permission_does_not_grant_workflow_editing(execution):
     """A starter can list and read published graphs without gaining editing rights."""
     admin, _ = execution
-    actor = create_user("starter")
+    actor = create_user("commenter", audience="member")
     workflow = load_workflow(document("entry"), key="start_permission", actor=admin)
-    workflow.with_actor(admin).grant_record_access("starter", actor)
+    workflow.with_actor(admin).grant_record_access("commenter", actor)
     assert list(Workflow.objects.with_actor(actor).values_list("pk", flat=True)) == [workflow.pk]
     assert Workflow.objects.with_actor(actor).get(pk=workflow.pk).name == workflow.name
     assert WorkflowVersion.objects.with_actor(actor).get(pk=workflow.published_id).workflow_id == workflow.pk
@@ -942,31 +923,37 @@ def test_start_permission_does_not_grant_workflow_editing(execution):
         )
     with pytest.raises(PermissionDenied):
         Workflow.objects.install_definition(key=workflow.key, name=workflow.name, draft=document("entry"), actor=actor)
+    with pytest.raises(PermissionDenied, match="write"):
+        WorkflowRun.objects.cancel(run, actor=actor)
+    workflow.with_actor(admin).grant_record_access("editor", actor)
     WorkflowRun.objects.cancel(run, actor=actor)
     assert WorkflowRun.system_queryset().get(pk=run.pk).status == RunStatus.CANCELED
     replay = WorkflowRun.objects.reprocess(run, actor=actor)
     assert replay.pk != run.pk and replay.run_as_id == actor.pk
 
-    other = create_user("another_starter")
-    workflow.with_actor(admin).grant_record_access("starter", other)
+    workflow.with_actor(admin).revoke_record_access("editor", actor)
+    other = create_user("another_starter", audience="member")
+    workflow.with_actor(admin).grant_record_access("commenter", other)
     other_run = WorkflowRun.objects.start(workflow, actor=other)
     with pytest.raises(PermissionDenied, match="write"):
         WorkflowRun.objects.cancel(other_run, actor=actor)
-    WorkflowRun.objects.cancel(other_run, actor=other)
+    with pytest.raises(PermissionDenied, match="write"):
+        WorkflowRun.objects.cancel(other_run, actor=other)
+    WorkflowRun.objects.cancel(other_run, actor=admin)
     with pytest.raises(PermissionDenied, match="write"):
         WorkflowRun.objects.reprocess(other_run, actor=actor)
 
 
-def test_starter_cannot_read_another_starters_engine_rows(execution):
+def test_workflow_commenters_read_all_engine_rows(execution):
     """Identity and publication visibility do not expose another user's execution."""
     admin, _ = execution
     with system_context(reason="test workflow starter administrator"):
         grant_role(actor=admin, role="angee/role:admin")
-    first, second = create_user("first_starter"), create_user("second_starter")
+    first, second = create_user("first_starter", audience="member"), create_user("second_starter", audience="member")
     workflow = load_workflow(document("entry"), key="private_runs", actor=admin)
     for actor in (first, second):
         workflow.require_access("write", admin)
-        workflow.grant_record_access("starter", actor)
+        workflow.grant_record_access("commenter", actor)
     first_run = WorkflowRun.objects.start(workflow, actor=first)
     second_run = WorkflowRun.objects.start(workflow, actor=second)
     run_until(first_run)
@@ -976,11 +963,8 @@ def test_starter_cannot_read_another_starters_engine_rows(execution):
             {"pk": second_run.pk} if model is WorkflowRun else
             {"run": second_run} if model is StepRun else {"step_run__run": second_run}
         ))
-        assert not model.objects.with_actor(first).filter(pk=other.pk).exists()
-        with pytest.raises(model.DoesNotExist):
-            model.objects.with_actor(first).get(pk=other.pk)
-        with pytest.raises(PermissionDenied):
-            other.require_access("read", first)
+        assert model.objects.with_actor(first).get(pk=other.pk).pk == other.pk
+        other.require_access("read", first)
     visible = Workflow.objects.with_actor(first).get(pk=workflow.pk)
     assert visible.name == workflow.name
     assert visible.denied_read_fields() == frozenset({"draft", "layout", "draft_revision"})
@@ -992,9 +976,9 @@ def test_starter_cannot_read_another_starters_engine_rows(execution):
 def test_run_actor_cannot_create_engine_records(execution, model):
     """Engine record creation belongs to the engine even for the run's actor."""
     admin, _ = execution
-    actor = create_user("engine_row_creator")
+    actor = create_user("engine_row_creator", audience="member")
     workflow = load_workflow(document("entry"), key="engine_create", actor=admin)
-    workflow.grant_record_access("starter", actor)
+    workflow.grant_record_access("commenter", actor)
     run = WorkflowRun.objects.start(workflow, actor=actor)
     row = StepRun.system_queryset().get(run=run)
     fields = {"run": run, "node_key": "forged"} if model is StepRun else {"step_run": row, "number": 1}
@@ -1006,9 +990,9 @@ def test_run_actor_cannot_create_engine_records(execution, model):
 def test_run_actor_cannot_write_engine_records(execution, model, field, value):
     """Generic ORM writes cannot grant a run actor control of engine-owned rows."""
     admin, _ = execution
-    actor = create_user("run_actor")
+    actor = create_user("run_actor", audience="member")
     workflow = load_workflow(document("entry"), key="engine_records", actor=admin)
-    workflow.with_actor(admin).grant_record_access("starter", actor)
+    workflow.with_actor(admin).grant_record_access("commenter", actor)
     run = WorkflowRun.objects.start(workflow, actor=actor)
     run_until(run)
     row = model.objects.with_actor(actor).get()
@@ -1331,7 +1315,8 @@ def test_settlement_recovery_losing_its_fence_keeps_the_run_recoverable(executio
     @contextmanager
     def expire_before_failure_recovery(operation):
         if operation == "settlement failure":
-            StepRun.objects.filter(pk=step_run.pk).update(deadline_at=Now() - timedelta(seconds=1))
+            with system_context(reason="fixtures.load"):
+                StepRun.objects.filter(pk=step_run.pk).update(deadline_at=Now() - timedelta(seconds=1))
         with original_isolate_failure(operation):
             yield
 
@@ -1353,7 +1338,7 @@ def test_settlement_recovery_losing_its_fence_keeps_the_run_recoverable(executio
         assert retained_step.status == StepRunStatus.RUNNING
         attempt = attempts.get()
         assert attempt.finished_at is None and attempt.result is None
-        with system_context(reason="test elapsed deadline after IO failure recovery rollback"):
+        with system_context(reason="fixtures.load"):
             StepRun.objects.filter(pk=step_run.pk).update(deadline_at=Now() - timedelta(seconds=1))
         assert runner.reap() == 1
         assert StepRun.system_queryset().get(pk=step_run.pk).status == StepRunStatus.FAILED

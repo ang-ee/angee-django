@@ -117,7 +117,7 @@ class ReplyJoins(DeliveryFixtures):
 
     def test_quota_honours_each_callers_limit_on_an_existing_period(self):
         quota = apps.get_model("posts", "Quota")
-        with system_context(reason="quota reserve"):
+        with system_context(reason="posts.quota"):
             period = quota.objects.open_period(integration=self.feed, scope="example:project:shared")
             self.assertTrue(quota.objects.consume(period=period, units=70, limit=100))
             self.assertFalse(quota.objects.consume(period=period, units=20, limit=80))

@@ -14,6 +14,7 @@ from angee.messaging.testing.campaign import audience_record as audience_record
 
 Membership = apps.get_model("spaces", "Membership")
 Message = apps.get_model("messaging", "Message")
+Thread = apps.get_model("messaging", "Thread")
 MessageSubtype = apps.get_model("messaging", "MessageSubtype")
 Party = apps.get_model("parties", "Party")
 Person = apps.get_model("parties", "Person")
@@ -30,7 +31,7 @@ def test_every_audience_source_requires_the_record_read_permission(audience_reco
     monkeypatch.setattr(Project, "thread_read_access", "write")
     if readable:
         grant(case.record, "editor", case.recipient)
-    with system_context(reason="test.audience.read-gate"):
+    with system_context(reason="fixtures.load"):
         if source == "follow":
             if readable:
                 ThreadFollower.objects.subscribe(case.record, party=case.party)
@@ -49,7 +50,7 @@ def test_every_audience_source_requires_the_record_read_permission(audience_reco
 @pytest.mark.parametrize("source", ["follow", "team", "named"])
 def test_inbox_delivery_always_creates_one_independently_acknowledged_row(audience_record, source):
     case = audience_record
-    grant(case.record, "reader", case.recipient)
+    grant(case.record, "viewer", case.recipient)
     with system_context(reason="test.audience.inbox"):
         if source == "follow":
             follower = ThreadFollower.objects.subscribe(case.record, party=case.party)
@@ -85,7 +86,7 @@ def test_inbox_delivery_always_creates_one_independently_acknowledged_row(audien
 @pytest.mark.parametrize("policy", [None, "inbox", "email", "muted"])
 def test_matching_follow_selects_delivery_otherwise_email_wins_derived_sources(audience_record, policy):
     case = audience_record
-    grant(case.record, "reader", case.recipient)
+    grant(case.record, "viewer", case.recipient)
     add_member(case, policy="email")
     with system_context(reason="test.audience.union"):
         case.record.lead = case.recipient
@@ -99,7 +100,7 @@ def test_matching_follow_selects_delivery_otherwise_email_wins_derived_sources(a
 
 def test_direct_address_bypasses_mute_but_never_notifies_the_author(audience_record):
     case = audience_record
-    grant(case.record, "reader", case.recipient)
+    grant(case.record, "viewer", case.recipient)
     add_member(case)
     with system_context(reason="test.audience.direct"):
         ThreadFollower.objects.subscribe(case.record, party=case.party, notification_policy="muted")
@@ -114,7 +115,7 @@ def test_direct_address_bypasses_mute_but_never_notifies_the_author(audience_rec
 
 def test_subtype_rejection_by_a_nonmuted_follow_does_not_silence_the_team(audience_record):
     case = audience_record
-    grant(case.record, "reader", case.recipient)
+    grant(case.record, "viewer", case.recipient)
     add_member(case, policy="email")
     with system_context(reason="test.audience.subtypes"):
         ThreadFollower.objects.subscribe(case.record, party=case.party, notification_policy="inbox",
@@ -128,10 +129,10 @@ def test_roster_add_dismiss_and_remove_take_effect_without_copying_followers(aud
     assert not ThreadNotification._base_manager.filter(message=fanout(case)).exists()
     member = add_member(case)
     assert ThreadNotification._base_manager.filter(message=fanout(case)).count() == 1
-    with system_context(reason="test.audience.dismiss"):
+    with system_context(reason="fixtures.load"):
         Membership._base_manager.filter(pk=member.pk).update(is_dismissed=True)
     assert not ThreadNotification._base_manager.filter(message=fanout(case)).exists()
-    with system_context(reason="test.audience.remove"):
+    with system_context(reason="fixtures.load"):
         Membership._base_manager.filter(pk=member.pk).delete()
     assert not ThreadNotification._base_manager.filter(message=fanout(case)).exists()
     assert not ThreadFollower._base_manager.filter(thread=case.attachment.thread, party=case.party).exists()
@@ -141,7 +142,7 @@ def test_team_seat_removal_ends_an_unreadable_follow(audience_record):
     """The team's dismiss and delete verbs end follows when team read ends."""
 
     case = audience_record
-    with system_context(reason="test.audience.team_follow"):
+    with system_context(reason="fixtures.load"):
         member = add_member(case)
         assert case.record.thread_reader_allowed(case.recipient)
         ThreadFollower.objects.subscribe(case.record, party=case.party)
@@ -177,7 +178,7 @@ def test_changing_the_record_named_account_moves_the_audience(audience_record):
         case.record.lead = case.recipient
         case.record.save(update_fields=("lead",))
     for user in (case.recipient, replacement):
-        grant(case.record, "reader", user)
+        grant(case.record, "viewer", user)
     with actor_context(case.author):
         first = case.record.message_post("Before reassignment")
     with system_context(reason="test.audience.reassign"):
@@ -209,8 +210,8 @@ def test_accountless_party_follows_and_unfollows_without_delivery_or_access_gran
 def test_relinking_a_person_moves_the_follow_and_preserves_its_receipt(audience_record):
     case = audience_record
     replacement = make_user("relinked-account")
-    grant(case.record, "reader", case.recipient)
-    grant(case.record, "reader", replacement)
+    grant(case.record, "viewer", case.recipient)
+    grant(case.record, "viewer", replacement)
     with system_context(reason="test.audience.relink"):
         follower = ThreadFollower.objects.subscribe(case.record, party=case.party)
         previous_receipt = follower.last_read_message_id
@@ -241,7 +242,7 @@ def test_team_declaration_refuses_unknown_nonforeign_and_nonteam_fields(audience
 def test_undeclared_or_null_team_keeps_only_explicit_followers(audience_record, monkeypatch, declaration):
     case = audience_record
     add_member(case)
-    grant(case.record, "reader", case.recipient)
+    grant(case.record, "viewer", case.recipient)
     with system_context(reason="test.audience.no-team"):
         if declaration:
             case.record.team = None
@@ -265,7 +266,7 @@ def test_system_creation_writes_no_note_no_thread_and_no_follow(audience_record)
 @pytest.mark.parametrize("size", [1, 10])
 def test_roster_expansion_uses_one_audited_read_at_team_size(audience_record, django_assert_num_queries, size):
     case = audience_record
-    with system_context(reason="test.audience.query-budget"):
+    with system_context(reason="fixtures.load"):
         for index in range(size):
             party = Party.objects.create(display_name=f"Member {index}")
             Membership.objects.create(group=case.team, party=party, is_confirmed=True)
@@ -279,7 +280,7 @@ def test_roster_expansion_uses_one_audited_read_at_team_size(audience_record, dj
 def test_fanout_checks_each_distinct_account_once_even_when_all_sources_match(audience_record):
     case = audience_record
     add_member(case)
-    grant(case.record, "reader", case.recipient)
+    grant(case.record, "viewer", case.recipient)
     with system_context(reason="test.audience.read-budget"):
         case.record.lead = case.recipient
         case.record.save(update_fields=("lead",))
@@ -311,7 +312,7 @@ def test_follow_and_unfollow_do_not_grant_or_remove_a_read_share(audience_record
             ThreadFollower.objects.subscribe(case.record, party=case.party)
         assert list(active_relationship_model().objects.order_by("pk").values()) == before
     assert not case.record.thread_reader_allowed(case.recipient)
-    grant(case.record, "reader", case.recipient)
+    grant(case.record, "viewer", case.recipient)
     with actor_context(case.recipient):
         ThreadFollower.objects.subscribe(case.record, party=case.party)
     with actor_context(case.recipient):
@@ -324,7 +325,7 @@ def test_preference_predicate_and_sql_agree_for_default_internal_and_explicit_su
         subtypes = [None]
         for key, default, internal in (("public", True, False), ("internal", True, True), ("opt-in", False, False)):
             subtypes.append(MessageSubtype.objects.create(key=key, name=key, default=default, internal=internal))
-        messages = [Message.objects.create(subtype=subtype) for subtype in subtypes]
+        messages = [Message.objects.create(thread=Thread.objects.create(), subtype=subtype) for subtype in subtypes]
     for policy in NotificationPolicy:
         for keys in ((), ("internal",), ("public", "opt-in")):
             preference = NotificationPreference(notification_policy=policy, subtype_keys=keys)

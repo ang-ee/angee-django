@@ -27,7 +27,7 @@ def _display_names() -> Evidence:
     """An unresolved phone shares its full display name with a handle of the party bearing that name."""
 
     owner = create_user("suggestion-owner")
-    with system_context(reason="test display-name evidence"):
+    with system_context(reason="fixtures.load"):
         ada = Party._base_manager.create(display_name="Ada Lovelace", created_by=owner)
         email, phone = (
             Handle._base_manager.create(platform=platform, value=value, display_name="Ada Lovelace", created_by=owner)
@@ -36,7 +36,7 @@ def _display_names() -> Evidence:
         Party.objects.assert_handle(ada, email, asserted_by=owner)
 
     def name(supported: bool) -> None:
-        with system_context(reason="test display-name evidence"):
+        with system_context(reason="fixtures.load"):
             phone.display_name = "Ada Lovelace" if supported else "Switchboard"
             phone.save(update_fields=("display_name",))
 
@@ -47,7 +47,7 @@ def _signatures() -> Evidence:
     """A resolved sender signs with a number nobody else in the owner's mail signs with."""
 
     channel = make_integration("suggestion-mail", model=Channel, backend_class="manual")
-    with system_context(reason="test signature evidence"):
+    with system_context(reason="fixtures.load"):
         ada = Party._base_manager.create(display_name="Ada", created_by=channel.owner)
         bob = Party._base_manager.create(display_name="Bob", created_by=channel.owner)
 
@@ -59,7 +59,7 @@ def _signatures() -> Evidence:
             sender=ParsedHandle(platform="email", value=address),
             body=ParsedPart(role="signature", text=f"{party.display_name}\n+44 20 7946 0958"),
         )
-        with system_context(reason="test signature evidence"):
+        with system_context(reason="fixtures.load"):
             [message] = Message.objects.ingest([parsed], channel=channel)
             Party.objects.assert_handle(party, message.sender, asserted_by=channel.owner)
 
@@ -68,7 +68,7 @@ def _signatures() -> Evidence:
         if not supported:
             signed(bob, "bob@example.com")
             return
-        with system_context(reason="test signature evidence"):
+        with system_context(reason="fixtures.load"):
             Part._base_manager.filter(message__sender__value="bob@example.com").update(role="body")
 
     signed(ada, "ada@example.com")

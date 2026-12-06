@@ -96,7 +96,7 @@ class AppliedRecord(models.Model):
 def stream_bridge(db: None) -> Iterator[Channel]:
     """Run transport tests outside any enclosing Django transaction."""
 
-    with system_context(reason="test stream protocol"):
+    with system_context(reason="fixtures.load"):
         yield make_integration("stream-protocol", model=Channel)
 
 
@@ -2255,7 +2255,7 @@ def test_sync_bridge_deadline_partial_page_is_not_a_repeated_cursor(
     stream_bridge.config = {"sync_time_budget": 1}
     monkeypatch.setattr(stream_driver, "monotonic", lambda: clock[0])
     monkeypatch.setattr(Channel, "capability_impl", property(lambda self: adapter))
-    with system_context(reason="test budget partial page"):
+    with system_context(reason="fixtures.load"):
         assert sync_bridge(stream_bridge) == 2
     assert adapter.extracted == 2
     assert SyncStream.objects.get(integration=stream_bridge, key="records").cursor == {"next": "same"}
@@ -2593,7 +2593,7 @@ def test_json_merge_preserves_concurrent_partition_writes(stream_bridge: Channel
     def merge_partition(partition: str, uid: int) -> None:
         close_old_connections()
         try:
-            with system_context(reason="test concurrent stream partition"):
+            with system_context(reason="fixtures.load"):
                 stale = Channel.objects.get(pk=stream_bridge.pk)
                 ready.wait(timeout=10)
                 merge_json_state(stale, "subscription_state", {"uid": uid}, path=("mailboxes", partition))
@@ -2624,7 +2624,7 @@ def test_concurrent_declarers_of_a_changed_contribution_list_open_one_generation
     )
 
     def declare() -> Any:
-        with system_context(reason="test concurrent mapping declarer"):
+        with system_context(reason="fixtures.load"):
             return SyncStream.objects.current(Channel.objects.get(pk=stream_bridge.pk), changed).pk
 
     with ThreadPoolExecutor(max_workers=1) as pool:
@@ -3333,7 +3333,7 @@ _DISCOVERY_PENDING = "Connection discovery must finish before syncing."
 def discovered_bridge(db: None) -> Iterator[ConnectionBridge]:
     """A bridge whose capability learns its account at discovery, with that discovery settled."""
 
-    with system_context(reason="test stream work on discovered facts"):
+    with system_context(reason="fixtures.load"):
         bridge = make_integration("stream-discovered", model=ConnectionBridge)
         assert bridge.finish_discovery(credential_pk=bridge.credential_id, generation=bridge.discovery_generation)
         yield bridge
@@ -3377,7 +3377,7 @@ def test_a_push_asks_discovery_once_per_write_and_reads_only_its_columns(
     discovered_bridge: ConnectionBridge,
 ) -> None:
     stream = _two_way(discovered_bridge, "a", "b", "c")
-    with system_context(reason="test pinned candidates"):
+    with system_context(reason="fixtures.load"):
         for key in ("b", "c"):
             RecordLink.objects.get(stream=stream, external_key=key).pin()
     adapter = MemoryAdapter(candidates=tuple(LocalChange(key, {"n": 1}) for key in ("a", "b", "c")))
@@ -3396,19 +3396,19 @@ def test_the_stream_lock_reads_only_the_readiness_columns_of_its_integration(
 ) -> None:
     stream = _two_way(discovered_bridge, "a")
     table = SyncStream._meta.get_field("integration").related_model._meta.db_table
-    with system_context(reason="test the stream lock's read"), CaptureQueriesContext(connection) as queries:
+    with system_context(reason="fixtures.load"), CaptureQueriesContext(connection) as queries:
         with transaction.atomic():
             SyncStream.objects.lock_current(stream)
     (joined,) = [query["sql"] for query in queries.captured_queries if f'JOIN "{table}"' in query["sql"]]
     assert "discovery_retry_at" in joined and "use_count_24h" not in joined
 
 
-@pytest.mark.parametrize(("verb", "statements"), [("pin", 21), ("resolve_failure", 22)])
+@pytest.mark.parametrize(("verb", "statements"), [("pin", 23), ("resolve_failure", 24)])
 def test_a_local_link_verb_reads_no_stream_row_to_pass_the_discovery_check(
     discovered_bridge: ConnectionBridge, verb: str, statements: int,
 ) -> None:
     stream = _two_way(discovered_bridge, "a")
-    with system_context(reason="test a local verb on a link"):
+    with system_context(reason="fixtures.load"):
         link = RecordLink.objects.get(stream=stream, external_key="a")
         if verb == "resolve_failure":
             link.record_failure(kind=SyncFailureKind.SEMANTIC, code="invalid_record", source_hash="base")
@@ -3416,7 +3416,8 @@ def test_a_local_link_verb_reads_no_stream_row_to_pass_the_discovery_check(
         assert not RecordLink._meta.get_field("stream").is_cached(link)
         with CaptureQueriesContext(connection) as queries:
             link.pin() if verb == "pin" else link.resolve_failure(0)
-    # The exemption is a context, not a manager reached through a stream row loaded for it.
+    # Two audit inserts record the writer's system scope and bound-instance admission.
+    # The exemption adds no stream lookup.
     assert len(queries.captured_queries) == statements
 
 

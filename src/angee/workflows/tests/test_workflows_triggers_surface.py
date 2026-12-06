@@ -86,9 +86,12 @@ def trigger_surface(execution, trigger_resource_schema):
     """Use a real resource model, workflow grants and a model-owned source opt-in."""
     admin, _sent = execution
     workflow = load_workflow(document("entry"), key="trigger-surface", actor=admin)
-    editor, viewer, starter = (create_user(name) for name in ("trigger-editor", "trigger-viewer", "trigger-starter"))
-    for role, actor in (("editor", editor), ("viewer", viewer), ("starter", starter)):
+    editor, viewer, starter = (
+        create_user(name, audience="member") for name in ("trigger-editor", "trigger-viewer", "trigger-starter")
+    )
+    for role, actor in (("editor", editor), ("viewer", viewer), ("commenter", starter)):
         workflow.with_actor(admin).grant_record_access(role, actor)
+    vault_for(editor, name="Trigger source")
     return addon_schema(workflow_schema.schemas, "console"), workflow, editor, viewer, starter
 
 
@@ -165,11 +168,11 @@ def test_enable_preview_discloses_grants_and_run_readers_only_to_enablers(trigge
     preview = result_data(execute_schema(schema, query, variables, user=editor))[
         "trigger_by_pk"
     ]["enable_preview"]
-    assert preview["grants"] == ["Member on vault viewer (knowledge role)"]
+    assert preview["grants"] == ["Viewer on Trigger source"]
     assert f"User: {editor.username}" in preview["run_readers"]
     assert f"User: {viewer.username}" in preview["run_readers"]
     assert "Group: Reviewers" in preview["run_readers"]
-    assert f"User: {starter.username}" not in preview["run_readers"]
+    assert f"User: {starter.username}" in preview["run_readers"]
     for actor in (viewer, starter):
         assert result_data(execute_schema(schema, query, variables, user=actor))[
             "trigger_by_pk"
@@ -182,7 +185,7 @@ def test_enable_preview_hides_reader_list_from_editor_without_delegation(trigger
     target = vault_for(owner, name="Private delegation target")
 
     def grants(cls, trigger):
-        return (TriggerGrantTarget(to_object_ref(target), "reader", "write"),)
+        return (TriggerGrantTarget(to_object_ref(target), "viewer", "write"),)
 
     monkeypatch.setattr(Vault, "record_changed_grant_targets", classmethod(grants))
     trigger = Trigger.objects.with_actor(editor).create(
@@ -195,6 +198,7 @@ def test_enable_preview_hides_reader_list_from_editor_without_delegation(trigger
 
 def test_trigger_grants_are_visible_and_revocable_through_the_authoring_surface(trigger_surface):
     schema, workflow, editor, viewer, _starter = trigger_surface
+    target = Vault.system_queryset().get(name="Trigger source")
     trigger = Trigger.objects.with_actor(editor).create(
         workflow=workflow, source="record_changed", model_label="knowledge.vault",
     )
@@ -209,15 +213,16 @@ def test_trigger_grants_are_visible_and_revocable_through_the_authoring_surface(
         data = result_data(execute_schema(schema, query, {"id": trigger.sqid}, user=actor))["trigger_by_pk"]
         assert data["can_edit"] is can_edit
         assert data["grants"] == [{
-            "resource_type": "knowledge/role", "resource_id": "vault_viewer",
-            "relation": "member", "relation_label": "Member", "target_kind": "knowledge role", "target_label": None,
+            "resource_type": "knowledge/vault", "resource_id": str(target.pk),
+            "relation": "viewer", "relation_label": "Viewer", "target_kind": "vault",
+            "target_label": target.name if actor == editor else None,
         }]
-    revoke = """mutation($id: ID!) {
+    revoke = """mutation($id: ID!, $target: String!) {
       revoke_workflow_trigger_grant(
-        id: $id, resource_type: "knowledge/role", resource_id: "vault_viewer", relation: "member"
+        id: $id, resource_type: "knowledge/vault", resource_id: $target, relation: "viewer"
       ) { ok message }
     }"""
-    variables = {"id": trigger.sqid}
+    variables = {"id": trigger.sqid, "target": str(target.pk)}
     denied = result_data(execute_schema(schema, revoke, variables, user=viewer))["revoke_workflow_trigger_grant"]
     assert not denied["ok"]
     result = result_data(execute_schema(schema, revoke, variables, user=editor))["revoke_workflow_trigger_grant"]
@@ -263,7 +268,7 @@ def test_integration_grant_uses_record_label_in_preview_and_listing(trigger_surf
         integration = Integration.objects.create(vendor=vendor, owner=editor, display_name="Shared mailbox")
 
     def grants(cls, trigger):
-        return (TriggerGrantTarget(to_object_ref(integration), "reader", "write"),)
+        return (TriggerGrantTarget(to_object_ref(integration), "viewer", "write"),)
 
     monkeypatch.setattr(Vault, "record_changed_grant_targets", classmethod(grants))
     trigger = Trigger.objects.with_actor(editor).create(
@@ -277,11 +282,11 @@ def test_integration_grant_uses_record_label_in_preview_and_listing(trigger_surf
     }"""
     variables = {"id": trigger.sqid}
     before = result_data(execute_schema(schema, query, variables, user=editor))["trigger_by_pk"]
-    assert before["enable_preview"]["grants"] == ["Reader on Shared mailbox"]
+    assert before["enable_preview"]["grants"] == ["Viewer on Shared mailbox"]
     Trigger.objects.enable(trigger, actor=editor)
     for actor, label in ((editor, "Shared mailbox"), (viewer, None)):
         listed = result_data(execute_schema(schema, query, variables, user=actor))["trigger_by_pk"]["grants"]
-        assert listed == [{"relation": "reader", "relation_label": "Reader", "target_label": label}]
+        assert listed == [{"relation": "viewer", "relation_label": "Viewer", "target_label": label}]
 
 
 @pytest.mark.django_db
@@ -395,16 +400,16 @@ def test_trigger_ledger_origin_and_filters_require_operator_visibility(trigger_s
         restricted = result_data(execute_schema(schema, query, variables, user=reader))
         assert len(restricted["trigger"]) == 1
         assert restricted["triggerevent"] == []
-        assert restricted["by_started_run"] == []
-        # G1 guards filters that cross the unreadable admission ledger, even
-        # when the root workflow run itself is readable.
-        assert restricted["workflowrun"] == []
+        assert restricted["by_started_run"] == [{"id": event.sqid}]
+        # Run and event identity inherit workflow read; source identity remains separately guarded.
+        assert restricted["workflowrun"] == visible["workflowrun"]
     unfiltered = result_data(execute_schema(
         schema, "{ workflowrun { id origin trigger_event { id } } }", user=viewer,
     ))
     assert unfiltered["workflowrun"] == [{"id": run.sqid, "origin": "TRIGGER", "trigger_event": {"id": event.sqid}}]
-    operator = create_user("trigger-run-operator")
-    run.with_actor(editor).grant_record_access("operator", operator)
+    operator = create_user("trigger-run-operator", audience="member")
+    with system_context(reason="fixtures.load"):
+        run.version.workflow.system_grant_record_access("editor", operator)
     operated = result_data(execute_schema(schema, "{ triggerevent { id started_run { id origin } } }", user=operator))
     assert operated["triggerevent"] == [{
         "id": event.sqid, "started_run": {"id": run.sqid, "origin": "TRIGGER"},
@@ -593,6 +598,7 @@ def test_a_reapplied_trigger_row_without_a_rule_change_keeps_its_activation(
     """An entry newly gaining create_only on a column each row states re-applies both: each stays enabled."""
 
     admin, _sent = execution
+    ready = vault_for(admin, name="Ready")
     release = InstalledTriggers(tmp_path)
     assert release.load().created == 3
     record, schedule = release.triggers()
@@ -603,7 +609,7 @@ def test_a_reapplied_trigger_row_without_a_rule_change_keeps_its_activation(
     missed = cursor - timedelta(hours=2)
     Trigger.system_queryset().filter(pk=schedule.pk).update(next_occurrence_at=missed, enabled_at=missed)
     assert Trigger.objects.record_occurrences() == 2
-    capture(vault_for(admin, name="Ready"))
+    capture(ready)
     before = {trigger.pk: activation(trigger, admin) for trigger in (record, schedule)}
     assert [(state["enabled"], bool(state["pending"])) for state in before.values()] == [(True, True), (True, True)]
     assert before[record.pk]["grants"] and before[schedule.pk]["next_occurrence_at"]
@@ -617,6 +623,7 @@ def test_a_reapplied_rule_change_disables_with_its_reason_and_a_later_unchanged_
     execution, trigger_resource_schema, tmp_path: Path,
 ) -> None:
     admin, _sent = execution
+    ready = vault_for(admin, name="Ready")
     release = InstalledTriggers(tmp_path)
     release.load()
     record, _schedule = release.triggers()

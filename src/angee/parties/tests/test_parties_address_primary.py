@@ -12,8 +12,8 @@ Party = apps.get_model("parties", "Party")
 
 @pytest.mark.django_db
 def test_primary_selection_is_atomic_scoped_and_obeys_update_fields() -> None:
-    owner = get_user_model().objects.create_user(username="address-owner")
-    stranger = get_user_model().objects.create_user(username="address-stranger")
+    owner = get_user_model().objects.create_user(audience="member", username="address-owner")
+    stranger = get_user_model().objects.create_user(audience="member", username="address-stranger")
     with system_context(reason="test address primaries"):
         party = Party.objects.create(display_name="Customer", created_by=owner)
         first = Address.objects.create(party=party, label="Old", is_primary=True, created_by=owner)

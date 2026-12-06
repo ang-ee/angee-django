@@ -19,7 +19,6 @@ from django.db.models import ProtectedError, RestrictedError
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rebac import PermissionDenied, actor_context, system_context
-from rebac.roles import grant as grant_role
 from tests.webformsdemo.targets import TagTarget
 
 from angee.base.models.identity import public_id_of
@@ -70,7 +69,7 @@ ANSWERS = {"name": "Ada Example", "email": "ada@example.test", "size": "other", 
 def form_with(target: str = "store", **fields: Any) -> tuple[Any, Any]:
     """A form and its first version, unpublished."""
 
-    with system_context(reason="webforms tests setup"):
+    with system_context(reason="fixtures.load"):
         form = Form.objects.create(name="Feedback", target_class=target, **fields)
         version = FormVersion.objects.create(
             form=form, definition=DEFINITION, languages=["en", "es"], default_language="en",
@@ -81,7 +80,7 @@ def form_with(target: str = "store", **fields: Any) -> tuple[Any, Any]:
 
 def published(target: str = "store", **fields: Any) -> tuple[Any, Any]:
     form, version = form_with(target, **fields)
-    with system_context(reason="webforms tests setup"):
+    with system_context(reason="fixtures.load"):
         version.publish()
     form.refresh_from_db()
     return form, version
@@ -99,7 +98,7 @@ def stored(row: Any) -> Any:
 
 def test_versions_are_numbered_after_their_forms_last_and_an_unpublished_one_is_revised_in_place() -> None:
     form, first = form_with()
-    with system_context(reason="webforms tests setup"):
+    with system_context(reason="fixtures.load"):
         second = FormVersion.objects.create(
             form=form, definition=DEFINITION, languages=["en", "es"], default_language="en",
         )
@@ -116,10 +115,10 @@ def test_publishing_freezes_a_version_and_opens_a_draft_form() -> None:
 
     assert (form.status, form.published_version_id) == (FormStatus.PUBLISHED, version.pk)
     assert stored(version).published_at is not None
-    with system_context(reason="webforms tests setup"), pytest.raises(ValidationError):
+    with system_context(reason="fixtures.load"), pytest.raises(ValidationError):
         version.definition = {"elements": [{"type": "text", "name": "other"}]}
         version.save()
-    with system_context(reason="webforms tests setup"), pytest.raises(ValidationError):
+    with system_context(reason="fixtures.load"), pytest.raises(ValidationError):
         FormVersion.objects.filter(pk=version.pk).update(default_language="es")
     assert stored(version).definition == DEFINITION
 
@@ -128,7 +127,7 @@ def test_publishing_judges_the_stored_version_not_the_instance_it_was_asked_thro
     """An edit that landed after the publisher loaded the version is what gets judged."""
 
     form, version = form_with()
-    with system_context(reason="webforms tests setup"):
+    with system_context(reason="fixtures.load"):
         publisher = FormVersion.objects.get(pk=version.pk)
         editor = FormVersion.objects.get(pk=version.pk)
         editor.personal_questions = None
@@ -142,7 +141,7 @@ def test_publishing_judges_the_stored_version_not_the_instance_it_was_asked_thro
 
 def test_a_save_that_began_before_the_publication_finds_the_version_frozen() -> None:
     form, version = form_with()
-    with system_context(reason="webforms tests setup"):
+    with system_context(reason="fixtures.load"):
         editor = FormVersion.objects.get(pk=version.pk)
         FormVersion.objects.get(pk=version.pk).publish()
         editor.definition = {"elements": [{"type": "text", "name": "name"}]}
@@ -157,7 +156,7 @@ def test_a_save_that_began_before_the_publication_finds_the_version_frozen() -> 
 
 def test_a_published_version_is_closed_to_collection_edits_through_every_manager() -> None:
     form, version = published()
-    with system_context(reason="webforms tests setup"):
+    with system_context(reason="fixtures.load"):
         for manager in (FormVersion.objects, FormVersion._base_manager):
             with pytest.raises(ValidationError):
                 manager.filter(pk=version.pk).update(definition={"elements": [{"type": "text", "name": "x"}]})
@@ -167,7 +166,7 @@ def test_a_published_version_is_closed_to_collection_edits_through_every_manager
 
 def test_a_version_is_never_born_published_and_names_only_questions_as_personal() -> None:
     form, _version = form_with()
-    with system_context(reason="webforms tests setup"):
+    with system_context(reason="fixtures.load"):
         born = FormVersion.objects.create(
             form=form, definition=DEFINITION, languages=["en", "es"], default_language="en",
             published_at=timezone.now(),
@@ -193,7 +192,7 @@ def test_a_version_is_never_born_published_and_names_only_questions_as_personal(
 ])
 def test_a_version_that_is_not_ready_is_not_published(change: dict[str, Any], field: str) -> None:
     form, version = form_with()
-    with system_context(reason="webforms tests setup"):
+    with system_context(reason="fixtures.load"):
         for name, value in change.items():
             setattr(version, name, value)
         version.save()
@@ -208,7 +207,7 @@ def test_a_version_that_is_not_ready_is_not_published(change: dict[str, Any], fi
 def test_a_form_closes_and_reopens_and_a_draft_without_a_version_does_not_open() -> None:
     form, _version = published()
     empty, _draft = form_with()
-    with system_context(reason="webforms tests setup"):
+    with system_context(reason="fixtures.load"):
         form.close()
         assert stored(form).status == FormStatus.CLOSED
         with pytest.raises(FormUnavailable):
@@ -260,7 +259,7 @@ def test_a_language_the_version_is_not_written_in_falls_back_to_its_default() ->
 def test_a_resend_after_the_form_closed_is_still_the_response_it_made() -> None:
     form, _version = published()
     row, _made = receive(form)
-    with system_context(reason="webforms tests setup"):
+    with system_context(reason="fixtures.load"):
         form.close()
 
     again, made = receive(form)
@@ -274,7 +273,7 @@ def test_a_form_that_points_at_an_unpublished_version_takes_no_submission() -> N
     """Whatever put it there, a version without a publication is never served."""
 
     form, version = published()
-    with system_context(reason="webforms tests setup"):
+    with system_context(reason="fixtures.load"):
         store_column(FormVersion, version.pk, "published_at", None)
 
     with pytest.raises(FormUnavailable):
@@ -306,7 +305,7 @@ def test_delivery_makes_the_targets_record_once_and_links_it() -> None:
 def test_a_form_stores_its_targets_validated_configuration_and_system_work_cannot_store_another() -> None:
     """Every save stores the configuration as the target's model validates it; one it refuses is not stored."""
 
-    with system_context(reason="webforms tests setup"):
+    with system_context(reason="fixtures.load"):
         made = Form.objects.create(name="Tags", target_class="tag", target_config={"prefix": "Guest: ", "unused": 1})
         plain = Form.objects.create(name="Plain tags", target_class="tag")
         with pytest.raises(ValidationError) as refused:
@@ -330,7 +329,7 @@ def test_a_form_saves_another_field_as_before_and_an_unvalidated_stored_configur
     """A rename stores the name: the configuration it holds is stored as it was, or left alone when not written."""
 
     form, _version = published("tag")
-    with system_context(reason="webforms tests setup"):
+    with system_context(reason="fixtures.load"):
         renamed = Form.objects.get(pk=form.pk)
         renamed.name = "Renamed"
         renamed.save()
@@ -348,7 +347,7 @@ def test_a_response_whose_forms_stored_configuration_no_longer_validates_is_refu
 
     form, _version = published("tag")
     row, _made = receive(form)
-    with system_context(reason="webforms tests setup"):
+    with system_context(reason="fixtures.load"):
         Form._base_manager.filter(pk=form.pk).update(target_config={"prefix": 5})
 
     with pytest.raises(DeliveryFailed) as refused:
@@ -442,12 +441,12 @@ def test_the_reconciler_queues_what_is_due_once_and_leaves_the_rest(monkeypatch:
     recent, _ = receive(form, "recent")
     done, _ = receive(form, "done")
     gone, _ = receive(form, "gone")
-    with system_context(reason="webforms tests setup"):
+    with system_context(reason="fixtures.load"):
         stored(done).deliver()
         stored(gone).dismiss()
     queued.clear()
     now = timezone.now() + FIRST_RETRY + timedelta(minutes=1)
-    with system_context(reason="webforms tests setup"):
+    with system_context(reason="fixtures.load"):
         Response.objects.filter(pk=recent.pk).owner_update(retry_at=now + timedelta(hours=1))
 
     first = Response.objects.redeliver(now=now)
@@ -473,7 +472,7 @@ def test_a_response_the_form_keeps_as_its_record_is_delivered_with_no_link() -> 
 def test_erasing_blanks_the_personal_answers_once_and_keeps_the_rest() -> None:
     form, _version = published()
     row, _made = receive(form)
-    with system_context(reason="webforms tests setup"):
+    with system_context(reason="fixtures.load"):
         stored(row).deliver()
 
         assert stored(row).erase() is True
@@ -488,7 +487,7 @@ def test_a_response_is_closed_to_every_generic_edit() -> None:
     form, _version = published()
     row, _made = receive(form)
 
-    with system_context(reason="webforms tests setup"):
+    with system_context(reason="fixtures.load"):
         kept = stored(row)
         kept.answers = {}
         with pytest.raises(ValidationError):
@@ -505,7 +504,7 @@ def test_deleting_the_record_a_response_became_erases_its_personal_answers_and_d
     form, _version = published("tag")
     row, _made = receive(form)
     other, _made = receive(form, "r-2", answers={**ANSWERS, "name": "Bo Example"})
-    with system_context(reason="webforms tests setup"):
+    with system_context(reason="fixtures.load"):
         made = stored(row).deliver()
         stored(other).deliver()
 
@@ -529,7 +528,7 @@ def test_only_the_record_types_a_target_declares_carry_the_link_and_pay_for_it()
             delete()
         return sum(1 for query in queries.captured_queries if link_table in query["sql"])
 
-    with system_context(reason="webforms tests setup"):
+    with system_context(reason="fixtures.load"):
         one = TagCategory.objects.create(name="One")
         many = [TagCategory.objects.create(name=f"Many {index}") for index in range(50)]
         declared = Tag.objects.create(name="Made by nobody's response")
@@ -545,7 +544,7 @@ def test_only_the_record_types_a_target_declares_carry_the_link_and_pay_for_it()
 def test_the_owner_of_a_record_erases_the_responses_it_was_made_from() -> None:
     form, _version = published("tag")
     row, _made = receive(form)
-    with system_context(reason="webforms tests setup"):
+    with system_context(reason="fixtures.load"):
         made = stored(row).deliver()
 
     assert Response.objects.erase_for_record(made) == 1
@@ -560,7 +559,7 @@ def test_a_persons_responses_are_found_by_their_contact_answer_across_forms() ->
     first, _version = published()
     second, _version = published()
     nameless, unnamed = form_with()
-    with system_context(reason="webforms tests setup"):
+    with system_context(reason="fixtures.load"):
         unnamed.contact_question = ""
         unnamed.save()
         unnamed.publish()
@@ -585,7 +584,7 @@ def test_the_contact_question_is_one_the_version_states_personal() -> None:
     form, version = form_with()
     version.personal_questions = ["name"]
 
-    with system_context(reason="webforms tests setup"), pytest.raises(ValidationError) as refused:
+    with system_context(reason="fixtures.load"), pytest.raises(ValidationError) as refused:
         version.full_clean()
 
     assert "list it among the personal questions" in refused.value.message_dict["contact_question"][0]
@@ -595,7 +594,7 @@ def test_a_forms_target_is_not_changed_through_a_collection_edit() -> None:
     """The target's owner is asked one form at a time; an edit of many forms at once would skip it."""
 
     form, _version = form_with()
-    with system_context(reason="webforms tests setup"):
+    with system_context(reason="fixtures.load"):
         with pytest.raises(ValidationError):
             Form.objects.filter(pk=form.pk).update(target_class="tag")
         with pytest.raises(ValidationError):
@@ -625,7 +624,7 @@ def test_a_target_that_returns_what_no_record_reference_reaches_fails_and_links_
 def test_retention_removes_every_response_received_longer_ago_than_its_form_keeps_one() -> None:
     form, _version = published("failing", retention_days=30)
     kept_forever, _other = published()
-    with system_context(reason="webforms tests setup"):
+    with system_context(reason="fixtures.load"):
         old, _ = receive(form, "old")
         failed, _ = receive(form, "failed")
         given_up, _ = receive(form, "given-up")
@@ -650,7 +649,7 @@ def test_an_attempt_that_never_reports_still_counts_and_the_last_one_leaves_the_
     """A worker that dies on one response every time is not handed it for ever."""
 
     form, _version = published("tag")
-    with system_context(reason="webforms tests setup"):
+    with system_context(reason="fixtures.load"):
         dying, _ = receive(form, "dying")
         last, _ = receive(form, "last")
         now = timezone.now()
@@ -665,7 +664,7 @@ def test_an_attempt_that_never_reports_still_counts_and_the_last_one_leaves_the_
     kept = stored(last)
     assert (kept.delivery, kept.delivery_error, kept.retry_at) == (Delivery.FAILED, "Unfinished", None)
     assert (stored(dying).delivery, stored(dying).retry_at) == (Delivery.PENDING, now + REDELIVERY_LEASE)
-    with system_context(reason="webforms tests setup"):
+    with system_context(reason="fixtures.load"):
         assert stored(dying)._start_attempt() is True
     started = stored(dying)
     assert started.delivery_attempts == 4, "counted before the target runs"
@@ -682,7 +681,7 @@ def test_a_response_keeps_naming_the_record_it_became_through_a_merge_and_is_rea
     form, _version = published("tag")
     row, _made = receive(form)
     curator = create_platform_admin("webforms-merge-curator")
-    with system_context(reason="webforms tests setup"):
+    with system_context(reason="fixtures.load"):
         made = stored(row).deliver()
         survivor = Tag.objects.create(name="Ada Lovelace")
     with actor_context(curator):
@@ -701,7 +700,7 @@ def test_what_is_undelivered_is_counted_with_the_day_the_first_of_it_expires() -
 
     form, _version = published("failing", retention_days=30)
     kept_forever, _other = published("failing")
-    with system_context(reason="webforms tests setup"):
+    with system_context(reason="fixtures.load"):
         oldest, _ = receive(form, "oldest")
         failed, _ = receive(form, "failed")
         done, _ = receive(form, "done")
@@ -732,7 +731,7 @@ def test_every_retry_is_made_long_before_the_shortest_retention_and_none_after_i
     assert longest < timedelta(days=MIN_RETENTION_DAYS) * 2 / 3, longest
 
     form, _version = published("tag", retention_days=MIN_RETENTION_DAYS)
-    with system_context(reason="webforms tests setup"):
+    with system_context(reason="fixtures.load"):
         late, _ = receive(form, "late")
         now = timezone.now()
         Response.objects.filter(pk=late.pk).owner_update(created_at=now - timedelta(days=2), retry_at=now)
@@ -756,7 +755,7 @@ def test_a_form_is_deleted_with_its_versions_while_it_holds_no_response() -> Non
     empty, version = published()
     answered, kept_version = published()
     receive(answered)
-    with system_context(reason="webforms tests setup"):
+    with system_context(reason="fixtures.load"):
         with pytest.raises(RestrictedError):
             FormVersion._base_manager.get(pk=version.pk).delete()
         with pytest.raises(ProtectedError):
@@ -771,7 +770,7 @@ def test_a_form_is_deleted_with_its_versions_while_it_holds_no_response() -> Non
 def test_an_alias_leads_to_a_form_only_while_it_takes_submissions() -> None:
     form, _version = published()
     draft, _unpublished = form_with()
-    with system_context(reason="webforms tests setup"):
+    with system_context(reason="fixtures.load"):
         FormAlias.objects.create(form=form, slug="feedback", language="es")
         FormAlias.objects.create(form=draft, slug="soon")
         serving = FormAlias.objects.serving()
@@ -783,16 +782,17 @@ def test_an_alias_leads_to_a_form_only_while_it_takes_submissions() -> None:
 
 
 def test_a_target_is_chosen_only_by_someone_its_owner_lets_make_its_records() -> None:
-    """Managing forms is not making tags: the target's owner decides who points a form at it."""
+    """A guest managing forms still needs the target model's create permission."""
 
-    manager = create_user("webforms-only-manager")
-    with system_context(reason="webforms tests setup"):
-        grant_role(actor=manager, role="webforms/role:webforms_admin")
+    manager = create_user("webforms-only-manager", audience="guest")
+    with system_context(reason="fixtures.load"):
         seeded = Form.objects.create(name="Seeded", target_class="tag")
+        kept = Form.objects.create(name="Survey")
+        seeded.grant_record_access("manager", manager)
+        kept.grant_record_access("manager", manager)
     admin = create_platform_admin("webforms-and-tags-admin")
 
     with actor_context(manager):
-        kept = Form.objects.create(name="Survey")
         with pytest.raises(PermissionDenied):
             Form.objects.create(name="Tags from strangers", target_class="tag")
         kept.target_class = "tag"

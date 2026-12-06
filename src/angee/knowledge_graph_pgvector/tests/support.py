@@ -49,7 +49,7 @@ def passage_records(db):
     owner = create_user("passage-owner")
     vault = vault_for(owner, name="Passages")
     provider = make_integration("passage-model", model=InferenceProvider, backend_class="manual")
-    with system_context(reason="test.pgvector.model"):
+    with system_context(reason="fixtures.load"):
         model = InferenceModel.objects.create(
             provider=provider,
             name="embedding-test",

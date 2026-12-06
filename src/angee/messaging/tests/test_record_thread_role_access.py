@@ -19,7 +19,7 @@ def test_record_reader_needs_source_thread_read(db: None) -> None:
     with actor_context(owner):
         project = Project.objects.create(title="Sourced")
         task = Task.objects.create(project=project, title="Captured")
-        project.grant_record_access("reader", reader)
+        project.grant_record_access("viewer", reader)
     with system_context(reason="test.source_thread.seed"):
         thread = Thread.objects.create(owner=owner)
     with actor_context(owner):

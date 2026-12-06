@@ -38,7 +38,7 @@ BLOBS = {"templates/dev/copier.yml": "_angee:\n  kind: workspace\n  name: Dev\n"
 def _repo_names() -> set[str]:
     """Return the inventoried repository names (read elevated)."""
 
-    with system_context(reason="test read"):
+    with system_context(reason="fixtures.load"):
         return set(Repository.objects.values_list("name", flat=True))
 
 
@@ -51,7 +51,7 @@ def test_discover_repositories_reconciles_and_prunes(db: None) -> None:
     assert vcs.discover_repositories() == 2
     assert _repo_names() == {"acme/widgets", "acme/gadgets"}
 
-    with system_context(reason="test"):
+    with system_context(reason="fixtures.load"):
         vcs.config = {"stub_repos": REPOS[:1]}
         vcs.save(update_fields=["config", "updated_at"])
     vcs.discover_repositories()
@@ -103,12 +103,12 @@ def test_source_refresh_materializes_templates(db: None) -> None:
     del db
     vcs = _vcs_bridge("tpl", config={"stub_repos": REPOS, "stub_tree": TREE, "stub_blobs": BLOBS})
     vcs.discover_repositories()
-    with system_context(reason="test"):
+    with system_context(reason="fixtures.load"):
         repository = Repository.objects.get(name="acme/widgets")
         source = Source.objects.create(repository=repository, kind="template", path="templates")
 
     assert source.refresh() == 1
-    with system_context(reason="test read"):
+    with system_context(reason="fixtures.load"):
         template = Template.objects.get(source=source)
     assert (template.kind, template.name, template.path) == ("workspace", "Dev", "templates/dev")
 
@@ -122,7 +122,7 @@ def test_failed_source_completion_rolls_back_template_reconciliation(
     del db
     vcs = _vcs_bridge("tpl-rollback", config={"stub_repos": REPOS, "stub_tree": TREE, "stub_blobs": BLOBS})
     vcs.discover_repositories()
-    with system_context(reason="test rollback setup"):
+    with system_context(reason="fixtures.load"):
         repository = Repository.objects.get(name="acme/widgets")
         source = Source.objects.create(repository=repository, kind="template", path="templates")
         Template.objects.create(source=source, path="templates/old", name="Old", kind="workspace")
@@ -135,7 +135,7 @@ def test_failed_source_completion_rolls_back_template_reconciliation(
     monkeypatch.setattr(Source, "complete_sync", refuse)
     with pytest.raises(ValueError, match="completion refused"):
         source.refresh()
-    with system_context(reason="test rollback read"):
+    with system_context(reason="fixtures.load"):
         assert list(Template.objects.filter(source=source).values_list("path", flat=True)) == ["templates/old"]
         assert Source.objects.get(pk=source.pk).last_synced_at is None
 
@@ -146,12 +146,12 @@ def test_run_sync_refreshes_sources_and_records_lifecycle(db: None) -> None:
     del db
     vcs = _vcs_bridge("sync", config={"stub_repos": REPOS, "stub_tree": TREE, "stub_blobs": BLOBS})
     vcs.discover_repositories()
-    with system_context(reason="test"):
+    with system_context(reason="fixtures.load"):
         repository = Repository.objects.get(name="acme/widgets")
         Source.objects.create(repository=repository, kind="template", path="templates")
 
     now = timezone.now()
-    with system_context(reason="test sync"):  # the scheduler / GraphQL action wrap sync() likewise
+    with system_context(reason="fixtures.load"):  # the scheduler / GraphQL action wrap sync() likewise
         assert vcs.run_sync(now=now) == 1
         assert Template.objects.count() == 1
     vcs.refresh_from_db()
@@ -188,12 +188,12 @@ def test_local_backend_materializes_templates_through_the_source_flow(db: None, 
 
     assert vcs.discover_repositories() == 1
     assert _repo_names() == {"checkout"}
-    with system_context(reason="test"):
+    with system_context(reason="fixtures.load"):
         repository = Repository.objects.get(name="checkout")
         source = Source.objects.create(repository=repository, kind="template", path="templates")
 
     assert source.refresh() == 1
-    with system_context(reason="test read"):
+    with system_context(reason="fixtures.load"):
         template = Template.objects.get(source=source)
         names = set(Template.objects.values_list("name", flat=True))
     assert (template.kind, template.name, template.path) == ("workspace", "Dev", "templates/workspaces/dev")
@@ -294,7 +294,7 @@ def test_discovery_uses_one_resolved_revision_for_tree_and_blobs(db, monkeypatch
     monkeypatch.setattr(StubVCSBackend, "cat_file", blob)
     vcs = _vcs_bridge("immutable", config={"stub_repos": REPOS, "stub_tree": TREE, "stub_blobs": BLOBS})
     vcs.discover_repositories()
-    with system_context(reason="test pinned discovery"):
+    with system_context(reason="fixtures.load"):
         repository = Repository.objects.get(name="acme/widgets")
         source = Source.objects.create(repository=repository, kind="template", path="templates")
     assert source.refresh() == 1

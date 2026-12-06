@@ -110,7 +110,7 @@ def make_agent(
         "agent-call-local", backend_class="ollama", name="Invented local", credential=None,
         base_url="http://127.0.0.1:9/v1",
     )
-    with system_context(reason="tests.agent_call.agent"):
+    with system_context(reason='fixtures.load'):
         inference = (
             InferenceModel.objects.create(provider=provider, name="invented-local", model_use="chat")
             if with_model else None
@@ -249,7 +249,10 @@ def test_a_call_that_runs_out_of_time_keeps_its_claim_and_settles_the_fallback(
         seen["timeout"] = timeout
         seen["claim"] = (step.deadline_at - timezone.now()).total_seconds()
         # The request ends when its timeout does; by then most of the claim is used.
-        StepRun.system_queryset().filter(pk=step.pk).update(deadline_at=timezone.now() + SETTLEMENT_ALLOWANCE)
+        with system_context(reason="fixtures.load"):
+            StepRun.objects.system_context(reason="fixtures.load").filter(pk=step.pk).update(
+                deadline_at=timezone.now() + SETTLEMENT_ALLOWANCE
+            )
         raise TransientInferenceError("timed out", diagnostic=InferenceDiagnostic.TEMPORARY_FAILURE)
 
     monkeypatch.setattr(Agent, "infer", out_of_time)
@@ -291,10 +294,12 @@ def test_a_lost_worker_is_followed_by_one_more_attempt(
         with pytest.raises(WorkerLost):
             executor.execute(row.pk)
         with system_context(reason="tests.agent_call.expire_lost_claim"):
-            StepRun.objects.filter(pk=row.pk).update(deadline_at=Now() - timedelta(seconds=1))
+            with system_context(reason="fixtures.load"):
+                StepRun.objects.filter(pk=row.pk).update(deadline_at=Now() - timedelta(seconds=1))
         assert executor.reap() == 1
         with system_context(reason="tests.agent_call.retry_due"):
-            StepRun.objects.filter(pk=row.pk, wake_at__isnull=False).update(wake_at=Now() - timedelta(seconds=1))
+            with system_context(reason="fixtures.load"):
+                StepRun.objects.filter(pk=row.pk, wake_at__isnull=False).update(wake_at=Now() - timedelta(seconds=1))
         executor.wake()
     run = run_until(run)
     rows = rows_of(run)
@@ -342,8 +347,8 @@ def test_an_agent_that_cannot_answer_settles_the_fallback_without_a_request(
     assert run.status == RunStatus.SUCCEEDED
 
 
-@pytest.mark.parametrize("declared", [True, False], ids=["workflow-caller", "no-grant"])
-def test_a_declared_workflow_caller_lets_the_workflow_principal_call_the_agent(
+@pytest.mark.parametrize("declared", [True, False], ids=["principal-commenter", "no-grant"])
+def test_an_agent_commenter_grant_lets_the_workflow_principal_call_the_agent(
     execution: Any, model: Model, declared: bool,
 ) -> None:
     actor, _sent = execution
@@ -352,11 +357,11 @@ def test_a_declared_workflow_caller_lets_the_workflow_principal_call_the_agent(
     principal = workflow.user
     with system_context(reason="tests.agent_call.principal_subject"):
         record = Agent.objects.create(owner=actor, name="Invented record")
-        record.system_grant_record_access("reader", principal)
+        record.system_grant_record_access('viewer', principal)
     if declared:
-        # The tuple a grants resource row writes: resource the agent, subject the workflow row.
+        # The install grant targets the workflow service user.
         write_relationships([RelationshipTuple(
-            resource=to_object_ref(agent), relation="workflow_caller", subject=to_subject_ref(workflow),
+            resource=to_object_ref(agent), relation="commenter", subject=to_subject_ref(principal),
         )])
     model.script.append(json.dumps(ANSWER))
 

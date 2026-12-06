@@ -48,7 +48,7 @@ def test_same_as_pairs_scope_handles_to_the_pinned_actor(db: None) -> None:
     """A queryset pinned to an actor finds that actor's same_as pairs without an ambient actor."""
 
     del db
-    owner = get_user_model().objects.create_user(username="same-as-owner")
+    owner = get_user_model().objects.create_user(audience="member", username="same-as-owner")
     pair = _same_as_pair(owner)
 
     candidates = Party.objects.with_actor(owner).same_as_pairs()
@@ -60,7 +60,7 @@ def test_same_as_pairs_run_under_system_context_without_an_actor(db: None) -> No
     """A system scan with no actor at all still finds the pair."""
 
     del db
-    pair = _same_as_pair(get_user_model().objects.create_user(username="same-as-system-owner"))
+    pair = _same_as_pair(get_user_model().objects.create_user(audience="member", username="same-as-system-owner"))
 
     with system_context(reason="same_as scan"):
         candidates = Party.objects.same_as_pairs()
@@ -93,7 +93,7 @@ def test_a_merge_keeps_the_chosen_values_over_the_newer_statements_it_moves(
     """The duplicate's newer statements move to the survivor; survivorship still keeps what the merge chose."""
 
     del db
-    owner = get_user_model().objects.create_user(username="merge-values-owner")
+    owner = get_user_model().objects.create_user(audience="member", username="merge-values-owner")
     with actor_context(owner):
         gamma, delta = [
             Person.objects.create(display_name=f"Mergeprobe {name}", given_name="Mergeprobe", family_name=name)
@@ -114,7 +114,7 @@ def test_reverting_a_merge_publishes_the_survivors_restored_values_on_its_record
     """A person's page reads the Party feed live; the revert's Person restore reaches it like an ordinary edit."""
 
     del db
-    owner = get_user_model().objects.create_user(username="merge-revert-feed-owner")
+    owner = get_user_model().objects.create_user(audience="member", username="merge-revert-feed-owner")
     with actor_context(owner):
         gamma, delta = [Person.objects.create(display_name=f"Feedprobe {name}") for name in ("Gamma", "Delta")]
         with django_capture_on_commit_callbacks(execute=True):  # the merge's changeset closes on commit
@@ -402,7 +402,8 @@ def test_the_review_list_fills_its_page_with_pairs_the_reader_can_read(db: None)
     reader, other = create_user("same-as-review-reader"), create_user("same-as-review-other")
     readable = []
     for handle, visible in ((_address(other, "hidden@example.com"), False), (_address(reader), True)):
-        pair = {_holder(reader, handle).pk, _claimant(reader, handle).pk}
+        pair_owner = reader if visible else other
+        pair = {_holder(pair_owner, handle).pk, _claimant(pair_owner, handle).pk}
         if visible:
             readable.append(pair)
     assert _reconcile() == 2
@@ -422,7 +423,8 @@ def _review_pairs(
     concealed = {index * (count + hidden) // hidden for index in range(hidden)} if hidden else set()
     for index in range(count + hidden):
         handle = _address(other if index in concealed else reader, f"pair{tag}{index}@example.com")
-        pair = frozenset({_holder(reader, handle).pk, _claimant(reader, handle).pk})
+        pair_owner = other if index in concealed else reader
+        pair = frozenset({_holder(pair_owner, handle).pk, _claimant(pair_owner, handle).pk})
         if index not in concealed:
             reviewable.append(pair)
     assert _reconcile() == count + hidden
@@ -505,8 +507,8 @@ def test_an_ordinary_readers_page_costs_the_same_at_two_sizes(db: None) -> None:
     assert small_cost == large_cost == (small_cost[0], 20, 10)
 
 
-def test_a_reader_of_both_endpoints_but_not_the_cited_handles_walks_their_run(db: None) -> None:
-    """The residual worst case, measured: a run of pairs whose cited handles the reader cannot read is walked."""
+def test_parent_visibility_makes_cited_handles_readable_without_a_longer_walk(db: None) -> None:
+    """A claimed handle inherits its holder's read, independent of its creator."""
 
     del db
     other = create_user("same-as-run-other")
@@ -526,9 +528,9 @@ def test_a_reader_of_both_endpoints_but_not_the_cited_handles_walks_their_run(db
 
     short, long = cost(10), cost(30)
 
-    # One window of twenty judges the short run and the reader's pair; the long run takes a second window.
-    assert (short[1:], long[1:]) == ((11, 1), (31, 1))
-    assert long[0] > short[0]
+    # Both requests stop in the first window: the holder makes every cited handle readable.
+    assert (short[1:], long[1:]) == ((11, 1), (20, 1))
+    assert long[0] == short[0]
 
 
 def test_a_pair_whose_party_merged_between_the_reviews_reads_is_dropped_not_raised(db: None) -> None:

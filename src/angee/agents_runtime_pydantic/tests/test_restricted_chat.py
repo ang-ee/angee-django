@@ -51,7 +51,7 @@ MCPTool = apps.get_model("agents", "MCPTool")
 
 def _chat(settings: Any, *, owner: Any) -> tuple[Any, Any]:
     provider = make_provider("restricted-local", backend_class="ollama", name="Restricted local", credential=None)
-    with system_context(reason="tests.restricted_chat.configuration"):
+    with system_context(reason="fixtures.load"):
         model = InferenceModel.objects.create(provider=provider, name="synthetic-local", model_use="chat")
         agent = Agent.objects.create(
             owner=owner, name="Restricted agent", model=model, runtime_class="pydantic_restricted",
@@ -72,9 +72,9 @@ def test_restricted_tools_use_agent_grants_and_publish_scoped_evidence(
     with system_context(reason="tests.restricted_chat.evidence"):
         private_record = Agent.objects.create(name="Private evidence", owner=admin)
         visible_record = Agent.objects.create(name="Visible evidence", owner=admin)
-        agent.system_grant_record_access("caller", caller)
-        private_record.system_grant_record_access("reader", principal)
-        visible_record.system_grant_record_access("reader", caller)
+        agent.system_grant_record_access("commenter", caller)
+        private_record.system_grant_record_access("viewer", principal)
+        visible_record.system_grant_record_access("viewer", caller)
     references = [
         {"model": "agents.Agent", "id": str(record.sqid), "label": record.name}
         for record in (private_record, visible_record)
@@ -107,7 +107,7 @@ def test_restricted_tools_use_agent_grants_and_publish_scoped_evidence(
         pytest.fail("An unselected, write, approval, or open-world tool reached the restricted profile.")
 
     registry = FastMCP("restricted chat tests")
-    with system_context(reason="tests.restricted_chat.tools"):
+    with system_context(reason="fixtures.load"):
         server = MCPServer.objects.builtin(create=True)
         for name, body, read_only, open_world, selected in (
             ("read_probe", read_probe, True, False, True),
@@ -160,13 +160,15 @@ def test_restricted_tools_use_agent_grants_and_publish_scoped_evidence(
 
     query = "{ agent_sessions { title context } agent_turns { prompt text updates } }"
     schema = console_schema()
-    ordinary = result_data(execute_schema(schema, query, user=caller))
+    viewer = create_user("restricted-chat-viewer")
+    session.with_actor(caller).grant_record_access("viewer", viewer)
+    ordinary = result_data(execute_schema(schema, query, user=viewer))
     assert ordinary["agent_sessions"] == [{"title": turn.prompt, "context": None}]
     assert ordinary["agent_turns"] == [{"prompt": turn.prompt, "text": "Invented answer", "updates": None}]
     inspected = result_data(execute_schema(schema, query, user=admin))
     assert any("rawOutput" in update for update in inspected["agent_turns"][0]["updates"])
 
-    visible_record.with_actor(admin).revoke_record_access("reader", caller)
+    visible_record.with_actor(admin).revoke_record_access("viewer", caller)
     replay = [update for _, update in turn.public_updates(caller)]
     assert not any(PUBLIC_SOURCES_META in update.get("_meta", {}) for update in replay)
     assert replay[-1]["content"]["text"] == "Invented answer"
@@ -205,7 +207,7 @@ def test_session_model_binds_approved_provider_and_stays_reachable_after_default
     hosted = make_provider(
         "alternate-hosted", backend_class="openai", credential=None, base_url="https://api.openai.com/v1",
     )
-    with system_context(reason="test session model catalogue"):
+    with system_context(reason="fixtures.load"):
         MCPServer.objects.builtin(create=True)
         alternate = InferenceModel.objects.create(provider=local, name="alternate", max_output_tokens=27)
         incompatible = InferenceModel.objects.create(provider=hosted, name="hosted-without-credential")
@@ -292,7 +294,7 @@ def test_session_model_binds_approved_provider_and_stays_reachable_after_default
 def test_deployment_approval_uses_the_effective_sdk_model(settings: Any) -> None:
     owner = create_user("restricted-gateway-owner")
     agent, model = _chat(settings, owner=owner)
-    with system_context(reason="test.agents.effective_model"):
+    with system_context(reason="fixtures.load"):
         provider = model.provider
         provider.config = {**provider.config, "broker_name": "gateway"}
         provider.save(update_fields=["config"])
@@ -316,7 +318,7 @@ def test_restricted_approval_requires_a_known_effective_sdk_endpoint(settings: A
     owner = create_user("restricted-endpoint-owner")
     agent, _model = _chat(settings, owner=owner)
     provider = make_provider("sdk-default-endpoint", backend_class="openai")
-    with system_context(reason="test.agents.implicit_endpoint"):
+    with system_context(reason="fixtures.load"):
         agent.model = InferenceModel.objects.create(provider=provider, name="native-model", model_use="chat")
         agent.save(update_fields=["model"])
     approved = agent.model.deployment_identity()
@@ -348,7 +350,7 @@ def test_restricted_history_retains_native_dialogue_and_paired_tool_ids(
     registry.add_tool(Tool.from_function(
         probe, annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False), meta=ACTOR_EXECUTION_META,
     ))
-    with system_context(reason="test bounded restricted tools"):
+    with system_context(reason="fixtures.load"):
         server = MCPServer.objects.builtin(create=True)
         agent.mcp_tools.add(MCPTool.objects.create(server=server, name="probe"))
     monkeypatch.setattr(agent_models, "mcp_server", lambda: registry)

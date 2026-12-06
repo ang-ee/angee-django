@@ -34,14 +34,6 @@ class ReviewPrefix(Step[None, None, None]):
         return ctx.done(ctx.input)
 
 
-
-
-
-
-
-
-
-
 @pytest.mark.django_db(transaction=True)
 def test_ask_answer_then_apply_as_run_actor(review):
     actor, people, sent, question = review
@@ -307,13 +299,13 @@ def test_answered_question_can_be_replaced_without_losing_its_run_association(re
     assert context(run, actor).decision(public_id_of(first)).pk == first.pk
     other, other_step = start_review((actor, people, sent, Followup))
     # Reading another run's question as evidence does not claim it as this run's question.
-    with system_context(reason="test unrelated decision evidence"):
+    with system_context(reason="fixtures.load"):
         StepRecord.objects.create(run=other, step_run=other_step, operation="read",
                                   **generic_target(first).lookups(StepRecord, "record"))
     with pytest.raises(PermissionDenied, match="inaccessible"):
         context(other, actor).decision(public_id_of(first))
     with pytest.raises(PermissionDenied, match="inaccessible"):
-        context(run, create_user("unrelated-review-reader")).decision(public_id_of(first))
+        context(run, create_user("unrelated-review-reader", audience="member")).decision(public_id_of(first))
     answer(second, people[1])
     assert replay_decision_wakes(sent, second.pk) == [1]
     run_until(run)
@@ -358,7 +350,7 @@ def test_application_uses_owner_write_permission(review):
 
 def test_concrete_action_owner_applies_child_fields_with_canonical_concern(db):
     actor = create_platform_admin("concrete-review")
-    reader = create_user("concrete-reader")
+    reader = create_user("concrete-reader", audience="member")
     with system_context(reason="test concrete decision target"):
         record = MtiChild.objects.create(title="Parent", detail="Before")
     write_relationships([

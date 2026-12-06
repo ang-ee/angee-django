@@ -42,7 +42,7 @@ def test_thread_reader_gets_identity_for_private_to_one_relations(
     db, campaign_schema, tmp_path,
 ):
     viewer, owner = make_user("message-viewer"), make_user("private-owner")
-    with system_context(reason="test.messaging.graphql.relations"):
+    with system_context(reason="fixtures.load"):
         vendor = Vendor.objects.create(slug="private-relations", display_name="Private")
         channel = Channel.objects.create(vendor=vendor, owner=owner, backend_class="manual")
         thread = Thread.objects.create(owner=owner)
@@ -54,7 +54,7 @@ def test_thread_reader_gets_identity_for_private_to_one_relations(
         _storage_drive(tmp_path, owner=owner)
         private_file, _created = StorageFile.objects.ingest_bytes(b"Private attachment", filename="private.txt")
         Part.objects.create(message=message, parent=hidden_parent, position=0, file=private_file)
-    grant(thread, "reader", viewer)
+    grant(thread, "viewer", viewer)
     result = result_data(execute_schema(campaign_schema, """
         query Read($id: String!) {
           messages_by_pk(id: $id) {
@@ -74,13 +74,13 @@ def test_thread_reader_gets_identity_for_private_to_one_relations(
 
 def test_fragment_counts_include_only_readable_messages_and_parts(db, campaign_schema):
     viewer = make_user("fragment-viewer")
-    with system_context(reason="test.messaging.graphql.fragment"):
+    with system_context(reason="fixtures.load"):
         shared = Fragment.objects.upsert(text="Shared content")
         visible = Message.objects.create(thread=Thread.objects.create())
         hidden = Message.objects.create(thread=Thread.objects.create())
         for message in (visible, hidden):
             Part.objects.create(message=message, fragment=shared, position=0)
-    grant(visible.thread, "reader", viewer)
+    grant(visible.thread, "viewer", viewer)
     result = result_data(execute_schema(campaign_schema, """
         query { messages { parts { fragment { part_count message_count } } } }
     """, user=viewer))
@@ -92,7 +92,7 @@ def test_generic_message_delete_removes_cross_channel_quote_for_either_endpoint_
     db, campaign_schema, endpoint,
 ):
     owners = [make_user(f"delete-endpoint-{index}") for index in range(2)]
-    with system_context(reason="test.messaging.graphql.edge-delete"):
+    with system_context(reason="fixtures.load"):
         vendor = Vendor.objects.create(slug="quote-delete", display_name="Quote delete")
         channels = [Channel.objects.create(vendor=vendor, owner=owner, backend_class="manual") for owner in owners]
         messages = [Message.objects.create(channel=channel) for channel in channels]
@@ -152,7 +152,7 @@ def test_thread_attachment_projects_its_record_only_to_the_record_reader(db, cam
         notice = ThreadNotification.objects.create(
             message=message, thread=attachment.thread, attachment=attachment, user=recipient,
         )
-    grant(attachment.thread, "reader", recipient)
+    grant(attachment.thread, "viewer", recipient)
     query = "query { thread_notifications { attachment { label record_model record_id } } }"
     mutation = """mutation Ack($id: ID!) {
         mark_thread_notification_read(id: $id) { attachment { label record_model record_id } }
@@ -174,7 +174,7 @@ def test_notification_by_id_and_aggregate_use_recipient_permission(db, campaign_
         thread = Thread.objects.create(owner=owner)
         message = Message.objects.create(thread=thread)
         notice = ThreadNotification.objects.create(thread=thread, message=message, user=recipient)
-    grant(thread, "reader", recipient)
+    grant(thread, "viewer", recipient)
     query = """query Notice($id: String!) {
         thread_notifications_by_pk(id: $id) { id }
         thread_notifications_aggregate { aggregate { count } }
@@ -196,21 +196,22 @@ def test_notification_acknowledgement_returns_validation_for_foreign_or_missing_
         )
         missing_id = vanished.sqid
         vanished.delete()
-    grant(thread, "reader", recipient)
+    grant(thread, "viewer", recipient)
     mutation = """mutation Ack($id: ID!) { mark_thread_notification_read(id: $id) { id read_at } }"""
-    for actor, public_id in ((stranger, notice.sqid), (create_platform_admin("ack-admin"), notice.sqid),
-                             (recipient, missing_id)):
+    for actor, public_id, code in (
+        (stranger, notice.sqid, "VALIDATION"),
+        (create_platform_admin("ack-admin"), notice.sqid, "PERMISSION_DENIED"),
+        (recipient, missing_id, "VALIDATION"),
+    ):
         result = execute_schema(campaign_schema, mutation, {"id": public_id}, user=actor)
         assert result.errors
-        assert all(error.extensions.get("code") == "VALIDATION" for error in result.errors)
+        assert all(error.extensions.get("code") == code for error in result.errors)
     data = result_data(execute_schema(campaign_schema, mutation, {"id": notice.sqid}, user=recipient))
     assert data["mark_thread_notification_read"]["read_at"] is not None
 
 
 @pytest.mark.parametrize("projection,fields", [
-    ("ThreadAttachmentType", ("thread",)),
-    ("ThreadFollowerType", ("thread", "attachment", "last_read_message")),
-    ("MessageEdgeType", ("src", "dst")),
+    ("MessageEdgeType", ("dst",)),
     ("MessageStarType", ("message",)),
     ("RecipientType", ("handle",)),
     ("ReactionType", ("handle",)),
@@ -219,10 +220,10 @@ def test_notification_acknowledgement_returns_validation_for_foreign_or_missing_
 def test_unlisted_projection_types_regate_sudo_cached_relations(activity_catalog, projection, fields):
     """Invoke the installed fields, including types reached only inside chatter."""
     viewer, owner = make_user("projection-viewer"), make_user("projection-owner")
-    with system_context(reason="test.messaging.graphql.cached-relations"):
+    with system_context(reason="fixtures.load"):
         thread = Thread.objects.create(owner=owner)
         message = Message.objects.create(thread=thread)
-        other = Message.objects.create(thread=thread)
+        other = Message.objects.create(thread=Thread.objects.create(owner=owner))
         handle = Handle.objects.create(platform="email", value="hidden-handle@example.com", created_by=owner)
         attachment = ThreadAttachment.objects.create(
             thread=thread, role="source", content_type=ContentType.objects.get_for_model(Thread), object_id=thread.pk,
@@ -242,10 +243,8 @@ def test_unlisted_projection_types_regate_sudo_cached_relations(activity_catalog
             ),
         }
         row = type(rows[projection])._base_manager.select_related(*fields).get(pk=rows[projection].pk)
-    if projection in {"ThreadAttachmentType", "MessageEdgeType", "ReactionType"}:
-        grant(row, "reader", viewer)
-    elif projection == "RecipientType":
-        grant(message, "reader", viewer)  # A recipient row is read through its message or thread.
+    if projection in {"MessageEdgeType", "ReactionType", "RecipientType"}:
+        grant(message.root, "viewer", viewer)
     assert row.with_actor(viewer).has_access("read")
     with actor_context(viewer):
         definition = getattr(messaging_schema, projection).__strawberry_definition__
@@ -265,16 +264,15 @@ def test_unlisted_projection_types_regate_sudo_cached_relations(activity_catalog
 def test_deleting_a_native_thread_does_not_leave_admin_only_message_orphans(db, campaign_schema):
     owner = make_user("thread-teardown-owner")
     reader = make_user("thread-teardown-reader")
-    with system_context(reason="test.messaging.graphql.thread-teardown"):
+    with system_context(reason="fixtures.load"):
         thread = Thread.objects.create(owner=owner)
         message = Message.objects.create(thread=thread)
         part = Part.objects.create(message=message, position=0)
         follower = ThreadFollower.objects.create(thread=thread, party=Party.objects.for_user(reader))
-    grant(thread, "reader", reader)
-    grant(message, "reader", reader)
+    grant(thread, "viewer", reader)
     relationships = active_relationship_model().objects
     grants = [relationships.filter(resource_type=ref.resource_type, resource_id=ref.resource_id)
-              for ref in (to_object_ref(thread), to_object_ref(message))]
+              for ref in (to_object_ref(thread),)]
     assert all(rows.exists() for rows in grants)
     query = """
         mutation Delete($id: String!) { delete_threads_by_pk(id: $id) { id } }

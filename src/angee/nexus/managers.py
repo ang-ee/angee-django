@@ -84,9 +84,9 @@ class TieQuerySet[TieT: Tie](AngeeQuerySet[TieT]):
     """Party-pair scopes over the derived edge collection."""
 
     def around_party(self, party: Any) -> Self:
-        """Return edges touching ``party``, retaining the queryset's REBAC scope."""
+        """Select edges through either endpoint only when their private measurements are readable."""
 
-        return self.filter(models.Q(party_a=party) | models.Q(party_b=party))
+        return self.with_action("write").filter(models.Q(party_a=party) | models.Q(party_b=party))
 
     def fading_parties_for(self, viewer: Any) -> Any:
         """Readable counterparties of the viewer's persisted fading ties."""
@@ -224,7 +224,7 @@ class TieQuerySet[TieT: Tie](AngeeQuerySet[TieT]):
                     break
             frontier = set(parties)
 
-        scoped_ties = self.scoped()
+        scoped_ties = self.with_action("write").scoped()
         for _level in range(bounded_depth):
             if not frontier or len(edges) >= edge_limit:
                 break
@@ -551,7 +551,7 @@ class TieManager[TieT: Tie](_TieManagerBase[TieT]):
         """Return the canonically ordered edge between two parties, when present."""
 
         party_a_id, party_b_id = sorted((first.pk, second.pk))
-        return self.filter(party_a_id=party_a_id, party_b_id=party_b_id).first()
+        return self.with_action("write").filter(party_a_id=party_a_id, party_b_id=party_b_id).first()
 
     def recompute(self, party_ids: Iterable[Any] | None = None, *, now: Any | None = None) -> int:
         """Replace derived edges from addressed messages, replies, and mentions."""

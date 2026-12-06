@@ -243,7 +243,7 @@ def test_test_connection_refuses_a_credential_that_needs_reconnecting(kind: str)
     """Every kind fails closed: a failed refresh or a revoked credential asks to reconnect."""
 
     user = create_user(f"probe-reconnect-{kind}")
-    with system_context(reason="test probe reconnect"):
+    with system_context(reason="fixtures.load"):
         if kind == CredentialKind.OAUTH:
             client = OAuthClient.objects.create(
                 slug="probe-reconnect", display_name="Probe", client_id="probe",

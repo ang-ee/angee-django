@@ -50,8 +50,8 @@ def stop_deleted_record_runs(sender: Any, *, instance: Any, **kwargs: Any) -> No
 
     model = apps.get_model("workflows", "WorkflowRun")
     with system_context(reason="workflows.deleted_record"):
-        for run in model.objects.working_on(instance).select_related("run_as"):
-            run.cancel_on_commit(run.run_as)
+        for run in model.objects.working_on(instance):
+            run.cancel_on_commit(None)
 
 
 def connect() -> None:

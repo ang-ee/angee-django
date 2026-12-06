@@ -8,8 +8,7 @@ come from. A kit's ``contrast_warnings`` project
 form's read widget.
 
 On the public schema, ``default_brand_kit_colors`` reads the default kit's ten
-colours, and nothing else of any kit, for every caller signed in or not: the
-``read_colors`` disclosure in ``permissions.zed``.
+colours, and nothing else of any kit, for signed-in callers under the kit's ``read`` permission.
 """
 
 from __future__ import annotations
@@ -100,16 +99,16 @@ _BRAND_KIT_RESOURCE = hasura_model_resource(
 
 @strawberry_django.type(BrandKit, name="BrandKitColors", fields=list(BrandKitModel.THEME_COLORS))
 class BrandKitColorsType:
-    """A kit's colours, ``BrandKit.THEME_COLORS`` and no other column, as everyone reads the default kit's."""
+    """A kit's colours, ``BrandKit.THEME_COLORS`` and no other column, as signed-in callers read the default kit's."""
 
 
 @strawberry.type
 class BrandKitPublicQuery:
-    """The default kit's colours, for every page a theme dresses, signed in or not."""
+    """The default kit's colours, for every page a theme dresses, for signed-in callers."""
 
     @strawberry.field(name="default_brand_kit_colors")
     def default_brand_kit_colors(self) -> BrandKitColorsType | None:
-        """Return the default kit's colours under the ``read_colors`` disclosure, or ``None`` with no default kit."""
+        """Return the default kit's colours under the ``read`` permission, or ``None`` with no default kit."""
 
         kits = BrandKit.objects.with_action('read').only(*BrandKitModel.THEME_COLORS)
         return cast("BrandKitColorsType | None", kits.default())

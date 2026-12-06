@@ -78,5 +78,5 @@ class CeleryScheduler:
             robust=True,
         )
 
-    def cancel(self, run_id: int, actor: str) -> None:
+    def cancel(self, run_id: int, actor: str | None) -> None:
         enqueue_task(CANCEL_TASK, kwargs={"run_id": run_id, "actor": actor}, robust=True)

@@ -144,7 +144,10 @@ def test_native_save_racing_cancellation_cannot_resurrect_the_waiter(watched_sou
 def test_registration_rechecks_read_after_waiting_for_an_ownership_transfer(watched_source, register_step):
     """An old readable snapshot cannot register a watch after its owner changes."""
     admin, _sent, _record = watched_source
-    starter, successor = create_user("watch-former-owner"), create_user("watch-new-owner")
+    starter, successor = (
+        create_user("watch-former-owner", audience="member"),
+        create_user("watch-new-owner", audience="member"),
+    )
     record = vault_for(starter, name="Transferred during registration")
     transferred, observed, release = Event(), Event(), Event()
 
@@ -160,7 +163,7 @@ def test_registration_rechecks_read_after_waiting_for_an_ownership_transfer(watc
     register_step(TransferWatch)
     workflow = load_workflow(document("entry", step=TransferWatch.key), actor=admin,
                              subject_model=record._meta.label_lower)
-    workflow.with_actor(admin).grant_record_access("starter", starter)
+    workflow.with_actor(admin).grant_record_access("commenter", starter)
     run = start_run(workflow, actor=starter, subject=record, input={"value": 7})
     step = StepRun.system_queryset().get(run=run)
 

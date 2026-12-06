@@ -44,7 +44,8 @@ def part_tree(db: None) -> tuple[Any, dict[str, Any]]:
     from angee.parties.models import Handle
 
     with system_context(reason="fixtures.load"), mute_changes():
-        message = message_model.objects.create(platform=Handle.Platform.EMAIL)
+        thread = apps.get_model("messaging", "Thread").objects.create()
+        message = message_model.objects.create(thread=thread, platform=Handle.Platform.EMAIL)
         parts: dict[str, Any] = {}
         for name, parent, position, media, text in (
             ("mixed", None, 0, "multipart/mixed", None),
@@ -216,13 +217,13 @@ def sourced(db: None) -> dict[str, Any]:
     with actor_context(owner):
         project = project_model.objects.create(title="Sourced")
         task = task_model.objects.create(project=project, title="Captured")
-        project.grant_record_access("reader", reader)
+        project.grant_record_access("viewer", reader)
     with system_context(reason="test.source_threads.seed"):
         thread = thread_model.objects.create()
     # A thread reads its record relations through its attachments, so writing a
     # source edge also takes write on the thread: the owner edits it, the others read.
     write_relationships([
         RelationshipTuple(to_object_ref(thread), relation, to_subject_ref(actor))
-        for actor, relation in ((owner, "editor"), (reader, "reader"), (outsider, "reader"))
+        for actor, relation in ((owner, "editor"), (reader, "viewer"), (outsider, "viewer"))
     ])
     return {"owner": owner, "reader": reader, "outsider": outsider, "task": task, "thread": thread}

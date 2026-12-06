@@ -20,6 +20,7 @@ always allows) cannot:
 
 from __future__ import annotations
 
+from django.conf import settings
 from django.db import models
 
 from angee.base.fields.state import StateField
@@ -64,9 +65,9 @@ class TrackedRecordParent(SqidMixin, AuditMixin, HistoryMixin, ThreadedModelMixi
 
     Keeps native history and guards ``status`` with a
     ``StateTransitions`` graph whose transition persists through ``save_state`` — so
-    a transition creates a native version without a chatter callback. Ungated (no
-    ``rebac_resource_type``), like ``ThreadedTicket``, to keep the history scenario
-    free of permission setup.
+    a transition creates a native version without a chatter callback. Its fixture policy admits authenticated actors,
+    keeping the history scenario
+    free of grant setup while retaining a canonical home.
     """
 
     class Status(models.TextChoices):
@@ -87,6 +88,7 @@ class TrackedRecordParent(SqidMixin, AuditMixin, HistoryMixin, ThreadedModelMixi
         abstract = False
         app_label = "chatterdemo"
         db_table = "test_chatterdemo_tracked_parent"
+        rebac_resource_type = "chatterdemo/tracked_parent"
 
     @transition(status, source=Status.OPEN, target=Status.CLOSED, on_success=save_state)
     def close(self) -> None:
@@ -124,3 +126,65 @@ class TrackedRecordChild(_AbstractTrackedRecordChild, TrackedRecordParent):  # t
         abstract = False
         app_label = "chatterdemo"
         db_table = "test_chatterdemo_tracked_child"
+
+
+class ThreadedTicket(SqidMixin, AuditMixin, HistoryMixin, ThreadedModelMixin, AngeeModel):
+    """Concrete model that opts into record chatter for messaging tests."""
+
+    sqid_prefix = "tkt_"
+    thread_suggested_recipient_fields = ("assigned_user",)
+
+    title = models.CharField(max_length=160)
+    assigned_user = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="+",
+    )
+    status = models.CharField(
+        max_length=32,
+        choices=(("open", "Open"), ("closed", "Closed")),
+        default="open",
+    )
+
+    class Meta:
+        """Django model options for the canonical threaded test record."""
+
+        abstract = False
+        app_label = "messaging"
+        db_table = "test_messaging_threaded_ticket"
+        rebac_resource_type = "chatterdemo/ticket"
+
+    def __str__(self) -> str:
+        """Return the ticket title for the thread's title fragment."""
+
+        return self.title
+
+
+class BroadcastRoom(SqidMixin, AuditMixin, HistoryMixin, ThreadedModelMixin, AngeeModel):
+    """A threaded host that opts its chatter into the ``changes(Thread)`` stream.
+
+    Stands in for a chat room: ``thread_broadcasts_changes = True`` flips the F-stream
+    opt-in, so a post on this host's thread emits a member-gated ``threadChanged``
+    while every non-opted record thread (``ThreadedTicket``) stays silent.
+    """
+
+    sqid_prefix = "brm_"
+    thread_broadcasts_changes = True
+
+    title = models.CharField(max_length=160)
+
+    class Meta:
+        """Django model options for the broadcasting threaded test record."""
+
+        abstract = False
+        app_label = "messaging"
+        db_table = "test_messaging_broadcast_room"
+        rebac_resource_type = "chatterdemo/broadcast_room"
+
+    def __str__(self) -> str:
+        """Return the room title for the thread's title fragment."""
+
+        return self.title
+

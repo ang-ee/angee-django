@@ -1171,10 +1171,9 @@ def test_the_image_drive_is_provisioned_on_the_default_backend_at_first_use(driv
         )
         assert image.drive_id == images.pk != drive.pk
         assert Drive.objects.image_drive().pk == images.pk
-        assert images.direct_record_access() == (EVERYONE_VIEWS,)
-        # A drive provisioned before it carried its grant gains it at its next use.
-        images.revoke_record_access(EVERYONE_VIEWS.relation, EVERYONE_VIEWS.subject)
-        assert Drive.objects.image_drive().direct_record_access() == (EVERYONE_VIEWS,)
+        assert images.visibility == Drive.Visibility.SIGNED_IN
+        assert images.direct_record_access() == ()
+        assert image.home == images
         settings.ANGEE_STORAGE_DEFAULT_DRIVE = "missing"
         settings.ANGEE_STORAGE_IMAGE_DRIVE = "unprovisioned-images"
         assert Drive.objects.image_drive() is None
@@ -1224,7 +1223,7 @@ def test_a_drive_that_only_shares_the_image_drives_name_is_refused(drive: Any, s
 
 
 def test_every_signed_in_user_reads_an_image_and_nothing_else_the_drive_opens(image_drive: Any) -> None:
-    """The image drive's grant lets a user read an image, never write it; anonymous and private files stay shut."""
+    """Signed-in visibility admits image read, never write; anonymous and private files stay shut."""
 
     with system_context(reason="test storage image reach"):
         image = File.objects.ingest_image(PNG_BYTES)

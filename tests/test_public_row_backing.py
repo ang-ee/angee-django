@@ -11,7 +11,7 @@ from django.apps import apps
 from django.contrib.auth.models import AnonymousUser
 from django.contrib.contenttypes.models import ContentType
 from django.db import transaction
-from rebac import PermissionDenied, SubjectRef, system_context, to_object_ref, to_subject_ref
+from rebac import PermissionDenied, system_context, to_object_ref, to_subject_ref
 from rebac.backends import LocalBackend, backend, reset_backend
 from rebac.models import Relationship, RelationshipRegistry
 from rebac.preflight import _check_new_model
@@ -84,7 +84,7 @@ def candidates(request, public_policy):
 @pytest.fixture(params=("reader", "anonymous", "administrator"))
 def actor(request, public_policy):
     if request.param == "service":
-        return request.param, SubjectRef.of("service/principal", "public-row-reader")
+        return request.param, to_subject_ref(create_user("public-row-service", kind="service"))
     if request.param == "anonymous":
         user = AnonymousUser()
     elif request.param == "administrator":
@@ -105,7 +105,7 @@ def test_read_checks_and_sql_scope_agree(public_policy, candidates, actor):
     kind, subject = actor
     model = type(candidates[0])
     before = _relationship_counts()
-    with system_context(reason="test.public_row.seed"):
+    with system_context(reason="fixtures.load"):
         for candidate in candidates:
             candidate.save()
     expected = {
@@ -170,11 +170,10 @@ def test_create_preflight_matches_persisted_policy(public_policy, candidates, ac
             allowed = readable if read_gated_create else (
                 kind == "administrator" or (kind == "reader" and model is not CurrencyRate)
             )
-            if model is Dashboard and index == 0 and not read_gated_create:
-                # An installed baseline dashboard is seeded by resources, never created through the gate.
-                allowed = False
             assert _check_new_model(candidate, subject=subject, using="default").allowed == allowed
-            if not allowed:
+            # REBAC admits ordinary creates; the persistence owner reserves baselines for resource writers.
+            baseline = model is Dashboard and index == 0
+            if not allowed or baseline:
                 with pytest.raises(PermissionDenied), transaction.atomic():
                     model.objects.with_actor(subject).insert(candidate)
                 assert candidate.pk is None
@@ -221,7 +220,7 @@ def test_creation_and_column_updates_change_reads_without_tuples(public_policy, 
             shared, private = [manager.insert(row) for row in candidates]
         elif model is Dashboard:
             # A baseline is installed by resources, never created through the gate.
-            with system_context(reason="test.public_row.baseline"):
+            with system_context(reason="fixtures.load"):
                 shared, private = model._base_manager.bulk_create(candidates)
         else:
             shared, private = manager.bulk_create(candidates)

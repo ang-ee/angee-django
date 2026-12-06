@@ -46,9 +46,8 @@ cancelled master hides its moved instances too.
   occurrence.
 - **Transparency** is `busy` or `free`; a free event never conflicts and never shows
   as busy time.
-- **Visibility** is `default` (the calendar's readers read it), `public` (its
-  free/busy viewers read it too) or `private` (only its writers read it), as
-  Google Calendar's event `visibility` means them. An override inserted without
+- **Visibility** is `default` or `public` (the calendar's readers read it),
+  or `private` (only its writers read it). An override inserted without
   a visibility or transparency takes its master's; a value the input or a sync
   supplies is kept.
 - **Time zone:** an event may name its own zone (`timezone`), as RFC 5545's
@@ -99,10 +98,8 @@ expanded server-side in each event's effective zone.
   truncated. An event's moments, and every occurrence's end, stay within the
   dates the calendar can reach; a row a read still cannot expand is skipped, never
   failing the read.
-- **Live updates:** `changes(CalendarEvent)` sends readers the change as usual, and
-  sends free/busy viewers only that an event's busy time changed, so they refetch
-  the redacted occurrences. A free event reaches them only through a partial save
-  that names its transparency.
+- **Live updates:** `changes(CalendarEvent)` uses the shared change read gate;
+  only readers of the event receive its changes.
 
 ## Overlap
 

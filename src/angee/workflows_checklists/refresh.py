@@ -191,7 +191,7 @@ def _refresh(record: Any) -> tuple[bool, list[int]]:
     )
     if not within:
         opened = history.exclude(status__in=RunStatus.terminal_values()).order_by("pk")
-        return False, [run.pk for run in opened if not _end(run, principal)]
+        return False, [run.pk for run in opened if not _end(run)]
     if token is None:
         return True, []
     offered = type(record).checklist_sweep_records().filter(pk=record.pk).exists()
@@ -204,7 +204,7 @@ def _refresh(record: Any) -> tuple[bool, list[int]]:
     # An earlier run waiting on a question of its own keeps it for the run at this token, which takes over a
     # question it would ask unchanged and withdraws one it asks differently or not at all.
     asking = {run.pk for run in earlier if offered and holds_own_question(run.pk)}
-    left = [run.pk for run in earlier if run.pk not in asking and not _end(run, principal)]
+    left = [run.pk for run in earlier if run.pk not in asking and not _end(run)]
     started = False
     if offered and not current:
         latest = results.objects.latest_results(record)
@@ -227,7 +227,7 @@ def _refresh(record: Any) -> tuple[bool, list[int]]:
             started = True
     if asking and not (current or started):
         # No run at this token takes the questions over: they end with their runs.
-        left += [run.pk for run in earlier if run.pk in asking and not _end(run, principal)]
+        left += [run.pk for run in earlier if run.pk in asking and not _end(run)]
     return True, left
 
 
@@ -255,7 +255,7 @@ def _advanced(runs: Sequence[Any]) -> list[tuple[str, datetime]]:
     ]
 
 
-def _end(run: Any, principal: Any) -> bool:
+def _end(run: Any) -> bool:
     """Cancel a run left at another token; false when it has to be left for now.
 
     It takes the run's lock and then the locks of its open steps' questions, the
@@ -277,7 +277,8 @@ def _end(run: Any, principal: Any) -> bool:
         locked = list(questions.filter(pk__in=asked).lock_if_supported(skip_locked=True))
         if len(locked) < len(asked) or any(question.verdict for question in locked):
             return False
-        runs.cancel(run, actor=principal)
+        with system_context(reason="workflows_checklists.end_run"):
+            runs.cancel(run)
     return True
 
 

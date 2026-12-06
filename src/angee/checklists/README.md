@@ -45,8 +45,12 @@ The owning addon declares the type's relation in its `permissions.extends.zed`:
 ```zed
 definition checklists/result {
     relation inspection: inspections/inspection // rebac:field=record
-    permission target_read  = inspection->read
-    permission target_write = inspection->write
+    permission read = inspection->read
+    permission comment = inspection->comment
+    permission write = inspection->write
+    permission manage = inspection->manage
+    permission create = inspection->manage
+    permission delete = inspection->manage
 }
 ```
 
@@ -66,16 +70,28 @@ inspection.checklist_record("owner", ChecklistStatus.PASSED, "Owner confirmed.",
 and `not_checked`, which is the absence of a result rather than one. It stores
 the record's current token and links each evidence record. Hold the record's
 row lock from the check's reads until recording, so a concurrent edit cannot
-be stamped as checked content. The result's `create` requires the type's
-`target_write`. Evidence must be readable by the recording actor, and its type
-declared by the recording addon:
+be stamped as checked content. The result's `create` follows the owning type's
+declared gate. Evidence must have a canonical identity and be readable by the
+recording actor. Its retained link binds the checked record as `root`; the
+source evidence remains its separate `record` reference. Declare the checked
+type's root-backed permissions:
 
 ```zed
 definition checklists/evidence {
-    relation step: jobs/step // rebac:field=record
-    permission record_read = step->read
+    relation inspection: inspections/inspection // rebac:field=root
+    permission read = inspection->read
+    permission comment = inspection->comment
+    permission write = inspection->write
+    permission manage = inspection->manage
+    permission create = inspection->manage
+    permission delete = inspection->manage
 }
 ```
+
+The recorder writes admitted results and evidence through its own audited
+system reasons. Both roots are binding keys: ordinary saves, raw saves and
+collection writes cannot rebind them. A result already uses its canonical
+`record` pair as its root and needs no second stored identity.
 
 For a complete evaluation, capture `checklist_revision()` in the same snapshot
 as the inputs. Publish one `ChecklistFinding` per declared item with
@@ -122,10 +138,10 @@ announcement that may have been lost. Nothing is read when no receiver listens
 for the record's model.
 
 Deleting an evidence record deletes every result it supports, even one with
-other links: the result's read depended on all of them, so it must not become
-readable to more people. Its item reads `not_checked` again. Deleting the
+other links: a result must not outlive its supporting evidence. Its item reads
+`not_checked` again. Deleting the
 checked record deletes its results. Both run through the owner's delete verbs
-(`delete_supported_by` and `delete_for_record`) under a named system context,
+(`delete_supported_by` and `delete_for_record`) through their audited querysets,
 so whoever may delete the record needs no authority on its results. They delete
 through Django's collector: the links follow through their foreign key, and
 every delete receiver runs (REBAC cleanup, record-edge policy, the change event
@@ -133,10 +149,10 @@ and the checked record's timeline refresh).
 
 ## Read
 
-A result shows when its record is readable (the type's `target_read`) and
-every evidence link is readable to the reader, signed in or anonymous
-(`checklists/result#read`). The latest result per item wins. An unreadable
-latest result shows nothing, never an older readable one.
+A result shows when its declared `checklists/result#read` admits the reader.
+Evidence links follow their checked root; displaying a cited source still
+requires that source's own read permission. The latest result per item wins.
+An unreadable latest result shows nothing, never an older readable one.
 
 `ChecklistStatuses` is the one status rule, in SQL:
 - An item with no shown result is `not_checked`.
@@ -201,12 +217,9 @@ A consumer's gate reads `ChecklistAssessment.blocking_unmet`, for example a
 decision's `validate_verdict`.
 
 A recorded result publishes `checklistResultChanged` to readers holding its
-record's `target_read`. The event names only the record, never the result, so a
-result its evidence hides still refreshes the record's reads. A deletion has no
-row left to evaluate `target_read` on, so it reaches the readers of the record
-references it names: for a type whose `target_read` is narrower than its
-record's read, a deletion event can reach a reader a creation event did not,
-carrying nothing but the record reference.
+`read`. The event names only the record, never the result. A deletion has no
+result left to authorize, so the readable record references it names decide
+delivery. It carries nothing but the record reference.
 
 Merging a checked record keeps its results on the merged record. The survivor's
 statuses read only its own results, since its content token differs and a
@@ -224,7 +237,7 @@ status, strongest first. A round of one result reads as that result, with its
 detail. Every earlier result, of this round and of earlier ones, folds under the
 line as a count.
 
-Each result is still authorized on its own. A result hidden by its evidence is
+Each result is still authorized on its own. A result outside the reader's scope is
 left out of the reader's count, while an older readable result of the same item
 counts in its place, unlike the status rule, which shows only the latest. The
 status words are `ChecklistStatus`'s labels, the same a reader meets on the

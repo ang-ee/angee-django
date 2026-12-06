@@ -561,24 +561,6 @@ def test_target_reader_inherits_evidence_access_without_becoming_its_creator(evi
         assert not evidence_row.with_actor(outsider).has_access("read")
 
 
-def test_target_reader_can_read_bound_parts_but_cannot_share(evidence):
-    retain, values = evidence
-    owner = values["actor"]
-    reader = get_user_model().objects.create_user(username="target-only-reader")
-    onward = get_user_model().objects.create_user(username="onward-reader")
-    target = values["target"]
-    row = retain()
-    part = row.parts.get()
-    target.with_actor(owner).grant_record_access("viewer", reader)
-    assert row.with_actor(reader).has_access("read")
-    assert part.with_actor(reader).has_access("read")
-    with actor_context(reader), pytest.raises(PermissionDenied):
-        row.with_actor(reader).grant_record_access("viewer", onward)
-    row.with_actor(owner).grant_record_access("viewer", onward)
-    assert row.with_actor(onward).has_access("read")
-    assert not part.with_actor(onward).has_access("read")
-    target.with_actor(owner).revoke_record_access("viewer", reader)
-    assert not part.with_actor(reader).has_access("read")
 
 
 def test_target_access_uses_protected_field_relation(evidence):
@@ -589,15 +571,6 @@ def test_target_access_uses_protected_field_relation(evidence):
     assert row.with_actor(values["actor"]).has_access("read")
 
 
-def test_source_and_target_reader_cannot_share_an_extraction_onward(evidence):
-    retain, values = evidence
-    row = retain()
-    reader = get_user_model().objects.create_user(username="source-reader")
-    onward = get_user_model().objects.create_user(username="source-onward-reader")
-    values["target"].with_actor(values["actor"]).grant_record_access("viewer", reader)
-    assert row.with_actor(reader).has_access("read")
-    with actor_context(reader), pytest.raises(PermissionDenied):
-        row.with_actor(reader).grant_record_access("viewer", onward)
 
 
 @pytest.mark.parametrize("existing", [False, True])

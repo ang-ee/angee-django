@@ -53,7 +53,7 @@ def write(row, field, value, path):
 
 @pytest.mark.parametrize("path", WRITES)
 def test_folder_cannot_move_its_inherited_files_into_another_private_drive(drive, path):
-    bob = get_user_model().objects.create_user(username="binding-bob")
+    bob = get_user_model().objects.create_user(audience="member", username="binding-bob")
     with system_context(reason="fixtures.load"):
         private = Drive._base_manager.create(
             backend=drive.backend, slug="private", name="Private", prefix="private", created_by=bob,
@@ -141,7 +141,7 @@ def test_page_writer_cannot_move_a_page_to_a_private_vault(drive):
 
 
 def test_message_editor_cannot_reroot_a_message(drive):
-    bob = get_user_model().objects.create_user(username="binding-thread-bob")
+    bob = get_user_model().objects.create_user(audience="member", username="binding-thread-bob")
     with system_context(reason="fixtures.load"):
         source = Thread.objects.create(owner=drive.alice)
         destination = Thread.objects.create(owner=bob)
@@ -167,7 +167,7 @@ def test_declared_storage_moves_preserve_the_scope_and_derive_paths(drive):
 
 
 def test_page_reparent_requires_source_share_and_destination_write(drive):
-    writer = get_user_model().objects.create_user(username="binding-page-writer")
+    writer = get_user_model().objects.create_user(audience="member", username="binding-page-writer")
     vault = vault_for(drive.alice)
     with actor_context(drive.alice):
         grant_test_relation(vault, "editor", writer)
@@ -212,7 +212,7 @@ def test_system_user_delete_clears_milestone_receipt_and_circle_scope(queryset):
     Milestone = apps.get_model("projects", "Milestone")
     Circle = apps.get_model("parties", "Circle")
     owner = get_user_model().objects.create_user(username="retained-project-owner", audience="member")
-    user = get_user_model().objects.create_user(username="retained-reacher")
+    user = get_user_model().objects.create_user(audience="member", username="retained-reacher")
     with actor_context(owner):
         project = Project.objects.create(title="Project")
         milestone = Milestone.objects.create(project=project, name="Reached")

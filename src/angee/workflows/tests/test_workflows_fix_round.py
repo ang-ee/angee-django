@@ -302,7 +302,8 @@ def test_expired_attempt_rejects_every_context_fence_before_reaping(execution, r
 
         def run(self, ctx):
             with system_context(reason="test elapsed committed IO deadline"):
-                StepRun.objects.filter(pk=ctx.step_run.pk).update(deadline_at=Now() - timedelta(seconds=1))
+                with system_context(reason="fixtures.load"):
+                    StepRun.objects.filter(pk=ctx.step_run.pk).update(deadline_at=Now() - timedelta(seconds=1))
             operations = (ctx.begin_effect, ctx.heartbeat, ctx.raise_if_canceled, lambda: ctx.record(ctx.run))
             for operation in operations:
                 with pytest.raises(Superseded):
@@ -512,7 +513,8 @@ def test_heartbeat_preserves_the_absolute_worker_settlement_window(execution, re
 
         def run(self, ctx):
             with system_context(reason="test elapsed worker execution time"):
-                StepAttempt.objects.filter(pk=ctx.attempt.pk).update(started_at=Now() - timedelta(seconds=70))
+                with system_context(reason="fixtures.load"):
+                    StepAttempt.objects.filter(pk=ctx.attempt.pk).update(started_at=Now() - timedelta(seconds=70))
             ctx.heartbeat()
             assert ctx.step_run.deadline_at == ctx.now + timedelta(seconds=90)
             return ctx.done(ctx.input)

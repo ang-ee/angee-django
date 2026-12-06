@@ -172,7 +172,7 @@ class SpacesMembershipMutation:
     ) -> SpaceMembershipType:
         """Let the roster holder choose its own team notification preference."""
 
-        membership = authorized_permission_target(info, Membership, id, 'write')
+        membership = authorized_permission_target(info, Membership, id, "read")
         membership.set_notifications(policy, subtype_keys)
         return cast(SpaceMembershipType, membership)
 

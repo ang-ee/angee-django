@@ -12,6 +12,7 @@ from django.core import checks
 from django.core.exceptions import ValidationError
 from django.db import connections, models, router, transaction
 from django.db.models.base import ModelBase
+from django.views.decorators.debug import sensitive_variables
 from rebac import PermissionDenied, RebacMixin, system_context
 from rebac.actors import current_sudo_reason, is_sudo
 from rebac.managers import RebacQuerySet
@@ -47,6 +48,27 @@ def retained_null(field: models.Field[Any, Any], value: Any, reason: str | None)
     return reason == "delete.retain" and isinstance(field, models.ForeignKey) and field.null and value is None
 
 
+@sensitive_variables()
+def _read_locked_binding_targets(
+    targets: Iterable[tuple[type[models.Model], Any]], alias: str,
+) -> list[models.Model]:
+    """Read locked rows inside a reporter-protected call, including failed SQL."""
+
+    locked = []
+    with system_context(reason="base.persistence.lock"):
+        ordered = sorted(targets, key=lambda item: (item[0]._meta.label_lower, item[1]))
+        for model, group in groupby(ordered, key=lambda item: item[0]):
+            keys = [pk for _, pk in group]
+            query = models.QuerySet(model=model, using=alias).filter(pk__in=keys).order_by("pk")
+            if connections[alias].vendor == "sqlite":
+                query.update(**{model._meta.pk.attname: models.F("pk")})
+            found = list(query.select_for_update())
+            if len(found) != len(keys):
+                raise model.DoesNotExist("A binding target no longer exists.")
+            locked.extend(found)
+    return locked
+
+
 @contextmanager
 def lock_binding_targets(rows: Iterable[models.Model], *, using: str | None = None) -> Iterator[list[models.Model]]:
     """Lock shared binding targets before either side checks a home/root invariant.
@@ -64,22 +86,12 @@ def lock_binding_targets(rows: Iterable[models.Model], *, using: str | None = No
     if len(aliases) > 1:
         raise ValueError("A binding transaction must use one database.")
     alias = next(iter(aliases), using or "default")
+    keys = tuple(targets)
+    # Generator frames outlive the protected caller; retain identities, never content.
+    del rows, targets
     with transaction.atomic(using=alias, savepoint=False):
-        locked = []
-        with system_context(reason="base.persistence.lock"):
-            ordered = sorted(targets, key=lambda item: (item[0]._meta.label_lower, item[1]))
-            for model, group in groupby(ordered, key=lambda item: item[0]):
-                keys = [pk for _, pk in group]
-                query: models.QuerySet[models.Model] = (
-                    models.QuerySet(model=model, using=alias).filter(pk__in=keys).order_by("pk")
-                )
-                if connections[alias].vendor == "sqlite":
-                    query.update(**{model._meta.pk.attname: models.F("pk")})
-                found = list(query.select_for_update())
-                if len(found) != len(keys):
-                    raise model.DoesNotExist("A binding target no longer exists.")
-                locked.extend(found)
-        yield locked
+        yield _read_locked_binding_targets(keys, alias)
+
 
 
 class PersistenceRulesMixin(models.Model):
@@ -209,6 +221,7 @@ class PersistenceRulesMixin(models.Model):
         if errors:
             raise ValidationError(errors)
 
+    @sensitive_variables()
     def save_base(
         self,
         raw: bool = False,
@@ -267,6 +280,7 @@ class PersistenceRulesMixin(models.Model):
 class PersistenceRulesQuerySet[_ModelT: models.Model](models.QuerySet[_ModelT]):
     """The collection half of PersistenceRulesMixin; compose on both managers."""
 
+    @sensitive_variables()
     def update(self, **kwargs: Any) -> int:
         if not issubclass(self.model, PersistenceRulesMixin) or not kwargs:
             return super().update(**kwargs)

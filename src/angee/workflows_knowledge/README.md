@@ -34,8 +34,8 @@ package owns the corresponding workflow admission changes.
 
 The install tier ships the published `knowledge_research` and
 `knowledge_contribution` workflows, an ownerless agent named **Knowledge
-writer**, and the declaration granting `knowledge_research` call authority on
-that agent. The demo tier adds only a folder and a short brief. Planning uses
+writer**, and the declaration granting the `knowledge_research` service user
+`comment` on that agent. The demo tier adds only a folder and a short brief. Planning uses
 one `agent_call`: it does not retry. If the agent cannot answer, the step
 settles `no_answer`, writes the reason in its note, and the run ends neutrally
 with “No plan was produced.” No page is written. Mapped writers receive
@@ -45,15 +45,13 @@ what the agent's service user can read.
 On a fresh stack, an operator first selects a usable model for **Knowledge
 writer**, provisions the in-process agent, then grants the agent's service user
 read access to every vault its writing conversations should search. A grants
-row cannot name that derived service user, so the vault grants remain a manual
-deployment step. Where model approvals are locked, the selected model must also
+row can name the agent xref with `subject_field: user`; the selected vault
+grants remain a manual deployment step. Where model approvals are locked, the selected model must also
 be approved for the agent.
 
-Offering a vault creates a standing, two-ended **vault contribution** edge.
-Every current and future active **person** who can write the destination reads
-and can clone the whole source vault, not only the pages named in the offer;
-service users are excluded. A decline does not remove the edge, and a person
-removed from the source vault keeps reading while they still write the
-destination. A holder of `share` on the source or `write` on the destination
-can end it. The knowledge GraphQL resource lists and deletes outgoing and
-incoming edges; this addon adds no console screen for them.
+Contribution execution is not yet compatible with the interim policy. The
+knowledge owner still attempts to create the retired `VaultContribution` lending
+edge, and the workflow does not assign named destination reviewers. Completing
+this migration requires explicit source-vault viewer grants to named destination
+writers, contribution-owned grant revocation, and explicit decision assignees.
+The read and file steps remain independent of that missing contribution path.

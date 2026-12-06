@@ -25,7 +25,7 @@ from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.hierarchy import HierarchyMixin
 from angee.base.models.ownership import OwnerMixin
-from angee.base.permissions import instance_actor
+from angee.base.permissions import actor_user_id, instance_actor
 from angee.messaging.models import AudienceMember, NotificationPolicy, ThreadAudienceMixin
 from angee.parties.mixins import MembershipDecisionMixin
 from angee.provenance.contrib.angee.history import HistoryMixin
@@ -142,7 +142,7 @@ class Membership(MembershipDecisionMixin, AuditMixin, HistoryMixin, AngeeDataMod
         "merge",
     )
     binding_fields = ("group_id", "party_id")
-    binding_move_reasons = ("merge",)
+    binding_move_reasons = ("merge", "changeset.revert")
 
     sqid_prefix = "mbr_"
 
@@ -176,7 +176,7 @@ class Membership(MembershipDecisionMixin, AuditMixin, HistoryMixin, AngeeDataMod
     def confirm(self) -> None:
         """Record an authorized roster decision under its audited writer."""
 
-        self.require_access("write")
+        self.require_access("write__is_confirmed")
         with system_context(reason="spaces.membership.confirm"):
             try:
                 self.sudo(reason="spaces.membership.confirm")
@@ -188,7 +188,7 @@ class Membership(MembershipDecisionMixin, AuditMixin, HistoryMixin, AngeeDataMod
     def dismiss(self) -> None:
         """End follows whose team read disappears with this roster seat."""
 
-        self.require_access("write")
+        self.require_access("write__is_dismissed")
         with system_context(reason="spaces.membership.dismiss"):
             try:
                 self.sudo(reason="spaces.membership.dismiss")
@@ -247,7 +247,9 @@ class Membership(MembershipDecisionMixin, AuditMixin, HistoryMixin, AngeeDataMod
             raise PermissionDenied("An acting user is required to set notification preferences.")
         with transaction.atomic():
             locked = type(self).system_queryset(lock=("self",)).get(pk=self.pk).with_actor(actor)
-            if not locked.has_access('write'):
+            if not type(self).system_queryset().confirmed().filter(
+                pk=locked.pk, party__person__user_id=actor_user_id(actor),
+            ).exists():
                 raise PermissionDenied("Only the membership holder can set notification preferences.")
             locked.notification_policy = policy
             locked.subtype_keys = list(subtype_keys)

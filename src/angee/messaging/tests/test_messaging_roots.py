@@ -89,8 +89,8 @@ def world(db):
         with system_context(reason="fixtures.load"), mute_changes(), changeset(
             fresh=True, change_reason="messaging root contracts", process=True,
         ):
-            user = get_user_model().objects.create_user(username="root-reader")
-            other = get_user_model().objects.create_user(username="root-other")
+            user = get_user_model().objects.create_user(audience="member", username="root-reader")
+            other = get_user_model().objects.create_user(audience="member", username="root-other")
             channel = make_integration("root-channel", model=Channel)
             record = Party._base_manager.create()
             other_record = Party._base_manager.create()

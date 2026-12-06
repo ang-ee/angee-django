@@ -2,11 +2,9 @@
 
 The vocabulary is an admin-curated surface, so tag rows are created under
 ``system_context``; the scope reads run under ``actor_context`` after
-``rebac sync`` loads the schema. A tag assignment is authorized by the record it
-tags: each taggable type's app declares its relation on ``tags/tag_assignment``
-from its ``permissions.extends.zed``, which the session's permission baseline merges.
-``parties.Party`` stands in for a taggable record and ``knowledge.Vault`` for a
-type no relation names.
+``rebac sync`` loads the schema. A tag assignment is authorized by its tagged
+record's root, whose owner contributes the backing on ``tags/tag_assignment``.
+``TaggedModel`` declares the supported targets independently of the policy root.
 """
 
 from __future__ import annotations
@@ -14,18 +12,19 @@ from __future__ import annotations
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from django.apps import apps
 from django.contrib.auth.models import AnonymousUser
 from django.contrib.contenttypes.models import ContentType
+from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.db import IntegrityError, connection, models, transaction
 from django.test.utils import CaptureQueriesContext, isolate_apps
 from rebac import (
     PermissionDenied,
     RelationshipTuple,
-    SubjectRef,
     actor_context,
     system_context,
     to_object_ref,
@@ -33,11 +32,9 @@ from rebac import (
     write_relationships,
 )
 from rebac.models import active_relationship_model
-from rebac.roles import grant as grant_role
 from tests.mtidemo.models import MtiParent
 
 from angee.base.models.identity import public_id_for
-from angee.base.permissions import bind_rebac_schema
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema
 from angee.iam.testing import create_platform_admin, create_user
@@ -122,7 +119,7 @@ def test_the_same_tag_attaches_once_per_target(db: None) -> None:
 
 
 def _assert_authenticated_reads(tag: Any) -> None:
-    with actor_context(SubjectRef.of("auth/user", "1")):
+    with actor_context(create_user(f"tags-member-{uuid4().hex}")):
         assert type(tag).objects.filter(pk=tag.pk).exists()
     with actor_context(AnonymousUser()):
         assert not type(tag).objects.filter(pk=tag.pk).exists()
@@ -180,7 +177,7 @@ def test_deleting_a_tag_removes_the_row_without_wildcard_tuples(db: None) -> Non
     resource_id = str(tag.pk)
     with system_context(reason="tags delete"):
         tag.delete()
-    with actor_context(SubjectRef.of("auth/user", "1")):
+    with actor_context(create_user(f"tags-member-{uuid4().hex}")):
         assert not Tag.objects.filter(pk=resource_id).exists()
     assert (
         not active_relationship_model()
@@ -316,12 +313,9 @@ def _grant(record: Any, relation: str, user: Any) -> None:
 
 
 def _tags_admin(username: str) -> Any:
-    """A tag curator: an effective member of ``tags/role:tags_admin`` and nothing else."""
+    """A workspace administrator curates the tag vocabulary."""
 
-    user = create_user(username)
-    with system_context(reason="tags test curator"):
-        grant_role(actor=user, role="tags/role:tags_admin")
-    return user
+    return create_platform_admin(username)
 
 
 def test_resolve_target_maps_type_and_public_id_to_the_row(party_edge: SimpleNamespace) -> None:
@@ -424,36 +418,26 @@ def curated_vocabulary(party_edge: SimpleNamespace, composed_permissions: None) 
     source = schema.read_text(encoding="utf-8")
     start = source.index("definition tags/tag {")
     end = source.index("}", start)
-    shared = "permission read = ((authenticated + admin->member) + manager->effective_member)"
+    shared = "permission read = workspace->member"
     assert source[start:end].count(shared) == 1
-    curated = source[start:end].replace(shared, "permission read = (admin->member + manager->effective_member)")
+    curated = source[start:end].replace(shared, "permission read = admin->member")
     schema.write_text(source[:start] + curated + source[end:])
     call_command("rebac", "sync", "--force-overwrite", "--yes", verbosity=0)
     return party_edge
 
 
-def test_an_edge_is_read_only_by_readers_of_both_its_tag_and_its_record(
-    curated_vocabulary: SimpleNamespace,
-) -> None:
-    """A record reader without the tag and a tag reader without the record each see nothing."""
+def test_an_edge_follows_its_record_when_the_tag_is_unreadable(curated_vocabulary: SimpleNamespace) -> None:
+    """One-ended authorization keeps the edge; its vocabulary has an independent read gate."""
 
     edge = curated_vocabulary
-    curator = _tags_admin("tags-curator")
-    with system_context(reason="tags test edge"):
+    with system_context(reason="fixtures.load"):
         TagAssignment.objects.attach(*edge.party_address, [edge.tag.sqid])
-
     with actor_context(edge.owner):
         assert Party.objects.filter(pk=edge.party.pk).exists()
         assert not Tag.objects.filter(pk=edge.tag.pk).exists()
-        assert not TagAssignment.objects.exists()
-    with actor_context(curator):
-        assert Tag.objects.filter(pk=edge.tag.pk).exists()
-        assert not Party.objects.filter(pk=edge.party.pk).exists()
-        assert not TagAssignment.objects.exists()
-
-    _grant(edge.party, "reader", curator)
-    with actor_context(curator):
-        assert [row.tag_id for row in TagAssignment.objects.for_record(edge.party)] == [edge.tag.pk]
+        assert TagAssignment.objects.for_record(edge.party).count() == 1
+    with actor_context(edge.outsider):
+        assert not TagAssignment.objects.for_record(edge.party).exists()
 
 
 _TAG = """mutation Tag($type: String!, $id: ID!, $tags: [ID!]!) {
@@ -469,20 +453,6 @@ def _verb_variables(edge: SimpleNamespace) -> dict[str, Any]:
     return {"type": target_type, "id": target_id, "tags": [edge.tag.sqid]}
 
 
-def test_a_tags_admin_who_cannot_write_the_record_cannot_tag_or_untag_it(party_edge: SimpleNamespace) -> None:
-    """Curating the vocabulary grants no write on records: both verbs refuse a reader of the record."""
-
-    curator = _tags_admin("tags-verb-curator")
-    _grant(party_edge.party, "reader", curator)
-    schema = addon_schema(tags_schema.schemas, "console")
-
-    assert execute_schema(schema, _TAG, _verb_variables(party_edge), user=curator).errors
-    with system_context(reason="tags test verbs"):
-        assert not TagAssignment.objects.exists()
-        TagAssignment.objects.attach(*party_edge.party_address, [party_edge.tag.sqid])
-    assert execute_schema(schema, _UNTAG, _verb_variables(party_edge), user=curator).errors
-    with system_context(reason="tags test verbs"):
-        assert TagAssignment.objects.count() == 1
 
 
 def test_a_record_writer_tags_and_untags_through_the_verbs_without_the_tags_admin_role(
@@ -510,7 +480,7 @@ def test_a_record_writer_saves_tags_with_the_record_and_a_reader_cannot(party_ed
         party_edge.party.apply_input_extensions(tags=[party_edge.tag.sqid])
         assert [edge.tag_id for edge in TagAssignment.objects.for_record(party_edge.party)] == [party_edge.tag.pk]
 
-    _grant(party_edge.party, "reader", party_edge.outsider)
+    _grant(party_edge.party, "viewer", party_edge.outsider)
     with actor_context(party_edge.outsider), pytest.raises(PermissionDenied):
         party_edge.party.apply_input_extensions(tags=[])
     with actor_context(party_edge.owner):
@@ -529,13 +499,13 @@ def test_trashing_a_tagged_record_retains_its_edges_under_its_owner(party_edge: 
         assert TagAssignment.objects.for_record(party_edge.party).count() == 1
 
 
-def test_a_type_no_relation_names_cannot_be_tagged(party_edge: SimpleNamespace) -> None:
+def test_a_type_without_tagged_model_cannot_be_tagged(party_edge: SimpleNamespace) -> None:
     """A vault is not taggable: neither its owner nor a platform admin can tag it."""
 
     vault = vault_for(party_edge.owner)
     admin = create_platform_admin("tags-untaggable-admin")
     for actor in (party_edge.owner, admin):
-        with actor_context(actor), pytest.raises(PermissionDenied):
+        with actor_context(actor), pytest.raises(ValueError, match="tag target not found"):
             TagAssignment.objects.attach("knowledge/vault", vault.sqid, [party_edge.tag.sqid])
     with system_context(reason="tags test count"):
         assert not TagAssignment.objects.exists()
@@ -609,37 +579,12 @@ def test_the_check_accepts_matching_taggable_models_and_relations(db: None) -> N
     """Every model composing TaggedModel has its relation, and every relation its model."""
 
     del db
-    assert set(TagAssignment.declared_target_models().values()) == _taggable_test_models()
+    assert set(TagAssignment.accepted_target_models().values()) == _taggable_test_models()
     assert _tag_errors(TagAssignment.check()) == []
 
 
-def test_the_check_reports_a_taggable_model_without_a_relation() -> None:
-    """Without their owners' fragments, the base schema names no taggable type."""
-
-    bind_rebac_schema(apps.get_app_config("tags"), None)
-
-    def forbid_query(*args: Any, **kwargs: Any) -> None:
-        raise AssertionError("Django model checks must read schema declarations without SQL")
-
-    with connection.execute_wrapper(forbid_query):
-        errors = _tag_errors(TagAssignment.check())
-    assert {error.id for error in errors} == {"tags.E002"}
-    assert {error.obj for error in errors} == _taggable_test_models()
 
 
-def test_the_check_reports_a_relation_without_a_taggable_model(composed_permissions: None) -> None:
-    """A relation on a type that does not compose TaggedModel fails the check."""
-
-    del composed_permissions
-    schema = Path(apps.get_app_config("tags").rebac_schema)
-    source = schema.read_text(encoding="utf-8")
-    edge = "relation tag: tags/tag // rebac:field=tag\n"
-    assert source.count(edge) == 1
-    schema.write_text(source.replace(edge, edge + "    relation stray: mtidemo/parent // rebac:field=target\n"))
-
-    [error] = _tag_errors(TagAssignment.check())
-    assert (error.id, error.obj) == ("tags.E003", TagAssignment)
-    assert "mtidemo/parent" in error.msg and MtiParent._meta.label in error.msg
 
 
 def test_the_check_reports_tagged_model_placement(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -671,3 +616,18 @@ def test_the_check_reports_tagged_model_placement(monkeypatch: pytest.MonkeyPatc
     assert [error.obj for error in placement] == [MisplacedChild, Untyped]
     assert f"tagged as {MtiParent._meta.label}" in placement[0].msg
     assert "no REBAC type" in placement[1].msg
+
+
+@pytest.mark.parametrize("writer", ["save", "save_base", "bulk_create"])
+def test_assignment_refuses_a_root_other_than_its_targets(party_edge: SimpleNamespace, writer: str) -> None:
+    """Neither an ordinary writer nor a bulk/raw model path may supply another authority."""
+
+    with actor_context(party_edge.owner):
+        other = Party.objects.create(display_name="Another authority")
+        row = TagAssignment(tag=party_edge.tag, target=party_edge.party, root=other)
+        with pytest.raises(ValidationError, match="target's authority"), transaction.atomic():
+            if writer == "bulk_create":
+                TagAssignment.objects.bulk_create([row])
+            else:
+                getattr(row, writer)()
+        assert not TagAssignment.objects.for_record(party_edge.party).exists()

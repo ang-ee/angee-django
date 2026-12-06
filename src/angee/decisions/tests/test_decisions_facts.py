@@ -40,7 +40,9 @@ def _fact(label, value, *evidence, authority="source", **extra):
 
 @pytest.fixture
 def question(db):
-    issuer, reviewer, outsider = (create_user(f"facts-{role}") for role in ("issuer", "reviewer", "outsider"))
+    issuer, reviewer, outsider = (
+        create_user(f"facts-{role}", audience="member") for role in ("issuer", "reviewer", "outsider")
+    )
     shared, statement = vault_for(issuer, name="Shared"), vault_for(issuer, name="Bank statement")
     write_relationships([
         RelationshipTuple(to_object_ref(record), "viewer", to_subject_ref(reviewer)) for record in (shared, statement)

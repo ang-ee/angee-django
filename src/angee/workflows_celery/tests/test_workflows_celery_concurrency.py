@@ -73,7 +73,6 @@ def test_t2_serialized_branch_settlements_plan_one_join(celery_execution, regist
     assert WorkflowRun.system_queryset().get(pk=run.pk).status == RunStatus.SUCCEEDED
 
 
-
 def test_t15_busy_branch_is_dispatched_on_holder_commit_without_tick(celery_execution, register_step, monkeypatch):
     """A busy sibling gets a fresh commit-time send from its successful lock holder."""
     actor, _ = celery_execution
@@ -113,7 +112,6 @@ def test_t15_busy_branch_is_dispatched_on_holder_commit_without_tick(celery_exec
     assert row(run, "join").status == StepRunStatus.READY
 
 
-
 @pytest.mark.parametrize("first_holder", ["worker", "tick"])
 def test_t16_redispatch_and_settlement_follow_both_lock_orders(celery_execution, register_step, first_holder):
     """Both candidate orders skip a busy run and commit without a lock inversion."""
@@ -122,7 +120,8 @@ def test_t16_redispatch_and_settlement_follow_both_lock_orders(celery_execution,
     run = WorkflowRun.objects.start(workflow, actor=actor)
     step_run = row(run)
     with system_context(reason="test.old_delivery"):
-        StepRun.objects.filter(pk=step_run.pk).update(dispatched_at=Now() - timedelta(seconds=61))
+        with system_context(reason="fixtures.load"):
+            StepRun.objects.filter(pk=step_run.pk).update(dispatched_at=Now() - timedelta(seconds=61))
     entered, release = Event(), Event()
     def after_run_selection(execute, sql, params, many, context):
         result = execute(sql, params, many, context)
@@ -162,7 +161,8 @@ def test_t16_redispatch_and_settlement_follow_both_lock_orders(celery_execution,
         assert returned.dispatched_at > step_run.dispatched_at and returned.dispatches == 0
         assert runner.redispatch() == 0
         with system_context(reason="test age a returned delivery"):
-            StepRun.objects.filter(pk=returned.pk).update(dispatched_at=Now() - timedelta(minutes=2))
+            with system_context(reason="fixtures.load"):
+                StepRun.objects.filter(pk=returned.pk).update(dispatched_at=Now() - timedelta(minutes=2))
         assert runner.redispatch() == 1
         assert [payload["kwargs"]["step_run_id"] for name, payload in sent if name == "workflows.execute"] == [
             step_run.pk, step_run.pk,
@@ -171,7 +171,6 @@ def test_t16_redispatch_and_settlement_follow_both_lock_orders(celery_execution,
     assert runner.redispatch() == 0
     assert row(run).status == StepRunStatus.SUCCEEDED and row(run).dispatches == 0
     assert WorkflowRun.system_queryset().get(pk=run.pk).status == RunStatus.SUCCEEDED
-
 
 
 def test_t15_duplicate_delivery_holder_restores_busy_sibling(celery_execution, monkeypatch):
@@ -221,7 +220,6 @@ def test_t15_duplicate_delivery_holder_restores_busy_sibling(celery_execution, m
     assert StepAttempt.system_queryset().filter(step_run=left).count() == 1
 
 
-
 def test_a_returned_delivery_leaves_a_row_someone_is_claiming(celery_execution):
     """Handing a delivery back waits a moment for the row, then leaves it and keeps the connection usable."""
     actor, sent = celery_execution
@@ -256,7 +254,6 @@ def test_a_returned_delivery_leaves_a_row_someone_is_claiming(celery_execution):
     assert row(run).dispatched_at > step_run.dispatched_at
 
 
-
 def test_commit_dispatch_skips_a_locked_row_and_reserves_its_stamp_once(celery_execution):
     """The adapter neither waits for a row lock nor reserves the same stamp twice."""
     actor, sent = celery_execution
@@ -264,7 +261,8 @@ def test_commit_dispatch_skips_a_locked_row_and_reserves_its_stamp_once(celery_e
     run = WorkflowRun.objects.start(workflow, actor=actor)
     # Its first copy is old enough to count as lost, so a scope that passes by would send another.
     with system_context(reason="test.dispatch_locked_row"):
-        StepRun.objects.filter(run=run).update(dispatched_at=Now() - timedelta(seconds=61))
+        with system_context(reason="fixtures.load"):
+            StepRun.objects.filter(run=run).update(dispatched_at=Now() - timedelta(seconds=61))
     step_run = row(run)
     with system_context(reason="test unreserved delivery"):
         rows = StepRun.objects.filter(pk=step_run.pk)
@@ -299,7 +297,6 @@ def test_commit_dispatch_skips_a_locked_row_and_reserves_its_stamp_once(celery_e
     assert (retained.dispatched_at, retained.dispatches) == (step_run.dispatched_at, 1)
 
 
-
 def test_recovery_cannot_change_stamps_under_another_run_lock(celery_execution):
     """An overdue row is only sent by a sweep that can lock its run."""
     actor, sent = celery_execution
@@ -308,8 +305,10 @@ def test_recovery_cannot_change_stamps_under_another_run_lock(celery_execution):
     free_run = WorkflowRun.objects.start(workflow, actor=actor)
     held_row, free_row = row(held_run), row(free_run)
     with system_context(reason="test old deliveries"):
-        StepRun.objects.filter(pk=held_row.pk).update(dispatched_at=Now() - timedelta(minutes=3))
-        StepRun.objects.filter(pk=free_row.pk).update(dispatched_at=Now() - timedelta(minutes=2))
+        with system_context(reason="fixtures.load"):
+            StepRun.objects.filter(pk=held_row.pk).update(dispatched_at=Now() - timedelta(minutes=3))
+        with system_context(reason="fixtures.load"):
+            StepRun.objects.filter(pk=free_row.pk).update(dispatched_at=Now() - timedelta(minutes=2))
     held_stamp = row(held_run).dispatched_at
     sent.clear()
 
@@ -323,7 +322,6 @@ def test_recovery_cannot_change_stamps_under_another_run_lock(celery_execution):
         free_row.pk, held_row.pk,
     ]
     assert runner.redispatch() == 0
-
 
 
 def test_busy_map_rows_do_not_consume_the_delivery_batch(celery_execution, settings):
@@ -342,8 +340,10 @@ def test_busy_map_rows_do_not_consume_the_delivery_batch(celery_execution, setti
     free = WorkflowRun.objects.start(load_workflow(document("entry"), key="free_run", actor=actor), actor=actor)
     free_step = row(free)
     with system_context(reason="test age busy prefix"):
-        StepRun.objects.filter(pk__in=ready_items.values("pk")).update(dispatched_at=Now() - timedelta(minutes=3))
-        StepRun.objects.filter(pk=free_step.pk).update(dispatched_at=Now() - timedelta(minutes=2))
+        with system_context(reason="fixtures.load"):
+            StepRun.objects.filter(pk__in=ready_items.values("pk")).update(dispatched_at=Now() - timedelta(minutes=3))
+        with system_context(reason="fixtures.load"):
+            StepRun.objects.filter(pk=free_step.pk).update(dispatched_at=Now() - timedelta(minutes=2))
     sent.clear()
 
     with WorkflowRun.objects.lock_run(held.pk), ThreadPoolExecutor(max_workers=1) as pool:
@@ -353,7 +353,6 @@ def test_busy_map_rows_do_not_consume_the_delivery_batch(celery_execution, setti
     ]
     assert runner.execute(free_step.pk)
     assert ready_items.count() == 1000
-
 
 
 def test_one_broker_failure_preserves_other_callbacks_and_recovers(celery_execution, monkeypatch, caplog):
@@ -385,7 +384,8 @@ def test_one_broker_failure_preserves_other_callbacks_and_recovers(celery_execut
     assert [payload["kwargs"]["step_run_id"] for _, payload in sent] == [right.pk]
 
     with system_context(reason="test missed broker delivery"):
-        StepRun.objects.filter(pk=left.pk).update(dispatched_at=Now() - timedelta(seconds=61))
+        with system_context(reason="fixtures.load"):
+            StepRun.objects.filter(pk=left.pk).update(dispatched_at=Now() - timedelta(seconds=61))
     assert runner.redispatch() == 1
     assert [payload["kwargs"]["step_run_id"] for _, payload in sent] == [right.pk, left.pk]
     assert runner.execute(right.pk)

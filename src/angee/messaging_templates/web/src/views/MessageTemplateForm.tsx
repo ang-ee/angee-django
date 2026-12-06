@@ -58,7 +58,7 @@ function plainTextSourceFor(format: unknown): Record<string, unknown> {
  * with are a pane of their own, beside the Preview, which shows the saved row or,
  * while the form holds unsaved edits, those edits as Save would write them.
  *
- * A shipped default is read-only (it projects no `write`); Override starts the
+ * A shipped default is read-only (`is_baseline`); Override starts the
  * deployment's override of it and opens it. An override whose shipped default
  * changed offers Keep override. Each verb shows where the server says it admits
  * the reader (`can_override`, `can_keep_override`) and the row is in the state
@@ -77,7 +77,7 @@ function MessageTemplateForm({
       id: "preview",
       label: t("tab.preview"),
       presentation: "full-bleed",
-      visibleWhen: (record) => holdsPermission(record, "read"),
+      visibleWhen: (record) => holdsPermission(record, "write"),
       // The pane's toolbar row is the shared pane toolbar's, as every pane's is; the strip names the tab.
       render: ({ recordId, active, form, focusField, fieldLabel }) => (
         <PaneToolbarHost>
@@ -98,7 +98,8 @@ function MessageTemplateForm({
   });
   return (
     <Form {...props} resource={MESSAGE_TEMPLATE_MODEL} returning={selected} recordTabs={tabs}
-      deleteVisibleWhen={(record) => holdsPermission(record, "delete")}
+      readOnlyWhen={(record) => record.is_baseline === true}
+      deleteVisibleWhen={(record) => record.is_baseline !== true && holdsPermission(record, "delete")}
       headerExtras={(context) => <>{headerExtras?.(context)}<MessageTemplateNotice record={context.record} /></>}>
       <Field name="name" title />
       <Group label={t("form.identity")} columns={2}>
@@ -117,7 +118,7 @@ function MessageTemplateForm({
         {/* What switching the format does is said to whoever may switch it: a reader who may write the row. */}
         <Field name="format" label={t("field.format")} widget="select" options={formatOptions}
           prefill={plainTextSourceFor}
-          resolve={(values) => (holdsPermission(values, "write") ? { description: t("field.formatHint") } : {})} />
+          resolve={(values) => (values.is_baseline !== true && holdsPermission(values, "write") ? { description: t("field.formatHint") } : {})} />
         <Field name="source" label={t("field.source")} widget="textarea" body={false} />
         <Field name="text_source" label={t("field.textSource")} widget="textarea" body={false}
           showWhen={hasPlainTextSource} />

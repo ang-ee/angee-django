@@ -282,7 +282,10 @@ class Workflow(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, An
                         )
             super().save(*args, **kwargs)
             if creating or (name_written and previous_name != self.name):
-                self.sync_service_user()
+                user = self.sync_service_user()
+                if creating:
+                    with system_context(reason="workflows.service_user"):
+                        self.system_grant_record_access("commenter", user)
 
     def __str__(self) -> str:
         """Return the authored workflow name."""
@@ -718,14 +721,13 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
     def cancel_on_commit(self, actor: Any) -> None:
         """Deliver an authorized cancellation after this transaction releases its locks.
 
-        Rollback discards the request. The executor cancels as the same actor,
-        rechecking access and terminal state under the run manager's cancel.
+        Rollback discards the request. User requests retain their actor and recheck
+        access at execution. An actorless audited system scope queues lifecycle
+        cleanup under the executor's own authority.
         Robust delivery failures are logged without interrupting other callbacks.
         """
         actor = self.require_access("write", actor)
-        if actor is None:
-            raise PermissionDenied("Deferred cancellation requires an actor.")
-        get_scheduler().cancel(self.pk, str(to_subject_ref(actor)))
+        get_scheduler().cancel(self.pk, str(to_subject_ref(actor)) if actor is not None else None)
 
     def fail_advance(self, step_run: Any, settlement: AttemptRecord | None, failure: AttemptRecord) -> None:
         """Record an advancement failure the executor classified, each write in its own savepoint.
@@ -1032,6 +1034,9 @@ class StepRun(AngeeDataModel, concrete=True):
         "workflows.claim",
         "workflows.attempt",
         "workflows.tick",
+        "workflows.delivery.dispatch",
+        "workflows.delivery.redispatch",
+        "workflows.delivery.return_delivery",
         "workflows.lock_run",
         "workflows.lock_run_tree",
         "workflows.cancel_abandoned",

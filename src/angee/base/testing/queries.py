@@ -11,8 +11,19 @@ from dataclasses import dataclass
 from typing import Any
 
 from django.db import NotSupportedError, connection
-from sqlparse.lexer import tokenize
-from sqlparse.tokens import DML, Comment, Punctuation, Whitespace
+from sqlparse import keywords
+from sqlparse.lexer import Lexer
+from sqlparse.tokens import DML, Comment, Punctuation, String, Whitespace
+
+# Django's SQLite and PostgreSQL SQL uses standard quoted strings. A bare
+# backslash does not escape a quote (SQLite emits ESCAPE '\' for LIKE).
+# PostgreSQL's explicit E strings retain their native backslash escapes.
+_STATEMENT_LEXER = Lexer()
+_STATEMENT_LEXER.default_initialization()
+_STATEMENT_LEXER.set_SQL_REGEX([
+    (r"(?:E'(?:''|\\.|[^'])*'|'(?:''|[^'])*')", token) if token is String.Single else (pattern, token)
+    for pattern, token in keywords.SQL_REGEX
+])
 
 # What stands before the parenthesis that opens a compound outer statement:
 # nothing, the end of the last CTE, or a cursor declaration's FOR. A CTE's body
@@ -32,7 +43,7 @@ def statement_body(sql: str) -> str:
     returned from its first member's verb, so it is classified by that member.
     """
 
-    tokens = tokenize(sql)
+    tokens = _STATEMENT_LEXER.get_tokens(sql)
     depth = 0
     # Inside the parentheses that open a compound outer statement.
     compound = False

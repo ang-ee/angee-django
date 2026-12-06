@@ -21,12 +21,11 @@ from django.contrib.auth.models import AnonymousUser
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
 from rebac import actor_context, system_context
-from rebac.roles import grant as grant_role
 
 from angee.base.models.identity import public_id_for, public_id_of
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema
-from angee.iam.testing import create_user
+from angee.iam.testing import create_platform_admin, create_user
 from angee.provenance.context import changeset
 from angee.tags import schema as tags_schema
 
@@ -38,12 +37,9 @@ TagCategory = apps.get_model("tags", "TagCategory")
 
 
 def _tags_admin(username: str) -> Any:
-    """A tag curator: an effective member of ``tags/role:tags_admin`` and nothing else."""
+    """A workspace administrator curates the tag vocabulary."""
 
-    user = create_user(username)
-    with system_context(reason="tags categories test curator"):
-        grant_role(actor=user, role="tags/role:tags_admin")
-    return user
+    return create_platform_admin(username)
 
 
 def _held(record: Any) -> set[str]:
@@ -286,6 +282,8 @@ def test_a_record_merge_within_the_maximum_moves_the_tags(capped: SimpleNamespac
         TagAssignment.objects.attach("parties/party", public_id_for(Party, duplicate.pk), [capped.loose.sqid])
         Party.objects.get(pk=capped.party.pk).merge(records=[public_id_of(duplicate)])
     assert _held(capped.party) == {"Prospect", "Partner", "Loose"}
+    with actor_context(capped.owner):
+        assert all(edge.root == capped.party for edge in TagAssignment.objects.for_record(capped.party))
 
 
 def test_a_merge_into_an_uncapped_category_moves_tags_across_categories(capped: SimpleNamespace) -> None:

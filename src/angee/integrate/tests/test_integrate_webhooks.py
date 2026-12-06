@@ -84,7 +84,7 @@ def test_webhook_subscription_owner_is_field_backed(db: None) -> None:
         email="other@example.com",
     )
 
-    with system_context(reason="test webhook owner grant"):
+    with system_context(reason="fixtures.load"):
         subscription = WebhookSubscription.objects.create(
             owner=user,
             target_url="https://hooks.example.test/events",
@@ -146,7 +146,7 @@ def test_webhook_nonexistent_host_is_an_invalid_target(monkeypatch: pytest.Monke
     dial = Mock(side_effect=AssertionError("Absent host must never be dialled."))
     monkeypatch.setattr(httpcore2.SyncBackend, "connect_tcp", dial)
     user = get_user_model().objects.create_user(username="webhook-absent-host")
-    with system_context(reason="test webhook absent host"):
+    with system_context(reason="fixtures.load"):
         subscription = WebhookSubscription.objects.create(
             owner=user, target_url="https://absent.example.test/events", secret="test",
             event_kinds=[EventKind.BRIDGE_ERRORED.value],
@@ -183,7 +183,7 @@ def test_deliver_event_signs_and_posts_only_matching_subscriptions(db: None, pos
     payload = {"bridge": "br_1"}
     body = b'{"bridge":"br_1"}'
 
-    with system_context(reason="test webhook delivery setup"):
+    with system_context(reason="fixtures.load"):
         first = WebhookSubscription.objects.create(
             owner=user,
             target_url="https://hooks-a.example.test/events",
@@ -265,7 +265,7 @@ def test_enqueue_event_delivers_after_commit(transactional_db: None, posts: list
     del transactional_db
 
     user = get_user_model().objects.create_user(username="webhook-queued", email="queued@example.com")
-    with system_context(reason="test webhook queued setup"):
+    with system_context(reason="fixtures.load"):
         WebhookSubscription.objects.create(
             owner=user,
             target_url="https://hooks-queued.example.test/events",
@@ -295,7 +295,7 @@ def test_deliver_event_prefilters_integration_scope_before_row_matching(
     user = get_user_model().objects.create_user(username="webhook-prefilter", email="prefilter@example.com")
     conn = make_integration("prefilter-account")
     other_conn = make_integration("prefilter-other")
-    with system_context(reason="test webhook prefilter setup"):
+    with system_context(reason="fixtures.load"):
         matching = WebhookSubscription.objects.create(
             owner=user,
             target_url="https://hooks-prefilter.example.test/events",
@@ -340,7 +340,7 @@ def test_deliver_event_failure_increments_consecutive_failures(db: None) -> None
         raise ConnectionRefusedError("connection refused")
 
     user = get_user_model().objects.create_user(username="webhook-failure", email="failure@example.com")
-    with system_context(reason="test webhook failure setup"):
+    with system_context(reason="fixtures.load"):
         subscription = WebhookSubscription.objects.create(
             owner=user,
             target_url="https://hooks-failure.example.test/events",
@@ -367,7 +367,7 @@ def test_record_delivery_failure_refreshes_incremented_counter(db: None) -> None
     del db
 
     user = get_user_model().objects.create_user(username="webhook-refresh", email="refresh@example.com")
-    with system_context(reason="test webhook refresh setup"):
+    with system_context(reason="fixtures.load"):
         subscription = WebhookSubscription.objects.create(
             owner=user,
             target_url="https://hooks-refresh.example.test/events",
@@ -404,7 +404,7 @@ def test_deliver_event_rejects_unsafe_resolved_target_without_connecting(
         username=f"webhook-ssrf-{address.replace('.', '-')}",
         email="ssrf@example.com",
     )
-    with system_context(reason="test webhook ssrf setup"):
+    with system_context(reason="fixtures.load"):
         subscription = WebhookSubscription.objects.create(
             owner=user,
             target_url="https://hooks-ssrf.example.test/events",
@@ -431,7 +431,7 @@ def test_deliver_event_redirect_response_fails_without_following(db: None) -> No
     del db
 
     user = get_user_model().objects.create_user(username="webhook-redirect", email="redirect@example.com")
-    with system_context(reason="test webhook redirect setup"):
+    with system_context(reason="fixtures.load"):
         subscription = WebhookSubscription.objects.create(
             owner=user,
             target_url="https://hooks-redirect.example.test/events",
@@ -537,7 +537,7 @@ def test_webhook_commit_fanout_and_delivery_telemetry(
     """Fanout waits for commit, then records delivery success or failure."""
 
     user = get_user_model().objects.create_user(username=f"routed-webhook-{failure}")
-    with system_context(reason="test routed webhook setup"):
+    with system_context(reason="fixtures.load"):
         subscription = WebhookSubscription.objects.create(
             owner_id=user.pk,
             target_url="https://hooks.example.test/events",
@@ -553,7 +553,7 @@ def test_webhook_commit_fanout_and_delivery_telemetry(
         return "204"
 
     monkeypatch.setattr(WebhookSubscription, "deliver", deliver)
-    with system_context(reason="test webhook fanout"):
+    with system_context(reason="fixtures.load"):
         with transaction.atomic():
             WebhookSubscription.objects.enqueue_event(
                 kind=EventKind.BRIDGE_SYNCED,

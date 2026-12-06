@@ -35,9 +35,9 @@ def replay_decision_wakes(deliveries: Sequence[tuple[str, tuple[int | str, ...]]
     ]
 
 
-def replay_cancel(run_id: int, actor: str) -> None:
-    """Decode a captured cancellation's actor and invoke the executor."""
-    executor.cancel(run_id, actor=SubjectRef.parse(actor))
+def replay_cancel(run_id: int, actor: str | None) -> None:
+    """Replay a captured user or trusted lifecycle cancellation through the executor."""
+    executor.cancel(run_id, actor=SubjectRef.parse(actor) if actor is not None else None)
 
 
 @contextmanager

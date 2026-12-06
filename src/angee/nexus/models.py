@@ -79,7 +79,7 @@ class Tie(AngeeDataModel, concrete=True):
         """Django model options for the derived pair edge."""
 
         abstract = True
-        ordering = ("-gravity", "sqid")
+        ordering = ("sqid",)
         rebac_resource_type = "nexus/tie"
         constraints = (
             models.CheckConstraint(

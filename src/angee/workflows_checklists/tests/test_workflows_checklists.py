@@ -1278,7 +1278,7 @@ def test_a_record_its_workflows_user_may_not_record_on_gets_no_run_and_no_result
         " and was not checked.",
     ] * 3
 
-    write_relationships([RelationshipTuple(to_object_ref(survey), "checker", to_subject_ref(world.workflow))])
+    write_relationships([RelationshipTuple(to_object_ref(survey), "checker", to_subject_ref(world.workflow.user))])
     _refresh(world, survey)
     _execute(world, survey)
     assert _history(survey) == [{"title": ItemOutcome.DONE, "owner": ItemOutcome.DONE}]
@@ -1307,7 +1307,7 @@ def test_a_changed_record_that_left_its_users_reach_has_its_open_run_ended(world
     _execute(world, survey)
     asked = _open_question(survey)
 
-    _revoke(survey, "checker", world.workflow)
+    _revoke(survey, "checker", world.workflow.user)
     _revise(survey, title="Harbour survey, second edition")
     _refresh(world, survey)
     asked.refresh_from_db()

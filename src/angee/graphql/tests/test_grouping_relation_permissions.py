@@ -22,6 +22,7 @@ from rebac import (
     actor_context,
     system_context,
     to_object_ref,
+    to_subject_ref,
     write_relationships,
 )
 from rebac.backends import LocalBackend, backend, reset_backend
@@ -45,6 +46,7 @@ from angee.graphql.relations import actor_scoped_public_ids, actor_scoped_to_man
 from angee.graphql.schema import GraphQLSchemas
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import schema_addon as SchemaAddon
+from angee.iam.testing import create_user
 
 
 @pytest.fixture(autouse=True)
@@ -186,6 +188,8 @@ def relation_grouping_case(db: None):
     reset_backend()
     active = backend()
     assert isinstance(active, LocalBackend)
+    alice = to_subject_ref(create_user("grouping-alice"))
+    bob = to_subject_ref(create_user("grouping-bob"))
     definition = parse_zed(
         """
         definition auth/user {}
@@ -213,8 +217,6 @@ def relation_grouping_case(db: None):
     ):
         install_schema(definition, backend=active)
         try:
-            alice = SubjectRef.of("auth/user", "alice")
-            bob = SubjectRef.of("auth/user", "bob")
             resource = hasura_model_resource(
                 GroupParentType,
                 model=GroupParent,

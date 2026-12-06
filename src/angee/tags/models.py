@@ -9,24 +9,21 @@ back to it. A :class:`TagCategory` groups tags in a manual order and may cap how
 many of its tags one record holds; a tag sits in at most one category, and an
 uncategorised tag stays valid.
 
-**Scope.** Tags and their categories are reference vocabulary readable by every
-non-anonymous actor through the native ``authenticated`` permission; tag
-administrators curate it.
-A tag assignment is authorized by the record it tags (``permissions.zed``):
-adding or removing a tag needs the record owner's declared tag authority, and an
-assignment is visible to whoever reads both the tag and the record.
+**Scope.** Tags and categories are reference vocabulary readable by workspace
+members; platform administrators curate them. A tag assignment takes read and
+write authority from the tagged owner's canonical ``root``. Its tag and target
+are references whose fields retain their own read gates.
 
 **A taggable type is declared by its owner.** The owning addon depends on
-``angee.tags``, composes :class:`TaggedModel` onto the model (the reverse
-accessor — a private field, no column, no migration — that also lets the delete
-collector cascade the edges, and the ``tags`` input consumer), declares the
-type's ``target``-backed relation on ``tags/tag_assignment`` in its
-``permissions.extends.zed``, composes :class:`angee.tags.schema.TaggedNode` onto
-the model's console node type and :func:`angee.tags.schema.tags_input_extensions`
-onto its console insert and set inputs, and places the ``tags`` field on its
-record form and list. A form then edits tags like any field and the row's save
-writes them. :meth:`TagAssignment.check` keeps the composed models and the
-declared relations in step. The tags addon never names another addon's model.
+``angee.tags``, composes :class:`TaggedModel` onto the model, declares the root's
+policy backing on ``tags/tag_assignment``, and composes
+:class:`angee.tags.schema.TaggedNode` and
+:func:`angee.tags.schema.tags_input_extensions` onto its console types and inputs.
+``TaggedModel.tag_root`` defaults to the record itself; a child declares
+``tag_root_field`` or overrides that method to use its existing authority owner.
+The reverse accessor owns deletion and the input consumer saves tags with the
+record. :meth:`TagAssignment.check` verifies the canonical target placement.
+The tags addon never names another addon's model.
 Compose :class:`TaggedModel` on the topmost REBAC-typed MTI ancestor the
 canonical edge keys on, never on a child, so the delete collector filters at the
 same content type the write used (the placement invariant in
@@ -38,7 +35,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from operator import attrgetter
-from typing import Any, Self
+from typing import Any, ClassVar, Self
 
 from django.apps import apps
 from django.contrib.contenttypes.fields import GenericForeignKey, GenericRelation
@@ -436,7 +433,7 @@ class TagAssignmentManager[AssignmentT: TagAssignment](_TagAssignmentManagerBase
         if categories:
             self.require_category_maximum(models.Q(**lookups, tag__category__in=categories))
 
-    def lock_record(self, content_type_id: Any, object_id: Any) -> None:
+    def lock_record(self, content_type_id: Any, object_id: Any) -> TaggedModel:
         """Hold the tagged row's lock (``no_key``) to the end of the transaction.
 
         Edges key on the canonical model, so every address of one row takes the
@@ -449,8 +446,10 @@ class TagAssignmentManager[AssignmentT: TagAssignment](_TagAssignmentManagerBase
         if rows is None:
             raise ValueError("tag target not found")
         assert isinstance(rows, AngeeQuerySetMixin), f"{model} is tagged but is not an Angee model"
-        if rows.lock_if_supported(no_key=True).first() is None:
+        record = rows.lock_if_supported(no_key=True).first()
+        if not isinstance(record, TaggedModel):
             raise ValueError("tag target not found")
+        return record
 
     def lock_tags(self, tag_ids: Iterable[Any]) -> dict[Any, Any]:
         """Lock the tag rows (``no_key``, in key order) and return each one's category id, read under the lock.
@@ -520,6 +519,7 @@ class TagAssignment(HistoryMixin, AuditMixin, RecordRefMixin, AngeeDataModel, co
     history_revert_permission = "delete"
     merge_policy = MergePolicy.MOVE
     merge_identity = (("tag", "content_type", "object_id"),)
+    merge_policies = {"root": MergePolicy.MOVE}
     root_content_type = models.ForeignKey(
         ContentType, null=True, blank=True, default=None, db_default=None,
         on_delete=models.PROTECT, related_name="+", editable=False,
@@ -528,9 +528,11 @@ class TagAssignment(HistoryMixin, AuditMixin, RecordRefMixin, AngeeDataModel, co
         null=True, blank=True, default=None, db_default=None, editable=False,
     )
     root = GenericForeignKey("root_content_type", "root_object_id")
-    """Dormant canonical binding; populate with ``rebac.generic_target(record).lookups(Model, "root")``."""
+    """Canonical authority declared by the tagged record."""
 
     record_ref_name = "target"
+    binding_fields = ("content_type", "object_id", "root_content_type", "root_object_id")
+    binding_move_reasons = ("merge",)
 
     sqid_prefix = "tga_"
 
@@ -583,7 +585,8 @@ class TagAssignment(HistoryMixin, AuditMixin, RecordRefMixin, AngeeDataModel, co
             return
         edges = type(self).objects
         with transaction.atomic(using=kwargs.get("using")):
-            edges.lock_record(self.content_type_id, self.object_id)
+            record = edges.lock_record(self.content_type_id, self.object_id)
+            self.bind_tag_root(record)
             category = edges.lock_tags([self.tag_id]).get(self.tag_id)
             super().save(*args, **kwargs)
             if category is not None:
@@ -591,6 +594,34 @@ class TagAssignment(HistoryMixin, AuditMixin, RecordRefMixin, AngeeDataModel, co
                     models.Q(content_type=self.content_type_id, object_id=self.object_id, tag__category=category),
                     field="tags",
                 )
+
+    def bind_tag_root(self, record: TaggedModel) -> None:
+        """Bind the authority declared by the tagged owner, refusing a supplied different root."""
+
+        values = record.tag_root().lookups(type(self), "root")
+        for name, value in values.items():
+            supplied = getattr(self, name)
+            if supplied is not None and supplied != value:
+                raise ValidationError({"root": "A tag assignment must use its target's authority."})
+            setattr(self, name, value)
+
+    def validate_persistence(
+        self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
+    ) -> None:
+        if previous is None:
+            record = type(self).objects.lock_record(self.content_type_id, self.object_id)
+            self.bind_tag_root(record)
+        super().validate_persistence(previous, fields=fields, reason=reason)
+
+    @classmethod
+    def accepted_target_models(cls, **kwargs: Any) -> dict[str, type[models.Model]]:
+        """The TaggedModel declaration owns targets; policy relations own roots."""
+
+        return {
+            model._meta.label_lower: model
+            for model in sorted(cls._meta.apps.get_models(), key=attrgetter("_meta.label_lower"))
+            if issubclass(model, TaggedModel) and canonical_model(model) is model
+        }
 
     @classmethod
     def check(cls, **kwargs: Any) -> list[checks.CheckMessage]:
@@ -604,13 +635,11 @@ class TagAssignment(HistoryMixin, AuditMixin, RecordRefMixin, AngeeDataModel, co
         """
 
         errors = super().check(**kwargs)
-        owners: set[type[models.Model]] = set()
         for model in sorted(cls._meta.apps.get_models(), key=attrgetter("_meta.label")):
             if not issubclass(model, TaggedModel):
                 continue
             owner = canonical_model(model)
             if owner is not None and issubclass(owner, TaggedModel):
-                owners.add(owner)
                 continue
             errors.append(
                 checks.Error(
@@ -633,11 +662,20 @@ class TaggedModel(InputExtensionsMixin):
     :func:`angee.tags.schema.tags_input_extensions` adds to its insert and set
     inputs: the row's write hands it here after the row is saved, in the same
     transaction. Compose it before the model base, on the topmost REBAC-typed
-    MTI ancestor, and declare the type's relation on ``tags/tag_assignment``
-    (:meth:`TagAssignment.check`).
+    MTI ancestor, and declare its authority through ``tag_root`` and the matching
+    ``tags/tag_assignment`` root backing (:meth:`TagAssignment.check`).
     """
 
+    tag_root_field: ClassVar[str | None] = None
     tag_assignments = GenericRelation("tags.TagAssignment")
+
+    def tag_root(self) -> GenericTarget:
+        """Return the canonical authority this owner declares for its tag assignments."""
+
+        root = getattr(self, self.tag_root_field) if self.tag_root_field else self
+        if root is None:
+            raise ValidationError({"root": "The tagged record has no authority root."})
+        return generic_target(root, using=self._state.db)
 
     class Meta:
         """Abstract taggable composition."""

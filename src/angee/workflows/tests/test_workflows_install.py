@@ -571,7 +571,7 @@ def test_a_refused_release_never_serves_staffs_draft_to_a_run_as_the_workflow_pr
     release.load()
     workflow = release.workflow()
     record = vault_for(admin, name="Ready")
-    editor = create_user("workflow-release-editor")
+    editor = create_user("workflow-release-editor", audience="member")
     workflow.with_actor(admin).grant_record_access("editor", editor)
     restrict_source_grant_to_record(monkeypatch, record)
     with actor_context(admin):
@@ -612,7 +612,6 @@ def test_a_staff_save_after_a_release_load_takes_the_loads_revert_off_the_workfl
 
     with actor_context(staff):
         assert workflow.revertable_changesets((load, save), actor=staff) == {save.pk}
-
 
 
 @pytest.mark.django_db

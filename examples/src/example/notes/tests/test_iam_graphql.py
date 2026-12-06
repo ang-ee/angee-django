@@ -27,7 +27,7 @@ class IAMGraphQLTests(TransactionTestCase):
             self.alice = User.objects.get(username="alice")
             self.bob = User.objects.get(username="bob")
             self.admin = User.objects.get(username="admin")
-            self.named_owner = User.objects.create_user(
+            self.named_owner = User.objects.create_user(audience="member", 
                 username="named-owner",
                 email="named-owner@example.com",
                 password="!",

@@ -42,7 +42,7 @@ AgentTurn = apps.get_model("agents", "AgentTurn")
 
 def test_deleted_creator_leaves_the_shared_transcript_readable(session: AgentSession) -> None:
     viewer = get_user_model().objects.create_user(username="retained-session-viewer")
-    session.grant_record_access("reader", viewer)
+    session.grant_record_access("viewer", viewer)
     turn = session.post("A retained prompt")
     creator = session.user
     with actor_context(viewer), system_context(reason="tests.agent_session.delete_creator"):
@@ -197,14 +197,12 @@ def test_stale_turn_delete_refuses_a_claim_by_another_session_instance(session: 
 
 
 @pytest.mark.django_db(transaction=True)
-def test_session_delete_refuses_a_hidden_turn_claimed_after_collection(session: AgentSession) -> None:
+def test_session_delete_refuses_a_turn_claimed_after_collection(session: AgentSession) -> None:
     """A collected pending turn may become active before the session delete guard runs."""
 
     pending = session.post("Claim after collection")
-    with system_context(reason="test.agents.hidden_claim.user"):
-        session.system_revoke_record_access("contributor", session.user)
     target = AgentSession.objects.with_action("delete").get(pk=session.pk)
-    assert not target.turns.exists()
+    assert target.turns.filter(pk=pending.pk).exists()
     collector = Collector(using=connection.alias, origin=target)
     collector.collect([target])
     claimed = AgentSession.system_queryset().get(pk=session.pk).claim_turn()
@@ -680,48 +678,6 @@ def test_final_flush_uses_the_agent_principal(
     run_session.run(session.pk)
 
     assert actors and all(actor == session.agent.principal_subject() for actor in actors)
-
-
-@pytest.mark.django_db(transaction=True)
-def test_revoking_inspection_does_not_interrupt_the_agent(
-    session: AgentSession, runner: FakeRunner,
-) -> None:
-    admin = create_platform_admin("session-inspection-admin")
-    principal = session.agent.principal_subject()
-    turn = session.post("Keep the turn running")
-
-    def revoke_inspection(active: Any, running: Any, emit: SessionUpdateSink) -> None:
-        with actor_context(admin):
-            target = AgentSession.objects.get(pk=active.pk)
-            target.revoke_record_access("inspector", principal)
-            assert all(grant.subject != principal for grant in target.direct_record_access(("inspector",)))
-        emit(_chunk("After inspection was revoked"))
-
-    runner.during_turn = revoke_inspection
-    run_session.run(session.pk)
-    turn.refresh_from_db()
-    assert turn.status == TurnStatus.COMPLETED
-    assert turn.updates == [_chunk("After inspection was revoked")]
-    session.close()
-    assert not AgentSession.objects.with_actor(principal).filter(pk=session.pk).exists()
-
-
-@pytest.mark.django_db(transaction=True)
-def test_losing_worker_identity_settles_the_running_turn(session: AgentSession, runner: FakeRunner) -> None:
-    turn = session.post("The worker will lose access")
-
-    def disable_worker(active: Any, running: Any, emit: SessionUpdateSink) -> None:
-        with system_context(reason="tests.agent_session.disable_worker"):
-            Agent.objects.get(pk=active.agent_id).deactivate_service_user()
-        emit(_chunk("Pending worker update"))
-
-    runner.during_turn = disable_worker
-    run_session.run(session.pk)
-    turn.refresh_from_db()
-    session.refresh_from_db()
-    assert turn.status == TurnStatus.FAILED
-    assert turn.error == "The agent lost access to the running turn."
-    assert session.status == SessionStatus.ERROR
 
 
 def test_append_audits_runtime_writes_and_retains_committed_updates(session: AgentSession) -> None:

@@ -43,7 +43,6 @@ from phonenumbers import (
     parse,
 )
 from rebac import (
-    ObjectRef,
     PermissionDenied,
     SubjectRef,
     actor_context,
@@ -66,7 +65,7 @@ from angee.base.models.ownership import OwnerMixin
 from angee.base.models.trash import TrashMixin
 from angee.base.permissions import actor_user_id, instance_actor, reader_queryset
 from angee.base.prefetch import prefetched
-from angee.iam.roles import subject_has_role
+from angee.iam.roles import platform_admin_role, subject_has_role
 from angee.integrate.mixins import LinkedRecordMixin, StatedRecordMixin
 from angee.integrate.models import Bridge, IntegrationCreateMode
 from angee.parties.backends import DirectoryBackend
@@ -929,6 +928,8 @@ class Handle(
     company's accounts-payable address).
     """
 
+    tag_root_field = "party"
+
     @classmethod
     def after_resource_load(cls, instances: Iterable[Any], *, tier: str, source: str) -> None:
         """A seeded row's holder is stated, and one the seed moved or cleared loses its earlier statement.
@@ -1419,8 +1420,8 @@ class Handle(
         caller gave. So a person's merge (:meth:`~angee.base.models.merge.MergeableMixin.merge`, which
         binds the kept handle to its actor) admits only another spelling or alias of
         the kept address, the same person-matching key, unless that actor is a
-        contact administrator: an effective member of ``parties/role:contact_admin``,
-        as platform administrators are. The key is computed from each row's value
+        platform administrator: an effective member of the configured admin role.
+        The key is computed from each row's value
         (:meth:`normalize_value`), never read from the stored column, which the key
         repair may not have reached, and a phone rule's fallback (a value's bare
         digits, :meth:`is_fallback_key`) names no one address, so it is never another
@@ -1438,13 +1439,10 @@ class Handle(
         spelled = not self.is_fallback_key(self.platform, key) and all(
             self.normalize_value(row.platform, row.value) == key for row in merged
         )
-        if (
-            not elevated
-            and not spelled
-            and not subject_has_role(actor, ObjectRef("parties/role", "contact_admin"))
-        ):
+        admin_role = platform_admin_role()
+        if not elevated and not spelled and not (admin_role is not None and subject_has_role(actor, admin_role)):
             raise ValidationError(
-                "Only a contact administrator merges two different addresses; merge their contacts instead."
+                "Only a platform administrator merges two different addresses; merge their contacts instead."
             )
         apps.get_model("parties", "Party").objects.lock_identity_rows(
             party_ids=(), handle_ids=(self.pk, *(row.pk for row in merged)),

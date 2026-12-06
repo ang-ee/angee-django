@@ -98,7 +98,7 @@ def holds_own_question(run_id: int) -> bool:
     ).exclude(Exists(taken)).exists())
 
 
-def end_earlier_run(run_id: int, actor: Any) -> None:
+def end_earlier_run(run_id: int) -> None:
     """Cancel an earlier run of a record's check once every question it waits on was taken over or withdrawn.
 
     Its cancellation withdraws nothing a newer run took over. A run still at work
@@ -109,7 +109,8 @@ def end_earlier_run(run_id: int, actor: Any) -> None:
     if run is None or holds_own_question(run_id):
         return
     try:
-        runs.objects.cancel(run, actor=actor)
+        with system_context(reason="workflows_checklists.end_earlier_run"):
+            runs.objects.cancel(run)
     except ValidationError:
         logger.info("Checklist run %s is at work; the next refresh ends it.", run_id)
 
@@ -172,7 +173,7 @@ class RunChecklistItem(DecisionStep[ItemInput, ItemOutput, None]):
         earlier = held_question(ctx)
         if earlier is not None and request is not None and earlier.decision.asks_the_same(request):
             # The same question is already open: its people keep it, and nothing is asked or mailed again.
-            transaction.on_commit(partial(end_earlier_run, earlier.run_id, ctx.actor), robust=True)
+            transaction.on_commit(partial(end_earlier_run, earlier.run_id), robust=True)
             return ctx.ask(request, state={"basis": basis}, adopt=earlier.decision)
         if earlier is not None:
             # Asked differently now, or no longer asked: the earlier question is withdrawn once.

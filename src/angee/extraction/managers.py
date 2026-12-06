@@ -16,6 +16,7 @@ from rebac import generic_target, system_context, to_subject_ref
 from angee.base.managers import AngeeManager
 from angee.base.models.append_only import AppendOnlyQuerySet
 from angee.base.models.identity import public_id_of
+from angee.base.models.rules import lock_binding_targets
 from angee.base.permissions import actor_user_id
 from angee.base.querysets import AngeeQuerySet
 from angee.base.refs import RecordRef
@@ -331,6 +332,7 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
         outcome["request_digest"] = request_digest
         reuse_key = canonical_json_sha256({"lineage": lineage_identity, "request": request_key})
         values = dict(
+            **self.model.target_root(target).lookups(self.model, "root"),
             lineage_identity=lineage_identity,
             reuse_key=reuse_key,
             outcome=outcome,
@@ -459,19 +461,29 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
     ) -> Any:
         """Allocate one revision under the lineage lock from carriers verified beforehand.
 
-        Locks are taken in one order: the lineage row; then, for a revision
+        Locks are taken in one order: the target, then the lineage row; then, for a revision
         without a base, its source and carrier ``storage.File`` rows together in
         one key-ordered read; then its source message parts. Under those locks the
         sources must still carry their retained digests and each verified carrier
         must still be the READY, untrashed bytes it read.
         """
         lineage_model = self.model._meta.apps.get_model("extraction.ExtractionLineage")
-        with transaction.atomic(), system_context(reason="retain authorized extraction snapshot"):
+        target = values["file"] if values["file"] is not None else values["message"]
+        with (
+            transaction.atomic(),
+            lock_binding_targets([target]) as locked,
+            system_context(reason="retain authorized extraction snapshot"),
+        ):
+            root = self.model.target_root(locked[0])
+            if any(values[name] != value for name, value in root.lookups(self.model, "root").items()):
+                raise StaleExtraction("The extraction target changed authority during carrier preparation.")
             lineage = lineage_model.objects.filter(identity=values["lineage_identity"]).first()
             if lineage is None:
                 try:
                     with transaction.atomic():
-                        lineage = lineage_model(identity=values["lineage_identity"])
+                        lineage = lineage_model(
+                            identity=values["lineage_identity"], **root.lookups(lineage_model, "root"),
+                        )
                         lineage.retain()
                 except IntegrityError:
                     lineage = lineage_model.objects.get(identity=values["lineage_identity"])
@@ -648,8 +660,9 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
     ) -> None:
         registry = self.model._meta.apps
         source_model = registry.get_model("extraction.ExtractionSource")
+        root = generic_target(extraction.root)
         retained = source_model._base_manager.owner_bulk_create(
-            [source_model(extraction=extraction, **value) for value in sources]
+            [source_model(extraction=extraction, **root.lookups(source_model, "root"), **value) for value in sources]
         )
         by_position = {row.position: row for row in retained}
         if base is not None:
@@ -679,7 +692,10 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
                     values["metadata"] = values["metadata"] or {}
                     values.pop("value")
                 children.append(
-                    child_model(extraction=extraction, source=by_position[source_position], position=position, **values)
+                    child_model(
+                        extraction=extraction, source=by_position[source_position], position=position,
+                        **root.lookups(child_model, "root"), **values,
+                    )
                 )
             child_model._base_manager.owner_bulk_create(children)
 

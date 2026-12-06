@@ -114,7 +114,7 @@ def test_the_record_owner_refuses_an_author_without_post_access(db: None, tmp_pa
         ),
     })
 
-    with pytest.raises(ResourceLoadError, match="requires 'post' access"):
+    with pytest.raises(ResourceLoadError, match="requires 'comment' access"):
         _load(addon)
 
     with system_context(reason="test.chatter_resources.refused"):

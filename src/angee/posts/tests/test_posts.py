@@ -143,7 +143,7 @@ def test_feed_is_a_channel_with_one_concrete_bridge_kind(posts_tables: None) -> 
 
     reader = create_user("feed-channel-reader")
     with actor_context(feed.owner):
-        channel.grant_record_access("reader", reader)
+        integration.grant_record_access("viewer", reader)
     assert Feed.objects.with_actor(reader).filter(pk=feed.pk).exists()
     integrity, authorized = integration.concrete_children(actor=reader, exposed_model_labels={"posts.Feed"})
     assert integrity == [feed]
@@ -215,7 +215,7 @@ def test_quota_consume_debits_the_budget(posts_tables: None) -> None:
     """consume() debits quota_used on the explicitly opened scope period."""
 
     del posts_tables
-    with system_context(reason="test quota consume"):
+    with system_context(reason="posts.quota"):
         integration = _feed("quota-debit")
         period = Quota.objects.open_period(
             integration=integration,
@@ -234,7 +234,7 @@ def test_quota_consume_refuses_when_exhausted_and_leaves_ledger_untouched(posts_
     """A spend that would exceed the budget returns False without debiting."""
 
     del posts_tables
-    with system_context(reason="test quota exhaustion"):
+    with system_context(reason="posts.quota"):
         integration = _feed("quota-exhaustion")
         period = Quota.objects.open_period(
             integration=integration,
@@ -262,7 +262,7 @@ def test_quota_openers_converge_on_the_window_boundary(
     del posts_tables
     first_at = _AT
     second_at = _AT + timedelta(microseconds=1)
-    with system_context(reason="test quota concurrent openers"):
+    with system_context(reason="posts.quota"):
         integration = _feed("quota-concurrent-openers")
         first = Quota.objects.open_period(
             integration=integration,
@@ -301,7 +301,7 @@ def test_quota_consume_uses_the_backend_gated_lock_contract(
         return original(*args, **kwargs)
 
     monkeypatch.setattr(Quota.objects, "locked_get", locked_get)
-    with system_context(reason="test quota lock contract"):
+    with system_context(reason="posts.quota"):
         integration = _feed("quota-lock-contract")
         period = Quota.objects.open_period(
             integration=integration,
@@ -319,7 +319,7 @@ def test_quota_read_derives_from_its_integration(posts_tables: None) -> None:
     """An integration owner reads its quota even when the system-created row has no creator."""
 
     del posts_tables
-    with system_context(reason="test quota integration access"):
+    with system_context(reason="posts.quota"):
         integration = _feed("quota-integration-access")
         quota = Quota.objects.open_period(
             integration=integration,
@@ -666,9 +666,8 @@ def _grant(resource: Any, relation: str, user: Any) -> None:
 def test_post_metrics_read_derives_from_the_message(posts_tables: None) -> None:
     """A user who can read the post can read its rolled-up engagement counts.
 
-    ``posts/post_metrics`` read derives from ``messaging/message->read`` (like the
-    sibling message_star/tracking_value projections), so a message reader is not denied
-    the public engagement just because the feed owner wrote the counters.
+    ``posts/post_metrics`` follows the post's thread root, so a thread reader
+    sees the public engagement regardless of who wrote the counters.
     """
 
     del posts_tables
@@ -679,7 +678,7 @@ def test_post_metrics_read_derives_from_the_message(posts_tables: None) -> None:
         feed.sync()
         message = Message._base_manager.get(external_id="p1")
         row = PostMetrics._base_manager.get(message=message)
-        _grant(message, "reader", reader)
+        _grant(message.thread, "viewer", reader)
 
     with actor_context(reader):
         visible = PostMetrics.objects.filter(pk=row.pk).exists()
@@ -695,7 +694,7 @@ def test_post_metrics_snapshot_keeps_its_creator(posts_tables: None) -> None:
     feed = _feed("metrics-creator")
     StubFeedBackend.queue(feed, [_post("p1", metrics=ParsedMetrics(view_count=1))])
     later = create_user("metrics-later-writer")
-    with system_context(reason="test metrics creator"):
+    with system_context(reason="fixtures.load"):
         feed.sync()
         message = Message._base_manager.get(external_id="p1")
         row = PostMetrics.objects.upsert(message=message, metrics=ParsedMetrics(view_count=5), created_by_id=later.pk)

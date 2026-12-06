@@ -790,6 +790,7 @@ class TriggerManager[T: Trigger](_TriggerManagerBase[T]):
         if is_sudo():
             return Context().run(self.admit, event)
         events = apps.get_model("workflows", "TriggerEvent")
+        admissions = events.objects.system_context(reason="workflows.admit")
         with transaction.atomic():
             event = events.system_queryset().filter(pk=event.pk).select_related(
                 "record_content_type", "trigger",
@@ -805,7 +806,7 @@ class TriggerManager[T: Trigger](_TriggerManagerBase[T]):
                        .lock_if_supported(no_key=True, skip_locked=True).first())
             if trigger is None or not trigger.enabled:
                 return False
-            current = (events.objects.system_context(reason="workflows.admit").pending().filter(pk=event.pk)
+            current = (admissions.pending().filter(pk=event.pk)
                        .lock_if_supported(no_key=True, skip_locked=True).first())
             if current is None:
                 return False
@@ -816,7 +817,7 @@ class TriggerManager[T: Trigger](_TriggerManagerBase[T]):
                 if self.lock_grants(trigger.workflow_id, skip_locked=True) is None:
                     return False
                 self._disable(trigger, reason)
-                events.system_queryset().filter(pk=current.pk).update(
+                admissions.filter(pk=current.pk).update(
                     evaluated_at=F("changed_at"), rejection=reason,
                 )
                 return False
@@ -856,12 +857,12 @@ class TriggerManager[T: Trigger](_TriggerManagerBase[T]):
                 if self.lock_grants(trigger.workflow_id, skip_locked=True) is None:
                     return False
                 self._disable(trigger, reason)
-                events.system_queryset().filter(pk=current.pk).update(
+                admissions.filter(pk=current.pk).update(
                     evaluated_at=F("changed_at"), rejection=reason,
                 )
                 return False
             except (ValidationError, PermissionDenied, CreationKeyConflict) as error:
-                events.system_queryset().filter(pk=current.pk).update(
+                admissions.filter(pk=current.pk).update(
                     evaluated_at=F("changed_at"), rejection=exception_text(error),
                 )
                 return False
@@ -871,7 +872,7 @@ class TriggerManager[T: Trigger](_TriggerManagerBase[T]):
             except Exception:
                 logger.exception("Workflow trigger admission failed for event %s.", current.pk)
                 return False
-            events.system_queryset().filter(pk=current.pk).update(
+            admissions.filter(pk=current.pk).update(
                 evaluated_at=F("changed_at"), admitted_at=Now(), rejection="",
             )
             return True

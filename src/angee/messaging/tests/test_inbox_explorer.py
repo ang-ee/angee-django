@@ -36,7 +36,7 @@ T0 = datetime(2026, 1, 1, tzinfo=UTC)
 
 
 def test_same_named_conversations_keep_identity_and_show_source_context():
-    owner = User.objects.create_user(username="explorer-conversation-context")
+    owner = User.objects.create_user(audience="member", username="explorer-conversation-context")
     account = make_integration(owner.username, model=Channel, owner=owner)
     with system_context(reason="seed distinct same-named conversations"):
         title = Fragment.objects.upsert(text="Same person", created_by_id=owner.pk)
@@ -59,8 +59,8 @@ def test_same_named_conversations_keep_identity_and_show_source_context():
 
 
 def test_file_backlinks_allow_empty_files_and_deduplicate_authorized_messages(tmp_path):
-    owner = User.objects.create_user(username="explorer-file-uses")
-    other = User.objects.create_user(username="explorer-file-hidden")
+    owner = User.objects.create_user(audience="member", username="explorer-file-uses")
+    other = User.objects.create_user(audience="member", username="explorer-file-hidden")
     account = make_integration(owner.username, model=Channel, owner=owner)
     hidden_account = make_integration(other.username, model=Channel, owner=other)
     File = apps.get_model("storage", "File")
@@ -99,19 +99,19 @@ def test_file_backlinks_allow_empty_files_and_deduplicate_authorized_messages(tm
         assert [row.message_id for row in page.rows] == [str(messages[2].sqid)]
         assert [message.pk for message in page.messages] == [messages[2].pk]
         assert all(row.part.file_id == file.pk for row in page.rows)
-    stranger = User.objects.create_user(username="explorer-file-stranger")
+    stranger = User.objects.create_user(audience="member", username="explorer-file-stranger")
     with actor_context(stranger):
         with pytest.raises(ValueError, match="Related content unavailable"):
             InboxRelated(Message.objects.all().explorer(), target).page()
 
 
 def test_attachment_page_cost_does_not_grow_with_its_rows(tmp_path):
-    reader = User.objects.create_user(username="explorer-attachment-cost")
-    stranger = User.objects.create_user(username="explorer-attachment-cost-hidden")
+    reader = User.objects.create_user(audience="member", username="explorer-attachment-cost")
+    stranger = User.objects.create_user(audience="member", username="explorer-attachment-cost-hidden")
     account = make_integration(reader.username, model=Channel, owner=reader)
     hidden_account = make_integration(stranger.username, model=Channel, owner=stranger)
     File = apps.get_model("storage", "File")
-    with system_context(reason="seed readable and hidden files used in two inboxes"):
+    with system_context(reason="fixtures.load"):
         drive = _storage_drive(tmp_path, owner=reader)
         hidden_drive = apps.get_model("storage", "Drive")._base_manager.create(
             backend=drive.backend, slug="hidden", name="Hidden", prefix="hidden", created_by=stranger,
@@ -169,7 +169,7 @@ def test_attachment_page_cost_does_not_grow_with_its_rows(tmp_path):
 
 
 def test_circle_groups_deduplicate_confirmed_subtrees_and_keep_empty_circles():
-    owner = User.objects.create_user(username="explorer-circles")
+    owner = User.objects.create_user(audience="member", username="explorer-circles")
     Circle = apps.get_model("parties", "Circle")
     CircleMember = apps.get_model("parties", "CircleMember")
     channel = make_integration(owner.username, model=Channel, owner=owner)
@@ -233,9 +233,9 @@ def test_invalid_coverage_cannot_broaden_results(values):
 
 
 def test_missing_attachment_bytes_still_match_attachment_filter():
-    owner = User.objects.create_user(username="explorer-unavailable-attachment")
+    owner = User.objects.create_user(audience="member", username="explorer-unavailable-attachment")
     channel = make_integration(owner.username, model=Channel, owner=owner)
-    with system_context(reason="seed unavailable attachment"):
+    with system_context(reason="fixtures.load"):
         message = Message._base_manager.create(channel=channel, created_by=owner, status="synced", sent_at=T0)
         Part._base_manager.create(created_by=owner, message=message, disposition="attachment", name="missing.pdf")
     with actor_context(owner):
@@ -245,11 +245,11 @@ def test_missing_attachment_bytes_still_match_attachment_filter():
 
 
 def test_search_candidates_preserve_terms_roles_and_distinct_message_uses():
-    owner = User.objects.create_user(username="explorer-search-owner")
-    other = User.objects.create_user(username="explorer-search-other")
+    owner = User.objects.create_user(audience="member", username="explorer-search-owner")
+    other = User.objects.create_user(audience="member", username="explorer-search-other")
     other_channel = make_integration(other.username, model=Channel, owner=other)
     channel = make_integration(owner.username, model=Channel, owner=owner)
-    with system_context(reason="seed indexed search candidates"):
+    with system_context(reason="fixtures.load"):
         document = Fragment.objects.upsert(text="document", created_by_id=owner.pk)
         alpha = Fragment.objects.upsert(text="alpha", created_by_id=owner.pk)
         phrase = Fragment.objects.upsert(text="document alpha", created_by_id=owner.pk)
@@ -292,9 +292,9 @@ def test_search_candidates_preserve_terms_roles_and_distinct_message_uses():
 
 
 def test_conversation_groups_page_before_bounded_leaf_pages():
-    owner = User.objects.create_user(username="explorer-sections")
+    owner = User.objects.create_user(audience="member", username="explorer-sections")
     channel = make_integration(owner.username, model=Channel, owner=owner)
-    with system_context(reason="seed explorer"):
+    with system_context(reason="fixtures.load"):
         threads = [Thread._base_manager.create(created_by=owner, platform="email") for _ in range(4)]
         for index, thread in enumerate(threads):
             for offset in range(8):
@@ -333,9 +333,9 @@ def test_conversation_groups_page_before_bounded_leaf_pages():
 
 
 def test_confirmed_senders_consolidate_but_suggestions_do_not():
-    owner = User.objects.create_user(username="explorer-senders")
+    owner = User.objects.create_user(audience="member", username="explorer-senders")
     channel = make_integration(owner.username, model=Channel, owner=owner)
-    with system_context(reason="seed explorer"):
+    with system_context(reason="fixtures.load"):
         party = Party._base_manager.create(created_by=owner, display_name="Ada")
         handles = [
             Handle._base_manager.create(
@@ -379,7 +379,7 @@ def test_confirmed_senders_consolidate_but_suggestions_do_not():
 
 
 def test_navigator_headers_and_members_page_independently_with_distinct_root_counts():
-    owner = User.objects.create_user(username="explorer-platform-groups")
+    owner = User.objects.create_user(audience="member", username="explorer-platform-groups")
     with system_context(reason="seed parent thread"):
         thread = Thread._base_manager.create(owner=owner, created_by=owner)
     with system_context(reason="seed independently paged groups"):
@@ -411,7 +411,7 @@ def test_navigator_headers_and_members_page_independently_with_distinct_root_cou
 
 
 def test_group_windows_keep_exact_totals_on_empty_and_out_of_range_pages():
-    owner = User.objects.create_user(username="explorer-window-counts")
+    owner = User.objects.create_user(audience="member", username="explorer-window-counts")
     channel = make_integration(owner.username, model=Channel, owner=owner)
     with system_context(reason="seed paged activity"):
         handle = Handle._base_manager.create(created_by=owner, platform="email", value="window@example.com")
@@ -436,7 +436,7 @@ def test_group_windows_keep_exact_totals_on_empty_and_out_of_range_pages():
 
 
 def test_message_group_totals_span_pages_and_conversation_titles_remain_exact():
-    owner = User.objects.create_user(username="explorer-partition-totals")
+    owner = User.objects.create_user(audience="member", username="explorer-partition-totals")
     channel = make_integration(owner.username, model=Channel, owner=owner)
     with system_context(reason="seed disjoint message groups"):
         title = Fragment.objects.upsert(text="A document conversation", created_by_id=owner.pk)
@@ -466,10 +466,10 @@ def test_message_group_totals_span_pages_and_conversation_titles_remain_exact():
 
 
 def test_navigator_name_fallbacks_and_recipient_overlap_keep_exact_totals():
-    owner = User.objects.create_user(username="explorer-name-totals")
-    other = User.objects.create_user(username="explorer-private-name")
+    owner = User.objects.create_user(audience="member", username="explorer-name-totals")
+    other = User.objects.create_user(audience="member", username="explorer-private-name")
     channel = make_integration(owner.username, model=Channel, owner=owner)
-    with system_context(reason="seed readable names and overlapping recipients"):
+    with system_context(reason="fixtures.load"):
         blank = Party._base_manager.create(created_by=owner, display_name="")
         private = Party._base_manager.create(created_by=other, display_name="Hidden party name")
         handles = [
@@ -506,8 +506,8 @@ def test_navigator_name_fallbacks_and_recipient_overlap_keep_exact_totals():
 
 
 def test_accounts_require_readable_account_and_include_channel_readable_messages():
-    owner = User.objects.create_user(username="explorer-account-owner")
-    other = User.objects.create_user(username="explorer-account-other")
+    owner = User.objects.create_user(audience="member", username="explorer-account-owner")
+    other = User.objects.create_user(audience="member", username="explorer-account-other")
     with system_context(reason="seed source account eligibility"):
         accounts = {
             name: make_integration(f"explorer-{name}", model=Channel, owner=owner, created_by=owner)
@@ -532,7 +532,7 @@ def test_accounts_require_readable_account_and_include_channel_readable_messages
 
 
 def test_recency_classifies_latest_identity_activity_and_keeps_older_messages(monkeypatch):
-    owner = User.objects.create_user(username="explorer-recency")
+    owner = User.objects.create_user(audience="member", username="explorer-recency")
     today = datetime(2026, 9, 11, 12, tzinfo=UTC)
     monkeypatch.setattr("angee.messaging.inbox_navigator.timezone.now", lambda: today)
     channel = make_integration(owner.username, model=Channel, owner=owner)
@@ -554,8 +554,8 @@ def test_recency_classifies_latest_identity_activity_and_keeps_older_messages(mo
 
 
 def test_groups_lens_contains_only_readable_group_chats():
-    owner = User.objects.create_user(username="explorer-group-lens")
-    other = User.objects.create_user(username="explorer-private-group")
+    owner = User.objects.create_user(audience="member", username="explorer-group-lens")
+    other = User.objects.create_user(audience="member", username="explorer-private-group")
     with system_context(reason="seed group chat lens"):
         threads = [
             Thread._base_manager.create(created_by=user, modality=modality)
@@ -573,12 +573,12 @@ def test_groups_lens_contains_only_readable_group_chats():
 
 
 def test_related_is_distinct_cross_scope_and_excludes_unreadable_uses():
-    owner = User.objects.create_user(username="explorer-related")
-    other = User.objects.create_user(username="explorer-private")
+    owner = User.objects.create_user(audience="member", username="explorer-related")
+    other = User.objects.create_user(audience="member", username="explorer-private")
     other_channel = make_integration(other.username, model=Channel, owner=other)
     channel = make_integration(owner.username, model=Channel, owner=owner)
     channels = {owner.pk: channel, other.pk: other_channel}
-    with system_context(reason="seed explorer"):
+    with system_context(reason="fixtures.load"):
         fragment = Fragment.objects.upsert(text="shared document text", created_by_id=owner.pk)
         rows = [
             Message._base_manager.create(
@@ -626,12 +626,12 @@ def test_related_is_distinct_cross_scope_and_excludes_unreadable_uses():
 
 
 def test_related_relations_authorize_both_endpoints_and_keep_reply_provenance():
-    owner = User.objects.create_user(username="explorer-relations")
-    other = User.objects.create_user(username="explorer-unreadable-endpoint")
+    owner = User.objects.create_user(audience="member", username="explorer-relations")
+    other = User.objects.create_user(audience="member", username="explorer-unreadable-endpoint")
     Edge = apps.get_model("messaging", "MessageEdge")
     other_channel = make_integration(other.username, model=Channel, owner=other)
     channel = make_integration(owner.username, model=Channel, owner=owner)
-    with system_context(reason="seed message relations"):
+    with system_context(reason="fixtures.load"):
         source = Message._base_manager.create(channel=channel, created_by=owner, status="synced", sent_at=T0)
         reply = Message._base_manager.create(
             channel=channel,
@@ -655,10 +655,10 @@ def test_related_relations_authorize_both_endpoints_and_keep_reply_provenance():
 
 def test_related_participants_list_the_message_sender_then_its_recipients():
     """The pane lists the sender from the message, as the pane token ``sender``, then the recipient rows."""
-    owner = User.objects.create_user(username="explorer-participants")
-    other = User.objects.create_user(username="explorer-participants-hidden")
+    owner = User.objects.create_user(audience="member", username="explorer-participants")
+    other = User.objects.create_user(audience="member", username="explorer-participants-hidden")
     channel = make_integration(owner.username, model=Channel, owner=owner)
-    with system_context(reason="seed message envelopes"):
+    with system_context(reason="fixtures.load"):
         ada, bob = (
             Handle._base_manager.create(created_by=owner, platform="email", value=f"{name}@example.com",
                                         display_name=name.title())
@@ -716,7 +716,7 @@ def test_related_participants_list_the_message_sender_then_its_recipients():
 
 def test_related_handles_rows_carry_no_role_and_keep_their_handles_platform():
     """A Handles row's role is empty: the platform is its handle's own, so ``role`` holds one vocabulary."""
-    owner = User.objects.create_user(username="explorer-handles")
+    owner = User.objects.create_user(audience="member", username="explorer-handles")
     make_integration(owner.username, model=Channel, owner=owner)
     with system_context(reason="seed party handles"):
         party = Party._base_manager.create(created_by=owner, display_name="Ada")
@@ -734,10 +734,10 @@ def test_related_handles_rows_carry_no_role_and_keep_their_handles_platform():
 
 
 def test_unreadable_thread_is_not_exposed_as_a_group():
-    owner = User.objects.create_user(username="explorer-readable")
-    other = User.objects.create_user(username="explorer-hidden-thread")
+    owner = User.objects.create_user(audience="member", username="explorer-readable")
+    other = User.objects.create_user(audience="member", username="explorer-hidden-thread")
     channel = make_integration(owner.username, model=Channel, owner=owner)
-    with system_context(reason="seed explorer"):
+    with system_context(reason="fixtures.load"):
         thread = Thread._base_manager.create(created_by=other)
         message = Message._base_manager.create(
             channel=channel, created_by=owner, thread=thread, status="synced", sent_at=T0
@@ -746,19 +746,20 @@ def test_unreadable_thread_is_not_exposed_as_a_group():
         inbox = Message.objects.all().explorer()
         results = InboxResults(inbox, inbox.messages, InboxResultOptions())
         groups = results.groups("conversation").page()
-        assert groups.rows[0].value == f"message:{message.sqid}"
-        assert results.page(scope=InboxGroupScope(axis="conversation", value=groups.rows[0].value)).count == 1
+        assert not groups.rows
+        assert results.page().count == 0
+        assert not inbox.messages.filter(pk=message.pk).exists()
         with pytest.raises(ValueError, match="Conversation unavailable"):
             results.page(scope=InboxGroupScope(axis="conversation", value=f"thread:{thread.sqid}"))
 
 
 def test_merged_threads_group_under_their_readable_survivor():
-    owner = User.objects.create_user(username="explorer-merged-threads")
-    other = User.objects.create_user(username="explorer-merged-hidden")
+    owner = User.objects.create_user(audience="member", username="explorer-merged-threads")
+    other = User.objects.create_user(audience="member", username="explorer-merged-hidden")
     channel = make_integration(owner.username, model=Channel, owner=owner)
     with system_context(reason="seed merged conversations"):
         survivor = Thread._base_manager.create(created_by=owner, channel=channel, platform="email")
-        # Redirects keep their messages; readable or not, they belong to a readable survivor.
+        # Redirects retain their own audiences; only readable copies enter the group.
         hidden = Thread._base_manager.create(created_by=other, merged_into=survivor)
         visible = Thread._base_manager.create(created_by=owner, channel=channel, merged_into=survivor)
         # A readable redirect whose survivor is unreadable stays its own conversation.
@@ -773,13 +774,13 @@ def test_merged_threads_group_under_their_readable_survivor():
         results = InboxResults(inbox, inbox.messages, InboxResultOptions())
         groups = results.groups("conversation").page()
         assert [(row.value, row.count) for row in groups.rows] == [
-            (f"thread:{stranded.sqid}", 1), (f"thread:{survivor.sqid}", 3),
+            (f"thread:{stranded.sqid}", 1), (f"thread:{survivor.sqid}", 2),
         ]
-        assert groups.message_count == 4
+        assert groups.message_count == 3
         survivor_scope = InboxGroupScope(axis="conversation", value=f"thread:{survivor.sqid}")
-        assert results.page(scope=survivor_scope).count == 3
+        assert results.page(scope=survivor_scope).count == 2
         carried = results.group_page("conversation", leaf_size=5)
-        assert [len(row.rows) for row in carried.rows] == [1, 3]
+        assert [len(row.rows) for row in carried.rows] == [1, 2]
         stranded_scope = InboxGroupScope(axis="conversation", value=f"thread:{stranded.sqid}")
         assert results.page(scope=stranded_scope).count == 1
         # A redirect under a readable survivor is not a conversation key of its own.
@@ -789,9 +790,9 @@ def test_merged_threads_group_under_their_readable_survivor():
 
 
 def test_live_schema_projects_sections_and_independent_message():
-    owner = User.objects.create_user(username="explorer-schema")
+    owner = User.objects.create_user(audience="member", username="explorer-schema")
     channel = make_integration(owner.username, model=Channel, owner=owner)
-    with system_context(reason="seed explorer"):
+    with system_context(reason="fixtures.load"):
         handle = Handle._base_manager.create(created_by=owner, value="sender@example.com", platform="email")
         message = Message._base_manager.create(
             channel=channel,
@@ -841,9 +842,9 @@ def test_live_schema_projects_sections_and_independent_message():
 
 
 def test_day_content_and_navigator_group_pages_carry_their_first_pages():
-    owner = User.objects.create_user(username="explorer-carried-pages")
+    owner = User.objects.create_user(audience="member", username="explorer-carried-pages")
     channel = make_integration(owner.username, model=Channel, owner=owner)
-    with system_context(reason="seed carried group pages"):
+    with system_context(reason="fixtures.load"):
         handle = Handle._base_manager.create(created_by=owner, value="sender@example.com", platform="email")
         fragment = Fragment.objects.upsert(text="shared carried text", created_by_id=owner.pk)
         for index, (platform, sent_at) in enumerate(
@@ -879,14 +880,14 @@ def test_day_content_and_navigator_group_pages_carry_their_first_pages():
 
 
 def test_result_page_loads_each_message_relation_once():
-    owner = User.objects.create_user(username="explorer-page-relations")
+    owner = User.objects.create_user(audience="member", username="explorer-page-relations")
     channel = make_integration(owner.username, model=Channel, owner=owner)
-    with system_context(reason="seed explorer"):
+    with system_context(reason="fixtures.load"):
         handle = Handle._base_manager.create(created_by=owner, value="sender@example.com", platform="email")
         title = Fragment.objects.upsert(text="A conversation", created_by_id=owner.pk)
 
     def seed(count: int, start: int) -> None:
-        with system_context(reason="seed result rows"):
+        with system_context(reason="fixtures.load"):
             for index in range(start, start + count):
                 thread = Thread._base_manager.create(created_by=owner, channel=channel, title=title, platform="email")
                 message = Message._base_manager.create(
@@ -923,7 +924,7 @@ def test_result_page_loads_each_message_relation_once():
 
 
 def test_transcript_anchor_is_bounded_and_can_continue_both_directions():
-    owner = User.objects.create_user(username="explorer-anchor")
+    owner = User.objects.create_user(audience="member", username="explorer-anchor")
     with system_context(reason="seed anchored transcript"):
         thread = Thread._base_manager.create(created_by=owner)
         rows = [
@@ -947,8 +948,8 @@ def test_transcript_anchor_is_bounded_and_can_continue_both_directions():
 
 
 def test_transcript_matches_navigate_without_filtering_full_context():
-    owner = User.objects.create_user(username="explorer-transcript")
-    outsider = User.objects.create_user(username="explorer-transcript-hidden")
+    owner = User.objects.create_user(audience="member", username="explorer-transcript")
+    outsider = User.objects.create_user(audience="member", username="explorer-transcript-hidden")
     outsider_channel = make_integration(outsider.username, model=Channel, owner=outsider)
     with system_context(reason="seed transcript matches"):
         thread = Thread._base_manager.create(created_by=owner, modality="direct")
@@ -985,8 +986,8 @@ def test_transcript_matches_navigate_without_filtering_full_context():
 
 
 def test_navigator_selection_label_is_independent_of_finder_and_read_gated():
-    owner = User.objects.create_user(username="explorer-selection")
-    outsider = User.objects.create_user(username="explorer-selection-hidden")
+    owner = User.objects.create_user(audience="member", username="explorer-selection")
+    outsider = User.objects.create_user(audience="member", username="explorer-selection-hidden")
     with system_context(reason="seed independent selection"):
         handle = Handle._base_manager.create(
             created_by=owner, platform="email", value="ada@example.com", display_name="Ada"
@@ -1002,11 +1003,11 @@ def test_navigator_selection_label_is_independent_of_finder_and_read_gated():
 
 
 def test_fading_is_a_persisted_viewer_relative_fact_not_message_age():
-    owner = User.objects.create_user(username="explorer-fading")
+    owner = User.objects.create_user(audience="member", username="explorer-fading")
     Person = apps.get_model("parties", "Person")
     Tie = apps.get_model("nexus", "Tie")
     channel = make_integration(owner.username, model=Channel, owner=owner)
-    with system_context(reason="seed persisted viewer fading"):
+    with system_context(reason="fixtures.load"):
         viewer = Person._base_manager.create(created_by=owner, user=owner, display_name="Viewer")
         targets = [
             Party._base_manager.create(created_by=owner, display_name=name)
@@ -1037,8 +1038,8 @@ def test_fading_is_a_persisted_viewer_relative_fact_not_message_age():
 
 
 def test_organization_groups_use_current_readable_edges_and_distinct_root_totals():
-    owner = User.objects.create_user(username="explorer-organizations")
-    stranger = User.objects.create_user(username="explorer-private-organization")
+    owner = User.objects.create_user(audience="member", username="explorer-organizations")
+    stranger = User.objects.create_user(audience="member", username="explorer-private-organization")
     Organization = apps.get_model("parties", "Organization")
     Relationship = apps.get_model("parties", "Relationship")
     Kind = apps.get_model("parties", "RelationshipKind")
@@ -1076,7 +1077,7 @@ def test_organization_groups_use_current_readable_edges_and_distinct_root_totals
 
 
 def test_group_chat_buckets_keep_coverage_totals_without_misclassifying_direct_activity():
-    owner = User.objects.create_user(username="explorer-group-direct")
+    owner = User.objects.create_user(audience="member", username="explorer-group-direct")
     channel = make_integration(owner.username, model=Channel, owner=owner)
     with system_context(reason="seed covered group and direct activity"):
         handle = Handle._base_manager.create(created_by=owner, platform="email", value="group@example.com")
@@ -1095,8 +1096,8 @@ def test_group_chat_buckets_keep_coverage_totals_without_misclassifying_direct_a
 
 
 def test_status_feeds_are_explicit_coverage_and_never_named_after_unrelated_authors():
-    owner = User.objects.create_user(username="status-owner")
-    hidden = User.objects.create_user(username="status-hidden")
+    owner = User.objects.create_user(audience="member", username="status-owner")
+    hidden = User.objects.create_user(audience="member", username="status-hidden")
     account = make_integration(owner.username, model=Channel, owner=owner)
     private_account = make_integration(hidden.username, model=Channel, owner=hidden)
     with system_context(reason="seed shared status feed and actual conversation"):

@@ -471,11 +471,11 @@ def test_mcp_bearer_ignores_template_and_unprovisioned_agents(
     assert resolve_actor(bearer) is None
 
 
-def test_agent_mcp_m2m_reconciles_server_read_and_tool_use(db: None) -> None:
-    """Server selection gates catalogue reads; tool selection gates invocation."""
+def test_agent_mcp_m2m_keeps_server_private_and_reconciles_tool_use(db: None) -> None:
+    """Server configuration remains admin-only; tool selection gates invocation."""
 
     owner = User.objects.create_user(username="mcp-rebac-owner", email="mcp-rebac@example.com")
-    with system_context(reason="test.mcp.rebac.seed"):
+    with system_context(reason="fixtures.load"):
         server = MCPServer.objects.create(name="rebac-server", url="http://x/mcp/rebac/")
         tool = MCPTool.objects.create(server=server, name="rebac-tool")
         agent = Agent.objects.create(name="REBAC Agent", owner=owner)
@@ -488,7 +488,7 @@ def test_agent_mcp_m2m_reconciles_server_read_and_tool_use(db: None) -> None:
 
         assert not backend().check_access(subject=subject, action="read", resource=server_ref).allowed
         agent.mcp_servers.add(server)
-        assert backend().check_access(subject=subject, action="read", resource=server_ref).allowed
+        assert not backend().check_access(subject=subject, action="read", resource=server_ref).allowed
         agent.mcp_servers.remove(server)
         assert not backend().check_access(subject=subject, action="read", resource=server_ref).allowed
 

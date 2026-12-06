@@ -55,7 +55,7 @@ from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.refs import RecordRefMixin
 from angee.base.models.trash import TrashMixin, TrashQuerySet
-from angee.base.permissions import actor_user_id, require_save_allowed, scoped_relation_read
+from angee.base.permissions import actor_user_id, candidate_relationships, require_save_allowed, scoped_relation_read
 from angee.base.querysets import row_lock_paths, row_lock_queryset
 from angee.base.signals import send_created_batch
 from angee.knowledge.markdown import MARKDOWN, wikilink_url
@@ -540,12 +540,11 @@ class PageManager[PageT: Page](_PageManagerBase[PageT]):
         when the source says it was written, and the insert keeps it
         (``TimestampMixin.stamp_created_at``); a page made without one stamps
         its insert. The preflight evaluates the schema's
-        ``create = vault->write`` with the relations the new row would carry, so only actors who can write
-        the vault may add pages to it. Without an actor, inside a system
+        create gate using the candidate model's home and lineage. Without an actor, inside a system
         context (an import), the page is system work: no preflight, and no
         author. A parent from another vault is
         refused — the vault is the permission boundary, and a foreign
-        parent would extend ``parent->read``/``parent->write`` across it.
+        parent would extend lineage access across it.
         """
 
         if "copied_from" in fields or "copied_from_id" in fields:
@@ -621,20 +620,6 @@ class PageManager[PageT: Page](_PageManagerBase[PageT]):
         actor = current_actor()
         if actor is None and not is_sudo():
             raise MissingActorError("Creating a knowledge page requires an actor.")
-        relationships = {"vault": (to_subject_ref(vault),)}
-        if parent is not None:
-            relationships["parent"] = (to_subject_ref(parent),)
-        resource_type = model_resource_type(self.model)
-        if actor is not None and (
-            resource_type is None
-            or not check_new(
-                subject=to_subject_ref(actor),
-                action="create",
-                resource_type=resource_type,
-                relationships=relationships,
-            ).allowed
-        ):
-            raise PermissionDenied(f"Denied: {actor} cannot create {resource_type or 'knowledge/page'}")
         kind = fields.pop("kind", self.model.PageKind.NOTE)
         page_model: type[Page] = self.model
         if kind != self.model.PageKind.FOLDER:
@@ -644,9 +629,14 @@ class PageManager[PageT: Page](_PageManagerBase[PageT]):
             fields["kind"] = kind
         if copied_from is not None:
             fields["copied_from"] = copied_from
+        page = page_model(vault=vault, **fields).stamp_created_at(created_at)
+        if actor is not None:
+            candidate = candidate_relationships(page, "create")
+            if candidate is None or not candidate.allows(actor, "create"):
+                raise PermissionDenied(f"Denied: {actor} cannot create {model_resource_type(page_model)}")
         # The create preflight above authorizes this instance. Carry that verdict
         # through native constraint validation as well as persistence.
-        page = page_model(vault=vault, **fields).stamp_created_at(created_at).sudo(reason="knowledge.page.create")
+        page = page.sudo(reason="knowledge.page.create")
         page.full_clean()
         try:
             # A concurrent insert decides the title race. Its savepoint keeps the
@@ -1112,8 +1102,7 @@ class RecordBindingManager[BindingT: RecordBinding](_RecordBindingManagerBase[Bi
     """Own polymorphic knowledge-to-record binding writes and reverse reads.
 
     Bindings are stored at :func:`rebac.generic_target` and written under the
-    actor: ``permissions.zed`` requires both ends, through the target relation
-    the record's app declares, for reads in either direction and for writes.
+    actor: ``permissions.zed`` follows the knowledge owner for reads and writes.
     """
 
     DEFAULT_ROLE = "related"
@@ -1298,6 +1287,7 @@ class RecordBindingManager[BindingT: RecordBinding](_RecordBindingManagerBase[Bi
         """
 
         target = self.model.require_saved(target, "target")
+        self.model.validate_target(target)
         with transaction.atomic():
             reference = generic_target(target)
             with system_context(reason="knowledge.record_binding.lock"):
@@ -1324,7 +1314,7 @@ class RecordBindingManager[BindingT: RecordBinding](_RecordBindingManagerBase[Bi
         vault: models.Model | None = None,
         role: str = DEFAULT_ROLE,
     ) -> int:
-        """Delete one role-keyed binding; its ``delete`` requires write on both ends."""
+        """Delete one role-keyed binding with write on its knowledge owner."""
 
         deleted, _by_model = self.filter(**self._key(target, page=page, vault=vault, role=role)).delete()
         return deleted
@@ -1352,13 +1342,12 @@ class RecordBinding(AuditMixin, RecordRefMixin, HistoryMixin, AngeeDataModel, co
     """Role-keyed edge from a knowledge Page/Vault to any REBAC record.
 
     The target is canonicalized to its topmost REBAC-typed MTI ancestor. The
-    edge grants access to neither side. Its REBAC permissions require both the
-    knowledge row and the target, through the relation the target's app
-    declares; a target type without one has unreadable bindings, including for
-    administrators, and cannot be bound under an actor.
+    edge grants access to neither side. Its permissions follow the knowledge
+    row; references to an unreadable target are redacted.
     """
 
     history_revert_permission = "delete"
+    accepts_any_record_target = True
     merge_policy = MergePolicy.MOVE
     on_target_delete = models.CASCADE
     merge_identity = (("page", "content_type", "object_id", "role"), ("vault", "content_type", "object_id", "role"))

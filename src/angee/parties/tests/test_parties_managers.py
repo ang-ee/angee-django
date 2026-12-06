@@ -14,7 +14,7 @@ from rebac import actor_context, system_context
 
 from angee.base.managers import AngeeManager
 from angee.base.models.trash import ArchiveMixin, ArchiveQuerySet
-from angee.base.testing.tables import model_tables
+from angee.base.testing.tables import model_tables, store_column
 from angee.parties.managers import PartyQuerySet
 
 Handle = apps.get_model("parties", "Handle")
@@ -177,7 +177,8 @@ def test_a_spelling_lands_on_the_exact_row_then_the_live_owner_then_the_oldest_m
         live = Handle.objects.upsert(platform="email", value="Ada@Example.test")
         # A row an earlier rule left unkeyed, of the same address: its own spelling is its own row.
         unkeyed = Handle._base_manager.create(platform="email", value="bo@example.test")
-        Handle._base_manager.filter(pk=unkeyed.pk).update(value="ADA@example.test", spelling_key="")
+        store_column(Handle, unkeyed.pk, "value", "ADA@example.test")
+        store_column(Handle, unkeyed.pk, "spelling_key", "")
         survivor = Handle.objects.upsert(platform="email", value="cy@work.example")
         merged = Handle.objects.upsert(platform="email", value="Cy@Example.test")
         survivor.fold([merged])
@@ -240,11 +241,11 @@ def test_an_account_signing_in_with_a_contacts_address_in_any_letter_case_takes_
     del db
     User = get_user_model()
     with system_context(reason="test sign-in on a contact's address"):
-        typist = User.objects.create_user(username="contact-typist")
+        typist = User.objects.create_user(audience="member", username="contact-typist")
         contact = Party.objects.create(display_name="Ada (contact)", created_by=typist)
         handle = Handle.objects.upsert(platform="email", value="ada@example.com", created_by_id=typist.pk)
         Party.objects.assert_handle(contact, handle, asserted_by=typist)
-        account = User.objects.create_user(username="ada-account", email=signed_in)
+        account = User.objects.create_user(audience="member", username="ada-account", email=signed_in)
         claimed = Handle.objects.claim_control(account, platform="email", value=signed_in, asserted_by=account)
         person = Person.objects.for_user(account)
         claimed.refresh_from_db()
@@ -257,7 +258,7 @@ def owner(db: None) -> Any:
     """Create an ordinary actor after the parties test graph is prepared."""
 
     del db
-    return get_user_model().objects.create_user(username="party-lookup-owner")
+    return get_user_model().objects.create_user(audience="member", username="party-lookup-owner")
 
 
 @pytest.mark.parametrize("name", ["Alex Example", "alex example", "ALEX EXAMPLE", " \tAlex\n  Example\t "])
@@ -333,7 +334,7 @@ def test_named_excludes_merged_display_and_legal_names(owner: Any) -> None:
 def test_named_preserves_filters_and_actor_scope(owner: Any) -> None:
     """Name matching cannot expose another actor's identically named party."""
 
-    other = get_user_model().objects.create_user(username="party-lookup-other")
+    other = get_user_model().objects.create_user(audience="member", username="party-lookup-other")
     with system_context(reason="test scoped party names"):
         visible = Party.objects.create(display_name="Alex Example", created_by=owner)
         hidden = Party.objects.create(display_name="Alex Example", created_by=other)
@@ -343,9 +344,9 @@ def test_named_preserves_filters_and_actor_scope(owner: Any) -> None:
 
 
 def test_named_respects_the_legal_name_owners_read_scope(owner: Any) -> None:
-    """Sharing a parent identity does not expose an unreadable child's legal name."""
+    """The canonical party share includes the organization's public legal name."""
 
-    other = get_user_model().objects.create_user(username="legal-name-owner")
+    other = get_user_model().objects.create_user(audience="member", username="legal-name-owner")
     with system_context(reason="test scoped legal name"):
         organization = Organization.objects.create(
             display_name="Northstar",
@@ -353,16 +354,16 @@ def test_named_respects_the_legal_name_owners_read_scope(owner: Any) -> None:
             created_by=other,
         )
         parent = Party.objects.get(pk=organization.pk)
-        parent.grant_record_access("reader", owner)
+        parent.grant_record_access("viewer", owner)
 
     assert list(Party.objects.with_actor(owner).named("Northstar")) == [parent]
-    assert not Party.objects.with_actor(owner).named("Northstar Studio").exists()
+    assert Party.objects.with_actor(owner).named("Northstar Studio").exists()
 
 
 def test_structural_named_keeps_hidden_legal_name_competitor(owner: Any) -> None:
     """An explicit structural lookup sees both names without widening a reader's lookup."""
 
-    other = get_user_model().objects.create_user(username="hidden-legal-name-owner")
+    other = get_user_model().objects.create_user(audience="member", username="hidden-legal-name-owner")
     with system_context(reason="test competing legal name"):
         visible = Party.objects.create(display_name="Example Studio", created_by=owner)
         hidden = Organization.objects.create(
@@ -455,7 +456,7 @@ def test_confirmed_ignores_unconfirmed_and_unlinked_handles(owner: Any) -> None:
 def test_confirmed_preserves_actor_scope(owner: Any) -> None:
     """A confirmed foreign handle stays hidden from the pinned actor."""
 
-    other = get_user_model().objects.create_user(username="handle-lookup-other")
+    other = get_user_model().objects.create_user(audience="member", username="handle-lookup-other")
     with system_context(reason="test scoped confirmed handle"):
         party = Party.objects.create(display_name="Morgan Example", created_by=other)
         handle = Handle.objects.create(platform="email", value="morgan@example.test", created_by=other)

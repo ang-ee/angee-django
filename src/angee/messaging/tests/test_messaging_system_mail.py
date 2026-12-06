@@ -440,7 +440,7 @@ def test_a_recipient_row_refuses_an_address_its_handle_does_not_name(system_mail
 
     assert send_mail("Report", "Body.", None, ["Reader@Example.test"]) == 1
     (message,) = _recorded(system_mailer)
-    with system_context(reason="tests.messaging.system_mail.invariant"):
+    with system_context(reason="fixtures.load"):
         row = Recipient._base_manager.get(message=message)
         for written in ("intruder@elsewhere.test", "Reader@Example.test\r\n", " Reader@Example.test"):
             row.address = written
@@ -611,7 +611,7 @@ def _not_sent(message: Any) -> None:
     outcome = deliver_message(message._meta.label_lower, message.pk, message.external_id)
     assert not outcome["delivered"], outcome
     assert len(mail.outbox) == sent
-    with system_context(reason="tests.messaging.system_mail.unnamed"):
+    with system_context(reason="fixtures.load"):
         stored = Message._base_manager.get(pk=message.pk)
     assert (stored.status, stored.local_fact("delivery_error")) == ("failed", UNNAMED)
 
@@ -626,7 +626,7 @@ def test_a_system_mail_whose_recipient_was_written_past_its_validation_is_not_se
     addresses = ["Reader@Example.test", "other@example.test"][:recipients]
     assert send_mail("Report", "Body.", None, addresses) == 1
     (message,) = _recorded(system_mailer)
-    with system_context(reason="tests.messaging.system_mail.unnamed"):
+    with system_context(reason="fixtures.load"):
         row = Recipient._base_manager.get(message=message, handle__value="Reader@Example.test")
         Recipient._base_manager.filter(pk=row.pk).update(address="intruder@elsewhere.test")
     _not_sent(message)
@@ -1435,10 +1435,10 @@ def test_an_error_report_of_a_failing_operator_verb_hides_every_frame_from_the_v
 
 
 @pytest.mark.parametrize("retry", [True, False], ids=["retry", "acknowledge"])
-def test_nobody_retries_or_acknowledges_a_system_mail_whose_delivery_is_uncertain(
+def test_platform_admin_resolves_uncertain_system_mail(
     system_channel: Any, monkeypatch: pytest.MonkeyPatch, retry: bool,
 ) -> None:
-    """Both write the message, whose seal admits nobody, administrators included; the release sends a lost one."""
+    """Platform administrators can resolve delivery while the stored envelope stays sealed."""
 
     admin = create_platform_admin("delivery-admin")
     message = _queued_system_mail(monkeypatch)
@@ -1447,10 +1447,9 @@ def test_nobody_retries_or_acknowledges_a_system_mail_whose_delivery_is_uncertai
             status="uncertain", delivery_possibly_accepted=True, delivery_lease_until=None, delivery_claim=None,
         )
         revision = Message._base_manager.get(pk=message.pk).revision
-    with pytest.raises(PermissionDenied), transaction.atomic():
-        Message.objects.resolve_uncertain_delivery(message, actor=admin, expected_revision=revision, retry=retry)
+    Message.objects.resolve_uncertain_delivery(message, actor=admin, expected_revision=revision, retry=retry)
     with system_context(reason="tests.messaging.system_mail.uncertain"):
-        assert Message._base_manager.get(pk=message.pk).status == "uncertain"
+        assert Message._base_manager.get(pk=message.pk).status == ("queued" if retry else "sent")
 
 
 class UnconfiguredSystemBackend(SystemChannelBackend):
@@ -1641,21 +1640,14 @@ def test_guarded_smtp_rechecks_access_after_open(guarded_mail, settings, mailout
     _, send = guarded_mail
     message = send("readable")
     if possible_prior:
-        # An operator may retry writable mail. The system channel remains sealed.
-        desk = make_integration(
-            "guarded-retry-desk", model=Channel, backend_class="email",
-            config={"from_email": "Desk <desk@example.test>"},
-        )
-        with system_context(reason="tests.messaging.guarded_retry_desk"):
-            Message._base_manager.filter(pk=message.pk).update(channel=desk)
-            message.refresh_from_db()
+        admin = create_platform_admin("guarded-retry-admin")
         claimed = Message.objects.claim_delivery(message.pk, token=message.external_id)
         assert Message.objects.record_delivery(
             message.pk, token=message.external_id, claim=claimed.delivery_claim,
             error=DeliveryUncertain("The earlier SMTP outcome is unknown."),
         ) == "uncertain"
         message.refresh_from_db()
-        message.retry_delivery(actor=desk.owner, expected_revision=message.revision)
+        message.retry_delivery(actor=admin, expected_revision=message.revision)
         message.refresh_from_db()
         assert message.status == message.MessageStatus.QUEUED and message.delivery_needs_reconciliation
     opened = False

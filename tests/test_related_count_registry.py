@@ -8,6 +8,7 @@ from angee.decisions.testing.drivers import seed_decision
 from angee.graphql.related_counts import count_related, declared_related_counts
 from angee.iam.testing import create_user
 from angee.knowledge.testing import vault_for
+from angee.provenance.testing.fixtures import captured_changeset as captured_changeset
 
 Backend = apps.get_model("storage", "Backend")
 Drive = apps.get_model("storage", "Drive")
@@ -25,7 +26,7 @@ def test_every_declared_count_agrees_with_the_rows_its_group_lists():
     declaration fails until it is exercised.
     """
 
-    owner = create_user("agreement-owner")
+    owner = create_user("agreement-owner", audience="member")
     vault = vault_for(owner)
     with actor_context(owner):
         page = Page.objects.create_in(vault, title="Agreement")

@@ -160,7 +160,7 @@ def cycle(celery_execution, register_step, monkeypatch):
             actor=administrator,
             subject_model=subject._meta.label,
         )
-        workflow.grant_record_access("starter", subject.owner)
+        workflow.grant_record_access("commenter", subject.owner)
         return WorkflowRun.objects.start(workflow, actor=subject.owner, subject=subject, input=value)
 
     return SimpleNamespace(
@@ -185,14 +185,15 @@ def step_row(run):
 def wake(run):
     """Move only time forward; wakeup and dispatch remain engine-owned."""
     with system_context(reason="test bridge coverage deadline"):
-        StepRun.objects.filter(run=run, status="waiting", waiting_kind="time").update(
-            wake_at=Now() - timedelta(seconds=1),
-        )
+        with system_context(reason="fixtures.load"):
+            StepRun.objects.filter(run=run, status="waiting", waiting_kind="time").update(
+                wake_at=Now() - timedelta(seconds=1),
+            )
     assert runner.wake() == 1
 
 
 def conflict(cycle, stream, offset):
-    with system_context(reason="test retained sync conflict"):
+    with system_context(reason='fixtures.load'):
         link = RecordLink.objects.observe(stream, f"{stream.partition}:{offset}")
         return link.record_failure(
             kind=SyncFailureKind.CONFLICT, code=f"conflict_{offset}", source_hash=f"source-{offset}"
@@ -370,7 +371,8 @@ def test_lost_lease_resumes_after_the_committed_cursor(cycle, monkeypatch):
     assert SyncStream.objects.current_for_bridge(cycle.bridge, "records").get().cursor == {"offset": 1}
     assert step_row(run).state == {}
     with system_context(reason="test lost stream worker lease"):
-        StepRun.objects.filter(pk=row.pk).update(deadline_at=Now() - timedelta(seconds=1))
+        with system_context(reason="fixtures.load"):
+            StepRun.objects.filter(pk=row.pk).update(deadline_at=Now() - timedelta(seconds=1))
     assert runner.reap() == 1
     wake(run)
 
@@ -529,7 +531,7 @@ def test_rescan_rotates_bounded_identity_reads_before_waiting(cycle):
     for partition in cycle.transport.partitions:
         stream = open_stream(cycle.bridge, "records", partition, cycle.adapter)
         advance_stream(stream, cycle.adapter)
-        with system_context(reason="test due sync identities"):
+        with system_context(reason='fixtures.load'):
             for offset in range(2):
                 failure_state(
                     RecordLink.objects.get(stream=stream, external_key=f"{partition}:{offset}").record_failure(
@@ -575,7 +577,7 @@ def test_rescan_completes_requested_baseline_one_page_per_attempt(cycle, fallbac
     advance_stream(stream, cycle.adapter)
     if fallback:
         cycle.transport.identity_reads = False
-        with system_context(reason="test rescan baseline fallback"):
+        with system_context(reason='fixtures.load'):
             failure_state(
                 RecordLink.objects.get(stream=stream, external_key=":0").record_failure(
                     kind=SyncFailureKind.SEMANTIC, code="retry_baseline", source_hash="source-0"
@@ -592,7 +594,9 @@ def test_rescan_completes_requested_baseline_one_page_per_attempt(cycle, fallbac
     assert replacement.cursor == ({} if fallback else {"offset": 1})
     assert runner.execute(step_row(run).pk)
     replacement.refresh_from_db()
-    assert replacement.cursor == {"offset": 1 if fallback else 2}
+    assert replacement.cursor == {"offset": 1 if fallback else 2}, list(
+        StepAttempt.system_queryset().filter(step_run__run=run).values_list("error", flat=True)
+    )
     assert replacement.phase == (StreamPhase.BASELINE if fallback else StreamPhase.DELTA)
 
     run_until(run)
@@ -621,7 +625,7 @@ def test_rescan_leaves_conflicts_to_review_without_applying_them(cycle):
 def test_rescan_finishes_when_the_remaining_failures_back_off_past_its_interval(cycle):
     stream = open_stream(cycle.bridge, "records", "", cycle.adapter)
     advance_stream(stream, cycle.adapter)
-    with system_context(reason="test a permanent refusal"):
+    with system_context(reason='fixtures.load'):
         failure = failure_state(
             RecordLink.objects.get(stream=stream, external_key=":0").record_failure(
                 kind=SyncFailureKind.SEMANTIC, code="invalid_vat", source_hash="source-0"
@@ -654,6 +658,8 @@ def test_conflicts_share_one_multiple_decision_and_retry_with_its_answer(cycle):
     assert len(SyncStream.objects.with_actor(cycle.bridge.owner).get(pk=stream.pk).sync_failures(open_only=True)) == 2
     for failure in conflicts:
         failure.resolve_conflict(keep=ConflictKeep.REMOTE)
+    with system_context(reason="fixtures.load"):
+        row.run.version.workflow.system_grant_record_access("editor", cycle.bridge.owner)
     StepRun.objects.retry_step(row, actor=cycle.bridge.owner)
     run_until(run)
     assert run.status == "succeeded" and run.output["failure_ids"] == []

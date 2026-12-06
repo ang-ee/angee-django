@@ -3307,12 +3307,10 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         ]
 
     def batch_mergeable(self, actor: Any, ids: Iterable[Any]) -> set[Any]:
-        """The parties among ``ids`` that ``actor`` may merge in a batch: an active person who may merge them away.
+        """Return parties a person may manage and confirm as the same identity."""
 
-        The party's ``batch_merge`` permission (``merge_away & person->active_member``),
-        so a service or agent account may merge none, and a contact manager, who
-        writes every party but merges none away, is offered none.
-        """
+        if StatementSourceMixin.source_kind_for(actor) != SourceKind.PERSON:
+            return set()
 
         # Read on the party, the owner of the permission, whichever model's manager the caller used.
         parties = apps.get_model("parties", "Party")._default_manager
@@ -3471,7 +3469,7 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         if any(pk not in readable for pk in ids):
             return "A record is gone or you may not read it."
         if any(readable[pk].pk not in permitted for pk in ids):
-            return "Only an active person who may change every one of these records merges them in a batch."
+            return "Only a person managing every record may merge them in a batch."
         return ""
 
     def _confirmed_sets(
@@ -4371,18 +4369,15 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
     ) -> str | None:
         """Return why ``link``'s directory may not bind its contact ``parsed`` to the existing ``person``, or ``None``.
 
-        Adopting a person is an access change: the directory becomes one of their
-        statement sources and its contact readers read them. Every limit must hold,
+        Adopting a person makes the directory one of their statement sources.
+        Every limit must hold,
         each read from rows loaded here under the contact
         locks the caller holds, never from the objects passed in: the link's
         stream is pull-only; the person is live (neither trashed nor merged away)
         and no account's own; no address the contact carries is a person
         account's sign-in address in any spelling or alias (``lookup.sign_in``), whichever
         address found the person and whether or not the account has a person;
-        the directory's owner holds ``adopt`` on them (their owner, an editor of their party or a
-        stored member of the contact manager or admin role: no platform-admin arm, so a platform
-        admin adopts only once a deployment grants the platform admins' set onto one of those
-        roles, after which every directory adopts), checked for that user though sync runs as system
+        the directory's owner holds ``manage`` on them, checked for that user though sync runs as system
         work; no other contact of the directory names them, a tombstoned one
         included, since its statements are keyed by integration, not by link
         (the links of the records ``replaces`` folded into this one are this

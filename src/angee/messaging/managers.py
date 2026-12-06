@@ -3407,8 +3407,9 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
             else:
                 assert channel is not None
                 channel = apps.get_model("messaging", "Channel").objects.with_actor(actor).filter(pk=channel.pk).first()
-                if channel is None or not channel.has_access(channel.reply_permission):
+                if channel is None:
                     raise PermissionDenied("Sending a message requires reply on its channel.")
+                channel.require_reply(actor)
                 if record is not None:
                     record.require_post(actor=actor)
             files = tuple(attachments)
@@ -4344,6 +4345,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                 raise error
             row.require_access("write", actor=actor)
             with system_context(reason="messaging.delivery.acknowledge"):
+                row.sudo(reason="messaging.delivery.acknowledge")
                 row.acknowledged_by_id = actor_user_id(to_subject_ref(actor))
                 if retry:
                     if row.is_trashed:

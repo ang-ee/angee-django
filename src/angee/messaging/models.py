@@ -212,6 +212,13 @@ class Channel(Bridge, inherits="integrate.Integration"):
 
         return self.get_backend_class_impl().system_only
 
+    def require_reply(self, actor: Any) -> None:
+        """Admit a person's send through the channel grant and its backend's state guard."""
+
+        if self.system_only:
+            raise PermissionDenied("System-only channels accept mail only from their system writer.")
+        self.require_access(self.reply_permission, actor=actor)
+
     def can_reconcile_delivery(self) -> bool:
         """Read the concrete capability's backend declaration without opening it."""
 
@@ -391,6 +398,21 @@ class Channel(Bridge, inherits="integrate.Integration"):
         if self.subscription_state.get("desired") == self.LiveState.LIVE:
             return None
         return super()._next_sync_at(now=now)
+
+
+class IntegrationMessagingAccess(Composable, extends="integrate.Integration"):
+    """Keep a system channel's parent integration ownerless and unshared."""
+
+    class Meta:
+        abstract = True
+
+    def validate_record_access_subject(self, relation: str, subject: models.Model | SubjectRef) -> None:
+        """Check the channel while the integration holds its concrete capability lock."""
+
+        super().validate_record_access_subject(relation, subject)
+        channel = apps.get_model("messaging", "Channel").system_queryset().filter(pk=self.pk).first()
+        if channel is not None and channel.system_only:
+            raise PermissionDenied("System channels cannot have an owner or shares.")
 
 
 class ChatterHistory(ModelHistory):
@@ -781,6 +803,23 @@ class Thread(
             self._reader_subject(user=user, user_id=user_id),
             origin="messaging.thread.grant_reader",
         )
+
+    def validate_record_access_target(self) -> None:
+        """Chatter is shared through its home; system conversations cannot be shared."""
+
+        super().validate_record_access_target()
+        if self.home_object_id is not None and not self.has_channel_home():
+            raise PermissionDenied("Share the chatter's owning record instead of its thread.")
+        if self.channel_id is not None:
+            channel = apps.get_model("messaging", "Channel").system_queryset().get(pk=self.channel_id)
+            if channel.system_only:
+                raise PermissionDenied("System conversations cannot be shared.")
+
+    def validate_record_access_subject(self, relation: str, subject: models.Model | SubjectRef) -> None:
+        """Recheck the thread seal under the grant owner's target lock."""
+
+        super().validate_record_access_subject(relation, subject)
+        self.validate_record_access_target()
 
     def revoke_reader(self, *, user: models.Model | None = None, user_id: Any = None) -> None:
         """Revoke an existing user's direct ``viewer`` access (mirror of :meth:`grant_reader`)."""
@@ -1286,13 +1325,15 @@ class Message(
     text survives as immutable content-addressed fragments — no per-save history
     table doubling the hot write path.
 
-    Moderation is trash (:class:`~angee.base.models.trash.TrashMixin`): a trashed
-    message is withheld from every reader but channel managers and admins, and
-    record chatter leaves it out of every read but its moderators' removed list.
+    Moderation is trash (:class:`~angee.base.models.trash.TrashMixin`). Active
+    inbox and chatter views omit it; row read authority stays with the root.
+    The moderator's removed list exposes the retained moderation state.
 
     A handle merge keeps a message on the handle it was sent from; readers
     resolve ``sender`` through the handle's merge redirect.
     """
+
+    tag_root_field = "root"
 
     merge_policies: ClassVar[Mapping[str, Any]] = {"sender": MergePolicy.KEEP}
 
@@ -1451,6 +1492,17 @@ class Message(
                 and field.attname != "original_author_id"
             }
         super().save(*args, **kwargs)
+
+    def validate_persistence(
+        self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
+    ) -> None:
+        """Personal writers cannot create or edit system mail, even with policy write."""
+
+        super().validate_persistence(previous, fields=fields, reason=reason)
+        if reason is None and self.channel_id is not None:
+            channel = apps.get_model("messaging", "Channel").system_queryset().get(pk=self.channel_id)
+            if channel.system_only:
+                raise PermissionDenied("System mail is written only by its system writer.")
 
     def _record_original_author(self, author_id: Any) -> None:
         """Stamp completed native content inside the transaction that created it."""
@@ -1807,8 +1859,9 @@ class Message(
         if self.pk is None or self.channel_id is None or not self.with_actor(actor).has_access("read"):
             raise PermissionDenied("Answering a message requires reading it and reply on its channel.")
         channel = apps.get_model("messaging", "Channel").objects.with_actor(actor).filter(pk=self.channel_id).first()
-        if channel is None or not channel.has_access(channel.reply_permission):
+        if channel is None:
             raise PermissionDenied("Answering a message requires reading it and reply on its channel.")
+        channel.require_reply(actor)
         return cast(Channel, channel)
 
     def reply_envelope(self, *, actor: Any = None, channel: Channel | None = None) -> ReplyEnvelope:

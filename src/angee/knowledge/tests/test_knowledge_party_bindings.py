@@ -2,9 +2,8 @@
 
 from __future__ import annotations
 
-import pytest
 from django.apps import apps
-from rebac import PermissionDenied, actor_context, system_context
+from rebac import actor_context, system_context
 
 from angee.base.testing.permissions import grant_test_relation as _grant
 from angee.graphql.testing.schemas import addon_schema
@@ -19,8 +18,8 @@ Person = apps.get_model("parties", "Person")
 RecordBinding = apps.get_model("knowledge", "RecordBinding")
 
 
-def test_a_person_carries_page_bindings_read_and_written_through_both_ends(db: None) -> None:
-    """The binding reads with read on the page and the party, and is written with write on both."""
+def test_a_persons_page_bindings_follow_the_knowledge_end(db: None) -> None:
+    """The binding follows the page, without granting access to its referenced party."""
 
     owner, reader, page_reader = create_user("party-pages-owner"), create_user("party-pages-reader"), create_user(
         "party-pages-page-reader"
@@ -37,16 +36,17 @@ def test_a_person_carries_page_bindings_read_and_written_through_both_ends(db: N
 
     for user in (reader, page_reader):
         _grant(vault, "viewer", user)
-    _grant(party, "reader", reader)
+    _grant(party, "viewer", reader)
     with actor_context(reader):
         assert list(RecordBinding.objects.pages_for_record(person)) == [binding]
     with actor_context(page_reader):
-        assert list(RecordBinding.objects.pages_for_record(person)) == []
+        assert list(RecordBinding.objects.pages_for_record(person)) == [binding]
 
-    # Writing the page and reading the person binds nothing: the party's write is the other end.
+    # The knowledge writer can bind the page without authority over the referenced party.
     _grant(vault, "editor", reader)
-    with actor_context(reader), pytest.raises(PermissionDenied):
-        RecordBinding.objects.upsert(page=page, target=person, role="reference")
+    with actor_context(reader):
+        reference = RecordBinding.objects.upsert(page=page, target=person, role="reference")
+        assert reference.page_id == page.pk
 
 
 def test_a_merge_moves_each_persons_bindings_to_the_survivor_and_loses_none(db: None) -> None:

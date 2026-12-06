@@ -757,7 +757,7 @@ class AgentSessionQuery:
         return AgentHomeTarget(
             agent_id=PublicID(str(agent.sqid)), agent_name=agent.name,
             can_chat=can_chat, can_configure=agent.has_access("write"),
-            can_configure_tools=agent.has_access('manage'),
+            can_configure_tools=agent.has_access("write__mcp_tools"),
         )
 
     @strawberry.field
@@ -831,7 +831,7 @@ class AgentChatPermission(BasePermission):
     error_extensions = {"code": "PERMISSION_DENIED"}
 
     def has_permission(self, source: Any, info: strawberry.Info, **kwargs: Any) -> bool:
-        agent = authorized_permission_target(info, Agent, kwargs["id"], 'comment')
+        agent = Agent.objects.for_chat_connection(session_user(info), kwargs["id"])
         return agent.runtime_backend.allows_chat_for(session_user(info))
 
 
@@ -872,7 +872,7 @@ class AgentActionMutation:
     ) -> ActionResult:
         """Create an independently owned draft and return its public ID."""
 
-        template = authorized_permission_target(info, Agent, id, 'read')
+        template = authorized_permission_target(info, Agent, id, "comment")
         agent = Agent.objects.create_from_template(template, idempotency_key=idempotency_key, name=name)
         return ActionResult(ok=True, message="Created the agent.", id=strawberry.ID(str(agent.sqid)))
 
@@ -917,7 +917,7 @@ class AgentActionMutation:
     def agent_chat_endpoint(self, info: strawberry.Info, id: PublicID) -> AgentChatEndpoint:
         """Format the endpoint selected by the agent's runtime."""
 
-        agent = authorized_permission_target(info, Agent, id, 'comment')
+        agent = Agent.objects.for_chat_connection(session_user(info), id)
         endpoint = agent.runtime_backend.chat_endpoint(agent, get_request(info))
         if (bootstrap := endpoint.get("session_bootstrap")) is not None:
             session_id = bootstrap["session_id"]
@@ -939,7 +939,7 @@ class AgentActionMutation:
         renders the retained turn context through the same ``agents.context`` owner.
         """
 
-        agent = authorized_permission_target(info, Agent, id, 'comment')
+        agent = Agent.objects.for_chat_connection(session_user(info), id)
         return render_view_context(agent, view if isinstance(view, dict) else {})
 
     @strawberry.mutation(permission_classes=_ADMIN_PERMISSION_CLASSES)

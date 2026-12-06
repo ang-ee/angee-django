@@ -6,7 +6,7 @@ import pytest
 from django.apps import apps
 from django.core.exceptions import PermissionDenied, ValidationError
 from pydantic import BaseModel
-from rebac import actor_context
+from rebac import actor_context, system_context
 
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema
@@ -169,15 +169,16 @@ def test_reprocess_from_a_step_needs_a_terminal_run_and_a_step_that_ran(executio
 
 def test_reprocess_from_a_step_requires_run_write_and_workflow_start(execution):
     admin, _sent = execution
-    operator = create_user("reprocess-step-operator")
+    operator = create_user("reprocess-step-operator", audience="member")
     workflow = load_workflow(FORK, key="fork-operator", actor=admin)
     run = run_until(start_run(workflow, actor=admin))
     left = rows(run)["left"]
     assert not left.can_reprocess_from(operator)
     with pytest.raises(PermissionDenied, match="write"):
         WorkflowRun.objects.reprocess(run, actor=operator, from_node="left")
-    run.with_actor(admin).grant_record_access("operator", operator)
-    workflow.with_actor(admin).grant_record_access("starter", operator)
+    with system_context(reason="fixtures.load"):
+        run.version.workflow.system_grant_record_access("editor", operator)
+    workflow.with_actor(admin).grant_record_access("commenter", operator)
     assert left.can_reprocess_from(operator)
     with actor_context(operator):
         replacement = WorkflowRun.objects.reprocess(run.with_actor(operator), from_node="left")
@@ -186,12 +187,17 @@ def test_reprocess_from_a_step_requires_run_write_and_workflow_start(execution):
 
 def test_reprocess_from_step_action_returns_the_replacement(execution):
     admin, _sent = execution
-    operator, reader = create_user("step-action-operator"), create_user("step-action-reader")
+    operator, reader = (
+        create_user("step-action-operator", audience="member"),
+        create_user("step-action-reader", audience="member"),
+    )
     workflow = load_workflow(FORK, key="fork-action", actor=admin)
-    workflow.with_actor(admin).grant_record_access("starter", operator)
+    workflow.with_actor(admin).grant_record_access("commenter", operator)
     run = run_until(start_run(workflow, actor=admin))
-    run.with_actor(admin).grant_record_access("operator", operator)
-    run.with_actor(admin).grant_record_access("reader", reader)
+    with system_context(reason="fixtures.load"):
+        run.version.workflow.system_grant_record_access("editor", operator)
+    with system_context(reason="fixtures.load"):
+        run.version.workflow.system_grant_record_access('viewer', reader)
     schema = addon_schema(workflow_schema.schemas, "console")
     left = rows(run)["left"]
     mutation = "mutation($id: ID!) { reprocess_workflow_run_from_step(id: $id) { ok id } }"

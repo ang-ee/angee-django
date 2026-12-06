@@ -118,7 +118,7 @@ def test_a_reader_who_may_not_merge_is_refused_before_any_lock() -> None:
             people.append(person)
         write_relationships([
             RelationshipTuple(
-                resource=to_object_ref(Party._base_manager.get(pk=person.pk)), relation="reader",
+                resource=to_object_ref(Party._base_manager.get(pk=person.pk)), relation="viewer",
                 subject=to_subject_ref(reader),
             )
             for person in people

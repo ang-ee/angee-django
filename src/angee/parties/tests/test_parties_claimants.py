@@ -246,7 +246,7 @@ def test_nobody_elses_person_is_taken_whoever_is_linked_to_the_address(owner: An
 
     with system_context(reason="tests.parties.claimants"):
         if linked == "account":
-            account = get_user_model().objects.create_user(username="ada-account", email=ADDRESS)
+            account = get_user_model().objects.create_user(audience="member", username="ada-account", email=ADDRESS)
             known = Party.objects.for_user(account)
         elif linked == "organization":
             known = Organization.objects.create(display_name="Example School", created_by=owner)

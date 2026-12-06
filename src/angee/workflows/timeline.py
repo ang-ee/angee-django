@@ -35,7 +35,8 @@ def waits_prefetch(actor: Any) -> models.Prefetch:
     actor may not read comes back as ``None``, and its line then names nobody.
     """
 
-    questions = apps.get_model("decisions", "Decision").objects.with_actor(actor).prefetch_related("assignees")
+    decision = apps.get_model("decisions", "Decision")
+    questions = decision.objects.with_actor(actor).prefetch_related(*decision.assignee_scopes())
     waiting = apps.get_model("workflows", "StepRun").system_queryset().filter(
         status=StepRunStatus.WAITING,
     ).defer("output", "state", "notes").order_by("rank", "map_index").prefetch_related(
@@ -75,7 +76,7 @@ def run_summary(run: Any) -> str:
     names = ""
     if kind == WaitingKind.DECISION:
         people = dict.fromkeys(
-            actor_label(user) for row in held if row.decision is not None for user in row.decision.assignees.all()
+            actor_label(user) for row in held if row.decision is not None for user in row.decision.assigned_people.all()
         )
         names = ", ".join(name for name in people if name)
     waiting = {

@@ -1315,6 +1315,16 @@ def _relation_group_key_encoders(
     return encoders
 
 
+@dataclass
+class _FilterKeys:
+    in_: models.QuerySet[Any]
+
+
+@dataclass
+class _FilterMembership:
+    pk: _FilterKeys
+
+
 class _FilterInputExtension(FieldExtension):
     """Bridge input donors and safe SQL aliases to Hasura's dataclass visitor.
 
@@ -1323,9 +1333,15 @@ class _FilterInputExtension(FieldExtension):
     Public inputs retain their native names; only the runtime visitor keys move.
     """
 
-    def __init__(self, base: type, donor: type | None, aliases: Mapping[str, str]) -> None:
+    def __init__(
+        self, base: type, donor: type | None, aliases: Mapping[str, str],
+        *, predicates: Mapping[str, Callable[[Any], models.Q]] | None = None,
+        model: type[models.Model] | None = None,
+    ) -> None:
         self.base = base
         self.aliases = aliases
+        self.predicates = predicates or {}
+        self.model = model
         self.combined = (
             base
             if donor is None
@@ -1360,12 +1376,26 @@ class _FilterInputExtension(FieldExtension):
 
     def _value(self, value: Any) -> Any:
         if isinstance(value, self.base):
-            return self.mapped(
-                **{
-                    self.aliases.get(field.name, field.name): self._value(getattr(value, field.name, strawberry.UNSET))
-                    for field in dataclasses.fields(self.combined)
-                }
-            )
+            fields = {
+                self.aliases.get(field.name, field.name): self._value(getattr(value, field.name, strawberry.UNSET))
+                for field in dataclasses.fields(self.combined)
+            }
+            for name, predicate in self.predicates.items():
+                comparison = fields.get(name, strawberry.UNSET)
+                if comparison is None or comparison is strawberry.UNSET:
+                    continue
+                assert self.model is not None
+                # Native Hasura still walks every Boolean/operator expression.
+                # A model-owned predicate becomes structural key membership;
+                # the outer queryset retains its actor and optimizer scope.
+                keys = self.model._base_manager.filter(predicate(comparison)).order_by().values("pk")
+                fields[name] = strawberry.UNSET
+                conjunction = fields.get("and_")
+                fields["and_"] = [
+                    *(conjunction if isinstance(conjunction, list) else []),
+                    _FilterMembership(_FilterKeys(keys)),
+                ]
+            return self.mapped(**fields)
         if isinstance(value, list):
             return [self._value(item) for item in value]
         return value
@@ -1724,6 +1754,7 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
     name: str | None = None,
     filterable: Sequence[str],
     filter_expressions: Mapping[str, BaseExpression | Callable[[models.QuerySet[Any]], BaseExpression]] | None = None,
+    filter_predicates: Mapping[str, Callable[[Any], models.Q]] | None = None,
     record_ref_filters: tuple[str, str] | None = None,
     record_ref_requires_read: bool = False,
     sortable: Sequence[str],
@@ -1767,6 +1798,12 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
     An ``AngeeHasuraWriteBackend`` declares relation identities once through
     ``public_id_fields``. Those fields supply the native input/filter decoders;
     explicit ``field_id_decode`` entries override their scalar conversion.
+
+    ``filter_predicates`` routes a declared field's native comparison input to
+    its model-owned predicate, as structural primary-key membership. Providers
+    compose Hasura's ``comparison_to_q`` and own operand decoding. Nested Boolean
+    operators, aggregates and stored filters use the same native input visitor;
+    the outer resource's read scope remains authoritative.
 
     An update input always carries the model's create-only implementation selectors
     (:func:`_with_create_only_selectors`); the model's save refuses a change to one except
@@ -2173,6 +2210,7 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
             if graphql_field.python_name in wire_names:
                 graphql_field.graphql_name = wire_names[graphql_field.python_name]
     adapter = None
+    donor = None
     non_null_filter_fields: tuple[str, ...] = ()
     if expressions:
         assert resource.filter_type is not None
@@ -2204,7 +2242,12 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
         )
         donor = strawberry.input(donor, name=filter_name, extend=True)
         resource.types.append(donor)
-        adapter = _FilterInputExtension(resource.filter_type, donor, {})
+    if filter_predicates:
+        if unknown := filter_predicates.keys() - set(model_filters):
+            raise ImproperlyConfigured(f"Filter predicates must name declared model filters: {sorted(unknown)}.")
+    if expressions or filter_predicates:
+        assert resource.filter_type is not None
+        adapter = _FilterInputExtension(resource.filter_type, donor, {}, predicates=filter_predicates, model=model)
         for graphql_field in get_object_definition(resource.query, strict=True).fields:
             if any(argument.python_name == "where" for argument in graphql_field.arguments):
                 graphql_field.extensions.insert(0, adapter)

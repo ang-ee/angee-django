@@ -1554,7 +1554,7 @@ class AgentManager[AgentT: Agent](AngeeHistoryManager[AgentT]):
         with actor_context(to_subject_ref(actor)), changeset(fresh=True), transaction.atomic():
             locked = self.model.system_queryset().lock_if_supported(no_key=True).get(pk=template.pk)
             # Admission must not bind the caller to the template's curated relation reads.
-            copy(locked).require_access('read', actor)
+            copy(locked).require_access("comment", actor)
             if not locked.is_template:
                 raise ValidationError("Select an agent template.")
             instance_name = locked.name if name is None else name.strip()
@@ -1591,6 +1591,18 @@ class AgentManager[AgentT: Agent](AngeeHistoryManager[AgentT]):
             require_changeset().record_created(instance)
             instance.with_actor(actor)
             return instance
+
+    def for_chat_connection(self, user: Any, public_id: str) -> AgentT:
+        """Admit an active caller or a reader reconnecting to an existing session."""
+
+        if is_authenticated(user) and user.is_active:
+            agent = self.system_context(reason="agents.chat.connection").from_public_id(public_id)
+            if agent is not None and (
+                agent.with_actor(user).has_access("comment")
+                or agent.sessions.with_actor(user).exists()
+            ):
+                return agent.with_actor(user)
+        raise PermissionDenied("The agent conversation is unavailable.")
 
     def home_for_user(self, user: Any) -> AgentT | None:
         """Return the installed home assistant only to its callers or editors.

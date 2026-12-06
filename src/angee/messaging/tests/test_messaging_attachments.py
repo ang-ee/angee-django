@@ -108,7 +108,7 @@ def test_attached_files_preserve_actor_scope_even_with_prefetched_parts(channel:
 
     with system_context(reason="test messaging attachment admission setup"):
         _storage_drive(tmp_path, owner=channel.owner)
-        outsider = get_user_model().objects.create_user(username="attachment-outsider")
+        outsider = get_user_model().objects.create_user(audience="member", username="attachment-outsider")
     parsed = replace(_parsed("attachment-admission"), body=ParsedPart(
         type="text/plain", disposition="attachment", name="note.txt", content=b"Attached note",
     ))
@@ -178,7 +178,7 @@ def test_attached_files_never_follow_foreign_parents_or_repeat_cycles(channel: A
         replace(_parsed("attachment-local"), body=ParsedPart(type="multipart/mixed", children=(attached, attached))),
         replace(_parsed("attachment-foreign"), body=ParsedPart(type="multipart/report", children=(attached,))),
     ], channel=channel) == 2
-    with system_context(reason="test messaging malformed attachment edges"):
+    with system_context(reason="fixtures.load"):
         message = Message._base_manager.get(external_id="attachment-local")
         files = list(Part._base_manager.filter(message=message, file__isnull=False))
         foreign = Part._base_manager.get(message__external_id="attachment-foreign", type="multipart/report")
@@ -208,7 +208,7 @@ def test_attached_files_queryset_classifies_lazily(channel: Any, tmp_path: Path)
     with CaptureQueriesContext(connection) as queries:
         selected = scope.attached_files()
     assert not any(Part._meta.db_table in entry["sql"] for entry in queries)
-    with system_context(reason="test messaging attachment snapshot new uses"):
+    with system_context(reason="fixtures.load"):
         added = Part.objects.create(message=message, file_id=original.file_id, disposition="attachment")
         Part.objects.create(message=message, file_id=original.file_id, disposition="attachment", role="signature")
     assert set(selected.values_list("pk", flat=True)) == {original.pk, added.pk}

@@ -21,7 +21,7 @@ def import_owner(db: None) -> Any:
     del db
     with system_context(reason="test.messaging.channel.import.owner"):
         Vendor.objects.create(slug="manual", display_name="Manual")
-        return get_user_model().objects.create_user(username="channel-import-owner")
+        return get_user_model().objects.create_user(audience="member", username="channel-import-owner")
 
 
 def test_named_import_reuses_the_owners_channel_by_name_and_backend(import_owner: Any) -> None:
@@ -69,7 +69,7 @@ def test_an_import_target_read_for_an_actor_is_refused_as_missing_when_they_cann
 
     with system_context(reason="test.messaging.channel.import.scoped"):
         channel = Channel.objects.create_disconnected(import_owner, name="Archive", backend_class="manual")
-        outsider = get_user_model().objects.create_user(username="channel-import-outsider")
+        outsider = get_user_model().objects.create_user(audience="member", username="channel-import-outsider")
 
     found = Channel.objects.require_backend_target(channel.sqid, backend_class="manual", actor=import_owner)
     assert found.pk == channel.pk

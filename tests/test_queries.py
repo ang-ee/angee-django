@@ -13,6 +13,8 @@ from angee.base.testing.queries import is_rebac_revision_read, statement_body, s
     "",
     'WITH RECURSIVE ids AS (SELECT "other"."id" FROM "other") ',
     'WITH ids AS (SELECT \'literal ) SELECT\'), nested AS (SELECT * FROM ids) ',
+    r"WITH ids AS (SELECT 1 WHERE 'path' LIKE 'p%' ESCAPE '\') ",
+    r"WITH ids AS (SELECT E'it\'s ( SELECT') ",
     '/* SELECT ) */ WITH "ids)SELECT" AS (SELECT \'it\'\'s (\' /* ) */) -- SELECT (\n',
 ])
 @pytest.mark.parametrize("body", [

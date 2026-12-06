@@ -15,7 +15,7 @@ from django.db import IntegrityError, connection, transaction
 from django.db.models.deletion import Collector
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext
-from rebac import PermissionDenied, SubjectRef, actor_context, system_context
+from rebac import PermissionDenied, actor_context, system_context
 from rebac.models import PermissionAuditEvent
 from rebac.testing import assert_decisions
 
@@ -58,7 +58,7 @@ def _row(
     """Create one row as named system work, filled as its kind requires."""
 
     fields = {"name": f"{kind} {key} {language}", **_KIND_VALUES[kind], **values}
-    with system_context(reason="tests.messaging_templates.setup"):
+    with system_context(reason="fixtures.load"):
         return MessageTemplate.objects.create(kind=kind, key=key, language=language, is_baseline=baseline, **fields)
 
 
@@ -310,7 +310,7 @@ def test_the_policy_decides_every_message_template_permission(db: None) -> None:
     seats = {
         "admin": create_platform_admin("messaging-templates-policy-admin"),
         "member": create_user("messaging-templates-policy-member"),
-        "service": SubjectRef.of("service/principal", "messaging-templates-policy"),
+        "service": create_user("messaging-templates-policy-service"),
         "anonymous": AnonymousUser(),
     }
     baseline = _row(baseline=True, sample={"name": "Ana"})
@@ -318,12 +318,12 @@ def test_the_policy_decides_every_message_template_permission(db: None) -> None:
     own = _row(key="letter")
     rows = []
     for row in (baseline, override, own):
-        editors = "" if row.is_baseline else "admin"
-        others = "admin member service anonymous" if row.is_baseline else "member service anonymous"
+        editors = "admin"
+        others = "member service anonymous"
         rows += [
             (row, "read", "admin member service", "anonymous"),
             (row, "read__sample", "admin", "member service anonymous"),
-            (row, "preview", "admin", "member service anonymous"),
+            (row, "write", "admin", "member service anonymous"),
             *((row, action, editors, others) for action in ("create", "write", "delete")),
         ]
     assert_decisions(checks=seat_cells(seats.__getitem__, *rows))
@@ -384,7 +384,9 @@ def test_an_admin_writes_the_deployments_rows_and_nobody_writes_a_baseline(db: N
     for document, variables in ((_UPDATE, edit), (_DELETE, {"id": public_id_of(baseline)})):
         refused = execute_schema(_schema(), document, variables, user=admin)
         assert refused.errors
-        assert refused.errors[0].extensions["code"] == "PERMISSION_DENIED"
+        expected = "BAD_USER_INPUT" if document == _DELETE else "PERMISSION_DENIED"
+        assert refused.errors[0].extensions["code"] == expected
+        assert "Shipped message templates" in refused.errors[0].message
     assert _read(baseline).source == f"<div>{_CONTENT}</div>"
 
 
@@ -449,7 +451,7 @@ def test_a_reload_of_a_changed_default_stores_its_fingerprint_and_shows_has_upda
     reloaded = _read(baseline)
     assert reloaded.source == f"<div>{_CONTENT}Two</div>"
     assert reloaded.content_hash != shipped_before
-    with system_context(reason="tests.messaging_templates.resave"):
+    with system_context(reason="resources.load"):
         reloaded.save()
     assert _read(baseline).content_hash == reloaded.content_hash  # the reload stored the hash a full save derives
     assert _read(override).has_updated_default
@@ -508,7 +510,7 @@ def test_keep_override_clears_has_updated_default_and_refuses_a_row_with_no_defa
     override = _row(source="<div>Ours</div>")
     own = _row(key="letter")
     assert override.baseline_hash == baseline.content_hash
-    with system_context(reason="tests.messaging_templates.release"):
+    with system_context(reason="fixtures.load"):
         baseline.source = "<div>Released</div>"
         baseline.save()
     assert _read(override).has_updated_default
@@ -575,7 +577,7 @@ def test_the_two_verbs_refuse_in_one_shape(db: None) -> None:
         ("override", "admin"): {"baseline": overridden, "override": not_a_default, "local": not_a_default},
         ("keep", "signed out"): {"baseline": signed_out, "override": signed_out, "local": signed_out},
         ("keep", "member"): {"baseline": denied, "override": denied, "local": denied},
-        ("keep", "admin"): {"baseline": denied, "override": kept, "local": no_default},
+        ("keep", "admin"): {"baseline": no_default, "override": kept, "local": no_default},
     }
     verbs = {
         "override": (_OVERRIDE_RESULT, "override_message_template"),
@@ -619,7 +621,7 @@ def test_the_row_facts_read_as_fields_and_filter_the_list(db: None) -> None:
     _row(source="<div>Ours</div>")
     _row(language="es", baseline=True)
     _row(key="letter")
-    with system_context(reason="tests.messaging_templates.release"):
+    with system_context(reason="fixtures.load"):
         baseline.source = "<div>Released</div>"
         baseline.save()
 
@@ -762,7 +764,7 @@ def test_a_layout_templates_use_cannot_be_deleted_while_its_key_would_stop_resol
     translation = _row(key="letter", language="de")
     unused = _row(key="unused")
     _row("template", "tests.welcome", layout="letter")
-    with system_context(reason="tests.messaging_templates.delete"):
+    with system_context(reason="resources.load"):
         assert layout.delete_blocker() == (
             "Other message templates use this layout, which would no longer resolve without this row: "
             "give its key a row in the default language first."
@@ -780,7 +782,7 @@ def test_a_layout_templates_use_cannot_be_deleted_while_its_key_would_stop_resol
     console = execute_schema(_schema(), _DELETE, {"id": public_id_of(layout)}, user=admin)
     assert console.errors
     assert unresolved in console.errors[0].message
-    with system_context(reason="tests.messaging_templates.delete"):
+    with system_context(reason="resources.load"):
         translation.delete()
         unused.delete()
         assert MessageTemplate.objects.filter(pk=layout.pk).exists()
@@ -794,7 +796,7 @@ def test_one_queryset_delete_of_every_row_keeping_a_key_resolvable_passes(db: No
     shipped = _row(key="letter", language="fr", baseline=True)
     own = _row(key="letter")
     _row("template", "tests.welcome", layout="letter")
-    with system_context(reason="tests.messaging_templates.delete"):
+    with system_context(reason="resources.load"):
         assert shipped.delete_blocker() is None and own.delete_blocker() is None  # each has the other
         MessageTemplate.objects.filter(key="letter", kind="layout").delete()
         assert not MessageTemplate.objects.resolves("layout", "letter")
@@ -809,7 +811,7 @@ def test_an_overridden_layout_goes_back_to_its_default_when_the_override_is_dele
     _row(baseline=True)
     override = _row()
     _row("template", "tests.welcome")
-    with system_context(reason="tests.messaging_templates.delete"):
+    with system_context(reason="resources.load"):
         assert override.delete_blocker() is None
         override.delete()
 
@@ -885,7 +887,7 @@ def test_a_load_that_states_the_creation_stamp_keeps_it(db: None) -> None:
         loaded = MessageTemplate.objects.get(key="base")
     assert (loaded.created_at.year, loaded.created_at.month, loaded.created_at.day) == (2020, 1, 2)
     fingerprint = loaded.content_hash
-    with system_context(reason="tests.messaging_templates.resave"):
+    with system_context(reason="resources.load"):
         loaded.save()
     assert _read(loaded).content_hash == fingerprint  # the stamp is outside the hash
 
@@ -933,7 +935,7 @@ def test_reverting_a_reset_restores_the_override_with_the_fingerprint_it_held(
     baseline = _row(baseline=True)
     override = _row(source="<div>Ours</div>")
     held = override.baseline_hash
-    with system_context(reason="tests.messaging_templates.release"):
+    with system_context(reason="fixtures.load"):
         released = MessageTemplate.objects.get(pk=baseline.pk)
         released.source = "<div>Released</div>"
         released.save()

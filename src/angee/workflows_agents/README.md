@@ -56,30 +56,26 @@ execution deadline. Exhaustion or a claimed turn past its deadline cancels it as
 the run actor and fails readably. Provider failure and Stop also fail. Operator Retry posts another turn
 on the retained session while it remains open, or starts a new session after cleanup.
 
-The run actor needs `call` on the agent, in either of two ways:
+The run actor needs `comment` on the agent. Its owner or manager grants the
+`commenter` relation to a named user, including a workflow's service user.
+An addon can declare that grant through the resource loader:
 
-- an operator shares Call with the run actor: the agent's `caller`
-  relation, through Share or `Agent.grant_record_access`;
-- an addon declares it: a grants resource row whose resource is the agent, whose
-  relation is `workflow_caller` and whose subject is the workflow row. This
-  addon's `permissions.extends.zed` adds that relation to `agents/agent` and
-  admits the people already allowed to start that workflow to `call` this agent.
+```yaml
+rows:
+  - resource: <addon>.<agent xref>
+    relation: commenter
+    subject: <addon>.<workflow xref>
+    subject_field: user
+```
 
-  ```yaml
-  rows:
-    - resource: <addon>.<agent xref>
-      relation: workflow_caller
-      subject: <addon>.<workflow xref>
-  ```
-
-Either way the run actor opens and posts sessions and calls the agent without
-agent-definition read or editing. Every execution also checks that the version's
-publisher still holds `call` on the selected agent; system-installed versions
-without a publisher follow the engine's trusted installation rule. Tool execution uses the
-agent's distinct service user; its tool grants and record access remain required.
-For comment responding, the workflow holds channel `replier` authority and the
-agent holds only read access and read tools. Scheduling belongs to the
-`workflows_posts` step that consumes the completed answer.
+The grant admits that service user to agent reads and chat. It does not grant
+access to everyone who can start the workflow. Each execution also checks that
+the version's publisher still holds `comment` on the selected agent;
+system-installed versions follow the engine's trusted installation rule.
+Tool execution uses the agent's own service user and its tool and record grants.
+For comment responding, the workflow's service user holds channel `comment`
+while the agent holds read access and read tools. The `workflows_posts` step
+owns scheduling the completed answer.
 
 Sessions retain replay history for explicit continuation. Route completed
 conversation output through `close_conversation` when finished; it invokes
@@ -123,9 +119,8 @@ process or is not running, it has no model, its deployment is not approved or
 its credential cannot be used, its inference configuration is invalid, the
 provider fails or times out, or the answer is not a JSON object or does not
 match `output`. A warning note on the step says which. The step fails instead
-only when the run actor or the version's publisher lacks `call` on the agent
-(the share or the declared `workflow_caller` row described under
-Conversations).
+only when the run actor or the version's publisher lacks `comment` on the agent
+(the named grant described under Conversations).
 
 The step asks through `Agent.infer`, one `InferenceModel.infer` request made as
 the agent's principal with the agent's own model and credential, its
