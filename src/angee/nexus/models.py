@@ -44,6 +44,8 @@ class Tie(AngeeDataModel, concrete=True):
     rebuilds the pairs from the moved handles and drops the retired ones.
     """
 
+    system_written = ('create', 'update', 'delete')
+
     sqid_prefix = "tie_"
     merge_policies: ClassVar[Mapping[str, Any]] = {"party_a": MergePolicy.KEEP, "party_b": MergePolicy.KEEP}
 

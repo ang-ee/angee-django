@@ -269,6 +269,8 @@ class ChecklistResult(AppendOnlyModel, AuditMixin, RecordRefMixin, AngeeDataMode
     :meth:`~ChecklistResultManager.delete_supported_by`.
     """
 
+    system_written = ('create', 'update', 'delete')
+
     sqid_prefix = "ckr_"
     merge_policy = MergePolicy.KEEP
 
@@ -401,6 +403,8 @@ class ChecklistEvidence(DerivedFrom, concrete=True):
     lost one must not become readable to more people. The item then reads as
     it did before the result was recorded.
     """
+
+    system_written = ('create', 'update', 'delete')
 
     sqid_prefix = "cke_"
 

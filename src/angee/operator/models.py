@@ -26,6 +26,7 @@ class OperatorConnection(AngeeModel, concrete=True):
         abstract = True
         managed = False
         rebac_resource_type = "operator/connection"
+        rebac_display_fields = ('id',)
 
 
 OperatorRole = role_anchor("operator/role")

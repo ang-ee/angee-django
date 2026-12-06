@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable, Collection, Iterable, Sequence
+from collections.abc import Callable, Collection, Iterable, Iterator, Sequence
+from contextlib import contextmanager
+from contextvars import ContextVar
 from copy import copy
 from itertools import batched
 from typing import TYPE_CHECKING, Any, ClassVar, Self, TypeVar, cast
@@ -16,11 +18,25 @@ from django.db.models.functions import Cast, Replace
 from angee.base.fields.ordering import FractionalRankField
 from angee.base.indexes import PatternOpsIndex
 from angee.base.models.persistence import PersistenceMixin
+from angee.base.models.rules import lock_binding_targets, system_write_reason
 from angee.base.prefetch import InstancePrefetch
 from angee.base.querysets import AngeeQuerySetMixin, query_batch_size
 
 if TYPE_CHECKING:
     from django.db.models.fetch_modes import FetchMode
+
+_hierarchy_writers: ContextVar[frozenset[type[models.Model]]] = ContextVar("hierarchy_writers", default=frozenset())
+_body_imports: ContextVar[dict[int, models.Model]] = ContextVar("hierarchy_body_imports", default={})
+
+
+@contextmanager
+def _writing_hierarchy(model: type[models.Model]) -> Iterator[None]:
+    token = _hierarchy_writers.set(_hierarchy_writers.get() | {model})
+    try:
+        yield
+    finally:
+        _hierarchy_writers.reset(token)
+
 
 _ModelT = TypeVar("_ModelT", bound=models.Model)
 _HierarchyModelT = TypeVar("_HierarchyModelT", bound="HierarchyMixin")
@@ -128,6 +144,8 @@ class HierarchyQuerySet(models.QuerySet[_HierarchyModelT]):
         model = self.model
         field = model._hierarchy_parent_field()
         rows = list(rows)
+        if any(row.path for row in rows):
+            raise ValidationError({"path": "The lineage path is persistence-owned."})
         if any(row.pk is not None for row in rows):
             raise ValidationError("A forest insert takes unsaved rows.")
         if not connection.features.can_return_rows_from_bulk_insert:
@@ -151,11 +169,17 @@ class HierarchyQuerySet(models.QuerySet[_HierarchyModelT]):
             placed.update(id(row) for row in ready)
             pending = [row for row in pending if id(row) not in placed]
         scope = [model._hierarchy_column(name).attname for name in model.hierarchy_scope_fields]
-        for row in rows:
-            parent = parents[id(row)]
-            if parent is not None and any(getattr(row, name) != getattr(parent, name) for name in scope):
-                raise ValidationError({"parent": "Parent must belong to the same scope."})
-        with transaction.atomic():
+        saved_parents = [parent for parent in parents.values() if parent is not None and id(parent) not in members]
+        with transaction.atomic(using=self.db), _writing_hierarchy(model), lock_binding_targets(
+            saved_parents, using=self.db,
+        ) as locked:
+            committed = {parent.pk: parent for parent in locked}
+            for row in rows:
+                parent = parents[id(row)]
+                if parent is not None and id(parent) not in members:
+                    parent = parents[id(row)] = committed[parent.pk]
+                if parent is not None and any(getattr(row, name) != getattr(parent, name) for name in scope):
+                    raise ValidationError({"parent": "Parent must belong to the same scope."})
             rank_fields = tuple(
                 column for column in model._meta.concrete_fields if isinstance(column, FractionalRankField)
             )
@@ -219,7 +243,8 @@ class HierarchyQuerySet(models.QuerySet[_HierarchyModelT]):
         only this class's external-write guard after validating the move.
         """
 
-        return super().update(**kwargs)
+        with _writing_hierarchy(self.model):
+            return super().update(**kwargs)
 
 
 class HierarchyMixin(PersistenceMixin):
@@ -446,28 +471,101 @@ class HierarchyMixin(PersistenceMixin):
         a refusal rolls back the whole move and restores this row's path.
         """
 
-    def save(self, *args: Any, **kwargs: Any) -> None:
-        """Persist the row, maintaining ``path`` on create and reparent."""
+    def validate_persistence(self, previous, *, fields, reason):
+        """Only this owner derives tree columns, including through the base manager."""
 
-        using = kwargs.get("using") or router.db_for_write(type(self), instance=self)
-        kwargs["using"] = using
-        with transaction.atomic(using=using):
-            if self._state.adding:
-                self._save_created(*args, **kwargs)
-            else:
-                self._validate_hierarchy_scope(kwargs.get("update_fields"))
-                if self._hierarchy_needs_repath():
-                    path = self.path
-                    try:
-                        self._save_reparented(*args, **kwargs)
-                        self.validate_hierarchy_move()
-                    except Exception:
-                        self.path = path
-                        raise
-                else:
-                    super().save(*args, **kwargs)
+        super().validate_persistence(previous, fields=fields, reason=reason)
+        owned = {"path", "parent_id", *(self._hierarchy_column(name).attname for name in self.hierarchy_scope_fields)}
+        if type(self) not in _hierarchy_writers.get() and owned & fields:
+            raise ValidationError("The hierarchy parent, scope and path belong to the saved-row owner.")
+
+    def save_base(
+        self, raw=False, force_insert=False, force_update=False, using=None, update_fields=None,
+    ) -> None:
+        """Derive the path under the same locks on ordinary, direct and raw saves."""
+
+        if raw:
+            self.validate_raw_persistence(system_write_reason(self))
+            if (stored := _body_imports.get().get(id(self))) is not None:
+                self._validate_imported_body(stored)
+                with _writing_hierarchy(type(self)):
+                    super().save_base(raw, force_insert, force_update, using, update_fields)
+                return
+        using = using or router.db_for_write(type(self), instance=self)
+        kwargs = dict(raw=raw, force_insert=force_insert, force_update=force_update,
+                      using=using, update_fields=update_fields)
+        owner = self._hierarchy_column("path").model
+        targets = []
+        with transaction.atomic(using=using, savepoint=not raw):
+            if self.pk is not None and owner.system_queryset().using(using).filter(pk=self.pk).exists():
+                targets.append(owner(pk=self.pk))
+            if self.parent_id is not None:
+                targets.append(owner(pk=self.parent_id))
+            with lock_binding_targets(targets, using=using) as locked:
+                stored = next((row for row in locked if row.pk == self.pk), None)
+                # A caller may carry the committed path, never supply a new one.
+                # Check before reparenting replaces the in-memory path.
+                if "path" in self.__dict__ and self.path != (stored.path if stored else ""):
+                    raise ValidationError({"path": "The lineage path is persistence-owned."})
+                parent = next((row for row in locked if row.pk == self.parent_id), None)
+                if parent is not None:
+                    self._hierarchy_parent_field().set_cached_value(self, parent)
+                if stored is not None:
+                    self._hierarchy_saved_parent_id = stored.parent_id
+                with _writing_hierarchy(type(self)):
+                    if raw and stored is not None and owner is not type(self):
+                        # A loader may add an MTI body to an existing tree row.
+                        # Django's raw save writes only the child table; it may
+                        # not claim a different parent or scope for that body.
+                        self._validate_imported_body(stored)
+                        super().save_base(**kwargs)
+                    elif stored is None:
+                        self._save_created(**kwargs)
+                    else:
+                        self._validate_hierarchy_scope(update_fields)
+                        if self._hierarchy_needs_repath():
+                            path = self.path
+                            try:
+                                self._save_reparented(**kwargs)
+                                self.validate_hierarchy_move()
+                            except Exception:
+                                self.path = path
+                                raise
+                        else:
+                            self._reject_cross_scope_parent(parent)
+                            super().save_base(**kwargs)
         if "parent_id" in self.__dict__:
             self._hierarchy_saved_parent_id = self.parent_id
+
+    def _validate_imported_body(self, stored: models.Model) -> None:
+        inherited = (
+            "path", "parent_id", *(self._hierarchy_column(name).attname for name in self.hierarchy_scope_fields),
+        )
+        if any(getattr(self, name) != getattr(stored, name) for name in inherited):
+            raise ValidationError("An imported body must retain its tree row's path, parent and scope.")
+
+    @classmethod
+    @contextmanager
+    def import_bodies(cls, bodies: Sequence[Self], *, using: str) -> Iterator[None]:
+        """Hold one batch of existing tree rows while importing only their MTI bodies.
+
+        Each raw save still checks its scope, its inherited values and the model's
+        persistence rules. Sharing these locked rows avoids a lock/read per body;
+        Django retains ownership of child insertion, signals and history.
+        """
+
+        owner = cls._hierarchy_column("path").model
+        if owner is cls:
+            raise ValueError("Body imports require a multi-table child of a hierarchy row.")
+        for body in bodies:
+            body.validate_raw_persistence(system_write_reason(body))
+        with lock_binding_targets([owner(pk=body.pk) for body in bodies], using=using) as locked:
+            by_pk = {row.pk: row for row in locked}
+            token = _body_imports.set({**_body_imports.get(), **{id(body): by_pk[body.pk] for body in bodies}})
+            try:
+                yield
+            finally:
+                _body_imports.reset(token)
 
     def _validate_hierarchy_scope(self, update_fields: Iterable[str] | None) -> None:
         """A scope edit must keep the parent and existing children in one scope.
@@ -496,7 +594,7 @@ class HierarchyMixin(PersistenceMixin):
         """Insert the row in :meth:`save`'s transaction, then derive its ``path`` from the parent's committed path."""
 
         with type(self).initialize_rows([self]) as deferred:
-            super().save(*args, **kwargs)
+            super().save_base(*args, **kwargs)
             parent = self._hierarchy_parent()
             if parent is not None:
                 # Re-read the parent's committed path under lock before deriving the
@@ -542,7 +640,7 @@ class HierarchyMixin(PersistenceMixin):
                 len(new_path) + max(len(path) - len(old_path) for path in descendant_paths)
             )
         self.path = new_path
-        super().save(*args, **kwargs)
+        super().save_base(*args, **kwargs)
         if old_path:
             # One bulk UPDATE rewrites the old prefix on every row still
             # under it (descendants only — the save above already repathed

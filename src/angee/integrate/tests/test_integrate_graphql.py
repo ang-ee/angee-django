@@ -573,7 +573,8 @@ def test_concrete_target_fails_closed_for_unexposed_and_ambiguous_children(
     admin = _platform_admin("integration-target-closed-admin")
     hidden = make_integration("target-hidden", model=InferenceProvider, backend_class="manual")
     sibling_parent = make_integration("target-sibling", model=InferenceProvider, backend_class="manual")
-    VcsBridge(integration_ptr_id=sibling_parent.pk, backend_class="local").save_base(raw=True, force_insert=True)
+    with system_context(reason="fixtures.load"):
+        VcsBridge(integration_ptr_id=sibling_parent.pk, backend_class="local").save_base(raw=True, force_insert=True)
     rows = _data(
         execute_schema(
             _schema(),

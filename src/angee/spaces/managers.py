@@ -6,7 +6,15 @@ from typing import TYPE_CHECKING, Any, Self, TypedDict
 
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
-from rebac import PermissionDenied, SubjectRef, check_new, current_actor, permission_expression, to_subject_ref
+from rebac import (
+    PermissionDenied,
+    SubjectRef,
+    check_new,
+    current_actor,
+    permission_expression,
+    system_context,
+    to_subject_ref,
+)
 from rebac.actors import is_sudo
 from rebac.errors import MissingActorError
 from rebac.resources import model_resource_type
@@ -141,11 +149,15 @@ class MembershipManager[MembershipT: Membership](_MembershipManagerBase[Membersh
                     return membership
                 update_fields = [*confirmed, "updated_at"]
                 if membership.role != role_member:
+                    if provisioned_by is None:
+                        membership.require_access("write__role")
                     membership.role = role_member
                     update_fields.append("role")
                 for name, value in confirmed.items():
                     setattr(membership, name, value)
-                membership.save(update_fields=update_fields)
+                with system_context(reason="spaces.membership.confirm"):
+                    membership.sudo(reason="spaces.membership.confirm").save(update_fields=update_fields)
+                    membership.unsudo()
                 return membership
 
             actor = self.check_role_create(group=group, role=role_member) if provisioned_by is None else None

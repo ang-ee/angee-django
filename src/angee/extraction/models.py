@@ -76,6 +76,8 @@ class ExtractionLineage(RetainedEvidence, AngeeModel, concrete=True):
 class Extraction(RetainedEvidence, AuditMixin, AngeeDataModel, concrete=True):
     """One immutable schema candidate and the evidence supporting its facts."""
 
+    system_written = ('create', 'update', 'delete')
+
     sqid_prefix = "ext_"
     rebac_grantable = {"viewer": "share"}
     revision = models.PositiveIntegerField(default=1, editable=False)
@@ -482,6 +484,8 @@ class Extraction(RetainedEvidence, AuditMixin, AngeeDataModel, concrete=True):
 class ExtractionSource(DerivedFrom, concrete=True):
     """One derived-from source with retained position, digest and REBAC links."""
 
+    system_written = ('create', 'update', 'delete')
+
     sqid_prefix = "exs_"
     extraction = models.ForeignKey("extraction.Extraction", on_delete=models.PROTECT, related_name="sources")
     file = models.ForeignKey(
@@ -528,6 +532,8 @@ class ExtractionSource(DerivedFrom, concrete=True):
 class ExtractionPage(RetainedEvidence, AngeeDataModel, concrete=True):
     """One ordered page's recognized content and safe provider metadata."""
 
+    system_written = ('create', 'update', 'delete')
+
     sqid_prefix = "exp_"
     extraction = models.ForeignKey("extraction.Extraction", on_delete=models.PROTECT, related_name="pages")
     source = models.ForeignKey("extraction.ExtractionSource", on_delete=models.PROTECT, related_name="pages")
@@ -555,6 +561,8 @@ class ExtractionPage(RetainedEvidence, AngeeDataModel, concrete=True):
 
 class ExtractionPart(RetainedEvidence, AngeeDataModel, concrete=True):
     """One immutable text or structured carrier supporting a candidate."""
+
+    system_written = ('create', 'update', 'delete')
 
     sqid_prefix = "exr_"
     extraction = models.ForeignKey("extraction.Extraction", on_delete=models.PROTECT, related_name="parts")

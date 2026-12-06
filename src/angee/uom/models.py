@@ -92,6 +92,7 @@ class UomCategory(ResourceLoadMixin, AngeeDataModel, concrete=True):
         verbose_name = "unit of measure category"
         verbose_name_plural = "unit of measure categories"
         rebac_resource_type = "uom/category"
+        rebac_display_fields = ('id',)
 
     def __str__(self) -> str:
         """Return the category name for Django displays."""
@@ -150,6 +151,7 @@ class Uom(ResourceLoadMixin, ArchiveMixin, AngeeDataModel, concrete=True):
         verbose_name = "unit of measure"
         verbose_name_plural = "units of measure"
         rebac_resource_type = "uom/uom"
+        rebac_display_fields = ('id',)
         constraints = (
             models.CheckConstraint(condition=models.Q(ratio__gt=0), name="%(app_label)s_uom_ratio_positive"),
             models.CheckConstraint(

@@ -36,6 +36,7 @@ from strawberry.types.execution import ExecutionContext
 from strawberry.types.field import StrawberryField
 from strawberry.types.scalar import ScalarDefinition
 from strawberry.types.union import StrawberryUnion
+from strawberry_django.utils.typing import get_django_definition
 from strawberry_django_aggregates import ChoicesValueNotInEnumError
 from strawberry_django_hasura import hasura_config
 
@@ -51,7 +52,7 @@ from angee.graphql.data.metadata import (
     finalize_data_resources,
     readable_model_field_names,
 )
-from angee.graphql.field_types import read_implementation_key
+from angee.graphql.field_types import ReferenceDisplayRead, read_implementation_key
 from angee.graphql.ids import assert_unique_sqid_prefixes
 from angee.graphql.introspection import (
     django_model,
@@ -71,6 +72,8 @@ from graphql import (
     VariableNode,
     assert_input_type,
     coerce_input_value,
+    get_named_type,
+    get_nullable_type,
     validate_input_value,
     value_from_ast,
     value_from_ast_untyped,
@@ -159,6 +162,33 @@ class AngeeSchema(strawberry.Schema):
     angee_resources: tuple[DataResourceMetadata, ...] = ()
     """Model resource metadata carried by this built schema."""
 
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        super().__init__(*args, **kwargs)
+        # Redacting relation fields declare this native metadata marker. Only
+        # their target types need nullable details; root-only projections keep
+        # their required-field contract. Native field definitions and inputs
+        # remain unchanged, including the printer's field identity backrefs.
+        targets = {
+            get_named_type(field.type)
+            for node in self._schema.type_map.values() if isinstance(node, GraphQLObjectType)
+            for field in node.fields.values()
+            if (declaration := field.extensions.get(GraphQLCoreConverter.DEFINITION_BACKREF)) is not None
+            and declaration.metadata.get(ReferenceDisplayRead)
+        }
+        for node in targets:
+            if not isinstance(node, GraphQLObjectType):
+                continue
+            definition = node.extensions.get(GraphQLCoreConverter.DEFINITION_BACKREF)
+            if (
+                not isinstance(definition, StrawberryObjectDefinition)
+                or get_django_definition(definition.origin) is None
+            ):
+                continue
+            for field in node.fields.values():
+                projection = field.extensions[GraphQLCoreConverter.DEFINITION_BACKREF]
+                if projection.python_name not in {"id", "display_name", "redacted_fields"}:
+                    field.type = get_nullable_type(field.type)
+
     def get_extensions(self, sync: bool = False) -> list[SchemaExtension]:
         """Add configured native extension factories to every named schema.
 
@@ -170,6 +200,7 @@ class AngeeSchema(strawberry.Schema):
 
         return [
             *super().get_extensions(sync=sync),
+            ReferenceDisplayRead(),
             *(import_string(path)(sync=sync)() for path in settings.ANGEE_GRAPHQL_EXTENSION_FACTORIES),
         ]
 

@@ -59,8 +59,8 @@ def test_evidence_reader_cannot_expand_access_to_source_files(schema, evidence):
     assert result["result"] is None and result["outcome"] is None and result["document_map"] is None
     assert result["record_model_label"] == "storage.File"
     assert result["record_public_id"] == values["target"].sqid
-    assert result["sources"][0]["file"] is None
-    assert visible["extractionsource"][0]["file"] is None
+    assert result["sources"][0]["file"] == {"id": values["target"].sqid}
+    assert visible["extractionsource"][0]["file"] == {"id": values["target"].sqid}
     assert result["parts"] == []
     assert visible["extractionpart"] == []
     assert visible["extractionpage"] == []

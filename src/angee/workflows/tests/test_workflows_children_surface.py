@@ -92,7 +92,7 @@ def test_child_reads_inherit_the_parent_rule_without_write_or_workflow_access(sc
     assert visible == {
         "workflowrun": [{
             "id": child.sqid, "origin": "WORKFLOW", "can_cancel": False, "can_reprocess": False,
-            "version": None, "parent_step": {"id": start.sqid, "run": {"id": parent.sqid}},
+            "version": {"id": child.version.sqid}, "parent_step": {"id": start.sqid, "run": {"id": parent.sqid}},
         }],
         "workflowrun_aggregate": {"aggregate": {"count": 1}},
         "workflowrun_by_pk": {"step_runs": [
@@ -126,7 +126,7 @@ def test_a_child_reader_does_not_gain_its_parent_or_starting_step(schema, child_
       child: workflowrun_by_pk(id: $child) { id parent_step { id run { id } } }
     }"""
     assert result_data(execute_schema(schema, query, {"parent": parent.sqid, "child": child.sqid}, user=reader)) == {
-        "parent": None, "child": {"id": child.sqid, "parent_step": None},
+        "parent": None, "child": {"id": child.sqid, "parent_step": {"id": child.parent_step.sqid, "run": None}},
     }
 
 
@@ -150,7 +150,7 @@ def test_await_executes_with_run_read_without_access_to_its_workflow(schema, exe
     projection = result_data(execute_schema(schema, """query($id: String!) {
       workflowrun_by_pk(id: $id) { id version { id } }
     }""", {"id": child.sqid}, user=reader))
-    assert projection["workflowrun_by_pk"] == {"id": child.sqid, "version": None}
+    assert projection["workflowrun_by_pk"] == {"id": child.sqid, "version": {"id": child.version.sqid}}
     parent = start_run(parent_workflow, actor=reader)
     run_until(parent)
     waiter = StepRun.system_queryset().get(run=parent, node_key="await")

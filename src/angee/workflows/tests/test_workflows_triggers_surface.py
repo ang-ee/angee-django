@@ -402,7 +402,7 @@ def test_trigger_ledger_origin_and_filters_require_operator_visibility(trigger_s
     unfiltered = result_data(execute_schema(
         schema, "{ workflowrun { id origin trigger_event { id } } }", user=viewer,
     ))
-    assert unfiltered["workflowrun"] == [{"id": run.sqid, "origin": "TRIGGER", "trigger_event": None}]
+    assert unfiltered["workflowrun"] == [{"id": run.sqid, "origin": "TRIGGER", "trigger_event": {"id": event.sqid}}]
     operator = create_user("trigger-run-operator")
     run.with_actor(editor).grant_record_access("operator", operator)
     operated = result_data(execute_schema(schema, "{ triggerevent { id started_run { id origin } } }", user=operator))

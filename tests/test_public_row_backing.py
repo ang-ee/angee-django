@@ -18,6 +18,7 @@ from rebac.preflight import _check_new_model
 from rebac.schema import parse_zed
 from rebac.testing import install_schema
 
+from angee.base.testing.tables import store_column
 from angee.projects.testing.models import Queue
 from angee.spaces.testing.models import Group
 from tests.conftest import create_platform_admin, create_user
@@ -242,7 +243,13 @@ def test_creation_and_column_updates_change_reads_without_tuples(public_policy, 
                 if issubclass(model, Group) else model._base_manager.filter(pk=row.pk)
             )
             with system_context(reason="test.public_row.trusted_column_update"):
-                assert queryset.update(**values) == 1
+                if model is Dashboard:
+                    # Historical policy facts, not a permitted baseline rewrite.
+                    columns = ("owner_id", "is_baseline") if values["is_baseline"] else ("is_baseline", "owner_id")
+                    for field in columns:
+                        store_column(model, row.pk, field, values[field])
+                else:
+                    assert queryset.update(**values) == 1
             assert set(model.objects.with_actor(reader).values_list("pk", flat=True)) == expected
             for persisted in (shared, private):
                 assert public_policy.check_access(

@@ -63,6 +63,7 @@ from angee.base.models.locks import ImmutableFieldsMixin, OptimisticLockMixin
 from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.refs import RecordRefMixin
+from angee.base.models.rules import lock_binding_targets
 from angee.base.models.trash import TrashMixin
 from angee.base.permissions import require_rebac_queryset, user_subject_ref
 from angee.base.prefetch import prefetched, prefetched_objects
@@ -666,6 +667,8 @@ class ThreadAttachment(HistoryMixin, AuditMixin, RecordRefMixin, AngeeDataModel,
     """Polymorphic edge attaching one chatter thread to one model row."""
 
     history = ChatterHistory(inherit=True)
+    binding_fields = ("thread_id", "content_type_id", "object_id", "role")
+    binding_move_reasons = ("merge",)
     merge_policy = MergePolicy.MOVE
     on_target_delete = models.CASCADE
     merge_identity = (("thread", "content_type", "object_id", "role"),)
@@ -766,6 +769,16 @@ class FileSourceThreads(Composable, extends="storage.File"):
 
     class Meta:
         abstract = True
+
+    def validate_persistence(
+        self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
+    ) -> None:
+        """A file retained by message content cannot acquire a personal owner."""
+
+        super().validate_persistence(previous, fields=fields, reason=reason)
+        parts = apps.get_model("messaging", "Part").system_queryset()
+        if self.owner_id is not None and self.pk is not None and parts.filter(file_id=self.pk).exists():
+            raise ValidationError({"owner": "Message files must be ownerless."})
 
 
 class ThreadFollower(AuditMixin, HistoryMixin, AngeeDataModel, concrete=True):
@@ -1152,6 +1165,9 @@ class Message(
     delivery_superseded = models.BooleanField(default=False, editable=False)
     """A retained message whose previous attempt may reconcile but cannot send again."""
     immutable_fields = ("delivery_admission_kind", "delivery_admission", "original_author_id")
+    system_fields = ("original_author_id",)
+    system_field_reasons = {"original_author_id": (ORIGINAL_AUTHOR_WRITE_REASON,)}
+    immutable_write_reasons = system_field_reasons
     delivery_claim = models.UUIDField(null=True, blank=True, editable=False)
     """Committed effect marker and settlement fence for the current provider attempt."""
     delivery_started_at = models.DateTimeField(null=True, blank=True, editable=False)
@@ -1172,25 +1188,18 @@ class Message(
     unscoped_objects = MessageUnscopedManager()
 
     def save(self, *args: Any, **kwargs: Any) -> None:
-        if current_sudo_reason() != ORIGINAL_AUTHOR_WRITE_REASON:
-            fields = kwargs.get("update_fields")
-            if fields is not None:
-                fields = frozenset(fields)
-                kwargs["update_fields"] = fields
-            if (
-                (self._state.adding and self.original_author_id is not None)
-                or "original_author_id" in self._allowed_immutable_fields
-                or (fields is not None and {"original_author", "original_author_id"}.intersection(fields))
-            ):
-                raise PermissionDenied("Original author proof is recorded by native Messaging writes.")
-            if not self._state.adding and fields is None:
-                # Preserve Django's deferred-field behavior without including a
-                # stale proof value when another transaction has invalidated it.
-                kwargs["update_fields"] = {
-                    field.attname for field in self._meta.concrete_fields
-                    if not field.primary_key and not field.generated and field.attname in self.__dict__
-                    and field.attname != "original_author_id"
-                }
+        if (
+            current_sudo_reason() != ORIGINAL_AUTHOR_WRITE_REASON
+            and not self._state.adding and kwargs.get("update_fields") is None
+            and "original_author_id" not in self._allowed_immutable_fields
+        ):
+            # A full edit must not reassert a cached proof invalidated by another
+            # transaction. Explicit proof writes go through the shared rules.
+            kwargs["update_fields"] = {
+                field.attname for field in self._meta.concrete_fields
+                if not field.primary_key and not field.generated and field.attname in self.__dict__
+                and field.attname != "original_author_id"
+            }
         super().save(*args, **kwargs)
 
     def _record_original_author(self, author_id: Any) -> None:
@@ -2195,6 +2204,20 @@ class Part(AuditMixin, AngeeDataModel, concrete=True):
     forwarded bills arrive); inline images are ``disposition=inline`` + ``cid``.
     """
 
+    system_written = ('create', 'update', 'delete')
+
+    def validate_persistence(
+        self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
+    ) -> None:
+        """Check the file under the same lock used when changing its owner."""
+
+        super().validate_persistence(previous, fields=fields, reason=reason)
+        if self.file_id is not None:
+            file_model = self._meta.get_field("file").related_model
+            with lock_binding_targets([file_model(pk=self.file_id)], using=self._state.db) as locked:
+                if locked[0].owner_id is not None:
+                    raise ValidationError({"file": "Message files must be ownerless."})
+
     class Disposition(models.TextChoices):
         """How a part is presented."""
 
@@ -2310,6 +2333,8 @@ class MessageEdge(AuditMixin, AngeeDataModel, concrete=True):
     direction indexes back the bulk BFS.
     """
 
+    system_written = ('create', 'update', 'delete')
+
     class EdgeKind(models.TextChoices):
         """The type of cross-message relation.
 
@@ -2385,6 +2410,8 @@ class Recipient(AuditMixin, AngeeDataModel, concrete=True):
     the handle, so a system mail to two addresses merged into one handle lists that
     handle twice in its role, a row for each address.
     """
+
+    system_written = ('create', 'update', 'delete')
 
     merge_policies: ClassVar[Mapping[str, Any]] = {"handle": MergePolicy.KEEP}
 

@@ -975,6 +975,7 @@ def _aggregate_queryset(
 def _relation_scalar_queryset(
     queryset: models.QuerySet[Any],
     paths: Iterable[str],
+    *, render: bool = False,
 ) -> models.QuerySet[Any]:
     """Make relation-path filters and ordering see the same redacted SQL values."""
 
@@ -988,7 +989,7 @@ def _relation_scalar_queryset(
             continue
         if not (is_to_one_relation(field) or ("__" in path and not field.is_relation)):
             continue
-        expression = actor_scoped_relation_expression(queryset, path)
+        expression = actor_scoped_relation_expression(queryset, path, render=render)
         if is_to_one_relation(field):
             assert isinstance(field, (models.ForeignObject, ForeignObjectRel))
             target = field.target_field
@@ -2089,6 +2090,7 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
             partition = _group_partition(model, drills, [group.key for group in batch.groups])
             # A drill through a declared filter expression reads that expression's alias.
             queryset = prepare_filters(queryset, partition.predicate)
+            queryset = _relation_scalar_queryset(queryset, (drill.field for drill in drills), render=True)
             return _first_rows_per_group(
                 queryset,
                 partition,

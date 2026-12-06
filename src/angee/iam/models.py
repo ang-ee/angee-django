@@ -839,6 +839,7 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
         abstract = True
         swappable = "AUTH_USER_MODEL"
         rebac_resource_type = "auth/user"
+        rebac_display_fields = ('id',)
         constraints = [
             models.UniqueConstraint(
                 fields=["email"],

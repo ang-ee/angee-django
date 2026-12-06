@@ -85,6 +85,7 @@ class Rule(StatementPrincipal, concrete=True):
     class Meta(StatementPrincipal.Meta):
         abstract = True
         rebac_resource_type = "provenance/rule"
+        rebac_display_fields = ('id',)
 
 
 class Seed(StatementPrincipal, concrete=True):
@@ -96,6 +97,7 @@ class Seed(StatementPrincipal, concrete=True):
     class Meta(StatementPrincipal.Meta):
         abstract = True
         rebac_resource_type = "provenance/seed"
+        rebac_display_fields = ('id',)
 
 
 class Changeset(Composable, RecordRefMixin, SqidMixin, RebacMixin, concrete=True):
@@ -169,6 +171,7 @@ class Changeset(Composable, RecordRefMixin, SqidMixin, RebacMixin, concrete=True
         base_manager_name = "_angee_base"
         swappable = "ANGEE_CHANGESET_MODEL"
         rebac_resource_type = "provenance/changeset"
+        rebac_display_fields = ('id',)
         ordering = ("-recorded_at", "-pk")
         indexes = (
             models.Index(fields=("-recorded_at", "-id")),

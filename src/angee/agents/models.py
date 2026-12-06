@@ -91,6 +91,7 @@ from angee.base.models.implementations import ImplDefaultsMixin
 from angee.base.models.locks import ImmutableFieldsMixin
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.roles import role_anchor
+from angee.base.models.rules import lock_binding_targets
 from angee.base.models.transitions import StateTransitions, save_state, transition
 from angee.base.permissions import actor_user_id, instance_actor, reader_queryset, require_rebac_queryset
 from angee.base.querysets import AngeeUnscopedQuerySet, ClosedUpdateQuerySet
@@ -631,6 +632,8 @@ class InferenceModel(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=Tru
     serve another maker's model).
     """
 
+    system_written = ('create', 'update', 'delete')
+
     catalogue = True
     catalogue_tier = "demo"
     catalogue_tiers = ("install", "demo")
@@ -1002,6 +1005,8 @@ class Skill(VcsOutput, AuditMixin, AngeeDataModel, concrete=True):
     the inventory only. Discovery reuses the integrate source walk.
     """
 
+    system_written = ('create', 'update', 'delete')
+
     source_kind = "skill"
     """Binds the ``skill`` source kind to this output model (see ``integrate_vcs.Source``)."""
 
@@ -1143,6 +1148,7 @@ class MCPServer(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=True):
         abstract = True
         ordering = ("name",)
         rebac_resource_type = "agents/mcp_server"
+        rebac_display_fields = ('id',)
 
     def __str__(self) -> str:
         """Return the server's name."""
@@ -1484,6 +1490,8 @@ class MCPToolManager[ToolT: MCPTool](AngeeHistoryManager[ToolT]):
 
 class MCPTool(AuditMixin, AngeeDataModel, concrete=True):
     """One tool an MCP server exposes; agents select the tools they may call."""
+
+    system_written = ('create', 'update', 'delete')
 
     sqid_prefix = "mct_"
     server = models.ForeignKey("agents.MCPServer", on_delete=models.CASCADE, related_name="tools")
@@ -2896,6 +2904,7 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
     """
 
     sqid_prefix = "ase_"
+    immutable_write_reasons = {"user_id": ("delete.retain",)}
     immutable_fields = ("agent_id", "user_id")
     rebac_grantable = {"reader": "share", "contributor": "share", "inspector": "share_inspection"}
     agent = models.ForeignKey("agents.Agent", on_delete=models.CASCADE, related_name="sessions")
@@ -3342,6 +3351,9 @@ _AgentTurnManager = AngeeHistoryManager.from_queryset(AgentTurnQuerySet)
 class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True):
     """One prompt-to-response cycle with append-only ACP updates."""
 
+    system_written = ('update',)
+    system_fields = ("index", "context", "status", "updates", "text", "usage", "error")
+
     sqid_prefix = "atn_"
     immutable_fields = ("session_id", "index", "created_by_id", "prompt", "context")
     session = models.ForeignKey("agents.AgentSession", on_delete=models.CASCADE, related_name="turns")
@@ -3391,18 +3403,34 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
             ),
         )
 
-    def append_updates(self, batch: Sequence[dict[str, Any]]) -> bool:
-        """Append the claiming worker's batch and report whether it may continue."""
+    def validate_persistence(
+        self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
+    ) -> None:
+        super().validate_persistence(previous, fields=fields, reason=reason)
+        if previous is None and not self.accepts_system_reason(reason):
+            raise ValidationError("Actor turn creation must use AgentSession.post().")
 
+    def append_updates(self, batch: Sequence[dict[str, Any]]) -> bool:
+        """Check the execution principal, then append under an audited runtime scope."""
+
+        actor = current_actor()
         with transaction.atomic():
-            rows = type(self).objects.only("pk", "status", "updated_at").lock_if_supported()
-            locked = rows.filter(pk=self.pk).order_by("pk").first()
-            if locked is None:
+            if not type(self).system_queryset().filter(pk=self.pk).exists():
                 return False
-            if batch and locked.status in (TurnStatus.RUNNING, TurnStatus.CANCELED):
-                locked.updates = [*(self.updates or []), *batch]
-                locked.save(update_fields=["updates", "updated_at"])
-                self.updates = locked.updates
+            with lock_binding_targets([self]) as rows:
+                locked = rows[0]
+            with system_context(reason="agents.turn.executor"):
+                executor = locked.session.agent.principal_subject()
+            if actor is None or to_subject_ref(actor) != executor:
+                raise PermissionDenied("Only the session's executor may append runtime updates.")
+            if not locked.with_actor(actor).has_access("write"):
+                return False
+            with system_context(reason="agents.turn.runtime"):
+                if batch and locked.status in (TurnStatus.RUNNING, TurnStatus.CANCELED):
+                    locked.updates = [*(locked.updates or []), *batch]
+                    locked.sudo(reason="agents.turn.runtime").save(update_fields=["updates", "updated_at"])
+                    locked.unsudo()
+                    self.updates = locked.updates
             return locked.status == TurnStatus.RUNNING
 
     def public_updates(self, actor: Any, *, after: int = 0) -> Iterator[tuple[int, dict[str, Any]]]:

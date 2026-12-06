@@ -1390,6 +1390,7 @@ class MessageTemplate(ImmutableFieldsMixin, ResourceLoadMixin, HistoryMixin, Ang
         abstract = True
         ordering = ("kind", "key", "language", "is_baseline", "sqid")
         rebac_resource_type = "messaging_templates/message_template"
+        rebac_display_fields = ('id',)
         constraints = (
             models.UniqueConstraint(
                 fields=("kind", "key", "language"),

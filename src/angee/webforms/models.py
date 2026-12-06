@@ -831,6 +831,8 @@ class ResponseManager(_ResponseManagerBase):
 class Response(AppendOnlyModel, AngeeDataModel, concrete=True):
     """One submission to a form, kept as received, and what became of it."""
 
+    system_written = ('create', 'update', 'delete')
+
     sqid_prefix = "wbr_"
 
     form = models.ForeignKey("webforms.Form", on_delete=models.PROTECT, related_name="responses")
@@ -996,7 +998,8 @@ class Response(AppendOnlyModel, AngeeDataModel, concrete=True):
         """Give up delivering a response that could not be; return whether this call did."""
 
         self.require_access("write")
-        return bool(self._stored().undelivered().owner_update(delivery=Delivery.DISMISSED, retry_at=None))
+        with system_context(reason="webforms.response.dismiss"):
+            return bool(self._stored().undelivered().owner_update(delivery=Delivery.DISMISSED, retry_at=None))
 
     def erase(self) -> bool:
         """Blank the answers its version marks as personal; return whether this call did.
@@ -1007,7 +1010,8 @@ class Response(AppendOnlyModel, AngeeDataModel, concrete=True):
         """
 
         self.require_access("write")
-        return self._erase()
+        with system_context(reason="webforms.response.erase"):
+            return self._erase()
 
     def _erase(self) -> bool:
         """Blank the personal answers once; the write behind :meth:`erase` and the manager's system erasure."""
@@ -1041,6 +1045,8 @@ class ResponseRecord(RecordRefMixin, AngeeDataModel, concrete=True):
     types carry this edge in their metadata, and only their deletions and
     merges read it.
     """
+
+    system_written = ('create', 'update', 'delete')
 
     merge_policy = MergePolicy.KEEP
     sqid_prefix = "wbl_"

@@ -24,7 +24,6 @@ from django.db.models.lookups import Exact
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext, isolate_apps
 from rebac import (
-    MissingActorError,
     RelationshipTuple,
     actor_context,
     system_context,
@@ -1020,12 +1019,12 @@ def test_the_owner_deletes_one_records_results_or_those_one_record_supports(worl
 
 
 def test_owner_delete_keeps_the_readers_scope_and_needs_an_actor(world: Any) -> None:
-    """The protected delete skips only the append-only guard: REBAC still scopes it and requires an actor."""
+    """A receipt can be deleted only by an audited owner, even for an empty selection."""
 
     result = _record(world, "owner", "passed", evidence=(world.report,))
-    with actor_context(world.outsider):
-        assert ChecklistResult.objects.filter(pk=result.pk).owner_delete() == (0, {})
-    with pytest.raises(MissingActorError):
+    with actor_context(world.outsider), pytest.raises(PermissionDenied):
+        ChecklistResult.objects.filter(pk=result.pk).owner_delete()
+    with pytest.raises(PermissionDenied):
         ChecklistResult.objects.filter(pk=result.pk).owner_delete()
     assert ChecklistResult._base_manager.filter(pk=result.pk).exists()
     assert ChecklistEvidence._base_manager.filter(result_id=result.pk).exists()

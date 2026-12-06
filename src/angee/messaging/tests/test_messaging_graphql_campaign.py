@@ -8,6 +8,8 @@ from django.contrib.contenttypes.models import ContentType
 from rebac import RelationshipTuple, actor_context, delete_relationship, system_context, to_object_ref, to_subject_ref
 from rebac.models import active_relationship_model
 
+from angee.base.models.base import record_display_label
+from angee.base.refs import RecordRef, render_reference
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.iam.testing import create_platform_admin
 from angee.messaging.testing.campaign import grant, make_user
@@ -38,7 +40,7 @@ def campaign_schema():
     return _schema()
 
 
-def test_message_only_reader_gets_null_for_every_private_to_one_relation_except_its_own_attachment(
+def test_message_only_reader_gets_identity_for_private_to_one_relations(
     db, campaign_schema, tmp_path,
 ):
     viewer, owner = make_user("message-viewer"), make_user("private-owner")
@@ -65,10 +67,11 @@ def test_message_only_reader_gets_null_for_every_private_to_one_relation_except_
         }
     """, {"id": message.sqid}, user=viewer))
     assert result["messages_by_pk"] == {
-        "id": message.sqid, "thread": None, "channel": None, "parent": None, "sender": None,
-        "recipients": [{"handle": None}],
+        "id": message.sqid, "thread": {"id": thread.sqid}, "channel": {"id": channel.sqid},
+        "parent": {"id": parent.sqid}, "sender": {"id": sender.sqid},
+        "recipients": [{"handle": {"id": sender.sqid}}],
     }
-    assert result["parts"] == [{"parent": None, "file": {"id": str(private_file.sqid)}}]
+    assert result["parts"] == [{"parent": {"id": hidden_parent.sqid}, "file": {"id": str(private_file.sqid)}}]
 
 
 def test_fragment_counts_include_only_readable_messages_and_parts(db, campaign_schema):
@@ -122,7 +125,7 @@ def test_inbox_scopes_recipients_in_sql_and_batches_record_pointers(
     grant(record, "reader", recipient)
     grant(record, "reader", reader)
     query = """query {
-        thread_notifications { id read_at message { id attachment { record_id model_label } } }
+        thread_notifications { id read_at message { id display_name attachment { record_id model_label } } }
     }"""
     result_data(execute_schema(campaign_schema, query, user=recipient))
     with patch.object(ChatterDoc, "thread_reader_allowed", autospec=True,
@@ -142,7 +145,12 @@ def test_inbox_scopes_recipients_in_sql_and_batches_record_pointers(
         )
     revoked = result_data(execute_schema(campaign_schema, query, user=recipient))["thread_notifications"]
     assert {row["id"] for row in revoked} == {row.sqid for row in notices}
-    assert all(row["message"] is None for row in revoked)
+    identities = {row.sqid: row.message_id for row in notices}
+    for row in revoked:
+        message_id = str(Message(pk=identities[row["id"]]).sqid)
+        assert row["message"] == {
+            "id": message_id, "display_name": f"messaging.Message {message_id}", "attachment": None,
+        }
 
 
 def test_thread_attachment_projects_its_record_only_to_the_record_reader(db, campaign_schema):
@@ -254,7 +262,16 @@ def test_unlisted_projection_types_regate_sudo_cached_relations(activity_catalog
     with actor_context(viewer):
         definition = getattr(messaging_schema, projection).__strawberry_definition__
         for name in fields:
-            assert definition.get_field(name).base_resolver(row) is None, (projection, name)
+            reference = definition.get_field(name).base_resolver(row)
+            target = getattr(row, name)
+            assert reference.pk == target.pk, (projection, name)
+            assert record_display_label(reference) == render_reference(
+                target._meta.label, RecordRef.from_instance(target).public_id,
+            )
+            assert all(
+                getattr(reference, field.attname) is None
+                for field in reference._meta.concrete_fields if not field.primary_key
+            ), (projection, name)
 
 
 def test_deleting_a_native_thread_does_not_leave_admin_only_message_orphans(db, campaign_schema):

@@ -1479,7 +1479,8 @@ def test_threaded_model_post_accepts_storage_attachments(db: None, tmp_path: Pat
     with system_context(reason="test threaded model attachment setup"):
         user = user_model.objects.create_user(username="attach-author", email="attach-author@example.com")
         _storage_drive(tmp_path, owner=user)
-        file, _created = StorageFile.objects.ingest_bytes(b"Attachment body", filename="brief.txt", owner_id=user.pk)
+        file, _created = StorageFile.objects.ingest_bytes(b"Attachment body", filename="brief.txt")
+        file.system_grant_record_access("viewer", user)
         ticket = ThreadedTicket.objects.create(title="Attachment case")
 
     with actor_context(user):

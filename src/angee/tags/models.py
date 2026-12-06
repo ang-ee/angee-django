@@ -101,6 +101,7 @@ class TagCategory(HistoryMixin, ArchiveMixin, AngeeDataModel, concrete=True):
         abstract = True
         ordering = ("position", "name", "sqid")
         rebac_resource_type = "tags/tag_category"
+        rebac_display_fields = ('id',)
         verbose_name_plural = "tag categories"
         constraints = (
             models.UniqueConstraint(fields=("position",), name="%(app_label)s_category_position"),
@@ -204,6 +205,7 @@ class Tag(HistoryMixin, MergeableMixin, ArchiveMixin, AngeeDataModel, concrete=T
         abstract = True
         ordering = ("name", "sqid")
         rebac_resource_type = "tags/tag"
+        rebac_display_fields = ('id',)
 
     def __str__(self) -> str:
         """Return the tag name for Django displays."""

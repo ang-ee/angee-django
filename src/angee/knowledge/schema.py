@@ -13,7 +13,7 @@ from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.db.models import Case, CharField, F, Prefetch, Value, When
 from graphql import GraphQLObjectType, get_named_type
-from rebac import system_context
+from rebac import current_actor, system_context
 from rebac.resources import model_resource_type
 from strawberry import auto
 from strawberry_django.auth.utils import get_current_user
@@ -24,6 +24,7 @@ from angee.base.fields.identity import SqidField
 from angee.base.models.identity import instance_from_public_id
 from angee.base.models.locks import StaleRevisionError
 from angee.base.prefetch import prefetched
+from angee.base.refs import redacted_reference
 from angee.graphql.actions import ActionResult, action_guard, session_user
 from angee.graphql.capabilities import permission_expression, permissions_field
 from angee.graphql.data.contracts import DataResourceSubtitleMetadata
@@ -35,6 +36,7 @@ from angee.graphql.data.hasura import (
     hasura_model_resource,
     public_pk_decoder,
 )
+from angee.graphql.field_types import ReferenceDisplayRead
 from angee.graphql.ids import (
     PublicID,
     optional_public_id,
@@ -386,7 +388,7 @@ def _markdown_write_payload(write: Callable[[], Any]) -> PageBodyPayload:
 class RetrievalHitType:
     """A ranked page with optional passage evidence from its retrieval backend."""
 
-    page: PageType
+    page: PageType = strawberry.field(metadata={ReferenceDisplayRead: True})
     rank: int
     heading_path: list[str]
     start: int | None
@@ -427,7 +429,10 @@ class RetrievalResultType:
             raw = _generate_selection_resolve_info(raw, nodes, parent.fields[field_name].type, parent)
         pages = {row.pk: row for row in optimize(Page.objects.filter(pk__in=[hit.page.pk for hit in result.hits]), raw)}
         return cast("RetrievalResultType", replace(result, hits=[
-            replace(hit, page=pages[hit.page.pk]) for hit in result.hits if hit.page.pk in pages
+            replace(hit, page=pages[hit.page.pk]) if hit.page.pk in pages else replace(
+                hit, page=redacted_reference(Page, hit.page.pk, actor=current_actor()),
+                text=None, heading_path=(), start=None, end=None,
+            ) for hit in result.hits
         ]))
 
 
@@ -640,7 +645,10 @@ class KnowledgeQuery:
         # Backends own ranking; the selected Page projection owns native hints.
         selected = optimize(Page.objects.filter(pk__in=[page.pk for page in ranked]), info)
         pages = {page.pk: page for page in selected}
-        return cast("list[PageType]", [pages[page.pk] for page in ranked if page.pk in pages])
+        return cast("list[PageType]", [
+            pages[page.pk] if page.pk in pages else redacted_reference(Page, page.pk, actor=current_actor())
+            for page in ranked
+        ])
 
     @strawberry.field(name="record_knowledge_bindings")
     def record_knowledge_bindings(

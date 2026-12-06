@@ -1823,6 +1823,7 @@ class ActivityType(AuditMixin, AngeeDataModel, concrete=True):
         abstract = True
         ordering = ("name", "key")
         rebac_resource_type = "projects/activity_type"
+        rebac_display_fields = ('id',)
 
     def __str__(self) -> str:
         return self.name

@@ -241,6 +241,8 @@ class PostMetrics(AuditMixin, AngeeDataModel, concrete=True):
     platform snapshot (no ``F()`` delta), so the feed sync is the single writer.
     """
 
+    system_written = ('create', 'update', 'delete')
+
     sqid_prefix = "pmx_"
 
     message = models.OneToOneField(
@@ -279,6 +281,8 @@ class Quota(AuditMixin, AngeeDataModel, concrete=True):
     ledger and refuses when the budget is insufficient. Enforcement is cooperative —
     the backend must ask before it spends.
     """
+
+    system_written = ('create', 'update', 'delete')
 
     sqid_prefix = "qta_"
 

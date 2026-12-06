@@ -129,6 +129,7 @@ class Sequence(AngeeDataModel, concrete=True):
         abstract = True
         ordering = ("key",)
         rebac_resource_type = "sequence/sequence"
+        rebac_display_fields = ('id',)
 
     def __str__(self) -> str:
         """Return the sequence key for Django displays."""

@@ -108,7 +108,8 @@ def _receive(channel: Any, key: str, *, sender: str | None = "requester@example.
 
 def _file(owner: Any, content: bytes, name: str = "invoice.txt") -> Any:
     with system_context(reason="tests.messaging.compose.file"):
-        file, _created = File.objects.ingest_bytes(content, filename=name, owner_id=owner.pk)
+        file, _created = File.objects.ingest_bytes(content, filename=name)
+        file.system_grant_record_access("viewer", owner)
     return file
 
 
@@ -201,9 +202,9 @@ def test_native_compose_proves_the_actor_independently_of_message_content(desk: 
     )
     assert message.original_author_id == desk.owner.pk
     with actor_context(desk.owner):
-        with pytest.raises(PermissionDenied, match="Original author proof"):
+        with pytest.raises(PermissionDenied, match="original_author"):
             Message.objects.create(channel=desk, original_author_id=claimed.pk)
-        with pytest.raises(PermissionDenied, match="Original author proof"):
+        with pytest.raises(PermissionDenied, match="original_author"):
             Message.objects.bulk_create([Message(channel=desk, original_author_id=claimed.pk)])
         with pytest.raises(PermissionDenied):
             Message.objects.filter(pk=message.pk).update(original_author_id=claimed.pk)
@@ -215,14 +216,14 @@ def test_ordinary_message_writes_cannot_forge_proof_with_rebac_disabled(desk: An
     assert message.created_by_id == desk.owner.pk
     assert message.original_author_id is None
     for manager in (Message.objects, Message._base_manager):
-        with pytest.raises(PermissionDenied, match="Original author proof"):
+        with pytest.raises(PermissionDenied, match="original_author"):
             manager.create(channel=desk, original_author_id=desk.owner_id)
-        with pytest.raises(PermissionDenied, match="Original author proof"):
+        with pytest.raises(PermissionDenied, match="original_author"):
             manager.bulk_create([Message(channel=desk, original_author_id=desk.owner_id)])
-        with pytest.raises(PermissionDenied, match="Original author proof"):
+        with pytest.raises(PermissionDenied, match="original_author"):
             manager.filter(pk=message.pk).update(original_author_id=desk.owner_id)
         message.original_author_id = desk.owner_id
-        with pytest.raises(PermissionDenied, match="Original author proof"):
+        with pytest.raises(PermissionDenied, match="original_author"):
             manager.bulk_update([message], fields=("original_author",))
     message.refresh_from_db()
     assert message.original_author_id is None
@@ -275,7 +276,7 @@ def test_ordinary_save_cannot_restore_proof_invalidated_during_save(desk: Any, d
     assert message.preview == "Ordinary update"
     assert message.original_author_id is None
     with system_context(reason="tests.messaging.explicit_authorship_assignment"):
-        with pytest.raises(PermissionDenied, match="Original author proof"):
+        with pytest.raises(PermissionDenied, match="original_author"):
             message.save(update_fields=("original_author",))
 
 

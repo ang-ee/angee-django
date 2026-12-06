@@ -9,10 +9,11 @@ from typing import Any, ClassVar, Self
 from django.db import models
 from rebac.managers import RebacQuerySet
 
+from angee.base.models.rules import PersistenceRulesMixin
 from angee.base.querysets import row_lock_paths, row_lock_queryset
 
 
-class PersistenceMixin(models.Model):
+class PersistenceMixin(PersistenceRulesMixin):
     """Model-owned persistence reads and shared cooperative lifecycle terminals."""
 
     owned_relations: ClassVar[tuple[str, ...]] = ()

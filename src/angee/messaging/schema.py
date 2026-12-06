@@ -52,6 +52,7 @@ from angee.graphql.data.hasura import (
     public_pk_decoder,
 )
 from angee.graphql.deletion import DeletePreview
+from angee.graphql.field_types import ReferenceDisplayRead
 from angee.graphql.ids import PublicID, instance_for_id, require_instance_for_id
 from angee.graphql.node import NODE_DISPLAY_NAME_DESCRIPTION, AngeeNode
 from angee.graphql.related_counts import RelatedCount
@@ -767,9 +768,10 @@ class NotificationMessagePointerType:
     """Record-readable inbox context without message bodies or generic backedges."""
 
     id: PublicID = strawberry.field(resolver=AngeeNode.id)
-    message_type: auto
+    display_name: str = strawberry.field(resolver=AngeeNode.display_name)
+    message_type: str | None
     subtype: MessageSubtypeType | None
-    created_at: auto
+    created_at: datetime | None
     sender: RecordHandleType | None = actor_scoped_to_one("sender")
 
     @strawberry.field
@@ -777,7 +779,8 @@ class NotificationMessagePointerType:
         """Return the attachment-owned pointer of the record this notification is about."""
 
         return RecordPointerType.from_reference(
-            cast(Any, self)._inbox_attachment.record_ref, label=cast(Any, self)._inbox_attachment.label,
+            cast(Any, self)._inbox_attachment.record_ref,
+            label=cast(Any, self)._inbox_attachment.label if cast(Any, self)._inbox_record_readable else "",
         )
 
 
@@ -798,6 +801,7 @@ class ThreadNotificationType(AngeeNode):
 
     @strawberry_django.field(
         only=["message_id", "attachment_id", "thread_id", "user_id"], prefetch_related=[_notification_message_pointers],
+        metadata={ReferenceDisplayRead: True},
     )
     def message(self) -> NotificationMessagePointerType | None:
         """Project only recipient context authorized by the attached record's read owner."""

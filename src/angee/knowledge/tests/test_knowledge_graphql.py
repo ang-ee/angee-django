@@ -117,7 +117,7 @@ def test_page_copy_origin_is_projected_only_when_the_reader_can_read_the_source(
     ]["copied_from"] == {"id": _public_id(source), "title": "Source page"}
     assert result_data(execute_schema(schema, query, variables, user=destination_reader))[
         "pages_by_pk"
-    ]["copied_from"] is None
+    ]["copied_from"] == {"id": _public_id(source), "title": None}
 
 
 def test_navigation_roots_ancestors_and_wikilinks_follow_page_access(db: None) -> None:

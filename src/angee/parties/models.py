@@ -2083,6 +2083,7 @@ class RelationshipKind(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=T
         abstract = True
         ordering = ("slug",)
         rebac_resource_type = "parties/relationship_kind"
+        rebac_display_fields = ('id',)
 
     def __str__(self) -> str:
         """Return the kind's forward label for Django displays."""

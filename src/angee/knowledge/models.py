@@ -1528,7 +1528,7 @@ class MarkdownPageManager[MarkdownT: MarkdownPage](_MarkdownPageManager[Markdown
 
         copies = []
         with write_group():
-            with system_context(reason="knowledge.vault.clone.markdown"):
+            with system_context(reason="resources.import"):
                 for source in bodies:
                     page = pages[source.pk]
                     body = self.model(
@@ -1539,8 +1539,11 @@ class MarkdownPageManager[MarkdownT: MarkdownPage](_MarkdownPageManager[Markdown
                         body_hash=source.body_hash,
                         word_count=source.word_count,
                     )
-                    body.save_base(raw=True, force_insert=True)
-                    copies.append(body.with_actor(actor))
+                    copies.append(body)
+                with self.model.import_bodies(copies, using=self.db):
+                    for body in copies:
+                        body.save_base(raw=True, force_insert=True)
+                        body.with_actor(actor)
             apps.get_model("knowledge", "Link").objects.rebuild_many(copies)
             send_created_batch(
                 sender=self.model, instances=copies, using=self.db, knowledge_backlinks_rebuilt=True,

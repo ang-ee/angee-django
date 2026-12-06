@@ -32,6 +32,7 @@ import re
 import secrets
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from contextlib import nullcontext
 from datetime import datetime
 from io import Reader
 from pathlib import Path
@@ -190,6 +191,7 @@ class Backend(AuditMixin, ArchiveMixin, AngeeDataModel, concrete=True):
         abstract = True
         ordering = ("slug",)
         rebac_resource_type = "storage/backend"
+        rebac_display_fields = ('id',)
 
     def __str__(self) -> str:
         """Return the operator-facing backend label."""
@@ -859,6 +861,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
         visibility: FileVisibility | str = "inherited",
         record: models.Model | None = None,
         owner_id: Any = None,
+        ownerless: bool = False,
     ) -> FileT:
         """Reserve a DRAFT File targeting a backend key, or return the dedup hit.
 
@@ -916,6 +919,8 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
                     .first()
                 )
                 if existing is not None:
+                    if ownerless and existing.owner_id is not None:
+                        raise exceptions.UploadConflict("The existing bytes belong to a personal file.")
                     if target is not None:
                         self._attach_record(attachments, existing, target)
                     if existing.is_trashed:
@@ -940,9 +945,9 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
                 row.full_clean()
             except ValidationError as error:
                 raise exceptions.UploadError(f"invalid file request: {error}") from error
-            row.save()
+            row.save(ownerless=ownerless)
             if target is not None:
-                self._attach_record(attachments, row, target)
+                self._attach_record(attachments, row, target, new_file=True)
                 # After the edge authorized the record, so the arm reveals nothing.
                 if visibility == FileVisibility.RECORD:
                     attachments.require_record_arm(target)
@@ -951,11 +956,11 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
         return row
 
     @staticmethod
-    def _attach_record(attachments: Any, file: Any, target: GenericTarget) -> None:
+    def _attach_record(attachments: Any, file: Any, target: GenericTarget, *, new_file: bool = False) -> None:
         """Insert the upload's record edge under the actor; a refused edge denies the upload."""
 
         try:
-            attachments._attach(file, target)
+            attachments._attach(file, target, new_file=new_file)
         except PermissionDenied as error:
             raise exceptions.UploadRecordDenied() from error
 
@@ -1058,6 +1063,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
                 folder_id=folder_id,
                 content_hash=digest,
                 owner_id=owner_id,
+                ownerless=owner_id is None,
             )
             if row.upload_state == UploadState.READY:
                 row._grant_dedup_reach(owner_id)
@@ -1085,6 +1091,8 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
                     visibility=FileVisibility.INHERITED,
                 ).first()
                 if winner is not None:
+                    if owner_id is None and winner.owner_id is not None:
+                        raise exceptions.UploadConflict("The existing bytes belong to a personal file.")
                     winner._grant_dedup_reach(owner_id)
                     result = winner
                 else:
@@ -1374,6 +1382,7 @@ class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, co
     """
 
     _upload_nonce: str | None = None
+    binding_fields = ("drive_id",)
 
     rebac_grantable = {"viewer": "share"}
     owner_container = "drive"
@@ -1441,6 +1450,18 @@ class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, co
 
         return self.title or self.filename
 
+    def insert_owner_default(self) -> Any:
+        """Record files retain attribution, but never acquire personal ownership."""
+
+        return None if self.visibility == FileVisibility.RECORD else super().insert_owner_default()
+
+    def validate_persistence(
+        self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
+    ) -> None:
+        super().validate_persistence(previous, fields=fields, reason=reason)
+        if self.visibility == FileVisibility.RECORD and self.owner_id is not None:
+            raise ValidationError({"owner": "Record files must be ownerless."})
+
     def save(self, *args: Any, **kwargs: Any) -> None:
         submitted = kwargs.get("update_fields")
         fields = sorted({_READY_CONTENT_FIELDS[key] for key in (
@@ -1507,7 +1528,11 @@ class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, co
                 raise PermissionDenied("You cannot change file visibility.")
             if locked.visibility != visibility:
                 locked.visibility = visibility
-                locked.sudo(reason="storage.file.set_visibility").save(update_fields=["visibility"])
+                fields = ["visibility"]
+                if visibility == FileVisibility.RECORD:
+                    locked.owner_id = None
+                    fields.append("owner")
+                locked.sudo(reason="storage.file.set_visibility").save(update_fields=fields)
             self.visibility = locked.visibility
         return self
 
@@ -2086,18 +2111,20 @@ class FileAttachmentManager[AttachmentT: FileAttachment](_FileAttachmentManagerB
             raise ValueError("File attachment target model is unavailable.")
         row_lock_queryset(target_model).get(pk=target.object_id)
 
-    def _attach(self, file: Any, target: GenericTarget, *, label: str = "") -> AttachmentT:
+    def _attach(self, file: Any, target: GenericTarget, *, label: str = "", new_file: bool = False) -> AttachmentT:
         """Get or insert one edge under the ambient actor, after its verb locked the target.
 
         ``attach`` also requires file read; ``draft`` encloses the new file and
         its edge in one transaction.
         """
 
-        attachment, _created = self.get_or_create(
-            file_id=file.pk,
-            **target.lookups(self.model, "target"),
-            defaults={"label": label},
-        )
+        lookups = {"file_id": file.pk, **target.lookups(self.model, "target")}
+        if new_file:
+            # Drive write admitted the draft; target write still decides its
+            # first edge before that edge supplies the ownerless file's access.
+            self.model(**lookups).require_access("create")
+        with system_context(reason="storage.file.draft.attach") if new_file else nullcontext():
+            attachment, _created = self.get_or_create(**lookups, defaults={"label": label})
         return attachment
 
 
@@ -2115,6 +2142,8 @@ class FileAttachment(AuditMixin, RecordRefMixin, HistoryMixin, AngeeDataModel, c
     """
 
     merge_policy = MergePolicy.MOVE
+    binding_fields = ("file_id", "content_type_id", "object_id")
+    binding_move_reasons = ("merge",)
     merge_identity = (("file", "content_type", "object_id"),)
 
     sqid_prefix = "fat_"

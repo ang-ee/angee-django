@@ -603,7 +603,7 @@ def test_message_sender_and_recipient_expose_resolved_party(db: None) -> None:
 
 
 def test_inbox_sender_redacts_party_without_party_read(db: None) -> None:
-    """A message reader sees the envelope handle while its unreadable party is null."""
+    """A message reader sees the envelope handle and only the hidden party's identity."""
 
     owner = User.objects.create_user(username="msg-party-owner", email="msg-party-owner@example.com")
     reader = User.objects.create_user(username="msg-party-reader", email="msg-party-reader@example.com")
@@ -643,7 +643,7 @@ def test_inbox_sender_redacts_party_without_party_read(db: None) -> None:
     assert payload == {
         "sender": {
             "display_name": "Ada Envelope",
-            "party": None,
+            "party": {"display_name": f"parties.Party {party.sqid}"},
         }
     }
     schema = _schema()
@@ -711,7 +711,7 @@ def test_handle_party_redacts_mixed_visibility_without_permission_error(
             },
             {
                 "value": "z-hidden@example.com",
-                "party": None,
+                "party": {"display_name": f"parties.Party {hidden_party.sqid}"},
             },
         ]
     }
@@ -805,7 +805,7 @@ def test_handle_party_regates_sudo_loaded_parent(
         "sudo_handles": [
             {
                 "value": "sudo-hidden@example.com",
-                "party": None,
+                "party": {"display_name": f"parties.Party {party.sqid}"},
             }
         ]
     }
@@ -2590,7 +2590,7 @@ def test_record_chatter_post_with_attachment(db: None, tmp_path: Path) -> None:
     with system_context(reason="test.messaging.record_attachment.seed"):
         ticket = messaging_models.ThreadedTicket.objects.create(title="Case 404")
         _storage_drive(tmp_path, owner=admin)
-        file, _created = StorageFile.objects.ingest_bytes(b"Attachment body", filename="brief.txt", owner_id=admin.pk)
+        file, _created = StorageFile.objects.ingest_bytes(b"Attachment body", filename="brief.txt")
     schema = _schema()
 
     posted = _data(

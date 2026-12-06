@@ -1524,9 +1524,23 @@ exception closes the rows as failed. Tests inherit a boundary from the root
   Changing the flag affects later inserts only.
 - **Write-once fields:** `ImmutableFieldsMixin` rejects changes to declared
   fields; only an authorized owning verb grants the next save an allowance.
-  The guard runs only in an instance's `save()`: a queryset `update`,
-  `bulk_update` or a `bulk_create` that updates on conflict writes declared
-  fields unchecked.
+  [`PersistenceRulesMixin` and its queryset](../../src/angee/base/models/rules.py)
+  enforce these declarations on instance, direct `save_base`, async, bulk and
+  collector paths. System-written operations require an audited reason;
+  binding keys additionally require their declared move reason. Raw fixture
+  and import writes require an allow-listed loader scope and still obey
+  structural invariants. Native deserialization retains its row locks through
+  the loader's outer transaction, as Django's `loaddata` does. Conflict updates
+  of protected fields must use checked instance saves. Initialize-once homes and root admission must both hold
+  `lock_binding_targets` on the same target through their check and write.
+  Hierarchy paths are derived by the hierarchy owner under its parent and
+  scope locks; callers never supply an independent path.
+- **Unreadable references retain identity only.** Use the shared
+  [`render_reference`](../../src/angee/base/refs.py) and the native REBAC
+  display-row ledger. Readable labels retain their normal rendering. A hidden
+  reference exposes its type and id, never a cached name or a deferred field
+  that a later resolver could load. SQL scalar projections retain NULL for
+  non-text values and paths whose target identity is itself unreadable.
 - **Archive and trash are different facts.** `ArchiveMixin` soft-hides a row
   from default pickers. `TrashMixin` removes it: who, when and an optional reason
   are stamped and restore re-grants nothing. The model's Zed withholds a trashed

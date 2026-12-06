@@ -99,6 +99,7 @@ class Currency(ResourceLoadMixin, ArchiveMixin, AngeeDataModel, concrete=True):
         ordering = ("code",)
         verbose_name_plural = "currencies"
         rebac_resource_type = "money/currency"
+        rebac_display_fields = ('id',)
 
     def __str__(self) -> str:
         """Return the ISO-4217 code for Django displays."""
@@ -348,6 +349,7 @@ class CurrencyRate(HistoryMixin, RecordRefMixin, ArchiveMixin, AngeeDataModel, c
         abstract = True
         ordering = ("currency", "-date")
         rebac_resource_type = "money/rate"
+        rebac_display_fields = ('id',)
         constraints = (
             models.CheckConstraint(
                 condition=(

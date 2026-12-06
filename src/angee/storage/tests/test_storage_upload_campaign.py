@@ -19,6 +19,7 @@ from rebac import actor_context, system_context
 from rebac.models import active_relationship_model
 from tests.mtidemo.models import MtiChild, MtiParent
 
+from angee.base.testing.tables import store_column
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema
 from angee.iam.testing import create_platform_admin, create_user
@@ -74,9 +75,10 @@ def test_failed_upload_never_overwrites_or_deletes_unreadable_legacy_bytes(
     with system_context(reason="test.storage.legacy.seed"):
         assert drive.storage.save(key, ContentFile(PNG_BYTES)) == key
         original = File.objects.create(
-            drive=drive, owner=hidden_owner, filename="same.png", content_hash=PNG_SHA256,
+            drive=drive, filename="same.png", content_hash=PNG_SHA256,
             storage_path=key, upload_state=UploadState.READY, visibility=FileVisibility.RECORD,
         )
+        store_column(File, original.pk, "owner", hidden_owner.pk)
     assert not original.with_actor(drive.alice).has_access("read")
     with actor_context(drive.alice):
         draft = File.objects.draft(

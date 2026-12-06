@@ -2,8 +2,8 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
-from typing import Any, TypeVar
+from collections.abc import Iterable, Mapping
+from typing import Any, ClassVar, TypeVar
 
 from django.conf import settings
 from django.db import models
@@ -50,6 +50,10 @@ setattr(retained_set_null, "lazy_sub_objs", True)
 
 class AuditMixin(models.Model):
     """Add conventional user-owned audit foreign keys to a model."""
+
+    immutable_write_reasons: ClassVar[Mapping[str, tuple[str, ...]]] = {
+        "created_by_id": ("delete.retain",), "updated_by_id": ("delete.retain",),
+    }
 
     created_by = models.ForeignKey(
         settings.AUTH_USER_MODEL,

@@ -214,6 +214,8 @@ class Repository(AuditMixin, AngeeDataModel, concrete=True):
     the account's repositories in the browse list.
     """
 
+    system_written = ('create', 'update', 'delete')
+
 
     sqid_prefix = "repo_"
     vcs_bridge = models.ForeignKey(
@@ -264,6 +266,8 @@ class Source(AuditMixin, AngeeDataModel, concrete=True):
     dispatches there. The operator materializes a source from
     :meth:`materialize_spec`.
     """
+
+    system_written = ('create', 'update', 'delete')
 
 
     sqid_prefix = "src_"
@@ -395,6 +399,8 @@ class Template(registry.VcsOutput, AuditMixin, AngeeDataModel, concrete=True):
     The operator renders these; the kind here is the *template* kind from the
     manifest's ``_angee.kind`` (stack/workspace/service).
     """
+
+    system_written = ('create', 'update', 'delete')
 
     source_kind = "template"
     """Binds the ``template`` source kind to this output model (see ``registry``)."""

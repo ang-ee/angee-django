@@ -66,7 +66,7 @@ def test_file_backlinks_allow_empty_files_and_deduplicate_authorized_messages(tm
     File = apps.get_model("storage", "File")
     with system_context(reason="seed readable file without message uses"):
         drive = _storage_drive(tmp_path, owner=owner)
-        file = File.objects.create(drive=drive, created_by=owner, filename="brief.pdf", content_hash="a" * 64)
+        file = File.objects.create(drive=drive, filename="brief.pdf", content_hash="a" * 64)
     target = f"file:{file.sqid}"
     with actor_context(owner):
         empty = InboxRelated(Message.objects.all().explorer(), target).page()
@@ -119,7 +119,7 @@ def test_attachment_page_cost_does_not_grow_with_its_rows(tmp_path):
         own = range(0, 30, 2)  # files in the reader's drive; a stranger owns the rest
         files = [
             File.objects.create(
-                drive=drive if index in own else hidden_drive, created_by=reader if index in own else stranger,
+                drive=drive if index in own else hidden_drive,
                 filename=f"f{index}.pdf", content_hash=f"{index:064x}",
             )
             for index in range(40)

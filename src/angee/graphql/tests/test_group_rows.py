@@ -272,7 +272,7 @@ def test_a_groups_page_wider_than_the_page_bound_carries_no_rows() -> None:
     assert f"Group rows carry at most {MAX_PAGE_SIZE} groups" in str(carried.errors[0])
 
 
-def test_a_readers_group_rows_omit_hidden_rows_and_merge_hidden_relations_into_null(
+def test_a_readers_group_rows_omit_hidden_rows_and_keep_reference_identities(
     relation_grouping_case: Any,  # noqa: F811 -- imported shared fixture
 ) -> None:
     case = relation_grouping_case
@@ -293,8 +293,9 @@ def test_a_readers_group_rows_omit_hidden_rows_and_merge_hidden_relations_into_n
         str(case.alpha.sqid): parents[0:2],
         str(case.duplicate_one.sqid): [parents[3]],
         str(case.duplicate_two.sqid): [parents[4]],
-        # Beta is hidden from Alice, so its row joins the row without a target.
-        None: [parents[2], parents[5]],
+        # Beta's identity is known from the readable source, but no target row is revealed.
+        str(case.beta.sqid): [parents[2]],
+        None: [parents[5]],
     }
     assert str(hidden.sqid) not in {row for page in rows.values() for row in page}
 

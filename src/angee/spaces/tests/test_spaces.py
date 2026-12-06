@@ -344,7 +344,10 @@ def test_membership_repoint_changes_the_live_holder(db: None) -> None:
         membership = Membership.objects.create(group=group, party=old_person)
         membership.confirm()
         membership.party = new_person
-        membership.save(update_fields=["party", "updated_at"])
+        with pytest.raises(ValidationError):
+            membership.save(update_fields=["party", "updated_at"])
+        with system_context(reason="merge"):
+            membership.save(update_fields=["party", "updated_at"])
 
     assert _role_relations(group, old_user) == set()
     assert _role_relations(group, new_user) == {"member"}
