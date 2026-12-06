@@ -481,6 +481,7 @@ class ModelHistory(CaptureHistory):
 class HistoryMixin(CaptureHistoryMixin, PersistenceMixin, RebacTrackedMixin, HistoryDocumentMixin):
     """Compose native tracked instance writes with inherited simple-history capture."""
 
+    system_write_reasons: ClassVar[tuple[str, ...]] = ("changeset.revert",)
     history = ModelHistory(inherit=True)
     objects: ClassVar[RebacManager[Self]] = AngeeHistoryManager()
     _angee_base: ClassVar[models.Manager[Self]] = AngeeHistoryUnscopedManager()

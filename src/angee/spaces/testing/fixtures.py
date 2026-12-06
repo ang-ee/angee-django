@@ -28,7 +28,7 @@ def roster(db):
         actors[seat], people[seat] = _person_for(f"campaign-{seat}")
     actors["administrator"] = create_platform_admin("campaign-admin")
     rows = {}
-    with system_context(reason="spaces campaign roster setup"):
+    with system_context(reason="fixtures.load"):
         group = Group.objects.create(name="Team", owner=actors["column_owner"], created_by=actors["column_owner"])
         for seat in (*ROLES, "pending", "dismissed"):
             rows[seat] = Membership.objects.create(

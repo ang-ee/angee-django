@@ -919,6 +919,8 @@ class Page(
 
     sqid_prefix = "pg_"
     hierarchy_scope_fields = ("vault",)
+    binding_fields = ("vault_id", "parent_id")
+    binding_move_reasons = ("hierarchy.reparent",)
 
     class PageKind(models.TextChoices):
         """Built-in page kinds.

@@ -21,7 +21,7 @@ from django.core.exceptions import ImproperlyConfigured
 from django.db import models
 from django.db.models.expressions import Combinable
 from django.db.models.fields.reverse_related import ForeignObjectRel
-from django.db.models.functions import Cast
+from django.db.models.functions import Cast, JSONObject
 from django.db.models.lookups import Exact, In
 from rebac import current_actor
 from rebac.graphql.strawberry_django import optimize
@@ -63,6 +63,25 @@ class RecordPointerType:
 
 _UNCACHED = object()
 _REFERENCE_TARGET = "_angee_reference_target"
+
+
+class _ReferenceLabelField(models.JSONField):
+    """Decode a guarded SQL label or identity through the shared public renderer."""
+
+    def __init__(self, reference_model: type[models.Model]) -> None:
+        super().__init__()
+        self.reference_model = reference_model
+
+    def from_db_value(self, value: Any, expression: Any, connection: Any) -> str | None:
+        payload = super().from_db_value(value, expression, connection)
+        if payload is None:
+            return None
+        if "label" in payload:
+            return payload["label"]
+        if payload["id"] is None:
+            return None
+        reference = RecordRef.from_model(self.reference_model, payload["id"])
+        return render_reference(reference.model_label, reference.public_id)
 
 
 class _ActorScopedSubquery(models.Expression):
@@ -279,23 +298,21 @@ def actor_scoped_relation_expression(
         terminal.target_field if isinstance(terminal, (models.ForeignObject, ForeignObjectRel)) else terminal
     )
     fallback = models.Value(None)
-    # A readable source already carries its forward reference identity. Keep
-    # that identity and render a nameless label for text axes, without exposing
-    # anything reached through an unreadable intermediate row.
+    selected = models.F(field_path) if value is None else value
+    # Carry the guarded value through Django's native expression conversion:
+    # SQL never implements the public-id codec or conflates an id with a label.
     if render and len(relations) == 1 and isinstance(relations[0], models.ForeignKey) and value is None:
         relation = relations[0]
         identity = models.F(relation.attname)
         if terminal.is_relation:
             fallback = identity
-        elif isinstance(output_field, (models.CharField, models.TextField)):
-            fallback = models.Case(
-                models.When(**{f"{relation.attname}__isnull": False}, then=render_reference(
-                    relation.related_model._meta.label, identity,
-                )),
-                default=models.Value(None), output_field=models.CharField(),
-            )
+        elif isinstance(terminal, (models.CharField, models.TextField)):
+            identity = identity if relation.target_field.primary_key else models.F(f"{parts[0]}__pk")
+            selected = JSONObject(label=selected)
+            fallback = JSONObject(id=identity)
+            output_field = _ReferenceLabelField(relation.related_model)
     return models.Case(
-        models.When(guard, then=models.F(field_path) if value is None else value),
+        models.When(guard, then=selected),
         default=fallback,
         output_field=output_field if value is None else None,
     )

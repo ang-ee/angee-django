@@ -656,6 +656,13 @@ class DecisionRecord(DerivedFrom, concrete=True):
     """A concern link: decision, canonical content type and object id, with no payload."""
 
     system_written = ('create', 'update', 'delete')
+    system_write_reasons = (
+        "decisions.ask",
+        "decisions.decide",
+        "decisions.withdraw",
+        "decisions.supersede",
+        "merge",
+    )
 
     sqid_prefix = "dcr_"
     decision = models.ForeignKey("decisions.Decision", on_delete=models.CASCADE, related_name="records")

@@ -131,6 +131,16 @@ class Membership(MembershipDecisionMixin, AuditMixin, HistoryMixin, AngeeDataMod
     """
 
     system_written = ('create', 'update', 'delete')
+    system_write_reasons = (
+        "spaces.membership.create",
+        "spaces.membership.delete",
+        "spaces.membership.confirm",
+        "spaces.membership.add_confirmed",
+        "spaces.membership.dismiss",
+        "spaces.membership.role",
+        "spaces.membership.set_notifications",
+        "merge",
+    )
     binding_fields = ("group_id", "party_id")
     binding_move_reasons = ("merge",)
 

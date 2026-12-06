@@ -6677,6 +6677,24 @@ class RecordLink(
     """
 
     system_written = ('create', 'update', 'delete')
+    system_write_reasons = (
+        "integrate.record.observe",
+        "integrate.record.release_targets",
+        "integrate.record.settle",
+        "integrate.record.promote",
+        "integrate.record.mark_absent",
+        "integrate.record.tombstone",
+        "integrate.record.failure",
+        "integrate.record.pin",
+        "integrate.record.resolve_conflict",
+        "integrate.link_evidence_move",
+        "integrate.stream.bump_generation",
+        "integrate.stream.cycle",
+        "integrate.stream.push",
+        "integrate.stream.reconcile",
+        "integrate.run_bridge_session",
+        "merge",
+    )
 
     # A link's history is sync evidence read through its target: no timeline of its own.
     timeline_subject = False

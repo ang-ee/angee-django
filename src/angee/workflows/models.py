@@ -1026,6 +1026,27 @@ class StepRun(AngeeDataModel, concrete=True):
     """
 
     system_written = ('create', 'update', 'delete')
+    system_write_reasons = (
+        "workflows.start",
+        "workflows.advance",
+        "workflows.claim",
+        "workflows.attempt",
+        "workflows.tick",
+        "workflows.lock_run",
+        "workflows.lock_run_tree",
+        "workflows.cancel_abandoned",
+        "workflows.reap_interrupted",
+        "workflows.reprocess",
+        "workflows.retention",
+        "workflows.retry_step",
+        "workflows.record_await",
+        "workflows.deleted_record",
+        "workflows.ask.adopt",
+        "workflows.watch_register",
+        "workflows.watch_wait",
+        "workflows.watch_capture",
+        "merge",
+    )
 
     awaited_run = models.ForeignKey(
         "workflows.WorkflowRun", on_delete=models.PROTECT, null=True, blank=True, related_name="waiters",
@@ -1465,6 +1486,7 @@ class StepAttempt(AngeeDataModel, concrete=True):
     """One committed claim, closed once the attempt finishes."""
 
     system_written = ('create', 'update', 'delete')
+    system_write_reasons = StepRun.system_write_reasons
 
     sqid_prefix = "wsa_"
 
@@ -1506,6 +1528,7 @@ class StepRecord(RecordRefMixin, AngeeDataModel, concrete=True):
     """One record used by a step, or supplied by its run's trigger."""
 
     system_written = ('create', 'update', 'delete')
+    system_write_reasons = StepRun.system_write_reasons
 
     merge_policy = MergePolicy.KEEP
     sqid_prefix = "wsrec_"
@@ -1541,6 +1564,7 @@ class StepWatch(RecordRefMixin, HistoryMixin, AngeeDataModel, concrete=True):
     """One transactional observation and its durable, coalesced wake obligation."""
 
     system_written = ('create', 'update', 'delete')
+    system_write_reasons = StepRun.system_write_reasons
 
     merge_policy = MergePolicy.MOVE
     merge_identity = (("step_run", "content_type", "object_id"),)
@@ -1883,6 +1907,17 @@ class TriggerEvent(RecordRefMixin, AngeeDataModel, concrete=True):
     """
 
     system_written = ('create', 'update', 'delete')
+    system_write_reasons = (
+        "workflows.capture",
+        "workflows.source_dispatch",
+        "workflows.schedule_stop",
+        "workflows.retention",
+        "workflows.disable_trigger",
+        "workflows.admit",
+        "workflows.schedule",
+        "workflows.drain",
+        "workflows.deleted_record",
+    )
 
     merge_policy = MergePolicy.KEEP
     sqid_prefix = "wfe_"

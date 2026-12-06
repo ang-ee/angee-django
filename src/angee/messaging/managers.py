@@ -3761,7 +3761,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                 _require_landable(handle_model, (("channel", sender_address[1]),))
             if admit is not None:
                 admit()
-            with system_context(reason=reason):
+            with system_context(reason=reason), system_context(reason="messaging.message.compose"):
                 external_id = make_msgid(domain=DNS_NAME).strip("<>") if email else str(uuid4())
                 if outgoing.parent is not None:
                     thread_id = outgoing.parent.thread_id
@@ -4901,12 +4901,15 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                 raise ValueError("Source thread correction must stay within its admitted channel.")
             if message.thread_id == thread.pk:
                 return message
+            expected_thread.require_access("share")
+            thread.require_access("write")
             message.thread = thread
             parent = message.parent
             if parent is not None and parent.thread_id != thread.pk:
                 message.parent = None
-            message.save(update_fields=("thread", "parent", "updated_at"))
-            apps.get_model("messaging", "Recipient")._base_manager.filter(message=message).update(thread=thread)
+            with system_context(reason="messaging.message.rethread"):
+                message.sudo(reason="messaging.message.rethread").save(update_fields=("thread", "parent", "updated_at"))
+                apps.get_model("messaging", "Recipient")._base_manager.filter(message=message).update(thread=thread)
             self._recount_thread(expected_thread)
             self._recount_thread(thread)
             return message
@@ -4992,7 +4995,9 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
             if not parsed.external_id:
                 continue
             # The sync entrypoint (a stream cycle, a scheduled pull) owns the changeset.
-            with transaction.atomic():
+            with transaction.atomic(), (
+                system_context(reason="messaging.message.ingest") if is_sudo() else nullcontext()
+            ):
                 message, handles = self._ingest_one(
                     parsed,
                     channel=channel,
@@ -5049,8 +5054,9 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
         """Resolve quotation edges after every successful message in a page has landed."""
 
         edges = apps.get_model("messaging", "MessageEdge").objects
-        for message in messages:
-            edges.create_for_message(message)
+        with system_context(reason="messaging.message.ingest") if is_sudo() else nullcontext():
+            for message in messages:
+                edges.create_for_message(message)
 
     def _ingest_one(
         self,
@@ -5219,9 +5225,13 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
             "metadata": metadata,
         }
         if created:
+            channel.require_access("write")
+            if thread is not None:
+                thread.require_access("write")
             for field, value in defaults.items():
                 setattr(message, field, value)
-            message.save()
+            message.sudo(reason="messaging.message.rethread").save()
+            message.unsudo()
         prior_hashes: list[str] = []
         retain_authored_parts = False
         if not created:
@@ -5243,9 +5253,20 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
             if explicit_thread is not None and message.thread_id != explicit_thread.pk and expected_thread is None:
                 raise ValueError("Source message already belongs to a different explicit thread.")
             prior_hashes = self._content_fragment_hashes(part_model, message)
+            if defaults["thread_id"] != message.thread_id:
+                if message.thread_id is not None:
+                    message.thread.require_access("share")
+                else:
+                    channel.require_access("write")
+                if thread is not None:
+                    thread.require_access("write")
             for field, value in defaults.items():
                 setattr(message, field, value)
-            message.save()
+            if defaults["thread_id"] != prior.thread_id:
+                message.sudo(reason="messaging.message.rethread").save()
+                message.unsudo()
+            else:
+                message.save()
         if not retain_authored_parts:
             message.parts.all().delete()
             position = self._write_envelope_parts(

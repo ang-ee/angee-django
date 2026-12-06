@@ -215,6 +215,10 @@ class Repository(AuditMixin, AngeeDataModel, concrete=True):
     """
 
     system_written = ('create', 'update', 'delete')
+    system_write_reasons = (
+        "integrate.repository.reconcile",
+        "integrate.repository.add",
+    )
 
 
     sqid_prefix = "repo_"
@@ -268,6 +272,11 @@ class Source(AuditMixin, AngeeDataModel, concrete=True):
     """
 
     system_written = ('create', 'update', 'delete')
+    system_write_reasons = (
+        "integrate.vcs_bridge.sync.sources",
+        "integrate.template.sync",
+        "integrate.run_bridge_session",
+    )
 
 
     sqid_prefix = "src_"
@@ -401,6 +410,10 @@ class Template(registry.VcsOutput, AuditMixin, AngeeDataModel, concrete=True):
     """
 
     system_written = ('create', 'update', 'delete')
+    system_write_reasons = (
+        "integrate.template.sync",
+        "integrate.run_bridge_session",
+    )
 
     source_kind = "template"
     """Binds the ``template`` source kind to this output model (see ``registry``)."""

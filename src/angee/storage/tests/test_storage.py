@@ -2289,9 +2289,8 @@ def test_folder_tree_validation_saves_valid_parent(drive: Any) -> None:
     with system_context(reason="storage tree setup"):
         parent = Folder._base_manager.create(drive=drive, name="Parent")
         child = Folder._base_manager.create(drive=drive, name="Child")
-    child.parent_id = parent.pk
     with system_context(reason="storage tree"):
-        child.save()
+        child.reparent(parent)
     assert Folder._base_manager.get(pk=child.pk).parent_id == parent.pk
 
 
@@ -2401,7 +2400,7 @@ def test_drive_local_file_path_uses_readable_live_file_and_native_location(drive
 
 @pytest.mark.django_db(transaction=True)
 def test_file_purge_if_unretained_keeps_a_committed_message_part(drive: Any) -> None:
-    with system_context(reason="test.storage.retained_message_file"):
+    with system_context(reason="fixtures.load"):
         file, created = File.objects.ingest_bytes(
             b"retained by message", filename="retained.txt", drive_id=str(drive.sqid),
         )
@@ -2420,7 +2419,7 @@ def test_file_purge_if_unretained_keeps_a_committed_message_part(drive: Any) -> 
 @pytest.mark.parametrize("path", ["save", "save_base", "async", "bulk_update", "conflict_update", "update"])
 def test_scoped_files_cannot_acquire_an_owner_on_any_write_path(drive, kind, path):
     """Even an audited writer cannot give scoped content a personal grant root."""
-    with system_context(reason="test.storage.scoped_file"):
+    with system_context(reason="fixtures.load"):
         row = File(drive=drive, filename="scoped.txt", content_hash="d" * 64, storage_path="scoped")
         if kind == "record":
             row.visibility = storage_models.FileVisibility.RECORD
@@ -2451,7 +2450,7 @@ def test_scoped_files_cannot_acquire_an_owner_on_any_write_path(drive, kind, pat
 def test_owned_record_file_inserts_are_refused(drive, path):
     row = File(drive=drive, owner=drive.alice, visibility=storage_models.FileVisibility.RECORD,
                filename="forged.txt", content_hash="e" * 64, storage_path="forged")
-    with system_context(reason="test.storage.scoped_file"), pytest.raises(ValidationError):
+    with system_context(reason="fixtures.load"), pytest.raises(ValidationError):
         if path == "save":
             row.save()
         elif path == "save_base":
@@ -2469,7 +2468,7 @@ def test_owned_record_file_inserts_are_refused(drive, path):
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("path", ["save", "save_base", "async", "bulk_create"])
 def test_a_message_part_cannot_retain_a_personally_owned_file(drive, path):
-    with system_context(reason="test.storage.message_file"):
+    with system_context(reason="fixtures.load"):
         file = File.objects.create(drive=drive, owner=drive.alice, filename="personal", content_hash="f" * 64)
         message = Message.objects.create(message_type="email", direction="inbound")
         part = Part(message=message, file=file, type="text/plain")
@@ -2488,7 +2487,7 @@ def test_a_message_part_cannot_retain_a_personally_owned_file(drive, path):
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("path", ["save", "save_base", "async", "bulk_update", "conflict_update", "update"])
 def test_a_message_part_cannot_be_repointed_to_a_personal_file(drive, path):
-    with system_context(reason="test.storage.message_file"):
+    with system_context(reason="fixtures.load"):
         file = File.objects.create(drive=drive, owner=drive.alice, filename="personal", content_hash="f" * 64)
         message = Message.objects.create(message_type="email", direction="inbound")
         part = Part.objects.create(message=message, type="text/plain")

@@ -43,7 +43,7 @@ def part_tree(db: None) -> tuple[Any, dict[str, Any]]:
     from angee.messaging.models import Part
     from angee.parties.models import Handle
 
-    with system_context(reason="messaging part tree setup"), mute_changes():
+    with system_context(reason="fixtures.load"), mute_changes():
         message = message_model.objects.create(platform=Handle.Platform.EMAIL)
         parts: dict[str, Any] = {}
         for name, parent, position, media, text in (

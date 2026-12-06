@@ -38,10 +38,12 @@ class RuleRow(PersistenceRulesMixin):
     runtime = models.JSONField(default=dict)
     binding = models.CharField(max_length=30, default="root")
     home = models.CharField(max_length=30, null=True)
+    other_home = models.CharField(max_length=30, null=True)
     system_fields = ("runtime",)
+    system_write_reasons = ("test.runtime",)
     binding_fields = ("binding",)
     binding_move_reasons = ("test.move",)
-    initialized_fields = ("home",)
+    initialized_fields = ("home", "other_home")
     objects = AngeeUnscopedManager()
 
     class Meta:
@@ -62,6 +64,7 @@ class SystemRow(PersistenceRulesMixin):
     root = models.ForeignKey(RuleRow, null=True, on_delete=models.CASCADE)
     native_parent = models.ForeignKey(NativeCascadeParent, null=True, on_delete=models.CASCADE)
     system_written = ("create", "update", "delete")
+    system_write_reasons = ("test.runtime",)
     objects = AngeeUnscopedManager()
 
     class Meta:
@@ -137,6 +140,20 @@ def test_system_type_update_refusal_and_audited_writer(path):
         write(row, "value", "legitimate", path)
     row.refresh_from_db()
     assert row.value == "legitimate"
+
+
+@pytest.mark.parametrize("path", WRITES)
+def test_unlisted_system_reason_cannot_write_system_types_or_fields(path):
+    with system_context(reason="fixtures.load"):
+        system = SystemRow.objects.create(key="system")
+        field = RuleRow.objects.create(key="field")
+    with system_context(reason="unrelated"):
+        for row, name, value in ((system, "value", "forged"), (field, "runtime", {"forged": True})):
+            with pytest.raises((PermissionDenied, ValidationError)):
+                write(row, name, value, path)
+    system.refresh_from_db()
+    field.refresh_from_db()
+    assert system.value == "" and field.runtime == {}
 
 
 @pytest.mark.parametrize("path", ("instance", "queryset", "collector"))
@@ -262,6 +279,15 @@ def test_initialized_home_and_binding_moves_keep_structural_rules_in_system_scop
             write(row, "home", "second", "update")
     row.refresh_from_db()
     assert (row.binding, row.home) == ("new", "first")
+
+
+def test_independent_initialized_fields_can_be_filled_separately():
+    row = RuleRow.objects.create(key="separate-homes", home="first")
+    write(row, "other_home", "second", "update")
+    with pytest.raises(ValidationError, match="immutable after initialization"):
+        write(row, "other_home", "replacement", "update")
+    row.refresh_from_db()
+    assert (row.home, row.other_home) == ("first", "second")
 
 
 def test_system_field_defaults_and_structural_bindings_are_valid_on_bulk_insert():

@@ -41,6 +41,12 @@ def system_write_reason(writer: Any) -> str | None:
     return current_sudo_reason() if is_sudo() else None
 
 
+def retained_null(field: models.Field[Any, Any], value: Any, reason: str | None) -> bool:
+    """Recognize the collector's named removal of a nullable foreign-key edge."""
+
+    return reason == "delete.retain" and isinstance(field, models.ForeignKey) and field.null and value is None
+
+
 @contextmanager
 def lock_binding_targets(rows: Iterable[models.Model], *, using: str | None = None) -> Iterator[list[models.Model]]:
     """Lock shared binding targets before either side checks a home/root invariant.
@@ -81,7 +87,7 @@ class PersistenceRulesMixin(models.Model):
 
     ``system_written`` names create/update/delete operations requiring an audited
     system scope. ``system_fields`` admits defaults on actor inserts and refuses
-    actor updates. An optional ``system_write_reasons`` narrows trusted writers.
+    actor updates. ``system_write_reasons`` explicitly names trusted writers.
     Binding keys require a named move reason even in system scope. Initialized
     fields can be set once from NULL/empty, then cannot change, including by a
     system writer. ImmutableFieldsMixin contributes its existing declarations
@@ -94,7 +100,9 @@ class PersistenceRulesMixin(models.Model):
 
     system_written: ClassVar[tuple[str, ...]] = ()
     system_fields: ClassVar[tuple[str, ...]] = ()
-    system_write_reasons: ClassVar[tuple[str, ...] | None] = None
+    system_write_reasons: ClassVar[tuple[str, ...]] = (
+        "fixtures.load", "resources.import", "resources.load", "resources.validate", "delete.retain",
+    )
     system_field_reasons: ClassVar[Mapping[str, tuple[str, ...]]] = {}
     immutable_write_reasons: ClassVar[Mapping[str, tuple[str, ...]]] = {}
     binding_fields: ClassVar[tuple[str, ...]] = ()
@@ -151,7 +159,9 @@ class PersistenceRulesMixin(models.Model):
 
     @classmethod
     def accepts_system_reason(cls, reason: str | None) -> bool:
-        return bool(reason and (cls.system_write_reasons is None or reason in cls.system_write_reasons))
+        return reason is not None and any(
+            reason in base.__dict__.get("system_write_reasons", ()) for base in cls.__mro__
+        )
 
     def validate_raw_persistence(self, reason: str | None) -> None:
         if not reason or reason not in self.raw_save_reasons:
@@ -180,11 +190,12 @@ class PersistenceRulesMixin(models.Model):
             allowed = getattr(self, "_allowed_immutable_fields", ())
             binding = cls.persistence_fields("binding_fields")
             initialized = cls.persistence_fields("initialized_fields")
-            initialized_once = any(getattr(previous, name) not in (None, "") for name in initialized)
             for name in (immutable | binding | initialized) & fields:
                 if getattr(self, name) == getattr(previous, name):
                     continue
                 field = cast("models.Field[Any, Any]", cls._meta.get_field(name))
+                if retained_null(field, getattr(self, name), reason):
+                    continue
                 if (
                     name in immutable
                     and name not in allowed
@@ -193,7 +204,7 @@ class PersistenceRulesMixin(models.Model):
                     errors[field.name] = "This identity or receipt is immutable."
                 if name in binding and reason not in cls.binding_move_reasons:
                     errors[field.name] = "This binding changes only through its declared move verb."
-                if name in initialized and initialized_once:
+                if name in initialized and getattr(previous, name) not in (None, ""):
                     errors[field.name] = "This binding is immutable after initialization."
         if errors:
             raise ValidationError(errors)
@@ -357,7 +368,7 @@ class PersistenceRulesQuerySet[_ModelT: models.Model](models.QuerySet[_ModelT]):
                     }
                     if (
                         protected & written
-                        or not self.model.accepts_system_reason(reason)
+                        or reason is None
                         or self.model.validate_persistence is not PersistenceRulesMixin.validate_persistence
                     ):
                         raise ValidationError("Conflict updates require checked instance saves for protected fields.")

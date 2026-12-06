@@ -57,7 +57,7 @@ from angee.base.fields import ModelLabelField
 from angee.base.fields.implementation import ImplClassField
 from angee.base.fields.state import StateField
 from angee.base.locks import task_locks_are_cross_process
-from angee.base.models.audit import AuditMixin
+from angee.base.models.audit import AuditMixin, retained_set_null
 from angee.base.models.base import AngeeDataModel, AngeeModel
 from angee.base.models.locks import ImmutableFieldsMixin, OptimisticLockMixin
 from angee.base.models.merge_references import MergePolicy
@@ -1117,7 +1117,7 @@ class Message(
         "messaging.Channel",
         null=True,
         blank=True,
-        on_delete=models.SET_NULL,
+        on_delete=retained_set_null,
         related_name="messaging_messages",
     )
     sender = models.ForeignKey(
@@ -1165,6 +1165,8 @@ class Message(
     delivery_superseded = models.BooleanField(default=False, editable=False)
     """A retained message whose previous attempt may reconcile but cannot send again."""
     immutable_fields = ("delivery_admission_kind", "delivery_admission", "original_author_id")
+    binding_fields = ("thread_id", "channel_id")
+    binding_move_reasons = ("messaging.message.rethread",)
     system_fields = ("original_author_id",)
     system_field_reasons = {"original_author_id": (ORIGINAL_AUTHOR_WRITE_REASON,)}
     immutable_write_reasons = system_field_reasons
@@ -2205,6 +2207,23 @@ class Part(AuditMixin, AngeeDataModel, concrete=True):
     """
 
     system_written = ('create', 'update', 'delete')
+    system_write_reasons = (
+        "messaging.message.ingest",
+        "messaging.message.compose",
+        "messaging.message.rethread",
+        "messaging.record_write",
+        "messaging.system_post",
+        "messaging.comment.edit",
+        "messaging.comment.delete",
+        "messaging.delivery.queue",
+        "messaging.delivery.settle",
+        "messaging.delivery.collision",
+        "messaging.channel.delete",
+        "messaging.channel.teardown",
+        "messaging.record_thread.teardown",
+        "messaging.threaded_record.delete",
+        "merge",
+    )
 
     def validate_persistence(
         self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
@@ -2263,14 +2282,14 @@ class Part(AuditMixin, AngeeDataModel, concrete=True):
         "messaging.Fragment",
         null=True,
         blank=True,
-        on_delete=models.SET_NULL,
+        on_delete=retained_set_null,
         related_name="parts",
     )
     file = models.ForeignKey(
         "storage.File",
         null=True,
         blank=True,
-        on_delete=models.SET_NULL,
+        on_delete=retained_set_null,
         related_name="message_parts",
     )
 
@@ -2334,6 +2353,7 @@ class MessageEdge(AuditMixin, AngeeDataModel, concrete=True):
     """
 
     system_written = ('create', 'update', 'delete')
+    system_write_reasons = Part.system_write_reasons
 
     class EdgeKind(models.TextChoices):
         """The type of cross-message relation.
@@ -2367,7 +2387,7 @@ class MessageEdge(AuditMixin, AngeeDataModel, concrete=True):
         "messaging.Fragment",
         null=True,
         blank=True,
-        on_delete=models.SET_NULL,
+        on_delete=retained_set_null,
         related_name="edges",
     )
     confidence = models.FloatField(default=1.0)
@@ -2412,6 +2432,7 @@ class Recipient(AuditMixin, AngeeDataModel, concrete=True):
     """
 
     system_written = ('create', 'update', 'delete')
+    system_write_reasons = Part.system_write_reasons
 
     merge_policies: ClassVar[Mapping[str, Any]] = {"handle": MergePolicy.KEEP}
 

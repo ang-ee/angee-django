@@ -633,6 +633,10 @@ class InferenceModel(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=Tru
     """
 
     system_written = ('create', 'update', 'delete')
+    system_write_reasons = (
+        "agents.inference_model.sync",
+        "agents.inference_model.embedding_dimensions",
+    )
 
     catalogue = True
     catalogue_tier = "demo"
@@ -642,7 +646,7 @@ class InferenceModel(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=Tru
     provider = models.ForeignKey("agents.InferenceProvider", on_delete=models.CASCADE, related_name="models")
     publisher = models.ForeignKey(
         "integrate.Vendor",
-        on_delete=models.SET_NULL,
+        on_delete=retained_set_null,
         null=True,
         blank=True,
         related_name="published_models",
@@ -1006,6 +1010,9 @@ class Skill(VcsOutput, AuditMixin, AngeeDataModel, concrete=True):
     """
 
     system_written = ('create', 'update', 'delete')
+    system_write_reasons = (
+        "agents.skill.sync",
+    )
 
     source_kind = "skill"
     """Binds the ``skill`` source kind to this output model (see ``integrate_vcs.Source``)."""
@@ -1492,6 +1499,9 @@ class MCPTool(AuditMixin, AngeeDataModel, concrete=True):
     """One tool an MCP server exposes; agents select the tools they may call."""
 
     system_written = ('create', 'update', 'delete')
+    system_write_reasons = (
+        "agents.builtin_tools.sync",
+    )
 
     sqid_prefix = "mct_"
     server = models.ForeignKey("agents.MCPServer", on_delete=models.CASCADE, related_name="tools")
@@ -3352,6 +3362,16 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
     """One prompt-to-response cycle with append-only ACP updates."""
 
     system_written = ('update',)
+    system_write_reasons = (
+        "agents.turn.runtime",
+        "agents.turn.post",
+        "agents.session.claim",
+        "agents.session.settle",
+        "agents.session.close",
+        "agents.session.cancel_turn",
+        "agents.session.execute",
+        "agents.session.deprovision",
+    )
     system_fields = ("index", "context", "status", "updates", "text", "usage", "error")
 
     sqid_prefix = "atn_"

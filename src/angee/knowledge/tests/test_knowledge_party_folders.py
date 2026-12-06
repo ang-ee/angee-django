@@ -211,11 +211,9 @@ def test_a_renamed_or_moved_note_stays_the_sources_note(db: None) -> None:
     assert [row.pk for row in _notes(person)] == [note.pk]
     assert (_note(person).title, _note(person).body) == ("What to remember about Ada", "Prefers green tea.")
 
-    with actor_context(editor):
+    with actor_context(create_platform_admin("people-renamed-admin")):
         elsewhere = Page.objects.create_in(vault, title="Kept notes", kind=Page.PageKind.FOLDER)
-        moved = Page.objects.get(pk=note.pk)
-        moved.parent = elsewhere
-        moved.save(update_fields=["parent", "updated_at"])
+        Page.objects.get(pk=note.pk).reparent(elsewhere)
     assert _write(person, vault, "Prefers coffee.", "Prefers green tea.") == "written"
     assert [row.pk for row in _notes(person)] == [note.pk]
     assert (_note(person).parent_id, _note(person).body) == (elsewhere.pk, "Prefers coffee.")

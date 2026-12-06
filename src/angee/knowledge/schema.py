@@ -13,7 +13,7 @@ from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.db.models import Case, CharField, F, Prefetch, Value, When
 from graphql import GraphQLObjectType, get_named_type
-from rebac import current_actor, system_context
+from rebac import system_context
 from rebac.resources import model_resource_type
 from strawberry import auto
 from strawberry_django.auth.utils import get_current_user
@@ -24,13 +24,13 @@ from angee.base.fields.identity import SqidField
 from angee.base.models.identity import instance_from_public_id
 from angee.base.models.locks import StaleRevisionError
 from angee.base.prefetch import prefetched
-from angee.base.refs import redacted_reference
 from angee.graphql.actions import ActionResult, action_guard, session_user
 from angee.graphql.capabilities import permission_expression, permissions_field
 from angee.graphql.data.contracts import DataResourceSubtitleMetadata
 from angee.graphql.data.hasura import (
     AngeeHasuraWriteBackend,
     CreationClaim,
+    HierarchyWriteBackend,
     declared_hasura_resource_fields,
     declared_hasura_write_relation_fields,
     hasura_model_resource,
@@ -419,20 +419,21 @@ class RetrievalResultType:
         """
 
         raw = info._raw_info
+        selected = Page.objects.filter(pk__in=[hit.page.pk for hit in result.hits])
         for field_name in ("hits", "page"):
             parent = get_named_type(raw.return_type)
             assert isinstance(parent, GraphQLObjectType)
             selections = _get_selections(raw, parent)
             nodes = [node for group in selections.values() for node in group if node.name.value == field_name]
             if not nodes:
-                return cast("RetrievalResultType", result)
+                selected = selected.only("pk")
+                break
             raw = _generate_selection_resolve_info(raw, nodes, parent.fields[field_name].type, parent)
-        pages = {row.pk: row for row in optimize(Page.objects.filter(pk__in=[hit.page.pk for hit in result.hits]), raw)}
+        else:
+            selected = optimize(selected, raw)
+        pages = {row.pk: row for row in selected}
         return cast("RetrievalResultType", replace(result, hits=[
-            replace(hit, page=pages[hit.page.pk]) if hit.page.pk in pages else replace(
-                hit, page=redacted_reference(Page, hit.page.pk, actor=current_actor()),
-                text=None, heading_path=(), start=None, end=None,
-            ) for hit in result.hits
+            replace(hit, page=pages[hit.page.pk]) for hit in result.hits if hit.page.pk in pages
         ]))
 
 
@@ -451,7 +452,7 @@ class VaultWriteBackend(AngeeHasuraWriteBackend):
         return Vault._default_manager.create_for(user, **fields)
 
 
-class PageWriteBackend(AngeeHasuraWriteBackend):
+class PageWriteBackend(HierarchyWriteBackend):
     """Write semantics for pages: create belongs to the manager factory."""
 
     def _create_row(self, info: strawberry.Info, data: dict[str, Any], *, claim: CreationClaim | None = None) -> Any:
@@ -646,8 +647,7 @@ class KnowledgeQuery:
         selected = optimize(Page.objects.filter(pk__in=[page.pk for page in ranked]), info)
         pages = {page.pk: page for page in selected}
         return cast("list[PageType]", [
-            pages[page.pk] if page.pk in pages else redacted_reference(Page, page.pk, actor=current_actor())
-            for page in ranked
+            pages[page.pk] for page in ranked if page.pk in pages
         ])
 
     @strawberry.field(name="record_knowledge_bindings")

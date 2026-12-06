@@ -1,7 +1,7 @@
 // Authorization schema for the knowledge addon.
 // @rebac_package: knowledge
 // @rebac_package_version: 0.1.0
-// @rebac_schema_revision: 14
+// @rebac_schema_revision: 15
 
 // Role namespace for knowledge-wide grants. Membership in a role object
 // (knowledge/role:vault_viewer, :vault_editor, :vault_admin,
@@ -106,6 +106,7 @@ definition knowledge/page {
     permission contribute = vault->contribute - withheld
     permission read   = (read_granted - withheld) + vault->page_delete
     permission write  = (write_granted - withheld) + vault->page_delete
+    permission share  = vault->share
     // What a page lends the record tasks about it: its own viewers and what its
     // vault lends, one arrow each and no walk up the tree, so a task's reads stay
     // one statement and within SQLite's depth.
