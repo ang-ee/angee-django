@@ -24,6 +24,7 @@ from django.utils.text import capfirst
 from rebac import (
     ObjectRef,
     RelationshipTuple,
+    SubjectRef,
     actor_context,
     evaluator_scope,
     generic_target,
@@ -688,7 +689,12 @@ class TriggerManager[T: Trigger](_TriggerManagerBase[T]):
         resource = to_object_ref(trigger.workflow)
         readers: list[str] = []
         for subject_type, label in ((user_subject_type(), "User"), (group_subject_type(), "Group")):
-            refs = backend().lookup_subjects(resource=resource, action="monitor", subject_type=subject_type)
+            refs = (
+                ref for ref in backend().lookup_subjects(
+                    resource=resource, action="monitor", subject_type=subject_type,
+                )
+                if isinstance(ref, SubjectRef)
+            )
             with system_context(reason="workflows.enable_preview readers"):
                 resolved = resolve_subjects(refs)
             readers.extend(f"{label}: {user_label(row) if subject_type == user_subject_type() else row}"

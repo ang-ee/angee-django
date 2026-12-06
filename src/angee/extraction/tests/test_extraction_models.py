@@ -561,6 +561,25 @@ def test_target_reader_inherits_evidence_access_without_becoming_its_creator(evi
         assert not evidence_row.with_actor(outsider).has_access("read")
 
 
+@pytest.mark.parametrize("queryset", [False, True])
+def test_administrator_can_delete_an_extraction_creator_without_changing_evidence(evidence, queryset):
+    retain, _values = evidence
+    author = create_platform_admin("evidence-deleted-author")
+    admin = create_platform_admin("evidence-account-administrator")
+    row = retain(actor=author)
+    retained = (row.result, row.document_map, row.file_id, row.lineage_id)
+    if queryset:
+        get_user_model().objects.with_actor(admin).filter(pk=author.pk).delete()
+    else:
+        author.with_actor(admin).delete()
+    row.refresh_from_db()
+    assert row.created_by_id is None
+    assert (row.result, row.document_map, row.file_id, row.lineage_id) == retained
+    assert row.sources.exists() and row.parts.exists()
+    with pytest.raises(ValidationError):
+        row.with_actor(admin).delete()
+
+
 def test_target_reader_can_read_bound_parts_but_cannot_share(evidence):
     retain, values = evidence
     owner = values["actor"]

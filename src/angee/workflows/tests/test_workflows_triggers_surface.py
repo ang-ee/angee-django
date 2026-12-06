@@ -12,6 +12,7 @@ from django.test.utils import CaptureQueriesContext
 from graphql import GraphQLEnumType, GraphQLEnumValue
 from rebac import (
     RelationshipTuple,
+    WildcardSubject,
     delete_relationship,
     system_context,
     to_object_ref,
@@ -28,6 +29,7 @@ from angee.graphql.testing.schemas import addon_schema
 from angee.iam.testing import create_user
 from angee.knowledge.testing import vault_for
 from angee.workflows import schema as workflow_schema
+from angee.workflows import triggers
 from angee.workflows.testing.drivers import load_workflow
 from angee.workflows.testing.steps import document
 from angee.workflows.testing.triggers import capture
@@ -191,6 +193,24 @@ def test_enable_preview_hides_reader_list_from_editor_without_delegation(trigger
     query = "query($id: String!) { trigger_by_pk(id: $id) { can_edit enable_preview { run_readers } } }"
     result = result_data(execute_schema(schema, query, {"id": trigger.sqid}, user=editor))["trigger_by_pk"]
     assert result == {"can_edit": True, "enable_preview": None}
+
+
+def test_enable_preview_lists_only_named_wildcard_readers(trigger_surface, monkeypatch):
+    _schema, workflow, editor, viewer, _starter = trigger_surface
+    trigger = Trigger.objects.with_actor(editor).create(
+        workflow=workflow, source="record_changed", model_label="knowledge.vault",
+    )
+    expected = Trigger.objects.enable_preview(trigger, actor=editor)
+    store = triggers.backend()
+    lookup = store.lookup_subjects
+
+    def subjects(**kwargs):
+        return (WildcardSubject(kwargs["subject_type"], frozenset()), *lookup(**kwargs))
+
+    monkeypatch.setattr(store, "lookup_subjects", subjects)
+    preview = Trigger.objects.enable_preview(trigger, actor=editor)
+    assert preview == expected
+    assert f"User: {viewer.username}" in preview.run_readers
 
 
 def test_trigger_grants_are_visible_and_revocable_through_the_authoring_surface(trigger_surface):

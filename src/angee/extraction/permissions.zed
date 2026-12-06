@@ -1,6 +1,6 @@
 // @rebac_package: extraction
 // @rebac_package_version: 0.1.0
-// @rebac_schema_revision: 6
+// @rebac_schema_revision: 7
 
 // Whoever requested an extraction reads and shares it through `creator`, its
 // created_by attribution, which never transfers.
@@ -16,6 +16,9 @@ definition extraction/extraction {
     permission read__document_map = read__result
     permission read__retired_identities = read__result
     permission share = creator + admin->member
+    // Administrators may detach creator attribution when deleting an account.
+    // The retention owner keeps the evidence itself immutable.
+    permission write = admin->member
 }
 
 definition extraction/extraction_source {

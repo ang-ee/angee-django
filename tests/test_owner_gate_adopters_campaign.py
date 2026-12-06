@@ -9,6 +9,7 @@ from angee.agents.testing.models import Agent
 from angee.base.models.ownership import OwnerMixin
 from angee.projects.testing.models import Project
 from tests.messaging_campaign import grant
+from tests.models import Vault
 from tests.t3_campaign import campaign_access as campaign_access
 from tests.t3_campaign import campaign_user as campaign_user
 
@@ -16,15 +17,15 @@ from tests.t3_campaign import campaign_user as campaign_user
 def test_every_adopter_declares_owner_and_transfer_gate(db):
     """No composed adopter reports E022 or E027 on the merged schema; a failure names every offender.
 
-    Composed adopters are the addons' models and the root conftest's compositions; a test
+    Composed adopters are the addons' models and the shared test app's compositions; a test
     module's own probe models install their own schema and are not adopters.
     """
     del db
-    composed = ("angee.", "tests.conftest")
+    composed = ("angee.", "tests.models")
     adopters = [
         model for model in apps.get_models() if issubclass(model, OwnerMixin) and model.__module__.startswith(composed)
     ]
-    assert {Project, Agent} <= set(adopters)
+    assert {Project, Agent, Vault} <= set(adopters)
     offenders = {
         model._meta.label: [error.msg for error in model.check() if error.id in {"angee.E022", "angee.E027"}]
         for model in adopters

@@ -11,6 +11,7 @@ from django.db import IntegrityError, transaction
 from pydantic import ValidationError as ContractError
 from rebac import (
     RelationshipTuple,
+    WildcardSubject,
     current_actor,
     delete_relationship,
     system_context,
@@ -22,6 +23,7 @@ from rebac.actors import is_sudo
 
 import angee.decisions
 from angee.base.models.locks import StaleRevisionError
+from angee.decisions import managers
 from angee.decisions.contracts import DecisionProposal, DecisionRequest
 from angee.decisions.signals import decision_answered, decision_asked
 from angee.iam.testing import create_platform_admin, create_user
@@ -146,6 +148,24 @@ def test_deciders_and_put_to_are_one_rule_read_from_each_side(people):
         get_user_model().objects.filter(pk=reviewer.pk).update(is_active=False)
     assert sides() == ([admin], [admin])
     assert not Decision.system_queryset().put_to(None).exists()
+
+
+@pytest.mark.parametrize("wildcard_action", ["act", "read"])
+@pytest.mark.parametrize("excluded", [False, True])
+def test_deciders_keep_named_people_when_lookup_includes_a_wildcard(people, monkeypatch, wildcard_action, excluded):
+    requester, reviewer, *_rest = people
+    question = Decision.objects.ask(request_for(people, assigned_only=False), actor=requester)
+    rows = Decision.system_queryset().filter(pk=question.pk)
+    store = managers.backend()
+    subject = to_subject_ref(reviewer)
+
+    def subjects(**kwargs):
+        if kwargs["action"] == wildcard_action:
+            return (WildcardSubject(kwargs["subject_type"], frozenset({subject}) if excluded else frozenset()),)
+        return (subject,)
+
+    monkeypatch.setattr(store, "lookup_subjects", subjects)
+    assert rows.deciders() == {question.pk: [] if excluded else [reviewer]}
 
 
 def test_administrators_and_for_administrator_are_one_rule_read_from_each_side(people):

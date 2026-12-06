@@ -172,7 +172,7 @@ class Group(AngeeDataModel, concrete=True):
             )
             publish_change(self, action="update", update_fields=())
 
-    def remove_member(self, subject: str, *, caveat_name: str = "") -> bool:
+    def remove_member(self, subject: str) -> bool:
         """Revoke an exact direct membership, allowing a stale user subject."""
 
         if not self.has_access("write"):
@@ -181,7 +181,6 @@ class Group(AngeeDataModel, concrete=True):
             removed = revoke_membership(
                 subject=self.member_subject(subject, require_existing=False),
                 container=self,
-                caveat_name=caveat_name,
             )
             if removed:
                 publish_change(self, action="update", update_fields=())

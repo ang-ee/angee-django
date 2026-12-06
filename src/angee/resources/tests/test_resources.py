@@ -1935,7 +1935,8 @@ def test_grant_rows_reject_malformed_records(tmp_path: Path) -> None:
 def test_grant_tuple_resolves_xref_const_role_and_wildcard(tmp_path: Path) -> None:
     """A grant row resolves a row xref, a const-id literal, a role subject-set, and the wildcard."""
 
-    from rebac import ObjectRef, SubjectRef, anonymous_actor, to_object_ref
+    from django.contrib.auth import get_user_model
+    from rebac import ObjectRef, SubjectRef, anonymous_actor, to_object_ref, to_subject_ref
 
     class GrantDoc(AngeeModel):
         """Row addressed by xref from the resource side of a grant."""
@@ -1961,6 +1962,7 @@ def test_grant_tuple_resolves_xref_const_role_and_wildcard(tmp_path: Path) -> No
         aliases = {"tests.resource_addon": "tests.resource_addon", "resource_addon": "tests.resource_addon"}
         with system_context(reason="grant resolver setup"):
             doc = GrantDoc.objects.create(title="Doc")
+            user = get_user_model().objects.create(username="grant-resource-identity")
         with system_context(reason="test.resources.ledger_seed"):
             GrantResolverLedger.objects.create(
                 source_addon="tests.resource_addon",
@@ -1992,10 +1994,20 @@ def test_grant_tuple_resolves_xref_const_role_and_wildcard(tmp_path: Path) -> No
             assert literal.resource == ObjectRef("angee/role", "admin")
             assert literal.subject == SubjectRef(ObjectRef("products/role", "mgr"), "member")
 
+            (canonical,) = _grant_tuples(
+                _row(f"auth/user:{user.public_id}", "directory_reader", f"auth/user:{user.public_id}"),
+                GrantResolverLedger,
+                aliases,
+            )
+            assert canonical.resource == to_object_ref(user)
+            assert canonical.subject == to_subject_ref(user)
+            with pytest.raises(ResourceLoadError, match="resource cannot name a subject set"):
+                _grant_tuples(_row("angee/role:admin#member", "member", "*"), GrantResolverLedger, aliases)
+
 
 @pytest.mark.django_db(transaction=True)
 def test_grant_fixtures_load_and_are_idempotent(tmp_path: Path, monkeypatch: Any) -> None:
-    """A grants-tier fixture materializes REBAC tuples idempotently through the loader.
+    """A grants-tier fixture writes canonical role and row identities idempotently.
 
     An unchanged re-load is a *true* no-op: only missing tuples are written, so the
     second load calls ``write_relationships`` with nothing to write — no audit entry
@@ -2009,9 +2021,12 @@ def test_grant_fixtures_load_and_are_idempotent(tmp_path: Path, monkeypatch: Any
     from angee.resources import grants as grants_module
 
     install_schema("""
-        definition auth/user {}
-        definition resource_test/role { relation member: auth/user }
-        definition resource_test/target { relation member: auth/user:* }
+        definition auth/user { relation directory_reader: auth/user }
+        definition parties/role { relation member: auth/user }
+        definition resource_test/target {
+            relation member: auth/user:*
+            relation readers: parties/role#member
+        }
     """)
 
     written: list[int] = []
@@ -2051,12 +2066,21 @@ def test_grant_fixtures_load_and_are_idempotent(tmp_path: Path, monkeypatch: Any
         grants_dir = tmp_path / "resources" / "grants"
         grants_dir.mkdir(parents=True)
         (grants_dir / "010_demo.yaml").write_text(
-            '- resource: "resource_test/role:admin"\n'
+            '- resource: "parties/role:contact_reader"\n'
             '  relation: "member"\n'
             '  subject: "resource_addon.alice"\n'
             '- resource: "resource_test/target:demo-drive"\n'
             '  relation: "member"\n'
-            '  subject: "auth/user:*"\n',
+            '  subject: "auth/user:*"\n'
+            '- resource: "parties/role:contact_reader"\n'
+            '  relation: "member"\n'
+            f'  subject: "auth/user:{alice.public_id}"\n'
+            '- resource: "resource_addon.alice"\n'
+            '  relation: "directory_reader"\n'
+            f'  subject: "auth/user:{alice.public_id}"\n'
+            '- resource: "resource_test/target:demo-drive"\n'
+            '  relation: "readers"\n'
+            '  subject: "parties/role:contact_reader#member"\n',
             encoding="utf-8",
         )
         owner = addon(
@@ -2070,19 +2094,34 @@ def test_grant_fixtures_load_and_are_idempotent(tmp_path: Path, monkeypatch: Any
 
         result = GrantLoadLedger.objects.load_addons((owner,), tiers=[Resource.Tier.DEMO], allow_non_dev=True)
 
-        assert result.created == 2
+        assert result.created == 4
         assert result.skipped == 0
-        # The first load writes exactly the two missing tuples.
-        assert written == [2]
+        # The xref and public id name the same subject, so duplicate grants collapse.
+        assert written == [4]
         relationship_model = active_relationship_model()
         alice_subject = to_subject_ref(alice)
         with system_context(reason="grant load assertions"):
             assert relationship_model._default_manager.filter(
-                resource_type="resource_test/role",
-                resource_id="admin",
+                resource_type="parties/role",
+                resource_id="contact_reader",
                 relation="member",
                 subject_type=alice_subject.subject_type,
                 subject_id=alice_subject.subject_id,
+            ).exists()
+            assert relationship_model._default_manager.filter(
+                resource_type=alice_subject.subject_type,
+                resource_id=alice_subject.subject_id,
+                relation="directory_reader",
+                subject_type=alice_subject.subject_type,
+                subject_id=alice_subject.subject_id,
+            ).exists()
+            assert relationship_model._default_manager.filter(
+                resource_type="resource_test/target",
+                resource_id="demo-drive",
+                relation="readers",
+                subject_type="parties/role",
+                subject_id="contact_reader",
+                optional_subject_relation="member",
             ).exists()
             assert relationship_model._default_manager.filter(
                 resource_type="resource_test/target",
@@ -2094,9 +2133,9 @@ def test_grant_fixtures_load_and_are_idempotent(tmp_path: Path, monkeypatch: Any
 
         second = GrantLoadLedger.objects.load_addons((owner,), tiers=[Resource.Tier.DEMO], allow_non_dev=True)
         assert second.created == 0
-        assert second.skipped == 2
+        assert second.skipped == 4
         # The unchanged re-load wrote nothing new — a true no-op, no churn.
-        assert written == [2]
+        assert written == [4]
 
 
 @pytest.mark.django_db(transaction=True)

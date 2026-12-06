@@ -213,8 +213,8 @@ def relation_grouping_case(db: None):
     ):
         install_schema(definition, backend=active)
         try:
-            alice = SubjectRef.of("auth/user", "alice")
-            bob = SubjectRef.of("auth/user", "bob")
+            alice = SubjectRef.of("auth/user", "101")
+            bob = SubjectRef.of("auth/user", "102")
             resource = hasura_model_resource(
                 GroupParentType,
                 model=GroupParent,

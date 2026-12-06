@@ -17,7 +17,7 @@ from rebac.managers import TrackedQuerySet
 from angee.base.managers import AngeeManager, AngeeUnscopedManager
 from angee.base.models.base import AngeeModel
 from angee.base.permissions import reader_queryset, relation_read_queryset, require_rebac_queryset
-from angee.base.querysets import AngeeQuerySet, AngeeUnscopedQuerySet, row_lock_paths, row_lock_queryset
+from angee.base.querysets import AngeeQuerySet, AngeeUnscopedQuerySet, by_key, row_lock_paths, row_lock_queryset
 from tests.conftest import Drive, File, Integration
 from tests.mtidemo.models import MtiChild
 from tests.tables import model_tables
@@ -130,6 +130,25 @@ def system_query_tables() -> Iterator[None]:
 
     with model_tables((SystemQueryThing, GuardedSystemQueryThing)):
         yield
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("empty", [False, True])
+def test_key_batches_preserve_queryset_filters_and_parameter_budget(system_query_tables, monkeypatch, empty):
+    """Key capture yields querysets within the remaining parameter budget, including empty captures."""
+
+    records = [
+        SystemQueryThing.system_queryset().create(name=name)
+        for name in ("selected", "excluded", "selected", "selected")
+    ]
+    keys = () if empty else tuple(row.pk for row in records)
+    monkeypatch.setattr(type(connection.features), "max_query_params", 3)
+    batches = list(by_key(SystemQueryThing.system_queryset().filter(name="selected"), keys))
+
+    assert len(batches) == (1 if empty else 2)
+    assert [row.pk for batch in batches for row in batch.only("id").order_by("pk")] == (
+        [] if empty else [row.pk for row in records if row.name == "selected"]
+    )
 
 
 @POSTGRESQL_ONLY

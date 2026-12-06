@@ -811,11 +811,8 @@ def test_revoke_role_returns_false_for_missing_membership(
 
 
 @pytest.mark.parametrize("storage", ["denormalized", "registry"])
-def test_caveated_grants_have_distinct_identity_and_revoke_exact_selected_tuple(
-    db: None,
-    storage: str,
-) -> None:
-    """Caveat identity and selected-row deletion use the native tuple key in both stores."""
+def test_caveat_metadata_keeps_grant_identity_and_revokes_membership(db: None, storage: str) -> None:
+    """Changing a condition keeps the grant's ID; revocation removes its current metadata."""
 
     with relationship_storage(storage):
         admin = _platform_admin(f"hub-caveat-{storage}-admin")
@@ -824,55 +821,67 @@ def test_caveated_grants_have_distinct_identity_and_revoke_exact_selected_tuple(
         role = "angee/role:auditor"
         role_ref = ObjectRef.parse(role)
         with system_context(reason="test caveated grants"):
-            for caveat_name in ("", "business_hours", "trusted_network"):
-                active_relationship_model().objects.create(
-                    resource_type=role_ref.resource_type,
-                    resource_id=role_ref.resource_id,
-                    relation=ROLE_RELATION,
-                    subject_type=subject.subject_type,
-                    subject_id=subject.subject_id,
-                    optional_subject_relation=subject.optional_relation,
-                    caveat_name=caveat_name,
-                    caveat_context={"version": 1},
-                )
-
-        listed = _data(
-            _execute(
-                _schema("console"),
-                """
-                query { iam_grants(limit: 50) { id subject_id role caveat_name } }
-                """,
-                user=admin,
-            )
-        )["iam_grants"]
-        selected = [row for row in listed if row["subject_id"] == str(target.sqid) and row["role"] == role]
-        assert {row["caveat_name"] for row in selected} == {"", "business_hours", "trusted_network"}
-        assert len({row["id"] for row in selected}) == 3
-        uncaveated = next(row for row in selected if row["caveat_name"] == "")
-        assert uncaveated["id"] == f"{subject.subject_type}:{subject.subject_id}:{role}"
-
-        revoked = _data(
-            _execute(
-                _schema("console"),
-                """
-                mutation Revoke($subject: String!, $role: String!, $caveat: String!) {
-                  revoke_role(subject: $subject, role: $role, caveat_name: $caveat)
-                }
-                """,
-                {"subject": str(subject), "role": role, "caveat": "business_hours"},
-                user=admin,
-            )
-        )
-        assert revoked["revoke_role"] is True
-        remaining = set(
-            active_relationship_model().objects.filter(
+            row = active_relationship_model().objects.create(
                 resource_type=role_ref.resource_type,
                 resource_id=role_ref.resource_id,
+                relation=ROLE_RELATION,
                 subject_type=subject.subject_type,
                 subject_id=subject.subject_id,
-            ).values_list("caveat_name", flat=True)
-        )
-        assert remaining == {"", "trusted_network"}
+                optional_subject_relation=subject.optional_relation,
+            )
+        for caveat_name in ("", "business_hours", "trusted_network"):
+            with system_context(reason="test grant metadata"):
+                row.caveat_name = caveat_name
+                row.caveat_context = {"version": 1} if caveat_name else None
+                row.save(update_fields=["caveat_name", "caveat_context"])
+            listed = _data(_execute(
+                _schema("console"),
+                "query { iam_grants(limit: 50) { id subject_id role caveat_name } }",
+                user=admin,
+            ))["iam_grants"]
+            selected = [item for item in listed if item["subject_id"] == str(target.sqid) and item["role"] == role]
+            assert selected == [{
+                "id": f"{subject.subject_type}:{subject.subject_id}:{role}",
+                "subject_id": str(target.sqid), "role": role, "caveat_name": caveat_name,
+            }]
+
+        revoked = _data(_execute(
+            _schema("console"),
+            """
+            mutation Revoke($subject: String!, $role: String!) {
+              revoke_role(subject: $subject, role: $role)
+            }
+            """,
+            {"subject": str(subject), "role": role},
+            user=admin,
+        ))
+        assert revoked["revoke_role"] is True
+        assert not active_relationship_model().objects.filter(pk=row.pk).exists()
+
+
+@pytest.mark.parametrize("storage", ["denormalized", "registry"])
+def test_group_revocation_removes_caveated_membership(db: None, storage: str) -> None:
+    with relationship_storage(storage):
+        admin = _platform_admin(f"group-caveat-{storage}-admin")
+        target = User.objects.create_user(username=f"group-caveat-{storage}-target")
+        subject = to_subject_ref(target)
+        with system_context(reason="test caveated group membership"):
+            group = iam_schema.Group.objects.create(name="Conditional membership")
+            resource = to_object_ref(group)
+            row = active_relationship_model().objects.create(
+                resource_type=resource.resource_type, resource_id=resource.resource_id, relation=ROLE_RELATION,
+                subject_type=subject.subject_type, subject_id=subject.subject_id,
+                caveat_name="business_hours", caveat_context={"version": 1},
+            )
+        result = _data(_execute(
+            _schema("console"),
+            """mutation Remove($group: ID!, $subject: String!) {
+                remove_group_member(group_id: $group, subject: $subject)
+            }""",
+            {"group": str(group.sqid), "subject": str(subject)}, user=admin,
+        ))
+        assert result["remove_group_member"] is True
+        assert not active_relationship_model().objects.filter(pk=row.pk).exists()
 
 
 def test_role_refs_are_current_user_only(

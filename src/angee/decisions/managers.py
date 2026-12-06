@@ -12,6 +12,8 @@ from django.db import transaction
 from django.db.models import BooleanField, Exists, ExpressionWrapper, OuterRef, Q, Value
 from django.db.models.functions import Now
 from rebac import (
+    SubjectRef,
+    WildcardSubject,
     check_permission,
     generic_target,
     system_context,
@@ -81,7 +83,7 @@ class DecisionQuerySet[T: Decision](AppendOnlyQuerySet[T], AngeeQuerySet[T]):
             decisions = tuple(self.only("pk", "assigned_only").order_by("pk"))
             addressed = {decision.pk: decision for decision in decisions if decision.assigned_only}
             holders = {
-                decision.pk: set() if decision.assigned_only else _holders(decision, "act") & _holders(decision, "read")
+                decision.pk: set() if decision.assigned_only else _holders(decision)
                 for decision in decisions
             }
             names = self.model._base_manager.filter(pk__in=addressed, assignees__isnull=False)
@@ -215,14 +217,26 @@ class DecisionQuerySet[T: Decision](AppendOnlyQuerySet[T], AngeeQuerySet[T]):
         return Exists(mine.scoped())
 
 
-def _holders(decision: Any, action: str) -> set[Any]:
-    """The user ids REBAC's reverse lookup finds holding ``action`` on ``decision``; the caller is system work."""
+def _holders(decision: Any) -> set[Any]:
+    """Named users who can act on and read the decision; the caller is system work."""
 
-    return {
-        identity for subject in backend().lookup_subjects(
+    audiences = [
+        tuple(backend().lookup_subjects(
             resource=to_object_ref(decision), action=action, subject_type=user_subject_type(),
-        )
+        ))
+        for action in ("act", "read")
+    ]
+    named = {subject for audience in audiences for subject in audience if isinstance(subject, SubjectRef)}
+    return {
+        identity for subject in named
         if (identity := actor_user_id(subject)) is not None
+        and all(
+            any(
+                member.covers(subject) if isinstance(member, WildcardSubject) else member == subject
+                for member in audience
+            )
+            for audience in audiences
+        )
     }
 
 

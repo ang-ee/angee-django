@@ -17,7 +17,9 @@ from django.db.models.functions import Cast
 from pydantic import BaseModel
 from rebac import (
     ObjectRef,
+    RelationshipTuple,
     SubjectRef,
+    WildcardSubject,
     app_settings,
     check_new,
     current_evaluator,
@@ -89,22 +91,30 @@ def protected_account_holders() -> frozenset[str] | None:
 
 
 def _user_holders(resource: ObjectRef, action: str) -> frozenset[str] | None:
-    """Return the user ids REBAC's subject lookup finds for ``resource#action``; ``None`` for the wildcard.
+    """Return user ids holding ``resource#action``; ``None`` means every unqualified user.
 
     The lookup follows every declared path — direct and group-held grants, role
     hierarchies and live roster relations — so an elevated role is declared once
     in Zed and its holders are never mirrored or re-derived here.
     """
 
-    holders: set[str] = set()
-    for subject in rebac_backend().lookup_subjects(
+    subjects = tuple(rebac_backend().lookup_subjects(
         resource=resource,
         action=action,
         subject_type=user_subject_type(),
-    ):
-        if subject.subject_id == "*":
-            return None
-        holders.add(subject.subject_id)
+    ))
+    wildcards = tuple(subject for subject in subjects if isinstance(subject, WildcardSubject))
+    if any(not subject.excluded for subject in wildcards):
+        return None
+    holders = {
+        subject.subject_id for subject in subjects
+        if isinstance(subject, SubjectRef) and not subject.optional_relation
+    }
+    if wildcards:
+        with system_context(reason="iam.role_holders"):
+            for user in get_user_model().objects.only("pk").iterator():
+                if any(subject.covers(to_subject_ref(user)) for subject in wildcards):
+                    holders.add(str(user.pk))
     return frozenset(holders)
 
 
@@ -246,7 +256,6 @@ class IAMGrantRow(BaseModel):
                         subject_type=subject_type,
                         subject_id=subject_id,
                         optional_subject_relation=str(row.optional_subject_relation),
-                        caveat_name=str(row.caveat_name),
                     ),
                     subject=str(public_subject),
                     subject_id=public_subject.subject_id,
@@ -434,20 +443,22 @@ def grant_public_id(
     subject_id: str,
     relation: str = ROLE_RELATION,
     optional_subject_relation: str = "",
-    caveat_name: str = "",
 ) -> str:
     """Return a stable public ID for one native role-membership tuple.
 
-    The historical uncaveated direct-user spelling remains stable. Tuple shapes
-    requiring extra identity use a versioned, unambiguous encoding of the native
-    relationship key.
+    Direct memberships use the subject and role. Other tuple shapes encode the
+    native relationship key; caveats and expiry are mutable metadata.
     """
 
     subject_ref = f"{subject_type}:{subject_id}"
     role = role_ref(resource_type, resource_id)
-    if relation == ROLE_RELATION and not optional_subject_relation and not caveat_name:
+    if relation == ROLE_RELATION and not optional_subject_relation:
         return f"{subject_ref}:{role}"
-    key = (resource_type, resource_id, relation, subject_type, subject_id, optional_subject_relation, caveat_name)
+    key = RelationshipTuple(
+        resource=ObjectRef(resource_type, resource_id),
+        relation=relation,
+        subject=SubjectRef.of(subject_type, subject_id, optional_subject_relation),
+    ).canonical_key()
     encoded = base64.urlsafe_b64encode(json.dumps(key, separators=(",", ":")).encode()).decode().rstrip("=")
     return f"grant_v1_{encoded}"
 
@@ -525,7 +536,7 @@ def grant_role(
         )
 
 
-def revoke_role(*, subject: str, role: str, caveat_name: str = "") -> bool:
+def revoke_role(*, subject: str, role: str) -> bool:
     """Revoke an exact role tuple while allowing stale subject and role ids."""
 
     with transaction.atomic():
@@ -533,7 +544,6 @@ def revoke_role(*, subject: str, role: str, caveat_name: str = "") -> bool:
             revoke_membership(
                 subject=validate_subject(subject, require_existing=False),
                 container=validate_role(role),
-                caveat_name=caveat_name,
             )
         )
 
@@ -632,7 +642,6 @@ def group_members(group: Any) -> list[IAMGroupMemberRow]:
                     subject_type=subject.subject_type,
                     subject_id=subject.subject_id,
                     optional_subject_relation=subject.optional_relation,
-                    caveat_name=str(row.caveat_name),
                 ),
                 subject=str(public_subject),
                 subject_type=subject.subject_type,
@@ -664,7 +673,6 @@ def group_bindings(group: Any) -> list[IAMGroupBindingRow]:
                     subject_type=subject.subject_type,
                     subject_id=subject.subject_id,
                     optional_subject_relation=subject.optional_relation,
-                    caveat_name=str(row.caveat_name),
                     relation=str(row.relation),
                 ),
                 resource=str(public_resource),
@@ -935,7 +943,6 @@ def _principal_grants(
                     subject_type=source_ref.subject_type,
                     subject_id=grant_subject_id,
                     optional_subject_relation=source_ref.optional_relation,
-                    caveat_name=str(row.caveat_name),
                 ),
                 resource=str(public_resource),
                 resource_type=resource_type,
