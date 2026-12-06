@@ -101,6 +101,10 @@ class Extraction(RetainedEvidence, AuditMixin, AngeeDataModel, concrete=True):
     """Dormant canonical binding; populate with ``rebac.generic_target(record).lookups(Model, "root")``."""
 
     system_written = ('create', 'update', 'delete')
+    system_write_reasons = (
+        "retain authorized extraction snapshot",
+        "discard unretained extraction carriers",
+    )
 
     sqid_prefix = "ext_"
     rebac_grantable = {}
@@ -523,6 +527,7 @@ class ExtractionSource(DerivedFrom, concrete=True):
     record_ref_name = "record"
 
     system_written = ('create', 'update', 'delete')
+    system_write_reasons = Extraction.system_write_reasons
 
     sqid_prefix = "exs_"
     extraction = models.ForeignKey("extraction.Extraction", on_delete=models.PROTECT, related_name="sources")
@@ -583,6 +588,7 @@ class ExtractionPage(RetainedEvidence, AngeeDataModel, concrete=True):
     """Dormant canonical binding; populate with ``rebac.generic_target(record).lookups(Model, "root")``."""
 
     system_written = ('create', 'update', 'delete')
+    system_write_reasons = Extraction.system_write_reasons
 
     sqid_prefix = "exp_"
     extraction = models.ForeignKey("extraction.Extraction", on_delete=models.PROTECT, related_name="pages")
@@ -625,6 +631,7 @@ class ExtractionPart(RetainedEvidence, AngeeDataModel, concrete=True):
     """Dormant canonical binding; populate with ``rebac.generic_target(record).lookups(Model, "root")``."""
 
     system_written = ('create', 'update', 'delete')
+    system_write_reasons = Extraction.system_write_reasons
 
     sqid_prefix = "exr_"
     extraction = models.ForeignKey("extraction.Extraction", on_delete=models.PROTECT, related_name="parts")

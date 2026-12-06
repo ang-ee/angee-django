@@ -474,14 +474,14 @@ def test_related_axes_retain_unreadable_identity_without_names(
         case.alpha.sqid: ("Alpha", 2),
         case.duplicate_one.sqid: ("Duplicate", 1),
         case.duplicate_two.sqid: ("Duplicate", 1),
-        case.beta.sqid: (f"scopedemo.GroupLabel {case.beta.pk}", 1),
+        case.beta.sqid: (f"scopedemo.GroupLabel {case.beta.sqid}", 1),
         None: (None, 1),
     }
     assert bob_groups == {
         case.beta.sqid: ("Beta", 1),
         case.duplicate_one.sqid: ("Duplicate", 1),
         case.duplicate_two.sqid: ("Duplicate", 1),
-        case.alpha.sqid: (f"scopedemo.GroupLabel {case.alpha.pk}", 2),
+        case.alpha.sqid: (f"scopedemo.GroupLabel {case.alpha.sqid}", 2),
         None: (None, 1),
     }
     expected_having: list[dict[str, Any]] = [
@@ -497,7 +497,7 @@ def test_related_axes_retain_unreadable_identity_without_names(
         expected_having, key=lambda row: str(row["key"]["target_id"]),
     )
     assert bob["having"] == [{
-        "key": {"target_id": case.alpha.sqid, "target__display_name": f"scopedemo.GroupLabel {case.alpha.pk}"},
+        "key": {"target_id": case.alpha.sqid, "target__display_name": f"scopedemo.GroupLabel {case.alpha.sqid}"},
         "aggregate": {"count": 2},
     }]
     alice_ranks = {row["key"]["metric_target_id"]: row["key"]["metric_target__rank"] for row in alice["ranks"]}
@@ -586,7 +586,7 @@ def test_explicit_queryset_actor_owns_related_axis_scope(
     )["pinned_group_parents_groups"]
     labels = {row["key"]["target_id"]: row["key"]["target__display_name"] for row in result}
     assert labels[case.alpha.sqid] == "Alpha"
-    assert labels[case.beta.sqid] == f"scopedemo.GroupLabel {case.beta.pk}"
+    assert labels[case.beta.sqid] == f"scopedemo.GroupLabel {case.beta.sqid}"
     assert labels[None] is None
 
 

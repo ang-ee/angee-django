@@ -51,7 +51,7 @@ def test_hidden_reference_is_type_and_id_while_readable_label_is_unchanged():
         rows = ProposalTarget.objects.filter(pk=source.pk)
         expression = actor_scoped_relation_expression(rows, "parent__name")
         assert rows.annotate(label=expression).values_list("label", flat=True).get() == (
-            f"scopedemo.ProposalTarget {hidden.pk}"
+            f"scopedemo.ProposalTarget {hidden.sqid}"
         )
     with actor_context(owner):
         assert resolve(source).name == "Secret name"

@@ -672,7 +672,7 @@ def test_merging_a_handle_keeps_its_correspondence_and_collapses_facts_the_kept_
     """Messages and recipients stay on the merged handle; a reaction or tag the phone already has is one fact."""
 
     del db
-    with system_context(reason="test handle merge references"):
+    with system_context(reason="fixtures.load"):
         owner, alias, phone = _handle_merge_fixture("merge-handle-references", "1942")
         channel = make_integration("merge-handle-channel", model=Channel, backend_class="manual")
         thread = Thread.objects.create(owner=owner)
@@ -1412,7 +1412,7 @@ def test_a_merge_revert_restores_every_moved_kind(
 
     del db
     admin = create_platform_admin(f"merge-moved-{model._meta.model_name}")
-    with system_context(reason="test merge moved kinds"):
+    with system_context(reason="fixtures.load"):
         kept, merged = (model._base_manager.create(**values(name)) for name in ("kept", "merged"))
         rows = references(merged, admin)
         for row, _field in rows:
@@ -1477,7 +1477,7 @@ def test_ingest_contact_upserts_carddav_employment_in_place(db: None) -> None:
     """ORG/TITLE/ROLE map to one stable CardDAV edge while manual rows survive."""
 
     del db
-    with system_context(reason="test carddav employment"):
+    with system_context(reason="integrate.stream.cycle"):
         owner = _user("carddav")
         directory = make_integration(
             owner.username + "-directory", model=Directory, backend_class="carddav", owner=owner
@@ -1578,7 +1578,7 @@ def test_a_card_pass_keeps_its_addresses_local_facts(db: None) -> None:
     del db
     home = ParsedAddress(label="home", street="1 Main St", city="Springfield", country="US")
     work = ParsedAddress(label="work", street="2 Side St", city="Shelbyville", country="US")
-    with system_context(reason="test carddav addresses"):
+    with system_context(reason="integrate.stream.cycle"):
         owner = _user("carddav-addresses")
         directory = make_integration(
             owner.username + "-directory", model=Directory, backend_class="carddav", owner=owner
@@ -1618,7 +1618,7 @@ def test_ingest_contact_requires_employee_relationship_kind(db: None) -> None:
     """Employment sync fails clearly and atomically when its master kind is missing."""
 
     del db
-    with system_context(reason="test carddav missing kind"):
+    with system_context(reason="integrate.stream.cycle"):
         owner = _user("missing-kind")
         directory = make_integration(
             owner.username + "-directory", model=Directory, backend_class="carddav", owner=owner

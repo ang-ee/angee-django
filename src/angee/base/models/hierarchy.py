@@ -18,7 +18,8 @@ from django.db.models.functions import Cast, Replace
 from angee.base.fields.ordering import FractionalRankField
 from angee.base.indexes import PatternOpsIndex
 from angee.base.models.persistence import PersistenceMixin
-from angee.base.models.rules import lock_binding_targets, system_write_reason
+from angee.base.models.rules import lock_binding_targets, retained_null, system_write_reason
+from angee.base.permissions import instance_actor
 from angee.base.prefetch import InstancePrefetch
 from angee.base.querysets import AngeeQuerySetMixin, query_batch_size
 
@@ -117,7 +118,10 @@ class HierarchyQuerySet(models.QuerySet[_HierarchyModelT]):
         for name in self.model.hierarchy_scope_fields:
             field = self.model._hierarchy_column(name)
             owned.update((field.name, field.attname))
-        if owned & kwargs.keys():
+        if any(
+            not retained_null(self.model._meta.get_field(name), kwargs[name], system_write_reason(self))
+            for name in owned & kwargs.keys()
+        ):
             raise ValidationError("The hierarchy parent, scope and path belong to the saved-row owner.")
         return super().update(**kwargs)
 
@@ -243,8 +247,7 @@ class HierarchyQuerySet(models.QuerySet[_HierarchyModelT]):
         only this class's external-write guard after validating the move.
         """
 
-        with _writing_hierarchy(self.model):
-            return super().update(**kwargs)
+        return super().update(**kwargs)
 
 
 class HierarchyMixin(PersistenceMixin):
@@ -471,12 +474,39 @@ class HierarchyMixin(PersistenceMixin):
         a refusal rolls back the whole move and restores this row's path.
         """
 
+    def reparent(self, parent: Self | None) -> Self:
+        """Move within this scope with share on the source and write on the destination.
+
+        Models admitting this verb declare ``hierarchy.reparent`` as a binding
+        move reason and expose ``share``. Scope changes remain unsupported.
+        """
+
+        actor = instance_actor(self)
+        with transaction.atomic(), lock_binding_targets([self, *([] if parent is None else [parent])]) as rows:
+            locked = next(row for row in rows if row.pk == self.pk)
+            locked.require_access("share", actor)
+            if parent is not None:
+                parent = next(row for row in rows if row.pk == parent.pk)
+                parent.require_access("write", actor)
+            else:
+                locked.require_access("write", actor)
+            locked.parent = parent
+            locked.sudo(reason="hierarchy.reparent").save(update_fields=("parent",))
+            self.refresh_from_db()
+        return self
+
     def validate_persistence(self, previous, *, fields, reason):
         """Only this owner derives tree columns, including through the base manager."""
 
-        super().validate_persistence(previous, fields=fields, reason=reason)
+        # create_forest initializes its freshly inserted rows in the same
+        # transaction. Their empty path distinguishes them from committed trees.
+        initializing = previous is not None and not previous.path and type(self) in _hierarchy_writers.get()
+        super().validate_persistence(previous, fields=fields - {"parent_id"} if initializing else fields, reason=reason)
         owned = {"path", "parent_id", *(self._hierarchy_column(name).attname for name in self.hierarchy_scope_fields)}
-        if type(self) not in _hierarchy_writers.get() and owned & fields:
+        if type(self) not in _hierarchy_writers.get() and any(
+            not retained_null(self._meta.get_field(name), getattr(self, name), reason)
+            for name in owned & fields
+        ):
             raise ValidationError("The hierarchy parent, scope and path belong to the saved-row owner.")
 
     def save_base(
@@ -667,7 +697,8 @@ class HierarchyMixin(PersistenceMixin):
         """
 
         if isinstance(queryset, HierarchyQuerySet):
-            return queryset.owner_update(path=path_value)
+            with _writing_hierarchy(queryset.model):
+                return queryset.owner_update(path=path_value)
         return queryset.update(path=path_value)
 
     def _lock_moved_paths(self) -> str:

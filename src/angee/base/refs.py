@@ -15,14 +15,12 @@ from __future__ import annotations
 
 from collections.abc import Iterator
 from dataclasses import dataclass
-from typing import Any, Self, overload
+from typing import Any, Self
 
 from django.apps import apps
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ImproperlyConfigured
 from django.db import models
-from django.db.models.expressions import Combinable
-from django.db.models.functions import Cast, Concat
 from rebac import ObjectRef, RebacMixin, to_object_ref
 from rebac.field_backing import canonical_model
 from rebac.field_visibility import mark_denied_fields
@@ -59,27 +57,16 @@ class RecordRef:
         )
 
 
-@overload
-def render_reference(model_label: str, record_id: str, *, readable_label: str | None = None) -> str: ...
-
-
-@overload
-def render_reference(model_label: str, record_id: Combinable, *, readable_label: None = None) -> Combinable: ...
-
-
 def render_reference(
-    model_label: str, record_id: str | Combinable, *, readable_label: str | None = None,
-) -> str | Combinable:
+    model_label: str, record_id: str, *, readable_label: str | None = None,
+) -> str:
     """Render a permitted label, or only type and id for an unreadable reference.
 
-    The caller owns its read decision. SQL reference axes use the same renderer
-    with an identity expression; neither form loads or inspects a target name.
+    The caller owns its read decision and supplies the model's public identity.
     """
 
     if readable_label is not None:
         return readable_label
-    if isinstance(record_id, Combinable):
-        return Concat(models.Value(f"{model_label} "), Cast(record_id, models.CharField()))
     return f"{model_label} {record_id}"
 
 

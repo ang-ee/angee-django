@@ -35,7 +35,7 @@ from rebac.field_backing import canonical_model
 from angee.base.exceptions import RecordAccessSubjectRefused
 from angee.base.fields.ordering import FractionalRankExhausted, FractionalRankField
 from angee.base.fields.state import StateField
-from angee.base.models.audit import AuditMixin
+from angee.base.models.audit import AuditMixin, retained_set_null
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.hierarchy import HierarchyMixin, HierarchyQuerySet
 from angee.base.models.identity import instances_from_public_ids
@@ -1733,7 +1733,7 @@ class Milestone(
         null=True,
         blank=True,
         editable=False,
-        on_delete=models.SET_NULL,
+        on_delete=retained_set_null,
         related_name="+",
     )
     target_date = models.DateField(null=True, blank=True, db_index=True)

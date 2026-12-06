@@ -78,14 +78,15 @@ from rebac.schema.introspection import permission_sources
 from angee.base.fields.implementation import ImplClassField
 from angee.base.fields.state import StateField
 from angee.base.identity import canonical_subject_ref, public_subject_ref
-from angee.base.models.audit import AuditMixin
+from angee.base.models.audit import AuditMixin, retained_set_null
 from angee.base.models.base import AngeeDataModel, AngeeModel
 from angee.base.models.hierarchy import HierarchyMixin, HierarchyQuerySet
 from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import ItemOwnershipMixin, OwnerMixin, OwnerQuerySet
 from angee.base.models.refs import RecordRefMixin
+from angee.base.models.rules import lock_binding_targets
 from angee.base.models.trash import ArchiveMixin, ArchiveQuerySet, TrashMixin, TrashQuerySet
-from angee.base.permissions import actor_user_id
+from angee.base.permissions import actor_user_id, instance_actor
 from angee.base.querysets import row_lock_queryset
 from angee.provenance.contrib.angee.history import HistoryMixin
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager, AngeeHistoryUnscopedManager
@@ -586,6 +587,8 @@ class Folder(HierarchyMixin, OwnerMixin, HistoryMixin, AngeeDataModel, concrete=
 
     sqid_prefix = "fld_"
     hierarchy_scope_fields = ("drive",)
+    binding_fields = ("drive_id", "parent_id", "owner_id")
+    binding_move_reasons = ("hierarchy.reparent", "ownership.transfer")
     owner_container = "drive"
 
     objects = FolderManager()
@@ -1397,7 +1400,8 @@ class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, co
     """
 
     _upload_nonce: str | None = None
-    binding_fields = ("drive_id",)
+    binding_fields = ("drive_id", "folder_id", "owner_id")
+    binding_move_reasons = ("storage.file.move", "storage.file.set_visibility", "ownership.transfer")
 
     rebac_grantable = {'viewer': 'share', 'commenter': 'share', 'editor': 'share', 'manager': 'share'}
     owner_container = "drive"
@@ -1426,7 +1430,7 @@ class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, co
     )
     folder = models.ForeignKey(
         "storage.Folder",
-        on_delete=models.SET_NULL,
+        on_delete=retained_set_null,
         null=True,
         blank=True,
         limit_choices_to={"is_virtual": False},
@@ -1567,6 +1571,24 @@ class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, co
                     fields.append("owner")
                 locked.sudo(reason="storage.file.set_visibility").save(update_fields=fields)
             self.visibility = locked.visibility
+        return self
+
+    def move_to(self, folder: Any | None) -> Self:
+        """Refile inside the same drive with share on this file and destination write."""
+
+        actor = instance_actor(self)
+        with transaction.atomic(), lock_binding_targets([self, *([] if folder is None else [folder])]) as rows:
+            locked = next(row for row in rows if isinstance(row, type(self)))
+            locked.require_access("share", actor)
+            if folder is not None:
+                folder = next(row for row in rows if isinstance(row, type(folder)))
+                self.validate_placement(folder, locked.drive_id)
+                folder.require_access("write", actor)
+            else:
+                locked.drive.require_access("write", actor)
+            locked.folder = folder
+            locked.sudo(reason="storage.file.move").save(update_fields=("folder",))
+            self.refresh_from_db()
         return self
 
     def merge_metadata(self, metadata: Mapping[str, Any] | None) -> None:

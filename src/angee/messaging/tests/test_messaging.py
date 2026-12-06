@@ -2133,7 +2133,7 @@ def test_group_ingest_resolves_visibility_and_accumulates_unique_recipients(chan
         message=landed[0],
         role=Recipient.RecipientRole.TO,
     )
-    with system_context(reason="test group messaging constraints"):
+    with system_context(reason="fixtures.load"):
         with pytest.raises(IntegrityError), transaction.atomic():
             Recipient._base_manager.create(
                 message=landed[0],
@@ -2344,7 +2344,7 @@ def test_resync_rehomes_null_thread_message_and_bumps_winner(channel: Any) -> No
     _ingest([_parsed("b", subject="Beta topic", references=("a",), sent_at=b_sent)], channel=channel)
     orphan_thread = Message._base_manager.get(external_id="b").thread
     # Detach first: thread deletion owns and cascades every message still attached.
-    with system_context(reason="test null-thread re-home setup"):
+    with system_context(reason="messaging.message.rethread"):
         Message._base_manager.filter(external_id="b").update(thread=None)
         Thread._base_manager.filter(pk=orphan_thread.pk).delete()
     assert Message._base_manager.get(external_id="b").thread_id is None
@@ -2433,7 +2433,7 @@ def test_second_title_part_is_rejected(channel: Any) -> None:
 
     _ingest([_parsed("m1", subject="Only title", sent_at=_AT)], channel=channel)
     message = Message._base_manager.get(external_id="m1")
-    with system_context(reason="test second title part"):
+    with system_context(reason="fixtures.load"):
         fragment = Fragment.objects.upsert(text="Second title")
         with pytest.raises(IntegrityError), transaction.atomic():
             Part._base_manager.create(

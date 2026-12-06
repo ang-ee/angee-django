@@ -45,6 +45,10 @@ class Tie(AngeeDataModel, concrete=True):
     """
 
     system_written = ('create', 'update', 'delete')
+    system_write_reasons = (
+        "nexus.tasks.recompute_ties",
+        "merge",
+    )
 
     sqid_prefix = "tie_"
     merge_policies: ClassVar[Mapping[str, Any]] = {"party_a": MergePolicy.KEEP, "party_b": MergePolicy.KEEP}

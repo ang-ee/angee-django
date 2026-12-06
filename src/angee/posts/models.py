@@ -251,6 +251,12 @@ class PostMetrics(AuditMixin, AngeeDataModel, concrete=True):
     """
 
     system_written = ('create', 'update', 'delete')
+    system_write_reasons = (
+        "integrate.run_bridge_session",
+        "messaging.message.ingest",
+        "integrate.stream.cycle",
+        "posts.reply.reconciliation",
+    )
 
     sqid_prefix = "pmx_"
 
@@ -302,6 +308,9 @@ class Quota(AuditMixin, AngeeDataModel, concrete=True):
     """
 
     system_written = ('create', 'update', 'delete')
+    system_write_reasons = (
+        "posts.quota",
+    )
 
     sqid_prefix = "qta_"
 

@@ -27,6 +27,7 @@ from angee.graphql.capabilities import permissions_field
 from angee.graphql.data.hasura import (
     AngeeHasuraWriteBackend,
     CreationClaim,
+    HierarchyWriteBackend,
     hasura_model_resource,
     public_pk_decoder,
 )
@@ -332,7 +333,7 @@ class StorageAdminPermission(RolePermission):
 _STORAGE_ADMIN_CLASSES: list[type[BasePermission]] = [StorageAdminPermission]
 
 
-class FolderWriteBackend(AngeeHasuraWriteBackend):
+class FolderWriteBackend(HierarchyWriteBackend):
     """Write semantics for folders: create belongs to the manager factory."""
 
     def _create_row(self, info: strawberry.Info, data: dict[str, Any], *, claim: CreationClaim | None = None) -> Any:
@@ -350,6 +351,18 @@ class FolderWriteBackend(AngeeHasuraWriteBackend):
             )
         except exceptions.UploadError as error:
             raise ValueError(str(error)) from error
+
+
+class FileWriteBackend(AngeeHasuraWriteBackend):
+    """Keep refiling on the file's two-ended move verb."""
+
+    def _update_row(self, info: strawberry.Info, instance: Any, data: dict[str, Any]) -> Any:
+        data = dict(data)
+        if "folder_id" in data:
+            folder_id = data.pop("folder_id")
+            if folder_id != instance.folder_id:
+                instance.move_to(None if folder_id is None else Folder(pk=folder_id))
+        return super()._update_row(info, instance, data) if data else instance
 
 
 def _browsable_drives(info: strawberry.Info) -> Any:
@@ -452,7 +465,7 @@ _FILE_RESOURCE = hasura_model_resource(
         "folder": public_pk_decoder(Folder),
         "mime_type": public_pk_decoder(MimeType),
     },
-    write_backend=AngeeHasuraWriteBackend(File, public_id_fields=("folder",)),
+    write_backend=FileWriteBackend(File, public_id_fields=("folder",)),
 )
 _BACKEND_RESOURCE = hasura_model_resource(
     BackendType,

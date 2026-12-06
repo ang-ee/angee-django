@@ -832,6 +832,16 @@ class Response(AppendOnlyModel, AngeeDataModel, concrete=True):
     """One submission to a form, kept as received, and what became of it."""
 
     system_written = ('create', 'update', 'delete')
+    system_write_reasons = (
+        "webforms.response.receive",
+        "webforms.response.redeliver",
+        "webforms.response.erase_for_record",
+        "webforms.response.purge_expired",
+        "webforms.response.deliver",
+        "webforms.response.dismiss",
+        "webforms.response.erase",
+        "webforms.tasks.deliver_response",
+    )
 
     sqid_prefix = "wbr_"
 
@@ -1047,6 +1057,13 @@ class ResponseRecord(RecordRefMixin, AngeeDataModel, concrete=True):
     """
 
     system_written = ('create', 'update', 'delete')
+    system_write_reasons = (
+        "webforms.response.receive",
+        "webforms.response.deliver",
+        "webforms.response.erase_for_record",
+        "webforms.response_record.target_delete",
+        "merge",
+    )
 
     merge_policy = MergePolicy.KEEP
     sqid_prefix = "wbl_"

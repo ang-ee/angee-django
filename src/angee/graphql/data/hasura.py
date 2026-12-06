@@ -614,6 +614,19 @@ class AngeeHasuraWriteBackend:
         return out
 
 
+class HierarchyWriteBackend(AngeeHasuraWriteBackend):
+    """Route bound parent changes through the hierarchy's authorized reparent verb."""
+
+    def _update_row(self, info: strawberry.Info, instance: Any, data: dict[str, Any]) -> Any:
+        data = dict(data)
+        if "parent_id" in data:
+            parent_id = data.pop("parent_id")
+            parent_model = instance._meta.get_field("parent").related_model
+            if parent_id != instance.parent_id:
+                instance.reparent(None if parent_id is None else parent_model(pk=parent_id))
+        return super()._update_row(info, instance, data) if data else instance
+
+
 def _choices_wire_value(owner_model: type[models.Model], name: str, value: Any) -> Any:
     """Translate a read-side enum member name onto the choices value it stores.
 

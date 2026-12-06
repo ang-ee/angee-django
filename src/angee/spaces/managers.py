@@ -173,9 +173,8 @@ class MembershipManager[MembershipT: Membership](_MembershipManagerBase[Membersh
                 membership.created_by_id = provisioned_by.pk
                 membership.updated_by_id = provisioned_by.pk
             membership.full_clean(validate_unique=False, validate_constraints=False)
-            if actor is not None:
-                membership.sudo(reason="spaces.membership.add_confirmed")
-            membership.save()
+            membership.sudo(reason="spaces.membership.add_confirmed").save()
+            membership.unsudo()
             if actor is not None:
                 membership.with_actor(actor)
             return membership

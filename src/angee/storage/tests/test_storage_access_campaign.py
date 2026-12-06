@@ -503,8 +503,7 @@ def test_narrowing_removes_container_and_owner_access_but_keeps_named_viewer(dri
     row = _proxy_upload(drive, PNG_BYTES)
     reader, named = create_user("container-reader"), create_user("named-file-viewer")
     with actor_context(drive.alice):
-        row.folder = Folder.objects.create_in_drive(drive_id=str(drive.sqid), name="Inherited folder")
-        row.save(update_fields=["folder"])
+        row.move_to(Folder.objects.create_in_drive(drive_id=str(drive.sqid), name="Inherited folder"))
         drive.with_actor(drive.alice).grant_record_access("viewer", reader)
         row.grant_record_access("viewer", named)
     with actor_context(reader):

@@ -472,7 +472,7 @@ def test_database_allows_only_one_active_turn(session: AgentSession, other_statu
     session.post("Active")
     pending = session.post("Also active")
     session.claim_turn()
-    with system_context(reason="test active turn constraint"), pytest.raises(IntegrityError), transaction.atomic():
+    with system_context(reason="fixtures.load"), pytest.raises(IntegrityError), transaction.atomic():
         AgentTurn.objects.filter(pk=pending.pk).owner_update(status=other_status)
 
 
@@ -480,7 +480,7 @@ def test_database_allows_only_one_active_turn(session: AgentSession, other_statu
 def test_legacy_awaiting_approval_is_released_only_by_stop_or_close(session: AgentSession, close: bool) -> None:
     turn = session.post("Legacy approval")
     claimed = session.claim_turn()
-    with system_context(reason="test legacy approval state"):
+    with system_context(reason="fixtures.load"):
         claimed.mark_awaiting_approval()
         session.refresh_from_db()
         session.mark_awaiting_approval()
@@ -805,7 +805,7 @@ def test_claim_transition_only_accepts_pending_turns(session: AgentSession, awai
     session.post("Already claimed")
     turn = session.claim_turn()
     assert turn is not None
-    with system_context(reason="test repeated claim"):
+    with system_context(reason="fixtures.load"):
         if awaiting_approval:
             turn.mark_awaiting_approval()
         with pytest.raises(TransitionNotAllowed):
@@ -1161,7 +1161,7 @@ def test_session_cancels_active_work_without_canceling_queued_turns(session: Age
     assert first.status == TurnStatus.CANCELED and second.status == TurnStatus.PENDING
     claimed = session.claim_turn()
     assert claimed.pk == second.pk
-    with system_context(reason="test suspended state projection"):
+    with system_context(reason="fixtures.load"):
         claimed.mark_awaiting_approval()
     session.cancel_active_turn()
     claimed.refresh_from_db()
@@ -1241,8 +1241,8 @@ def test_raw_turn_update_requires_a_trusted_loader(session, missing_actor):
 
 def test_append_refuses_a_nonexecutor_without_mutation(session):
     turn = session.post("Keep journal private")
-    with system_context(reason="test.turn.running"):
-        turn.sudo(reason="test.turn.running").mark_running()
+    with system_context(reason="fixtures.load"):
+        turn.sudo(reason="fixtures.load").mark_running()
         turn.unsudo()
     with pytest.raises(PermissionDenied, match="executor"):
         turn.append_updates([_chunk("forged")])
@@ -1259,3 +1259,13 @@ def test_direct_system_save_base_records_its_runtime_authority(session):
     turn.unsudo()
     turn.refresh_from_db()
     assert turn.text == "Runtime output"
+
+
+def test_unlisted_sudo_reason_cannot_write_turn_runtime(session):
+    turn = session.post("Protected runtime")
+    turn.updates = [_chunk("forged")]
+    with pytest.raises(PermissionDenied):
+        turn.sudo(reason="unrelated").save(update_fields=["updates"])
+    turn.refresh_from_db()
+    assert turn.updates == []
+    turn.unsudo()

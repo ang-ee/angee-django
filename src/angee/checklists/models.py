@@ -270,6 +270,10 @@ class ChecklistResult(AppendOnlyModel, AuditMixin, RecordRefMixin, AngeeDataMode
     """
 
     system_written = ('create', 'update', 'delete')
+    system_write_reasons = (
+        "checklists.record",
+        "checklists.delete",
+    )
 
     sqid_prefix = "ckr_"
     merge_policy = MergePolicy.KEEP
@@ -405,6 +409,10 @@ class ChecklistEvidence(DerivedFrom, concrete=True):
     """
 
     system_written = ('create', 'update', 'delete')
+    system_write_reasons = (
+        "checklists.record_evidence",
+        "checklists.delete",
+    )
 
     sqid_prefix = "cke_"
 
