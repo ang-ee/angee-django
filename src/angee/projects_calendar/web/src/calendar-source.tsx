@@ -12,8 +12,7 @@ function localDay(date: Date): string {
 
 /**
  * Map one due task onto the occurrence wire shape: an all-day, read-only marker
- * that opens the record the task is about (its subject), or the task itself. A task
- * with no due date places no marker.
+ * that opens the task. A task with no due date places no marker.
  */
 export function dueTaskOccurrences(row: CalendarDueTaskRow, recordHref: ResourceRecordHrefLookup): Occurrence[] {
   if (!row.due_date) return [];
@@ -22,13 +21,13 @@ export function dueTaskOccurrences(row: CalendarDueTaskRow, recordHref: Resource
       occurrence_id: `projects.task:${row.id}`,
       // A task marker has no calendar event; navigation rides `to`.
       event_sqid: "",
-      title: row.title || row.subject?.label || "",
+      title: row.title || "",
       // A bare date string reads as a zone-free all-day marker.
       start: row.due_date,
       end: row.due_date,
       all_day: true,
       editable: false,
-      to: row.subject ? recordHref(row.subject.model_label, row.subject.record_id) : recordHref(TASK_MODEL, row.id),
+      to: recordHref(TASK_MODEL, row.id),
     },
   ];
 }

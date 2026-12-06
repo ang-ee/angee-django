@@ -4,40 +4,31 @@ import { describe, expect, test } from "vitest";
 import { dueTaskOccurrences, dueTasksCalendarSource } from "./calendar-source";
 import type { CalendarDueTaskRow } from "./documents";
 
-// A route owner that routes leads and tasks, and nothing else.
+// A route owner that routes tasks, and nothing else.
 const recordHref: ResourceRecordHrefLookup = (model, id) =>
-  model === "crm.Lead" ? `/crm/leads/${encodeURIComponent(id)}`
-  : model === "projects.Task" ? `/projects/tasks/${encodeURIComponent(id)}`
-  : undefined;
+  model === "projects.Task" ? `/projects/tasks/${encodeURIComponent(id)}` : undefined;
 
 const TASK = {
-  id: "tsk_1",
+  id: "tsk /1",
   title: "Call",
   due_date: "2026-06-15",
-  subject: { model_label: "crm.Lead", record_id: "lead /one", label: "Lead" },
 } satisfies CalendarDueTaskRow;
 
 describe("due-task occurrences", () => {
-  test("a task opens the record it is about, as an all-day read-only marker", () => {
+  test("a task opens itself, as an all-day read-only marker", () => {
     expect(dueTaskOccurrences(TASK, recordHref)).toEqual([{
-      occurrence_id: "projects.task:tsk_1",
+      occurrence_id: "projects.task:tsk /1",
       event_sqid: "",
       title: "Call",
       start: "2026-06-15",
       end: "2026-06-15",
       all_day: true,
       editable: false,
-      to: "/crm/leads/lead%20%2Fone",
+      to: "/projects/tasks/tsk%20%2F1",
     }]);
   });
 
-  test("a subject whose model has no routed page stays inert", () => {
-    const unrouted = { ...TASK, subject: { ...TASK.subject, model_label: "missing.Model" } };
-    expect(dueTaskOccurrences(unrouted, recordHref)[0]?.to).toBeUndefined();
-  });
-
-  test("a task without a subject opens the task itself, and one without a due date places no marker", () => {
-    expect(dueTaskOccurrences({ ...TASK, subject: null }, recordHref)[0]?.to).toBe("/projects/tasks/tsk_1");
+  test("a task without a due date places no marker", () => {
     expect(dueTaskOccurrences({ ...TASK, due_date: null }, recordHref)).toEqual([]);
   });
 
