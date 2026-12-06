@@ -8,20 +8,28 @@ nothing here is PostgreSQL-marked.
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from decimal import Decimal
+from functools import partial
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import strawberry_django
 from django.apps import apps
 from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import ValidationError
-from django.db import IntegrityError, models, transaction
+from django.db import IntegrityError, connection, models, transaction
 from rebac import actor_context, system_context, to_object_ref
 from rebac.evaluator import evaluator_scope
 from rebac.models import active_relationship_model
 from rebac.resources import model_resource_type
 
+from angee.base.testing.queries import assert_flat_list_queries
+from angee.graphql.data.hasura import hasura_model_resource
+from angee.graphql.node import AngeeNode
+from angee.graphql.testing.documents import measure_graphql_document
+from angee.graphql.testing.schemas import addon_schema
 from angee.iam.testing import create_user
 from angee.uom.models import UomExpressions
 
@@ -161,8 +169,10 @@ def test_expression_conversion_uses_affine_half_up_owner(units: SimpleNamespace,
         _literal_uom(units.kilogram),
         output_field=quantity_field,
     )
-    with system_context(reason="uom expression conversion"):
-        converted = Uom.objects.filter(pk=units.gram.pk).alias(input_quantity=quantity).annotate(
+    reader = create_user("uom-expression-reader")
+    assert not reader.is_superuser
+    with actor_context(reader):
+        converted = Uom.objects.with_actor(reader).filter(pk=units.gram.pk).alias(input_quantity=quantity).annotate(
             converted=expression
         ).values_list("converted", flat=True).get()
     assert converted == Decimal("1.235")
@@ -195,6 +205,119 @@ def test_integral_expression_division_keeps_fractional_units(units: SimpleNamesp
             "converted", flat=True,
         ).get()
     assert result == units.each.convert(quantity, units.dozen)
+
+
+def test_expression_conversion_matches_scalar_for_reader(units, temperatures):
+    """Pin the old conversion results across factors, offsets and reference units."""
+
+    reader = create_user("conversion-matrix-reader")
+    cases = (
+        (units.each, units.dozen, "1", "0.08"),
+        (units.each, units.dozen, "6", "0.50"),
+        (units.each, units.dozen, "-6", "-0.50"),
+        (units.dozen, units.each, "2.5", "30"),
+        (units.gram, units.kilogram, "1234.5", "1.235"),
+        (units.gram, units.kilogram, "-1234.5", "-1.235"),
+        (units.kilogram, units.gram, "1.234", "1234"),
+        (units.each, units.each, "2.345", "2.35"),
+        (units.each, units.each, "123456789.125", "123456789.13"),
+        (units.each, units.each, "0", "0"),
+        (temperatures.celsius, temperatures.kelvin, "0", "273.15"),
+        (temperatures.celsius, temperatures.fahrenheit, "37", "98.6"),
+        (temperatures.fahrenheit, temperatures.celsius, "98.6", "37.0"),
+    )
+    for source, destination, quantity, expected in cases:
+        expression = Uom.convert_expression(
+            models.Value(Decimal(quantity)), UomExpressions.from_path(""), _literal_uom(destination),
+        )
+        actual = Uom.objects.with_actor(reader).filter(pk=source.pk).annotate(
+            converted=expression,
+        ).values_list("converted", flat=True).get()
+        assert actual == Decimal(expected) == source.convert(Decimal(quantity), destination)
+
+    # Every admitted decimal step, including tens and finer than cents. Keep a
+    # caller's explicit precision on the final SQL cast as well as the Python type.
+    output_field = models.DecimalField(max_digits=32, decimal_places=8)
+    for exponent in range(-6, 6):
+        units.each.rounding = Decimal(10) ** exponent
+        for sign in (-1, 1):
+            quantity = sign * Decimal("2.5") * units.each.rounding
+            expression = Uom.convert_expression(
+                models.Value(quantity), UomExpressions.from_path(""), _literal_uom(units.each),
+                output_field=output_field,
+            )
+            actual = Uom.objects.with_actor(reader).filter(pk=units.each.pk).annotate(
+                converted=expression,
+            ).values_list("converted", flat=True).get()
+            assert expression.output_field is output_field
+            assert actual == units.each.convert(quantity, units.each) == sign * 3 * units.each.rounding
+
+
+@pytest.mark.parametrize("sign", [-1, 1])
+def test_expression_conversion_preserves_backend_half_boundary(units, sign):
+    """Removing opaque SQL preserves even the existing SQLite tie imprecision."""
+
+    reader = create_user("half-boundary-reader")
+    units.each.rounding = Decimal("0.0001")
+    expression = Uom.convert_expression(
+        models.Value(sign * Decimal("0.00015")), UomExpressions.from_path(""), _literal_uom(units.each),
+    )
+    actual = Uom.objects.with_actor(reader).filter(pk=units.each.pk).annotate(converted=expression).values_list(
+        "converted", flat=True,
+    ).get()
+    # The previous template also produced 0.0001 on SQLite; changing that
+    # numeric policy is separate from making the expression actor-readable.
+    expected = Decimal("0.0001") if connection.vendor == "sqlite" else Decimal("0.0002")
+    assert actual == sign * expected
+
+
+@pytest.mark.parametrize("missing", [
+    "quantity", "source.category_id", "source.ratio", "source.offset",
+    "destination.category_id", "destination.ratio", "destination.offset", "destination.rounding",
+])
+def test_expression_conversion_preserves_nulls_for_reader(units, missing):
+    reader = create_user("null-conversion-reader")
+    field = models.DecimalField(max_digits=26, decimal_places=10)
+    quantity = models.Value(Decimal(1), output_field=field)
+    source, destination = _literal_uom(units.each), _literal_uom(units.dozen)
+    if missing == "quantity":
+        quantity = models.Value(None, output_field=field)
+    else:
+        side, name = missing.split(".")
+        null = models.Value(None, output_field=models.BigIntegerField() if name == "category_id" else field)
+        if side == "source":
+            source = replace(source, **{name: null})
+        else:
+            destination = replace(destination, **{name: null})
+    expression = Uom.convert_expression(quantity, source, destination)
+    assert Uom.objects.with_actor(reader).filter(pk=units.each.pk).annotate(converted=expression).values_list(
+        "converted", flat=True,
+    ).get() is None
+
+
+def test_conversion_annotation_list_queries_are_flat(make_category, make_uom, record_property):
+    reader = create_user("unit-list-reader")
+    category = make_category(name="Count")
+    destination = Uom(category=category, ratio=Decimal(12), offset=Decimal(0), rounding=Decimal("0.01"))
+
+    @strawberry_django.type(Uom)
+    class ConvertedUnit(AngeeNode):
+        converted: Decimal = strawberry_django.field(annotate=Uom.convert_expression(
+            models.Value(Decimal(6)), UomExpressions.from_path(""), _literal_uom(destination),
+        ))
+
+    resource = hasura_model_resource(
+        ConvertedUnit, model=Uom, name="uoms", id_column="sqid",
+        filterable=["id"], sortable=["id"], aggregatable=["id"],
+    )
+    schema = addon_schema({"console": {"query": [resource.query], "types": resource.types}}, "console")
+    reads = assert_flat_list_queries(
+        partial(measure_graphql_document, schema), root="uoms", selection="id converted", actor=reader,
+        make_rows=lambda size: [make_uom(category=category, name=f"Each {i}", ratio=Decimal(1)) for i in range(size)],
+    )
+    for read in reads:
+        assert all(Decimal(row["converted"]) == Decimal("0.5") for row in read.data["uoms"])
+    record_property("queries_2_and_12", [read.statements for read in reads])
 
 
 def test_one_reference_per_category_is_rejected(

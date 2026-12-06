@@ -41,6 +41,36 @@ anchor. Then `current_for_attempt` reads the selected history and
 `retain_result(anchor=...)` captures fresh sources under the profile's
 correspondence authority.
 
+For a page of records holding extraction foreign keys, resolve them together:
+
+```python
+current = Extraction.objects.current_for_attempts(
+    (record.extraction_id for record in page if record.extraction_id is not None),
+    profile=profile_key,
+    schema=evidence_schema,
+    actor=reader,
+)
+for record in page:
+    view = current.get(record.extraction_id)
+```
+
+The keys are the supplied attempts' database primary keys, including superseded
+attempts; each value is the same `CurrentExtraction` returned by
+`current_for_attempt` for that reader and pinned contract. Missing, unreadable,
+incompatible or invalid entries are omitted (the single-record API raises
+`PermissionDenied` or `ValidationError`). A hidden current head, first contract
+anchor or identity authority never falls back to another readable revision.
+Evidence loading takes three actor-scoped queries plus the permission engine's
+bounded scope queries, independent of page size and retained history length.
+No results are cached across calls or readers. Call once from the consumer's
+page-level `ReaderBatch` method, and keep per-record answers in its existing
+`ReaderMemo`. Keep the page and its memo request-local, and remember an omitted
+view with an explicit empty value such as `(None,)`, because `ReaderMemo` treats
+`None` as a cache miss. A row read without that hint should use the same batch
+owner for one row. Use `view.current_documents` for current identities and
+`view.identity_authority` for historical selectors; a held candidate's result
+does not acquire those selectors merely because it retains their map.
+
 Use `with Extraction.objects.lock_current_for_attempt(anchor, ...) as current:`
 when an authorized domain mutation depends on the resolved current evidence.
 The native lineage lock prevents retention from replacing the head until the

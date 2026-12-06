@@ -54,7 +54,8 @@ def test_extraction_models_and_verbs() -> None:
 
     assert manager_and_queryset_verbs(registered, addon="angee.extraction") == {
         "Extraction.manager": {
-            "authorized_document_sources", "current_for", "current_for_attempt", "current_revision_expression",
+            "authorized_document_sources", "current_for", "current_for_attempt", "current_for_attempts",
+            "current_revision_expression",
             "inference_authority_base", "inference_candidate_selectors", "inference_current_head",
             "lock_current_for_attempt", "prepare_pages", "retain_result", "reused_inference",
         },

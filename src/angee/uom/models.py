@@ -218,9 +218,9 @@ class Uom(ResourceLoadMixin, ArchiveMixin, AngeeDataModel, concrete=True):
         Unit rounding steps are powers of ten, so their inverse base-ten
         logarithm gives a scale for the explicit half-away-from-zero formula.
         Spelling the policy as ``sign(qty) * floor(abs(qty) * scale + .5) /
-        scale`` avoids SQLite's binary-float error at decimal half boundaries
-        and supports negative decimal positions (steps such as ``10``), which
-        SQLite's two-argument ``ROUND`` does not.
+        scale`` supports negative decimal positions (steps such as ``10``),
+        which SQLite's two-argument ``ROUND`` does not. SQLite's binary-float
+        arithmetic can still put an exact decimal half just below the boundary.
         """
 
         result_field = output_field or models.DecimalField(max_digits=26, decimal_places=10)
@@ -257,12 +257,11 @@ class Uom(ResourceLoadMixin, ArchiveMixin, AngeeDataModel, concrete=True):
         """
 
         result_field = output_field or models.DecimalField(max_digits=26, decimal_places=10)
-        # The SQL decimal literal promotes SQLite's integral NUMERIC storage to
-        # real division, while PostgreSQL retains exact NUMERIC arithmetic.
-        numerator = models.Func(
-            qty * source.ratio + source.offset - destination.offset,
-            template="(%(expressions)s * 1.0)",
-            output_field=result_field,
+        # SQLite keeps a bound float as REAL through a NUMERIC cast, promoting
+        # integral storage to real division. PostgreSQL casts this exact 1.0 to
+        # NUMERIC before multiplication, preserving decimal quantity precision.
+        numerator = (qty * source.ratio + source.offset - destination.offset) * Cast(
+            models.Value(1.0), output_field=models.DecimalField(max_digits=2, decimal_places=1),
         )
         converted = models.ExpressionWrapper(
             numerator / destination.ratio,
