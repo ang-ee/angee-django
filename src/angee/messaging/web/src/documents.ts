@@ -48,6 +48,16 @@ export const MessagingPartListRow = graphql(`
   }
 `);
 
+/** Structural content is read through its message, never a cross-record parts list. */
+export const MessagePartsDocument = graphql(`
+  query MessagingMessageParts($id: String!) {
+    messages(where: { id: { _eq: $id } }, limit: 1) {
+      id
+      parts { ...MessagingPartListRow }
+    }
+  }
+`);
+
 /** Reopenable live-channel pairing state; updates ride channelChanged. */
 export const ChannelPairing = graphql(`
   query ChannelPairing($id: ID!) {

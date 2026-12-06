@@ -1,6 +1,6 @@
 import * as React from "react";
 import {
-  Action, Field, Form, Group, ListView, LoadingPanel, ErrorBanner,
+  Action, Field, Form, Group, RowsListView, LoadingPanel, ErrorBanner,
   NavLink, Tab, registerForm, useResourceRecordHrefLookup,
   useActionResultMutation, useBesideOpener, useRecordAction, useRecordChromeContext,
   type ContainerChild, type ListColumn,
@@ -9,9 +9,10 @@ import {
   useResolvedWidget,
 } from "@angee/ui";
 import { useAuthoredQuery } from "@angee/refine";
+import { ResourceQuery } from "@angee/metadata";
 
 import { enMessagingMessages, useMessagingT } from "./i18n";
-import { MessageReaderDocument, type PartListRow } from "./documents";
+import { MessagePartsDocument, MessageReaderDocument, type PartListRow } from "./documents";
 import { MessageReader } from "./MessageReader";
 
 const MODEL = "messaging.Message";
@@ -25,33 +26,21 @@ const MESSAGE_TAG_FIELDS = ["tags.id", "tags.name", "permissions"];
 // The structural tab defaults to grouping the part rows by role (title / header /
 // body / quoted / signature); regrouping by fragment.hash through the shared
 // grouping chooser turns the same view into the dedup/interconnection lens.
-const PART_GROUPS = { list: { field: "role" } } as const;
-// The Content pane names the list, so it carries no heading of its own.
-const PART_CHROME = { search: true, heading: false } as const;
+const PART_GROUP = { field: "role" } as const;
+const NO_PARTS: readonly PartListRow[] = [];
+const PART_QUERY = ResourceQuery.forRows({ fields: {
+  id: { scalar: "ID" },
+  position: { scalar: "Int" },
+  role: { scalar: "String" },
+  type: { scalar: "String" },
+  disposition: { scalar: "String" },
+  name: { scalar: "String" },
+  "fragment.hash": { scalar: "String" },
+  "fragment.text": { scalar: "String" },
+  "fragment.part_count": { scalar: "Int" },
+} });
 
 type PartRow = PartListRow;
-// The nested selection the part columns render from: the part's structural
-// facts plus its fragment's identity (kind, hash) and connectivity counts —
-// how many parts and messages share that exact text.
-const PART_FIELDS = [
-  "id",
-  "position",
-  "role",
-  "type",
-  "disposition",
-  "name",
-  "cid",
-  "parent.id",
-  "fragment.id",
-  "fragment.kind",
-  "fragment.hash",
-  "fragment.text",
-  "fragment.part_count",
-  "fragment.message_count",
-  "file.id",
-  "file.filename",
-  "file.title",
-] as const;
 
 function partColumns(
   t: ReturnType<typeof useMessagingT>,
@@ -118,15 +107,21 @@ function MessageParts(): React.ReactElement {
   const recordHref = useResourceRecordHrefLookup();
   const mimeLabel = useMimeLabel();
   const columns = React.useMemo(() => partColumns(t, recordHref, mimeLabel), [t, recordHref, mimeLabel]);
+  const query = useAuthoredQuery(MessagePartsDocument, { id: recordId }, {
+    models: [MODEL, PART_MODEL, FILE_MODEL],
+    records: [{ model: MODEL, id: recordId }],
+  });
   return (
-    <ListView<PartRow>
-      resource={PART_MODEL}
+    <RowsListView<PartRow>
+      rows={query.data?.messages[0]?.parts ?? NO_PARTS}
+      query={PART_QUERY}
       presentation="embedded"
-      chrome={PART_CHROME}
-      fields={PART_FIELDS}
-      baseFilter={{ message: { exact: recordId } }}
+      scope="local"
+      search={{ box: true }}
+      fetching={query.isFetching}
+      error={query.error}
       columns={columns}
-      defaultGroups={PART_GROUPS}
+      defaultGroup={PART_GROUP}
       emptyContent={t("parts.empty")}
     />
   );

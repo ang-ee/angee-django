@@ -14,7 +14,7 @@ from angee.graphql.testing.schemas import addon_schema
 from angee.knowledge.testing import vault_for
 from angee.provenance.context import changeset
 from angee.storage.models import UploadState
-from angee.storage.testing import drive as drive  # noqa: F401 - shared fixture
+from angee.storage.testing import drive as storage_drive  # noqa: F401 - shared fixture
 
 Folder = apps.get_model("storage", "Folder")
 File = apps.get_model("storage", "File")
@@ -25,6 +25,16 @@ Thread = apps.get_model("messaging", "Thread")
 
 pytestmark = pytest.mark.django_db
 WRITES = ("save", "save_base", "base_manager_update", "bulk_update")
+
+
+@pytest.fixture
+def drive(storage_drive):  # noqa: F811 -- imported shared fixture
+    """A workspace member can create the private roots these binding tests use."""
+
+    with system_context(reason="fixtures.load"):
+        storage_drive.alice.audience = "member"
+        storage_drive.alice.save(update_fields=("audience",))
+    return storage_drive
 
 
 def write(row, field, value, path):
@@ -120,7 +130,7 @@ def test_access_relations_are_bindings_even_for_a_system_writer(drive, path, kin
 
 
 def test_page_writer_cannot_move_a_page_to_a_private_vault(drive):
-    bob = get_user_model().objects.create_user(username="binding-vault-bob")
+    bob = get_user_model().objects.create_user(username="binding-vault-bob", audience="member")
     source, destination = vault_for(drive.alice), vault_for(bob)
     with actor_context(drive.alice):
         page = Page.objects.create_in(source, title="Private", kind=Page.PageKind.FOLDER)
@@ -201,7 +211,7 @@ def test_system_user_delete_clears_milestone_receipt_and_circle_scope(queryset):
     Project = apps.get_model("projects", "Project")
     Milestone = apps.get_model("projects", "Milestone")
     Circle = apps.get_model("parties", "Circle")
-    owner = get_user_model().objects.create_user(username="retained-project-owner")
+    owner = get_user_model().objects.create_user(username="retained-project-owner", audience="member")
     user = get_user_model().objects.create_user(username="retained-reacher")
     with actor_context(owner):
         project = Project.objects.create(title="Project")

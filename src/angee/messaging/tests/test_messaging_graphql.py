@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -879,11 +880,10 @@ def test_record_thread_sender_projection_omits_party_for_non_admin_reader(
     assert "Cannot query field 'party' on type 'RecordHandleType'" in str(narrowed.errors[0])
 
 
-def test_parts_resource_lists_a_message_parts_with_fragment_connectivity(
+def test_message_lists_its_parts_with_fragment_connectivity(
     db: None,
 ) -> None:
-    """The `parts` root serves the structural data view: rows filtered to one
-    message, each carrying its fragment's identity and dedup connectivity."""
+    """The structural view reads parts through their authorized message."""
 
     admin = _platform_admin("parts-resource-admin")
     _thread, message = _seed_thread_and_message(admin)
@@ -901,28 +901,22 @@ def test_parts_resource_lists_a_message_parts_with_fragment_connectivity(
             _schema(),
             """
             query Parts($messageId: String!) {
-              parts(where: { message: { _eq: $messageId } }, order_by: [{ position: asc }]) {
-                role
-                fragment { hash part_count message_count }
+              messages_by_pk(id: $messageId) {
+                parts { role fragment { hash part_count message_count } }
               }
             }
             """,
             {"messageId": message.sqid},
             user=admin,
         )
-    )["parts"]
+    )["messages_by_pk"]["parts"]
     assert [part["role"] for part in payload] == ["BODY"]
     assert payload[0]["fragment"]["part_count"] == 2
     assert payload[0]["fragment"]["message_count"] == 2
 
 
-def test_parts_group_counts_for_one_message_seek_only_its_parts(db: None) -> None:
-    """The message Parts tab's group counts read one message's parts by key index.
-
-    Its ``message`` filter compares a permission-redacted alias; it must also
-    reach SQL as an indexable key predicate, or every count evaluates that alias
-    for each part row of every message.
-    """
+def test_nested_parts_seek_only_their_message(db: None) -> None:
+    """The structural tab reads by the parent key; grouping is local to those rows."""
 
     admin = _platform_admin("parts-groups-admin")
     _thread, message = _seed_thread_and_message(admin)
@@ -935,9 +929,8 @@ def test_parts_group_counts_for_one_message_seek_only_its_parts(db: None) -> Non
         for target, role in ((message, "body"), (message, "quoted"), (other, "body")):
             messaging_models.Part.objects.create(message=target, role=role, created_by_id=admin.pk)
     document = """
-        query PartGroups($where: parts_bool_exp) {
-          parts_groups(group_by: [{field: ROLE}], where: $where, limit: 200) { key { role } aggregate { count } }
-          totalCount: parts_groups_count(group_by: [{field: ROLE}], where: $where)
+        query Parts($id: String!) {
+          messages_by_pk(id: $id) { parts { role } }
         }
     """
     with CaptureQueriesContext(connection) as queries:
@@ -945,17 +938,16 @@ def test_parts_group_counts_for_one_message_seek_only_its_parts(db: None) -> Non
             execute_schema(
                 _schema(),
                 document,
-                {"where": {"message": {"_eq": message.sqid}}},
+                {"id": message.sqid},
                 user=admin,
             )
         )
-    assert {row["key"]["role"]: row["aggregate"]["count"] for row in data["parts_groups"]} == {"BODY": 1, "QUOTED": 1}
-    assert data["totalCount"] == 2
+    assert sorted(row["role"] for row in data["messages_by_pk"]["parts"]) == ["BODY", "QUOTED"]
     table = messaging_models.Part._meta.db_table
     reads = [query["sql"] for query in queries if f'FROM "{table}"' in query["sql"]]
-    assert len(reads) == 2  # the grouped page and its exact group count
+    assert len(reads) == 1
     for sql in reads:
-        assert f'"{table}"."message_id" = {message.pk}' in sql
+        assert re.search(rf'"{table}"\."message_id" (?:= {message.pk}|IN \({message.pk}\))', sql)
         if connection.vendor != "sqlite":
             continue  # PostgreSQL plans depend on table statistics; SQLite's do not.
         with connection.cursor() as cursor:

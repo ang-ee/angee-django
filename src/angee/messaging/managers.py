@@ -71,10 +71,11 @@ from rebac.resources import model_resource_type
 
 from angee.base.email_addresses import ADDRESS_WHITESPACE
 from angee.base.locks import task_locks_are_cross_process
-from angee.base.managers import AngeeManager, AngeeUnscopedManager, MergeableUnscopedManager
+from angee.base.managers import AngeeManager, AngeeUnscopedManager
 from angee.base.models.base import AngeeModel
 from angee.base.models.identity import instances_from_public_ids
 from angee.base.models.ownership import OwnerQuerySet
+from angee.base.models.rules import lock_binding_targets, system_write_reason
 from angee.base.models.trash import TrashQuerySet
 from angee.base.pagination import InvalidKeysetCursor, KeysetOrder, KeysetPage
 from angee.base.permissions import (
@@ -93,7 +94,7 @@ from angee.base.querysets import (
     query_batch_size,
     row_lock_queryset,
 )
-from angee.base.refs import generic_pointer_model, generic_pointer_target, redacted_reference
+from angee.base.refs import generic_pointer_model, generic_pointer_target
 from angee.base.search import SEARCH_CONFIG, stamp_search_vector
 from angee.base.serialization import STRINGIFIED_JSON, canonical_json, strip_null_bytes
 from angee.base.signals import mute_changes, publish_change
@@ -141,7 +142,7 @@ from angee.parties.managers import Signing
 from angee.parties.models import Handle
 from angee.provenance.context import changeset, changeset_model, require_changeset
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager
-from angee.provenance.contrib.angee.querysets import AngeeHistoryQuerySet
+from angee.provenance.contrib.angee.querysets import AngeeHistoryQuerySet, AngeeHistoryUnscopedQuerySet
 from angee.provenance.evidence import EvidenceReference
 from angee.storage.uploads import attachment_extension, fallback_attachment_name, truncate_filename
 
@@ -848,8 +849,57 @@ def _channel_cascade_children(channel: Any) -> tuple[tuple[Any, models.Q], ...]:
     )
 
 
+class ThreadBindingWrites(models.QuerySet):
+    """Lock all thread targets in deterministic order before validating a batch."""
+
+    def bulk_create(
+        self, objs: Iterable[Any], batch_size: int | None = None, ignore_conflicts: bool = False,
+        update_conflicts: bool = False, update_fields: Collection[str] | None = None,
+        unique_fields: Collection[str] | None = None,
+    ) -> list[Any]:
+        rows = list(objs)
+        if update_conflicts:
+            # Let WP2 refuse the unchecked update before resolving its proposed targets.
+            return super().bulk_create(
+                rows, batch_size, ignore_conflicts, update_conflicts, update_fields, unique_fields,
+            )
+        with lock_binding_targets(self.model.binding_threads(rows, using=self.db), using=self.db):
+            return super().bulk_create(
+                rows, batch_size, ignore_conflicts, update_conflicts, update_fields, unique_fields,
+            )
+
+
+class ThreadBindingQuerySet(ThreadBindingWrites, AngeeQuerySet):
+    """Actor-scoped family writes."""
+
+
+class ThreadBindingUnscopedQuerySet(ThreadBindingWrites, AngeeUnscopedQuerySet):
+    """Native relation writes retain the same thread locks."""
+
+
+class ThreadBindingHistoryQuerySet(ThreadBindingWrites, AngeeHistoryQuerySet):
+    """Captured family writes."""
+
+
+class ThreadBindingHistoryUnscopedQuerySet(ThreadBindingWrites, AngeeHistoryUnscopedQuerySet):
+    """Captured native relation writes."""
+
+
+ThreadBindingManager = AngeeManager.from_queryset(ThreadBindingQuerySet)
+ThreadBindingUnscopedManager = AngeeUnscopedManager.from_queryset(ThreadBindingUnscopedQuerySet)
+ThreadBindingHistoryManager = AngeeHistoryManager.from_queryset(ThreadBindingHistoryQuerySet)
+ThreadBindingHistoryUnscopedManager = AngeeUnscopedManager.from_queryset(ThreadBindingHistoryUnscopedQuerySet)
+
+
+class ThreadUnscopedQuerySet(MergeableQuerySet, ThreadBindingHistoryUnscopedQuerySet):
+    """Retained threads also lock thread-valued homes before batch inserts."""
+
+
+ThreadUnscopedManager = AngeeUnscopedManager.from_queryset(ThreadUnscopedQuerySet)
+
+
 class ThreadQuerySet[ThreadT: Thread](
-    MergeableQuerySet[ThreadT], OwnerQuerySet[ThreadT], AngeeHistoryQuerySet[ThreadT],
+    ThreadBindingWrites, MergeableQuerySet[ThreadT], OwnerQuerySet[ThreadT], AngeeHistoryQuerySet[ThreadT],
 ):
     """Chainable read scopes for message threads."""
 
@@ -882,16 +932,14 @@ class ThreadQuerySet[ThreadT: Thread](
         return named
 
     def inbox(self) -> Self:
-        """Return channel/inbox threads — those not attached to a record — under ``read_inbox``.
+        """Return channel/inbox threads — those not attached to a record — under ``read``.
 
         A thread bound to a model row through a ``ThreadAttachment`` is record
         chatter; it is reachable only through the record-scoped ``record_thread``
         payload (gated on the parent record's read) and must never surface in the
         owner-scoped generic ``threads`` list, aggregate, or by-pk lookup.
-        Without chatter, ``read_inbox`` admits exactly the readers ``read`` does
-        and compiles no record's read; the inbox reads it while the effective policy
-        proves that (``_inbox_action``), else ``read``. The action replaces the
-        caller's; a verb that needs another selects it after this one.
+        The action replaces the caller's; a verb that needs another selects it
+        after this one.
         """
 
         return self.filter(self.inbox_q()).with_action("read")
@@ -1280,12 +1328,13 @@ _READABLE_ATTACHMENTS = ReaderMemo("_messaging_readable_attachments")
 """A record's readable thread attachments per role, for the reader that read them."""
 
 
-class ThreadAttachmentManager[ThreadAttachmentT: ThreadAttachment](AngeeHistoryManager[ThreadAttachmentT]):
+class ThreadAttachmentManager[ThreadAttachmentT: ThreadAttachment](ThreadBindingHistoryManager[ThreadAttachmentT]):
     """Owns the polymorphic edge from a model row to its chatter thread.
 
-    The edge names its record by :func:`angee.base.refs.generic_pointer_target`: a gated
-    record and each of its REBAC-typed MTI ancestors share one chatter thread,
-    and an ungated host keeps its own content type. ``permissions.zed``
+    The edge names its record by :func:`angee.base.refs.generic_pointer_target`.
+    Chatter also requires the record's REBAC canonical identity as ``Thread.home``;
+    a record and its typed MTI ancestors share that home. Ungated targets cannot
+    own chatter. ``permissions.zed``
     backs one relation per attachable record type with ``target``, so a source
     edge is created and deleted under the actor with write on its record; the
     chatter edge is the record's own thread, which the record's verbs
@@ -1445,7 +1494,7 @@ class ThreadAttachmentManager[ThreadAttachmentT: ThreadAttachment](AngeeHistoryM
         exist yet, so a lock-then-create cannot serialise the first insert. The
         record's label is interned as the thread's title fragment. A chatter thread
         is the record's bookkeeping and has no owner: the record lends its access
-        (``chatter_read``), so nobody keeps it after losing the record. Its creator
+        through its canonical home, so nobody keeps it after losing the record. Its creator
         remains its attribution.
         """
 
@@ -1476,6 +1525,7 @@ class ThreadAttachmentManager[ThreadAttachmentT: ThreadAttachment](AngeeHistoryM
                 external_id=external_id,
                 ownerless=chatter,
                 defaults={
+                    **(generic_target(record).lookups(thread_model, "home") if chatter else {}),
                     "title_id": title_fragment.pk if title_fragment is not None else None,
                     "modality": thread_model.Modality.GROUP,
                     "visibility": thread_model.Visibility.PRIVATE,
@@ -1590,7 +1640,9 @@ class ThreadAttachmentManager[ThreadAttachmentT: ThreadAttachment](AngeeHistoryM
                 ).delete()
 
 
-class ThreadFollowerQuerySet[ThreadFollowerT: ThreadFollower](AngeeHistoryQuerySet[ThreadFollowerT]):
+class ThreadFollowerQuerySet[ThreadFollowerT: ThreadFollower](
+    ThreadBindingWrites, AngeeHistoryQuerySet[ThreadFollowerT],
+):
     """Chainable read scopes for record chatter followers."""
 
     @staticmethod
@@ -2144,8 +2196,7 @@ class MessagePointers(InstancePrefetch):
     """A notification list's narrow message context, read once for the hint's reader.
 
     Hint it through ``ThreadNotification.message_pointers_prefetch``: each listed
-    notification gets its own message projection, retaining only identity when
-    the reader no longer reads its record or message.
+    notification gets its message only while its current root remains readable.
     """
 
     def related(
@@ -2160,8 +2211,50 @@ class MessagePointers(InstancePrefetch):
         )
 
 
-class ThreadNotificationQuerySet[ThreadNotificationT: ThreadNotification](AngeeQuerySet[ThreadNotificationT]):
+class ThreadNotificationQuerySet[ThreadNotificationT: ThreadNotification](
+    ThreadBindingWrites, AngeeQuerySet[ThreadNotificationT],
+):
     """Chainable read scopes for per-recipient delivery rows."""
+
+    def inbox(self) -> Self:
+        """The recipient's receipts whose returned message's current root is readable.
+
+        Root-type discovery supplies only query branches. Every authorization
+        remains an actor-scoped IN subquery in the statement returning the rows;
+        neither a notification's thread nor its attachment can authorize content.
+        """
+
+        actor, _bypass = self.effective_actor(strict=True)
+        user_id = actor_user_id(actor)
+        if user_id is None:
+            return self.none()
+        rows = self.with_actor(actor).with_action("read").filter(
+            TrashQuerySet.untrashed_q("message__"),
+            user_id=user_id, thread_id=models.F("message__thread_id"),
+        )
+        type_ids = rows.order_by().values_list("message__root_content_type_id", flat=True).distinct()
+        types = ContentType.objects.db_manager(self.db).in_bulk(type_ids)
+        predicate = models.Q(pk__in=[])
+        thread_model = apps.get_model("messaging", "Thread")
+        for content_type_id, content_type in sorted(types.items()):
+            model = content_type.model_class()
+            if model is None or not model_resource_type(model):
+                continue
+            readable = require_rebac_queryset(model, actor=actor).using(self.db).with_action("read")
+            if model is thread_model:
+                integration_type = ContentType.objects.db_manager(self.db).get_for_model(
+                    apps.get_model("integrate", "Integration"),
+                )
+                channels = apps.get_model("messaging", "Channel")._base_manager.using(self.db).values("pk")
+                readable = readable.filter(
+                    models.Q(home_content_type__isnull=True, home_object_id__isnull=True)
+                    | models.Q(home_content_type=integration_type, home_object_id__in=channels)
+                )
+            predicate |= models.Q(
+                message__root_content_type_id=content_type_id,
+                message__root_object_id__in=readable.order_by().values("pk"),
+            )
+        return rows.filter(predicate)
 
     def for_attachment(self, attachment: Any) -> Self:
         """Return notifications bound to one record's chatter attachment edge."""
@@ -2180,73 +2273,23 @@ class ThreadNotificationManager[ThreadNotificationT: ThreadNotification](
     """Owns per-item delivery and acknowledgement, independently of follower cursors."""
 
     def message_pointers(self, rows: Sequence[Any], actor: Any) -> dict[Any, Any]:
-        """Each notification's narrow message context by pk, checking read once per distinct attached record.
-
-        Elevated bookkeeping loads never authorize a message. A current
-        recipient gets identity alone when either message or record is hidden.
-        Record-less inbox rows have no record pointer.
-        """
+        """Render only the notification owner's live message-root-authorized rows."""
 
         if not rows or actor is None:
             return {}
-        recipient_id = actor_user_id(actor)
-        rows = [row for row in rows if str(row.user_id) == str(recipient_id)]
-        if not rows:
-            return {}
-        message_model = apps.get_model("messaging", "Message")
-        readable = message_model.objects.with_actor(actor).filter(pk=models.OuterRef("pk"))
-        with system_context(reason="messaging.notification.message_pointers"):
-            messages = {
-                message.pk: message
-                for message in message_model
-                ._base_manager.filter(pk__in={row.message_id for row in rows})
-                .annotate(_inbox_message_readable=models.Exists(readable))
-                .select_related("subtype")
-            }
-            attachments = list(
-                apps.get_model("messaging", "ThreadAttachment")
-                ._base_manager.filter(
-                    models.Q(pk__in={row.attachment_id for row in rows if row.attachment_id is not None})
-                    | models.Q(thread_id__in={row.thread_id for row in rows}, role="chatter")
-                )
-                .select_related("thread").prefetch_related("target", "content_type")
-            )
-        thread_model = apps.get_model("messaging", "Thread")
-        threads = thread_model.objects.system_context(reason="messaging.notification.redirect_groups")
-        redirect_groups = threads.redirect_groups(
-            {edge.thread.merged_into_id for edge in attachments if edge.thread.merged_into_id}
+        visible = (
+            self.with_actor(actor).filter(pk__in=[row.pk for row in rows]).inbox()
+            .select_related("message__subtype", "attachment__content_type")
         )
-        redirects = {
-            edge.thread_id: edge
-            for edge in apps.get_model("messaging", "ThreadAttachment")._base_manager.filter(
-                thread_id__in=redirect_groups,
-                role="chatter",
-            ).prefetch_related("target", "content_type")
-        }
-        def current(edge: Any) -> Any:
-            return redirects.get(edge.thread.merged_into_id, edge)
-        by_id = {attachment.pk: current(attachment) for attachment in attachments}
-        by_thread = {
-            attachment.thread_id: current(attachment) for attachment in attachments if attachment.role == "chatter"
-        }
-        allowed: dict[tuple[Any, Any], bool] = {}
-        pointers: dict[Any, Any] = {}
-        for row in rows:
-            attachment = by_id.get(row.attachment_id) if row.attachment_id is not None else by_thread.get(row.thread_id)
-            if attachment is None:
-                continue
-            key = (attachment.content_type_id, attachment.object_id)
-            if key not in allowed:
-                target = attachment.target
-                allowed[key] = isinstance(target, ThreadedModelMixin) and target.thread_reader_allowed(actor)
-            message = messages.get(row.message_id)
-            if message is not None and not message.is_trashed:
-                visible = allowed[key] and message._inbox_message_readable and message.thread_id == row.thread_id
-                if not visible:
-                    message = redacted_reference(type(message), message.pk, actor=actor, using=message._state.db)
+        pointers = {}
+        for row in visible:
+            message = row.message
+            attachment = row.attachment
+            if attachment is not None and (
+                attachment.content_type_id, attachment.object_id
+            ) == (message.root_content_type_id, message.root_object_id):
                 message._inbox_attachment = attachment
-                message._inbox_record_readable = visible
-                pointers[row.pk] = message
+            pointers[row.pk] = message
         senders = {
             sender.pk: sender
             for sender in apps.get_model("parties", "Handle")
@@ -2261,14 +2304,14 @@ class ThreadNotificationManager[ThreadNotificationT: ThreadNotification](
     def mark_read(self, notification: Any, actor: Any) -> Any:
         """Acknowledge an actor's inbox item once, without changing any follow.
 
-        Re-resolve the row under ``read_inbox`` so a caller's cached instance or
+        Re-resolve the row through the root-filtered inbox so a caller's cached instance or
         broader record/admin access cannot authorize the acknowledgement. Locking
         preserves the first timestamp when concurrent requests acknowledge it.
         """
 
         if actor is None or actor.is_authenticated is False:
             raise PermissionDenied("Authentication required.")
-        row = self.with_actor(actor).with_action('read').lock_if_supported().filter(pk=notification.pk).first()
+        row = self.with_actor(actor).filter(pk=notification.pk).inbox().lock_if_supported().first()
         if row is None or str(row.user_id) != str(actor.pk):
             raise PermissionDenied("Notification inbox access required.")
         if row.read_at is None:
@@ -2292,14 +2335,8 @@ class ThreadNotificationManager[ThreadNotificationT: ThreadNotification](
         attachment = _record_attachment(record, role=role)
         if attachment is None:
             return self.none()
-        # Notification bookkeeping bypasses per-row REBAC: the record-level gate has
-        # already authorised the whole chatter read, so scope the reads with sudo
-        # and let the chainable predicates own the filters.
-        return (
-            self.sudo(reason="messaging.notification.for_record")
-            .for_attachment(attachment)
-            .filter(TrashQuerySet.untrashed_q("message__"), user_id=resolved_user_id)
-        )
+        recipient = user or get_user_model()._base_manager.get(pk=resolved_user_id)
+        return self.with_actor(recipient).inbox().for_attachment(attachment)
 
     def fanout_for_message(
         self,
@@ -2395,11 +2432,10 @@ class ThreadNotificationManager[ThreadNotificationT: ThreadNotification](
             }
             existing_row = existing.get(user_id)
             if existing_row is not None:
-                for field, value in values.items():
-                    setattr(existing_row, field, value)
-                existing_row.save(
-                    update_fields=("thread", "attachment", "follower", "notification_type", "updated_at"),
-                )
+                # Delivery preferences may change; the original receipt's bindings cannot.
+                for field in ("follower_id", "notification_type"):
+                    setattr(existing_row, field, values[field])
+                existing_row.save(update_fields=("follower", "notification_type", "updated_at"))
             else:
                 new_rows.append(
                     self.model(
@@ -2571,7 +2607,7 @@ class MessageStarManager[MessageStarT: MessageStar](AngeeManager[MessageStarT]):
         return int(deleted)
 
 
-class ReactionManager[ReactionT: Reaction](AngeeHistoryManager[ReactionT]):
+class ReactionManager[ReactionT: Reaction](ThreadBindingHistoryManager[ReactionT]):
     """Owns the attributed-reaction write — the row shape for a (message, handle, reaction).
 
     ``MessageManager.set_reaction`` is the user-keyed chatter toggle; this is the
@@ -2615,13 +2651,15 @@ class ReactionManager[ReactionT: Reaction](AngeeHistoryManager[ReactionT]):
         return len(rows)
 
 
-# Historical imports retain the canonical guarded base-manager implementation.
-MessageUnscopedQuerySet = MergeableUnscopedQuerySet
-MessageUnscopedManager = MergeableUnscopedManager
+class MessageUnscopedQuerySet(ThreadBindingWrites, MergeableUnscopedQuerySet):
+    """Message native writes retain merge identity and thread binding locks."""
+
+
+MessageUnscopedManager = AngeeUnscopedManager.from_queryset(MessageUnscopedQuerySet)
 
 
 class MessageQuerySet[MessageT: Message](
-    MergeableQuerySet[MessageT], TrashQuerySet[MessageT], AngeeQuerySet[MessageT],
+    ThreadBindingWrites, MergeableQuerySet[MessageT], TrashQuerySet[MessageT], AngeeQuerySet[MessageT],
 ):
     """Chainable read scopes for chatter/ingest messages."""
 
@@ -2749,17 +2787,15 @@ class MessageQuerySet[MessageT: Message](
         return self.filter(channel=channel)
 
     def inbox(self) -> Self:
-        """Return channel/inbox messages — those not attached to a record thread — under ``read_inbox``.
+        """Return channel/inbox messages — those not attached to a record thread — under ``read``.
 
         A message whose thread carries a ``ThreadAttachment`` is record chatter,
         reachable only through the record-scoped ``record_thread`` payload (gated on
         the parent record's read); it must never surface in the owner-scoped generic
         ``messages`` list, aggregate, or by-pk lookup. A message with no thread (an
         ingested mail whose thread was merged away) is not record-attached and stays
-        in the inbox. Without chatter, ``read_inbox`` admits exactly the readers
-        ``read`` does and compiles no record's read; the inbox reads it while the
-        effective policy proves that (``_inbox_action``), else ``read``. The action
-        replaces the caller's; a verb that needs another selects it after this one.
+        in the inbox. The action replaces the caller's; a verb that needs another
+        selects it after this one.
         """
 
         return self.filter(self.inbox_q()).with_action("read")
@@ -4891,16 +4927,39 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                 return message
             expected_thread.require_access("share")
             thread.require_access("write")
-            message.thread = thread
+            self._bind_source_thread(message, thread)
             parent = message.parent
             if parent is not None and parent.thread_id != thread.pk:
                 message.parent = None
-            with system_context(reason="messaging.message.rethread"):
-                message.sudo(reason="messaging.message.rethread").save(update_fields=("thread", "parent", "updated_at"))
-                apps.get_model("messaging", "Recipient")._base_manager.filter(message=message).update(thread=thread)
+            message.save(update_fields=("parent", "updated_at"))
             self._recount_thread(expected_thread)
             self._recount_thread(thread)
             return message
+
+    def _bind_source_thread(self, message: MessageT, thread: Any) -> None:
+        """Move an admitted source envelope and its owned roots in one transaction."""
+
+        if system_write_reason(self.get_queryset()) is None:
+            raise PermissionDenied("Source thread binding requires an audited source writer.")
+        thread_model = apps.get_model("messaging", "Thread")
+        keys = {pk for pk in (message.thread_id, thread.pk if thread is not None else None) if pk is not None}
+        if message.thread_id == (thread.pk if thread is not None else None):
+            return
+        with lock_binding_targets([thread_model(pk=pk) for pk in keys], using=message._state.db) as locked:
+            target = next(row for row in locked if row.pk == thread.pk).family_root() if thread else generic_target(
+                message.channel,
+            )
+            with system_context(reason="messaging.message.correct_source_thread"):
+                message.thread = thread
+                message.root_content_type, message.root_object_id = target.content_type, target.object_id
+                message.save(update_fields=("thread", "root_content_type", "root_object_id", "updated_at"))
+                for name, relation in (("Part", "message"), ("Reaction", "message"), ("Recipient", "message"),
+                                       ("MessageEdge", "src")):
+                    child = apps.get_model("messaging", name)
+                    values = target.lookups(child, "root")
+                    if name == "Recipient":
+                        values["thread"] = thread
+                    child._base_manager.filter(**{relation: message}).order_by("pk").update(**values)
 
     def ingest(
         self,
@@ -5216,6 +5275,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
             channel.require_access("write")
             if thread is not None:
                 thread.require_access("write")
+            self._bind_source_thread(message, thread)
             for field, value in defaults.items():
                 setattr(message, field, value)
             message.sudo(reason="messaging.message.rethread").save()
@@ -5248,6 +5308,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                     channel.require_access("write")
                 if thread is not None:
                     thread.require_access("write")
+                self._bind_source_thread(message, thread)
             for field, value in defaults.items():
                 setattr(message, field, value)
             if defaults["thread_id"] != prior.thread_id:
@@ -5670,30 +5731,21 @@ class _PartContentWrites[RowT: Part](models.QuerySet[RowT]):
             )
 
 
-class PartUnscopedQuerySet[PartT: Part](_PartContentWrites[PartT], AngeeUnscopedQuerySet[PartT]):
+class PartUnscopedQuerySet[PartT: Part](_PartContentWrites[PartT], ThreadBindingWrites, AngeeUnscopedQuerySet[PartT]):
     """Django's unscoped Part collection uses the same mutation owner."""
 
 
 PartUnscopedManager = AngeeUnscopedManager.from_queryset(PartUnscopedQuerySet)
 
 
-class PartQuerySet[PartT: Part](_PartContentWrites[PartT], AngeeQuerySet[PartT]):
+class PartQuerySet[PartT: Part](_PartContentWrites[PartT], ThreadBindingWrites, AngeeQuerySet[PartT]):
     """Chainable read scopes for message body parts."""
 
-    def inbox(self) -> Self:
-        """Return the parts of ``MessageQuerySet.inbox`` messages.
-
-        Record chatter surfaces only through the record-gated payloads; a part
-        whose message's thread is in a record chatter redirect group stays off the
-        generic surface (a thread-less provider event has no chatter attachment).
-        """
-
-        return self.filter(MessageQuerySet.inbox_q("message__"))
-
     def fragment_uses(self, fragment: Any) -> Self:
-        """Return this actor's readable parts referencing the shared fragment."""
+        """Count shared-fragment uses only through this actor's readable messages."""
 
-        return self.filter(fragment=fragment)
+        messages = relation_read_queryset(apps.get_model("messaging", "Message"), self).using(self.db)
+        return self.filter(fragment=fragment, message_id__in=messages.order_by().values("pk"))
 
     def signings(self) -> Iterator[Signing]:
         """Yield each pairing of a signature fragment with a sender who signed it, once.
@@ -6144,7 +6196,7 @@ class PartManager[PartT: Part](_PartManagerBase[PartT]):
         return ordered
 
 
-class MessageEdgeManager[MessageEdgeT: MessageEdge](AngeeManager[MessageEdgeT]):
+class MessageEdgeManager[MessageEdgeT: MessageEdge](ThreadBindingManager[MessageEdgeT]):
     """Owns the cross-message graph — derived quote edges from shared fragments."""
 
     def _edge_fields(self, *, created_by_id: Any, fragment: Any = None, confidence: float = 1.0) -> dict[str, Any]:

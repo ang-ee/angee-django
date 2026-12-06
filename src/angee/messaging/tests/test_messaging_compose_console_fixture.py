@@ -2,8 +2,8 @@
 
 ``src/angee/messaging/web/src/compose.fixtures.recorded.json`` holds every value the
 console's New message dialog, reply box and transcript stories and native tests quote
-from the server: the console resource metadata of ``messaging.Message``,
-``messaging.Channel`` and ``messaging.Part`` as a host enabling messaging emits it; per seat, the channels it
+from the server: the console resource metadata of ``messaging.Message``
+and ``messaging.Channel`` as a host enabling messaging emits it; per seat, the channels it
 reads and those it may send on as the page's three ``sendable`` reads answer, and the
 recipient bound; the Support and Sales conversations as each seat's transcript reads
 them, Support holding a message in every local delivery state and a synced outgoing
@@ -66,7 +66,6 @@ RECORD = os.environ.get("ANGEE_RECORD_FIXTURES") == "1"
 
 MESSAGE_MODEL = "messaging.Message"
 CHANNEL_MODEL = "messaging.Channel"
-PART_MODEL = "messaging.Part"
 
 SEATS = ("ana", "ben", "cleo", "dana")
 """The seats the stories read as: Ana may send on Support and reads Sales; Ben reads Support; Cleo manages Support;
@@ -467,7 +466,7 @@ def test_the_composer_fixture_is_what_the_server_says(  # noqa: PLR0915 -- one r
     console: Any = schemas.render_metadata()["console"]
     metadata = {
         resource["modelLabel"]: resource for resource in console["angee"]["resources"]
-        if resource["modelLabel"] in {MESSAGE_MODEL, CHANNEL_MODEL, PART_MODEL}
+        if resource["modelLabel"] in {MESSAGE_MODEL, CHANNEL_MODEL}
     }
     recording = _settled({
         "metadata": metadata,
