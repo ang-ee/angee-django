@@ -136,10 +136,10 @@ def query_batch_size(queryset: models.QuerySet[Any], *, width: int = 1) -> int:
 def by_key(queryset: _QuerySetT, keys: Sequence[Any]) -> Iterator[_QuerySetT]:
     """Compose REBAC key filtering with the database's native parameter budget."""
 
-    if not keys:
-        yield from native_by_key(queryset, keys)
-    for chunk in batched(keys, query_batch_size(queryset)):
-        yield from native_by_key(queryset, chunk)
+    chunks = batched(keys, query_batch_size(queryset)) if keys else ((),)
+    for chunk in chunks:
+        for _, rows in native_by_key(queryset, chunk):
+            yield rows
 
 
 def row_lock_paths(model: type[models.Model], of: tuple[str, ...] = ("self",)) -> tuple[str, ...]:

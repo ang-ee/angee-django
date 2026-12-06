@@ -11,7 +11,6 @@ from rebac import (
     ObjectRef,
     PermissionDenied,
     RelationshipTuple,
-    SubjectRef,
     actor_context,
     delete_relationship,
     system_context,
@@ -174,8 +173,8 @@ def test_the_policy_decides_every_messaging_permission(db):
     ):
         grant(row, relation, seats[seat])
     # Identity resolution runs as a provenance seed, never as a user.
-    seats["identity"] = SubjectRef(ObjectRef("provenance/seed", "messaging-policy"))
     with system_context(reason="test.messaging.policy.identity"):
+        seats["identity"] = to_subject_ref(apps.get_model("provenance", "Seed").objects.create(key="messaging-policy"))
         write_relationships([RelationshipTuple(
             ObjectRef("provenance/role", "messaging_identity_source"), "member", seats["identity"],
         )])
