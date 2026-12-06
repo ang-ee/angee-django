@@ -2,11 +2,9 @@
 
 from copy import deepcopy
 from dataclasses import replace
-from functools import partial
 from types import SimpleNamespace
 
 import pytest
-import strawberry
 from django.apps import apps
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import connection
@@ -15,6 +13,8 @@ from rebac import actor_context, generic_target, system_context, to_subject_ref
 
 from angee.base.testing.permissions import grant_test_relation
 from angee.base.testing.queries import assert_flat_list_queries
+from angee.extraction import schema as evidence_schema
+from angee.extraction.contracts import CurrentExtraction
 from angee.extraction.testing.fixtures import evidence as evidence
 from angee.graphql.testing.documents import measure_graphql_document
 from angee.graphql.testing.schemas import addon_schema
@@ -30,13 +30,21 @@ def histories(evidence, drive):
     reader = create_user("evidence-page-reader")
     outsider = create_user("private-evidence-owner")
     with system_context(reason="fixtures.load"):
-        grant_test_relation(drive, "viewer", reader)
+        public_drives = [drive, *[
+            apps.get_model("storage", "Drive").objects.create(
+                backend_id=drive.backend_id, slug=f"public-{index}", name=f"Public {index}",
+                prefix=f"public-{index}", owner=values["actor"],
+            )
+            for index in range(2)
+        ]]
+        for public in public_drives:
+            grant_test_relation(public, "viewer", reader)
         private = apps.get_model("storage", "Drive").objects.create(
             backend_id=drive.backend_id, slug="private", name="Private", prefix="private", owner=outsider,
         )
 
-    def history(index, *, private_source=False):
-        source_drive = private if private_source else drive
+    def history(index, *, private_source=False, home=0):
+        source_drive = private if private_source else public_drives[home]
         actor = outsider if private_source else values["actor"]
         content = f"Note\nFirst line\nSecond line\nSource {index}".encode()
         with actor_context(actor):
@@ -72,17 +80,22 @@ def test_current_for_attempts_equals_per_record_for_each_reader(histories):
     attempts = [old.first, revised, held, current, parallel, private, Extraction(pk=10**9)]
     assert parallel.lineage_id != old.first.lineage_id != current.lineage_id
 
-    for actor in (histories.reader, histories.outsider, None):
-        expected = {}
+    # Hand-computed views are independent of both APIs' shared implementation.
+    held_view = CurrentExtraction(old.first, held, (), revised)
+    expected_public = dict.fromkeys((old.first.pk, revised.pk, held.pk), held_view)
+    expected_public[current.pk] = CurrentExtraction(current, current, current.document_refs, current)
+    expected_private = {private.pk: CurrentExtraction(private, private, private.document_refs, private)}
+    for actor, expected in ((histories.reader, expected_public), (histories.outsider, expected_private), (None, {})):
+        per_record = {}
         for row in attempts:
             try:
-                expected[row.pk] = Extraction.objects.current_for_attempt(row, actor=actor, **histories.contract)
+                per_record[row.pk] = Extraction.objects.current_for_attempt(row, actor=actor, **histories.contract)
             except (PermissionDenied, ValidationError):
                 pass
         actual = Extraction.objects.current_for_attempts(
             (row.pk for row in attempts), actor=actor, **histories.contract,
         )
-        assert actual == expected
+        assert actual == expected == per_record
         if actor == histories.reader:
             assert set(actual) == {old.first.pk, revised.pk, held.pk, current.pk}
             view = actual[old.first.pk]
@@ -114,11 +127,23 @@ def test_current_for_attempts_equals_per_record_for_each_reader(histories):
     )[parallel.pk].attempt == parallel
 
 
-@pytest.mark.parametrize("fault", [
-    "unreadable_head", "unreadable_anchor", "unreadable_authority", "head_contract",
-    "head_lineage", "missing_head", "authority_id", "authority_map", "authority_chain",
+@pytest.mark.parametrize(("fault", "error_type"), [
+    ("unreadable_head", PermissionDenied),
+    ("unreadable_anchor", PermissionDenied),
+    ("unreadable_authority", PermissionDenied),
+    ("head_contract", ValidationError),
+    ("unreadable_head_contract", ValidationError),
+    ("head_lineage", ValidationError),
+    ("missing_head", ValidationError),
+    ("missing_authority", ValidationError),
+    ("authority_id", ValidationError),
+    ("authority_map", ValidationError),
+    ("authority_chain", ValidationError),
+    ("unreadable_authority_map", ValidationError),
+    ("unreadable_authority_id", ValidationError),
+    ("unreadable_authority_chain", ValidationError),
 ])
-def test_current_for_attempts_rejects_unreadable_or_invalid_evidence(histories, fault):
+def test_current_for_attempts_rejects_unreadable_or_invalid_evidence(histories, fault, error_type):
     history = histories.make("fault")
     authority = history.append(base=history.first, request_key="authority")
     head = history.append(
@@ -129,97 +154,115 @@ def test_current_for_attempts_rejects_unreadable_or_invalid_evidence(histories, 
     # These are fixture writes, never a bypass in the read being measured.
     with system_context(reason="retain authorized extraction snapshot"):
         if fault.startswith("unreadable_"):
-            row = {"unreadable_head": head, "unreadable_anchor": history.first,
-                   "unreadable_authority": authority}[fault]
+            row = {"head": head, "anchor": history.first, "authority": authority}[fault.split("_")[1]]
             Extraction.objects.filter(pk=row.pk).owner_update(
                 **generic_target(histories.private).lookups(Extraction, "root"),
             )
-        elif fault == "head_contract":
+        if fault in {"head_contract", "unreadable_head_contract"}:
             Extraction.objects.filter(pk=head.pk).owner_update(schema_digest="0" * 64)
         elif fault in {"head_lineage", "missing_head"}:
             other = histories.make("other").first if fault == "head_lineage" else None
             apps.get_model("extraction", "ExtractionLineage").objects.filter(
                 pk=head.lineage_id,
             ).owner_update(head_id=other.pk if other else None)
-        elif fault == "authority_map":
+        elif fault in {"authority_map", "unreadable_authority_map"}:
             changed = deepcopy(authority.document_map)
             changed[0]["identity"] = "different"
             Extraction.objects.filter(pk=authority.pk).owner_update(document_map=changed)
-        else:
-            outcome = deepcopy(head.outcome if fault == "authority_id" else authority.outcome)
-            if fault == "authority_id":
+        elif fault in {"missing_authority", "authority_id", "authority_chain",
+                       "unreadable_authority_id", "unreadable_authority_chain"}:
+            damage_head = fault.endswith("authority_id") or fault == "missing_authority"
+            outcome = deepcopy(head.outcome if damage_head else authority.outcome)
+            if fault == "missing_authority":
+                outcome["identity_correspondence"]["last_known_revision"] = 10**9
+            elif damage_head:
                 outcome["identity_correspondence"]["expected_base_id"] = str(history.first.sqid)
             else:
                 outcome["identity_correspondence"] = {
                     "last_known_revision": history.first.revision, "expected_base_id": str(history.first.sqid),
                 }
-            Extraction.objects.filter(pk=head.pk if fault == "authority_id" else authority.pk).owner_update(
+            Extraction.objects.filter(pk=head.pk if damage_head else authority.pk).owner_update(
                 outcome=outcome,
             )
-    with pytest.raises((PermissionDenied, ValidationError)):
+    with pytest.raises(error_type) as error:
         Extraction.objects.current_for_attempt(supplied, actor=histories.reader, **histories.contract)
+    assert type(error.value) is error_type
     assert Extraction.objects.current_for_attempts(
         [supplied.pk], actor=histories.reader, **histories.contract,
     ) == {}
 
 
-@strawberry.type
-class CurrentAttemptView:
-    id: str
-    revision: int
-    authority_revision: int
-    title: str
+def test_current_for_attempts_requires_integer_primary_keys(histories):
+    row = histories.make("ids").first
+    for actor in (histories.reader, None):
+        for invalid in (str(row.pk), str(row.sqid), True, float(row.pk), None, {}):
+            with CaptureQueriesContext(connection) as queries:
+                with pytest.raises(ValidationError, match="integer database primary keys"):
+                    Extraction.objects.current_for_attempts(
+                        [row.pk, invalid], actor=actor, **histories.contract,
+                    )
+            assert not queries
+    assert Extraction.objects.current_for_attempts([], actor=histories.reader, **histories.contract) == {}
+    views = Extraction.objects.current_for_attempts(
+        (key for key in (row.pk, row.pk, 10**9)), actor=histories.reader, **histories.contract,
+    )
+    assert views == {row.pk: CurrentExtraction(row, row, row.document_refs, row)}
 
 
-def test_current_for_attempts_page_queries_are_flat(histories, record_property):
-    """A real GraphQL page reads distinct histories through the public batch API."""
+@pytest.mark.parametrize("page_kind", ["single_home", "several_homes", "partially_readable"])
+def test_current_for_attempts_page_queries_are_flat(histories, record_property, page_kind):
+    """Measure the shipped list root and its page-level batch consumer together."""
     page_ids = []
+    public_ids = {}
+    expected = {}
 
     def make_rows(size):
         for index in range(size):
-            history = histories.make(index)
-            history.append(base=history.first, request_key="authority")
-            history.append(
+            if page_kind == "partially_readable":
+                # The production root must filter these before pagination.
+                histories.make(f"hidden-{index}", private_source=True)
+            history = histories.make(index, home=0 if page_kind == "single_home" else index % 3)
+            authority = history.append(base=history.first, request_key="authority")
+            head = history.append(
                 request_key="held", error_code="source_hold", result=replace(history.result, value={}, claims={}),
             )
             page_ids.append(history.first.pk)
+            public_ids[str(history.first.sqid)] = history.first.pk
+            if page_kind == "partially_readable" and index % 2:
+                # A readable anchor/head can have hidden identity authority.
+                # Its view must be absent, without substituting an older map.
+                with system_context(reason="retain authorized extraction snapshot"):
+                    Extraction.objects.filter(pk=authority.pk).owner_update(
+                        **generic_target(histories.private).lookups(Extraction, "root"),
+                    )
+            else:
+                expected[history.first.pk] = CurrentExtraction(history.first, head, (), authority)
 
-    @strawberry.type
-    class Query:
-        @strawberry.field
-        def attempts(self, info: strawberry.Info, limit: int, offset: int) -> list[CurrentAttemptView]:
-            reader = info.context.request.user
-            page = list(
-                Extraction.objects.with_actor(reader).filter(pk__in=page_ids).order_by("pk")[offset:offset + limit]
-            )
-            current = Extraction.objects.current_for_attempts(
-                [row.pk for row in page], actor=reader, **histories.contract,
-            )
-            return [
-                CurrentAttemptView(
-                    id=str(row.sqid), revision=current[row.pk].attempt.revision,
-                    authority_revision=current[row.pk].identity_authority.revision,
-                    title=current[row.pk].identity_authority.fact("/documents/0/title"),
-                )
-                for row in page
-            ]
+    schema = addon_schema(evidence_schema.schemas, "console")
 
-    schema = addon_schema({"console": {"query": [Query]}}, "console")
+    def read_page(document, variables, *, actor):
+        with CaptureQueriesContext(connection) as queries:
+            read = measure_graphql_document(schema, document, variables, actor=actor)
+            ids = [public_ids[row["id"]] for row in read.data["extraction"]]
+            assert ids == page_ids[:variables["limit"]]
+            views = Extraction.objects.current_for_attempts(ids, actor=actor, **histories.contract)
+            assert views == {key: expected[key] for key in ids if key in expected}
+            for view in views.values():
+                assert view.identity_authority.fact("/documents/0/title") == "Note"
+        return replace(read, statements=len(queries), sql=tuple(query["sql"] for query in queries))
+
     reads = assert_flat_list_queries(
-        partial(measure_graphql_document, schema), root="attempts",
-        selection="id revision authority_revision title", make_rows=make_rows, actor=histories.reader,
+        read_page, root="extraction", selection="id revision", make_rows=make_rows, actor=histories.reader,
+        arguments="where: {revision: {_eq: 1}}, order_by: [{created_at: asc}]",
     )
     record_property("graphql_queries_2_and_12", [read.statements for read in reads])
-    for read in reads:
-        assert all(row["revision"] == 3 and row["authority_revision"] == 2 and row["title"] == "Note"
-                   for row in read.data["attempts"])
     counts = []
     for size in (2, 12):
         with CaptureQueriesContext(connection) as queries:
             views = Extraction.objects.current_for_attempts(
                 page_ids[:size], actor=histories.reader, **histories.contract,
             )
-            assert len(views) == size
+            assert views == {key: expected[key] for key in page_ids[:size] if key in expected}
         counts.append(len(queries))
     assert counts[0] == counts[1]
     record_property("api_queries_2_and_12", counts)

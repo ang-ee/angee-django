@@ -81,6 +81,9 @@ class HomedModelMixin(models.Model):
         home_permission = cls.homed_permissions.get(permission)
         conditional = cls.homed_conditional.get(permission)
         candidates = rows.order_by()
+        # Discovery does not lock evidence. PostgreSQL rejects FOR UPDATE on
+        # these DISTINCT projections; the delivered queryset keeps its lock.
+        candidates.query.select_for_update = False
         try:
             bounded = list(candidates.values_list(ct_column, pointer.fk_field).distinct()[:2])
         except ValueError as error:

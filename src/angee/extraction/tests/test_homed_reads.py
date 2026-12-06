@@ -163,6 +163,28 @@ def test_home_actor_and_read_scope_cannot_authorize_writes(homes, reference_only
         row.require_access("write")
 
 
+@pytest.mark.parametrize("multiple_homes", [False, True])
+def test_home_discovery_drops_locks_but_delivery_keeps_them(homes, monkeypatch, multiple_homes):
+    """Compile lock SQL on SQLite too; only discovery executes under its real backend."""
+    seats, roots = homes
+    model = apps.get_model("extraction", "Extraction")
+    rows = model.objects.with_actor(seats["owner"])
+    if not multiple_homes:
+        rows = rows.filter(**model.home_lookups(roots[0]))
+    locked = rows.lock_if_supported()
+    monkeypatch.setattr(connection.features, "has_select_for_update", True)
+    monkeypatch.setattr(connection.features, "has_select_for_update_of", True)
+    with CaptureQueriesContext(connection) as queries:
+        admitted = locked.through_home()
+    discovery = [query["sql"] for query in queries if query["sql"].startswith("SELECT DISTINCT")]
+    assert len(discovery) >= (2 if multiple_homes else 1)
+    assert all("FOR UPDATE" not in sql for sql in discovery)
+    assert all(not ("DISTINCT" in query["sql"] and "FOR UPDATE" in query["sql"]) for query in queries)
+    assert locked.query.select_for_update and admitted.query.select_for_update
+    sql, _params = admitted.query.get_compiler(using=admitted.db).as_sql()
+    assert f'FOR UPDATE OF "{model._meta.db_table}"' in sql
+
+
 def test_require_access_system_precedes_ambient_but_not_explicit_actor(homes):
     seats, roots = homes
     home = type(roots[0])._base_manager.get(pk=roots[0].pk)

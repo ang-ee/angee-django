@@ -19,7 +19,7 @@ import strawberry_django
 from django.apps import apps
 from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import ValidationError
-from django.db import IntegrityError, connection, models, transaction
+from django.db import IntegrityError, models, transaction
 from rebac import actor_context, system_context, to_object_ref
 from rebac.evaluator import evaluator_scope
 from rebac.models import active_relationship_model
@@ -255,7 +255,7 @@ def test_expression_conversion_matches_scalar_for_reader(units, temperatures):
 
 @pytest.mark.parametrize("sign", [-1, 1])
 def test_expression_conversion_preserves_backend_half_boundary(units, sign):
-    """Removing opaque SQL preserves even the existing SQLite tie imprecision."""
+    """Removing opaque SQL preserves even the existing tie imprecision on both backends."""
 
     reader = create_user("half-boundary-reader")
     units.each.rounding = Decimal("0.0001")
@@ -265,9 +265,11 @@ def test_expression_conversion_preserves_backend_half_boundary(units, sign):
     actual = Uom.objects.with_actor(reader).filter(pk=units.each.pk).annotate(converted=expression).values_list(
         "converted", flat=True,
     ).get()
-    # The previous template also produced 0.0001 on SQLite; changing that
-    # numeric policy is separate from making the expression actor-readable.
-    expected = Decimal("0.0001") if connection.vendor == "sqlite" else Decimal("0.0002")
+    # The previous template produced 0.0001 here on SQLite and on PostgreSQL
+    # alike (compared side by side), while the scalar ``convert`` gives 0.0002.
+    # Changing that numeric policy is separate from making the expression
+    # actor-readable.
+    expected = Decimal("0.0001")
     assert actual == sign * expected
 
 
