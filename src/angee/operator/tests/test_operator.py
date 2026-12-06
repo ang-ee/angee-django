@@ -587,41 +587,35 @@ _OPERATOR_ZED = Path(daemon_module.__file__).with_name("permissions.zed")
 
 
 @pytest.mark.django_db
-def test_operator_admin_role_reaches_connection_read_tuple_free() -> None:
-    """`operator/connection#read` resolves for an operator_admin member tuple-free.
-
-    The migrated def reaches the role through the const canon
-    (`reader->effective_member`), mirroring storage/backend. The role membership is
-    the only tuple written — no per-object `reader` tuple — and a non-member is
-    denied cleanly (never a SchemaError from the walk into `operator/role#admin`).
-    """
+def test_platform_admin_role_reaches_connection_read_tuple_free() -> None:
+    """Only platform administrators read the operator connection, without per-object grants."""
 
     schema = parse_zed(_OPERATOR_SCHEMA_PREAMBLE + _OPERATOR_ZED.read_text(encoding="utf-8"))
 
     connection = schema.get_definition("operator/connection")
     assert connection is not None
-    reader = next(relation for relation in connection.relations if relation.name == "reader")
-    assert reader.backing == ConstBinding(target_id="operator_admin")
+    admin = next(relation for relation in connection.relations if relation.name == "admin")
+    assert admin.backing == ConstBinding(target_id="admin")
 
     backend = install_schema(schema)
     operator = SubjectRef.of("auth/user", "operator-1")
     connection_ref = ObjectRef("operator/connection", "default")
 
-    # A non-member is denied — and the walk into `operator/role#admin` resolves to
+    # A non-member is denied — and the walk into `angee/role#member` resolves to
     # a clean deny, not a SchemaError.
     assert not backend.has_access(subject=operator, action="read", resource=connection_ref)
 
     backend.write_relationships(
         [
             RelationshipTuple(
-                resource=ObjectRef("operator/role", "operator_admin"),
+                resource=ObjectRef("angee/role", "admin"),
                 relation="member",
                 subject=operator,
             )
         ]
     )
 
-    # The single role-membership row opens `read` through `reader->effective_member`.
+    # The single role-membership row opens `read` through `admin->member`.
     assert backend.has_access(subject=operator, action="read", resource=connection_ref)
 
 

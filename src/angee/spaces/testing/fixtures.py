@@ -50,5 +50,5 @@ def target_party(name, actors=()):
     with system_context(reason="spaces campaign target identity"):
         person = Person.objects.for_user(user)
         for actor in actors:
-            Party.objects.get(pk=person.pk).grant_record_access("reader", actor)
+            Party.objects.get(pk=person.pk).grant_record_access("viewer", actor)
     return person

@@ -26,7 +26,7 @@ def test_connection_replay_keeps_one_person_and_its_source_relationships(db, mon
     del db
     monkeypatch.setattr(ManualChannelBackend, "source_kind", SourceKind.IMPORT)
     with system_context(reason="parties.connection.replay"):
-        user = get_user_model().objects.create_user(username="connection-owner")
+        user = get_user_model().objects.create_user(audience="member", username="connection-owner")
         channel = make_integration("connection-replay", model=Channel, backend_class="manual")
         for slug in ("acquaintance", "employee"):
             RelationshipKind.objects.get_or_create(slug=slug, defaults={"name": slug.title()})
@@ -62,7 +62,7 @@ def test_a_reimport_renames_or_drops_the_employer_on_the_links_own_edge(db, monk
     del db
     monkeypatch.setattr(ManualChannelBackend, "source_kind", SourceKind.IMPORT)
     with system_context(reason="parties.connection.employer"):
-        user = get_user_model().objects.create_user(username="connection-employer-importer")
+        user = get_user_model().objects.create_user(audience="member", username="connection-employer-importer")
         channel = make_integration("connection-employer", model=Channel, backend_class="manual")
         for slug in ("acquaintance", "employee"):
             RelationshipKind.objects.get_or_create(slug=slug, defaults={"name": slug.title()})
@@ -101,7 +101,7 @@ def test_a_reimport_of_a_handle_an_organization_holds_lands_on_the_imports_earli
     del db
     monkeypatch.setattr(ManualChannelBackend, "source_kind", SourceKind.IMPORT)
     with system_context(reason="parties.connection.organization_holder"):
-        user = get_user_model().objects.create_user(username="connection-organization-importer")
+        user = get_user_model().objects.create_user(audience="member", username="connection-organization-importer")
         channel = make_integration("connection-organization", model=Channel, backend_class="manual")
         RelationshipKind.objects.get_or_create(slug="acquaintance", defaults={"name": "Acquaintance"})
         stream = current_stream(channel, "connections", kind=StreamKind.RECORD_REPLICA)
@@ -129,7 +129,7 @@ def test_a_reimport_whose_earlier_person_is_trashed_mints_a_new_one(db, monkeypa
     del db
     monkeypatch.setattr(ManualChannelBackend, "source_kind", SourceKind.IMPORT)
     with system_context(reason="parties.connection.trashed"):
-        user = get_user_model().objects.create_user(username="connection-trashed-importer")
+        user = get_user_model().objects.create_user(audience="member", username="connection-trashed-importer")
         channel = make_integration("connection-trashed", model=Channel, backend_class="manual")
         RelationshipKind.objects.get_or_create(slug="acquaintance", defaults={"name": "Acquaintance"})
         stream = current_stream(channel, "connections", kind=StreamKind.RECORD_REPLICA)

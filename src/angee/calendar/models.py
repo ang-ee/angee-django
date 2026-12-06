@@ -354,10 +354,9 @@ class Calendar(OwnerMixin, ArchiveMixin, StatementsMixin, HistoryMixin, AngeeDat
     """One party's calendar: the container its events belong to and take access from.
 
     ``party`` says whose calendar it is. Access is the calendar's own: its
-    transferable ``owner`` (the creator by default), its holder (the user of the
-    person it belongs to), and the users and groups it is shared with as
-    ``reader``, ``editor`` or ``free_busy``; a ``free_busy`` grantee sees the
-    calendar's busy time and nothing else. A blank ``timezone`` is the project
+    transferable ``owner`` (the creator by default), the platform administrator,
+    and the users and groups it is shared with as ``viewer``, ``commenter``,
+    ``editor`` or ``manager``. A blank ``timezone`` is the project
     ``TIME_ZONE`` (:attr:`effective_timezone`); changing it carries the events without
     a zone of their own onto the new wall clock (:meth:`_follow_zone`). History keeps
     ``party``, so reverting a merge of the owning parties restores whose calendar
@@ -649,11 +648,8 @@ class CalendarEventQuerySet(AngeeHistoryQuerySet[Any]):
     def occurrences(self, window_start: datetime, window_end: datetime) -> list[EventOccurrence]:
         """Return the occurrences this queryset's actor sees in ``[window_start, window_end)``, sorted.
 
-        The rows are those the actor may ``see_busy``. The same row query projects
-        whether the actor may ``read`` each row (else it is redacted busy time: no
-        title, and nothing at all for a free event) and ``write`` it (a single row it
-        may write is draggable). A redacted timed occurrence carries its calendar's
-        zone, never its event's own: its instants need none. Called on an
+        The rows are those the actor may ``read``. The same row query projects
+        whether the actor may ``write`` each row (a single writable row is draggable). Called on an
         actor-scoped queryset, the REBAC policy is the preflight: an event the actor
         may not see never enters the set; as system work every row reads and writes.
         A window spans at most :attr:`CalendarEvent.occurrence_window_limit`; narrow
@@ -665,39 +661,31 @@ class CalendarEventQuerySet(AngeeHistoryQuerySet[Any]):
             raise ValidationError({"window_end": f"A calendar window spans at most {limit.days} days."})
         actor, unscoped = self.effective_actor()
         if unscoped:
-            granted: dict[str, Any] = {"occurrence_read": Value(True), "occurrence_write": Value(True)}
+            granted: dict[str, Any] = {"occurrence_write": Value(True)}
         elif actor is None:
-            granted = {"occurrence_read": Value(False), "occurrence_write": Value(False)}
+            granted = {"occurrence_write": Value(False)}
         else:
             granted = {
-                "occurrence_read": permission_expression(self.model, "read", actor=actor),
                 "occurrence_write": permission_expression(self.model, "write", actor=actor),
             }
-        calendar_zone = CalendarQuerySet.effective_timezone_expression("calendar__")
-        rows = self.with_action('read').annotate(**granted, occurrence_calendar_zone=calendar_zone)
+        rows = self.with_action("read").annotate(**granted)
         result: list[EventOccurrence] = []
         for moment in rows.moments(window_start, window_end):
             event = cast(Any, moment.event)
-            redacted = not event.occurrence_read
-            if redacted and event.transparency == EventTransparency.FREE:
-                continue
             result.append(
                 EventOccurrence(
                     occurrence_id=event.occurrence_id(moment.start, series=moment.series),
                     event_sqid=event.sqid,
                     calendar=moment.calendar,
-                    title="" if redacted else event.title,
+                    title=event.title,
                     start=moment.start,
                     end=moment.end,
                     all_day=event.all_day,
-                    effective_timezone=(
-                        event.occurrence_calendar_zone if redacted and not event.all_day else event.occurrence_zone
-                    ),
+                    effective_timezone=event.occurrence_zone,
                     editable=bool(event.occurrence_write)
                     and not event.recurrence
-                    and not redacted
                     and CalendarSource.is_backend_writable(event.occurrence_backend),
-                    redacted=redacted,
+                    redacted=False,
                 )
             )
         result.sort(key=lambda occurrence: (occurrence.start, occurrence.event_sqid))

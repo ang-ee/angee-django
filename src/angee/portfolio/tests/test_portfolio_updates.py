@@ -36,7 +36,7 @@ def reportable(db: None) -> dict[str, Any]:
     del db
     manager, reader = create_user("report-manager"), create_user("report-reader")
     write_relationships([
-        RelationshipTuple(ObjectRef("portfolio/role", "portfolio_admin"), "member", to_subject_ref(manager)),
+        RelationshipTuple(ObjectRef("angee/role", "admin"), "member", to_subject_ref(manager)),
     ])
     with system_context(reason="test.updates.seed"):
         initiative = Initiative.objects.create(name="Strategic")
@@ -161,10 +161,10 @@ def test_report_refuses_a_reader_before_the_report_is_validated(
     assert not Update._base_manager.exists()
 
 
-def test_promotion_refuses_a_project_writer_before_the_product_is_validated(
+def test_promotion_validates_products_created_by_workspace_members(
     reportable: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A project writer without the portfolio role gets the product save's refusal; its validators never run."""
+    """Workspace members can promote their project; invalid product data is still refused."""
 
     writer = create_user("promotion-writer")
     with actor_context(writer):
@@ -172,8 +172,8 @@ def test_promotion_refuses_a_project_writer_before_the_product_is_validated(
     spy = Mock(side_effect=ValidationError("Not a name.", code="invalid"))
     monkeypatch.setattr(Product._meta.get_field("name"), "validators", [spy])
 
-    with actor_context(writer), pytest.raises(PermissionDenied):
+    with actor_context(writer), pytest.raises(ValidationError, match="Not a name"):
         Product.objects.from_project(project)
 
-    spy.assert_not_called()
+    spy.assert_called_once()
     assert not Product._base_manager.filter(originated_from_id=project.pk).exists()

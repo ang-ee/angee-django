@@ -105,7 +105,7 @@ def test_audited_list_labels_batch_distinct_authors(db: None, selection: str, la
     # Scalar labels stay available to a reader who cannot read the authors' sign-in names.
     with actor_context(alice):
         rows = list(get_user_model().objects.filter(pk__in=[author.pk for author in authors]))
-    assert rows and all(row.username is None for row in rows)
+    assert rows == []
 
 
 def test_audited_label_prefetch_preserves_missing_authors(db: None) -> None:
@@ -158,7 +158,7 @@ def test_vault_owner_labels_batch_distinct_owners(db: None) -> None:
     assert vault_counts[0] == vault_counts[1], "Vault labels must not refetch each deferred name"
     with actor_context(reader):
         rows = list(get_user_model().objects.filter(pk__in=[owner.pk for owner in owners]))
-    assert rows and all(row.username is None for row in rows)
+    assert rows == []
 
 
 def test_user_display_labels_batches_and_primes_request_memo(db: Any) -> None:

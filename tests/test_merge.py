@@ -18,7 +18,15 @@ from django.db.models.deletion import ProtectedError
 from django.utils import timezone
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
-from rebac import PermissionDenied, RelationshipTuple, actor_context, system_context, to_object_ref, write_relationships
+from rebac import (
+    PermissionDenied,
+    RelationshipTuple,
+    actor_context,
+    generic_target,
+    system_context,
+    to_object_ref,
+    write_relationships,
+)
 from rebac.actors import to_subject_ref
 from rebac.roles import grant as grant_role
 
@@ -74,11 +82,11 @@ _MERGE = """mutation Merge($type: String!, $id: ID!, $records: [ID!]!) {
 
 
 def _curator(username: str) -> Any:
-    """A tag curator: an effective member of ``tags/role:tags_admin``."""
+    """A tag curator: a platform administrator."""
 
     user = create_user(username)
     with system_context(reason="merge test curator"):
-        grant_role(actor=user, role="tags/role:tags_admin")
+        grant_role(actor=user, role="angee/role:admin")
     return user
 
 
@@ -92,7 +100,12 @@ def _vocabulary(*, owner: Any = None) -> tuple[Any, Any, Any, Any]:
         bob = Party.objects.create(display_name="Bob", created_by=owner)
         party_type = ContentType.objects.get_for_model(Party)
         for tag, party in ((mobile, ada), (mobil, ada), (mobil, bob)):
-            TagAssignment.objects.create(tag=tag, content_type=party_type, object_id=party.pk)
+            TagAssignment.objects.create(
+                tag=tag,
+                content_type=party_type,
+                object_id=party.pk,
+                **generic_target(party).lookups(TagAssignment, "root"),
+            )
     return mobile, mobil, ada, bob
 
 
@@ -341,7 +354,11 @@ def test_references_include_hidden_foreign_keys_and_each_edges_policy() -> None:
         (ref.model._meta.label, ref.field.name) for ref in references(Party) if isinstance(ref, ForeignKeyReference)
     }
     assert ("messaging.ThreadFollower", "party") in party_fields
-    edges = {ref.model._meta.label: ref.policy for ref in references(Tag) if isinstance(ref, EdgeReference)}
+    edges = {
+        ref.model._meta.label: ref.policy for ref in references(Tag)
+        if isinstance(ref, EdgeReference) and issubclass(ref.model, RecordRefMixin)
+        and ref.pointer is ref.model.record_ref_field()
+    }
     assert edges["tags.TagAssignment"] == MergePolicy.MOVE
     assert edges["storage.FileAttachment"] == MergePolicy.MOVE
     assert edges["workflows.StepWatch"] == MergePolicy.MOVE
@@ -485,7 +502,7 @@ def test_a_record_named_in_stored_relationships_is_retained_by_its_merge(monkeyp
     with system_context(reason="merge test share"):
         project = Project.objects.create(title="Shared", owner=owner)
         assert not merge_module.named_in_relationships(project)
-        project.system_grant_record_access("reader", reader)
+        project.system_grant_record_access("viewer", reader)
         assert merge_module.named_in_relationships(project)
 
     mobile, mobil, _ada, _bob = _vocabulary()
@@ -716,7 +733,7 @@ def test_the_shared_verb_merges_a_mergeable_type_and_refuses_another() -> None:
         schema,
         _MERGE,
         {"type": "parties/party", "id": public_id_of(ada), "records": [public_id_of(bob)]},
-        user=curator,
+        user=create_user("merge-verb-stranger"),
     )
     assert result_data(refused)["merge_records"]["ok"] is False
 

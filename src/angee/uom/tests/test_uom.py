@@ -17,7 +17,7 @@ from django.apps import apps
 from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, models, transaction
-from rebac import SubjectRef, actor_context, system_context, to_object_ref
+from rebac import actor_context, system_context, to_object_ref
 from rebac.evaluator import evaluator_scope
 from rebac.models import active_relationship_model
 from rebac.resources import model_resource_type
@@ -82,7 +82,7 @@ def test_reference_rows_follow_the_authenticated_reference_contract(
     make_category: Callable[..., Any],
     make_uom: Callable[..., Any],
 ) -> None:
-    """Every authenticated principal reads units through scoped querysets; none may write; saves add no wildcard."""
+    """Every workspace member reads units through scoped querysets; none may write; saves add no wildcard."""
 
     category = make_category(name="Reference")
     unit = make_uom(category=category, name="Each", ratio=Decimal(1), rounding=Decimal(1), is_reference=True)
@@ -92,7 +92,8 @@ def test_reference_rows_follow_the_authenticated_reference_contract(
             scoped = type(row).objects.with_actor(reader).scoped().filter(pk=row.pk)
             assert list(scoped.values_list("pk", flat=True)) == [row.pk]
             assert not row.with_actor(reader).has_access("write")
-    with actor_context(SubjectRef.of("service/principal", "uom-reference-reader")):
+    service = create_user("uom-service-reader", kind="service")
+    with actor_context(service):
         assert UomCategory.objects.filter(pk=category.pk).exists()
         assert Uom.objects.filter(pk=unit.pk).exists()
     # Fresh rows: with_actor() above bound the reader to those instances.

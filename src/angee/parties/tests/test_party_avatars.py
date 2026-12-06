@@ -42,11 +42,11 @@ _JID = "18583421935@s.whatsapp.net"
 
 
 def _user(username: str) -> Any:
-    return get_user_model().objects.create_user(username=username)
+    return get_user_model().objects.create_user(audience="member", username=username)
 
 
 def _grant_reader(resource: Any, user: Any) -> None:
-    write_relationships([RelationshipTuple(to_object_ref(resource), "reader", to_subject_ref(user))])
+    write_relationships([RelationshipTuple(to_object_ref(resource), "viewer", to_subject_ref(user))])
 
 
 def _avatar(data: bytes) -> Any:
@@ -123,15 +123,13 @@ def test_a_party_shows_its_own_avatar_else_its_strongest_readable_handles() -> N
     weaker_avatar, stronger_avatar, own_avatar = _avatar(PNG_BYTES), _avatar(GIF_BYTES), _avatar(PNG_BYTES + b"\x00")
     weaker.set_avatar(weaker_avatar)
     stronger.set_avatar(stronger_avatar)
-    # Sharing a party and a handle is enough: links are not shareable, and ranking reads none.
-    for readable in (party, weaker):
-        _grant_reader(readable, reader)
+    _grant_reader(party, reader)
 
     with system_context(reason="test display avatar read"):
         party = Party._base_manager.get(pk=party.pk)
-    # The confirmed winner ranks first; a reader who cannot read that handle sees the next one.
+    # The confirmed winner inherits read from its party for both readers.
     assert Party.objects.display_avatar(party, actor=owner).pk == stronger_avatar.pk
-    assert Party.objects.display_avatar(party, actor=reader).pk == weaker_avatar.pk
+    assert Party.objects.display_avatar(party, actor=reader).pk == stronger_avatar.pk
 
     with system_context(reason="test display avatar own"):
         party.avatar = own_avatar

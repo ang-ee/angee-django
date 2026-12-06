@@ -51,7 +51,7 @@ def _ensure_fresh_in_process(
 
     OAuthClientProtocol.refresh_token = refresh_once
     try:
-        with system_context(reason="test cross-process credential refresh"):
+        with system_context(reason="fixtures.load"):
             credential = Credential.objects.sudo(reason="test cross-process credential load").get(pk=credential_pk)
             if not start.wait(timeout=10):
                 raise TimeoutError("credential refresh race did not start")
@@ -276,7 +276,7 @@ def test_connection_managers_are_idempotent_and_delegate_static_token_material()
         email="bob@example.com",
     )
 
-    with system_context(reason="test connections"):
+    with system_context(reason="fixtures.load"):
         oauth_client = OAuthClient.objects.create(
             slug="example",
             display_name="Example prod",
@@ -362,7 +362,7 @@ def test_connection_managers_authorize_their_own_writes() -> None:
         username="connection-bob",
         email="bob@example.com",
     )
-    with system_context(reason="test setup"):
+    with system_context(reason="fixtures.load"):
         oauth_client = OAuthClient.objects.create(
             slug="selfsuff",
             display_name="SelfSuff prod",
@@ -395,7 +395,7 @@ def test_upsert_for_user_labels_the_credential_from_provider_and_subject() -> No
     """
 
     user = get_user_model().objects.create_user(username="namer", email="namer@example.com")
-    with system_context(reason="test name"):
+    with system_context(reason="fixtures.load"):
         oauth_client = OAuthClient.objects.create(
             slug="example",
             display_name="Example prod",
@@ -467,7 +467,7 @@ def test_create_local_credential_needs_no_provider_and_keys_by_name() -> None:
     )
     assert again.pk == credential.pk
     assert again.auth_headers() == {"Authorization": "Bearer ghp_two"}
-    with system_context(reason="test local credential read"):
+    with system_context(reason="fixtures.load"):
         assert Credential.objects.filter(user=user).count() == 1
 
     # OAuth credentials are minted by the login flow, not here.
@@ -498,7 +498,7 @@ def test_static_token_credential_allows_an_empty_api_key() -> None:
         material={"api_key": ""},
     )
     assert credential.secret_value() == ""
-    with system_context(reason="test empty credential read"):
+    with system_context(reason="fixtures.load"):
         assert credential.reveal() == {"api_key": ""}
 
 
@@ -507,7 +507,7 @@ def test_oauth_credential_requires_a_provider_at_the_database() -> None:
     """The check constraint rejects an ``oauth`` credential with no provider."""
 
     user = get_user_model().objects.create_user(username="inv-alice", email="i@example.com")
-    with system_context(reason="test invariant"), pytest.raises(IntegrityError):
+    with system_context(reason="fixtures.load"), pytest.raises(IntegrityError):
         with transaction.atomic():
             Credential.objects.create(
                 user=user,
@@ -526,7 +526,7 @@ def test_link_owns_only_the_named_user_and_claims_an_unowned_identity() -> None:
     actor = user_model.objects.create_user(username="link-actor", email="actor@example.com")
     user = user_model.objects.create_user(username="link-owner", email="owner@example.com")
     other = user_model.objects.create_user(username="link-other", email="other@example.com")
-    with system_context(reason="test setup"):
+    with system_context(reason="fixtures.load"):
         oauth_client = OAuthClient.objects.create(
             slug="claim",
             display_name="Claim prod",
@@ -568,7 +568,7 @@ def test_oauth_client_manager_syncs_shape_and_secret_from_settings(settings: Any
     synced = OAuthClient.objects.sync_from_settings()
 
     assert len(synced) == 1
-    with system_context(reason="test assertions"):
+    with system_context(reason="fixtures.load"):
         oauth_client = OAuthClient.objects.get(slug="google", environment="prod")
     assert oauth_client.display_name == "Google Login"
     assert oauth_client.client_secret == "from-settings"
@@ -611,7 +611,7 @@ def test_oauth_clients_command_runs_the_settings_sync(settings: Any) -> None:
 
     call_command("oauth_clients", verbosity=0)
 
-    with system_context(reason="test assertions"):
+    with system_context(reason="fixtures.load"):
         oauth_client = OAuthClient.objects.get(slug="github", environment="prod")
     assert oauth_client.display_name == "GitHub Login"
     assert oauth_client.client_id == "gh-client"
@@ -635,7 +635,7 @@ def test_ensure_fresh_renews_an_expiring_oauth_credential(monkeypatch: pytest.Mo
 
     monkeypatch.setattr(OAuthClientProtocol, "refresh_token", fake_refresh)
 
-    with system_context(reason="test refresh run"):
+    with system_context(reason="fixtures.load"):
         credential.ensure_fresh()
 
     assert credential.secret_value() == "new-access"
@@ -714,7 +714,7 @@ def test_ensure_fresh_uses_plain_select_on_sqlite(monkeypatch: pytest.MonkeyPatc
 
     monkeypatch.setattr(OAuthClientProtocol, "refresh_token", fake_refresh)
 
-    with system_context(reason="test sqlite refresh run"), CaptureQueriesContext(connection) as captured:
+    with system_context(reason="fixtures.load"), CaptureQueriesContext(connection) as captured:
         credential.ensure_fresh()
 
     assert any(statement_startswith(query["sql"].upper(), "SELECT") for query in captured.captured_queries)
@@ -729,7 +729,7 @@ def test_attach_credential_preserves_paused_lifecycle_while_resetting_health() -
     """Credential replacement does not silently resume an operator-paused row."""
 
     user = get_user_model().objects.create_user(username="attach-paused", email="paused@example.com")
-    with system_context(reason="test paused attach setup"):
+    with system_context(reason="fixtures.load"):
         vendor = Vendor.objects.create(slug="attach-paused", display_name="Attach Paused")
         first = Credential.objects.create_local_credential(
             user, kind=CredentialKind.STATIC_TOKEN, name="paused-first", material={"api_key": "first"}
@@ -737,7 +737,7 @@ def test_attach_credential_preserves_paused_lifecycle_while_resetting_health() -
         second = Credential.objects.create_local_credential(
             user, kind=CredentialKind.STATIC_TOKEN, name="paused-second", material={"api_key": "second"}
         )
-    with system_context(reason="test paused attach integration setup"):
+    with system_context(reason="fixtures.load"):
         integration = VcsBridge.objects.create(
             owner=user,
             vendor=vendor,
@@ -745,7 +745,7 @@ def test_attach_credential_preserves_paused_lifecycle_while_resetting_health() -
             backend_class="local",
             lifecycle="connected",
         )
-    with system_context(reason="test paused attach state"):
+    with system_context(reason="fixtures.load"):
         integration.pause()
         integration.report_status("error", "expired token")
         integration.attach_credential(second)
@@ -762,7 +762,7 @@ def test_ensure_fresh_is_a_noop_for_a_valid_token(monkeypatch: pytest.MonkeyPatc
     """`ensure_fresh` does not call the provider when the token is comfortably in date."""
 
     user = get_user_model().objects.create_user(username="refresh-val", email="rv@example.com")
-    with system_context(reason="test valid setup"):
+    with system_context(reason="fixtures.load"):
         oauth_client = OAuthClient.objects.create(
             slug="validprov",
             display_name="Valid prod",
@@ -782,7 +782,7 @@ def test_ensure_fresh_is_a_noop_for_a_valid_token(monkeypatch: pytest.MonkeyPatc
         "refresh_token",
         lambda *args, **kwargs: pytest.fail("must not refresh a still-valid token"),
     )
-    with system_context(reason="test valid run"):
+    with system_context(reason="fixtures.load"):
         credential.ensure_fresh()
 
     assert credential.secret_value() == "valid-access"
@@ -807,7 +807,7 @@ def test_ensure_fresh_records_failure_without_raising(
 
     monkeypatch.setattr(OAuthClientProtocol, "refresh_token", boom)
 
-    with system_context(reason="test fail run"):
+    with system_context(reason="fixtures.load"):
         credential.ensure_fresh()  # must not raise
 
     assert credential.last_refresh_status == "failed"
@@ -834,7 +834,7 @@ def test_oauth_refresh_without_expires_in_clears_expiry(monkeypatch: pytest.Monk
         "refresh_token",
         lambda *args, **kwargs: {"access_token": "fresh-access", "refresh_token": "fresh-refresh"},
     )
-    with system_context(reason="test noexp run"):
+    with system_context(reason="fixtures.load"):
         credential.ensure_fresh()
 
     assert credential.secret_value() == "fresh-access"
@@ -846,7 +846,7 @@ def test_refresh_now_forces_renewal_of_a_valid_token(monkeypatch: pytest.MonkeyP
     """`refresh_now` renews even a still-valid token (the explicit, force path)."""
 
     user = get_user_model().objects.create_user(username="force-val", email="fv@example.com")
-    with system_context(reason="test force-valid setup"):
+    with system_context(reason="fixtures.load"):
         oauth_client = OAuthClient.objects.create(
             slug="forcevalid",
             display_name="Force valid",
@@ -866,7 +866,7 @@ def test_refresh_now_forces_renewal_of_a_valid_token(monkeypatch: pytest.MonkeyP
         return {"access_token": "forced-access", "refresh_token": "forced-refresh", "expires_in": 3600}
 
     monkeypatch.setattr(OAuthClientProtocol, "refresh_token", fake_refresh)
-    with system_context(reason="test force-valid run"):
+    with system_context(reason="fixtures.load"):
         credential.refresh_now()
 
     assert credential.secret_value() == "forced-access"
@@ -888,7 +888,7 @@ def test_refresh_now_records_and_raises_on_provider_rejection(monkeypatch: pytes
         raise OAuthFlowError(TOKEN_EXCHANGE_FAILED, 400)
 
     monkeypatch.setattr(OAuthClientProtocol, "refresh_token", boom)
-    with system_context(reason="test force-fail run"), pytest.raises(OAuthFlowError):
+    with system_context(reason="fixtures.load"), pytest.raises(OAuthFlowError):
         credential.refresh_now()
 
     credential.refresh_from_db()
@@ -901,7 +901,7 @@ def test_refresh_now_raises_when_not_refreshable(monkeypatch: pytest.MonkeyPatch
     """`refresh_now` refuses (without calling the provider) when no refresh is possible."""
 
     user = get_user_model().objects.create_user(username="force-none", email="fn@example.com")
-    with system_context(reason="test force-none setup"):
+    with system_context(reason="fixtures.load"):
         oauth_client = OAuthClient.objects.create(
             slug="forcenone",
             display_name="Force none",
@@ -921,14 +921,14 @@ def test_refresh_now_raises_when_not_refreshable(monkeypatch: pytest.MonkeyPatch
         "refresh_token",
         lambda *args, **kwargs: pytest.fail("must not call the provider when refresh is unsupported"),
     )
-    with system_context(reason="test force-none run"), pytest.raises(ValueError):
+    with system_context(reason="fixtures.load"), pytest.raises(ValueError):
         credential.refresh_now()
 
 
 def _expiring_oauth_credential(user: Any, *, slug: str, material: dict[str, Any]) -> Any:
     """Create a refresh-capable OAuth provider + an already-expired credential for ``user``."""
 
-    with system_context(reason="test refresh setup"):
+    with system_context(reason="fixtures.load"):
         oauth_client = OAuthClient.objects.create(
             slug=slug,
             display_name=f"{slug} prod",

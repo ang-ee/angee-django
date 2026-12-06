@@ -17,13 +17,13 @@ Group = apps.get_model("spaces", "Group")
 @pytest.mark.parametrize("path", ("save", "graphql"))
 def test_team_rebind_and_clear_require_integration_owner_or_administrator(roster, spaces_console, path):
     channel = make_integration("team-gate", model=Channel, backend_class="manual", team=roster.group)
-    with system_context(reason="replacement team"):
+    with system_context(reason="fixtures.load"):
         replacement = Group.objects.create(name="Replacement", visibility="public")
     for actor, allowed in (
         (channel.owner, True), (roster.actors["administrator"], True), (roster.actors["moderator"], False),
     ):
         for target in (replacement, None):
-            with system_context(reason="reset channel binding"):
+            with system_context(reason="fixtures.load"):
                 Channel.objects.filter(pk=channel.pk).update(team=roster.group)
             if path == "graphql":
                 result = execute_schema(spaces_console, '''mutation($id: String!, $team: ID) {

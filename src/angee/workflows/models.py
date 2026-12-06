@@ -282,7 +282,10 @@ class Workflow(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, An
                         )
             super().save(*args, **kwargs)
             if creating or (name_written and previous_name != self.name):
-                self.sync_service_user()
+                user = self.sync_service_user()
+                if creating:
+                    with system_context(reason="workflows.service_user"):
+                        self.system_grant_record_access("commenter", user)
 
     def __str__(self) -> str:
         """Return the authored workflow name."""
@@ -1030,6 +1033,9 @@ class StepRun(AngeeDataModel, concrete=True):
         "workflows.start",
         "workflows.advance",
         "workflows.claim",
+        "workflows.delivery.dispatch",
+        "workflows.delivery.redispatch",
+        "workflows.delivery.return_delivery",
         "workflows.attempt",
         "workflows.tick",
         "workflows.lock_run",

@@ -20,7 +20,7 @@ from tests.extraction_models import Extraction as _Extraction  # noqa: F401 -- r
         ("projects/task_relation", "read"),
         ("knowledge/record_binding", "read"),
         ("projects/task", "comment"),
-        ("decisions/decision", "act"),
+        ("decisions/decision", "comment"),
         ("extraction/extraction", "read"),
         ("storage/file", "read"),
         ("storage/file_attachment", "read"),

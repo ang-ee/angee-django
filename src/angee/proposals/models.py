@@ -50,6 +50,7 @@ from angee.base.grants import write_grants
 from angee.base.models.audit import AuditMixin, retained_set_null
 from angee.base.models.base import AngeeDataModel, AngeeModel
 from angee.base.models.locks import ImmutableFieldsMixin, OptimisticLockMixin
+from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import OwnerMixin, OwnerQuerySet
 from angee.base.models.transitions import StateTransitions, save_state, transition
 from angee.base.permissions import actor_user_id, instance_actor, subject_reaches_user, user_subject_ref
@@ -1812,6 +1813,8 @@ class ProposalManager[T: Proposal](_ProposalManagerBase[T]):
 class Proposal(HistoryMixin, OptimisticLockMixin, ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True):
     """One responder's structured response; its private work lives on ``track``."""
 
+    # The response retains the immutable identity it was admitted for.
+    merge_policies = {"party": MergePolicy.KEEP}
     sqid_prefix = "prp_"
     rebac_grantable = {'viewer': 'share', 'commenter': 'share', 'editor': 'share', 'manager': 'share'}
     immutable_fields = (

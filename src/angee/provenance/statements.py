@@ -414,11 +414,8 @@ class StatementManager[T: Statement](_StatementManagerBase[T]):
             basis_hash=basis_hash,
         )
         if self.model.statement_link:
-            if (
-                link is not None
-                and not type(link).objects.with_actor(source).with_action("read").filter(pk=link.pk).exists()
-            ):
-                raise PermissionDenied("The asserting source requires read on the link.")
+            if link is not None:
+                link.require_statement_source(source)
             defaults["link"] = link
         elif link is not None:
             raise ValidationError("This statement declaration has no link model.")
@@ -665,10 +662,11 @@ class StatementPairManager[T: StatementPair](_StatementPairManagerBase[T]):
         if not all(isinstance(row, model) and row.pk is not None for row in (left, right)) or left.pk == right.pk:
             raise ValidationError("A pair requires two distinct persisted endpoints of its declared model.")
         actor = instance_actor(left)
-        for endpoint in (left, right):
-            visible = require_rebac_queryset(model, actor=actor).with_action("read")
-            if not visible.filter(pk=endpoint.pk).exists():
-                raise PermissionDenied("A pair requires read on both endpoints.")
+        if not StatementSourceMixin.is_trusted_system_source(actor):
+            for endpoint in (left, right):
+                visible = require_rebac_queryset(model, actor=actor).with_action("read")
+                if not visible.filter(pk=endpoint.pk).exists():
+                    raise PermissionDenied("A pair requires read on both endpoints.")
         ordered = sorted((left, right), key=lambda endpoint: endpoint.pk)
         with transaction.atomic():
             cast(type[StatementsMixin], model).lock_subjects(ordered)
@@ -778,6 +776,15 @@ class StatementSourceMixin(models.Model):
         except model.DoesNotExist, TypeError, ValueError, ImproperlyConfigured, ValidationError:
             return None
 
+    @classmethod
+    def is_trusted_system_source(cls, subject: Any) -> bool:
+        """Trust a known non-person principal only inside audited system work."""
+
+        if not is_sudo() or subject is None:
+            return False
+        kind = cls.source_kind_for(subject)
+        return kind is not None and kind != SourceKind.PERSON
+
 
 class StatementLinkMixin(models.Model):
     """Contract of the model a ``StatementRecords(link=…)`` declaration names.
@@ -800,6 +807,12 @@ class StatementLinkMixin(models.Model):
 
     class Meta:
         abstract = True
+
+    def require_statement_source(self, source: SubjectRef) -> None:
+        """Require the asserting principal to read the link it cites."""
+
+        if not require_rebac_queryset(type(self), actor=source).filter(pk=self.pk).exists():
+            raise PermissionDenied("The asserting source requires read on the link.")
 
     @property
     def authoritative(self) -> bool:
@@ -1127,8 +1140,10 @@ class StatementsMixin(PersistenceMixin, HistoryDocumentMixin):
             subject.lock_subject()
 
     def require_statement_write(self, actor: SubjectRef | None) -> None:
-        """Admit assertions through the subject's native REBAC write scope."""
+        """Admit people through REBAC and non-person sources through trusted system work."""
 
+        if StatementSourceMixin.is_trusted_system_source(actor):
+            return
         rows = (
             require_rebac_queryset(type(self), actor=actor)
             .filter(pk=self.pk)

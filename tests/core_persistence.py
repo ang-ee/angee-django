@@ -103,8 +103,8 @@ definition scopedemo/owned_row {
     permission create = authenticated
     permission write = owner
     permission delete = owner
-    permission transfer = owner
-    permission write__owner = transfer
+    permission manage = owner
+    permission write__owner = manage
 }
 """
 

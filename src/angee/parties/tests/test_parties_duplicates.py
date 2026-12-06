@@ -315,7 +315,7 @@ def _account(kind: str) -> Any:
     if kind == "person":
         return create_user("duplicates-person")
     if kind == "service":
-        return get_user_model().objects.create_user(username="duplicates-service", kind="service")
+        return get_user_model().objects.create_user(audience="member", username="duplicates-service", kind="service")
     with system_context(reason="duplicates an agent's account"):
         agent = apps.get_model("agents", "Agent").objects.create(
             name="Reviewer", owner=create_user("duplicates-agent-owner"), runtime_class="pydantic",
@@ -342,8 +342,8 @@ def _owned_people(account: Any) -> list[Any]:
     [pytest.param("person", id="an-active-person"), pytest.param("service", id="a-service-account"),
      pytest.param("agent", id="an-agents-account")],
 )
-def test_only_an_active_person_merges_in_a_batch_whatever_manager_is_asked(db: None, kind: str) -> None:
-    """The gate is the party's ``batch_merge``, read on the party even through the person model's manager."""
+def test_only_a_person_manager_can_batch_merge(db: None, kind: str) -> None:
+    """A batch confirms identity as a person; service and agent owners cannot confirm it."""
 
     del db
     account = _account(kind)
@@ -363,13 +363,12 @@ def test_a_reader_who_may_not_change_the_records_merges_nothing(db: None) -> Non
     older, newer = _people(owner, "Zoë Example", "Zoe Example")
     assert _reconcile() == 1
     with actor_context(owner):
-        handle = Handle.objects.get(value="zoe@example.com")
-        for record in (*Party.objects.filter(pk__in=(older.pk, newer.pk)), handle):
-            record.grant_record_access("reader", reviewer)
+        for record in Party.objects.filter(pk__in=(older.pk, newer.pk)):
+            record.grant_record_access("viewer", reviewer)
 
     assert _certain(reviewer) == []
     assert _merge(reviewer, [older, newer]) == [
-        ("refused", None, "Only an active person who may change every one of these records merges them in a batch."),
+        ("refused", None, "Only a person managing every record may merge them in a batch."),
     ]
 
 
@@ -504,7 +503,7 @@ def _private_pair(owner: Any, viewer: Any) -> list[Any]:
             )
     with actor_context(owner):
         for party in Party.objects.filter(pk__in=[person.pk for person in pair]):
-            party.grant_record_access("identity_reader", viewer)
+            party.grant_record_access("viewer", viewer)
     return pair
 
 
@@ -519,16 +518,8 @@ def _direct_read(viewer: Any, person: Any) -> dict[str, Any]:
     return result_data(execute_schema(_schema("console"), query, {"id": person.sqid}, user=viewer))["people_by_pk"]
 
 
-def test_a_party_editor_without_the_persons_gates_merges_without_seeing_their_values(db: None) -> None:
-    """Each field's own ``read__<field>`` gate decides per member, as its record read does: no second list.
-
-    The party's ``editor`` may merge (``write`` on the party) while holding none of the person's own grants.
-    Each column is read through the resource that declares it, as its record read does: the person's columns
-    through the person (``people_by_pk``), whose gates hide them from this editor, and the party's columns
-    through the party (``parties_by_pk``), whose ``read_private`` the editor holds. In the preview of a set the
-    editor may merge, a field its record read shows as null has neither values nor a disagreement, and every
-    field it shows is compared.
-    """
+def test_a_party_editor_reads_private_values_but_cannot_merge(db: None) -> None:
+    """An editor reads private fields through the party but needs manage to preview a merge."""
 
     del db
     from angee.graphql.testing.documents import execute_schema, result_data
@@ -555,9 +546,9 @@ def test_a_party_editor_without_the_persons_gates_merges_without_seeing_their_va
     party_columns = {"notes", "first_met_note"}
     hidden = {field for field in PRIVATE_FIELDS.keys() - party_columns if person_read[field] is None}
     hidden |= {field for field in party_columns if party_read[field] is None}
-    assert {"birthday", "anniversary"} <= hidden
-    assert preview.outcome is None
-    assert {row.field for row in preview.disagreements} == {"given_name", *PRIVATE_FIELDS} - hidden
+    assert hidden == set()
+    assert str(preview.outcome) == "refused"
+    assert preview.disagreements == ()
     (owned,) = Party.objects.preview_duplicates(actor=owner, sets=[[person.public_id for person in pair]])
     assert {row.field for row in owned.disagreements} == {"given_name", *PRIVATE_FIELDS}
 
@@ -646,8 +637,8 @@ def test_the_review_counts_say_how_many_pairs_and_how_many_certain_the_reader_ma
     # A pair whose cited address the reader cannot read is no pair of theirs to review.
     handle = _address(other, "concealed@example.com")
     with system_context(reason="duplicates concealed pair"):
-        hidden = [Person._base_manager.create(display_name="Zoe Hidden", created_by=owner) for _ in range(2)]
-        Party.objects.assert_handle(hidden[0], handle, asserted_by=owner)
+        hidden = [Person._base_manager.create(display_name="Zoe Hidden", created_by=other) for _ in range(2)]
+        Party.objects.assert_handle(hidden[0], handle, asserted_by=other)
         Party.objects.propose_claimed_handle_as_system(hidden[1], handle, evidence=handle, reason="tests.claim")
     _reconcile()
 
@@ -668,9 +659,8 @@ def _renamed(owner: Any, pair: list[Any]) -> None:
 def _readdressed(owner: Any, pair: list[Any]) -> None:
     del owner, pair
     with system_context(reason="duplicates digest readdress"):
-        Handle._base_manager.filter(value="digest@example.com").update(
-            value="moved@example.com", normalized_value="moved@example.com",
-        )
+        handle = Handle._base_manager.get(value="digest@example.com")
+        Handle.objects.reidentify(handle, expected_value=handle.value, value="moved@example.com")
 
 
 def _restated(owner: Any, pair: list[Any]) -> None:
@@ -820,8 +810,8 @@ def test_two_members_stating_one_value_and_a_third_leaving_it_empty_is_a_fill(db
     assert (preview.disagreements, _fields(preview.fills)) == ((), {"nickname": ("Zo", "Zo", None)})
 
 
-def test_a_field_hidden_from_the_actor_on_any_member_is_neither_a_fill_nor_a_disagreement(db: None) -> None:
-    """The party's editor holds none of the person's grants: the person's birthday is hidden from them."""
+def test_an_editor_without_merge_permission_is_offered_no_fills_or_disagreements(db: None) -> None:
+    """A party editor can read private fields but may not preview a merge without manage."""
 
     del db
     owner, editor = create_user("duplicates-hidden-fill-owner"), create_user("duplicates-hidden-fill-editor")
@@ -837,7 +827,7 @@ def test_a_field_hidden_from_the_actor_on_any_member_is_neither_a_fill_nor_a_dis
 
     seen, owned = _preview_of(editor, members), _preview_of(owner, members)
 
-    assert (seen.outcome, seen.disagreements, seen.fills) == (None, (), ())
+    assert (str(seen.outcome), seen.disagreements, seen.fills) == ("refused", (), ())
     assert _fields(owned.fills) == {"birthday": ("1990-01-02", None)}
 
 
@@ -872,7 +862,7 @@ def test_the_review_counts_stop_at_their_cap_and_say_so(db: None) -> None:
     _reconcile()
     with actor_context(owner):
         for party in Party.objects.filter(pk__in=[party.pk for party in parties]):
-            party.grant_record_access("identity_reader", viewer)
+            party.grant_record_access("viewer", viewer)
 
     capped = Party.objects.same_as_review_counts(actor=owner, cap=3)
     exact = Party.objects.same_as_review_counts(actor=owner)
@@ -1080,8 +1070,8 @@ def test_a_sets_merge_costs_a_counted_number_of_statements(db: None) -> None:
     Those lists grow with the models a run registers: collecting ``tests/test_task_create_access.py`` and
     ``tests/test_task_relation_freshness.py`` adds ``ProjectAccessTask`` and ``FreshnessTask``, whose subject
     references are two more probes (``scopedemo_projectaccesstask``, ``scopedemo_freshnesstask``), so the same set
-    costs 356 statements with this file alone and 358 with every file collected. The pin counts the rest: 317
-    statements, 18 of them actor-scoped, plus one probe for each entry of those two lists.
+    costs 356 statements with this file alone and 358 with every file collected. The pin counts the rest: 310
+    statements, 19 of them actor-scoped, plus one probe for each entry of those two lists.
     """
 
     del db
@@ -1092,7 +1082,7 @@ def test_a_sets_merge_costs_a_counted_number_of_statements(db: None) -> None:
     two = _merge_statements(owner, *sets[1:])
     probes = len(Party.moved_references()) + len(Party.merge_blockers())
 
-    assert (two[0] - one[0] - probes, two[1] - one[1]) == (317, 18)
+    assert (two[0] - one[0] - probes, two[1] - one[1]) == (310, 19)
 
 
 def _singles(owner: Any, count: int, tag: str) -> list[Any]:
@@ -1148,8 +1138,8 @@ def test_a_pair_outside_the_selection_kept_apart_or_unreviewable_gives_no_set(db
     outside = _people(owner, "Zoe Outside", "Zoe Outside", value="outside@example.com")
     hidden_handle = _address(other, "hidden@example.com")
     with system_context(reason="selection hidden pair"):
-        hidden = [Person._base_manager.create(display_name="Zoe Hidden", created_by=owner) for _ in range(2)]
-        Party.objects.assert_handle(hidden[0], hidden_handle, asserted_by=owner)
+        hidden = [Person._base_manager.create(display_name="Zoe Hidden", created_by=other) for _ in range(2)]
+        Party.objects.assert_handle(hidden[0], hidden_handle, asserted_by=other)
         Party.objects.propose_claimed_handle_as_system(
             hidden[1], hidden_handle, evidence=hidden_handle, reason="tests.claim",
         )

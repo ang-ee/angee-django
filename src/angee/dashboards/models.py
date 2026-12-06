@@ -496,8 +496,8 @@ class DashboardManager[DashboardT: Dashboard](_DashboardManagerBase[DashboardT])
     def may_create(self, owner: Any, actor: Any = None) -> Any:
         """Authorize the actor to create an ordinary (non-baseline) dashboard owned by ``owner``.
 
-        The create gate excludes installed baselines through the row's own flag, so
-        the check runs on the candidate row rather than on its relationships alone.
+        Persistence validation protects installed baselines. Check ordinary creation
+        on the candidate row so the policy sees its owner.
         """
 
         return self.model(owner=owner, is_baseline=False).require_access("create", actor or current_actor())
@@ -786,6 +786,15 @@ class Dashboard(
 
     def __str__(self) -> str:
         return self.name
+
+    def validate_persistence(
+        self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
+    ) -> None:
+        """Keep installed baselines writable only by audited system writers."""
+
+        super().validate_persistence(previous, fields=fields, reason=reason)
+        if self.is_baseline and not self.accepts_system_reason(reason):
+            raise PermissionDenied("Dashboard baselines require an audited resource writer.")
 
     def insert_owner_default(self) -> Any:
         """Keep installed scoped baselines ownerless; authored snapshots name their owner."""

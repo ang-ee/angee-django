@@ -40,7 +40,7 @@ T0 = datetime(2026, 1, 1, tzinfo=UTC)
 
 
 def test_message_lists_the_inbox_navigator_and_same_as_pairs_batch_their_avatars() -> None:
-    owner = get_user_model().objects.create_user(username="sender-avatar-owner")
+    owner = get_user_model().objects.create_user(audience="member", username="sender-avatar-owner")
     channel = make_integration(owner.username, model=Channel, owner=owner)
     schema = _schema()
     request = graphql_request(owner)
@@ -49,7 +49,7 @@ def test_message_lists_the_inbox_navigator_and_same_as_pairs_batch_their_avatars
     def seed(start: int, count: int) -> None:
         """Each sender's person shows its own avatar (even rows) or its handle's, and has a duplicate twin."""
 
-        with system_context(reason="test sender avatar seed"):
+        with system_context(reason="fixtures.load"):
             for index in range(start, start + count):
                 own = File.objects.ingest_image(PNG_BYTES + bytes([index])) if index % 2 == 0 else None
                 person = Person._base_manager.create(display_name=f"Sender {index}", avatar=own, created_by=owner)

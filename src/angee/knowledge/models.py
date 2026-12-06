@@ -621,9 +621,7 @@ class PageManager[PageT: Page](_PageManagerBase[PageT]):
         actor = current_actor()
         if actor is None and not is_sudo():
             raise MissingActorError("Creating a knowledge page requires an actor.")
-        relationships = {"vault": (to_subject_ref(vault),)}
-        if parent is not None:
-            relationships["parent"] = (to_subject_ref(parent),)
+        relationships = {"home": (to_subject_ref(vault),)}
         resource_type = model_resource_type(self.model)
         if actor is not None and (
             resource_type is None

@@ -277,8 +277,7 @@ def test_hierarchy_history_distinguishes_final_creation_from_reparenting():
         assert created.path == page.path
         assert page.path
 
-        page.parent = parent
-        page.save(update_fields=["parent"])
+        page.reparent(parent)
         page.refresh_from_db()
         moved = page.history.latest("history_id")
         assert moved.history_type == "~"

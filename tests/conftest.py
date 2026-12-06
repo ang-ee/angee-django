@@ -6,7 +6,7 @@ import os
 from collections.abc import Iterator
 
 import pytest
-from rebac import ObjectRef, to_object_ref
+from rebac import to_object_ref
 
 from angee.agents.testing import models as agents_models  # noqa: F401 -- register shared FK targets
 from angee.base.testing.fixtures import installed_app_registry as installed_app_registry
@@ -157,14 +157,11 @@ class Vault(RecordChangedOptIn, VaultSpace, VaultProjects, AbstractVault):
 
     @classmethod
     def record_changed_grant_targets(cls, trigger):
-        """The test source delegates its global role from workflow writers."""
-        return (
-            TriggerGrantTarget(
-                ObjectRef("knowledge/role", "vault_viewer"),
-                "member",
-                "write",
-                to_object_ref(trigger.workflow),
-            ),
+        """The source delegates viewer shares on the workflow owner's existing vaults."""
+        owner = trigger.workflow.owner
+        return tuple(
+            TriggerGrantTarget(to_object_ref(vault), "viewer", "share")
+            for vault in cls.objects.with_actor(owner).filter(owner=owner).order_by("pk")
         )
 
     class Meta(AbstractVault.Meta):
@@ -194,15 +191,8 @@ class Page(RecordChangedOptIn, AbstractPage):
 
     @classmethod
     def record_changed_grant_targets(cls, trigger):
-        """Page read follows the vault permission boundary in this fixture."""
-        return (
-            TriggerGrantTarget(
-                ObjectRef("knowledge/role", "vault_viewer"),
-                "member",
-                "write",
-                to_object_ref(trigger.workflow),
-            ),
-        )
+        """Pages inherit the same explicit vault shares as their source."""
+        return Vault.record_changed_grant_targets(trigger)
 
     class Meta(AbstractPage.Meta):
         """Django model options for the canonical test page."""

@@ -8,7 +8,7 @@ import pytest
 import tablib
 from django.apps import apps
 from django.test import override_settings
-from rebac import actor_context, system_context
+from rebac import PermissionDenied, actor_context, system_context
 from rebac.models import active_relationship_model
 
 from angee.graphql.schema import GraphQLSchemas
@@ -31,7 +31,7 @@ def test_for_target_preserves_authored_precedence_with_scoped_installed_reads(
 
     alice = create_user("dashboard-alice")
     bob = create_user("dashboard-bob")
-    with system_context(reason="test.dashboards.target.seed"):
+    with system_context(reason="fixtures.load"):
         authored = DashboardTarget.objects.create(owner=alice, name="Authored", scope=scope, scope_key="target")
         installed = DashboardTarget.objects.create(
             is_baseline=True, name="Installed", scope=scope, scope_key="target",
@@ -78,7 +78,7 @@ def test_dashboard_owner_changes_never_share_an_authored_snapshot(db: None) -> N
 
     owner = create_user("dashboard-owner")
     outsider = create_user("dashboard-outsider")
-    with system_context(reason="test.dashboards.owner"):
+    with system_context(reason="fixtures.load"):
         dashboard = DashboardTarget.objects.create(
             owner=owner, name="Authored", scope="addon", scope_key="owner-change",
         )
@@ -107,14 +107,16 @@ def test_shared_baseline_creation_requires_the_resource_system_path(db: None) ->
     owner = create_user("dashboard-baseline-candidate")
     with actor_context(owner):
         candidate = DashboardTarget(is_baseline=True, name="Shared", scope="addon", scope_key="candidate")
-        assert not candidate.has_access("create")
+        assert candidate.has_access("create")
+        with pytest.raises(PermissionDenied, match="baselines require"):
+            candidate.save()
         assert DashboardTarget(name="Personal", scope="personal").is_baseline is False
 
 
 def test_dashboard_owner_deletion_preserves_private_content_and_baseline(db: None) -> None:
     owner = create_user("dashboard-deleted-owner")
     outsider = create_user("dashboard-deleted-reader")
-    with system_context(reason="test.dashboards.owner.delete"):
+    with system_context(reason="fixtures.load"):
         dashboard = DashboardTarget.objects.create(owner=owner, name="Private", scope="resource", scope_key="same")
         baseline = DashboardTarget.objects.create(is_baseline=True, name="Public", scope="resource", scope_key="same")
         owner.delete()
@@ -129,7 +131,7 @@ def test_dashboard_owner_deletion_preserves_private_content_and_baseline(db: Non
 def test_dashboard_policy_bulk_writes_keep_baseline_separate_from_ownership(db: None) -> None:
     owner = create_user("dashboard-bulk-owner")
     outsider = create_user("dashboard-bulk-reader")
-    with system_context(reason="test.dashboards.bulk"):
+    with system_context(reason="fixtures.load"):
         dashboard = DashboardTarget.objects.create(owner=owner, name="Authored", scope="addon", scope_key="bulk")
         assert DashboardTarget.objects.filter(pk=dashboard.pk).update(owner_id=None) == 1
         (baseline,) = DashboardTarget.objects.bulk_create([
@@ -137,7 +139,7 @@ def test_dashboard_policy_bulk_writes_keep_baseline_separate_from_ownership(db: 
         ])
     with actor_context(outsider):
         assert list(DashboardTarget.objects.values_list("pk", flat=True)) == [baseline.pk]
-    with system_context(reason="test.dashboards.bulk.own"):
+    with system_context(reason="fixtures.load"):
         assert DashboardTarget.objects.filter(pk=dashboard.pk).update(owner=owner) == 1
     with actor_context(owner):
         assert set(DashboardTarget.objects.values_list("pk", flat=True)) == {dashboard.pk, baseline.pk}
@@ -146,7 +148,7 @@ def test_dashboard_policy_bulk_writes_keep_baseline_separate_from_ownership(db: 
 
 def test_personal_dashboard_trash_retains_widgets_and_restores_under_revision(db: None) -> None:
     owner = create_user("dashboard-trash-owner")
-    with system_context(reason="test.dashboards.trash.seed"):
+    with system_context(reason="fixtures.load"):
         dashboard = DashboardTarget.objects.create(owner=owner, name="Personal", scope="personal")
         widget = DashboardTargetWidget.objects.create(
             dashboard=dashboard, widget_key="body", kind="markdown", title="Body", data={},
@@ -216,5 +218,5 @@ def test_a_resource_row_never_states_the_baseline_flag(db: None) -> None:
         DashboardResourceLedger.objects._import_groups(
             (entry,), (group,), (), dry_run=False, addon_aliases={addon.label: addon.name}
         )
-    with system_context(reason="tests.dashboards.read"):
+    with system_context(reason="fixtures.load"):
         assert not DashboardTarget.objects.filter(scope_key="stated").exists()

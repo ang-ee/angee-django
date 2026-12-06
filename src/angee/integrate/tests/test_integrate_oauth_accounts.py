@@ -56,7 +56,7 @@ def _bridge(slug: str, **client_fields: Any) -> tuple[ConnectionBridge, OAuthCli
         "scopes_catalogue": ["openid", "email", "calendar", "mail"],
         **client_fields,
     }
-    with system_context(reason="test oauth accounts client"):
+    with system_context(reason="fixtures.load"):
         client = OAuthClient.objects.get(pk=bridge.credential.oauth_client_id)
         for name, value in fields.items():
             setattr(client, name, value)
@@ -119,7 +119,7 @@ def test_reconnecting_one_account_never_touches_another() -> None:
     second = _connect(client, user, "account-two")
     bridge.attach_credential(second.credential)
     bridge.refresh_from_db()
-    with system_context(reason="test reconnect isolation snapshot"):
+    with system_context(reason="fixtures.load"):
         untouched = Credential.objects.get(pk=second.credential.pk)
     generation = bridge.discovery_generation
 
@@ -129,7 +129,7 @@ def test_reconnecting_one_account_never_touches_another() -> None:
     assert again.credential.pk == first.credential.pk
     assert again.credential.reveal()["access_token"] == "access-account-one"
     assert again.credential.reveal()["refresh_token"] == "refresh-account-one"
-    with system_context(reason="test reconnect isolation assertion"):
+    with system_context(reason="fixtures.load"):
         after = Credential.objects.get(pk=second.credential.pk)
     assert (after.material, after.updated_at) == (untouched.material, untouched.updated_at)
     bridge.refresh_from_db()
@@ -139,7 +139,7 @@ def test_reconnecting_one_account_never_touches_another() -> None:
 def test_a_credential_stored_without_an_account_is_adopted_by_the_first_account() -> None:
     bridge, client = _bridge("legacy-adoption")
     user = bridge.owner
-    with system_context(reason="test legacy credential"):
+    with system_context(reason="fixtures.load"):
         legacy = Credential.objects.upsert_for_user(user, client, CredentialKind.OAUTH, {"access_token": "legacy"})
         ConnectionBridge.objects.filter(pk=bridge.pk).update(credential=legacy)
 
@@ -154,7 +154,7 @@ def test_a_credential_stored_without_an_account_is_adopted_by_the_first_account(
 def test_adopting_a_credential_stored_without_an_account_sends_its_integrations_to_discover_again() -> None:
     bridge, client = _bridge("legacy-rediscovery")
     user = bridge.owner
-    with system_context(reason="test legacy credential in use"):
+    with system_context(reason="fixtures.load"):
         legacy = Credential.objects.upsert_for_user(user, client, CredentialKind.OAUTH, {"access_token": "legacy"})
         bridge.attach_credential(legacy)
         bridge.refresh_from_db()
@@ -167,7 +167,7 @@ def test_adopting_a_credential_stored_without_an_account_sends_its_integrations_
     bridge.refresh_from_db()
     assert adopted.credential.pk == legacy.pk and bridge.account_id == adopted.account.pk
     assert bridge.discovery_generation == generation + 1 and bridge.discovery_pending
-    with system_context(reason="test rediscovery after adoption"):
+    with system_context(reason="fixtures.load"):
         assert bridge.finish_discovery(credential_pk=legacy.pk, generation=bridge.discovery_generation)
         generation = bridge.discovery_generation
     # Reconnecting the account the row is now bound to keeps discovery.
@@ -181,7 +181,7 @@ def test_connecting_another_account_into_a_bound_integration_is_refused() -> Non
     user = bridge.owner
     first = _connect(client, user, "account-one")
     bridge.attach_credential(first.credential)
-    with system_context(reason="test account switch needs consent"):
+    with system_context(reason="fixtures.load"):
         Credential.objects.filter(pk=first.credential.pk).update(last_refresh_status="failed")
     bridge.refresh_from_db()
 
@@ -210,7 +210,7 @@ def test_the_binding_survives_detach_and_follows_the_identity_across_clients_of_
     bridge.refresh_from_db()
     assert (bridge.credential_id, bridge.account_id) == (None, first.account.pk)
 
-    with system_context(reason="test second client of one issuer"):
+    with system_context(reason="fixtures.load"):
         other_client = OAuthClient.objects.create(
             slug="binding-second", display_name="Second", client_id="second-client", client_secret="fake",
             authorize_endpoint=f"{ISSUER}/authorize", token_endpoint=f"{ISSUER}/token",
@@ -237,7 +237,7 @@ def test_ownership_transfer_hands_the_recipient_an_unbound_integration(transfero
     recipient = create_user(f"binding-transfer-{transferor}-recipient")
     row: Integration = bridge
     if transferor == "owner-on-the-parent-row":
-        with system_context(reason="test parent-addressed transfer"):
+        with system_context(reason="fixtures.load"):
             row = Integration.objects.get(pk=bridge.pk)
 
     row.with_actor(actor).transfer_ownership(recipient)
@@ -256,7 +256,7 @@ def _bound_and_detached(slug: str) -> tuple[ConnectionBridge, OAuthClient, Any]:
     bridge, client = _bridge(slug)
     first = _connect(client, bridge.owner, "account-one")
     bridge.attach_credential(first.credential)
-    with system_context(reason="test detach bound integration"):
+    with system_context(reason="fixtures.load"):
         ConnectionBridge.objects.filter(pk=bridge.pk).update(credential=None, lifecycle="disconnected")
     bridge.refresh_from_db()
     return bridge, client, first
@@ -266,7 +266,7 @@ def _transfer(bridge: ConnectionBridge, recipient: Any) -> None:
     """An admin transfers ``bridge`` to ``recipient``, which releases its owner's sign-in and binding."""
 
     admin = create_platform_admin(f"{recipient.username}-transfer-admin")
-    with system_context(reason="test transfer race row"):
+    with system_context(reason="fixtures.load"):
         row = Integration.objects.get(pk=bridge.pk)
     row.with_actor(admin).transfer_ownership(recipient)
 
@@ -442,7 +442,7 @@ def test_a_bound_account_credential_is_reused_only_when_it_holds_the_consumer_sc
     bridge, client = _bridge("scoped-reuse")
     first = _connect(client, bridge.owner, "account-one")
     bridge.attach_credential(first.credential)
-    with system_context(reason="test detach bound integration"):
+    with system_context(reason="fixtures.load"):
         ConnectionBridge.objects.filter(pk=bridge.pk).update(credential=None, lifecycle="disconnected")
     bridge.refresh_from_db()
 
@@ -491,7 +491,7 @@ def test_previously_granted_extras_are_asked_for_but_never_required(monkeypatch)
     bridge, client = _bridge("granted-extras")
     first = _connect(client, bridge.owner, "account-one", scope="openid email mail")
     bridge.attach_credential(first.credential)
-    with system_context(reason="test detach bound integration"):
+    with system_context(reason="fixtures.load"):
         ConnectionBridge.objects.filter(pk=bridge.pk).update(credential=None, lifecycle="disconnected")
     bridge.refresh_from_db()
     monkeypatch.setattr(ConnectionAdapter, "oauth_scopes", ("calendar",))
@@ -514,7 +514,7 @@ def test_a_provider_that_cannot_be_asked_for_consent_stores_what_it_gave() -> No
 
 def test_a_grant_without_a_refresh_token_restarts_the_connect_asking_for_consent() -> None:
     user = create_user("consent-restart")
-    with system_context(reason="test Google consent client"):
+    with system_context(reason="fixtures.load"):
         client = OAuthClient.objects.create(
             slug="google", provider_type="google", display_name="Google", client_id="google-client",
             client_secret="fake",
@@ -529,7 +529,7 @@ def test_a_grant_without_a_refresh_token_restarts_the_connect_asking_for_consent
 
     with mock_transport(provider), pytest.raises(ConsentRequired) as refused:
         connect.complete_account_connect(client, code="code", state_token=started.state, redirect_uri=REDIRECT)
-    with system_context(reason="test consent refusal wrote nothing"):
+    with system_context(reason="fixtures.load"):
         assert not ExternalAccount.objects.filter(oauth_client=client).exists()
 
     restarted = flow.restart_with_consent(request, client, refused.value.record)
@@ -596,7 +596,7 @@ def _race(*calls: Any) -> list[Any]:
     def run(call: Any) -> None:
         try:
             barrier.wait(timeout=10)
-            with system_context(reason="test concurrent oauth writer"):
+            with system_context(reason="fixtures.load"):
                 outcomes.append(call())
         except OAuthFlowError as error:
             outcomes.append(error.code)
@@ -634,7 +634,7 @@ def test_racing_first_connects_keep_the_refresh_token_on_postgresql() -> None:
         pytest.skip("PostgreSQL row locks")
     bridge, client = _bridge("retention-race")
     user = bridge.owner
-    with system_context(reason="test racing account"):
+    with system_context(reason="fixtures.load"):
         account = ExternalAccount.objects.link(client, "racing", owner=user)
 
     def upsert(material: dict[str, str]) -> Any:
@@ -647,7 +647,7 @@ def test_racing_first_connects_keep_the_refresh_token_on_postgresql() -> None:
         lambda: upsert({"access_token": "without"}),
     )
 
-    with system_context(reason="test racing result"):
+    with system_context(reason="fixtures.load"):
         stored = Credential.objects.get(user=user, oauth_client=client, external_account=account)
     assert stored.reveal()["refresh_token"] == "kept"
 
@@ -659,7 +659,7 @@ def test_legacy_adoption_racing_an_attach_binds_without_deadlock_on_postgresql(m
     monkeypatch.setattr(celery_app, "send_task", lambda name, **options: None)
     bridge, client = _bridge("adoption-race")
     user = bridge.owner
-    with system_context(reason="test legacy credential race"):
+    with system_context(reason="fixtures.load"):
         legacy = Credential.objects.upsert_for_user(user, client, CredentialKind.OAUTH, {"access_token": "legacy"})
         ConnectionBridge.objects.filter(pk=bridge.pk).update(credential=legacy)
         other = ConnectionBridge.objects.create(vendor=bridge.vendor, owner=user, lifecycle="disconnected")
@@ -675,7 +675,7 @@ def test_legacy_adoption_racing_an_attach_binds_without_deadlock_on_postgresql(m
     # Both writers lock integrations before the credential, so neither deadlocks.
     assert sorted(_race(attach, adopt)) == ["adopted", "attached"]
 
-    with system_context(reason="test legacy credential race result"):
+    with system_context(reason="fixtures.load"):
         adopted = Credential.objects.select_related("external_account").get(pk=legacy.pk)
         bridge.refresh_from_db()
         other.refresh_from_db()
@@ -694,11 +694,11 @@ def test_an_account_disconnect_waits_for_the_account_before_locking_its_credenti
     connected = _connect(client, bridge.owner, "account-one")
 
     def disconnect() -> bool:
-        with system_context(reason="test independent account disconnect"):
+        with system_context(reason="fixtures.load"):
             return Credential.objects.disconnect_account(bridge.owner, str(connected.account.sqid))
 
     with ThreadPoolExecutor(max_workers=1) as pool:
-        with system_context(reason="test a connect holds the account"), transaction.atomic():
+        with system_context(reason="fixtures.load"), transaction.atomic():
             # An OAuth connect locks the account first (``ExternalAccountManager.link``).
             ExternalAccount.objects.select_for_update().get(pk=connected.account.pk)
             contender, pid = submit(pool, disconnect)

@@ -279,7 +279,9 @@ class DriveManager[DriveT: Drive](_DriveManagerBase[DriveT]):
             .first()
         )
 
-    def create_on_default_backend(self, *, slug: str, name: str, owns_items: bool = False) -> DriveT:
+    def create_on_default_backend(
+        self, *, slug: str, name: str, owns_items: bool = False, visibility: str | None = None,
+    ) -> DriveT:
         """Create an ownerless drive with its own key namespace.
 
         The caller must hold native drive creation authority. Reading the
@@ -297,6 +299,8 @@ class DriveManager[DriveT: Drive](_DriveManagerBase[DriveT]):
             prefix=f"drives/{slug}",
             owns_items=owns_items,
         )
+        if visibility is not None:
+            drive.visibility = visibility
         try:
             with transaction.atomic():
                 drive.save(ownerless=True)
@@ -310,8 +314,8 @@ class DriveManager[DriveT: Drive](_DriveManagerBase[DriveT]):
         An ownerless volume on the default backend (:meth:`create_on_default_backend`),
         so images land wherever the deployment keeps its files, apart from any user
         file. It owns its items, so an image stays ownerless whoever ingests it: an
-        acting user never becomes its owner. The interim policy accepts no
-        wildcard viewer grant, so provisioning adds no read grant. A drive
+        acting user never becomes its owner. Signed-in visibility supplies the
+        shared image audience without stored grants. A drive
         already holding the slug serves only while it owns its items and has
         no direct grants or owned files; a conflicting drive is refused and logged.
         ``None`` then, and while there is no default drive to
@@ -323,7 +327,9 @@ class DriveManager[DriveT: Drive](_DriveManagerBase[DriveT]):
             drive = self.model.system_queryset().filter(slug=slug).first()
             if drive is None:
                 try:
-                    drive = self.create_on_default_backend(slug=slug, name="Images", owns_items=True)
+                    drive = self.create_on_default_backend(
+                        slug=slug, name="Images", owns_items=True, visibility=self.model.Visibility.SIGNED_IN,
+                    )
                 except ValidationError:
                     # A concurrent first use created it, or no default drive exists yet.
                     drive = self.model.system_queryset().filter(slug=slug).first()
@@ -349,7 +355,7 @@ class Drive(OwnerMixin, ItemOwnershipMixin, ArchiveMixin, AngeeDataModel, concre
     rebac_grantable = {'viewer': 'share', 'commenter': 'share', 'editor': 'share', 'manager': 'share'}
 
     class Visibility(models.TextChoices):
-        """Disclosure tiers, dormant until the policy cutover."""
+        """The policy's explicit drive read audiences."""
 
         PRIVATE = "private", "Private"
         WORKSPACE = "workspace", "Workspace"
@@ -933,6 +939,9 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
             mime = _mime_row(self.model, mime_type)
             row = self.model(
                 drive=drive,
+                **generic_target(record if visibility == FileVisibility.RECORD else folder or drive).lookups(
+                    self.model, "home",
+                ),
                 owner_id=owner_id,
                 folder_id=folder.pk if folder is not None else None,
                 filename=filename,
@@ -1414,7 +1423,7 @@ class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, co
         null=True, blank=True, default=None, db_default=None, editable=False,
     )
     home = GenericForeignKey("home_content_type", "home_object_id")
-    """Dormant canonical binding; populate with ``rebac.generic_target(record).lookups(Model, "home")``."""
+    """Canonical permission home, stored at the target's owning model."""
 
     blob = models.ForeignKey(
         "storage.Blob", null=True, blank=True, default=None, db_default=None,

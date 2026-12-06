@@ -211,6 +211,7 @@ class Form(ResourceLoadMixin, ImplDefaultsMixin, HistoryMixin, ArchiveMixin, Own
     is reported under ``target_config``.
     """
 
+    rebac_grantable = {"viewer": "share", "commenter": "share", "editor": "share", "manager": "share"}
     resource_class = FormResource
     impl_config_field = "target_config"
     sqid_prefix = "wbf_"

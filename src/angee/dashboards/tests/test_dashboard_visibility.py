@@ -21,7 +21,7 @@ def test_declared_related_scope_resolves_real_queue_field():
     """``queue__slug`` reads the real Queue rows, scoped to the asking actor."""
 
     owner, outsider = create_user("visibility-queue-owner"), create_user("visibility-outsider")
-    with system_context(reason="test dashboard visibility queue"):
+    with system_context(reason="fixtures.load"):
         apps.get_model("work", "Queue").objects.create(name="Incoming", slug="incoming", key="INC", owner=owner)
     rule = [{"resource": "projects.Task", "key": "queue__slug", "value": "incoming"}]
 

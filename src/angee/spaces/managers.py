@@ -83,9 +83,7 @@ class MembershipManager[MembershipT: Membership](_MembershipManagerBase[Membersh
         resource_type = model_resource_type(self.model)
         if actor is None:
             raise MissingActorError(f"Creating {resource_type or self.model._meta.label_lower} requires an actor.")
-        relationships = {"group": (to_subject_ref(group),)}
-        if role in (self.model.MembershipRole.MEMBER, self.model.MembershipRole.VIEWER):
-            relationships[f"{role.value}_of"] = (to_subject_ref(group),)
+        relationships = {"root": (to_subject_ref(group),)}
         if resource_type is None or not check_new(
             subject=actor,
             action="create",
@@ -137,8 +135,8 @@ class MembershipManager[MembershipT: Membership](_MembershipManagerBase[Membersh
             memberships = self.get_queryset().lock_if_supported().filter(group=group, party=party)
             membership = memberships.first()
             if membership is not None:
-                if provisioned_by is None and not membership.has_access("write"):
-                    raise PermissionDenied("write access to this membership is required")
+                if provisioned_by is None and not membership.has_access("write__is_confirmed"):
+                    raise PermissionDenied("Confirmation access to this membership is required")
                 confirmed = {"confidence": 1.0, "is_confirmed": True, "is_dismissed": False}
                 if (
                     provisioned_by is not None

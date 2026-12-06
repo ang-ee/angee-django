@@ -3,9 +3,9 @@
 from typing import Any
 
 from django.apps import apps
-from django.contrib.auth import get_user_model
 from rebac import system_context
 
+from angee.iam.testing import create_user
 from angee.integrate.credentials import CredentialKind
 from angee.integrate.states import StreamDefinition
 
@@ -34,9 +34,8 @@ def make_integration(
     credentials = apps.get_model("integrate", "Credential").objects
     vendors = apps.get_model("integrate", "Vendor").objects
     model = model or apps.get_model("integrate", "Integration")
-    user_model = get_user_model()
     with system_context(reason="test integrate integration setup"):
-        user = user_model.objects.create_user(username=f"{slug}-owner", email=f"{slug}-owner@example.com")
+        user = create_user(f"{slug}-owner", email=f"{slug}-owner@example.com")
         oauth_client = oauth_clients.create(
             slug=slug,
             display_name=slug.title(),

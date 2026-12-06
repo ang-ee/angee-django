@@ -135,7 +135,7 @@ def test_child_transfer_uses_owning_parent_identity_permission_and_live_owner(mo
 def test_ownership_check_skips_children_but_still_checks_the_owning_parent(tmp_path, monkeypatch, parent_valid):
     config = apps.get_app_config("scopedemo")
     path = tmp_path / "ownership.zed"
-    schema = OWNERSHIP_SCHEMA if parent_valid else OWNERSHIP_SCHEMA.replace("permission transfer = owner", "")
+    schema = OWNERSHIP_SCHEMA if parent_valid else OWNERSHIP_SCHEMA.replace("permission manage = owner", "")
     path.write_text(schema + SUBJECT_SCHEMA)
     monkeypatch.setattr(config, "rebac_schema", str(path), raising=False)
     errors = [error for model in (OwnedRow, SubjectGuardedRow, SubjectGuardedLeaf) for error in model.check()]

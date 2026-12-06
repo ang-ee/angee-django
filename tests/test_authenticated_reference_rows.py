@@ -2,7 +2,7 @@
 
 import pytest
 from django.contrib.auth.models import AnonymousUser
-from rebac import SubjectRef, actor_context, system_context
+from rebac import actor_context, system_context
 from rebac.evaluator import evaluator_scope
 from rebac.models import active_relationship_model
 from rebac.resources import model_resource_type
@@ -51,8 +51,8 @@ def test_signed_in_reads_include_every_reference_and_the_dependent_arrow(referen
             assert not type(row).objects.filter(pk=row.pk).exists()
 
 
-def test_non_user_authenticated_principals_also_read_reference_rows(reference_rows):
-    with actor_context(SubjectRef.of("service/principal", "reference-reader")):
+def test_member_service_principals_also_read_reference_rows(reference_rows):
+    with actor_context(create_user("reference-service", kind="service")):
         for row in reference_rows:
             assert type(row).objects.filter(pk=row.pk).exists()
 

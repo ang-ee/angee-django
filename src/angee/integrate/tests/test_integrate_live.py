@@ -152,7 +152,7 @@ def _live_channel(slug: str = "fake-live") -> Any:
         backend_class="fake_live",
         lifecycle="connected",
     )
-    with system_context(reason="test fake live channel setup"):
+    with system_context(reason="fixtures.load"):
         channel.subscription_state["desired"] = Channel.LiveState.LIVE
         channel.save(update_fields=["subscription_state", "updated_at"])
     return channel
@@ -186,7 +186,7 @@ def test_live_session_wake_honors_persisted_stop_desire(live_tables: Any) -> Non
         channel,
         stop_event=threading.Event(),
     )
-    with system_context(reason="test live desire check"), channel.sync_lock() as acquired:
+    with system_context(reason="fixtures.load"), channel.sync_lock() as acquired:
         assert acquired
         assert session._still_wanted() is True
         row = Channel._base_manager.get(pk=channel.pk)
@@ -201,14 +201,14 @@ def test_live_session_wake_honors_paused_lifecycle(live_tables: Any) -> None:
     """A generic pause stops a live session without clearing its account identity."""
 
     channel = _live_channel()
-    with system_context(reason="test live pause setup"):
+    with system_context(reason="fixtures.load"):
         channel.merge_subscription_state(own_id="account-1")
         channel.pause()
     session = FakeLiveSession(
         channel,
         stop_event=threading.Event(),
     )
-    with system_context(reason="test live pause check"), channel.sync_lock() as acquired:
+    with system_context(reason="fixtures.load"), channel.sync_lock() as acquired:
         assert acquired
         assert session._still_wanted() is False
         assert session.pairing == PairingState.PAUSED
@@ -226,7 +226,7 @@ def test_live_session_lost_lock_exits_for_clean_restart(live_tables: Any, monkey
         channel,
         stop_event=threading.Event(),
     )
-    with system_context(reason="test live lost lock"):
+    with system_context(reason="fixtures.load"):
         assert not channel.sync_is_locked()  # nothing holds the bridge's advisory lock
         assert session.run() == PairingState.STARTING
 
@@ -245,7 +245,7 @@ def test_live_session_worker_shutdown_exits_within_one_wake(live_tables: Any, mo
         channel,
         stop_event=stop_event,
     )
-    with system_context(reason="test live worker shutdown"), channel.sync_lock() as acquired:
+    with system_context(reason="fixtures.load"), channel.sync_lock() as acquired:
         assert acquired
         assert session.run() == PairingState.STOPPED
 
@@ -291,7 +291,7 @@ def test_live_session_drains_events_after_vendor_thread_exits(live_tables: Any, 
 
     channel = _live_channel()
     session = FinishedSession(channel, stop_event=threading.Event())
-    with system_context(reason="test completed vendor drain"), channel.sync_lock() as acquired:
+    with system_context(reason="fixtures.load"), channel.sync_lock() as acquired:
         assert acquired
         if terminal in {"logged_out", "error_before_logout"}:
             with pytest.raises(SessionLoggedOut):
@@ -330,14 +330,14 @@ def test_live_session_hands_off_submitted_password_and_consumes_it_once(
 
     def submit_password() -> None:
         _wait_until(lambda: session.pairing is PairingState.AWAITING_PASSWORD)
-        with system_context(reason="test live password operator"):
+        with system_context(reason="fixtures.load"):
             operator_channel = type(channel).objects.get(pk=channel.pk)
             operator_channel.submit_pairing_password(password)
             submitted_material.append(operator_channel.credential.reveal()["password"])
 
     operator_thread = threading.Thread(target=submit_password, daemon=True)
 
-    with system_context(reason="test live password handoff"), channel.sync_lock() as acquired:
+    with system_context(reason="fixtures.load"), channel.sync_lock() as acquired:
         assert acquired
         session_credential = channel.credential
         assert "password" not in session_credential.reveal()
@@ -356,7 +356,7 @@ def test_live_session_hands_off_submitted_password_and_consumes_it_once(
         assert session.received_password == password
 
     assert outcome is PairingState.PAIRED
-    with system_context(reason="test live password handoff verify"):
+    with system_context(reason="fixtures.load"):
         fresh_credential = type(session_credential).objects.get(pk=session_credential.pk)
         assert "password" not in fresh_credential.reveal()
         observer = type(channel).objects.get(pk=channel.pk)
@@ -374,7 +374,7 @@ def test_live_session_reports_the_non_secret_password_prompt(live_tables: Any) -
         stop_event=threading.Event(),
     )
 
-    with system_context(reason="test live password prompt"):
+    with system_context(reason="fixtures.load"):
         session._mark_awaiting_password("Enter the account password.")
 
     assert channel.subscription_state["awaiting"] == "password"
@@ -405,7 +405,7 @@ def test_optional_material_round_skips_without_touching_durable_password(
     def skip_round() -> None:
         try:
             _wait_until(lambda: session.pairing is PairingState.AWAITING_PASSWORD)
-            with system_context(reason="test optional material skip operator"):
+            with system_context(reason="fixtures.load"):
                 operator_channel = type(channel).objects.get(pk=channel.pk)
                 assert operator_channel.subscription_state["awaiting"] == "recovery_key"
                 assert operator_channel.live_impl.pairing().can_skip is True
@@ -414,7 +414,7 @@ def test_optional_material_round_skips_without_touching_durable_password(
             operator_failures.append(error)
 
     operator_thread = threading.Thread(target=skip_round, daemon=True)
-    with system_context(reason="test optional material skip"), channel.sync_lock() as acquired:
+    with system_context(reason="fixtures.load"), channel.sync_lock() as acquired:
         assert acquired
         operator_thread.start()
         outcome = session.run()
@@ -425,7 +425,7 @@ def test_optional_material_round_skips_without_touching_durable_password(
     assert outcome is PairingState.PAIRED
     assert session.password_received.is_set()
     assert session.received_password is PASSWORD_SKIPPED
-    with system_context(reason="test optional material skip verify"):
+    with system_context(reason="fixtures.load"):
         credential = type(channel.credential).objects.get(pk=channel.credential_id)
         assert credential.reveal()["password"] == "durable-login-password"
         assert "recovery_key" not in credential.reveal()
@@ -436,7 +436,7 @@ def test_credential_update_material_merges_stale_writers_and_deletes_none(live_t
     """Credential material edits re-read under lock and encode through one owner."""
 
     channel = _live_channel("fake-live-material-merge")
-    with system_context(reason="test credential material merge"):
+    with system_context(reason="fixtures.load"):
         first = channel.credential
         second = type(first).objects.get(pk=first.pk)
         original = first.reveal()
@@ -472,13 +472,13 @@ def test_password_rearm_scrubs_stale_material_and_queued_answers(live_tables: An
     session.inputs.put("late-answer")
     session._password_delivered = True
 
-    with system_context(reason="test live password rearm"):
+    with system_context(reason="fixtures.load"):
         session._mark_awaiting_password("Try again.")
 
     with pytest.raises(queue.Empty):
         session.inputs.get_nowait()
     assert session._password_delivered is False
-    with system_context(reason="test live password rearm verify"):
+    with system_context(reason="fixtures.load"):
         fresh_credential = type(channel.credential).objects.get(pk=channel.credential_id)
         assert "password" not in fresh_credential.reveal()
     assert "abandoned-secret" not in str(channel.subscription_state)
@@ -499,7 +499,7 @@ def test_live_session_end_discards_queued_password_answers(live_tables: Any) -> 
     session.inputs.put("late-answer")
     session._password_delivered = True
 
-    with system_context(reason="test live password end"), channel.sync_lock() as acquired:
+    with system_context(reason="fixtures.load"), channel.sync_lock() as acquired:
         assert acquired
         assert session.run() is PairingState.STOPPED
 
@@ -519,7 +519,7 @@ def test_second_round_resubmit_delivers_the_new_password(
 
     monkeypatch.setattr(session_module, "AWAITING_PASSWORD_WAKE_SECONDS", 0.01)
     channel = _live_channel("fake-live-password-round2")
-    with system_context(reason="test second password round load"):
+    with system_context(reason="fixtures.load"):
         channel = type(channel).objects.get(pk=channel.pk)
     session = RePromptingPasswordInputSession(
         channel,
@@ -536,7 +536,7 @@ def test_second_round_resubmit_delivers_the_new_password(
                     == "Enter the account password."
                 )
             )
-            with system_context(reason="test first password operator"):
+            with system_context(reason="fixtures.load"):
                 first_operator_channel = type(channel).objects.get(pk=channel.pk)
                 first_operator_channel.submit_pairing_password("wrong-password-1")
             assert session.first_password_received.wait(timeout=0.5)
@@ -546,7 +546,7 @@ def test_second_round_resubmit_delivers_the_new_password(
                     == "Wrong password, try again."
                 )
             )
-            with system_context(reason="test second password operator"):
+            with system_context(reason="fixtures.load"):
                 second_operator_channel = type(channel).objects.get(pk=channel.pk)
                 second_operator_channel.submit_pairing_password("correct-password-2")
                 assert second_operator_channel.credential.reveal()["password"] == "correct-password-2"
@@ -555,7 +555,7 @@ def test_second_round_resubmit_delivers_the_new_password(
 
     operator_thread = threading.Thread(target=submit_both_rounds, daemon=True)
 
-    with system_context(reason="test second password round"), channel.sync_lock() as acquired:
+    with system_context(reason="fixtures.load"), channel.sync_lock() as acquired:
         assert acquired
         operator_thread.start()
         outcome = session.run()
@@ -565,7 +565,7 @@ def test_second_round_resubmit_delivers_the_new_password(
     assert operator_failures == []
     assert outcome is PairingState.PAIRED
     assert session.received_passwords == ["wrong-password-1", "correct-password-2"]
-    with system_context(reason="test second password round verify"):
+    with system_context(reason="fixtures.load"):
         fresh_channel = type(channel).objects.get(pk=channel.pk)
         assert "password" not in fresh_channel.credential.reveal()
         assert "wrong-password-1" not in str(fresh_channel.subscription_state)
@@ -596,7 +596,7 @@ def test_missing_credential_at_password_delivery_is_a_latched_session_outcome(
     def remove_credential_and_signal_ready() -> None:
         try:
             _wait_until(lambda: session.pairing is PairingState.AWAITING_PASSWORD)
-            with system_context(reason="test remove password credential"):
+            with system_context(reason="fixtures.load"):
                 operator_channel = type(channel).objects.get(pk=channel.pk)
                 operator_channel.credential = None
                 operator_channel.save(update_fields=["credential", "updated_at"])
@@ -605,7 +605,7 @@ def test_missing_credential_at_password_delivery_is_a_latched_session_outcome(
             operator_failures.append(error)
 
     operator_thread = threading.Thread(target=remove_credential_and_signal_ready, daemon=True)
-    with system_context(reason="test missing password credential"), channel.sync_lock() as acquired:
+    with system_context(reason="fixtures.load"), channel.sync_lock() as acquired:
         assert acquired
         operator_thread.start()
         outcome = session.run()
@@ -614,7 +614,7 @@ def test_missing_credential_at_password_delivery_is_a_latched_session_outcome(
 
     assert operator_failures == []
     assert outcome is PairingState.STOPPED
-    with system_context(reason="test missing password credential verify"):
+    with system_context(reason="fixtures.load"):
         fresh_channel = type(channel).objects.get(pk=channel.pk)
         assert fresh_channel.runtime_status == IntegrationRuntimeStatus.ERROR
         assert fresh_channel.sync_stage == fresh_channel.SyncStage.FAILED
@@ -647,7 +647,7 @@ def test_missing_password_at_consume_time_reports_and_rearms(
     def signal_ready_without_material() -> None:
         try:
             _wait_until(lambda: session.pairing is PairingState.AWAITING_PASSWORD)
-            with system_context(reason="test signal missing password material"):
+            with system_context(reason="fixtures.load"):
                 operator_channel = type(channel).objects.get(pk=channel.pk)
                 operator_channel.merge_subscription_state(awaiting="")
             _wait_until(lambda: channel.runtime_status == IntegrationRuntimeStatus.ERROR)
@@ -657,7 +657,7 @@ def test_missing_password_at_consume_time_reports_and_rearms(
             stop_event.set()
 
     operator_thread = threading.Thread(target=signal_ready_without_material, daemon=True)
-    with system_context(reason="test missing password material"), channel.sync_lock() as acquired:
+    with system_context(reason="fixtures.load"), channel.sync_lock() as acquired:
         assert acquired
         operator_thread.start()
         outcome = session.run()
@@ -666,7 +666,7 @@ def test_missing_password_at_consume_time_reports_and_rearms(
 
     assert operator_failures == []
     assert outcome is PairingState.STOPPED
-    with system_context(reason="test missing password material verify"):
+    with system_context(reason="fixtures.load"):
         fresh_channel = type(channel).objects.get(pk=channel.pk)
         assert fresh_channel.runtime_status == IntegrationRuntimeStatus.ERROR
         assert fresh_channel.sync_stage == fresh_channel.SyncStage.FAILED
@@ -697,7 +697,7 @@ def test_live_session_stop_while_awaiting_password_exits_without_input(
     )
     connection_thread = threading.Thread(target=session._connect, daemon=True)
 
-    with system_context(reason="test live password stop"), channel.sync_lock() as acquired:
+    with system_context(reason="fixtures.load"), channel.sync_lock() as acquired:
         assert acquired
         connection_thread.start()
         assert session._drain_once() is True
@@ -761,7 +761,7 @@ def test_run_bridge_session_records_logged_out_before_releasing_account(
 
     monkeypatch.setattr(FakeLiveChannelBackend, "session_class", LoggedOutSession)
     channel = _live_channel()
-    with system_context(reason="test live logout setup"):
+    with system_context(reason="fixtures.load"):
         channel.merge_subscription_state(own_id="account-1")
     store = session_store_path(channel)
     store.mkdir(parents=True, exist_ok=True)
@@ -795,7 +795,7 @@ def test_ensure_bridge_sessions_skips_poll_only_channels_before_desire_write(
         backend_class="manual",
         lifecycle="connected",
     )
-    with system_context(reason="test manual live skip setup"):
+    with system_context(reason="fixtures.load"):
         channel.subscription_state["desired"] = Channel.LiveState.STOPPED
         channel.save(update_fields=["subscription_state", "updated_at"])
 
@@ -831,7 +831,7 @@ def test_ensure_bridge_sessions_reconciles_live_desire_and_routes_to_session_que
         backend_class="fake_live",
         lifecycle="connected",
     )
-    with system_context(reason="test fake live reconcile setup"):
+    with system_context(reason="fixtures.load"):
         channel.stop_live()
 
     assert tasks_module.ensure_bridge_sessions() == {"ok": True, "dispatched": 1}
@@ -857,7 +857,7 @@ def test_ensure_bridge_sessions_latches_runtime_error_until_resume(
     from angee.integrate import tasks as tasks_module
 
     channel = _live_channel("fake-live-runtime-error")
-    with system_context(reason="test live runtime error latch"):
+    with system_context(reason="fixtures.load"):
         channel.runtime_status = IntegrationRuntimeStatus.ERROR
         channel.save(update_fields=["runtime_status", "updated_at"])
 
@@ -905,7 +905,7 @@ def test_live_backend_projects_neutral_pairing_fields(live_tables: Any) -> None:
     from angee.integrate.live import PairingProjection
 
     channel = _live_channel("fake-live-pairing")
-    with system_context(reason="test neutral live pairing projection"):
+    with system_context(reason="fixtures.load"):
         channel.merge_subscription_state(own_id="account-1")
 
     assert channel.live_impl.pairing() == PairingProjection(
@@ -956,7 +956,7 @@ def test_live_channel_session_owns_message_ingest(live_tables: Any) -> None:
         body=ParsedPart(type="text/plain", role="body", text="hello"),
     )
 
-    with system_context(reason="test live channel ingest"), channel.sync_lock() as acquired:
+    with system_context(reason="fixtures.load"), channel.sync_lock() as acquired:
         assert acquired
         assert session._handle("messages", [(message, None)]) is True
 
@@ -1007,7 +1007,7 @@ def test_vendor_manager_resolves_seeded_slug_with_load_guidance(live_tables: Any
 
     Vendor = apps.get_model("integrate", "Vendor")
 
-    with system_context(reason="test seeded vendor manager"):
+    with system_context(reason="fixtures.load"):
         seeded = Vendor.objects.create(slug="seeded-owner", display_name="Seeded Owner")
         assert Vendor.objects.seeded("seeded-owner") == seeded
         with pytest.raises(
@@ -1028,7 +1028,7 @@ def test_live_report_preserves_caller_supplied_identity(live_tables: Any) -> Non
     )
     session.own_id = "durable-account"
 
-    with system_context(reason="test live report identity"):
+    with system_context(reason="fixtures.load"):
         session._report(PairingState.PAIRED, own_id="caller-account")
 
     channel.refresh_from_db()
@@ -1210,7 +1210,7 @@ def test_queued_session_revalidates_terminal_health(live_tables: Any, monkeypatc
     from angee.integrate import tasks as tasks_module
 
     channel = _live_channel("fake-live-stale-start")
-    with system_context(reason="test terminal live outcome"):
+    with system_context(reason="fixtures.load"):
         channel.record_sync_error(RuntimeError("terminal"), now=timezone.now())
     monkeypatch.setattr(
         FakeLiveChannelBackend, "session_class_resolved", lambda _: pytest.fail("opened terminal session")
@@ -1223,7 +1223,7 @@ def test_pairing_clears_a_previous_runs_sync_failure(live_tables: Any) -> None:
     """A live session that reaches PAIRED drops a stale poll failure but keeps pairing."""
 
     channel = _live_channel("fake-live-clears-failure")
-    with system_context(reason="test seed prior sync failure"):
+    with system_context(reason="fixtures.load"):
         channel.record_sync_error(
             ConnectionError("Connection to Telegram failed 5 time(s)"),
             now=timezone.now(),
@@ -1249,12 +1249,12 @@ def test_pairing_clears_a_previous_runs_sync_failure(live_tables: Any) -> None:
         channel,
         stop_event=threading.Event(),
     )
-    with system_context(reason="test pairing clears failure"), channel.sync_lock() as acquired:
+    with system_context(reason="fixtures.load"), channel.sync_lock() as acquired:
         assert acquired
         outcome = session.run()
 
     assert outcome is PairingState.PAIRED
-    with system_context(reason="test pairing clears failure verify"):
+    with system_context(reason="fixtures.load"):
         fresh = type(channel).objects.get(pk=channel.pk)
     assert fresh.sync_error == ""
     assert fresh.sync_stage == fresh.SyncStage.IDLE
@@ -1320,7 +1320,7 @@ def test_native_crash_report_preserves_terminal_or_stopped_row(live_tables: Any,
     from angee.integrate.session_process import SessionProcessError
 
     channel = _live_channel("fake-live-late-crash-report")
-    with system_context(reason="test stop during child failure"):
+    with system_context(reason="fixtures.load"):
         if stopped:
             channel.stop_live()
         else:
@@ -1347,7 +1347,7 @@ def test_reconciler_warns_about_crashed_startup(
     from angee.integrate import tasks as tasks_module
 
     channel = _live_channel("fake-live-crashed-startup")
-    with system_context(reason="test crashed startup"):
+    with system_context(reason="fixtures.load"):
         channel.sync_stage = channel.SyncStage.DISCOVERING
         channel.save(update_fields=["sync_stage"])
     monkeypatch.setattr(tasks_module, "task_locks_are_cross_process", lambda: True)
@@ -1477,7 +1477,7 @@ def test_pairing_ends_a_transient_failure_streak(live_tables: Any) -> None:
     """Reaching PAIRED proves the failure untrue: deferral and attempts reset."""
 
     channel = _live_channel("fake-live-streak-reset")
-    with system_context(reason="test seed transient failures"), channel.sync_lock() as acquired:
+    with system_context(reason="fixtures.load"), channel.sync_lock() as acquired:
         assert acquired
         channel.record_live_session_failure(ConnectionError("dropped"), now=timezone.now())
         channel.record_live_session_failure(ConnectionError("dropped"), now=timezone.now())
@@ -1495,10 +1495,10 @@ def test_pairing_ends_a_transient_failure_streak(live_tables: Any) -> None:
             return not connection.is_alive()
 
     session = PairingSession(channel, stop_event=threading.Event())
-    with system_context(reason="test pairing resets streak"), channel.sync_lock() as acquired:
+    with system_context(reason="fixtures.load"), channel.sync_lock() as acquired:
         assert acquired
         assert session.run() is PairingState.PAIRED
-    with system_context(reason="test pairing resets streak verify"):
+    with system_context(reason="fixtures.load"):
         fresh = type(channel).objects.get(pk=channel.pk)
     assert fresh.live_retry_at is None
     assert fresh.live_retry_attempts == 0
@@ -1533,14 +1533,14 @@ def test_a_transient_failure_drops_the_dead_sessions_pairing_report(live_tables:
     """A QR shown by the session that just failed is never projected during the deferral."""
 
     channel = _live_channel("fake-live-dead-qr")
-    with system_context(reason="test seed live qr"):
+    with system_context(reason="fixtures.load"):
         channel.sync_progress = {
             "stage": "discovering",
             "details": {"pairing": {"state": PairingState.AWAITING_SCAN, "qr": "data:image/png;base64,dead"}},
         }
         channel.save(update_fields=["sync_progress", "updated_at"])
     assert channel.live_impl.pairing().state is PairingState.AWAITING_SCAN
-    with system_context(reason="test qr session fails"), channel.sync_lock() as acquired:
+    with system_context(reason="fixtures.load"), channel.sync_lock() as acquired:
         assert acquired
         channel.record_live_session_failure(ConnectionError("dropped"), now=timezone.now())
     channel.refresh_from_db()
@@ -1558,7 +1558,7 @@ def test_operator_start_and_repair_end_a_retry_streak(capture_tasks: Sent, live_
     channel = _live_channel("fake-live-operator-start")
 
     def fail_twice() -> None:
-        with system_context(reason="test transient streak"), channel.sync_lock() as acquired:
+        with system_context(reason="fixtures.load"), channel.sync_lock() as acquired:
             assert acquired
             channel.record_live_session_failure(ConnectionError("dropped"), now=timezone.now())
             channel.record_live_session_failure(ConnectionError("dropped"), now=timezone.now())
@@ -1572,7 +1572,7 @@ def test_operator_start_and_repair_end_a_retry_streak(capture_tasks: Sent, live_
     assert channel.live_retry_at is None and channel.live_retry_attempts == 0
 
     fail_twice()
-    with system_context(reason="test generic repair"):
+    with system_context(reason="fixtures.load"):
         channel.set_lifecycle(channel.Lifecycle.PAUSED)
         channel.set_lifecycle(channel.Lifecycle.CONNECTED)
     channel.refresh_from_db()
