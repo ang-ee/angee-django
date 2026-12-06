@@ -132,7 +132,7 @@ def test_child_cleanup_failure_cannot_roll_back_parent_terminal_state(child_grap
 @pytest.mark.parametrize("missing", ["start", "subject_read"])
 def test_child_admission_enforces_start_and_subject_read(child_graph, missing):
     _, _, admitted, build = child_graph
-    starter = create_user(f"child-{missing}")
+    starter = create_user(f"child-{missing}", audience="member")
     # A workflow identity is a neutral, access-controlled subject record.
     subject = load_workflow(document("subject"), key="private-subject", actor=child_graph[0])
     parent, _ = build(
@@ -143,7 +143,7 @@ def test_child_admission_enforces_start_and_subject_read(child_graph, missing):
     assert parent.status == "failed" and not admitted
     attempt = StepAttempt.system_queryset().get(step_run__run=parent)
     assert attempt.result == "failed"
-    assert ("referenced record" if missing == "subject_read" else "'start'") in attempt.error
+    assert ("referenced record" if missing == "subject_read" else "'comment'") in attempt.error
     assert not WorkflowRun.system_queryset().filter(parent_step__run=parent).exists()
 
 
@@ -181,7 +181,10 @@ def test_expired_io_attempt_cannot_admit_a_child_before_reaping(execution, regis
         mode = StepMode.IO
 
         def run(self, ctx):
-            StepRun.system_queryset().filter(pk=ctx.step_run.pk).update(deadline_at=Now() - timedelta(seconds=1))
+            with system_context(reason="fixtures.load"):
+                StepRun.objects.system_context(reason="fixtures.load").filter(pk=ctx.step_run.pk).update(
+                    deadline_at=Now() - timedelta(seconds=1)
+                )
             ctx.start_run(child_workflow)
             return ctx.done({})
 
@@ -220,7 +223,7 @@ def test_observing_an_already_failed_child_keeps_its_open_siblings(child_graph):
     assert [run.can_cancel(actor) for run in seeded] == [run.can_cancel(actor) for run in fresh]
     assert seeded[0].can_cancel(actor)
     # A seed serves only the reader it was read for; another actor asks the run's policy.
-    assert not seeded[0].can_cancel(create_user("cancel-seed-outsider"))
+    assert not seeded[0].can_cancel(create_user("cancel-seed-outsider", audience="member"))
     result = WorkflowRun.objects.cancel(parent, actor=actor)
     pending.refresh_from_db()
     child.refresh_from_db()

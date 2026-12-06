@@ -330,7 +330,11 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
             raise ValidationError("Retained evidence must contain finite JSON values.") from None
         outcome["request_digest"] = request_digest
         reuse_key = canonical_json_sha256({"lineage": lineage_identity, "request": request_key})
+        root = target.home if target._meta.label == "storage.File" else target.root
+        if root is None:
+            raise ValidationError("The extraction target must have a canonical home or root.")
         values = dict(
+            **generic_target(root).lookups(self.model, "root"),
             lineage_identity=lineage_identity,
             reuse_key=reuse_key,
             outcome=outcome,
@@ -471,7 +475,11 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
             if lineage is None:
                 try:
                     with transaction.atomic():
-                        lineage = lineage_model(identity=values["lineage_identity"])
+                        lineage = lineage_model(
+                            identity=values["lineage_identity"],
+                            root_content_type=values["root_content_type"],
+                            root_object_id=values["root_object_id"],
+                        )
                         lineage.retain()
                 except IntegrityError:
                     lineage = lineage_model.objects.get(identity=values["lineage_identity"])
@@ -648,8 +656,9 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
     ) -> None:
         registry = self.model._meta.apps
         source_model = registry.get_model("extraction.ExtractionSource")
+        root = generic_target(extraction.root)
         retained = source_model._base_manager.owner_bulk_create(
-            [source_model(extraction=extraction, **value) for value in sources]
+            [source_model(extraction=extraction, **root.lookups(source_model, "root"), **value) for value in sources]
         )
         by_position = {row.position: row for row in retained}
         if base is not None:
@@ -679,7 +688,10 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
                     values["metadata"] = values["metadata"] or {}
                     values.pop("value")
                 children.append(
-                    child_model(extraction=extraction, source=by_position[source_position], position=position, **values)
+                    child_model(
+                        extraction=extraction, source=by_position[source_position], position=position,
+                        **root.lookups(child_model, "root"), **values,
+                    )
                 )
             child_model._base_manager.owner_bulk_create(children)
 

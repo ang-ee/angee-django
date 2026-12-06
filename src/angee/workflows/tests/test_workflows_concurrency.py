@@ -171,7 +171,8 @@ def test_t7_reentrant_fence_fault_rolls_back_database_body(execution, register_s
         def run(self, ctx):
             Workflow.objects.filter(pk=workflow.pk).update(name="Uncommitted domain write")
             with system_context(reason="test.inject_stale_fence"):
-                StepRun.objects.filter(pk=ctx.step_run.pk).update(attempt=F("attempt") + 1)
+                with system_context(reason="fixtures.load"):
+                    StepRun.objects.filter(pk=ctx.step_run.pk).update(attempt=F("attempt") + 1)
             entered.set()
             assert release.wait(10)
             return ctx.done(ctx.input)
@@ -201,7 +202,7 @@ def test_t7_reentrant_fence_fault_rolls_back_database_body(execution, register_s
 def test_t13_plain_orm_query_is_scoped_to_actor(execution):
     """Plain ORM reads inside the body inherit the run principal and hide foreign rows."""
     admin, _ = execution
-    actor, outsider = create_user("reader"), create_user("other")
+    actor, outsider = create_user("reader", audience="member"), create_user("other", audience="member")
     own = vault_for(actor, name="Visible")
     hidden = vault_for(outsider, name="Hidden")
     workflow = load_workflow(document("entry", step="visible"), key="scope", actor=admin)
@@ -338,7 +339,7 @@ def test_t20b_cancel_racing_final_body_preserves_success(execution, register_ste
 def test_t21_non_admin_run_as_cannot_load_another_actors_record(execution, register_step):
     """The context loader denies a foreign row under the retained run_as principal."""
     admin, _ = execution
-    actor, other = create_user("run_as_reader"), create_user("foreign_owner")
+    actor, other = create_user("run_as_reader", audience="member"), create_user("foreign_owner", audience="member")
     own, hidden = vault_for(actor, name="Own"), vault_for(other, name="Foreign")
     workflow = load_workflow(document("entry"), key="explicit_scope", actor=admin)
     with actor_context(admin):
@@ -389,7 +390,8 @@ class WorkerDied(BaseException):
 def expire_attempt(step_run):
     """Fault-inject elapsed database time on a genuinely claimed running row."""
     with system_context(reason="test expired IO deadline"):
-        StepRun.objects.filter(pk=step_run.pk).update(deadline_at=Now() - timedelta(seconds=1))
+        with system_context(reason="fixtures.load"):
+            StepRun.objects.filter(pk=step_run.pk).update(deadline_at=Now() - timedelta(seconds=1))
 
 
 @pytest.mark.parametrize("effect_idempotent", [None, False, True])
@@ -567,7 +569,8 @@ def test_t8_reaper_and_begin_effect_share_the_step_fence(execution, register_ste
         try:
             if first_holder == "effect":
                 with system_context(reason="test imminent effect marker deadline"):
-                    StepRun.objects.filter(pk=step_run.pk).update(deadline_at=Now() + timedelta(seconds=2))
+                    with system_context(reason="fixtures.load"):
+                        StepRun.objects.filter(pk=step_run.pk).update(deadline_at=Now() + timedelta(seconds=2))
                 begin.set()
                 assert locked.wait(10)
                 limit = monotonic() + 5
@@ -681,7 +684,8 @@ def test_t16_io_reap_and_settlement_follow_both_run_lock_orders(execution, regis
         try:
             if first_holder == "settlement":
                 with system_context(reason="test imminent IO settlement deadline"):
-                    StepRun.objects.filter(pk=step_run.pk).update(deadline_at=Now() + timedelta(seconds=2))
+                    with system_context(reason="fixtures.load"):
+                        StepRun.objects.filter(pk=step_run.pk).update(deadline_at=Now() + timedelta(seconds=2))
                 return_body.set()
                 assert locked.wait(10)
                 limit = monotonic() + 5

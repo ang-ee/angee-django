@@ -4,7 +4,7 @@ import pytest
 from django.apps import apps
 from django.core.exceptions import PermissionDenied
 from django.db import transaction
-from rebac import to_subject_ref
+from rebac import system_context, to_subject_ref
 
 from angee.base.identity import public_subject_ref
 from angee.graphql import records
@@ -29,13 +29,14 @@ def operator_run(execution):
     """A non-admin author delegates operation separately from starting and editing."""
     admin, _sent = execution
     author, starter, operator, other = (
-        create_user(f"workflow-{role}") for role in ("author", "starter", "operator", "other-starter")
+        create_user(f"workflow-{role}", audience="member")
+        for role in ("author", "commenter", "editor", "other-starter")
     )
     workflow = load_workflow(document("entry", step="reject"), key="operator-target", actor=admin)
-    workflow.with_actor(admin).grant_record_access("editor", author)
+    workflow.with_actor(admin).grant_record_access("manager", author)
     for actor in (starter, other):
-        workflow.with_actor(author).grant_record_access("starter", actor)
-    workflow.with_actor(author).grant_record_access("operator", operator)
+        workflow.with_actor(author).grant_record_access("commenter", actor)
+    workflow.with_actor(author).grant_record_access("editor", operator)
     run = start_run(workflow, actor=starter)
     return workflow, run, author, starter, operator, other
 
@@ -50,22 +51,22 @@ def operator_schema():
     return GraphQLSchemas([SchemaAddon({"console": parts})]).build("console")
 
 
-def test_workflow_operator_reads_only_its_workflow_and_operates_without_editing(operator_run, execution):
+def test_workflow_editor_operates_its_workflow_without_sharing(operator_run, execution):
     workflow, run, _author, _starter, operator, other = operator_run
     unrelated = load_workflow(document("entry"), key="unrelated-operator-workflow", actor=execution[0])
     unrelated_run = start_run(unrelated, actor=execution[0])
     assert not operator.is_superuser
     assert workflow.with_actor(operator).has_access("read")
-    assert workflow.with_actor(operator).has_access("start")
-    assert not workflow.with_actor(operator).has_access("write")
-    assert not workflow.with_actor(operator).has_access("monitor")
+    assert workflow.with_actor(operator).has_access("comment")
+    assert workflow.with_actor(operator).has_access("write")
+    assert not workflow.with_actor(operator).has_access("share")
     assert set(Workflow.objects.with_actor(operator).values_list("pk", flat=True)) == {workflow.pk}
     assert set(WorkflowRun.objects.with_actor(operator).values_list("pk", flat=True)) == {run.pk}
     assert not unrelated_run.can_cancel(operator)
     assert not run.can_cancel(other)
     assert run.can_cancel(operator)
     with pytest.raises(PermissionDenied):
-        workflow.with_actor(operator).grant_record_access("operator", other)
+        workflow.with_actor(operator).grant_record_access("editor", other)
     with pytest.raises(PermissionDenied):
         WorkflowRun.objects.cancel(run, actor=other)
     assert WorkflowRun.objects.cancel(run, actor=operator).canceled
@@ -106,7 +107,7 @@ def test_workflow_operator_deferred_cancel_rechecks_the_workflow_grant(
         assert cancellations(sent) == []
     assert len(cancellations(sent)) == 1
     if revoke_before_delivery:
-        workflow.with_actor(author).revoke_record_access("operator", operator)
+        workflow.with_actor(author).revoke_record_access("editor", operator)
         with pytest.raises(PermissionDenied):
             replay_cancel(*cancellations(sent)[0])
     else:
@@ -121,7 +122,8 @@ def test_context_cancellation_uses_workflow_operator_authority(operator_run, exe
     _workflow, target, _author, starter, operator, other = operator_run
     admin, sent = execution
     actor = operator if authorized else other
-    target.with_actor(starter).grant_record_access("reader", other)
+    with system_context(reason="fixtures.load"):
+        target.version.workflow.system_grant_record_access('viewer', other)
 
     class CancelTarget(Echo):
         key = "operator_cancel_target"
@@ -132,7 +134,7 @@ def test_context_cancellation_uses_workflow_operator_authority(operator_run, exe
 
     register_step(CancelTarget)
     caller_workflow = load_workflow(document("entry", step=CancelTarget.key), key="operator-caller", actor=admin)
-    caller_workflow.with_actor(admin).grant_record_access("starter", actor)
+    caller_workflow.with_actor(admin).grant_record_access("commenter", actor)
     caller = start_run(caller_workflow, actor=actor)
     run_until(caller)
     assert caller.status == ("succeeded" if authorized else "failed")
@@ -147,8 +149,8 @@ def test_operator_grants_surface_beside_starters_through_shared_access_owner(ope
     workflow, _run, author, _starter, operator, other = operator_run
     resource = next(item for item in operator_schema.angee_resources if item.model_label == "workflows.Workflow")
     relations = {item.relation: item for item in resource.grantable}
-    assert relations["operator"].permission == relations["starter"].permission == "write"
-    assert {(item.type, item.relation) for item in relations["operator"].subjects} == {
+    assert relations["editor"].permission == relations["commenter"].permission == "share"
+    assert {(item.type, item.relation) for item in relations["editor"].subjects} == {
         ("auth/user", None), ("auth/group", "member"),
     }
     query = """query($id: ID!) {
@@ -156,11 +158,11 @@ def test_operator_grants_surface_beside_starters_through_shared_access_owner(ope
       record_access(target_type: "workflows/workflow", target_ids: [$id]) { relation subject }
     }"""
     data = result_data(execute_schema(operator_schema, query, {"id": workflow.sqid}, user=author))
-    assert {"relation": "operator", "permission": "write"} in data["record_access_options"]
-    assert any(item["relation"] == "operator" for item in data["record_access"])
+    assert {"relation": "editor", "permission": "share"} in data["record_access_options"]
+    assert any(item["relation"] == "editor" for item in data["record_access"])
     mutation = """mutation($id: ID!, $subject: String!) {
       grant_record_access(target_type: "workflows/workflow", target_ids: [$id],
-        relation: "operator", subject: $subject) { ok }
+        relation: "editor", subject: $subject) { ok }
     }"""
     subject = str(public_subject_ref(to_subject_ref(other)))
     variables = {"id": workflow.sqid, "subject": subject}

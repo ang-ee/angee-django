@@ -50,7 +50,9 @@ class WorkflowScheduler(Protocol):
 
     def wake_records(self, content_type_id: int, object_id: int) -> None: ...
 
-    def cancel(self, run_id: int, actor: str) -> None: ...
+    def cancel(self, run_id: int, actor: str | None) -> None:
+        """Deliver admitted cancellation; a null actor denotes trusted lifecycle cleanup."""
+        ...
 
 
 def get_scheduler() -> WorkflowScheduler:

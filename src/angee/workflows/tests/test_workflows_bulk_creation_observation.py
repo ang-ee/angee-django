@@ -1,6 +1,7 @@
 """Bulk creation retains native receivers, source admission and record watches."""
 
 import pytest
+from django.apps import apps
 from django.contrib.contenttypes.models import ContentType
 from django.db import connection, connections
 from django.db.models.signals import post_save
@@ -12,7 +13,9 @@ from angee.workflows.testing.models import StepWatch, Trigger, TriggerEvent
 from angee.workflows.testing.steps import document
 from angee.workflows.testing.triggers import trigger_resource_schema as trigger_resource_schema
 from angee.workflows.testing.watches import Watch, record_wakes, start_watcher
-from tests.conftest import Page, Vault
+
+Page = apps.get_model("knowledge", "Page")
+Vault = apps.get_model("knowledge", "Vault")
 
 pytestmark = [pytest.mark.django_db(transaction=True), pytest.mark.usefixtures("workflow_step_classes")]
 

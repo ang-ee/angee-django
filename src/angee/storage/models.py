@@ -932,6 +932,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
             placeholder = secrets.token_hex(32)
             mime = _mime_row(self.model, mime_type)
             row = self.model(
+                **(target or generic_target(folder or drive)).lookups(self.model, "home"),
                 drive=drive,
                 owner_id=owner_id,
                 folder_id=folder.pk if folder is not None else None,
@@ -2072,7 +2073,6 @@ class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, co
         )
 
 
-
 class FileAttachmentQuerySet[AttachmentT: FileAttachment](AngeeHistoryQuerySet[AttachmentT]):
     """Actor-scoped file edges selected by their record or by their verified bytes."""
 
@@ -2233,8 +2233,6 @@ class FileAttachment(AuditMixin, RecordRefMixin, HistoryMixin, AngeeDataModel, c
         """Return the attachment label or a file-qualified fallback."""
 
         return self.label or f"attachment:{self.file_id}"
-
-
 
 
 def _mime_row(file_model: type[Any], mime_type: str) -> Any | None:

@@ -5,7 +5,7 @@ use typechecking
 definition workflows_checklists_testing/filing {
     relation admin: angee/role // rebac:const=admin
     relation assigner: auth/user
-    relation checker: workflows/workflow
+    relation checker: auth/user
     relation writer: auth/user
 
     permission assign = (assigner + admin->member)
@@ -13,8 +13,8 @@ definition workflows_checklists_testing/filing {
     permission create = admin->member
     permission delete = admin->member
     permission manage = write
-    permission read = ((writer + checker->principal) + admin->member)
-    permission write = ((writer + checker->principal) + admin->member)
+    permission read = ((writer + checker) + admin->member)
+    permission write = ((writer + checker) + admin->member)
 }
 
 definition workflows_checklists_testing/permit {
@@ -31,7 +31,7 @@ definition workflows_checklists_testing/permit {
 
 definition workflows_checklists_testing/survey {
     relation admin: angee/role // rebac:const=admin
-    relation checker: workflows/workflow
+    relation checker: auth/user
     relation reader: auth/user
     relation writer: auth/user
 
@@ -39,7 +39,7 @@ definition workflows_checklists_testing/survey {
     permission create = admin->member
     permission delete = admin->member
     permission manage = write
-    permission read = (((reader + writer) + checker->principal) + admin->member)
-    permission write = ((writer + checker->principal) + admin->member)
-    permission write__sealed_note = (checker->principal + admin->member)
+    permission read = (((reader + writer) + checker) + admin->member)
+    permission write = ((writer + checker) + admin->member)
+    permission write__sealed_note = (checker + admin->member)
 }

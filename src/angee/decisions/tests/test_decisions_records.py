@@ -170,8 +170,8 @@ def test_many_to_many_is_not_written_when_scalar_full_clean_fails(many_to_many):
 @pytest.fixture
 def records(db):
     issuer = create_platform_admin("concerns-issuer")
-    reviewer = create_user("concerns-reviewer")
-    outsider = create_user("concerns-outsider")
+    reviewer = create_user("concerns-reviewer", audience="member")
+    outsider = create_user("concerns-outsider", audience="member")
     vaults = [vault_for(reviewer, name=f"Reference {index}") for index in range(3)]
     drive_model = apps.get_model("storage", "Drive")
     with system_context(reason="test.concern_records"):

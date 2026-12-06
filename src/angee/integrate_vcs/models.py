@@ -274,6 +274,7 @@ class Source(AuditMixin, AngeeDataModel, concrete=True):
     system_written = ('create', 'update', 'delete')
     system_write_reasons = (
         "integrate.vcs_bridge.sync.sources",
+        "integrate.source.complete_sync",
         "integrate.template.sync",
         "integrate.run_bridge_session",
     )
@@ -307,8 +308,9 @@ class Source(AuditMixin, AngeeDataModel, concrete=True):
     def complete_sync(self, *, now: datetime | None = None) -> None:
         """Stamp a successful output reconciliation inside its caller's transaction."""
 
-        self.last_synced_at = now or timezone.now()
-        self.save(update_fields=["last_synced_at", "updated_at"])
+        with system_context(reason="integrate.source.complete_sync"):
+            self.last_synced_at = now or timezone.now()
+            self.save(update_fields=["last_synced_at", "updated_at"])
 
     @classmethod
     def kind_models(cls) -> tuple[type[registry.VcsOutput], ...]:

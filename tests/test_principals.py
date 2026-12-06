@@ -5,16 +5,18 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from rebac import SubjectRef, system_context
 
-from angee.agents.testing.models import Agent
 from angee.base.permissions import actor_user_id, user_subject_ref
 
 User = get_user_model()
+Agent = apps.get_model("agents", "Agent")
+Workflow = apps.get_model("workflows", "Workflow")
 
 
 def test_actor_user_id_rejects_an_invalid_canonical_pk_without_query(
@@ -65,7 +67,6 @@ def test_service_user_relations_keep_their_stored_shape() -> None:
     from django.db.migrations.state import ModelState
 
     from angee.iam.models import ServiceUserMixin
-    from angee.workflows.testing.models import Workflow
 
     assert issubclass(Agent, ServiceUserMixin) and issubclass(Workflow, ServiceUserMixin)
     shapes = {
@@ -89,7 +90,6 @@ def test_service_user_participants_must_declare_their_user_one_to_one(relation: 
     from django.test.utils import isolate_apps
 
     from angee.iam.models import ServiceUserMixin
-    from angee.workflows.testing.models import Workflow
 
     with isolate_apps("django.contrib.contenttypes"):
         fields: dict[str, Any] = {"__module__": __name__, "Meta": type("Meta", (), {"app_label": "contenttypes"})}

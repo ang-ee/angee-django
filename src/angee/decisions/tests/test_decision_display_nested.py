@@ -23,7 +23,7 @@ def nested_reviews(execution, register_step):
     """Reach evidence and concern links only through real review admission."""
     admin, _sent = execution
     owner, operator, assignee = (
-        create_user(name)
+        create_user(name, audience="member")
         for name in (
             "nested-owner",
             "nested-operator",
@@ -73,19 +73,19 @@ def nested_reviews(execution, register_step):
         actor=admin,
         name="Nested review",
     )
-    workflow.with_actor(admin).grant_record_access("starter", owner)
+    workflow.with_actor(admin).grant_record_access("commenter", owner)
+    workflow.with_actor(admin).grant_record_access("editor", operator)
 
     def admit():
         run = start_run(workflow, actor=owner)
-        run.with_actor(owner).grant_record_access("operator", operator)
         run_until(run)
         step = StepRun.system_queryset().get(run=run)
         assert step.status == "waiting"
-        return Decision.system_queryset().get(requesting_steps=step)
+        decision = Decision.system_queryset().get(requesting_steps=step)
+        decision.with_actor(admin).grant_record_access("viewer", operator)
+        return decision
 
     return workflow, owner, operator, assignee, admit
-
-
 
 
 @pytest.mark.parametrize("viewer_index", [1, 2, 3])

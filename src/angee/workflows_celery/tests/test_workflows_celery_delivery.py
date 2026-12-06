@@ -99,7 +99,8 @@ def test_sustained_backlog_retains_the_oldest_delivery_without_an_attempt(celery
     for count in range(2, 24):
         assert runner.redispatch() == 0
         with system_context(reason="test.undelivered_message"):
-            StepRun.objects.filter(pk=step_run.pk).update(dispatched_at=Now() - timedelta(seconds=61))
+            with system_context(reason="fixtures.load"):
+                StepRun.objects.filter(pk=step_run.pk).update(dispatched_at=Now() - timedelta(seconds=61))
         assert runner.redispatch() == 1
         retained = StepRun.system_queryset().get(pk=step_run.pk)
         assert (retained.status, retained.dispatches, retained.retries, retained.wait_reason) == (
@@ -162,7 +163,7 @@ def test_tick_commits_delivery_recovery_before_a_late_lifecycle_failure(celery_e
     workflow = load_workflow(document("entry"), key="tick_lifecycle_failure", actor=actor)
     run = WorkflowRun.objects.start(workflow, actor=actor)
     step_run = StepRun.system_queryset().get(run=run)
-    with system_context(reason="test overdue before tick"):
+    with system_context(reason='fixtures.load'):
         StepRun.objects.filter(pk=step_run.pk).update(dispatched_at=Now() - timedelta(minutes=2))
     sent.clear()
 
@@ -221,7 +222,7 @@ def test_terminal_siblings_do_not_starve_later_tick_candidates(celery_execution)
     live_workflow = load_workflow(document("entry"), key="live_after_terminal_batch", actor=actor)
     live = WorkflowRun.objects.start(live_workflow, actor=actor)
     live_step = StepRun.system_queryset().get(run=live)
-    with system_context(reason="age retained and active delivery timestamps"):
+    with system_context(reason='fixtures.load'):
         StepRun.objects.filter(status=StepRunStatus.READY).update(dispatched_at=Now() - timedelta(seconds=61))
     sent.clear()
 
@@ -299,7 +300,7 @@ def test_settling_one_map_item_never_resends_its_overdue_siblings(celery_executi
     first, *siblings = list(body_rows(run))
     assert len(siblings) == 23
     oldest = siblings[-1]
-    with system_context(reason="test overdue map deliveries"):
+    with system_context(reason='fixtures.load'):
         StepRun.objects.filter(run=run, node_key="items.body").update(dispatched_at=Now() - timedelta(minutes=2))
         StepRun.objects.filter(pk=oldest.pk).update(dispatched_at=Now() - timedelta(minutes=3))
     sent.clear()

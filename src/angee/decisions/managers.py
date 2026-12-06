@@ -70,7 +70,7 @@ class DecisionQuerySet[T: Decision](AppendOnlyQuerySet[T], AngeeQuerySet[T]):
         """The active people each of these questions can be put to, keyed by primary key: who may read and answer it.
 
         Addressed questions start with their retained assignees and check each active
-        person's current ``act`` and ``read`` permissions. Other questions use REBAC's
+        person's current ``write`` and ``read`` permissions. Other questions use REBAC's
         reverse lookups, including any eligible owner or administrator. Service users
         and inactive accounts are excluded in both modes. Each list is in primary-key
         order. :meth:`put_to` reads the same rule from the person's side for open
@@ -100,7 +100,7 @@ class DecisionQuerySet[T: Decision](AppendOnlyQuerySet[T], AngeeQuerySet[T]):
         """The platform administrators among each of these questions' :meth:`deciders`, keyed by primary key.
 
         Deciders who are platform administrators, so an administrator is never put a
-        question they cannot answer: ``act`` takes an owner's ``owner_managed`` off the
+        question they cannot answer: ``write`` takes an owner's ``owner_managed`` off the
         administrator arm (intake's access questions), and then the question is none of
         theirs. :meth:`for_administrator` is the same rule read from the person's side.
         Each decider is judged by :func:`_is_platform_admin`, once per call.
@@ -130,13 +130,13 @@ class DecisionQuerySet[T: Decision](AppendOnlyQuerySet[T], AngeeQuerySet[T]):
         return self.put_to(person)
 
     def put_to(self, person: Any) -> Any:
-        """The open questions here that can be put to ``person``: those they hold both ``act`` and ``read`` on.
+        """The open questions here that can be put to ``person``: those they hold both ``write`` and ``read`` on.
 
         :meth:`deciders` read from the person's side, the same rule: ``person`` is one of
         a question's deciders exactly when the question is in ``put_to(person)``, so a
         service user, an inactive account or no person at all is put no question. Unlike
         :meth:`waiting_on` it restricts assignment only for explicitly addressed
-        questions. Rows come back in ``person``'s ``act`` scope, filtered by their
+        questions. Rows come back in ``person``'s ``write`` scope, filtered by their
         ``read`` scope, in a few statements for all open questions.
         """
 

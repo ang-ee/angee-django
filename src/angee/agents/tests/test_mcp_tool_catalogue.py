@@ -30,7 +30,7 @@ def test_native_read_eligible_filter_keeps_only_selectable_catalogue_rows(
     def probe() -> str:
         return "fixture"
 
-    with system_context(reason="test.mcp.catalogue"):
+    with system_context(reason="fixtures.load"):
         builtin = MCPServer.objects.builtin(create=True)
         external = MCPServer.objects.create(name="external catalogue")
         for name, read_only, open_world, enabled, approval in (
@@ -60,7 +60,7 @@ def test_native_read_eligible_filter_keeps_only_selectable_catalogue_rows(
 
 def test_native_read_eligible_filter_is_empty_before_builtin_provisioning(db: None) -> None:
     admin = create_platform_admin("mcp-catalogue-empty-admin")
-    with system_context(reason="test.mcp.catalogue.unprovisioned"):
+    with system_context(reason="fixtures.load"):
         external = MCPServer.objects.create(name="external catalogue")
         MCPTool.objects.create(server=external, name="read_probe")
 

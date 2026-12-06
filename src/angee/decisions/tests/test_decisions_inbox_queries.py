@@ -42,17 +42,13 @@ RECORD = """query InboxRecord($id: String!) {
 
 def test_inbox_list_group_count_and_record_queries_do_not_scale_per_row(db, tmp_path):
     """Measure real non-admin list, grouped counts, and detail at 1, 10, 50 seats."""
-    issuer = create_user("inbox-cost-issuer")
-    viewer = create_user("inbox-cost-assignee")
-    requesters = [create_user(f"inbox-cost-requester-{index}") for index in range(3)]
+    issuer = create_user("inbox-cost-issuer", audience="member")
+    viewer = create_user("inbox-cost-assignee", audience="member")
+    requesters = [create_user(f"inbox-cost-requester-{index}", audience="member") for index in range(3)]
     subjects = [vault_for(issuer, name=f"Reference {index}") for index in range(3)]
     write_relationships([
         RelationshipTuple(resource=to_object_ref(subject), relation="viewer", subject=to_subject_ref(person))
         for subject in subjects for person in (viewer, *requesters)
-    ])
-    write_relationships([
-        RelationshipTuple(resource=to_object_ref(person), relation="directory_reader", subject=to_subject_ref(viewer))
-        for person in requesters
     ])
     schema = addon_schema(decision_schema.schemas, "console")
     counts = {name: [] for name in ("list", "groups", "record")}
@@ -91,7 +87,7 @@ def test_inbox_list_group_count_and_record_queries_do_not_scale_per_row(db, tmp_
             if name == "list":
                 rows = result["decisions"]
                 assert len(rows) == size
-                assert all("act" in row["permissions"] and row["is_open"] for row in rows)
+                assert all("write" in row["permissions"] and row["is_open"] for row in rows)
                 assert {row["concerns_label"] for row in rows} == {
                     str(subject) for subject in subjects[: min(size, 3)]
                 }
@@ -103,7 +99,7 @@ def test_inbox_list_group_count_and_record_queries_do_not_scale_per_row(db, tmp_
                 assert sum(row["aggregate"]["count"] for row in result["decisions_groups"]) == size
             else:
                 assert result["decisions_by_pk"]["id"] == str(decision.sqid)
-                assert "act" in result["decisions_by_pk"]["permissions"]
+                assert "write" in result["decisions_by_pk"]["permissions"]
             counts[name].append(len(captured))
             sql = [item["sql"] for item in captured]
             (tmp_path / f"{name}-{size}.json").write_text(json.dumps(sql, indent=2))
@@ -127,7 +123,7 @@ def test_inbox_list_group_count_and_record_queries_do_not_scale_per_row(db, tmp_
 
 
 def test_inbox_user_relations_embed_names_and_withhold_restricted_fields(inbox):
-    """Embedded people show their name to every reader; their restricted fields follow IAM's gates."""
+    """Embedded unreadable people retain only their reference identity."""
     requester, reviewer, _outsider, _subject, decision = inbox
     issuer = requester
     decision.decide(actor=reviewer, revision=decision.revision, chosen=["accept"])
@@ -141,15 +137,10 @@ def test_inbox_user_relations_embed_names_and_withhold_restricted_fields(inbox):
     expected = {
         "id": str(decision.sqid),
         "requester": {"display_name": requester.username, "username": requester.username},
-        "answered_by": {"display_name": reviewer.username, "username": None},
+        "answered_by": {"display_name": f"iam.User {reviewer.sqid}", "username": None},
     }
-    assert reviewer.with_actor(issuer).has_access("read")
+    assert not reviewer.with_actor(issuer).has_access("read")
     assert not reviewer.with_actor(issuer).has_access("read__username")
-    assert result_data(execute_schema(schema, document, {"id": str(decision.sqid)}, user=issuer)) == {
-        "decisions": [expected], "decisions_by_pk": expected,
-    }
-    write_relationships([RelationshipTuple(to_object_ref(reviewer), "directory_reader", to_subject_ref(issuer))])
-    expected["answered_by"] = {"display_name": reviewer.username, "username": reviewer.username}
     assert result_data(execute_schema(schema, document, {"id": str(decision.sqid)}, user=issuer)) == {
         "decisions": [expected], "decisions_by_pk": expected,
     }

@@ -540,12 +540,11 @@ class PageManager[PageT: Page](_PageManagerBase[PageT]):
         when the source says it was written, and the insert keeps it
         (``TimestampMixin.stamp_created_at``); a page made without one stamps
         its insert. The preflight evaluates the schema's
-        ``create = vault->write`` with the relations the new row would carry, so only actors who can write
-        the vault may add pages to it. Without an actor, inside a system
+        create gate using the candidate model's home and lineage. Without an actor, inside a system
         context (an import), the page is system work: no preflight, and no
         author. A parent from another vault is
         refused — the vault is the permission boundary, and a foreign
-        parent would extend ``parent->read``/``parent->write`` across it.
+        parent would extend lineage access across it.
         """
 
         if "copied_from" in fields or "copied_from_id" in fields:
@@ -621,20 +620,6 @@ class PageManager[PageT: Page](_PageManagerBase[PageT]):
         actor = current_actor()
         if actor is None and not is_sudo():
             raise MissingActorError("Creating a knowledge page requires an actor.")
-        relationships = {"vault": (to_subject_ref(vault),)}
-        if parent is not None:
-            relationships["parent"] = (to_subject_ref(parent),)
-        resource_type = model_resource_type(self.model)
-        if actor is not None and (
-            resource_type is None
-            or not check_new(
-                subject=to_subject_ref(actor),
-                action="create",
-                resource_type=resource_type,
-                relationships=relationships,
-            ).allowed
-        ):
-            raise PermissionDenied(f"Denied: {actor} cannot create {resource_type or 'knowledge/page'}")
         kind = fields.pop("kind", self.model.PageKind.NOTE)
         page_model: type[Page] = self.model
         if kind != self.model.PageKind.FOLDER:
@@ -644,9 +629,11 @@ class PageManager[PageT: Page](_PageManagerBase[PageT]):
             fields["kind"] = kind
         if copied_from is not None:
             fields["copied_from"] = copied_from
-        # The create preflight above authorizes this instance. Carry that verdict
-        # through native constraint validation as well as persistence.
-        page = page_model(vault=vault, **fields).stamp_created_at(created_at).sudo(reason="knowledge.page.create")
+        page = page_model(vault=vault, **fields).stamp_created_at(created_at)
+        if actor is not None:
+            page.require_access("create", actor)
+        # Carry the model-owned admission through constraint validation and persistence.
+        page = page.sudo(reason="knowledge.page.create")
         page.full_clean()
         try:
             # A concurrent insert decides the title race. Its savepoint keeps the

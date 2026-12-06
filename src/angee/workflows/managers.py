@@ -94,7 +94,6 @@ _held_runs: ContextVar[dict[int, dict[int, str]] | None] = ContextVar("workflows
 _BLOCK_ACTION: TypeAdapter[NodeKey] = TypeAdapter(NodeKey)
 
 
-
 @dataclass(frozen=True)
 class DraftSave:
     """A conditional draft save and its complete validation diagnostics."""
@@ -920,7 +919,7 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
             if parent_step is not None:
                 if parent is None:
                     raise ValidationError("The parent run no longer exists.")
-                parent.require_access("write", actor)
+                parent.require_access("comment", actor)
                 if request_key is None:
                     request_key = f"child:{parent_step.sqid}:{parent_step.page_index}"
             workflow.refresh_from_db()

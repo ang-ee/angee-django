@@ -108,9 +108,9 @@ def test_creator_delete_waits_for_claim_and_preserves_the_running_turn(session: 
     creator = get_user_model().objects.create_user(username="claim-delete-session-user")
     creator_id = creator.pk
     admin = create_platform_admin("claim-delete-admin")
-    agent.grant_record_access("caller", creator)
+    agent.grant_record_access("commenter", creator)
     with actor_context(creator):
-        callable_agent = Agent.objects.with_action("call").get(pk=agent.pk)
+        callable_agent = Agent.objects.with_action("comment").get(pk=agent.pk)
         assert not callable_agent.has_access("write")
         conversation = AgentSession.objects.start(callable_agent, user=creator, context={})
         queued = conversation.post("Claim while creator deletion waits")

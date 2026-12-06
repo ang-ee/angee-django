@@ -15,10 +15,10 @@ from rebac import system_context
 from rebac.roles import grant as grant_role
 
 
-def create_user(username: str) -> Any:
+def create_user(username: str, *, audience: str = "guest") -> Any:
     """Create one plain test user whose password is its username."""
 
-    return get_user_model().objects.create_user(username=username, password=username)
+    return get_user_model().objects.create_user(username=username, password=username, audience=audience)
 
 
 def create_platform_admin(username: str, **fields: Any) -> Any:

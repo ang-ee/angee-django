@@ -8,7 +8,7 @@ from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.test import TransactionTestCase
-from rebac import RelationshipTuple, actor_context, system_context, to_object_ref, to_subject_ref, write_relationships
+from rebac import actor_context, system_context, to_subject_ref
 from rebac.roles import grant as grant_role
 
 from angee.base.models.identity import public_id_of
@@ -37,11 +37,11 @@ class PartyWorkflowTests(TransactionTestCase):
         """Create independent run actor and reviewer, intercepting transport only."""
         self.sent = self.enterContext(capture_task_sends())
         call_command("rebac", "sync", verbosity=0)
-        with system_context(reason="party review participants"):
+        with system_context(reason="fixtures.load"):
             self.admin = get_user_model().objects.create_user(username="party-review-admin", audience="member")
             grant_role(actor=self.admin, role="angee/role:admin")
-            self.reviewer = get_user_model().objects.create_user(username="party-reviewer")
-            self.other = get_user_model().objects.create_user(username="party-other")
+            self.reviewer = get_user_model().objects.create_user(username="party-reviewer", audience="member")
+            self.other = get_user_model().objects.create_user(username="party-other", audience="member")
         self.identity = load_workflow("angee.workflows_parties.parties_identity_review", actor=self.admin)
         self.dedupe = load_workflow("angee.workflows_parties.parties_dedupe", actor=self.admin)
 
@@ -86,7 +86,7 @@ class PartyWorkflowTests(TransactionTestCase):
     def test_identity_name_address_and_handle_apply_as_resolver(self):
         party = self.party()
         with actor_context(self.reviewer):
-            handle = Handle.objects.create(platform="email", value="reviewed@example.test")
+            handle = Handle.objects.create(platform="email", value="reviewed@example.test", party=party)
             link = party.with_actor(self.reviewer).statements.set(
                 aspect="handle", handle=handle, values={}, confidence=0.4
             )
@@ -169,7 +169,7 @@ class PartyWorkflowTests(TransactionTestCase):
     def test_non_admin_self_service_uses_existing_standing_access(self):
         party = self.party()
         with actor_context(self.admin):
-            self.identity.grant_record_access("starter", self.reviewer)
+            self.identity.grant_record_access("commenter", self.reviewer)
         run = self.run_identity(party, actor=self.reviewer, assignee="")
         self.answer(run)
         self.assertEqual((run.status, run.outcome), ("succeeded", "applied"))
@@ -177,25 +177,22 @@ class PartyWorkflowTests(TransactionTestCase):
     def test_asking_actor_requires_its_own_write_permission(self):
         party = self.party()
         with actor_context(self.admin):
-            self.identity.grant_record_access("starter", self.other)
-            party.grant_record_access("reader", self.other)
-            write_relationships(
-                [RelationshipTuple(to_object_ref(self.reviewer), "directory_reader", to_subject_ref(self.other))]
-            )
+            self.identity.grant_record_access("commenter", self.other)
+            party.grant_record_access("viewer", self.other)
         run = self.run_identity(party, actor=self.other)
         self.answer(run)
         self.assertEqual(run.status, "failed")
         self.assertEqual(Party.system_queryset().get(pk=party.pk).display_name, party.display_name)
         self.assertIn("PermissionDenied", StepAttempt.system_queryset().filter(step_run__run=run).last().stacktrace)
 
-    def test_unreadable_current_evidence_is_not_disclosed_to_assignee(self):
+    def test_party_reader_reads_addresses_created_by_another_user(self):
         party = self.party()
-        # An address another writer of the party added: its creator reads it, the reviewing owner does not.
-        with system_context(reason="party review unreadable address"):
+        # Addresses inherit their party, independently of their creator.
+        with system_context(reason="fixtures.load"):
             Address.objects.create(party=party, street="Private address", created_by=self.other)
         run = self.run_identity(party)
-        self.assertEqual(run.status, "failed")
-        self.assertFalse(self.decisions(run))
+        self.assertEqual(run.status, "waiting")
+        self.assertTrue(self.decisions(run))
 
     def answerer_workflow(self, party):
         """Opt into human application while the initiator retains only standing reads."""
@@ -204,24 +201,22 @@ class PartyWorkflowTests(TransactionTestCase):
             "results": [{"from": "identity", "when": ["applied", "unchanged", "rejected", "escalated"]}],
         }, key="answerer_identity", actor=self.admin)
         with actor_context(self.admin):
-            workflow.grant_record_access("starter", self.other)
-            party.grant_record_access("reader", self.other)
-            write_relationships([
-                RelationshipTuple(to_object_ref(self.reviewer), "directory_reader", to_subject_ref(self.other)),
-            ])
+            workflow.grant_record_access("commenter", self.other)
+            party.grant_record_access("viewer", self.other)
         return workflow
 
-    def test_answerer_changes_use_human_authority_and_preserve_private_evidence(self):
+    def test_answerer_changes_use_human_authority_and_inherit_party_reads(self):
         party = self.party()
         workflow = self.answerer_workflow(party)
         with actor_context(self.reviewer):
-            handle = Handle.objects.create(platform="email", value="human-reviewed@example.test")
-            handle.grant_record_access("reader", self.other)
+            handle = Handle.objects.create(platform="email", value="human-reviewed@example.test", party=party)
             link = party.with_actor(self.reviewer).statements.set(
-                aspect="handle", handle=handle, values={}, confidence=0.4,
+                aspect="handle", handle=handle, values={}, confidence=1.0,
             )
         self.assertFalse(party.with_actor(self.other).has_access("write"))
         self.assertFalse(handle.with_actor(self.other).has_access("write"))
+        self.assertTrue(handle.with_actor(self.other).has_access("read"))
+        self.assertTrue(party.statements.for_reader(self.other).filter(pk=link.pk).exists())
         run = self.run_identity(party, workflow=workflow, actor=self.other, proposed={
             "name": "Human reviewed name",
             "address": {"street": "31 Private Lane", "city": "Example"},
@@ -233,7 +228,7 @@ class PartyWorkflowTests(TransactionTestCase):
         address = Address.system_queryset().get(party=party)
         self.assertEqual((party.display_name, party.updated_by_id), ("Human reviewed name", self.reviewer.pk))
         self.assertEqual(address.created_by_id, self.reviewer.pk)
-        with system_context(reason="test identity application attribution"):
+        with system_context(reason="fixtures.load"):
             version = party.history.select_related("changeset").order_by("history_id").last()
             self.assertEqual(version.changeset.actor_ref, str(to_subject_ref(self.reviewer)))
         self.assertTrue(Party.statements.with_actor(self.reviewer).filter(
@@ -241,8 +236,8 @@ class PartyWorkflowTests(TransactionTestCase):
         ).exists())
         self.assertFalse(party.with_actor(self.other).has_access("write"))
         self.assertFalse(handle.with_actor(self.other).has_access("write"))
-        self.assertFalse(address.with_actor(self.other).has_access("read"))
-        self.assertFalse(apps.get_model("workflows", "StepRecord").system_queryset().filter(
+        self.assertTrue(address.with_actor(self.other).has_access("read"))
+        self.assertTrue(apps.get_model("workflows", "StepRecord").system_queryset().filter(
             run=run, content_type=ContentType.objects.get_for_model(Address), object_id=address.pk,
         ).exists())
 
@@ -250,7 +245,7 @@ class PartyWorkflowTests(TransactionTestCase):
         party = self.party()
         workflow = self.answerer_workflow(party)
         with actor_context(self.admin):
-            party.grant_record_access("reader", self.reviewer)
+            party.grant_record_access("viewer", self.reviewer)
         run = self.run_identity(party, workflow=workflow, proposed={
             "name": "Revoked edit", "address": {"street": "Must not be created"},
         })
@@ -268,13 +263,13 @@ class PartyWorkflowTests(TransactionTestCase):
         self.assertFalse(Address.system_queryset().filter(party=party).exists())
         self.assertIn("PermissionDenied", StepAttempt.system_queryset().filter(step_run__run=run).last().stacktrace)
 
-    def test_answerer_hash_detects_a_concurrent_private_identity_change(self):
+    def test_answerer_hash_detects_a_concurrent_identity_change(self):
         party = self.party()
         workflow = self.answerer_workflow(party)
         run = self.run_identity(party, workflow=workflow, actor=self.other)
         with actor_context(self.admin):
             hidden = Address.objects.create(party=party, street="Private concurrent address")
-        self.assertFalse(hidden.with_actor(self.reviewer).has_access("read"))
+        self.assertTrue(hidden.with_actor(self.reviewer).has_access("read"))
         self.answer(run)
         self.assertEqual(run.status, "failed")
         self.assertEqual(Party.system_queryset().get(pk=party.pk).display_name, "Original name")
@@ -283,7 +278,7 @@ class PartyWorkflowTests(TransactionTestCase):
     def test_answerer_nonmutating_choices_need_no_party_write(self):
         party = self.party(owner=self.admin)
         workflow = self.answerer_workflow(party)
-        party.with_actor(self.admin).grant_record_access("reader", self.reviewer)
+        party.with_actor(self.admin).grant_record_access("viewer", self.reviewer)
         for choice, outcome in (("keep", "unchanged"), ("reject", "rejected"), ("escalate", "escalated")):
             with self.subTest(choice=choice):
                 run = self.run_identity(party, workflow=workflow, actor=self.other)
@@ -312,7 +307,7 @@ class PartyWorkflowTests(TransactionTestCase):
             ledger.load_xref(f"angee.workflows_parties.{key}", model=Handle, actor=self.admin, allow_non_dev=True)
         self.assertEqual(sample.display_name, "Directory sample")
         with actor_context(self.admin):
-            with system_context(reason="test same-as rule"):
+            with system_context(reason="fixtures.load"):
                 Party.objects.reconcile_same_as()
             candidates = Party.objects.same_as_pairs()
         self.assertEqual([(pair.left.pk, pair.right.pk) for pair in candidates], [(left.pk, right.pk)])
@@ -323,7 +318,7 @@ class PartyWorkflowTests(TransactionTestCase):
         with actor_context(self.reviewer):
             Handle.objects.create(platform="email", value=f"{prefix}.pair@gmail.com", party=left)
             Handle.objects.create(platform="email", value=f"{prefix}pair@gmail.com", party=right)
-        with system_context(reason="test same-as rule"):
+        with system_context(reason="fixtures.load"):
             Party.objects.reconcile_same_as()
         return left, right
 
@@ -371,23 +366,21 @@ class PartyWorkflowTests(TransactionTestCase):
     def test_empty_and_non_admin_scoped_same_as_scans(self):
         self.same_as_pair("hidden")
         with actor_context(self.admin):
-            self.dedupe.grant_record_access("starter", self.other)
+            self.dedupe.grant_record_access("commenter", self.other)
         run = start_run(self.dedupe, actor=self.other, input={"assignee": public_id_of(self.other)})
         run_until(run)
         self.assertEqual((run.status, run.outcome, run.output), ("succeeded", "done", []))
         self.assertFalse(self.decisions(run))
 
-    def test_same_as_evidence_requires_assignee_read_on_the_supporting_handles(self):
+    def test_same_as_handle_evidence_inherits_party_read_regardless_of_creator(self):
         left, right = self.same_as_pair("private")
-        with system_context(reason="a separate owner controls the shared handle evidence"):
+        with system_context(reason="fixtures.load"):
             Handle.objects.filter(party__in=(left, right)).update(created_by=self.other)
         run = start_run(self.dedupe, actor=self.admin, input={"assignee": public_id_of(self.reviewer)})
         run_until(run)
-        self.assertEqual((run.status, run.outcome), ("failed", "error"))
-        self.assertFalse(self.decisions(run))
-        attempt = StepAttempt.system_queryset().filter(step_run__run=run, result="failed").get()
-        self.assertIn("declared permission", attempt.error)
-        self.assertEqual(Party.objects.with_actor(self.reviewer).same_as_pairs(), [])
+        self.assertEqual(run.status, "waiting")
+        self.assertTrue(self.decisions(run))
+        self.assertTrue(Party.objects.with_actor(self.reviewer).same_as_pairs())
 
     def test_same_as_merge_replay_is_idempotent_and_a_different_merge_stays_intact(self):
         for prefix, same_target in (("repeat", True), ("changed", False)):

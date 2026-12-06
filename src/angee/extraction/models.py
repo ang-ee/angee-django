@@ -68,7 +68,7 @@ class ExtractionLineage(RetainedEvidence, AngeeModel, concrete=True):
         null=True, blank=True, default=None, db_default=None, editable=False,
     )
     root = GenericForeignKey("root_content_type", "root_object_id")
-    """Dormant canonical binding; populate with ``rebac.generic_target(record).lookups(Model, "root")``."""
+    """Canonical source home or message root, copied by the retention owner."""
 
     identity = models.CharField(max_length=64, unique=True, editable=False)
     head = models.ForeignKey("extraction.Extraction", null=True, on_delete=models.PROTECT, related_name="+")
@@ -86,7 +86,6 @@ class ExtractionLineage(RetainedEvidence, AngeeModel, concrete=True):
         self.head = extraction
 
 
-
 class Extraction(RetainedEvidence, AuditMixin, AngeeDataModel, concrete=True):
     """One immutable schema candidate and the evidence supporting its facts."""
 
@@ -98,7 +97,7 @@ class Extraction(RetainedEvidence, AuditMixin, AngeeDataModel, concrete=True):
         null=True, blank=True, default=None, db_default=None, editable=False,
     )
     root = GenericForeignKey("root_content_type", "root_object_id")
-    """Dormant canonical binding; populate with ``rebac.generic_target(record).lookups(Model, "root")``."""
+    """Canonical source home or message root, copied by the retention owner."""
 
     system_written = ('create', 'update', 'delete')
     system_write_reasons = (
@@ -510,7 +509,6 @@ class Extraction(RetainedEvidence, AuditMixin, AngeeDataModel, concrete=True):
         return FactAuthority.SOURCE if self.claims.get(pointer) else FactAuthority.UNVERIFIED
 
 
-
 class ExtractionSource(DerivedFrom, concrete=True):
     """One derived-from source with retained position, digest and REBAC links."""
 
@@ -522,7 +520,7 @@ class ExtractionSource(DerivedFrom, concrete=True):
         null=True, blank=True, default=None, db_default=None, editable=False,
     )
     root = GenericForeignKey("root_content_type", "root_object_id")
-    """Dormant canonical binding; populate with ``rebac.generic_target(record).lookups(Model, "root")``."""
+    """Canonical source home or message root, copied by the retention owner."""
 
     record_ref_name = "record"
 
@@ -573,7 +571,6 @@ class ExtractionSource(DerivedFrom, concrete=True):
         )
 
 
-
 class ExtractionPage(RetainedEvidence, AngeeDataModel, concrete=True):
     """One ordered page's recognized content and safe provider metadata."""
 
@@ -585,7 +582,7 @@ class ExtractionPage(RetainedEvidence, AngeeDataModel, concrete=True):
         null=True, blank=True, default=None, db_default=None, editable=False,
     )
     root = GenericForeignKey("root_content_type", "root_object_id")
-    """Dormant canonical binding; populate with ``rebac.generic_target(record).lookups(Model, "root")``."""
+    """Canonical source home or message root, copied by the retention owner."""
 
     system_written = ('create', 'update', 'delete')
     system_write_reasons = Extraction.system_write_reasons
@@ -616,7 +613,6 @@ class ExtractionPage(RetainedEvidence, AngeeDataModel, concrete=True):
         indexes = (models.Index(fields=("root_content_type", "root_object_id")),)
 
 
-
 class ExtractionPart(RetainedEvidence, AngeeDataModel, concrete=True):
     """One immutable text or structured carrier supporting a candidate."""
 
@@ -628,7 +624,7 @@ class ExtractionPart(RetainedEvidence, AngeeDataModel, concrete=True):
         null=True, blank=True, default=None, db_default=None, editable=False,
     )
     root = GenericForeignKey("root_content_type", "root_object_id")
-    """Dormant canonical binding; populate with ``rebac.generic_target(record).lookups(Model, "root")``."""
+    """Canonical source home or message root, copied by the retention owner."""
 
     system_written = ('create', 'update', 'delete')
     system_write_reasons = Extraction.system_write_reasons

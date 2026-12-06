@@ -123,7 +123,7 @@ def test_committed_wake_includes_a_waiter_linked_after_the_answer_signal(review)
     with transaction.atomic():
         answer(decision, people[0])
         assert sent == []
-        with system_context(reason="test waiter linking after decision signal"), WorkflowRun.objects.lock_run(run.pk):
+        with system_context(reason="fixtures.load"), WorkflowRun.objects.lock_run(run.pk):
             rows = StepRun.objects.filter(pk=step.pk)
             assert rows.to_waiting(kind=WaitingKind.DECISION, decision_id=decision.pk) == 1
 
@@ -144,15 +144,15 @@ def test_unconfigured_delivery_rolls_back_a_ready_transition(execution):
     with (
         override_settings(ANGEE_WORKFLOW_SCHEDULER=None),
         pytest.raises(ImproperlyConfigured, match="ANGEE_WORKFLOW_SCHEDULER"),
-        system_context(reason="test unconfigured READY transition"),
+        system_context(reason="fixtures.load"),
         WorkflowRun.objects.lock_run(run.pk),
     ):
-        assert step.wake()
+        assert step.sudo(reason="fixtures.load").wake()
 
     assert StepRun.system_queryset().get(pk=step.pk).status == StepRunStatus.WAITING
     assert sent == []
 
-    with system_context(reason="test configured READY transition"), WorkflowRun.objects.lock_run(run.pk):
-        assert step.wake()
+    with system_context(reason="fixtures.load"), WorkflowRun.objects.lock_run(run.pk):
+        assert step.sudo(reason="fixtures.load").wake()
     assert StepRun.system_queryset().get(pk=step.pk).status == StepRunStatus.READY
     assert sent == [("execute", (step.pk,))]

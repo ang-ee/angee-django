@@ -15,11 +15,11 @@ from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncWebsocketConsumer
 from django.apps import apps
 from django.conf import settings
+from django.core.exceptions import PermissionDenied
 from rebac import evaluator_scope
 from rebac.graphql.strawberry import RebacChannelsConsumerMixin
 
 from angee.agents.acp_server import SessionAgent, V1SessionAgent, V2SessionAgent
-from angee.base.models.identity import instance_from_public_id
 from angee.base.serialization import decode_json
 from angee.iam.permissions import is_authenticated
 
@@ -84,12 +84,11 @@ class _AgentACPConsumer(AsyncWebsocketConsumer):
             if not is_authenticated(user) or not user.is_active:
                 return None
             model = apps.get_model("agents", "Agent")
-            agent = instance_from_public_id(
-                model,
-                self.scope["url_route"]["kwargs"]["agent"],
-                queryset=model.objects.with_actor(user).with_action('comment'),
-            )
-            if agent is None or not agent.runs_in_process:
+            try:
+                agent = model.objects.for_chat_connection(user, self.scope["url_route"]["kwargs"]["agent"])
+            except PermissionDenied:
+                return None
+            if not agent.runs_in_process:
                 return None
             return agent if agent.supports_chat_for(user, reconnecting=True) else None
 

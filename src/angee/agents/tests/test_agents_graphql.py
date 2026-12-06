@@ -222,7 +222,7 @@ def test_agent_reader_membership_is_revoked_when_readiness_or_runtime_changes(
 @pytest.mark.parametrize("relation", ["owner", "editor"])
 def test_only_admin_can_configure_agent_tools(db: None, relation: str) -> None:
     admin = _platform_admin("reader-field-admin")
-    with system_context(reason="reader field authority fixture"):
+    with system_context(reason="fixtures.load"):
         owner = User.objects.create_user(username="reader-field-owner")
         editor = User.objects.create_user(username="reader-field-editor")
         agent = Agent.objects.create(name="Restricted reader", owner=owner, runtime_class="pydantic",
@@ -246,8 +246,10 @@ def test_only_admin_can_configure_agent_tools(db: None, relation: str) -> None:
     id_variables = {"id": str(agent.sqid)}
     allowed = _data(execute_schema(console, flags, id_variables, user=admin))["agents_by_pk"]
     denied = _data(execute_schema(console, flags, id_variables, user=actor))["agents_by_pk"]
-    assert "configure_tools" in allowed["permissions"]
-    assert "write" in denied["permissions"] and "configure_tools" not in denied["permissions"]
+    assert "manage" in allowed["permissions"]
+    assert agent.with_actor(admin).has_access("write__mcp_tools")
+    assert "write" in denied["permissions"]
+    assert not agent.with_actor(actor).has_access("write__mcp_tools")
     assert allowed["native_read_tools_only"] is False
     for enabled in (True, False):
         _data(execute_schema(console, query, {"id": str(agent.sqid), "enabled": not enabled}, user=admin))
@@ -268,10 +270,10 @@ def test_only_admin_can_configure_agent_tools(db: None, relation: str) -> None:
         assert execute_schema(console, select, variables, user=actor).errors
         _data(execute_schema(console, select, variables, user=admin))
         with system_context(reason="tests.agent.tools_configuration"):
-            assert list(getattr(agent, selection).all()) == [value]
+            assert list(getattr(agent, selection).system_context(reason="fixtures.verify")) == [value]
     with system_context(reason="tests.agent.restricted_runtime"):
         agent.runtime_class = "pydantic_restricted"
-        agent.save(update_fields=["runtime_class", "updated_at"])
+        agent.sudo(reason="fixtures.load").save(update_fields=["runtime_class", "updated_at"])
     restricted = _data(execute_schema(console, flags, id_variables, user=admin))["agents_by_pk"]
     assert restricted["native_read_tools_only"] is True
 
@@ -424,10 +426,10 @@ def test_agent_delete_preview_hides_other_users_transcripts_and_confirms(db: Non
 
     owner = User.objects.create_user(username="agt-preview-owner")
     other = User.objects.create_user(username="agt-preview-other")
-    with system_context(reason="test.agents.delete_preview.seed"):
+    with system_context(reason="fixtures.load"):
         agent = Agent.objects.create(name="Assistant", owner=owner, lifecycle="deprovisioned")
         visible_session = AgentSession.objects.create(agent=agent, user=owner, title="Own conversation")
-        visible_session.system_grant_record_access("contributor", owner)
+        visible_session.system_grant_record_access("commenter", owner)
         hidden_session = AgentSession.objects.create(agent=agent, user=other, title="Secret conversation")
         visible_turn = AgentTurn.objects.create(
             session=visible_session,
@@ -513,7 +515,7 @@ def test_agent_delete_preview_reports_hidden_active_turn_blockers(
 
     owner = User.objects.create_user(username="agt-active-preview-owner")
     other = User.objects.create_user(username="agt-active-preview-other")
-    with system_context(reason="test.agents.active_preview.seed"):
+    with system_context(reason="fixtures.load"):
         agent = Agent.objects.create(name="Assistant", owner=owner)
         session = AgentSession.objects.create(agent=agent, user=other, title="Secret conversation")
         turn = AgentTurn.objects.create(session=session, index=1, prompt="Secret prompt", status=status)
@@ -547,7 +549,7 @@ def test_agent_delete_preview_has_constant_query_count_across_sessions(db: None)
     owner = User.objects.create_user(username="agt-preview-budget-owner")
     other = User.objects.create_user(username="agt-preview-budget-session-user")
     agents = []
-    with system_context(reason="test.agents.preview_budget.seed"):
+    with system_context(reason="fixtures.load"):
         for size in (1, 50):
             agent = Agent.objects.create(name=f"Assistant {size}", owner=owner, lifecycle="deprovisioned")
             agents.append(agent)
@@ -577,7 +579,7 @@ def test_graphql_delete_receivers_refuse_after_preview_race(
 
     owner = User.objects.create_user(username="agt-preview-race-owner")
     admin = _platform_admin("agt-preview-race-admin")
-    with system_context(reason="test.agents.preview_race.seed"):
+    with system_context(reason="fixtures.load"):
         agent = Agent.objects.create(name="Assistant", owner=owner, lifecycle="deprovisioned")
         session = AgentSession.objects.create(agent=agent, user=owner)
         turn = AgentTurn.objects.create(session=session, index=1, prompt="Retained", status="running")
@@ -611,7 +613,7 @@ def test_agent_capabilities_have_constant_query_count(db: None) -> None:
 
     owner = User.objects.create_user(username="agt-delete-budget-owner")
     other = User.objects.create_user(username="agt-delete-budget-session-user")
-    with system_context(reason="test.agents.delete_capability.seed"):
+    with system_context(reason="fixtures.load"):
         idle = Agent.objects.create(name="A idle", owner=owner)
         AgentSession.objects.create(agent=idle, user=other)
         active = Agent.objects.create(
@@ -650,7 +652,7 @@ def test_shared_agent_list_projects_iam_labels_and_hides_private_user_fields(db:
     with system_context(reason="test.agents.owner_name.seed"):
         agent = Agent.objects.create(name="Shared agent", owner=owner, runtime_class="pydantic")
         service_user_id = str(agent.user.sqid)
-    write_relationships([RelationshipTuple(to_object_ref(agent), "reader", to_subject_ref(reader))])
+    write_relationships([RelationshipTuple(to_object_ref(agent), "viewer", to_subject_ref(reader))])
 
     query = """
         {
@@ -666,10 +668,10 @@ def test_shared_agent_list_projects_iam_labels_and_hides_private_user_fields(db:
     assert rows["agents"] == [{
         "name": "Shared agent",
         "runtime_class": "PYDANTIC",
-        "owner": {"display_name": "Owen", "username": None, "email": None, "is_active": None},
+        "owner": {"display_name": f"iam.User {owner.sqid}", "username": None, "email": None, "is_active": None},
         "user": {
             "id": service_user_id,
-            "display_name": "Shared agent",
+            "display_name": f"iam.User {service_user_id}",
             "username": None,
             "email": None,
             "is_active": None,
@@ -713,13 +715,13 @@ def test_owner_deletes_agent_with_idle_sessions_from_several_users(db: None) -> 
 
     owner = User.objects.create_user(username="agt-cascade-owner")
     others = [User.objects.create_user(username=f"agt-cascade-user-{index}") for index in range(2)]
-    with system_context(reason="test.agents.cascade.seed"):
+    with system_context(reason="fixtures.load"):
         agent = Agent.objects.create(name="Assistant", owner=owner, lifecycle="deprovisioned")
         sessions = [
             AgentSession.objects.create(agent=agent, user=user, title=f"Private {user.username}")
             for user in (owner, *others)
         ]
-        sessions[0].system_grant_record_access("contributor", owner)
+        sessions[0].system_grant_record_access("commenter", owner)
         turns = [
             AgentTurn.objects.create(session=session, index=index, prompt=f"Private {status}", status=status)
             for session in sessions
@@ -768,7 +770,7 @@ def test_agent_transcript_delete_keeps_owner_authority_throughout(
 
     owner = User.objects.create_user(username="agt-cascade-binding-owner")
     other = User.objects.create_user(username="agt-cascade-binding-session-user")
-    with system_context(reason="test.agents.cascade_binding.seed"):
+    with system_context(reason="fixtures.load"):
         agent = Agent.objects.create(name="Assistant", owner=owner, lifecycle="deprovisioned")
         session = AgentSession.objects.create(agent=agent, user=other)
         turn = AgentTurn.objects.create(session=session, index=1, prompt="Private", status="completed")
@@ -805,11 +807,10 @@ def test_agent_owner_or_admin_deletes_a_session_directly(db: None, actor: str) -
 
     owner = User.objects.create_user(username="agt-direct-session-owner")
     admin = _platform_admin("agt-direct-session-admin")
-    with system_context(reason="test.agents.direct_session_delete.seed"):
+    with system_context(reason="fixtures.load"):
         agent = Agent.objects.create(name="Assistant", owner=owner)
         session = AgentSession.objects.create(agent=agent, user=owner)
-        session.system_grant_record_access("contributor", owner)
-        session.system_grant_record_access("inspector", admin)
+        session.system_grant_record_access("commenter", owner)
         turn = AgentTurn.objects.create(session=session, index=1, prompt="Question", status="completed")
     console = _schema()
     delete_session = "mutation Delete($id: String!) { delete_agent_sessions_by_pk(id: $id) { id } }"
@@ -828,10 +829,10 @@ def test_session_user_without_agent_ownership_cannot_delete_transcripts(db: None
 
     owner = User.objects.create_user(username="agt-session-agent-owner")
     other = User.objects.create_user(username="agt-session-only-user")
-    with system_context(reason="test.agents.session_user_delete.seed"):
+    with system_context(reason="fixtures.load"):
         agent = Agent.objects.create(name="Assistant", owner=owner)
         session = AgentSession.objects.create(agent=agent, user=other)
-        session.system_grant_record_access("contributor", other)
+        session.system_grant_record_access("commenter", other)
         turn = AgentTurn.objects.create(session=session, index=1, prompt="Question", status="completed")
     with actor_context(other):
         for model, pk in ((AgentSession, session.pk), (AgentTurn, turn.pk)):
@@ -859,7 +860,7 @@ def test_agent_delete_refuses_active_turns_in_unreadable_sessions(db: None, stat
 
     owner = User.objects.create_user(username="agt-active-agent-owner")
     other = User.objects.create_user(username="agt-active-agent-session-user")
-    with system_context(reason="test.agents.active_agent_delete.seed"):
+    with system_context(reason="fixtures.load"):
         agent = Agent.objects.create(name="Assistant", owner=owner)
         # Turn execution owns eligibility, even if the session projection is stale.
         session = AgentSession.objects.create(agent=agent, user=other)
@@ -882,7 +883,7 @@ def test_agent_delete_refuses_active_turns_in_unreadable_sessions(db: None, stat
     assert refused.errors[0].extensions == {"code": "BAD_USER_INPUT"}
     assert "Stop all active turns before deleting this agent." in refused.errors[0].message
     assert "An agent turn is still running or awaiting approval; stop it first." in refused.errors[0].message
-    with system_context(reason="test.agents.active_agent_delete.verify_and_stop"):
+    with system_context(reason="fixtures.load"):
         assert Agent.objects.filter(pk=agent.pk).exists()
         assert AgentSession.objects.filter(pk=session.pk).exists()
         assert AgentTurn.objects.filter(pk=turn.pk, status=status).exists()
@@ -901,7 +902,7 @@ def test_agent_delete_refuses_active_turns_in_unreadable_sessions(db: None, stat
         assert not AgentTurn.objects.filter(pk=turn.pk).exists()
 
 
-@pytest.mark.parametrize("relation", ["reader", "editor"])
+@pytest.mark.parametrize("relation", ["viewer", "editor"])
 @pytest.mark.parametrize(
     "operation",
     [
@@ -969,10 +970,9 @@ def test_agent_session_delete_refuses_an_active_turn(db: None, status: str) -> N
 
     owner = User.objects.create_user(username="agt-active-session-owner")
     admin = _platform_admin(f"agt-active-session-admin-{status}")
-    with system_context(reason="test.agents.active_session_delete.seed"):
+    with system_context(reason="fixtures.load"):
         agent = Agent.objects.create(name="Assistant", owner=owner)
         session = AgentSession.objects.create(agent=agent, user=owner, status=status)
-        session.system_grant_record_access("inspector", admin)
         turn = AgentTurn.objects.create(session=session, index=1, prompt="Question", status=status)
     result = execute_schema(
         _schema(),
@@ -998,7 +998,7 @@ def test_agent_queryset_delete_refuses_private_active_turns(
     owner = User.objects.create_user(username="agt-bulk-active-owner")
     other = User.objects.create_user(username="agt-bulk-active-session-user")
     admin = _platform_admin("agt-bulk-active-admin")
-    with system_context(reason="test.agents.bulk_active.seed"):
+    with system_context(reason="fixtures.load"):
         agent = Agent.objects.create(name="Assistant", owner=owner, lifecycle="deprovisioned")
         idle = Agent.objects.create(name="Idle", owner=owner, lifecycle="deprovisioned")
         session = AgentSession.objects.create(agent=agent, user=other)
@@ -1037,7 +1037,7 @@ def test_agent_queryset_delete_requires_deprovisioning(
 
     owner = User.objects.create_user(username="agt-bulk-provisioned-owner")
     admin = _platform_admin("agt-bulk-provisioned-admin")
-    with system_context(reason="test.agents.bulk_provisioned.seed"):
+    with system_context(reason="fixtures.load"):
         agent = Agent.objects.create(name="Assistant", owner=owner, **state)
         session = AgentSession.objects.create(agent=agent, user=owner)
         turn = AgentTurn.objects.create(session=session, index=1, prompt="Retained", status="completed")
@@ -1062,7 +1062,7 @@ def test_transcript_queryset_delete_refuses_active_turns(
     """A system delete beginning below the agent still cannot erase claimed work."""
 
     owner = User.objects.create_user(username="agt-transcript-bulk-owner")
-    with system_context(reason="test.agents.transcript_bulk.seed"):
+    with system_context(reason="fixtures.load"):
         agent = Agent.objects.create(name="Assistant", owner=owner)
         session = AgentSession.objects.create(agent=agent, user=owner)
         turn = AgentTurn.objects.create(session=session, index=1, prompt="Retained", status=status)
@@ -1097,7 +1097,7 @@ def test_user_delete_retains_active_session_and_turn(
     owner = User.objects.create_user(username="agt-user-cascade-agent-owner")
     other = User.objects.create_user(username="agt-user-cascade-session-user")
     admin = _platform_admin("agt-user-cascade-admin")
-    with system_context(reason="test.agents.user_cascade.seed"):
+    with system_context(reason="fixtures.load"):
         agent = Agent.objects.create(name="Assistant", owner=owner, lifecycle="deprovisioned")
         session = AgentSession.objects.create(agent=agent, user=other)
         turn = AgentTurn.objects.create(session=session, index=1, prompt="Retained", status=status)
@@ -1121,14 +1121,14 @@ def test_instance_delete_uses_current_lifecycle_state(db: None, model: type[mode
     """A stale draft agent or pending turn cannot bypass a later lifecycle change."""
 
     owner = User.objects.create_user(username="agt-stale-delete-owner")
-    with system_context(reason="test.agents.stale_delete.seed"):
+    with system_context(reason="fixtures.load"):
         agent = Agent.objects.create(name="Assistant", owner=owner)
         session = AgentSession.objects.create(agent=agent, user=owner)
-        session.system_grant_record_access("contributor", owner)
+        session.system_grant_record_access("commenter", owner)
         turn = AgentTurn.objects.create(session=session, index=1, prompt="Retained")
     with actor_context(owner):
         stale = model.objects.get(pk=agent.pk if model is Agent else turn.pk)
-        with system_context(reason="test.agents.stale_delete.change_state"):
+        with system_context(reason="fixtures.load"):
             if model is Agent:
                 Agent.objects.get(pk=agent.pk).mark_provisioning()
             else:
@@ -1147,7 +1147,7 @@ def test_agent_owner_cannot_delete_session_with_hidden_active_turn(db: None, sta
 
     owner = User.objects.create_user(username="agt-hidden-active-owner")
     other = User.objects.create_user(username="agt-hidden-active-session-user")
-    with system_context(reason="test.agents.hidden_active.seed"):
+    with system_context(reason="fixtures.load"):
         agent = Agent.objects.create(name="Assistant", owner=owner)
         session = AgentSession.objects.create(agent=agent, user=other)
         turn = AgentTurn.objects.create(session=session, index=1, prompt="Private", status=status)
@@ -1167,7 +1167,7 @@ def test_instance_delete_tolerates_a_vanished_row(db: None, model: type[models.M
     """A second deletion of an already collected row does not raise DoesNotExist."""
 
     owner = User.objects.create_user(username="agt-vanished-delete-owner")
-    with system_context(reason="test.agents.vanished_delete"):
+    with system_context(reason="fixtures.load"):
         agent = Agent.objects.create(name="Assistant", owner=owner, lifecycle="deprovisioned")
         session = AgentSession.objects.create(agent=agent, user=owner)
         turn = AgentTurn.objects.create(session=session, index=1, prompt="Retained", status="completed")
@@ -1183,7 +1183,7 @@ def test_fifty_turn_agent_cascade_has_bounded_guard_queries(db: None, delete_pat
     """Guards add constant agent work, two reads per session, and native bypass audits."""
 
     owner = User.objects.create_user(username="agt-delete-query-owner")
-    with system_context(reason="test.agents.delete_queries.seed"):
+    with system_context(reason="fixtures.load"):
         agent = Agent.objects.create(name="Assistant", owner=owner, lifecycle="deprovisioned")
         sessions = [AgentSession.objects.create(agent=agent, user=owner) for _ in range(3)]
         for index in range(50):
@@ -1239,10 +1239,10 @@ def test_agent_delete_after_stop_uses_current_capability(db: None) -> None:
     """A capability projection from before Stop cannot retain an inactive agent."""
 
     owner = User.objects.create_user(username="agt-stale-capability-owner")
-    with system_context(reason="test.agents.stale_capability.seed"):
+    with system_context(reason="fixtures.load"):
         agent = Agent.objects.create(name="Assistant", owner=owner, lifecycle="deprovisioned")
         session = AgentSession.objects.create(agent=agent, user=owner)
-        session.system_grant_record_access("contributor", owner)
+        session.system_grant_record_access("commenter", owner)
         turn = AgentTurn.objects.create(session=session, index=1, prompt="Retained", status="running")
     with actor_context(owner):
         target = Agent.objects.annotate(_has_active_turns=Agent.has_active_turns_expression()).get(pk=agent.pk)
@@ -1262,7 +1262,7 @@ def test_user_delete_leaves_their_agents_ownerless_with_running_work(db: None, l
     owner = User.objects.create_user(username="agt-user-agent-owner")
     other = User.objects.create_user(username="agt-user-agent-session-user")
     admin = _platform_admin("agt-user-agent-admin")
-    with system_context(reason="test.agents.user_agent_owner.seed"):
+    with system_context(reason="fixtures.load"):
         agent = Agent.objects.create(
             name="Assistant", owner=owner, lifecycle=lifecycle, workspace="ws-agent" if lifecycle == "ready" else "",
         )
@@ -1356,7 +1356,7 @@ def test_ready_agent_configuration_projects_held_record_permissions(db: None) ->
     caller = User.objects.create_user(username="agt-config-caller")
     reader = User.objects.create_user(username="agt-config-reader")
     provider = _provider("agt-config-provider")
-    with system_context(reason="tests.agents.configuration"):
+    with system_context(reason="fixtures.load"):
         model = InferenceModel.objects.create(provider=provider, name="Invented configuration model")
         agent = Agent.objects.create(
             name="Configurable assistant", owner=owner, runtime_class="pydantic",
@@ -1364,29 +1364,29 @@ def test_ready_agent_configuration_projects_held_record_permissions(db: None) ->
         )
         write_relationships([
             RelationshipTuple(to_object_ref(agent), role, to_subject_ref(actor))
-            for role, actor in (("editor", editor), ("caller", caller), ("reader", caller), ("reader", reader))
+            for role, actor in (("editor", editor), ("commenter", caller), ("viewer", caller), ("viewer", reader))
         ])
 
     console = _schema()
     variables = {"id": str(agent.sqid)}
     detail = "query Configure($id: String!) { agents_by_pk(id: $id) { lifecycle model_configured permissions } }"
-    owner_access = ["call", "connect", "delete", "provision", "share", "share_call", "transfer", "write"]
-    full_access = sorted([*owner_access, "configure_tools", "instantiate", "share_instantiate"])
+    owner_access = ["comment", "delete", "manage", "read", "share", "write"]
+    full_access = owner_access
     for actor, expected in (
         (admin, full_access),
         (owner, owner_access),
-        (editor, ["share", "write"]),
-        (caller, ["call", "connect"]),
-        (reader, []),
+        (editor, ["comment", "read", "write"]),
+        (caller, ["comment", "read"]),
+        (reader, ["read"]),
     ):
         row = _data(execute_schema(console, detail, variables, user=actor))["agents_by_pk"]
         assert row == {"lifecycle": "READY", "model_configured": False, "permissions": expected}
 
     with actor_context(owner):
         session = AgentSession.objects.start(agent, user=owner, context={"kind": "list"})
-        session.grant_record_access("reader", reader)
+        session.grant_record_access("viewer", reader)
     row = _data(execute_schema(console, detail, variables, user=reader))["agents_by_pk"]
-    assert row["permissions"] == ["connect"]
+    assert row["permissions"] == ["read"]
 
     update = """
         mutation Configure($id: String!, $model: ID!) {
@@ -1411,7 +1411,7 @@ def test_non_admin_instantiates_and_provisions_with_private_inference(settings: 
     admin = _platform_admin("agt-template-config-admin")
     instantiator = User.objects.create_user(username="agt-template-config-instantiator")
     provider = _provider("agt-template-config", backend_class="ollama", base_url="http://localhost:11434")
-    with system_context(reason="tests.agents.template_config"):
+    with system_context(reason="fixtures.load"):
         model = InferenceModel.objects.create(provider=provider, name="template-test-model")
         template = Agent.objects.create(
             name="Private model template",
@@ -1421,7 +1421,7 @@ def test_non_admin_instantiates_and_provisions_with_private_inference(settings: 
             model=model,
             inference_credential=provider.credential,
         )
-        template.system_grant_record_access("instantiator", instantiator)
+        template.system_grant_record_access("commenter", instantiator)
         settings.ANGEE_INFERENCE_APPROVED_DEPLOYMENTS = {"protected_chat": [model.deployment_identity()]}
 
     console = _schema()
@@ -1443,7 +1443,7 @@ def test_non_admin_instantiates_and_provisions_with_private_inference(settings: 
         "lifecycle": "DRAFT",
         "can_chat": False,
         "model_configured": True,
-        "permissions": ["instantiate"],
+        "permissions": ["comment", "read"],
         "model": {"id": str(model.sqid), "display_name": f"agents.InferenceModel {model.sqid}", "provider": None},
         "inference_credential": {"id": str(provider.credential.sqid)},
         "workspace_template": None,
@@ -1503,7 +1503,7 @@ def test_inference_models_query_accepts_provider_sqid_filter(db: None) -> None:
     admin = _platform_admin("agt-model-filter-admin")
     provider_a = _provider("agt-model-filter-a", name="Anthropic")
     provider_b = _provider("agt-model-filter-b", name="Manual")
-    with system_context(reason="test.agents.model_filter.seed"):
+    with system_context(reason="fixtures.load"):
         InferenceModel.objects.create(provider=provider_a, name="claude-sonnet-4-6")
         InferenceModel.objects.create(provider=provider_a, name="claude-opus-4-8")
         InferenceModel.objects.create(provider=provider_b, name="manual-model")
@@ -1536,7 +1536,7 @@ def test_inference_model_groups_aggregate_runs_for_provider_and_capability(
     admin = _platform_admin("agt-model-groups-admin")
     provider_a = _provider("agt-model-groups-a", name="Anthropic")
     provider_b = _provider("agt-model-groups-b", name="Manual")
-    with system_context(reason="test.agents.model_groups.seed"):
+    with system_context(reason="fixtures.load"):
         InferenceModel.objects.create(provider=provider_a, name="claude-sonnet-4-6", model_use="chat")
         InferenceModel.objects.create(provider=provider_a, name="claude-embed-4-6", model_use="embedding")
         InferenceModel.objects.create(provider=provider_b, name="manual-model", model_use="chat")
@@ -1961,7 +1961,7 @@ def test_provision_agent_renders_via_daemon_and_is_admin_gated(db: None, monkeyp
     provider = _provider("agt-render", backend_class="anthropic", name="P")
     vcs = _vcs_bridge("agt-render-tpl", config={"stub_repos": REPOS})
     vcs.discover_repositories()
-    with system_context(reason="test.agents.render.seed"):
+    with system_context(reason="fixtures.load"):
         repository = Repository.objects.get(name="acme/widgets")
         source = Source.objects.create(repository=repository, kind="template", path="templates")
         workspace_template = Template.objects.create(
@@ -2172,7 +2172,7 @@ def test_provision_agent_failure_tears_down_service_then_workspace_and_records_e
     admin = _platform_admin("agt-fail-admin")
     vcs = _vcs_bridge("agt-fail-tpl", config={"stub_repos": REPOS})
     vcs.discover_repositories()
-    with system_context(reason="test.agents.fail.seed"):
+    with system_context(reason="fixtures.load"):
         repository = Repository.objects.get(name="acme/widgets")
         source = Source.objects.create(repository=repository, kind="template", path="templates")
         agent = Agent.objects.create(
@@ -3369,7 +3369,7 @@ def test_provision_agent_refuses_when_inference_credential_has_no_secret(
 
     admin = _platform_admin("agt-nokey-admin")
     provider = _provider("agt-nokey", material={"api_key": ""}, name="P")
-    with system_context(reason="test.agents.nokey.seed"):
+    with system_context(reason="fixtures.load"):
         model = InferenceModel.objects.create(
             provider=provider,
             name="claude-opus-4-8",
@@ -3399,7 +3399,7 @@ def test_agent_inference_credential_override_wins_over_model_chain(db: None) -> 
     owner = User.objects.create_user(username="agt-ov-owner", email="ov@example.com")
     provider = _provider("agt-ov-model", backend_class="anthropic", material={"api_key": ""}, name="P")
     oauth_integration = make_integration("agt-ov-oauth", kind=CredentialKind.OAUTH)
-    with system_context(reason="test.agents.override.seed"):
+    with system_context(reason="fixtures.load"):
         model = InferenceModel.objects.create(
             provider=provider,
             name="claude-opus-4-8",
@@ -3439,7 +3439,7 @@ def test_agent_chat_endpoint_mints_route_token_and_is_admin_gated(db: None, monk
     admin = _platform_admin("agt-chat-admin")
     plain = User.objects.create_user(username="agt-chat-plain", email="chat@example.com")
     provider = _provider("agt-chat-provider", name="P")
-    with system_context(reason="test.agents.chat.seed"):
+    with system_context(reason="fixtures.load"):
         model = InferenceModel.objects.create(
             provider=provider,
             name="anthropic/claude-opus-4-8",
@@ -3546,7 +3546,7 @@ def test_native_chat_bootstrap_reads_only_the_callers_latest_open_session(db: No
     with system_context(reason="test.agents.chat_bootstrap.seed"):
         agent = Agent.objects.create(name="Assistant", runtime_class="pydantic", runtime_status="running")
         write_relationships([
-            RelationshipTuple(to_object_ref(agent), "caller", to_subject_ref(user))
+            RelationshipTuple(to_object_ref(agent), "commenter", to_subject_ref(user))
             for user in (caller, other)
         ])
     with actor_context(caller):
@@ -3643,7 +3643,7 @@ def test_resolve_session_for_view_resolves_the_actors_running_agent(
 
     admin = _platform_admin("agt-session-admin")
     provider = _provider("agt-session-provider", name="P")
-    with system_context(reason="test.agents.session.seed"):
+    with system_context(reason="fixtures.load"):
         model = InferenceModel.objects.create(
             provider=provider,
             name="anthropic/claude-opus-4-8",
@@ -3689,7 +3689,7 @@ def test_resolve_session_for_view_resolves_the_actors_running_agent(
 
 
 def test_chat_roster_projects_only_iam_visible_owner_names(db: None) -> None:
-    """A caller sees an owner's public name without seeing a private login fallback."""
+    """Unreadable owners have neither names nor login fallbacks in the roster."""
 
     caller = User.objects.create_user(username="agt-roster-caller")
     named = User.objects.create_user(username="agt-roster-named", first_name="Rory", last_name="Jones")
@@ -3697,12 +3697,12 @@ def test_chat_roster_projects_only_iam_visible_owner_names(db: None) -> None:
     with system_context(reason="test.agents.roster_owner"):
         for name, owner in (("Named", named), ("Private", unnamed), ("Ownerless", None)):
             agent = Agent.objects.create(name=name, owner=owner, runtime_class="pydantic", runtime_status="running")
-            agent.system_grant_record_access("caller", caller)
+            agent.system_grant_record_access("commenter", caller)
 
-    assert not Agent.objects.with_actor(caller).exists()
+    assert Agent.objects.with_actor(caller).count() == 3
     rows = _data(execute_schema(_schema(), "{ chat_agents { agent_name owner_name } }", user=caller))["chat_agents"]
     assert {row["agent_name"]: row["owner_name"] for row in rows} == {
-        "Named": "Rory Jones",
+        "Named": None,
         "Private": None,
         "Ownerless": None,
     }
@@ -3714,7 +3714,7 @@ def test_chat_surfaces_hide_a_model_handle_the_actor_cannot_read(db: None, setti
     settings.ALLOWED_HOSTS = ["localhost"]
     owner = User.objects.create_user(username="agt-private-model-owner")
     provider = _provider("agt-private-model-provider", backend_class="ollama")
-    with system_context(reason="test.agents.private_model.seed"):
+    with system_context(reason="fixtures.load"):
         model = InferenceModel.objects.create(provider=provider, name="private-runtime-model")
         agent = Agent.objects.create(
             name="Private model", owner=owner, model=model, runtime_class="pydantic", runtime_status="running",
@@ -3778,11 +3778,11 @@ def test_agent_session_reads_and_view_resolution(db: None, capture_tasks: list[A
 
     owner = User.objects.create_user(username="agt-chat-owner")
     reader = User.objects.create_user(username="agt-chat-reader")
-    with system_context(reason="test.agents.chat.seed"):
+    with system_context(reason="fixtures.load"):
         agent = Agent.objects.create(name="Assistant", owner=owner, runtime_class="pydantic", runtime_status="running")
         write_relationships(
             [
-                RelationshipTuple(resource=to_object_ref(agent), relation="reader", subject=to_subject_ref(reader)),
+                RelationshipTuple(resource=to_object_ref(agent), relation="viewer", subject=to_subject_ref(reader)),
             ]
         )
     with actor_context(owner):
@@ -3808,13 +3808,13 @@ def test_agent_session_reads_and_view_resolution(db: None, capture_tasks: list[A
     assert mine == {
         "agent_sessions": [{
             "id": str(session.sqid),
-            "context": None,
+            "context": {},
             "agent": {
-                "permissions": ["call", "connect", "delete", "provision", "share", "share_call", "transfer", "write"],
+                "permissions": ["comment", "delete", "manage", "read", "share", "write"],
             },
         }],
-        "agent_turns": [{"id": str(turn.sqid), "prompt": "Private question", "context": None}],
-        "agent_turns_by_pk": {"id": str(turn.sqid), "prompt": "Private question", "context": None},
+        "agent_turns": [{"id": str(turn.sqid), "prompt": "Private question", "context": {}}],
+        "agent_turns_by_pk": {"id": str(turn.sqid), "prompt": "Private question", "context": {}},
     }
     hidden = _data(execute_schema(console, query, {"id": str(turn.sqid)}, user=reader))
     assert hidden == {"agent_sessions": [], "agent_turns": [], "agent_turns_by_pk": None}
@@ -3826,7 +3826,7 @@ def test_deprovision_in_process_agent_closes_open_sessions(db: None) -> None:
     """In-process teardown closes persisted sessions through their cancellation verb."""
 
     admin = _platform_admin("agt-chat-deprovision")
-    with system_context(reason="test.agents.deprovision_sessions.seed"):
+    with system_context(reason="fixtures.load"):
         agent = Agent.objects.create(
             name="Assistant",
             owner=admin,
@@ -3877,7 +3877,7 @@ def test_container_agent_prompt_projects_view_identity_for_admins(
     plain = User.objects.create_user(username="agt-prompt-plain", email="prompt@example.com")
     with system_context(reason="test.agents.prompt.seed"):
         agent = Agent.objects.create(name="Prompted", owner=admin, runtime_class="claude_code")
-        agent.system_grant_record_access("caller", plain)
+        agent.system_grant_record_access("commenter", plain)
         server = MCPServer.objects.create(name="Local Notes", url="http://x/mcp/notes/")
     agent_id = _public_id(agent.sqid)
     mutation = """
@@ -3930,7 +3930,7 @@ def test_session_record_resolves_to_its_agent_for_a_session_only_reader(db: None
         )
     with actor_context(owner):
         session = AgentSession.objects.start(agent, user=owner, context={})
-        session.grant_record_access("reader", reader)
+        session.grant_record_access("viewer", reader)
     assert not Agent.objects.with_actor(reader).filter(pk=agent.pk).exists()
     query = """
         query($id: String!) {
@@ -3955,7 +3955,7 @@ def test_session_only_participant_can_preview_view_identity(db: None) -> None:
         server = MCPServer.objects.create(name="Private server label", url="http://example.invalid/mcp/")
     with actor_context(owner):
         session = AgentSession.objects.start(agent, user=owner, context={})
-        session.grant_record_access("reader", participant)
+        session.grant_record_access("viewer", participant)
     mutation = "mutation Prompt($id: ID!, $view: JSON!) { render_agent_prompt(id: $id, view: $view) }"
     variables = {
         "id": _public_id(agent.sqid),
@@ -4080,7 +4080,7 @@ def test_provision_service_inputs_credential_drives_auth_env(db: None) -> None:
     owner = User.objects.create_user(username="agt-svci-owner", email="svci@example.com")
     static_provider = _provider("agt-svc-static", backend_class="anthropic", name="S")
     oauth_provider = _provider("agt-svc-oauth", backend_class="anthropic", kind=CredentialKind.OAUTH, name="O")
-    with system_context(reason="test.agents.provision_inputs.service"):
+    with system_context(reason="fixtures.load"):
         static_model = InferenceModel.objects.create(
             provider=static_provider,
             name="claude-3",
@@ -4112,7 +4112,7 @@ def test_provision_service_inputs_allow_an_unauthenticated_backend(db: None) -> 
 
     owner = User.objects.create_user(username="agt-svc-ollama-agent", email="ollama@example.com")
     provider = _provider("agt-svc-ollama", backend_class="ollama", name="Ollama")
-    with system_context(reason="test.agents.provision_inputs.ollama"):
+    with system_context(reason="fixtures.load"):
         provider.credential = None
         provider.save(update_fields=["credential"])
         model = InferenceModel.objects.create(provider=provider, name="ollama/llama3.2:latest")
@@ -4130,7 +4130,7 @@ def test_provision_service_inputs_opencode_refuses_oauth_credential(db: None) ->
 
     oauth_provider = _provider("agt-oc-oauth", backend_class="anthropic", kind=CredentialKind.OAUTH, name="O")
     owner = oauth_provider.owner
-    with system_context(reason="test.agents.provision_inputs.opencode_oauth"):
+    with system_context(reason="fixtures.load"):
         model = InferenceModel.objects.create(provider=oauth_provider, name="anthropic/claude-opus-4-8")
         agent = Agent.objects.create(name="OpenCode OAuth", owner=owner, model=model, runtime_class="opencode")
         assert agent.inference_credential_ready() is False
@@ -4150,7 +4150,7 @@ def test_provision_service_inputs_opencode_oauth_when_enabled(db: None) -> None:
         name="O",
     )
     owner = oauth_provider.owner
-    with system_context(reason="test.agents.provision_inputs.opencode_oauth_on"):
+    with system_context(reason="fixtures.load"):
         model = InferenceModel.objects.create(provider=oauth_provider, name="anthropic/claude-opus-4-8")
         agent = Agent.objects.create(name="OC OAuth On", owner=owner, model=model, runtime_class="opencode")
         assert agent.inference_credential_ready() is True
@@ -4176,7 +4176,7 @@ def test_provision_service_inputs_opencode_oauth_requires_refresh_token(db: None
         name="O",
     )
     owner = oauth_provider.owner
-    with system_context(reason="test.agents.provision_inputs.opencode_oauth_norefresh"):
+    with system_context(reason="fixtures.load"):
         model = InferenceModel.objects.create(provider=oauth_provider, name="anthropic/claude-opus-4-8")
         agent = Agent.objects.create(name="OC No Refresh", owner=owner, model=model, runtime_class="opencode")
         assert agent.inference_credential_ready() is False
@@ -4194,7 +4194,7 @@ def test_provision_service_inputs_workspace_only_runtime_skips_service_auth(db: 
 
     oauth_provider = _provider("agt-none-oauth", backend_class="anthropic", kind=CredentialKind.OAUTH, name="O")
     owner = oauth_provider.owner
-    with system_context(reason="test.agents.provision_inputs.workspace_only"):
+    with system_context(reason="fixtures.load"):
         model = InferenceModel.objects.create(provider=oauth_provider, name="anthropic/claude-opus-4-8")
         # runtime_class defaults to "none" (workspace-only) — an OAuth credential no service
         # runtime could consume must not strand provisioning.
@@ -4211,7 +4211,7 @@ def test_claude_code_service_inputs_use_provider_model_name(db: None) -> None:
 
     owner = User.objects.create_user(username="agt-cc-model-agent-owner", email="cc-model@example.com")
     provider = _provider("agt-cc-model", backend_class="anthropic", name="Anthropic")
-    with system_context(reason="test.agents.provision_inputs.claude_code_model.seed"):
+    with system_context(reason="fixtures.load"):
         model = InferenceModel.objects.create(
             provider=provider,
             name="anthropic/claude-opus-4-8",
@@ -4233,7 +4233,7 @@ def test_opencode_service_inputs_keep_selected_broker_model(db: None) -> None:
 
     owner = User.objects.create_user(username="agt-oc-model-agent-owner", email="oc-model@example.com")
     provider = _provider("agt-oc-model", backend_class="anthropic", name="Anthropic")
-    with system_context(reason="test.agents.provision_inputs.opencode_model"):
+    with system_context(reason="fixtures.load"):
         model = InferenceModel.objects.create(
             provider=provider,
             name="anthropic/claude-opus-4-8",
@@ -4256,7 +4256,7 @@ def _provisionable_agent(owner: Any, name: str, *, slug: str, **agent_fields: An
     agent_fields.setdefault("runtime_class", "claude_code")
     vcs = _vcs_bridge(slug, config={"stub_repos": REPOS})
     vcs.discover_repositories()
-    with system_context(reason="test.agents.provisionable.seed"):
+    with system_context(reason="fixtures.load"):
         repository = Repository.objects.get(name="acme/widgets")
         source = Source.objects.create(repository=repository, kind="template", path="templates")
         workspace_template = Template.objects.create(
@@ -4275,7 +4275,7 @@ def _seed_agent_and_skills(owner: Any) -> tuple[Any, Any, Any]:
 
     vcs = _vcs_bridge("agt-m2m", config={"stub_repos": REPOS})
     vcs.discover_repositories()
-    with system_context(reason="test.agents.m2m.seed"):
+    with system_context(reason="fixtures.load"):
         repository = Repository.objects.get(name="acme/widgets")
         source = Source.objects.create(repository=repository, kind="skill", path="skills")
         skill_a = Skill.objects.create(source=source, name="Alpha", path="skills/alpha")

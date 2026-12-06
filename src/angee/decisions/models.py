@@ -70,6 +70,8 @@ def _user(actor: Any, *, active: bool = True) -> Any:
 class Decision(OwnerMixin, OptimisticLockMixin, AppendOnlyModel, AngeeDataModel, concrete=True):
     """An immutable question; answering records choices without applying them."""
 
+    rebac_grantable = {"viewer": "share", "commenter": "share", "editor": "share", "manager": "share"}
+
     sqid_prefix = "dcn_"
     kind = models.CharField(max_length=200)
     requester = models.ForeignKey(
@@ -422,7 +424,10 @@ class Decision(OwnerMixin, OptimisticLockMixin, AppendOnlyModel, AngeeDataModel,
             return DecisionRequest(
                 kind=self.kind,
                 records=records,
-                assignees=tuple(self.assignees.order_by("pk")) if assignees is None else tuple(assignees),
+                assignees=(
+                    tuple(self.assignees.system_context(reason="decisions.replacement_request").order_by("pk"))
+                    if assignees is None else tuple(assignees)
+                ),
                 assigned_only=self.assigned_only,
                 requester=self.requester,
                 proposal=DecisionProposal.model_validate(self.proposal),
@@ -503,7 +508,7 @@ class Decision(OwnerMixin, OptimisticLockMixin, AppendOnlyModel, AngeeDataModel,
         record, as asking requires of the question's context, and the stored
         ``answered_for`` and ``answer_evidence`` are rebuilt from the resolved records,
         so no caller-written label is kept. ``note`` is the answerer's own account,
-        stored as ``answer_note``. ``answered_by`` stays the actor, whose ``act``
+        stored as ``answer_note``. ``answered_by`` stays the actor, whose ``write``
         permission still decides.
         """
         answering = _user(actor)
@@ -531,6 +536,8 @@ class Decision(OwnerMixin, OptimisticLockMixin, AppendOnlyModel, AngeeDataModel,
                     row.require_revision(revision)
                 if not row.is_open:
                     raise ValidationError({"revision": "The decision has changed; reload it."})
+                if row.assigned_only and not rows.put_to(answering).filter(pk=row.pk).exists():
+                    raise PermissionDenied("This question is not addressed to an active person who may answer it.")
                 answered_for, answer_evidence = row._resolved_answer_references(represented, cited, answering)
                 try:
                     validated = TypeAdapter(dict[str, dict[str, JsonValue]]).validate_python(
@@ -627,7 +634,7 @@ class Decision(OwnerMixin, OptimisticLockMixin, AppendOnlyModel, AngeeDataModel,
             people = type(self).system_queryset().filter(pk=self.pk).deciders()[self.pk]
             assignees = (person.pk for person in people)
         else:
-            assignees = self.assignees.values_list("pk", flat=True)
+            assignees = self.assignees.system_context(reason="decisions.participants").values_list("pk", flat=True)
         named = {pk for pk in (self.requester_id, *assignees) if pk is not None and pk != answering.pk}
         return (answering, *get_user_model().system_queryset().filter(pk__in=named, is_active=True).order_by("pk"))
 

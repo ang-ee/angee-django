@@ -229,8 +229,8 @@ def test_disabling_skips_pending_occurrences_and_admission_refuses_one_older_tha
     reenabled = Trigger.objects.enable(trigger, actor=actor)
     assert reenabled.next_occurrence_at > timezone.now() and runner.tick()["drained"] == 0
     # A row a racing pass recorded before this enablement is refused, not run.
-    with system_context(reason="test.schedule stale occurrence"):
-        stale = TriggerEvent.system_queryset().create(
+    with system_context(reason="fixtures.load"):
+        stale = TriggerEvent.objects.system_context(reason="fixtures.load").create(
             trigger=trigger, occurs_at=pending.occurs_at - timedelta(minutes=1),
         )
     assert Trigger.objects.drain() == 0
@@ -281,8 +281,8 @@ def test_retention_prunes_settled_occurrences_without_reopening_the_window(sched
     actor, workflow = scheduled
     trigger = hourly(workflow, actor)
     old = timezone.now() - timedelta(days=settings.ANGEE_WORKFLOW_RETENTION_DAYS + 5)
-    rows = TriggerEvent.system_queryset()
-    with system_context(reason="test.schedule retention history"):
+    rows = TriggerEvent.objects.system_context(reason="fixtures.load")
+    with system_context(reason="fixtures.load"):
         skipped = rows.create(trigger=trigger, occurs_at=old, skipped_at=old)
         rejected = rows.create(
             trigger=trigger, occurs_at=old + timedelta(hours=1), evaluated_at=old, rejection="refused",
@@ -315,8 +315,8 @@ def test_trigger_ledger_rows_name_a_record_or_one_occurrence(scheduled):
     actor, workflow = scheduled
     trigger = schedule(workflow, actor, recurrence="FREQ=DAILY", recurrence_start=DAY_ONE)
     record = vault_for(actor, name="Ledger")
-    with system_context(reason="test.schedule ledger"):
-        TriggerEvent.system_queryset().create(trigger=trigger, occurs_at=DAY_ONE)
+    with system_context(reason="fixtures.load"):
+        TriggerEvent.objects.system_context(reason="fixtures.load").create(trigger=trigger, occurs_at=DAY_ONE)
     for fields in (
         {"occurs_at": DAY_ONE},
         {"occurs_at": DAY_ONE + timedelta(days=1), "record": record},
@@ -326,12 +326,13 @@ def test_trigger_ledger_rows_name_a_record_or_one_occurrence(scheduled):
         {},
     ):
         with pytest.raises(IntegrityError), transaction.atomic(), system_context(reason="test.schedule invalid ledger"):
-            TriggerEvent.system_queryset().create(trigger=trigger, **fields)
+            with system_context(reason="fixtures.load"):
+                TriggerEvent.objects.system_context(reason="fixtures.load").create(trigger=trigger, **fields)
 
 
 def test_schedule_triggers_are_authored_and_read_through_the_trigger_resource(scheduled):
     actor, workflow = scheduled
-    editor = create_user("schedule-editor")
+    editor = create_user("schedule-editor", audience="member")
     workflow.with_actor(actor).grant_record_access("editor", editor)
     schema = addon_schema(workflow_schema.schemas, "console")
     created = result_data(execute_schema(schema, """mutation($workflow: ID!, $start: DateTime!) {
@@ -351,7 +352,7 @@ def test_schedule_triggers_are_authored_and_read_through_the_trigger_resource(sc
       insert_trigger_one(object: {workflow: $workflow, source: "schedule", recurrence: "FREQ=WEEKLY"}) { id }
     }""", {"workflow": workflow.sqid}, user=editor)
     assert refused.errors and any("needs its start" in error.message for error in refused.errors)
-    with transaction.atomic(), triggers.system_context(reason="test.record"):
+    with transaction.atomic(), triggers.system_context(reason="fixtures.load"):
         TriggerEvent.objects.record_occurrences(
             trigger, [DAY_ONE, DAY_ONE + timedelta(weeks=1)], supersede_before=DAY_ONE + timedelta(weeks=1),
         )

@@ -6689,6 +6689,7 @@ class RecordLink(
         "integrate.record.resolve_conflict",
         "integrate.link_evidence_move",
         "integrate.stream.bump_generation",
+        "integrate.stream.advance",
         "integrate.stream.cycle",
         "integrate.stream.push",
         "integrate.stream.reconcile",

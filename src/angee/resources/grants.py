@@ -18,7 +18,9 @@ Reference resolution composes the two owners, never re-deriving either:
   ``iam.alice``) — resolves through the resource ledger
   (:func:`angee.resources.widgets.resolve_xref`) to the loaded row, whose own
   REBAC identity (:func:`rebac.to_object_ref` / :func:`rebac.to_subject_ref`)
-  gives the tuple side — so the row owns its resource type, never a fixture
+  gives the tuple side. A grant may explicitly name ``subject_field`` to select
+  a forward foreign key or one-to-one on the loaded subject (for example ``user``
+  on a service-user owner); literals cannot carry this projection. Thus the row owns its resource type, never a fixture
   prefix. On the resource side a grant honors the row's IS-A: an MTI child
   materializes its own tuple and expands to REBAC-registered concrete parents
   that accept the same relation and subject as a stored grant. This reaches
@@ -34,6 +36,7 @@ from collections.abc import Iterable, Mapping
 from itertools import batched
 from typing import TYPE_CHECKING
 
+from django.core.exceptions import FieldDoesNotExist
 from django.db import connection, models
 from rebac import (
     ObjectRef,
@@ -148,6 +151,22 @@ def _resolve_subject(
     """Resolve the grant subject to a subject reference."""
 
     value = row.subject
+    if row.subject_field:
+        if value == "*" or _is_literal_ref(value):
+            raise ResourceLoadError(f"{row.entry.display} grant {row.index}: subject_field requires a row xref")
+        owner = _resolve_row(row, value, ledger_model, addon_aliases)
+        try:
+            field = owner._meta.get_field(row.subject_field)
+        except FieldDoesNotExist as error:
+            raise ResourceLoadError(
+                f"{row.entry.display} grant {row.index}: unknown subject field {row.subject_field!r}"
+            ) from error
+        if not isinstance(field, models.ForeignKey):
+            raise ResourceLoadError(f"{row.entry.display} grant {row.index}: subject_field must be a forward relation")
+        subject = getattr(owner, field.name)
+        if subject is None:
+            raise ResourceLoadError(f"{row.entry.display} grant {row.index}: subject_field is empty")
+        return to_subject_ref(subject)
     if value == "*":
         return anonymous_actor()
     if _is_literal_ref(value):

@@ -141,7 +141,7 @@ def test_skill_source_refresh_materializes_and_prunes(db: None) -> None:
     del db
     vcs = _vcs_bridge("skills", config={"stub_repos": REPOS, "stub_tree": SKILL_TREE, "stub_blobs": SKILL_BLOBS})
     vcs.discover_repositories()
-    with system_context(reason="test"):
+    with system_context(reason="fixtures.load"):
         repository = Repository.objects.get(name="acme/widgets")
         source = Source.objects.create(repository=repository, kind="skill", path="skills")
 
@@ -154,7 +154,7 @@ def test_skill_source_refresh_materializes_and_prunes(db: None) -> None:
     # Drop the search skill from the tree → the next refresh prunes its row. Reload
     # the source so it reads the updated config fresh (the action path loads it anew),
     # rather than the related chain cached on this Python object.
-    with system_context(reason="test"):
+    with system_context(reason="fixtures.load"):
         vcs.config = {"stub_repos": REPOS, "stub_tree": SKILL_TREE[:1], "stub_blobs": SKILL_BLOBS}
         vcs.save(update_fields=["config", "updated_at"])
         source = Source.objects.get(pk=source.pk)
@@ -706,7 +706,7 @@ def test_anthropic_backend_refresh_syncs_native_and_broker_models(
 
 def test_anthropic_model_chat_uses_native_messages_and_strips_broker_prefix(db, inference_http):
     provider = _provider("anthropic-chat", backend_class="anthropic", name="Anthropic", material={"api_key": "api-key"})
-    with system_context(reason="test anthropic chat"):
+    with system_context(reason="fixtures.load"):
         model = InferenceModel.objects.create(provider=provider, name="anthropic/claude-sonnet-4-6")
     response = model.chat(
         [ModelRequest(parts=[SystemPromptPart("Policy"), SystemPromptPart("Be brief."), UserPromptPart("Ping")])],
@@ -738,7 +738,7 @@ def test_anthropic_backend_uses_auth_token_for_oauth_credentials(db, inference_h
         name="Anthropic",
         material={"access_token": "oauth-token"},
     )
-    with system_context(reason="test anthropic oauth chat"):
+    with system_context(reason="fixtures.load"):
         model = InferenceModel.objects.create(provider=provider, name="claude-sonnet-4-6")
     assert model.chat([ModelRequest(parts=[UserPromptPart("Ping")])]).text == "pong"
     requests, clients = inference_http
@@ -921,7 +921,7 @@ def test_ollama_refresh_repairs_alias_uses_and_preserves_curated_defaults(
     """Native discovery repairs fallback candidates without changing preferred deployments."""
 
     provider = _provider("ollama-capabilities", backend_class="ollama", credential=None)
-    with system_context(reason="test.agents.ollama.curated_models"):
+    with system_context(reason="fixtures.load"):
         glm = InferenceModel.objects.create(
             provider=provider, name="glm-ocr:latest", model_use=InferenceModelUse.MULTIMODAL,
             context_window=131072, config={"source": "ollama", "provider_model": "glm-ocr:latest"},
@@ -993,7 +993,7 @@ def test_openai_backend_rejects_oauth_credentials(
         name="OpenAI",
         material={"access_token": "oauth-token"},
     )
-    with system_context(reason="test openai oauth rejection"):
+    with system_context(reason="fixtures.load"):
         model = InferenceModel.objects.create(provider=provider, name="gpt-4.1")
 
     with pytest.raises(ValueError, match="does not support OAuth"):
@@ -1003,7 +1003,7 @@ def test_openai_backend_rejects_oauth_credentials(
 
 def test_openai_model_chat_uses_native_messages_and_strips_broker_prefix(db, inference_http):
     provider = _provider("openai-chat", backend_class="openai", name="OpenAI", material={"api_key": "api-key"})
-    with system_context(reason="test openai chat"):
+    with system_context(reason="fixtures.load"):
         model = InferenceModel.objects.create(provider=provider, name="openai/gpt-4.1")
     response = model.chat(
         [ModelRequest(parts=[SystemPromptPart("Policy"), UserPromptPart("Ping")])],
@@ -1030,7 +1030,7 @@ def test_openai_backend_can_configure_max_completion_tokens(db, inference_http):
         material={"api_key": "api-key"},
         config={"max_tokens_param": "max_completion_tokens"},
     )
-    with system_context(reason="test openai max tokens"):
+    with system_context(reason="fixtures.load"):
         model = InferenceModel.objects.create(provider=provider, name="gpt-4.1")
     assert model.chat([ModelRequest(parts=[UserPromptPart("Ping")])], model_settings={"max_tokens": 8}).text == "pong"
     requests, clients = inference_http
@@ -1230,7 +1230,7 @@ def test_direct_native_request_returns_tool_calls_without_executing_a_loop(db, i
     from pydantic_ai.tools import ToolDefinition
 
     provider = _provider("openai-tools", backend_class="openai", material={"api_key": "api-key"})
-    with system_context(reason="test direct inference tools"):
+    with system_context(reason="fixtures.load"):
         model = InferenceModel.objects.create(provider=provider, name="gpt-4.1")
     result = model.infer(
         messages=[ModelRequest(parts=[UserPromptPart("Look up a value")])],
@@ -1268,7 +1268,7 @@ def test_direct_inference_builds_one_structured_multimodal_envelope(
         backend_class=backend_class,
         material={"api_key": "api-key"},
     )
-    with system_context(reason="test structured multimodal inference"):
+    with system_context(reason="fixtures.load"):
         model = InferenceModel.objects.create(provider=provider, name="gpt-4.1")
 
     output_schema = {
@@ -1488,7 +1488,7 @@ def test_model_approval_distinguishes_malformed_policy_from_denial(settings, pol
 
 def test_model_requires_read_and_exact_approved_deployment(db, settings):
     provider = _provider("approved-ollama", backend_class="ollama")
-    with system_context(reason="test.agents.authorization.seed"):
+    with system_context(reason="fixtures.load"):
         model = InferenceModel.objects.create(provider=provider, name="llama")
         denied_actor = get_user_model().objects.create_user(username="no-model-read")
     identity = model.deployment_identity()
@@ -1505,7 +1505,7 @@ def test_model_requires_read_and_exact_approved_deployment(db, settings):
 def test_usable_models_filter_access_policy_capability_and_order_defaults(db, settings):
     provider = _provider("usable-ollama", backend_class="ollama")
     private = _provider("private-ollama", backend_class="ollama")
-    with system_context(reason="test.agents.usable.seed"):
+    with system_context(reason="fixtures.load"):
         ordinary = InferenceModel.objects.create(provider=provider, name="ordinary")
         default = InferenceModel.objects.create(provider=provider, name="default", is_default=True)
         unapproved = InferenceModel.objects.create(provider=provider, name="unapproved", is_default=True)
@@ -1579,7 +1579,7 @@ def test_ollama_discovers_decision_without_reclassifying_it_as_chat():
 
 def test_model_decision_rechecks_actor_role_and_capability_before_transport(db, settings, monkeypatch):
     provider = _provider("decision-ollama", backend_class="ollama")
-    with system_context(reason="test.agents.decision.seed"):
+    with system_context(reason="fixtures.load"):
         model = InferenceModel.objects.create(provider=provider, name="kev-test", model_use=InferenceModelUse.DECISION)
         stranger = get_user_model().objects.create_user(username="decision-no-read")
     settings.ANGEE_INFERENCE_APPROVED_DEPLOYMENTS = {"classification": [model.deployment_identity()]}

@@ -136,7 +136,10 @@ def test_record_timeline_reads_its_runs_once_for_one_or_five_records(schema, rev
 
 def test_record_timeline_reads_its_questions_contexts_and_labels_in_one_batch(schema):
     """Selecting each listed question's ``context`` and ``concerns_label`` costs the same for one question or three."""
-    issuer, reviewer = create_user("timeline-context-issuer"), create_user("timeline-context-reviewer")
+    issuer, reviewer = (
+        create_user("timeline-context-issuer", audience="member"),
+        create_user("timeline-context-reviewer", audience="member"),
+    )
     record = vault_for(issuer, name="Timeline context")
     write_relationships([RelationshipTuple(to_object_ref(record), "viewer", to_subject_ref(reviewer))])
     document = """query($records:[TimelineRecordInput!]!) {
@@ -180,8 +183,14 @@ def test_deletion_only_enqueues_active_runs_that_modify_the_record(review, regis
     assert run.status == "waiting", [(s.status, s.output) for s in StepRun.system_queryset().filter(run=run)]
     sent.clear()
     type(target).system_queryset().filter(pk=target.pk).delete()
-    cancellations = [payload[0] for name, payload in sent if name == "cancel"]
-    assert cancellations == ([run.pk] if canceled else [])
+    cancellations = [payload for name, payload in sent if name == "cancel"]
+    assert cancellations == ([(run.pk, None)] if canceled else [])
+    run.refresh_from_db()
+    assert run.status == "waiting"
+    for payload in cancellations:
+        replay_cancel(*payload)
+    run.refresh_from_db()
+    assert (run.status == "canceled") is canceled
 
 
 def test_timeline_bounds_inputs_and_calls_the_set_owner_once(schema, review, monkeypatch):
@@ -350,7 +359,7 @@ def test_timeline_projects_run_subject_trigger_records_and_decision(schema, trig
         assert concern in concerns(stored)
         assert concern in concerns(stored.step_runs.get(node_key="entry"))
         assert concern in concerns(stored.step_runs.get(node_key="entry").decision)
-    outsider = create_user("timeline-concern-outsider")
+    outsider = create_user("timeline-concern-outsider", audience="member")
     assert concern in concerns(WorkflowRun.system_queryset().get(pk=run.pk).with_actor(outsider))
 
 

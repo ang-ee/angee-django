@@ -189,7 +189,7 @@ def test_run_until_drives_a_run_bound_to_an_actor_who_cannot_read_it(execution):
     workflow = drivers.load_workflow(document("first", "second"), actor=actor)
     run = drivers.start_run(workflow, actor=actor, input={"value": 3})
 
-    drivers.run_until(run.with_actor(create_user("driver-outsider")))
+    drivers.run_until(run.with_actor(create_user("driver-outsider", audience="member")))
 
     assert (run.status, run.output) == (RunStatus.SUCCEEDED, {"value": 3})
 
@@ -328,7 +328,7 @@ def test_xref_driver_denies_unauthorized_unchanged_replay(execution, workflow_re
     handle = f"{addon.name}.graph"
     workflow = drivers.load_workflow(handle, actor=actor)
     with system_context(reason="create unprivileged workflow resource caller"):
-        other = get_user_model().objects.create_user(username="resource-non-writer")
+        other = get_user_model().objects.create_user(username="resource-non-writer", audience="member")
     if ambient:
         with actor_context(other), pytest.raises(PermissionDenied):
             drivers.load_workflow(handle)
