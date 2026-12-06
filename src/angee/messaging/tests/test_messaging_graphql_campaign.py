@@ -1,7 +1,5 @@
 """Recipient SQL scope, guarded relations, counts, and destructive graph edges."""
 
-from unittest.mock import patch
-
 import pytest
 from django.apps import apps
 from django.contrib.contenttypes.models import ContentType
@@ -40,7 +38,7 @@ def campaign_schema():
     return _schema()
 
 
-def test_message_only_reader_gets_identity_for_private_to_one_relations(
+def test_thread_reader_gets_identity_for_private_to_one_relations(
     db, campaign_schema, tmp_path,
 ):
     viewer, owner = make_user("message-viewer"), make_user("private-owner")
@@ -56,36 +54,37 @@ def test_message_only_reader_gets_identity_for_private_to_one_relations(
         _storage_drive(tmp_path, owner=owner)
         private_file, _created = StorageFile.objects.ingest_bytes(b"Private attachment", filename="private.txt")
         Part.objects.create(message=message, parent=hidden_parent, position=0, file=private_file)
-    grant(message, "reader", viewer)
+    grant(thread, "reader", viewer)
     result = result_data(execute_schema(campaign_schema, """
         query Read($id: String!) {
           messages_by_pk(id: $id) {
             id thread { id } channel { id } parent { id } sender { id }
             recipients { handle { id } }
+            parts { parent { id } file { id } }
           }
-          parts(where: {message: {_eq: $id}}) { parent { id } file { id } }
         }
     """, {"id": message.sqid}, user=viewer))
     assert result["messages_by_pk"] == {
         "id": message.sqid, "thread": {"id": thread.sqid}, "channel": {"id": channel.sqid},
         "parent": {"id": parent.sqid}, "sender": {"id": sender.sqid},
         "recipients": [{"handle": {"id": sender.sqid}}],
+        "parts": [{"parent": {"id": hidden_parent.sqid}, "file": {"id": str(private_file.sqid)}}],
     }
-    assert result["parts"] == [{"parent": {"id": hidden_parent.sqid}, "file": {"id": str(private_file.sqid)}}]
 
 
 def test_fragment_counts_include_only_readable_messages_and_parts(db, campaign_schema):
     viewer = make_user("fragment-viewer")
     with system_context(reason="test.messaging.graphql.fragment"):
         shared = Fragment.objects.upsert(text="Shared content")
-        visible, hidden = Message.objects.create(), Message.objects.create()
+        visible = Message.objects.create(thread=Thread.objects.create())
+        hidden = Message.objects.create(thread=Thread.objects.create())
         for message in (visible, hidden):
             Part.objects.create(message=message, fragment=shared, position=0)
-    grant(visible, "reader", viewer)
+    grant(visible.thread, "reader", viewer)
     result = result_data(execute_schema(campaign_schema, """
-        query { parts { fragment { part_count message_count } } }
+        query { messages { parts { fragment { part_count message_count } } } }
     """, user=viewer))
-    assert result["parts"] == [{"fragment": {"part_count": 1, "message_count": 1}}]
+    assert result["messages"] == [{"parts": [{"fragment": {"part_count": 1, "message_count": 1}}]}]
 
 
 @pytest.mark.parametrize("endpoint", [0, 1])
@@ -128,15 +127,11 @@ def test_inbox_scopes_recipients_in_sql_and_batches_record_pointers(
         thread_notifications { id read_at message { id display_name attachment { record_id model_label } } }
     }"""
     result_data(execute_schema(campaign_schema, query, user=recipient))
-    with patch.object(ChatterDoc, "thread_reader_allowed", autospec=True,
-                      side_effect=ChatterDoc.thread_reader_allowed) as check:
-        # Review handover's warm whole-request budget: 26 at N=1, 5 and 10.
-        with django_assert_max_num_queries(26):
-            data = result_data(execute_schema(campaign_schema, query, user=recipient))
+    with django_assert_max_num_queries(26):
+        data = result_data(execute_schema(campaign_schema, query, user=recipient))
     assert {row["id"] for row in data["thread_notifications"]} == {row.sqid for row in notices}
     assert all(row["read_at"] is None for row in data["thread_notifications"])
     assert all(row["message"]["attachment"]["record_id"] == record.sqid for row in data["thread_notifications"])
-    assert check.call_count == 1
     for actor in (reader, create_platform_admin("inbox-admin")):
         assert result_data(execute_schema(campaign_schema, query, user=actor))["thread_notifications"] == []
     with system_context(reason="test.messaging.graphql.revoke"):
@@ -144,17 +139,11 @@ def test_inbox_scopes_recipients_in_sql_and_batches_record_pointers(
             RelationshipTuple(resource=to_object_ref(record), relation="reader", subject=to_subject_ref(recipient)),
         )
     revoked = result_data(execute_schema(campaign_schema, query, user=recipient))["thread_notifications"]
-    assert {row["id"] for row in revoked} == {row.sqid for row in notices}
-    identities = {row.sqid: row.message_id for row in notices}
-    for row in revoked:
-        message_id = str(Message(pk=identities[row["id"]]).sqid)
-        assert row["message"] == {
-            "id": message_id, "display_name": f"messaging.Message {message_id}", "attachment": None,
-        }
+    assert revoked == []
 
 
 def test_thread_attachment_projects_its_record_only_to_the_record_reader(db, campaign_schema):
-    """A thread reader sees the attachment edge; its record's identity needs the record's own read."""
+    """A notification about a record-rooted message requires that record's read."""
     recipient = make_user("attachment-thread-reader")
     with system_context(reason="test.messaging.graphql.attachment-record"):
         record = ChatterDoc.objects.create(title="Gated record")
@@ -168,12 +157,8 @@ def test_thread_attachment_projects_its_record_only_to_the_record_reader(db, cam
     mutation = """mutation Ack($id: ID!) {
         mark_thread_notification_read(id: $id) { attachment { label record_model record_id } }
     }"""
-    hidden = {"label": attachment.label, "record_model": None, "record_id": None}
-    assert result_data(execute_schema(campaign_schema, query, user=recipient))["thread_notifications"] == [
-        {"attachment": hidden},
-    ]
-    acked = result_data(execute_schema(campaign_schema, mutation, {"id": notice.sqid}, user=recipient))
-    assert acked["mark_thread_notification_read"]["attachment"] == hidden
+    assert result_data(execute_schema(campaign_schema, query, user=recipient))["thread_notifications"] == []
+    assert execute_schema(campaign_schema, mutation, {"id": notice.sqid}, user=recipient).errors
     grant(record, "reader", recipient)
     shown = {"label": attachment.label, "record_model": "chatterdemo.ChatterDoc", "record_id": record.sqid}
     assert result_data(execute_schema(campaign_schema, query, user=recipient))["thread_notifications"] == [
@@ -189,7 +174,7 @@ def test_notification_by_id_and_aggregate_use_recipient_permission(db, campaign_
         thread = Thread.objects.create(owner=owner)
         message = Message.objects.create(thread=thread)
         notice = ThreadNotification.objects.create(thread=thread, message=message, user=recipient)
-    assert notice.with_actor(owner).has_access("read")
+    grant(thread, "reader", recipient)
     query = """query Notice($id: String!) {
         thread_notifications_by_pk(id: $id) { id }
         thread_notifications_aggregate { aggregate { count } }
@@ -206,9 +191,12 @@ def test_notification_acknowledgement_returns_validation_for_foreign_or_missing_
         thread = Thread.objects.create()
         message = Message.objects.create(thread=thread)
         notice = ThreadNotification.objects.create(thread=thread, message=message, user=recipient)
-        vanished = ThreadNotification.objects.create(thread=thread, message=Message.objects.create(), user=recipient)
+        vanished = ThreadNotification.objects.create(
+            thread=thread, message=Message.objects.create(thread=thread), user=recipient,
+        )
         missing_id = vanished.sqid
         vanished.delete()
+    grant(thread, "reader", recipient)
     mutation = """mutation Ack($id: ID!) { mark_thread_notification_read(id: $id) { id read_at } }"""
     for actor, public_id in ((stranger, notice.sqid), (create_platform_admin("ack-admin"), notice.sqid),
                              (recipient, missing_id)):

@@ -1,9 +1,9 @@
 """GraphQL schema for the messaging addon — threads, messages, and the inbox.
 
 Messages arrive through channel sync and the manager-owned ingest path; the
-console browses and moderates them through Hasura resources. Parts,
-recipients and edges expose read-only collections; ingest and relation
-producers retain their writes. Reactions remain nested message projections.
+console browses and moderates them through Hasura resources. Family children
+are nested message/thread projections; ingest and relation producers retain
+their writes. Notifications list the recipient's live readable message roots.
 """
 
 from __future__ import annotations
@@ -775,13 +775,13 @@ class NotificationMessagePointerType:
     sender: RecordHandleType | None = actor_scoped_to_one("sender")
 
     @strawberry.field
-    def attachment(self) -> RecordPointerType:
-        """Return the attachment-owned pointer of the record this notification is about."""
+    def attachment(self) -> RecordPointerType | None:
+        """The record pointer when it names the authorized message root."""
 
-        return RecordPointerType.from_reference(
-            cast(Any, self)._inbox_attachment.record_ref,
-            label=cast(Any, self)._inbox_attachment.label if cast(Any, self)._inbox_record_readable else "",
-        )
+        attachment = cast(Any, self)._inbox_attachment
+        if attachment is None:
+            return None
+        return RecordPointerType.from_reference(attachment.record_ref, label=attachment.label)
 
 
 def _notification_message_pointers(info: strawberry.Info) -> Any:
@@ -804,7 +804,7 @@ class ThreadNotificationType(AngeeNode):
         metadata={ReferenceDisplayRead: True},
     )
     def message(self) -> NotificationMessagePointerType | None:
-        """Project only recipient context authorized by the attached record's read owner."""
+        """Project recipient context authorized by the message's current root."""
 
         return cast(NotificationMessagePointerType | None, cast(Any, self).message_pointer(current_actor()))
 
@@ -1470,7 +1470,7 @@ class MessagingMutation:
         actor = _request_user(info)
         if actor is None:
             raise PermissionDenied("Authentication required.")
-        notification = authorized_permission_target(info, ThreadNotification, id, 'read')
+        notification = authorized_permission_target(info, ThreadNotification, id, "read")
         return cast(ThreadNotificationType, ThreadNotification.objects.mark_read(notification, actor))
 
     @strawberry.mutation
@@ -1770,18 +1770,6 @@ def _message_inbox_queryset(info: strawberry.Info) -> Any:
     return Message.objects.inbox().with_title_text()
 
 
-def _part_inbox_queryset(info: strawberry.Info) -> Any:
-    """Scope the generic ``parts`` resource to inbox messages' parts.
-
-    The same record-chatter exclusion the ``messages`` resource applies, mirrored
-    onto its parts so the structural data view cannot reach chatter content the
-    generic surface deliberately hides.
-    """
-
-    del info
-    return Part.objects.inbox()
-
-
 class _InboxWriteBackend(AngeeHasuraWriteBackend):
     """Write backend that keeps record-attached chatter off the generic mutations.
 
@@ -1793,7 +1781,7 @@ class _InboxWriteBackend(AngeeHasuraWriteBackend):
     a record-attached row, so the generic mutation reports it as not found while the
     inbox rows keep their update/delete surfaces. The ``.inbox()`` verb resolves
     polymorphically on each model's queryset, so one backend serves both; it locates
-    the target under ``read_inbox``, and the row's own write or delete gate decides.
+    the target under ``read``, and the row's own write or delete gate decides.
     """
 
     def write_target_queryset(self) -> Any:
@@ -2004,71 +1992,6 @@ _THREAD_RESOURCE = hasura_model_resource(
 )
 
 
-_PART_RESOURCE = hasura_model_resource(
-    PartType,
-    model=Part,
-    name="parts",
-    filterable=["id", "name", "fragment__text", "message", "parent", "role", "type", "disposition", "fragment"],
-    record_search_fields=("name", "fragment__text"),
-    sortable=["position", "created_at"],
-    aggregatable=["id"],
-    groupable=[
-        "role",
-        "type",
-        "disposition",
-        "message",
-        # Grouping by the shared fragment IS the interconnection view: every
-        # group with more than one row is text deduplicated across messages.
-        "fragment",
-        "fragment__hash",
-    ],
-    insert=False,
-    update=False,
-    delete=False,
-    field_id_decode={
-        "message": public_pk_decoder(Message),
-        "parent": public_pk_decoder(Part),
-        "fragment": public_pk_decoder(Fragment),
-    },
-    get_queryset=_part_inbox_queryset,
-)
-
-# Read-only collections expose canonical model metadata and live interests for
-# authored explorer reads; ingest and relation producers remain the write owners.
-_RECIPIENT_RESOURCE = hasura_model_resource(
-    RecipientType,
-    model=Recipient,
-    name="recipients",
-    filterable=["id", "message", "thread", "handle", "role"],
-    sortable=["created_at"],
-    aggregatable=["id"],
-    insert=False,
-    update=False,
-    delete=False,
-    field_id_decode={
-        "message": public_pk_decoder(Message),
-        "thread": public_pk_decoder(Thread),
-        "handle": public_pk_decoder(Handle),
-    },
-)
-_MESSAGE_EDGE_RESOURCE = hasura_model_resource(
-    MessageEdgeType,
-    model=MessageEdge,
-    name="message_edges",
-    filterable=["id", "src", "dst", "kind", "fragment"],
-    sortable=["created_at"],
-    aggregatable=["id"],
-    insert=False,
-    update=False,
-    delete=False,
-    field_id_decode={
-        "src": public_pk_decoder(Message),
-        "dst": public_pk_decoder(Message),
-        "fragment": public_pk_decoder(Fragment),
-    },
-)
-
-
 def _notification_inbox_queryset(info: strawberry.Info) -> Any:
     """Pin every generated inbox read, including by-pk and aggregates, to its recipient.
 
@@ -2076,9 +1999,7 @@ def _notification_inbox_queryset(info: strawberry.Info) -> Any:
     """
 
     del info
-    return (
-        ThreadNotification.objects.with_action('read').filter(TrashQuerySet.untrashed_q("message__"))
-    )
+    return ThreadNotification.objects.inbox()
 
 
 _NOTIFICATION_INBOX_RESOURCE = hasura_model_resource(
@@ -2099,9 +2020,6 @@ _RESOURCE_TYPES = [
     *_CHANNEL_RESOURCE.types,
     *_MESSAGE_RESOURCE.types,
     *_THREAD_RESOURCE.types,
-    *_PART_RESOURCE.types,
-    *_RECIPIENT_RESOURCE.types,
-    *_MESSAGE_EDGE_RESOURCE.types,
     *_NOTIFICATION_INBOX_RESOURCE.types,
 ]
 
@@ -2113,9 +2031,6 @@ _MESSAGING_SCHEMA_BUCKET = {
         _CHANNEL_RESOURCE.query,
         _MESSAGE_RESOURCE.query,
         _THREAD_RESOURCE.query,
-        _PART_RESOURCE.query,
-        _RECIPIENT_RESOURCE.query,
-        _MESSAGE_EDGE_RESOURCE.query,
         _NOTIFICATION_INBOX_RESOURCE.query,
     ],
     "mutation": [
@@ -2124,7 +2039,6 @@ _MESSAGING_SCHEMA_BUCKET = {
         _CHANNEL_RESOURCE.mutation,
         _MESSAGE_RESOURCE.mutation,
         _THREAD_RESOURCE.mutation,
-        _PART_RESOURCE.mutation,
     ],
     "types": [
         ChannelType,
@@ -2181,7 +2095,6 @@ schemas = {
             changes(Thread, field="threadChanged"),
             changes(ThreadNotification, field="threadNotificationChanged"),
             changes(MessageStar, field="messageStarChanged"),
-            changes(Part, field="partChanged"),
             changes(Recipient, field="recipientChanged"),
             changes(MessageEdge, field="messageEdgeChanged"),
         ],

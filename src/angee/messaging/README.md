@@ -10,9 +10,32 @@ permissions its model declares on `ThreadedModelMixin`: `thread_read_access`
 other people's comments names a narrower `thread_moderate_access`. A record's
 chatter thread has no owner, so the record's creator keeps nothing of it, its
 messages, parts or files after losing the record; the record lends its readers the
-thread through `messaging/thread#chatter_read`. Messaging contributes comments,
+thread through its canonical `Thread.home`. Messaging contributes comments,
 its existing composer, and linked source conversations to the framework Activity
 stream; provenance contributes record history independently through the same owner.
+
+`Thread.home` is fixed at insertion, including an explicit homeless choice. A
+channel-backed conversation defaults to the channel's canonical Integration;
+record chatter supplies its record when creating the thread. Chatter hosts must
+declare a REBAC resource type so the engine can resolve their canonical identity.
+A bridge creates a private source thread with `home=None`, even when it retains a source channel.
+The bridge owns that classification. `Thread.family_root` chooses the record
+home for chatter and the thread itself for homeless or channel conversations,
+preserving direct conversation readers. `ThreadRootMixin` applies that binding
+to messages, parts, reactions, recipients, edges, followers and attachments under
+the shared persistence lock. Source-thread corrections move the message and its
+owned roots together; standalone provider events retain a channel root.
+Folding record chatter moves those roots to the survivor without changing the
+retained threads' homes or physical message identities.
+
+The notification inbox is `ThreadNotificationQuerySet.inbox()`: the recipient's
+own rows filtered by the returned message's current root in the same SQL query.
+Revocation and root moves remove unreadable rows immediately. Notification
+recipient, message and thread identities are immutable. An attachment changes
+only when a retired record is deleted, within the same merged thread group;
+every write validates the message and attachment bindings. Rendering uses that
+same filtered collection. Family children have no top-level GraphQL collection;
+read them through their message or thread.
 
 Source threads and messages remain channel occurrences. A native `same_as` pair
 statement is the identity fact, and applying it folds the newer copy into the

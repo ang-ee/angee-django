@@ -190,22 +190,13 @@ class MessageInbox:
         return rows.with_actor(self.actor).scoped_for_aggregate() if self.actor is not None else rows.none()
 
     def parts_for(self, messages: Any = None) -> Any:
-        """Readable parts of eligible messages, or of a narrower authorized ``messages`` population.
+        """Read parts only through the actor's current message population."""
 
-        ``Part.read_inbox`` derives from the message action the inbox reads, so the
-        part's own actor-scoped read authorizes its live message once and eligibility
-        joins the message without scoping it again. A narrower population (a result
-        set whose canonical-copy and sender rules read the actor's own messages)
-        still carries its own message scope. While the effective policy leaves that
-        implication unproved (an exclusion or override on the part's read, or one on
-        the message or thread reads its arrow reaches), parts keep their generic read
-        inside the separately scoped eligible messages.
-        """
-
-        parts = self.collection("messaging", "Part", action="read")
         if messages is None:
             messages = self.messages
-        return parts.filter(message_id__in=Subquery(messages.order_by().values("pk")))
+        return self.collection("messaging", "Part", action="read").filter(
+            message_id__in=Subquery(messages.order_by().values("pk")),
+        )
 
     def accounts(self) -> Any:
         """Readable accounts projected from eligible messages without full-row deduplication."""

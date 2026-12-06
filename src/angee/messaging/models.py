@@ -23,7 +23,7 @@ The write path lives on the managers.
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Collection, Iterable, Mapping
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from email.utils import getaddresses
@@ -44,9 +44,11 @@ from django.utils import timezone
 from django.views.decorators.debug import sensitive_variables
 from django_compose.models import Composable
 from rebac import (
+    GenericTarget,
     PermissionDenied,
     SubjectRef,
     current_actor,
+    generic_target,
     system_context,
     to_subject_ref,
 )
@@ -63,7 +65,7 @@ from angee.base.models.locks import ImmutableFieldsMixin, OptimisticLockMixin
 from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.refs import RecordRefMixin
-from angee.base.models.rules import lock_binding_targets
+from angee.base.models.rules import PersistenceRulesMixin, lock_binding_targets
 from angee.base.models.trash import TrashMixin
 from angee.base.permissions import require_rebac_queryset, user_subject_ref
 from angee.base.prefetch import prefetched, prefetched_objects
@@ -109,9 +111,13 @@ from angee.messaging.managers import (
     PartUnscopedManager,
     ReactionManager,
     ThreadAttachmentManager,
+    ThreadBindingHistoryUnscopedManager,
+    ThreadBindingManager,
+    ThreadBindingUnscopedManager,
     ThreadFollowerManager,
     ThreadManager,
     ThreadNotificationManager,
+    ThreadUnscopedManager,
     _require_at_most,
     normalize_subject,
 )
@@ -140,7 +146,6 @@ from angee.messaging.resources import MessageResource
 from angee.messaging.source_copies import SourceCopyMixin
 from angee.parties.models import Handle
 from angee.provenance.contrib.angee.history import HistoryMixin, ModelHistory
-from angee.provenance.contrib.angee.managers import AngeeHistoryMergeableUnscopedManager
 from angee.provenance.evidence import EvidenceReference
 from angee.provenance.statements import (
     SourceKind,
@@ -467,7 +472,119 @@ class Thread(
     ``same_as`` evidence folds one channel's copy of a conversation into another's.
     """
 
-    _angee_base = AngeeHistoryMergeableUnscopedManager()
+    _angee_base = ThreadUnscopedManager()
+
+    immutable_fields = ("home_content_type", "home_object_id")
+    binding_fields = ("home_content_type", "home_object_id")
+
+    def __init__(self, *args: Any, **kwargs: Any) -> None:
+        # An explicit NULL is a bridge's homeless choice, including when a source
+        # channel is retained. Rows loaded positionally already have their home.
+        self._explicit_home = bool(args) or any(
+            name in kwargs for name in ("home", "home_content_type", "home_content_type_id", "home_object_id")
+        )
+        super().__init__(*args, **kwargs)
+
+    @classmethod
+    def binding_threads(cls, rows: Iterable[Self], *, using: str | None = None) -> list[models.Model]:
+        """Thread-valued homes share the same deterministic batch lock as roots."""
+
+        targets = []
+        for row in rows:
+            if row.home_content_type_id is None:
+                continue
+            home_model = row.home_content_type.model_class()
+            if home_model is not None and issubclass(home_model, cls):
+                targets.append(cls(pk=row.home_object_id))
+        return targets
+
+    def validate_persistence(
+        self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
+    ) -> None:
+        """Initialize one canonical home; even a homeless thread cannot be rehomed."""
+
+        if previous is None:
+            if not self._explicit_home and self.home_content_type_id is None and self.channel_id is not None:
+                self.home = self.channel
+            if (self.home_content_type_id is None) != (self.home_object_id is None):
+                raise ValidationError({"home": "A home requires both content type and object id."})
+            if self.home_content_type_id is not None:
+                home = self.home
+                if home is None:
+                    raise ValidationError({"home": "The home must exist."})
+                target = generic_target(home, using=self._state.db)
+                self.home_content_type, self.home_object_id = target.content_type, target.object_id
+                integration = apps.get_model("integrate", "Integration")
+                if target.content_type.model_class() is integration and not self.has_channel_home():
+                    raise ValidationError({"home": "An integration home must be a messaging channel."})
+                if isinstance(home, type(self)):
+                    with lock_binding_targets([home], using=self._state.db) as locked:
+                        locked[0].require_root_eligible()
+        super().validate_persistence(previous, fields=fields, reason=reason)
+
+    def has_channel_home(self) -> bool:
+        """A canonical Integration home is a channel only when its child exists."""
+
+        integration = apps.get_model("integrate", "Integration")
+        content_type = ContentType.objects.db_manager(self._state.db).get_for_model(integration)
+        return self.home_content_type_id == content_type.pk and (
+            apps.get_model("messaging", "Channel")._base_manager.using(self._state.db)
+            .filter(pk=self.home_object_id).exists()
+        )
+
+    def require_root_eligible(self) -> None:
+        """Called under the shared binding lock before a row names this thread."""
+
+        if self.home_object_id is not None and not self.has_channel_home():
+            raise ValidationError({"root": "A named thread must be homeless or homed on a channel."})
+
+    def family_root(self) -> GenericTarget:
+        """The record home, or this thread for homeless and channel conversations.
+
+        Binding writers call this on the row returned by ``lock_binding_targets``
+        and hold that lock through persistence.
+        """
+
+        if self.home_object_id is None or self.has_channel_home():
+            return generic_target(self, using=self._state.db)
+        if self.merged_into_id is not None:
+            with lock_binding_targets([type(self)(pk=self.merged_into_id)], using=self._state.db) as locked:
+                return locked[0].family_root()
+        home = self.home
+        if home is None:
+            raise ValidationError({"home": "The thread's home no longer exists."})
+        return generic_target(home, using=self._state.db)
+
+    @classmethod
+    def lock_merge_records(cls, records: Sequence[Self]) -> None:
+        """Fence family inserts on every physical member before a chatter fold."""
+
+        super().lock_merge_records(records)
+        keys = [row.pk for row in records]
+        members = cls._base_manager.redirect_groups(keys)
+        with lock_binding_targets(members, using=records[0]._state.db):
+            pass  # The fold's enclosing transaction holds these locks through retirement.
+
+    def merge_fields(self, merged: Sequence[Self], **options: Any) -> None:
+        """Retained chatter keeps its physical rows and adopts the survivor's root."""
+
+        super().merge_fields(merged, **options)
+        keys = [row.pk for row in merged if row.home_object_id is not None and not row.has_channel_home()]
+        if not keys:
+            return  # Source copies retain their own conversation audiences.
+        members = type(self)._base_manager.redirect_groups(keys)
+        root = self.family_root()
+        with system_context(reason="merge"):
+            for name, path in (
+                ("Message", "thread"), ("Part", "message__thread"),
+                ("Reaction", "message__thread"), ("Recipient", "message__thread"),
+                ("MessageEdge", "src__thread"), ("ThreadFollower", "thread"),
+                ("ThreadAttachment", "thread"),
+            ):
+                model = apps.get_model("messaging", name)
+                model._base_manager.filter(**{f"{path}_id__in": members.values("pk")}).order_by("pk").update(
+                    **root.lookups(model, "root"),
+                )
 
     history = ChatterHistory(inherit=True, excluded_fields=("message_count", "last_message_at"))
 
@@ -524,12 +641,7 @@ class Thread(
         null=True, blank=True, default=None, db_default=None, editable=False,
     )
     home = GenericForeignKey("home_content_type", "home_object_id")
-    """Dormant canonical binding; populate with ``rebac.generic_target(record).lookups(Model, "home")``."""
-
-    # TODO(WP2): attach persistence rule 4 to home_content_type_id/home_object_id.
-    # Home is immutable after initialization; only a frozen cutover may change it.
-    # A dependent naming a thread must lock it and require no home in R1;
-    # R2 admits a channel home, stored as integrate.Integration, as well.
+    """Canonical home fixed at insertion; pass ``home=None`` for a homeless source thread."""
 
     sqid_prefix = "thr_"
     channel = models.ForeignKey(
@@ -682,10 +794,109 @@ class Thread(
 
 
 
-class ThreadAttachment(HistoryMixin, AuditMixin, RecordRefMixin, AngeeDataModel, concrete=True):
+class ThreadBindingMixin(PersistenceRulesMixin):
+    """Resolve the thread rows shared by family and notification batch writers."""
+
+    root_message_field: ClassVar[str | None] = None
+
+    class Meta:
+        abstract = True
+
+    @classmethod
+    def binding_threads(cls, rows: Iterable[Self], *, using: str | None = None) -> list[models.Model]:
+        """Resolve persisted membership before locking a whole batch in key order."""
+
+        if cls.root_message_field is None:
+            keys = {row.thread_id for row in rows if row.thread_id is not None}
+        else:
+            message_ids = {getattr(row, f"{cls.root_message_field}_id") for row in rows}
+            keys = set(
+                apps.get_model("messaging", "Message")._base_manager.using(using)
+                .filter(pk__in=message_ids).values_list("thread_id", flat=True)
+            ) - {None}
+        thread = apps.get_model("messaging", "Thread")
+        return [thread(pk=pk) for pk in sorted(keys)]
+
+
+class ThreadRootMixin(ThreadBindingMixin):
+    """One thread-family root rule, shared by instance, raw and collection writes."""
+
+    binding_fields = ("root_content_type", "root_object_id")
+    binding_move_reasons = ("merge", "messaging.message.correct_source_thread")
+    objects = ThreadBindingManager()
+    _angee_base = ThreadBindingUnscopedManager()
+
+    root_content_type = models.ForeignKey(
+        ContentType, null=True, blank=True, default=None, db_default=None,
+        on_delete=models.PROTECT, related_name="+", editable=False,
+    )
+    root_object_id = models.PositiveBigIntegerField(
+        null=True, blank=True, default=None, db_default=None, editable=False,
+    )
+    root = GenericForeignKey("root_content_type", "root_object_id")
+    """Canonical family root, bound under the thread lock at insertion."""
+
+    class Meta:
+        abstract = True
+
+    def unthreaded_root(self) -> GenericTarget:
+        """A child of a standalone provider event keeps that message's channel root."""
+
+        if self.root_message_field is None:
+            raise ValidationError({"root": "A message-family row requires a persisted thread."})
+        message_model = self._meta.get_field(self.root_message_field).related_model
+        message = message_model(pk=getattr(self, f"{self.root_message_field}_id"))
+        with lock_binding_targets([message], using=self._state.db) as locked:
+            if locked[0].thread_id is not None:
+                raise ValidationError({"root": "The message's thread changed; retry the binding."})
+            return locked[0].unthreaded_root()
+
+    def validate_persistence(
+        self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
+    ) -> None:
+        """Bind creates under the thread lock; refuse forged or silently moved roots."""
+
+        super().validate_persistence(previous, fields=fields, reason=reason)
+        binding_fields = type(self).persistence_fields("binding_fields")
+        if previous is not None and not binding_fields & fields:
+            return
+        threads = type(self).binding_threads([self], using=self._state.db)
+        with lock_binding_targets(threads, using=self._state.db) as locked:
+            if locked:
+                thread = locked[0]
+                # A parent could have moved while the binding writer waited.
+                if {row.pk for row in type(self).binding_threads([self], using=self._state.db)} != {thread.pk}:
+                    raise ValidationError({"root": "The message's thread changed; retry the binding."})
+                target = thread.family_root()
+            else:
+                target = self.unthreaded_root()
+            if previous is None:
+                supplied = (self.root_content_type_id, self.root_object_id)
+                if supplied != (None, None) and supplied != (target.content_type.pk, target.object_id):
+                    raise ValidationError({"root": "The root must be the thread's canonical family root."})
+                self.root_content_type, self.root_object_id = target.content_type, target.object_id
+            elif binding_fields & fields:
+                root = self.root
+                if root is None:
+                    raise ValidationError({"root": "The root must exist."})
+                canonical = generic_target(root, using=self._state.db)
+                if (self.root_content_type_id, self.root_object_id) != (canonical.content_type.pk, canonical.object_id):
+                    raise ValidationError({"root": "The root must use its canonical identity."})
+                parents = binding_fields - {"root_content_type_id", "root_object_id"}
+                if any(getattr(self, name) != getattr(previous, name) for name in parents & fields) and (
+                    self.root_content_type_id, self.root_object_id
+                ) != (target.content_type.pk, target.object_id):
+                    raise ValidationError({"root": "Moving family membership must also bind its current root."})
+                if isinstance(root, apps.get_model("messaging", "Thread")):
+                    with lock_binding_targets([root], using=self._state.db) as named:
+                        named[0].require_root_eligible()
+
+
+class ThreadAttachment(ThreadRootMixin, HistoryMixin, AuditMixin, RecordRefMixin, AngeeDataModel, concrete=True):
     """Polymorphic edge attaching one chatter thread to one model row."""
 
     history = ChatterHistory(inherit=True)
+    _angee_base = ThreadBindingHistoryUnscopedManager()
     binding_fields = ("thread_id", "content_type_id", "object_id", "role")
     binding_move_reasons = ("merge",)
     merge_policy = MergePolicy.MOVE
@@ -709,16 +920,6 @@ class ThreadAttachment(HistoryMixin, AuditMixin, RecordRefMixin, AngeeDataModel,
         """Run messaging's retained-state cleanup for a deleted attachment target."""
 
         cls.objects.teardown_for_target(target)
-
-    root_content_type = models.ForeignKey(
-        ContentType, null=True, blank=True, default=None, db_default=None,
-        on_delete=models.PROTECT, related_name="+", editable=False,
-    )
-    root_object_id = models.PositiveBigIntegerField(
-        null=True, blank=True, default=None, db_default=None, editable=False,
-    )
-    root = GenericForeignKey("root_content_type", "root_object_id")
-    """Dormant canonical binding; populate with ``rebac.generic_target(record).lookups(Model, "root")``."""
 
     record_ref_name = "target"
 
@@ -815,7 +1016,7 @@ class FileSourceThreads(Composable, extends="storage.File"):
             raise ValidationError({"owner": "Message files must be ownerless."})
 
 
-class ThreadFollower(AuditMixin, HistoryMixin, AngeeDataModel, concrete=True):
+class ThreadFollower(ThreadRootMixin, AuditMixin, HistoryMixin, AngeeDataModel, concrete=True):
     """A party's per-thread subscription row — subscription policy plus read receipt.
 
     The one row per ``(thread, party)``: it carries how the follower wants updates
@@ -831,18 +1032,10 @@ class ThreadFollower(AuditMixin, HistoryMixin, AngeeDataModel, concrete=True):
     """
 
     NotificationPolicy = NotificationPolicy
+    _angee_base = ThreadBindingHistoryUnscopedManager()
+    binding_fields = ("thread",)
 
     history = ModelHistory(inherit=True, excluded_fields=("last_read_message",))
-    root_content_type = models.ForeignKey(
-        ContentType, null=True, blank=True, default=None, db_default=None,
-        on_delete=models.PROTECT, related_name="+", editable=False,
-    )
-    root_object_id = models.PositiveBigIntegerField(
-        null=True, blank=True, default=None, db_default=None, editable=False,
-    )
-    root = GenericForeignKey("root_content_type", "root_object_id")
-    """Dormant canonical binding; populate with ``rebac.generic_target(record).lookups(Model, "root")``."""
-
     sqid_prefix = "tfl_"
     thread = models.ForeignKey(
         "messaging.Thread",
@@ -1061,6 +1254,7 @@ class WebformSubmission:
 
 
 class Message(
+    ThreadRootMixin,
     ChangeBroadcastMixin,
     SourceCopyMixin,
     ResourceLoadMixin,
@@ -1101,6 +1295,14 @@ class Message(
     """
 
     merge_policies: ClassVar[Mapping[str, Any]] = {"sender": MergePolicy.KEEP}
+    binding_fields = ("thread",)
+
+    def unthreaded_root(self) -> GenericTarget:
+        """Provider reservations and standalone events are rooted on their channel."""
+
+        if self.channel_id is None:
+            raise ValidationError({"root": "A message requires a thread or a channel."})
+        return generic_target(self.channel, using=self._state.db)
 
     _inbox_attachment: ThreadAttachment | None = None
     """Authorized notification context set by the notification read owner."""
@@ -1147,16 +1349,6 @@ class Message(
         EMAIL = "email", "Email"
         CHAT = "chat", "Chat"
         NOTIFICATION = "notification", "Notification"
-
-    root_content_type = models.ForeignKey(
-        ContentType, null=True, blank=True, default=None, db_default=None,
-        on_delete=models.PROTECT, related_name="+", editable=False,
-    )
-    root_object_id = models.PositiveBigIntegerField(
-        null=True, blank=True, default=None, db_default=None, editable=False,
-    )
-    root = GenericForeignKey("root_content_type", "root_object_id")
-    """Dormant canonical binding; populate with ``rebac.generic_target(record).lookups(Model, "root")``."""
 
     sqid_prefix = "msg_"
     thread = models.ForeignKey(
@@ -1241,6 +1433,7 @@ class Message(
     metadata = models.JSONField(blank=True, default=dict)
 
     objects = MessageManager()
+    _angee_base = MessageUnscopedManager()
     unscoped_objects = MessageUnscopedManager()
 
     def save(self, *args: Any, **kwargs: Any) -> None:
@@ -2084,7 +2277,7 @@ _MESSAGE_POINTER = "_inbox_message_pointer"
 """Where a notification's narrow message context lands, through ``ThreadNotification.message_pointers_prefetch``."""
 
 
-class ThreadNotification(AuditMixin, AngeeDataModel, concrete=True):
+class ThreadNotification(ThreadBindingMixin, AuditMixin, AngeeDataModel, concrete=True):
     """One recipient's inbox item and its acknowledgement.
 
     ``read_at`` records acknowledgement of this notification. A derived-audience
@@ -2094,6 +2287,28 @@ class ThreadNotification(AuditMixin, AngeeDataModel, concrete=True):
     Every account told under inbox or email policy gets a delivery row, including
     explicit followers; acknowledgement and the follower cursor remain independent.
     """
+
+    immutable_fields = ("user", "message", "thread", "attachment")
+    binding_fields = ("user", "message", "thread")
+    immutable_write_reasons = {"attachment_id": ("messaging.record_thread.teardown",)}
+    _angee_base = ThreadBindingUnscopedManager()
+
+    def validate_persistence(
+        self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
+    ) -> None:
+        """A recipient receipt names one message and its actual thread forever."""
+
+        super().validate_persistence(previous, fields=fields, reason=reason)
+        thread_model = apps.get_model("messaging", "Thread")
+        with lock_binding_targets([thread_model(pk=self.thread_id)], using=self._state.db) as locked:
+            messages = apps.get_model("messaging", "Message")._base_manager.using(self._state.db)
+            if not messages.filter(pk=self.message_id, thread_id=self.thread_id).exists():
+                raise ValidationError({"message": "The notification must name its message's thread."})
+            attachments = apps.get_model("messaging", "ThreadAttachment")._base_manager.using(self._state.db)
+            if self.attachment_id is not None and not attachments.filter(
+                pk=self.attachment_id, thread_id__in=locked[0].member_threads().values("pk"),
+            ).exists():
+                raise ValidationError({"attachment": "The notification attachment must belong to its thread group."})
 
     class NotificationType(models.TextChoices):
         """How this notification should be delivered."""
@@ -2252,7 +2467,7 @@ class Fragment(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True):
         return (self.text[:60] + "…") if len(self.text) > 60 else self.text
 
 
-class Part(AuditMixin, AngeeDataModel, concrete=True):
+class Part(ThreadRootMixin, AuditMixin, AngeeDataModel, concrete=True):
     """One recursive body node of a message (the MIME/JMAP part shape, one model).
 
     ``type``/``role`` is a genuine discriminator, not MTI: a ``multipart/*`` is a
@@ -2263,6 +2478,8 @@ class Part(AuditMixin, AngeeDataModel, concrete=True):
     """
 
     system_written = ('create', 'update', 'delete')
+    root_message_field = "message"
+    binding_fields = ("message",)
 
     def validate_persistence(
         self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
@@ -2297,16 +2514,6 @@ class Part(AuditMixin, AngeeDataModel, concrete=True):
         QUOTED = "quoted", "Quoted"
         SIGNATURE = "signature", "Signature"
         HEADER = "header", "Header"
-
-    root_content_type = models.ForeignKey(
-        ContentType, null=True, blank=True, default=None, db_default=None,
-        on_delete=models.PROTECT, related_name="+", editable=False,
-    )
-    root_object_id = models.PositiveBigIntegerField(
-        null=True, blank=True, default=None, db_default=None, editable=False,
-    )
-    root = GenericForeignKey("root_content_type", "root_object_id")
-    """Dormant canonical binding; populate with ``rebac.generic_target(record).lookups(Model, "root")``."""
 
     sqid_prefix = "prt_"
     message = models.ForeignKey(
@@ -2394,7 +2601,7 @@ class Part(AuditMixin, AngeeDataModel, concrete=True):
 
 
 
-class MessageEdge(AuditMixin, AngeeDataModel, concrete=True):
+class MessageEdge(ThreadRootMixin, AuditMixin, AngeeDataModel, concrete=True):
     """One typed cross-message relation — the unified quote/reference graph.
 
     ``Message.parent`` stays the single-parent reply pointer and ``Thread`` is
@@ -2404,6 +2611,8 @@ class MessageEdge(AuditMixin, AngeeDataModel, concrete=True):
     """
 
     system_written = ('create', 'update', 'delete')
+    root_message_field = "src"
+    binding_fields = ("src", "dst")
 
     class EdgeKind(models.TextChoices):
         """The type of cross-message relation.
@@ -2420,16 +2629,6 @@ class MessageEdge(AuditMixin, AngeeDataModel, concrete=True):
         MENTION = "mention", "Mention"
         CROSSPOST = "crosspost", "Crosspost"
         FORWARD = "forward", "Forward"
-
-    root_content_type = models.ForeignKey(
-        ContentType, null=True, blank=True, default=None, db_default=None,
-        on_delete=models.PROTECT, related_name="+", editable=False,
-    )
-    root_object_id = models.PositiveBigIntegerField(
-        null=True, blank=True, default=None, db_default=None, editable=False,
-    )
-    root = GenericForeignKey("root_content_type", "root_object_id")
-    """Dormant canonical binding; populate with ``rebac.generic_target(record).lookups(Model, "root")``."""
 
     sqid_prefix = "mge_"
     src = models.ForeignKey(
@@ -2478,7 +2677,7 @@ class MessageEdge(AuditMixin, AngeeDataModel, concrete=True):
 
 
 
-class Recipient(AuditMixin, AngeeDataModel, concrete=True):
+class Recipient(ThreadRootMixin, AuditMixin, AngeeDataModel, concrete=True):
     """One mailbox of a handle a message is addressed to, in one envelope role: the queryable recipient row.
 
     The raw To/Cc/Bcc stays in ``Message.metadata`` as the lossless source; this is
@@ -2494,6 +2693,21 @@ class Recipient(AuditMixin, AngeeDataModel, concrete=True):
     """
 
     system_written = ('create', 'update', 'delete')
+    root_message_field = "message"
+    binding_fields = ("message", "thread")
+
+    def validate_persistence(
+        self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
+    ) -> None:
+        super().validate_persistence(previous, fields=fields, reason=reason)
+        if previous is None or fields & {"message_id", "thread_id"}:
+            thread_id = apps.get_model("messaging", "Message")._base_manager.using(self._state.db).values_list(
+                "thread_id", flat=True,
+            ).get(pk=self.message_id)
+            if previous is None and self.thread_id is None:
+                self.thread_id = thread_id
+            if self.thread_id != thread_id:
+                raise ValidationError({"thread": "A recipient belongs to its message's thread."})
 
     merge_policies: ClassVar[Mapping[str, Any]] = {"handle": MergePolicy.KEEP}
 
@@ -2503,16 +2717,6 @@ class Recipient(AuditMixin, AngeeDataModel, concrete=True):
         TO = "to", "To"
         CC = "cc", "Cc"
         BCC = "bcc", "Bcc"
-
-    root_content_type = models.ForeignKey(
-        ContentType, null=True, blank=True, default=None, db_default=None,
-        on_delete=models.PROTECT, related_name="+", editable=False,
-    )
-    root_object_id = models.PositiveBigIntegerField(
-        null=True, blank=True, default=None, db_default=None, editable=False,
-    )
-    root = GenericForeignKey("root_content_type", "root_object_id")
-    """Dormant canonical binding; populate with ``rebac.generic_target(record).lookups(Model, "root")``."""
 
     sqid_prefix = "rcp_"
     thread = models.ForeignKey(
@@ -2633,24 +2837,14 @@ class Recipient(AuditMixin, AngeeDataModel, concrete=True):
             )})
 
     def save(self, *args: Any, **kwargs: Any) -> None:
-        """Insert the row on its message's thread; a different ``thread`` raises ``ValueError``.
-
-        Pass ``message=`` (the instance) so the message is not read again, and ``handle=`` when ``address`` is set, so
-        the handle is not read either. An ``address`` that is not a spelling of the handle's address raises
-        ``ValidationError`` on ``address`` before anything is written.
-        """
+        """Validate address spelling before the shared persistence and thread guards."""
 
         self._require_its_address()
-        if self._state.adding:
-            thread_id = self.message.thread_id
-            if self.thread_id is not None and self.thread_id != thread_id:
-                raise ValueError("A recipient row is on its message's thread.")
-            self.thread_id = thread_id
         super().save(*args, **kwargs)
 
 
 
-class Reaction(AuditMixin, HistoryMixin, AngeeDataModel, concrete=True):
+class Reaction(ThreadRootMixin, AuditMixin, HistoryMixin, AngeeDataModel, concrete=True):
     """One attributed reaction to a message, keyed by the reactor's parties ``Handle``.
 
     This is the single per-actor reaction store: ``MessageManager.set_reaction``
@@ -2671,16 +2865,9 @@ class Reaction(AuditMixin, HistoryMixin, AngeeDataModel, concrete=True):
     """
 
     merge_identity = (("message", "handle", "reaction"),)
-
-    root_content_type = models.ForeignKey(
-        ContentType, null=True, blank=True, default=None, db_default=None,
-        on_delete=models.PROTECT, related_name="+", editable=False,
-    )
-    root_object_id = models.PositiveBigIntegerField(
-        null=True, blank=True, default=None, db_default=None, editable=False,
-    )
-    root = GenericForeignKey("root_content_type", "root_object_id")
-    """Dormant canonical binding; populate with ``rebac.generic_target(record).lookups(Model, "root")``."""
+    _angee_base = ThreadBindingHistoryUnscopedManager()
+    root_message_field = "message"
+    binding_fields = ("message",)
 
     sqid_prefix = "rxn_"
     message = models.ForeignKey(

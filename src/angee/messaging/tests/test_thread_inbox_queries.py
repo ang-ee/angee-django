@@ -11,6 +11,7 @@ from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from rebac import actor_context, system_context
 
+from angee.integrate.testing.records import make_integration
 from angee.messaging.testing.chatter.models import ChatterDoc
 
 Fragment = apps.get_model("messaging", "Fragment")
@@ -94,13 +95,14 @@ def test_inbox_excludes_the_whole_redirect_group_of_record_chatter() -> None:
         chatter = record.message_thread()
         survivor = Thread.objects.create()
         ordinary = Thread.objects.create()
+        channel = make_integration("threadless-inbox-event", model=apps.get_model("messaging", "Channel"))
         Thread._base_manager.filter(pk=chatter.pk).update(merged_into=survivor)
         in_group = [
             Message._base_manager.create(thread=thread, platform="email", external_id=f"group-{thread.pk}")
             for thread in (chatter, survivor)
         ]
         kept = [
-            Message._base_manager.create(thread=thread, platform="email", external_id=f"kept-{index}")
+            Message._base_manager.create(thread=thread, channel=channel, platform="email", external_id=f"kept-{index}")
             for index, thread in enumerate((ordinary, None))
         ]
 
@@ -110,4 +112,5 @@ def test_inbox_excludes_the_whole_redirect_group_of_record_chatter() -> None:
         inbox = set(Message.objects.inbox().values_list("pk", flat=True))
         assert inbox == {message.pk for message in kept}
         assert not inbox & {message.pk for message in in_group}
-        assert set(Part.objects.inbox().values_list("pk", flat=True)) == {parts[message.pk] for message in kept}
+        nested = Part.objects.filter(message_id__in=Message.objects.inbox().values("pk"))
+        assert set(nested.values_list("pk", flat=True)) == {parts[message.pk] for message in kept}
