@@ -95,6 +95,7 @@ def test_e025_requires_a_foreign_key_to_an_item_owning_model(ownership_schema, m
 def test_e024_inspects_the_emitted_fragment_not_just_the_base(tmp_path, caveated):
     base = _base_addon(tmp_path, """
 caveat admitted(allowed bool) { allowed }
+definition auth/user {}
 definition demo/thing { permission read = nil }
 """)
     fragment = _contrib_addon(tmp_path, f"""

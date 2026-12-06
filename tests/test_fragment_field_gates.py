@@ -74,6 +74,7 @@ def test_missing_field_ownership_fails_closed(tmp_path, owners):
 
 def test_gate_already_declared_by_base_remains_an_additive_arm(tmp_path):
     base = _base_addon(tmp_path, """
+definition auth/user {}
 definition demo/thing {
     relation owner: auth/user
     permission read__receipt = owner

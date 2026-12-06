@@ -24,6 +24,7 @@ from django_compose.models import Composable
 from django_compose.rendering import render_models
 from django_compose.serving import GENERATED_SENTINEL
 from graphql import concat_ast, specified_rules, validate
+from rebac.codec import identity_codec
 
 from angee.base.build import PermissionIntegration, composed_grants
 from angee.base.models.base import AngeeModel
@@ -625,6 +626,10 @@ def test_role_anchor_factory_pins_the_hand_rolled_anchor_shape() -> None:
     assert anchor._meta.abstract is True
     assert anchor._meta.managed is False
     assert anchor._meta.rebac_resource_type == "storage/role"
+    identity = anchor._meta.get_field("id")
+    assert identity.primary_key and identity.get_internal_type() == "CharField"
+    assert identity.max_length == 64
+    assert identity_codec(anchor).is_canonical("storage_admin")
     assert anchor.__dict__["compose_concrete"] is True
     assert issubclass(anchor, AngeeModel)
     # The name derives from the resource type; a symbol that differs is overridable.

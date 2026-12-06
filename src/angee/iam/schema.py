@@ -28,6 +28,7 @@ from django.http import HttpRequest
 from django.views.decorators.debug import sensitive_variables
 from rebac import (
     RebacQuerySet,
+    SubjectRef,
     current_actor,
     resolve_subjects,
     system_context,
@@ -885,10 +886,13 @@ class IAMConsoleQuery:
         )
         refs = tuple(
             islice(
-                rebac_backend().lookup_subjects(
-                    resource=to_object_ref(target),
-                    action="read",
-                    subject_type=user_subject_type(),
+                (
+                    ref for ref in rebac_backend().lookup_subjects(
+                        resource=to_object_ref(target),
+                        action="read",
+                        subject_type=user_subject_type(),
+                    )
+                    if isinstance(ref, SubjectRef)
                 ),
                 100,
             )
@@ -1132,11 +1136,11 @@ class IAMPermissionHubMutation:
             return True
 
     @strawberry.mutation(permission_classes=_ADMIN_PERMISSION_CLASSES)
-    def revoke_role(self, subject: str, role: str, caveat_name: str = "") -> bool:
-        """Revoke the selected caveated or uncaveated role tuple."""
+    def revoke_role(self, subject: str, role: str) -> bool:
+        """Revoke the selected role membership, including its caveat metadata."""
 
         with system_context(reason="iam.graphql.permission_hub.revoke_role"):
-            return _revoke_role_owner(subject=subject, role=role, caveat_name=caveat_name)
+            return _revoke_role_owner(subject=subject, role=role)
 
 
 @strawberry.type
@@ -1169,13 +1173,12 @@ class IAMGroupMembershipMutation:
         info: strawberry.Info,
         group_id: PublicID,
         subject: str,
-        caveat_name: str = "",
     ) -> bool:
         """Remove the exact membership tuple, including a stale user subject."""
 
         group = _group_for_resource_id(str(group_id), _group_queryset(info).with_action("write"))
         with transaction.atomic():
-            return group.remove_member(subject, caveat_name=caveat_name)
+            return group.remove_member(subject)
 
 
 schemas = {

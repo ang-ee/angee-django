@@ -34,6 +34,7 @@ from rebac import system_context
 from angee.base.fields.state import StateField
 from angee.base.managers import AngeeManager
 from angee.base.models.base import AngeeModel
+from angee.base.models.roles import role_anchor
 from angee.base.models.timestamps import update_fields_with_auto_now
 from angee.base.serialization import canonical_json_sha256
 from angee.platform import composed
@@ -662,11 +663,7 @@ class Addon(AngeeModel, concrete=True):
         }
 
 
-class PlatformExplorer(AngeeModel, concrete=True):
-    """Table-less REBAC type anchor for the platform introspection surface."""
-
-
-    class Meta:
-        abstract = True
-        managed = False
-        rebac_resource_type = "platform/explorer"
+PlatformExplorer = role_anchor(
+    "platform/explorer",
+    doc="Table-less REBAC type anchor for the platform introspection surface.",
+)

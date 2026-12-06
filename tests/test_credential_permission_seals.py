@@ -31,7 +31,10 @@ def test_password_permission_intersections_are_sealed_and_registered(
     owner = _addon(tmp_path, label, "permissions.zed", path.read_text())
     contrib = _contrib_addon(tmp_path, f"definition {resource} {{\npermission {permission} = write\n}}\n",
                              name="credential_contrib")
-    sources = extension_source_map([owner, contrib])
+    dependencies = [config for config in apps.get_app_configs() if config.label != label]
+    sources = extension_source_map(
+        [*dependencies, owner, contrib], field_owners=installed_field_owners(apps.get_app_configs()),
+    )
     runtime = tmp_path / "runtime"
     for relative, text in sources.items():
         output = runtime / relative

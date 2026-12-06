@@ -14,7 +14,6 @@ from rebac import (
     ObjectRef,
     PermissionDenied,
     RelationshipTuple,
-    SubjectRef,
     actor_context,
     system_context,
     to_subject_ref,
@@ -25,7 +24,7 @@ from rebac.testing import assert_decisions
 
 from angee.base.build import extension_source_map
 from angee.base.testing.permissions import bind_test_permissions as _apply_emitted_schema_paths
-from angee.base.testing.permissions import permission_addon as _addon
+from angee.base.testing.permissions import installed_permission_addons
 from angee.base.testing.permissions import permissions_extension_addon as _contrib_addon
 from angee.iam.testing import create_platform_admin, create_user
 from angee.iam.testing.roster.fixtures import roster_manager as _manager
@@ -56,15 +55,15 @@ def test_the_installed_fragments_widen_the_integration_and_keep_the_seal() -> No
 
 @pytest.mark.parametrize("permission", _SEALED_CHANNEL_PERMISSIONS)
 def test_check_refuses_fragment_arms_on_the_sealed_channel_permissions(tmp_path: Path, permission: str) -> None:
-    declaration = Path(apps.get_app_config("messaging").path, "permissions.zed").read_text(encoding="utf-8")
-    messaging = _addon(tmp_path, "messaging", "permissions.zed", declaration)
+    declarations = installed_permission_addons(tmp_path, apps.get_app_configs())
+    messaging = next(config for config in declarations if config.label == "messaging")
     contrib = _contrib_addon(
         tmp_path,
         f"definition messaging/channel {{\n    relation helper: auth/user\n    permission {permission} = helper\n}}\n",
         name="channel_contrib",
     )
     assert check_messaging_seals([messaging]) == []
-    sources = extension_source_map([messaging, contrib])
+    sources = extension_source_map([*declarations, contrib])
     runtime = tmp_path / "runtime"
     for relative, text in sources.items():
         output = runtime / relative
@@ -263,13 +262,13 @@ def test_tuples_no_verb_writes_on_system_mail_read_it_but_never_write_or_share_i
     _channel, thread, message, part = sealed.rows["system"]
     holders = {name: create_user(f"seal-{name}") for name in ("thread_reader", "thread_editor", "message_reader",
                                                                  "message_editor")}
-    identity = SubjectRef(ObjectRef("provenance/seed", "seal-identity"))
     for target, relation, holder in (
         (thread, "reader", holders["thread_reader"]), (thread, "editor", holders["thread_editor"]),
         (message, "reader", holders["message_reader"]), (message, "editor", holders["message_editor"]),
     ):
         grant(target, relation, holder)
     with system_context(reason="tests.messaging.seal.identity"):
+        identity = to_subject_ref(apps.get_model("provenance", "Seed").objects.create(key="seal-identity"))
         write_relationships([RelationshipTuple(
             ObjectRef("provenance/role", "messaging_identity_source"), "member", identity,
         )])

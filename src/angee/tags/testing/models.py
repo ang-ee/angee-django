@@ -1,8 +1,7 @@
 """Canonical concrete tags models for the bare-Django test runtime.
 
-Permission queries resolve the tag assignment backings, so register the models
-from conftest before Django creates the test database. One concrete model per
-resource type.
+Permission queries resolve the tag assignment backings. The shared test app
+registers one concrete model per resource type before Django's ready hooks.
 """
 
 from angee.tags.models import Tag as AbstractTag

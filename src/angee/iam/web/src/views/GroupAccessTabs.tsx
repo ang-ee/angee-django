@@ -43,7 +43,7 @@ export function GroupMembersTab({ recordId }: RecordPanelContext): ReactElement 
     id: "remove-group-member",
     label: t("group.remove"),
     document: IamRemoveGroupMember,
-    variables: (row: IAMGroupMember) => ({ group_id: recordId, subject: row.subject, caveat_name: row.caveat_name }),
+    variables: (row: IAMGroupMember) => ({ group_id: recordId, subject: row.subject }),
     succeeded: (result) => result?.remove_group_member === true,
     invalidateModels: IAM_GROUP_MUTATION_INVALIDATES,
     confirm: {

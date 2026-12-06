@@ -220,10 +220,13 @@ def merged_schemas(
             merged_def if d.resource_type == resource_type else d for d in owner_schema.definitions
         ]
 
-    for owner, schema in merged.items():
-        errors = validate_schema(schema)
-        if errors:
-            raise SchemaExtensionError(f"{owner}: merged schema invalid: {'; '.join(errors)}")
+    schemas = [merged.get(owner, bases[owner]) for owner in sorted(bases)]
+    errors = validate_schema(Schema(
+        definitions=[definition for schema in schemas for definition in schema.definitions],
+        caveats=[caveat for schema in schemas for caveat in schema.caveats],
+    ))
+    if errors:
+        raise SchemaExtensionError(f"Merged schema invalid: {'; '.join(errors)}")
     return merged
 
 

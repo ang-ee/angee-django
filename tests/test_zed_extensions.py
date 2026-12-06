@@ -41,7 +41,8 @@ User = get_user_model()
 
 _BASE = """
 // @rebac_package: base
-// @rebac_schema_revision: 4
+// @rebac_schema_revision: 5
+definition auth/user {}
 definition demo/thing {
     relation owner: auth/user
 
@@ -86,6 +87,45 @@ def test_merge_carries_relation_and_unions_arm(tmp_path: Path) -> None:
     write = next(p for p in definition.permissions if p.name == "write")
     assert _render_expr_names(write) == {"owner"}
     assert not validate_schema(merged["base"])
+
+
+def test_merge_validates_references_across_owning_packages(tmp_path: Path) -> None:
+    base = _base_addon(tmp_path, """
+definition demo/thing {
+    relation group: demo/group
+    permission read = group->member
+}
+""")
+    groups = _addon(tmp_path, "groups", "permissions.zed", """
+definition auth/user {}
+definition demo/group { relation member: auth/user }
+""")
+    fragment = _contrib_addon(tmp_path, "definition demo/thing { permission write = group->member }")
+
+    merged = merged_schemas([base, groups, fragment])
+
+    assert set(merged) == {"base"}
+    assert {definition.resource_type for definition in merged["base"].definitions} == {"demo/thing"}
+    with pytest.raises(SchemaExtensionError, match="demo/group"):
+        merged_schemas([base, fragment])
+
+
+@pytest.mark.parametrize("relation", ["demo/group#member", "demo/group:*"])
+def test_merge_refuses_wildcard_subject_sets_and_arrow_sources(tmp_path: Path, relation: str) -> None:
+    base = _base_addon(tmp_path, """
+definition auth/user {}
+definition demo/group { relation member: auth/user:* }
+definition demo/thing { permission read = nil }
+""")
+    expression = "viewer->member" if relation.endswith(":*") else "viewer"
+    fragment = _contrib_addon(tmp_path, f"""
+definition demo/thing {{
+    relation viewer: {relation}
+    permission read = {expression}
+}}
+""")
+    with pytest.raises(SchemaExtensionError):
+        merged_schemas([base, fragment])
 
 
 def _render_expr_names(permission: object) -> set[str]:
@@ -245,6 +285,12 @@ def test_render_round_trips_a_real_backed_schema() -> None:
     source = Path(apps.get_app_config("scopedemo").path) / "permissions.zed"
     schema = parse_zed(source.read_text(encoding="utf-8"))
     reparsed = parse_zed(render_zed("tests.scopedemo", schema))
+    dependencies = parse_zed("""
+definition auth/user {}
+definition auth/group { relation member: auth/user }
+definition angee/role { relation member: auth/user | auth/group#member }
+""")
+    reparsed.definitions.extend(dependencies.definitions)
     assert not validate_schema(reparsed)
 
     original = schema.get_definition("scopedemo/scope")

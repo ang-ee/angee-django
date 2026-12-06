@@ -604,7 +604,7 @@ def test_operator_admin_role_reaches_connection_read_tuple_free() -> None:
     assert reader.backing == ConstBinding(target_id="operator_admin")
 
     backend = install_schema(schema)
-    operator = SubjectRef.of("auth/user", "operator-1")
+    operator = SubjectRef.of("auth/user", "101")
     connection_ref = ObjectRef("operator/connection", "default")
 
     # A non-member is denied — and the walk into `operator/role#admin` resolves to
