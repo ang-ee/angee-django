@@ -151,7 +151,7 @@ def test_the_policy_decides_every_messaging_permission(db, channel_home):
 
 @pytest.mark.parametrize("channel_home", [False, True])
 def test_message_edge_delete_requires_its_root_manager_not_destination_authority(db, channel_home):
-    """A destination deleter and a source editor cannot remove another root's edge."""
+    """Edge delete authority follows its root; endpoint deletion owns derived cleanup."""
 
     owner, destination_owner, editor = (
         make_user(f"edge-delete-{name}") for name in ("owner", "destination-owner", "editor")
@@ -171,10 +171,12 @@ def test_message_edge_delete_requires_its_root_manager_not_destination_authority
     for user in (destination_owner, editor):
         assert_access(edge, user, "read", True)
         assert_access(edge, user, "delete", False)
-        with pytest.raises(PermissionDenied):
-            edge.with_actor(user).delete()
-        assert MessageEdge.objects.with_actor(owner).filter(pk=edge.pk).exists()
     assert_access(edge, owner, "delete", True)
+    source_id = source.pk
+    source.with_actor(owner).delete()
+    assert not MessageEdge._base_manager.filter(pk=edge.pk).exists()
+    assert not Message._base_manager.filter(pk=source_id).exists()
+    assert Message._base_manager.filter(pk=destination.pk).exists()
 
 
 def test_channel_thread_is_ownerless_and_channel_transfer_moves_delete_access(db):

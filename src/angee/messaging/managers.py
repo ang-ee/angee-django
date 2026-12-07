@@ -26,6 +26,7 @@ from __future__ import annotations
 import hashlib
 import logging
 import re
+from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import nullcontext
 from contextvars import Context
@@ -897,8 +898,35 @@ class ThreadUnscopedQuerySet(MergeableQuerySet, ThreadBindingHistoryUnscopedQuer
 ThreadUnscopedManager = AngeeUnscopedManager.from_queryset(ThreadUnscopedQuerySet)
 
 
+class _MessageGraphDeletes(models.QuerySet):
+    """Keep actor bulk deletes on Message and Thread's authorized teardown paths."""
+
+    def delete(self) -> tuple[int, dict[str, int]]:
+        if (
+            self.query.combinator or self.query.is_sliced or self.query.distinct_fields
+            or self._fields is not None
+        ):
+            return super().delete()
+        actor, unscoped = self.effective_actor(strict=True)
+        if unscoped:
+            return super().delete()
+        self._for_write = True
+        with transaction.atomic(using=self.db):
+            rows = list(row_lock_queryset(self.model).using(self.db).filter(
+                pk__in=self.order_by().values("pk"),
+            ).order_by("pk"))
+            for row in rows:
+                row.with_actor(actor).require_access("delete")
+            deleted: Counter[str] = Counter()
+            for row in rows:
+                deleted.update(row.delete(using=self.db)[1])
+            self._result_cache = None
+            return sum(deleted.values()), dict(deleted)
+
+
 class ThreadQuerySet[ThreadT: Thread](
-    ThreadBindingWrites, MergeableQuerySet[ThreadT], OwnerQuerySet[ThreadT], AngeeHistoryQuerySet[ThreadT],
+    _MessageGraphDeletes, ThreadBindingWrites, MergeableQuerySet[ThreadT], OwnerQuerySet[ThreadT],
+    AngeeHistoryQuerySet[ThreadT],
 ):
     """Chainable read scopes for message threads."""
 
@@ -2650,7 +2678,8 @@ MessageUnscopedManager = AngeeUnscopedManager.from_queryset(MessageUnscopedQuery
 
 
 class MessageQuerySet[MessageT: Message](
-    ThreadBindingWrites, MergeableQuerySet[MessageT], TrashQuerySet[MessageT], AngeeQuerySet[MessageT],
+    _MessageGraphDeletes, ThreadBindingWrites, MergeableQuerySet[MessageT], TrashQuerySet[MessageT],
+    AngeeQuerySet[MessageT],
 ):
     """Chainable read scopes for chatter/ingest messages."""
 
