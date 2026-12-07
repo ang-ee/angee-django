@@ -10,6 +10,8 @@ from rebac import (
     actor_context,
     generic_target,
     system_context,
+    to_object_ref,
+    to_subject_ref,
 )
 
 from angee.base.models.identity import public_id_of
@@ -171,7 +173,17 @@ def test_message_edge_delete_requires_its_root_manager_not_destination_authority
     for user in (destination_owner, editor):
         assert_access(edge, user, "read", True)
         assert_access(edge, user, "delete", False)
+        with pytest.raises(PermissionDenied, match="cannot delete") as refused:
+            edge.with_actor(user).delete()
+        assert (refused.value.actor, refused.value.action, refused.value.resource) == (
+            to_subject_ref(user), "delete", to_object_ref(edge),
+        )
+        with pytest.raises(PermissionDenied, match="requires an audited system scope"):
+            MessageEdge.objects.with_actor(user).filter(pk=edge.pk).delete()
+        assert MessageEdge._base_manager.filter(pk=edge.pk).exists()
     assert_access(edge, owner, "delete", True)
+    with pytest.raises(PermissionDenied, match="requires an audited system scope"):
+        edge.with_actor(owner).delete()
     source_id = source.pk
     source.with_actor(owner).delete()
     assert not MessageEdge._base_manager.filter(pk=edge.pk).exists()

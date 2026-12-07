@@ -64,9 +64,11 @@ from rebac import (
     evaluator_scope,
     generic_target,
     system_context,
+    to_object_ref,
     to_subject_ref,
 )
 from rebac.actors import is_anonymous_actor, is_sudo
+from rebac.audit import audit_denials, naming_denial
 from rebac.resources import model_resource_type
 
 from angee.base.email_addresses import ADDRESS_WHITESPACE
@@ -911,12 +913,13 @@ class _MessageGraphDeletes(models.QuerySet):
         if unscoped:
             return super().delete()
         self._for_write = True
-        with transaction.atomic(using=self.db):
+        with audit_denials(), transaction.atomic(using=self.db):
             rows = list(row_lock_queryset(self.model).using(self.db).filter(
                 pk__in=self.order_by().values("pk"),
             ).order_by("pk"))
             for row in rows:
-                row.with_actor(actor).require_access("delete")
+                with naming_denial(actor, "delete", to_object_ref(row)):
+                    row.with_actor(actor).require_access("delete")
             deleted: Counter[str] = Counter()
             for row in rows:
                 deleted.update(row.delete(using=self.db)[1])

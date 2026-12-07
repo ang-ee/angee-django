@@ -52,9 +52,11 @@ from rebac import (
     current_actor,
     generic_target,
     system_context,
+    to_object_ref,
     to_subject_ref,
 )
 from rebac.actors import current_sudo_reason
+from rebac.audit import audit_denials, naming_denial
 
 from angee.base.email_addresses import ADDRESS_WHITESPACE
 from angee.base.fields import ModelLabelField
@@ -559,12 +561,15 @@ class Thread(
         """Authorize the thread and delete its messages through their edge cleanup."""
 
         actor, unscoped = self.effective_actor(strict=True)
-        if unscoped:
+        if unscoped or self.pk is None:
             return super().delete(using=using, keep_parents=keep_parents)
         using = using or router.db_for_write(type(self), instance=self)
-        with transaction.atomic(using=using):
-            type(self)._base_manager.using(using).select_for_update().get(pk=self.pk)
-            self.require_access("delete")
+        with audit_denials(), transaction.atomic(using=using):
+            if not type(self)._base_manager.using(using).select_for_update().filter(pk=self.pk).exists():
+                self.pk = None
+                return 0, {}
+            with naming_denial(actor, "delete", to_object_ref(self)):
+                self.require_access("delete")
             messages = apps.get_model("messaging", "Message").objects.including_trashed().using(using)
             deleted = Counter(messages.with_actor(actor).filter(thread_id=self.pk).delete()[1])
             deleted.update(super().delete(using=using, keep_parents=keep_parents)[1])
@@ -1405,15 +1410,22 @@ class Message(
         """
 
         actor, unscoped = self.effective_actor(strict=True)
-        if unscoped:
+        if unscoped or self.pk is None:
             return super().delete(using=using, keep_parents=keep_parents)
         using = using or router.db_for_write(type(self), instance=self)
-        with transaction.atomic(using=using):
-            type(self)._base_manager.using(using).select_for_update().get(pk=self.pk)
-            self.require_access("delete")
-            with actor_context(actor), system_context(reason="messaging.message.delete_edges"):
-                edges = apps.get_model("messaging", "MessageEdge").objects.using(using)
-                deleted = Counter(edges.filter(models.Q(src_id=self.pk) | models.Q(dst_id=self.pk)).delete()[1])
+        with audit_denials(), transaction.atomic(using=using):
+            if not type(self)._base_manager.using(using).select_for_update().filter(pk=self.pk).exists():
+                self.pk = None
+                return 0, {}
+            with naming_denial(actor, "delete", to_object_ref(self)):
+                self.require_access("delete")
+            edges = apps.get_model("messaging", "MessageEdge")._base_manager.using(using).filter(
+                models.Q(src_id=self.pk) | models.Q(dst_id=self.pk),
+            )
+            deleted: Counter[str] = Counter()
+            if edges.exists():
+                with actor_context(actor), system_context(reason="messaging.message.delete_edges"):
+                    deleted.update(edges.delete()[1])
             deleted.update(super().delete(using=using, keep_parents=keep_parents)[1])
             return sum(deleted.values()), dict(deleted)
 
