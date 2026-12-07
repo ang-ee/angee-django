@@ -541,9 +541,7 @@ class FolderManager[FolderT: Folder](_FolderManagerBase[FolderT]):
         except ValidationError as error:
             raise exceptions.UploadError(f"invalid folder request: {error}") from error
         folder.save()
-        if actor is not None:
-            folder.with_actor(actor)
-        return folder
+        return folder.with_actor(actor) if actor is not None else folder.unsudo()
 
     def ensure_path(
         self, drive: Any, parts: Sequence[str], *, cache: dict[tuple[str, ...], Any | None] | None = None
@@ -965,9 +963,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
                 if target is not None and "home" in getattr(error, "message_dict", {}):
                     raise exceptions.UploadRecordDenied() from error
                 raise
-        if actor is not None:
-            row.with_actor(actor)
-        return row
+        return row.with_actor(actor) if actor is not None else row.unsudo()
 
     def ingest_bytes(
         self,
@@ -1055,6 +1051,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
         selected Django storage backend and the normal finalize contract
         verifies the declared digest and size. Source filenames are display text,
         truncated to the File field's limit; content identity stays lossless.
+        Returned rows retain their actor but never this factory's instance sudo.
         """
 
         digest = _normalized_hash(content_hash)
@@ -1081,7 +1078,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
             if row.upload_state == UploadState.READY:
                 row._grant_dedup_reach(owner_id)
                 row.merge_metadata(metadata)
-                return row, False  # content-addressed dedup hit — the bytes already exist
+                return row.unsudo(), False  # content-addressed dedup hit — the bytes already exist
             storage = row.storage
             saved_path = storage.save(row.storage_path, DjangoFile(reader, name=row.storage_path))
             if saved_path and saved_path != row.storage_path:
@@ -1112,7 +1109,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
                 else:
                     raise
             result.merge_metadata(metadata)
-            return result, result.pk == row.pk
+            return result.unsudo(), result.pk == row.pk
 
     def index_external(
         self,

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import importlib
 import json
@@ -1087,17 +1088,31 @@ def test_a_drive_that_only_shares_the_image_drives_name_is_refused(drive: Any, s
             File.objects.ingest_image(PNG_BYTES + b"\x00")
 
 
-def test_every_signed_in_user_reads_an_image_and_nothing_else_the_drive_opens(image_drive: Any) -> None:
+@pytest.mark.parametrize("deduplicated", [False, True])
+def test_every_signed_in_user_reads_an_image_and_nothing_else_the_drive_opens(
+    image_drive: Any, deduplicated: bool,
+) -> None:
     """Signed-in visibility permits image reads; writes, anonymous access and private files stay shut."""
 
     with system_context(reason="test storage image reach"):
         image = File.objects.ingest_image(PNG_BYTES)
+        if deduplicated:
+            image = File.objects.ingest_image(PNG_BYTES)
         private, _created = File.objects.ingest_bytes(PNG_BYTES, filename="me.png", owner_id=image_drive.alice.pk)
     stranger = get_user_model().objects.create_user(username="storage-bob", email="bob@example.com", audience="member")
     with actor_context(stranger):
         assert list(File.objects.filter(pk__in=[image.pk, private.pk]).values_list("pk", flat=True)) == [image.pk]
-        with pytest.raises(PermissionDenied):
-            image.require_access("write")
+        for action in ("read", "comment", "write", "manage", "create", "delete", "share"):
+            scoped = File.objects.with_action(action).filter(pk=image.pk).exists()
+            assert scoped == (action == "read"), action
+            # Test the factory result before require_access can bind its actor.
+            assert image.has_access(action) == scoped, action
+            if scoped:
+                image.require_access(action)
+            else:
+                with pytest.raises(PermissionDenied):
+                    image.require_access(action)
+        assert not image.is_sudo()
     with actor_context(AnonymousUser()):
         assert not File.objects.filter(pk=image.pk).exists()
 
@@ -1224,6 +1239,41 @@ def test_file_draft_rebinds_returned_row_to_actor(drive: Any) -> None:
     assert not row.is_sudo()
     assert row.actor() == to_subject_ref(drive.alice)
     assert row.created_by_id == drive.alice.pk
+
+
+@pytest.mark.parametrize("factory", ["draft", "folder", "bytes", "stream", "image"])
+@pytest.mark.parametrize("bound_actor", [False, True])
+def test_storage_factories_never_return_their_instance_sudo(
+    drive: Any, factory: str, bound_actor: bool,
+) -> None:
+    """Temporary insertion/finalization authority cannot escape to the caller."""
+    with contextlib.ExitStack() as scope:
+        if bound_actor:
+            scope.enter_context(actor_context(drive.alice))
+        scope.enter_context(system_context(reason="test storage factory authority"))
+        if factory == "draft":
+            row = File.objects.draft(filename="draft.png", drive_id=str(drive.sqid), ownerless=True)
+        elif factory == "folder":
+            row = Folder.objects.create_in_drive(drive_id=str(drive.sqid), name="Folder")
+        elif factory == "image":
+            row = File.objects.ingest_image(PNG_BYTES)
+        elif factory == "bytes":
+            row, _created = File.objects.ingest_bytes(PNG_BYTES, filename="image.png", drive_id=str(drive.sqid))
+        else:
+            row, _created = File.objects.ingest_stream(
+                BytesIO(PNG_BYTES), filename="image.png", drive_id=str(drive.sqid),
+                content_hash=PNG_SHA256, size_bytes=len(PNG_BYTES),
+            )
+    assert not row.is_sudo()
+    assert row.actor() == (to_subject_ref(drive.alice) if bound_actor else None)
+    stranger = get_user_model().objects.create_user(username="factory-stranger", audience="member")
+    # Actorless results must take the next caller's authority, never the factory's.
+    if not bound_actor:
+        with actor_context(stranger):
+            assert not type(row).objects.with_action("write").filter(pk=row.pk).exists()
+            assert not row.has_access("write")
+            with pytest.raises(PermissionDenied):
+                row.require_access("write")
 
 
 def test_bulk_delete_is_refused(drive: Any) -> None:

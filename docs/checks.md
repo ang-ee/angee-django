@@ -96,7 +96,7 @@ locked dependencies from `pyproject.toml`/`uv.lock`:
 |---|---|
 | Focused shared Python test | `uv run --locked python -m pytest -q tests/<test_file>.py` |
 | Addon host: an addon's own tests on the host the composer generates from its dependency closure; pytest arguments follow | `uv run --locked python -m angee.base.testing.host angee.<addon> [./tests/<test_file>.py]` |
-| Home-read reference equivalence for all six families and the SQLite production SQL width budget | `python -m angee.base.testing.host angee.extraction tests/test_homed_reads.py` |
+| Homed point/scope/full-policy equivalence for every declared verb and the SQLite production SQL width budget | `python -m angee.base.testing.host angee.extraction tests/test_homed_reads.py` |
 | Declaration pre-flight in a lane: the addon host's system checks only, with no database and no tests, including the `resources` check of every declared row (workflows among them) as its load would refuse it; an addon without tests may run it, and `--app` adds roots | `uv run --locked python -m angee.base.testing.host <addon> [--app <root>] --checks-only` |
 | Framework test plan for an exact checkout comparison | `uv run --locked python scripts/changed_path_selection.py framework --base <base-sha> --head <checkout-sha>` |
 | Full framework test plan, including every declared addon host | `uv run --locked python scripts/changed_path_selection.py framework` |

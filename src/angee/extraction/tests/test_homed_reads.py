@@ -8,11 +8,13 @@ contract consumer company roles contribute; no company model lives in Angee.
 from __future__ import annotations
 
 import json
+from copy import copy
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from django.apps import apps
+from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import EmptyResultSet
 from django.db import connection, models
 from django.test.utils import CaptureQueriesContext
@@ -28,7 +30,9 @@ from angee.extraction.testing.fixtures import evidence as evidence
 from angee.graphql.capabilities import held_permissions, permission_annotations
 from angee.iam.testing import create_user
 from angee.projects.testing.fixtures import activity_catalog as activity_catalog
+from angee.storage.testing import PNG_BYTES
 from angee.storage.testing import drive as drive
+from angee.storage.testing import image_drive as image_drive
 
 pytest_plugins = ["angee.provenance.testing.fixtures"]
 
@@ -42,6 +46,8 @@ FAMILIES = {
     "tags": ("TagAssignment",),
     "posts": ("PostMetrics",),
 }
+
+VERBS = frozenset(("read", "comment", "write", "manage", "create", "delete", "share"))
 
 
 @pytest.fixture
@@ -99,6 +105,116 @@ def homes(evidence, activity_catalog):
         grant_test_relation(personal, "viewer", seats["viewer"])
         get("messaging", "Message").objects.create(thread=personal)
     return seats, roots
+
+
+@pytest.fixture
+def point_homes(homes, image_drive, evidence):
+    """Exercise inherited, conditional, direct and signed-in-only home access."""
+    seats, roots = homes
+    seats = {
+        **seats,
+        "writer": create_user("home-writer"),
+        "stranger": create_user("home-stranger"),
+        "anonymous": AnonymousUser(),
+    }
+    get = apps.get_model
+    retain, values = evidence
+    returned = []
+    with actor_context(seats["stranger"]), system_context(reason="fixtures.load"):
+        agent = get("agents", "Agent").objects.create(name="Home agent", owner=seats["owner"])
+        seats["agent"] = agent.principal_subject()
+        for root in roots:
+            grant_test_relation(root, "editor", seats["writer"])
+        grant_test_relation(values["target"], "editor", seats["agent"])
+        personal = get("messaging", "Thread")._base_manager.get(home_object_id=None, owner=seats["owner"])
+        grant_test_relation(personal, "editor", seats["agent"])
+        returned.append(get("storage", "File").objects.ingest_image(PNG_BYTES))
+        drive = get("storage", "Drive").objects.create(
+            backend=image_drive.backend, slug="signed-in-home", name="Signed-in home",
+            prefix="signed-in", owner=seats["owner"], owns_items=True, visibility="signed_in",
+        )
+        grant_test_relation(drive, "viewer", seats["member"])
+        grant_test_relation(drive, "editor", seats["writer"])
+        folder = get("storage", "Folder").objects.create(drive=drive, name="Signed-in folder")
+        for home in (drive, folder):
+            file, _created = get("storage", "File").objects.ingest_bytes(
+                values["sources"][0].content, filename="signed-in.txt", drive_id=str(drive.sqid),
+                folder_id=str(folder.sqid) if home == folder else "",
+            )
+            returned.append(file)
+            assignment = get("tags", "TagAssignment")
+            assignment.objects.create(
+                tag=get("tags", "Tag")._base_manager.get(name="Home evidence"),
+                **generic_target(file).lookups(assignment, "target"),
+            )
+    for file in returned[1:]:
+        source = copy(file).with_actor(seats["owner"])
+        retain(
+            target=source, sources=(replace(values["sources"][0], file=source),),
+            pages=(PageCarrier(source_position=0, page_position=0, width=10, height=10, dpi=72),),
+        )
+    return seats, returned
+
+
+def test_every_homed_model_point_check_equals_its_scope(point_homes):
+    """Every installed homed model and declared verb uses the same row authority."""
+    seats, returned = point_homes
+    models_by_label = {
+        model._meta.label_lower: model for model in apps.get_models() if issubclass(model, HomedModelMixin)
+    }
+    assert set(models_by_label) == {
+        apps.get_model(app, name)._meta.label_lower for app, names in FAMILIES.items() for name in names
+    }, "Extend the fixtures when another framework model becomes homed."
+    disagreements = []
+    for label, model in sorted(models_by_label.items()):
+        definition = backend().schema().get_definition(model_resource_type(model))
+        actions = sorted(permission.name for permission in definition.permissions if permission.name in VERBS)
+        assert actions, label
+        rows = list(model._base_manager.order_by("pk"))
+        assert rows, (label, "Every homed model needs persisted witnesses.")
+        for seat, actor in seats.items():
+            with actor_context(actor):
+                for action in actions:
+                    expected = set(model.objects.with_action(action).values_list("pk", flat=True))
+                    reference = backend().queryset_filter(
+                        model=model, subject=to_subject_ref(actor), action=action, using="default",
+                    )
+                    assert expected == set(model._base_manager.filter(reference).values_list("pk", flat=True)), (
+                        label, seat, action, "The full Zed policy remains the scope oracle.",
+                    )
+                    if seat == "owner":
+                        assert expected, (label, action, "Missing positive witness.")
+                    if seat == "anonymous":
+                        assert not expected, (label, action, "Anonymous must be denied.")
+                    for row in rows:
+                        scoped = model.objects.with_action(action).filter(pk=row.pk).exists()
+                        if scoped != (row.pk in expected):
+                            disagreements.append((label, seat, action, row.pk, "bounded scope", scoped))
+                        allowed = row.with_actor(actor).has_access(action)
+                        try:
+                            row.require_access(action)
+                        except PermissionDenied:
+                            required = False
+                        else:
+                            required = True
+                        if (allowed, required) != (scoped, scoped):
+                            disagreements.append((label, seat, action, row.pk, scoped, allowed, required))
+    # Do not bind these factory results: doing so clears a leaked sudo flag.
+    with actor_context(seats["stranger"]):
+        for row in returned:
+            for action in sorted(VERBS):
+                scoped = type(row).objects.with_action(action).filter(pk=row.pk).exists()
+                assert scoped == (action == "read"), (row.home, action, "Signed-in visibility grants only read.")
+                allowed = row.has_access(action)
+                try:
+                    row.require_access(action)
+                except PermissionDenied:
+                    required = False
+                else:
+                    required = True
+                if (allowed, required) != (scoped, scoped):
+                    disagreements.append((row._meta.label, "factory result", action, scoped, allowed, required))
+    assert not disagreements, disagreements
 
 
 @pytest.fixture
