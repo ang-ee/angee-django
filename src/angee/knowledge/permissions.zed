@@ -35,7 +35,7 @@ definition knowledge/page {
     relation commenter: auth/group#member | auth/user
     relation editor: auth/group#member | auth/user
     relation home: knowledge/vault // rebac:field=vault
-    relation lineage: knowledge/page // rebac:lineage={"parent":"parent","path":"path","scope":["vault"]}
+    relation lineage: knowledge/page // rebac:lineage={"parent":"parent","path":"path","scope":["vault"],"width":12}
     relation manager: auth/group#member | auth/user
     relation trashed: knowledge/page // rebac:const={"filters":{"is_trashed":true},"target_id":"trashed"}
     relation viewer: auth/group#member | auth/user

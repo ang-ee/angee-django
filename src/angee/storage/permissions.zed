@@ -73,7 +73,7 @@ definition storage/folder {
     relation commenter: auth/group#member | auth/user
     relation editor: auth/group#member | auth/user
     relation home: storage/drive // rebac:field=drive
-    relation lineage: storage/folder // rebac:lineage={"parent":"parent","path":"path","scope":["drive"]}
+    relation lineage: storage/folder // rebac:lineage={"parent":"parent","path":"path","scope":["drive"],"width":12}
     relation manager: auth/group#member | auth/user
     relation owner: auth/user // rebac:field=owner
     relation viewer: auth/group#member | auth/user

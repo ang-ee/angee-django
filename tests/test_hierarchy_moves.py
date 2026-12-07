@@ -155,7 +155,7 @@ def test_reparent_preserves_lineage_after_each_move(tree):
             ) == untouched
             output = StringIO()
             resource = tree.model._meta.rebac_resource_type
-            call_command("rebac", "lineage-check", resource, "--check", stdout=output)
+            call_command("rebac", "lineage", resource, "--check", stdout=output)
             assert f"{resource}#" in output.getvalue()
             assert "0 row(s) disagree" in output.getvalue()
 
