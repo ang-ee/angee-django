@@ -292,7 +292,7 @@ class RoundManager[T: Round](_RoundManagerBase[T]):
             round.sudo(reason="proposals.round.provision.admission")
             for responder in responders:
                 round.admit(responder, track=round_template.tracks)
-        return round.with_actor(actor) if actor is not None else round
+        return round.with_actor(actor)
 
     def for_track(self, project_id: Any, *, lock: bool = False) -> T | None:
         """Return the round whose admitted shell owns ``project_id`` as its track, else ``None``.

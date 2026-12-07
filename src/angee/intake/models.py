@@ -294,7 +294,10 @@ class NeedManager[NeedT: Need](_NeedManagerBase[NeedT]):
         queue: Queue,
         values: dict[str, Any] | None = None,
     ) -> NeedT:
-        """Capture one message into triage; its clean replay no-op is SELECT-FOR-UPDATE-backed."""
+        """Capture one message into triage and return an unpinned, non-elevated need.
+
+        Its clean replay no-op is SELECT-FOR-UPDATE-backed.
+        """
 
         if message.pk is None or queue.pk is None:
             raise ValidationError("A saved message and intake queue are required.")
@@ -356,7 +359,7 @@ class NeedManager[NeedT: Need](_NeedManagerBase[NeedT]):
             # no transient actorless question needs to be withdrawn.
             need.access_decision = need._new_access_decision()
             self.model.system_queryset().filter(pk=need.pk).update(access_decision=need.access_decision)
-            return need
+            return self.model._base_manager.using(self.db).get(pk=need.pk)
 
     @staticmethod
     def _message_title(message: Message) -> str:

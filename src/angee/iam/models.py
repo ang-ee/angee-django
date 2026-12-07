@@ -1169,6 +1169,10 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
         contract but still meet eligibility; protection then excludes staff,
         superusers and elevated accounts only.
 
+        The returned row deliberately retains instance sudo for an actorless
+        system caller, so its admitted account action can finish under the lock.
+        An acting caller receives the row bound to that actor instead.
+
         IAM's own, which a donor never overrides: overriding it removes protection,
         and nothing reports it. A donor extends :meth:`account_action_blockers`
         through ``super()``, the one extension point.

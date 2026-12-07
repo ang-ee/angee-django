@@ -97,7 +97,7 @@ class QueueManager[QueueT: Queue](GroupManager[QueueT]):
         return self.provision_personal(user)
 
     def provision_personal(self, user: User) -> QueueT:
-        """Idempotently create one private owner-rostered queue for ``user``."""
+        """Idempotently provision ``user``'s private queue; return it unpinned and non-elevated."""
 
         slug = self.personal_slug(user)
         key = self.personal_key(user)
@@ -128,7 +128,7 @@ class QueueManager[QueueT: Queue](GroupManager[QueueT]):
                     if queue is None:
                         raise
             self._ensure_personal_membership(queue, user)
-            return queue
+            return self.model._base_manager.using(self.db).get(pk=queue.pk)
 
     def _ensure_personal_membership(self, queue: models.Model, user: models.Model) -> None:
         """Ensure the personal queue's inherited Group roster names its owner."""
@@ -1063,7 +1063,7 @@ class TaskWorkManager[TaskT: TaskWork](_TaskWorkManagerBase[TaskT]):
         created_by_id: Any = None,
         values: dict[str, Any] | None = None,
     ) -> TaskT:
-        """Capture one ownerless task into ``queue``'s triage stage; only a trusted system context may."""
+        """Capture ownerless triage work in a trusted system scope; return it unpinned and non-elevated."""
 
         if not self.effective_actor(strict=True)[1]:
             raise PermissionDenied("System admission is required to capture ownerless triage work.")
@@ -1088,7 +1088,7 @@ class TaskWorkManager[TaskT: TaskWork](_TaskWorkManagerBase[TaskT]):
             with system_context(reason="work.task.capture_triage"):
                 task.full_clean(validate_unique=False, validate_constraints=False)
             task.sudo(reason="work.task.capture_triage").save(ownerless=True, admitted_stage=triage)
-        return task
+        return self.model._base_manager.using(self.db).get(pk=task.pk)
 
 
 class TaskWork(StagedModelMixin[Stage], StateTransitionsMixin, Composable, extends="projects.Task"):

@@ -355,6 +355,17 @@ def test_account_actions_require_their_permission_and_an_actor(iam_admin):
     assert _stored(target).is_active and _stored(target).first_name == ""
 
 
+def test_account_action_lock_retains_only_actorless_system_elevation(iam_admin):
+    target = create_user("locked-account", password=None)
+    with system_context(reason="tests.iam.account_lock"):
+        system_row = _stored(target).lock_for_account_action("rename", expected_revision=None)
+        actor_row = _stored(target).with_actor(iam_admin).lock_for_account_action("rename", expected_revision=None)
+    assert system_row.is_sudo()
+    assert system_row.actor() is None
+    assert not actor_row.is_sudo()
+    assert actor_row.actor() == to_subject_ref(iam_admin)
+
+
 def test_an_action_iam_does_not_declare_meets_the_person_and_protection_blockers(db):
     """A contributed action is refused on every account IAM's actions refuse, before its own blockers."""
 

@@ -1051,7 +1051,8 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
         selected Django storage backend and the normal finalize contract
         verifies the declared digest and size. Source filenames are display text,
         truncated to the File field's limit; content identity stays lossless.
-        Returned rows retain their actor but never this factory's instance sudo.
+        Returned rows are unpinned and non-elevated, so subsequent work uses the
+        caller's ambient actor or system context, never this factory's scope.
         """
 
         digest = _normalized_hash(content_hash)
@@ -1083,7 +1084,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
             saved_path = storage.save(row.storage_path, DjangoFile(reader, name=row.storage_path))
             if saved_path and saved_path != row.storage_path:
                 row.storage_path = saved_path
-                row.save(update_fields=["storage_path"])
+                row.sudo(reason="storage.ingest.storage_path").save(update_fields=["storage_path"])
             try:
                 # The ingest verb is elevated: the bytes in hand are the authority, not the caller's write.
                 result = row.sudo(reason="storage.ingest.finalize").finalize(
@@ -1109,7 +1110,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
                 else:
                     raise
             result.merge_metadata(metadata)
-            return result.unsudo(), result.pk == row.pk
+            return self.model._base_manager.using(self.db).get(pk=result.pk), result.pk == row.pk
 
     def index_external(
         self,

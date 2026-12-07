@@ -1,5 +1,6 @@
 """Work's task selections and triage factory, contributed to projects.Task as ``Task.work``."""
 
+from contextlib import nullcontext
 from datetime import timedelta
 
 import pytest
@@ -26,18 +27,46 @@ def test_task_keeps_objects_as_default_manager_beside_the_work_manager() -> None
     assert callable(apps.get_model("projects", "Activity").objects.schedule)
 
 
-def test_capture_requires_a_trusted_system_context_and_files_ownerless_triage() -> None:
+@pytest.mark.parametrize("bound_actor", [False, True])
+def test_capture_requires_a_trusted_system_context_and_files_ownerless_triage(bound_actor: bool) -> None:
     owner = create_user("work-scopes-owner")
     with system_context(reason="tests.work.scopes.queue"):
         queue = Queue.objects.create(key="SCOPES", name="Scopes", slug="scopes", triage_enabled=True)
     with actor_context(owner), pytest.raises(PermissionDenied):
         Task.work.capture_triage(queue=queue, title="Captured", note="")
-    with system_context(reason="tests.work.scopes.capture"):
+    with (
+        actor_context(owner) if bound_actor else nullcontext(),
+        system_context(reason="tests.work.scopes.capture"),
+    ):
         task = Task.work.capture_triage(
             queue=queue, title="  Captured   need  ", note="Evidence", created_by_id=owner.pk
         )
     assert (task.title, task.note, task.stage.category) == ("Captured need", "Evidence", "triage")
     assert (task.owner_id, task.created_by_id) == (None, owner.pk)
+    assert not task.is_sudo()
+    assert task.actor() is None
+    stranger = create_user("work-scopes-stranger")
+    with actor_context(stranger), pytest.raises(PermissionDenied):
+        task.require_access("write")
+
+
+@pytest.mark.parametrize("bound_actor", [False, True])
+def test_personal_queue_provision_never_returns_elevation(bound_actor: bool) -> None:
+    owner = create_user("personal-queue-owner")
+    stranger = create_user("personal-queue-stranger")
+    with (
+        actor_context(owner) if bound_actor else nullcontext(),
+        system_context(reason="tests.work.scopes.personal"),
+    ):
+        created = Queue.objects.provision_personal(owner)
+        replay = Queue.objects.provision_personal(owner)
+        found = Queue.objects.personal_for(owner, provision=True)
+    assert created.pk == replay.pk == found.pk
+    for queue in (created, replay, found):
+        assert not queue.is_sudo()
+        assert queue.actor() is None
+        with actor_context(stranger), pytest.raises(PermissionDenied):
+            queue.require_access("write")
 
 
 def test_an_awaited_reply_wakes_only_the_task_owning_that_chatter_thread() -> None:

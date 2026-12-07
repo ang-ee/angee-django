@@ -49,9 +49,10 @@ from angee.graphql.testing.documents import execute_schema, execute_view, result
 from angee.graphql.testing.schemas import addon_schema
 from angee.graphql.testing.schemas import schema_addon as SchemaAddon
 from angee.graphql.views import graphql_endpoint
-from angee.iam.testing import create_platform_admin
+from angee.iam.testing import create_platform_admin, create_user
 from angee.storage import exceptions
 from angee.storage import models as storage_models
+from angee.storage.backends import LocalBackend
 from angee.storage.models import FileManager, FileQuerySet, FolderQuerySet, UploadState
 from angee.storage.signals import file_finalized
 from angee.storage.testing import PNG_BYTES, PNG_SHA256, SVG_BYTES
@@ -1265,15 +1266,75 @@ def test_storage_factories_never_return_their_instance_sudo(
                 content_hash=PNG_SHA256, size_bytes=len(PNG_BYTES),
             )
     assert not row.is_sudo()
-    assert row.actor() == (to_subject_ref(drive.alice) if bound_actor else None)
+    pinned = bound_actor and factory in ("draft", "folder")
+    assert row.actor() == (to_subject_ref(drive.alice) if pinned else None)
     stranger = get_user_model().objects.create_user(username="factory-stranger", audience="member")
-    # Actorless results must take the next caller's authority, never the factory's.
-    if not bound_actor:
+    # Unpinned results must take the next caller's authority, never the factory's.
+    if not pinned:
         with actor_context(stranger):
             assert not type(row).objects.with_action("write").filter(pk=row.pk).exists()
             assert not row.has_access("write")
             with pytest.raises(PermissionDenied):
                 row.require_access("write")
+
+
+@pytest.mark.parametrize("factory", ["bytes", "stream", "image"])
+def test_ingest_fresh_and_deduplicated_rows_use_the_callers_scope(drive: Any, factory: str) -> None:
+    """A member's trusted ingest never pins that actor or lends its internal sudo."""
+
+    member = create_user("ingest-member")
+    stranger = create_user("ingest-stranger")
+    rows = []
+    with actor_context(member):
+        assert not drive.has_access("manage")
+        for expected_created in (True, False):
+            if factory == "image":
+                row = File.objects.ingest_image(PNG_BYTES)
+            elif factory == "bytes":
+                row, created = File.objects.ingest_bytes(PNG_BYTES, filename="image.png", drive_id=str(drive.sqid))
+                assert created is expected_created
+            else:
+                row, created = File.objects.ingest_stream(
+                    BytesIO(PNG_BYTES), filename="image.png", drive_id=str(drive.sqid),
+                    content_hash=PNG_SHA256, size_bytes=len(PNG_BYTES),
+                )
+                assert created is expected_created
+            assert row.actor() is None
+            assert not row.is_sudo()
+            assert row.created_by_id == member.pk
+            with system_context(reason="tests.storage.ingest.caller"):
+                row.require_access("write")
+            rows.append(row)
+    assert rows[0].pk == rows[1].pk
+    with actor_context(stranger):
+        for row in rows:
+            with pytest.raises(PermissionDenied):
+                row.require_access("write")
+
+
+def test_ingest_image_accepts_backend_rename_without_member_write(
+    drive: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Persist the backend's chosen path using ingest's authority, then drop it."""
+
+    native_available_name = LocalBackend.get_available_name
+
+    def renamed_path(storage: LocalBackend, name: str, max_length: int | None = None) -> str:
+        return native_available_name(storage, f"{name}.renamed", max_length=max_length)
+
+    monkeypatch.setattr(LocalBackend, "get_available_name", renamed_path)
+    member = create_user("image-ingest-member")
+    with actor_context(member):
+        assert not drive.has_access("write")
+        image = File.objects.ingest_image(PNG_BYTES)
+        assert not image.is_sudo()
+        assert image.actor() is None
+        assert not image.has_access("write")
+        assert image.read_verified(max_bytes=len(PNG_BYTES)) == PNG_BYTES
+    assert image.storage_path.endswith(".renamed")
+    stored = File._base_manager.get(pk=image.pk)
+    assert stored.storage_path == image.storage_path == stored.blob.storage_path
+    assert stored.upload_state == UploadState.READY
 
 
 def test_bulk_delete_is_refused(drive: Any) -> None:

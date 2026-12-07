@@ -10,7 +10,8 @@ from django.core.exceptions import FieldDoesNotExist, ValidationError
 from django.core.management import call_command
 from django.test import TransactionTestCase
 from django.utils import timezone
-from rebac import PermissionDenied, actor_context, system_context
+from rebac import PermissionDenied, actor_context, system_context, to_subject_ref
+from rebac.errors import MissingActorError
 
 from angee.iam.testing import stable_user_factory as stable_user_factory
 
@@ -60,7 +61,14 @@ def test_round_provisioning_replays_its_call_and_topics(stable_user_factory: Any
         round = Round.objects.provision(project, template, owner, [])
         replay = Round.objects.provision(project, template, owner, [])
     assert replay.pk == round.pk and replay.call_id == round.call_id
+    for row in (round, replay):
+        assert not row.is_sudo()
+        assert row.actor() == to_subject_ref(owner)
+        with pytest.raises(PermissionDenied):
+            row.with_actor(guest).require_access("write")
     assert list(Topic.system_queryset().filter(call_id=round.call_id).values_list("key", flat=True)) == ["scope"]
+    with system_context(reason="tests.proposals.actorless"), pytest.raises(MissingActorError):
+        Round.objects.provision(project, template, owner, [])
     with actor_context(guest), pytest.raises(PermissionDenied):
         Round.objects.provision(project, {**template, "name": "Guest review"}, guest, [])
     assert not Call.system_queryset().filter(name="Guest review").exists()
