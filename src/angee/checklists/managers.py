@@ -102,8 +102,12 @@ class _ReadScope:
     the library may assume about a permission it excludes still holds.
     """
 
-    def __init__(self, actor: Any) -> None:
+    def __init__(
+        self, actor: Any, *, model: type[models.Model] | None = None, record_ids: Sequence[Any] | None = None,
+    ) -> None:
         self.actor = actor
+        self.model = model
+        self.record_ids = record_ids
 
     @cached_property
     def results(self) -> models.QuerySet[Any] | None:
@@ -122,14 +126,22 @@ class _ReadScope:
             if self.actor is None
             else require_rebac_queryset(_result_model(), actor=self.actor)
         )
+        if self.model is not None and self.record_ids is not None:
+            return rows.for_homes(self.model, self.record_ids).scoped_for_aggregate()
         return cast(Any, rows.with_action("read")).scoped_for_aggregate()
 
     @classmethod
-    def compiling(cls, actor: Any) -> _ReadScope:
+    def compiling(
+        cls, actor: Any, *, model: type[models.Model] | None = None, record_ids: Sequence[Any] | None = None,
+    ) -> _ReadScope:
         """The scope of the assessment compiling now for ``actor``, or one of its own outside an assessment."""
 
         scope = _compiling.get()
-        return scope if scope is not None and scope.actor == actor else cls(actor)
+        if scope is not None and scope.actor == actor and (model is None or (
+            scope.model == model and scope.record_ids == record_ids
+        )):
+            return scope
+        return cls(actor, model=model, record_ids=record_ids)
 
 
 _compiling: ContextVar[_ReadScope | None] = ContextVar("checklists_compiling", default=None)
@@ -170,10 +182,13 @@ class _LatestReadable(models.Expression):
 
     output_field = models.JSONField()
 
-    def __init__(self, actor: Any, record_type: tuple[str, str | None]) -> None:
+    def __init__(
+        self, actor: Any, record_type: tuple[str, str | None], *, record_ids: Sequence[Any],
+    ) -> None:
         super().__init__()
         self.actor = actor
         self.record_type = record_type
+        self.record_ids = tuple(record_ids)
 
     def as_sql(self, compiler: SQLCompiler, connection: BaseDatabaseWrapper) -> _AsSqlType:
         model = _result_model()
@@ -183,7 +198,9 @@ class _LatestReadable(models.Expression):
         latest = model._base_manager.filter(**record, object_id=models.OuterRef("object_id")).first_per_group(
             "key", order_by=LATEST_ORDER, limit=1
         )
-        scope = _ReadScope.compiling(self.actor).results
+        scope = _ReadScope.compiling(
+            self.actor, model=apps.get_model(app_label, model_name), record_ids=self.record_ids,
+        ).results
         readable = model._base_manager.all() if scope is None else scope
         links = (
             _evidence_model()
@@ -263,7 +280,10 @@ class ChecklistStatuses(models.Func):
     that selects the records still to check).
     """
 
-    def __init__(self, model: type[models.Model], *, actor: Any, select: Selection) -> None:
+    def __init__(
+        self, model: type[models.Model], *, actor: Any, select: Selection, record_ids: Sequence[Any] | None = None,
+        revisions: Mapping[Any, str | None] | None = None,
+    ) -> None:
         if not issubclass(model, _mixin()):
             raise TypeError(f"{model._meta.label} does not compose ChecklistMixin.")
         self.checklist: Checklist = model.checklist()
@@ -271,10 +291,15 @@ class ChecklistStatuses(models.Func):
         target = canonical_model(model) or model
         self.record_type = (target._meta.app_label, target._meta.model_name)
         self.actor = actor
+        self.model = model
+        self.record_ids = None if record_ids is None else tuple(record_ids)
         self.items = self.checklist.category_items(select[1]) if isinstance(select, tuple) else self.checklist.items
         self.retired = select in ("status", "vector", "projection")
         self.projection = select == "projection"
-        revision = model.checklist_revision_expression()
+        revision = model.checklist_revision_expression() if revisions is None else models.Case(
+            *(models.When(pk=pk, then=models.Value(value)) for pk, value in revisions.items()),
+            default=models.Value(None), output_field=models.CharField(),
+        )
         if revision is None:
             revision = models.Value("", output_field=models.CharField())
         closed = model.checklist_closed_expression()
@@ -292,10 +317,13 @@ class ChecklistStatuses(models.Func):
         super().__init__(*sources, output_field=output)
 
     @classmethod
-    def for_rows(cls, rows: models.QuerySet[Any], select: Selection) -> ChecklistStatuses:
+    def for_rows(
+        cls, rows: models.QuerySet[Any], select: Selection, *, record_ids: Sequence[Any] | None = None,
+        revisions: Mapping[Any, str | None] | None = None,
+    ) -> ChecklistStatuses:
         """Assess ``rows``' records for the reader the queryset carries."""
 
-        return cls(rows.model, actor=relation_actor(rows), select=select)
+        return cls(rows.model, actor=relation_actor(rows), select=select, record_ids=record_ids, revisions=revisions)
 
     def _results(self, record: str = "pk") -> Any:
         """The record's results, correlated by its content type's natural key so building reads no rows."""
@@ -489,6 +517,7 @@ class ChecklistStatuses(models.Func):
         fields: dict[str, Any] = {"status": summary}
         if self.select == "projection":
             fields["closed"] = _InputColumn(_ITEMS, _CLOSED, models.BooleanField())
+            fields["revision"] = _InputColumn(_ITEMS, _REVISION, models.CharField(null=True))
         if categories := self._categories(items):
             fields["categories"] = JSONObject(**categories)
         if self.select == "projection" and self.items:
@@ -505,7 +534,9 @@ class ChecklistStatuses(models.Func):
         arg_joiner: str | None = None,
         **extra_context: Any,
     ) -> _AsSqlType:
-        token = _compiling.set(_ReadScope(self.actor))
+        token = _compiling.set(_ReadScope.compiling(
+            self.actor, model=canonical_model(self.model) or self.model, record_ids=self.record_ids,
+        ))
         try:
             return self._compiled(compiler, connection)
         finally:
@@ -525,7 +556,7 @@ class ChecklistStatuses(models.Func):
         # repeats the record's token and every item read per reference.
         keep = " OFFSET 0" if connection.vendor == "postgresql" else ""
         columns = ", ".join(f"{sql} AS {quote(name)}" for (sql, _params), name in zip(compiled, names, strict=True))
-        if self.select == "completion":
+        if self.select in ("completion", "projection"):
             # The caller compares the token it reads here, so it is never computed a second time.
             columns = ", ".join(filter(None, (columns, f"{quote(_INPUT)}.{quote(_REVISION)}")))
         if self.select == "projection":
@@ -601,6 +632,7 @@ class ChecklistAssessment:
     groups: tuple[ChecklistGroupAssessment, ...]
     items: tuple[ChecklistItemAssessment, ...]
     closed: bool = False
+    revision: str | None = None
 
     @property
     def recorded_at(self) -> datetime | None:
@@ -704,6 +736,7 @@ def assessment(
         groups=groups,
         items=tuple(items),
         closed=bool(statuses.get("closed")),
+        revision=statuses.get("revision"),
     )
 
 
@@ -991,26 +1024,51 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         _total, deleted = rows.sudo(reason="checklists.delete").owner_delete()
         return deleted.get(self.model._meta.label, 0)
 
+    @schema_operation
     def assess_page(
         self, model: type[models.Model], record_ids: Sequence[Any], *, actor: Any = None,
     ) -> dict[Any, ChecklistAssessment]:
-        """Read status, latest results and evidence for the page in one policy snapshot."""
+        """Capture page tokens once, then assess bounded results in one policy snapshot.
+
+        The materialized page keeps these input tokens for its other read-only
+        projections. Scalar and mutation reads compute the token in their own
+        assessment statement instead.
+        """
         if not record_ids:
             return {}
         if not issubclass(model, _mixin()):
             raise TypeError(f"{model._meta.label} does not compose ChecklistMixin.")
         scoped = require_rebac_queryset(model, actor=actor) if actor is not None else model._default_manager.all()
         rows = scoped.filter(pk__in=record_ids).order_by()
+        revision = model.checklist_revision_expression()
+        if revision is None:
+            revision = models.Value("", output_field=models.CharField())
+        revisions = dict(rows.annotate(_checklist_page_revision=revision).values_list("pk", "_checklist_page_revision"))
+        return self._assess_rows(rows, record_ids, revisions=revisions)
+
+    def _assess_rows(
+        self, rows: models.QuerySet[Any], record_ids: Sequence[Any], *,
+        revisions: Mapping[Any, str | None] | None = None,
+    ) -> dict[Any, ChecklistAssessment]:
+        model = rows.model
         target = canonical_model(model) or model
         checklist = model.checklist()
         projected = rows.annotate(
-            _statuses=ChecklistStatuses.for_rows(rows, "projection"),
-            _latest=_LatestReadable(relation_actor(rows), (target._meta.app_label, target._meta.model_name)),
+            _statuses=ChecklistStatuses.for_rows(rows, "projection", record_ids=record_ids, revisions=revisions),
+            _latest=_LatestReadable(
+                relation_actor(rows), (target._meta.app_label, target._meta.model_name), record_ids=record_ids,
+            ),
         ).values_list("pk", "_statuses", "_latest")
-        assessments = {
-            pk: assessment(checklist, statuses or {}, [_latest_from_json(item) for item in latest or []])
-            for pk, statuses, latest in projected
-        }
+        # Both projections compile during this one fetch, inside its pinned
+        # policy snapshot. The bounded home admission is shared only here.
+        token = _compiling.set(_ReadScope(relation_actor(rows), model=target, record_ids=tuple(record_ids)))
+        try:
+            assessments = {
+                pk: assessment(checklist, statuses or {}, [_latest_from_json(item) for item in latest or []])
+                for pk, statuses, latest in projected
+            }
+        finally:
+            _compiling.reset(token)
         missing = set(record_ids).difference(assessments)
         if missing:
             assessments.update(dict.fromkeys(missing, assessment(checklist, {}, ())))
@@ -1019,7 +1077,8 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
     def assess(self, record: ChecklistMixin) -> ChecklistAssessment:
         """Assess one record for the ambient actor through the same rule its list reads."""
         model = type(record)
-        return self.assess_page(model, [record.pk])[record.pk]
+        rows = model._default_manager.filter(pk=record.pk).order_by()
+        return self._assess_rows(rows, [record.pk])[record.pk]
 
     def counts(
         self,
@@ -1095,7 +1154,10 @@ def checklist_next_blocking(rows: models.QuerySet[Any]) -> models.Expression:
     return ChecklistStatuses.for_rows(rows, "next_blocking")
 
 
-def checklist_completion(rows: models.QuerySet[Any]) -> models.Expression:
+def checklist_completion(
+    rows: models.QuerySet[Any], *, record_ids: Sequence[Any] | None = None,
+    revisions: Mapping[Any, str | None] | None = None,
+) -> models.Expression:
     """Each record's content token and whether every declared item has a result at it.
 
     One JSON object per row, ``{"revision": ..., "complete": ...}``: the test
@@ -1108,7 +1170,7 @@ def checklist_completion(rows: models.QuerySet[Any]) -> models.Expression:
     whoever could read the results.
     """
 
-    return ChecklistStatuses.for_rows(rows, "completion")
+    return ChecklistStatuses.for_rows(rows, "completion", record_ids=record_ids, revisions=revisions)
 
 
 class ChecklistEvidenceQuerySet(AppendOnlyQuerySet[Any], AngeeQuerySet[Any]):

@@ -1,10 +1,21 @@
 """Recipient SQL scope, guarded relations, counts, and destructive graph edges."""
 
+from datetime import timedelta
+
 import pytest
 from django.apps import apps
 from django.contrib.contenttypes.models import ContentType
-from rebac import RelationshipTuple, actor_context, delete_relationship, system_context, to_object_ref, to_subject_ref
-from rebac.models import active_relationship_model
+from django.utils import timezone
+from rebac import (
+    PermissionDenied,
+    RelationshipTuple,
+    actor_context,
+    delete_relationship,
+    system_context,
+    to_object_ref,
+    to_subject_ref,
+)
+from rebac.models import PermissionAuditEvent, active_relationship_model
 
 from angee.base.models.base import record_display_label
 from angee.base.refs import RecordRef, render_reference
@@ -88,23 +99,263 @@ def test_fragment_counts_include_only_readable_messages_and_parts(db, campaign_s
     assert result["messages"] == [{"parts": [{"fragment": {"part_count": 1, "message_count": 1}}]}]
 
 
-@pytest.mark.parametrize("endpoint", [0, 1])
-def test_generic_message_delete_removes_cross_channel_quote_for_either_endpoint_owner(
-    db, campaign_schema, endpoint,
-):
+@pytest.fixture
+def cross_channel_quote(db):
+    """Derive the earlier-to-later edge exactly as shared-mail ingestion does."""
+
     owners = [make_user(f"delete-endpoint-{index}") for index in range(2)]
+    now = timezone.now()
     with system_context(reason="fixtures.load"):
         vendor = Vendor.objects.create(slug="quote-delete", display_name="Quote delete")
         channels = [Channel.objects.create(vendor=vendor, owner=owner, backend_class="manual") for owner in owners]
-        messages = [Message.objects.create(channel=channel) for channel in channels]
-        edge = MessageEdge.objects.create(src=messages[0], dst=messages[1], kind="quote")
-    result = result_data(execute_schema(campaign_schema, """
-        mutation Delete($id: String!) { delete_messages_by_pk(id: $id) { id } }
-    """, {"id": messages[endpoint].sqid}, user=owners[endpoint]))
-    assert result["delete_messages_by_pk"] == {"id": messages[endpoint].sqid}
+        shared = Fragment.objects.upsert(text="We agreed to ship on Friday.")
+        messages = []
+        for index, channel in enumerate(channels):
+            message = Message.objects.create(
+                thread=Thread.objects.create(channel=channel), channel=channel, sent_at=now + timedelta(minutes=index),
+            )
+            Part.objects.create(message=message, fragment=shared, position=0)
+            messages.append(message)
+        assert MessageEdge.objects.create_for_message(messages[1]) == 1
+        edge = MessageEdge.objects.get(src=messages[0], dst=messages[1])
+    return owners, messages, edge
+
+
+@pytest.mark.parametrize("endpoint", [0, 1], ids=["source", "destination"])
+@pytest.mark.parametrize("target", ["message", "thread"])
+@pytest.mark.parametrize("delete_path", ["instance", "queryset", "graphql"])
+def test_owner_can_delete_message_or_thread_with_cross_channel_quote(
+    cross_channel_quote, campaign_schema, endpoint, target, delete_path,
+):
+    owners, messages, edge = cross_channel_quote
+    message = messages[endpoint]
+    message_ids = [row.pk for row in messages]
+    row = message if target == "message" else message.thread
+    model, row_id, public_id = type(row), row.pk, row.sqid
+    root = f"delete_{target}s_by_pk"
+    mutation = f"mutation Delete($id: String!) {{ {root}(id: $id) {{ id }} }}"
+    reader = make_user("delete-reader")
+    grant(message.root, "viewer", reader)
+    assert row.with_actor(reader).has_access("read")
+    assert not row.has_access("delete")
+    assert row.with_actor(owners[endpoint]).has_access("delete")
+    assert message.with_actor(owners[endpoint]).has_access("delete")
+    assert not messages[1 - endpoint].with_actor(owners[endpoint]).has_access("read")
+    assert edge.with_actor(owners[endpoint]).has_access("read") is (endpoint == 0)
+
+    def remove(actor):
+        if delete_path == "graphql":
+            return execute_schema(campaign_schema, mutation, {"id": public_id}, user=actor)
+        if delete_path == "queryset":
+            return model.objects.with_actor(actor).filter(pk=row_id).delete()
+        return row.with_actor(actor).delete()
+
+    if delete_path == "graphql":
+        refused = remove(reader)
+        assert refused.errors and refused.errors[0].extensions["code"] == "PERMISSION_DENIED"
+        error = str(refused.errors[0])
+    else:
+        with pytest.raises(PermissionDenied) as refused:
+            remove(reader)
+        error = str(refused.value)
+    assert "message_edge" not in error
+    assert str(to_object_ref(edge)) not in error
+    assert MessageEdge._base_manager.filter(pk=edge.pk).exists()
+    assert Message._base_manager.filter(pk__in=message_ids).count() == 2
+
+    result = remove(owners[endpoint])
+    if delete_path == "graphql":
+        assert result_data(result)[root] == {"id": public_id}
+    else:
+        count, details = result
+        assert count == sum(details.values())
+        assert details[MessageEdge._meta.label] == 1
+        assert details[Message._meta.label] == 1
+    assert not model._base_manager.filter(pk=row_id).exists()
     assert not MessageEdge._base_manager.filter(pk=edge.pk).exists()
-    assert not Message._base_manager.filter(pk=messages[endpoint].pk).exists()
-    assert Message._base_manager.filter(pk=messages[1 - endpoint].pk).exists()
+    assert not Message._base_manager.filter(pk=message_ids[endpoint]).exists()
+    assert Message._base_manager.filter(pk=message_ids[1 - endpoint]).exists()
+    assert not Part._base_manager.filter(message_id=message_ids[endpoint]).exists()
+    assert Part._base_manager.filter(message_id=message_ids[1 - endpoint]).exists()
+
+
+@pytest.mark.parametrize("target", ["message", "thread"])
+@pytest.mark.parametrize("delete_path", ["instance", "queryset"])
+def test_refused_delete_is_audited(cross_channel_quote, settings, target, delete_path):
+    settings.REBAC_AUDIT_ENABLED = True
+    settings.REBAC_AUDIT_DENIALS = True
+    owners, messages, edge = cross_channel_quote
+    reader = make_user("refused-delete-reader")
+    grant(messages[1].root, "viewer", reader)
+    row = messages[1] if target == "message" else messages[1].thread
+    with actor_context(owners[0]), pytest.raises(PermissionDenied) as refused:
+        if delete_path == "queryset":
+            type(row).objects.with_actor(reader).filter(pk=row.pk).delete()
+        else:
+            row.with_actor(reader).delete()
+    assert (refused.value.actor, refused.value.action, refused.value.resource) == (
+        to_subject_ref(reader), "delete", to_object_ref(row),
+    )
+    audit = PermissionAuditEvent.objects.get(reason__startswith="denied:")
+    assert (audit.kind, audit.actor_subject_type, audit.actor_subject_id, audit.target_repr) == (
+        PermissionAuditEvent.KIND_RELATIONSHIP_REVOKE, "auth/user", str(reader.pk), f"{to_object_ref(row)}#delete",
+    )
+    assert MessageEdge._base_manager.filter(pk=edge.pk).exists()
+    assert Message._base_manager.filter(pk__in=[message.pk for message in messages]).count() == 2
+
+
+@pytest.mark.parametrize("target", ["message", "thread"])
+@pytest.mark.parametrize("delete_path", ["instance", "queryset"])
+def test_refused_cascade_restores_message_and_quote_edge(cross_channel_quote, settings, target, delete_path):
+    settings.REBAC_AUDIT_ENABLED = True
+    settings.REBAC_AUDIT_DENIALS = True
+    owners, messages, edge = cross_channel_quote
+    message = messages[1]
+    with system_context(reason="fixtures.load"):
+        star = MessageStar.objects.create(message=message, user=owners[0])
+    row = message if target == "message" else message.thread
+    model, row_id = type(row), row.pk
+    with pytest.raises(PermissionDenied) as refused:
+        if delete_path == "queryset":
+            model.objects.with_actor(owners[1]).filter(pk=row_id).delete()
+        else:
+            row.with_actor(owners[1]).delete()
+    assert "message_edge" not in str(refused.value)
+    assert (refused.value.actor, refused.value.action, refused.value.resource) == (
+        to_subject_ref(owners[1]), "delete", to_object_ref(star),
+    )
+    audit = PermissionAuditEvent.objects.get(reason__startswith="denied:")
+    assert (audit.actor_subject_type, audit.actor_subject_id, audit.target_repr) == (
+        "auth/user", str(owners[1].pk), f"{to_object_ref(star)}#delete",
+    )
+    assert model._base_manager.filter(pk=row_id).exists()
+    assert MessageEdge._base_manager.filter(pk=edge.pk).exists()
+    assert MessageStar._base_manager.filter(pk=star.pk).exists()
+    assert Message._base_manager.filter(pk__in=[row.pk for row in messages]).count() == 2
+
+
+@pytest.mark.parametrize("target", ["message", "thread"])
+def test_bulk_message_delete_requires_authority_on_every_selected_message(cross_channel_quote, settings, target):
+    settings.REBAC_AUDIT_ENABLED = True
+    settings.REBAC_AUDIT_DENIALS = True
+    owners, messages, edge = cross_channel_quote
+    grant(messages[0].root, "viewer", owners[1])
+    rows = messages if target == "message" else [message.thread for message in messages]
+    selected = type(rows[0]).objects.with_actor(owners[1]).filter(pk__in=[row.pk for row in rows])
+    assert selected.count() == 2
+    with pytest.raises(PermissionDenied) as refused:
+        selected.delete()
+    assert (refused.value.actor, refused.value.action, refused.value.resource) == (
+        to_subject_ref(owners[1]), "delete", to_object_ref(rows[0]),
+    )
+    audit = PermissionAuditEvent.objects.get(reason__startswith="denied:")
+    assert (audit.actor_subject_type, audit.actor_subject_id, audit.target_repr) == (
+        "auth/user", str(owners[1].pk), f"{to_object_ref(rows[0])}#delete",
+    )
+    assert selected.count() == 2
+    assert MessageEdge._base_manager.filter(pk=edge.pk).exists()
+
+
+@pytest.mark.parametrize("target", ["message", "thread"])
+@pytest.mark.parametrize("distinct", [False, True])
+def test_bulk_quote_endpoint_delete_deduplicates_joined_rows(cross_channel_quote, target, distinct):
+    owners, messages, edge = cross_channel_quote
+    message = messages[1]
+    message_id = message.pk
+    with system_context(reason="fixtures.load"):
+        Part.objects.create(message=message, position=1)
+    selected = (
+        Message.objects.with_actor(owners[1]).filter(parts__message=message) if target == "message"
+        else Thread.objects.with_actor(owners[1]).filter(messages__parts__message=message)
+    )
+    assert selected.count() == 2
+    if distinct:
+        selected = selected.distinct()
+    count, details = selected.delete()
+    assert count == sum(details.values())
+    assert details[Message._meta.label] == 1
+    assert details[MessageEdge._meta.label] == 1
+    assert details[Part._meta.label] == 2
+    assert not Message._base_manager.filter(pk=message_id).exists()
+    assert not MessageEdge._base_manager.filter(pk=edge.pk).exists()
+    assert Message._base_manager.filter(pk=messages[0].pk).exists()
+
+
+@pytest.mark.parametrize("target", ["message", "thread"])
+@pytest.mark.parametrize("delete_path", ["instance", "queryset"])
+def test_quote_edge_cleanup_audits_the_message_deleter(cross_channel_quote, settings, target, delete_path):
+    settings.REBAC_AUDIT_ENABLED = True
+    settings.REBAC_AUDIT_BYPASSES = True
+    owners, messages, edge = cross_channel_quote
+    row = messages[1] if target == "message" else messages[1].thread
+    with actor_context(owners[0]):
+        if delete_path == "queryset":
+            type(row).objects.with_actor(owners[1]).filter(pk=row.pk).delete()
+        else:
+            row.with_actor(owners[1]).delete()
+    assert not MessageEdge._base_manager.filter(pk=edge.pk).exists()
+    assert list(PermissionAuditEvent.objects.filter(
+        kind=PermissionAuditEvent.KIND_SUDO_BYPASS, reason="messaging.message.delete_edges",
+    ).values_list("actor_subject_type", "actor_subject_id")) == [("auth/user", str(owners[1].pk))]
+
+
+@pytest.mark.parametrize("target", ["message", "thread"])
+@pytest.mark.parametrize("delete_path", ["instance", "queryset"])
+def test_edgeless_delete_has_no_edge_cleanup_audit(db, settings, target, delete_path):
+    settings.REBAC_AUDIT_ENABLED = True
+    settings.REBAC_AUDIT_BYPASSES = True
+    owner = make_user("edgeless-delete-owner")
+    with system_context(reason="fixtures.load"):
+        message = Message.objects.create(thread=Thread.objects.create(owner=owner))
+    row = message if target == "message" else message.thread
+    model, row_id = type(row), row.pk
+    if delete_path == "queryset":
+        model.objects.with_actor(owner).filter(pk=row_id).delete()
+    else:
+        row.with_actor(owner).delete()
+    assert not model._base_manager.filter(pk=row_id).exists()
+    assert not PermissionAuditEvent.objects.filter(reason="messaging.message.delete_edges").exists()
+
+
+@pytest.mark.parametrize("target", ["message", "thread"])
+def test_bulk_delete_audits_only_messages_with_edges(cross_channel_quote, settings, target):
+    settings.REBAC_AUDIT_ENABLED = True
+    settings.REBAC_AUDIT_BYPASSES = True
+    owners, messages, _edge = cross_channel_quote
+    source, destination = messages
+    with system_context(reason="fixtures.load"):
+        # Two edges on one message still mean one bypass; a second edged message
+        # needs its own bypass, while an edgeless neighbour needs none.
+        MessageEdge.objects.create(src=source, dst=destination, kind="forward")
+        extra = Message.objects.create(thread=destination.thread, channel=destination.channel)
+        MessageEdge.objects.create(src=source, dst=extra, kind="forward")
+        empty = Message.objects.create(thread=destination.thread, channel=destination.channel)
+    if target == "message":
+        Message.objects.with_actor(owners[1]).filter(thread_id=destination.thread_id).delete()
+    else:
+        Thread.objects.with_actor(owners[1]).filter(pk=destination.thread_id).delete()
+    assert not Message._base_manager.filter(pk__in=[destination.pk, extra.pk, empty.pk]).exists()
+    assert Message._base_manager.filter(pk=source.pk).exists()
+    assert not MessageEdge._base_manager.filter(src=source).exists()
+    assert list(PermissionAuditEvent.objects.filter(
+        kind=PermissionAuditEvent.KIND_SUDO_BYPASS, reason="messaging.message.delete_edges",
+    ).values_list("actor_subject_type", "actor_subject_id")) == [("auth/user", str(owners[1].pk))] * 2
+
+
+@pytest.mark.parametrize("target", ["message", "thread"])
+def test_delete_already_deleted_row_is_a_noop(cross_channel_quote, settings, target):
+    settings.REBAC_AUDIT_ENABLED = True
+    settings.REBAC_AUDIT_DENIALS = True
+    settings.REBAC_AUDIT_BYPASSES = True
+    owners, messages, _edge = cross_channel_quote
+    row = messages[1] if target == "message" else messages[1].thread
+    stale = type(row)._base_manager.get(pk=row.pk)
+    row.with_actor(owners[1]).delete()
+    before = PermissionAuditEvent.objects.count()
+    assert stale.with_actor(owners[1]).delete() == (0, {})
+    assert stale.pk is None
+    assert PermissionAuditEvent.objects.count() == before
+    assert Message._base_manager.filter(pk=messages[0].pk).exists()
 
 
 @pytest.mark.parametrize("size", [1, 5, 10])

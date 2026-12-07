@@ -176,10 +176,26 @@ results to finish. A consumer that needs "the process is done" gates on that
 process (a run, a verb), not on the checklist.
 
 The record's token is computed once per row; each item reads its latest row and
-checks that the reader holds `checklists/result#read` on it. The rule states no
-part of `read` itself: the whole permission is the REBAC library's to compile,
-so an override of the policy is followed as it stands, and the library keeps
-its own rule for what it may assume about a permission that `read` excludes.
+checks that the reader holds `checklists/result#read` on it. A materialized page
+binds results to its canonical home type and record ids through
+`HomedModelMixin` and `for_homes(model, record_ids)`. Those ids are a bound, not
+authorization: one native actor-scoped home read admits them before the status
+and latest-result projections share the admitted result scope. The scope lives
+only for that assessment fetch. Native audit writes remain enabled.
+
+The page captures its content tokens in one separate actor-scoped read and
+supplies those values to the assessment SQL. Its other read-only projections
+reuse the same tokens through `ChecklistAssessment.revision`; they do not embed
+the token expression again. These are page input snapshots, not mutation
+guards. Single-record assessments, filters and mutation checks keep the token
+expression in their own statement, and recording retains its lock and fresh
+revision check.
+
+Checklist results use bounded home admission only; ordinary result queries and
+mutations retain native REBAC checks. The home owner verifies the declared read
+decomposition using native schema introspection and evaluation. Stricter authored
+rules and effective policy overrides fall back to native full result admission.
+The complete permission therefore remains authoritative.
 
 The reader's result scope is built once as the statement compiles, inside the
 policy snapshot REBAC pins for the fetch of a scoped queryset, so it reads no
@@ -202,7 +218,7 @@ These readers share the rule:
   completion test as one statement over many records. A system caller reads it
   under a named system context, whoever could read the results.
 - `ChecklistNode`, a donor for the type's node. It reads status and latest
-  evidence in one statement for the materialized page. An empty page issues
+  evidence in one statement after bounded home admission for the materialized page. An empty page issues
   no assessment statement and its root query carries no assessment expression.
   What a row shows beside its statuses is read once for the page too, and only
   when the query selects it: the labels of the records its results cite
@@ -211,7 +227,12 @@ These readers share the rule:
   page asks of `ChecklistMixin.checklist_waiting_page(records, actor=...)`. A
   model that can read the waits of many records together overrides that
   classmethod; the default asks each record's `checklist_waiting`. A list that
-  selects statuses alone costs the one assessment statement.
+  selects statuses alone costs one token read, one home read and one assessment statement,
+  plus native admission audits. Other page consumers call
+  `_remember_checklist_page` on the same listed instances. A second call for
+  those rows and reader reuses the assessment within the current native
+  evaluator scope; a new GraphQL operation assesses again. Without an active
+  evaluator, a remembered assessment is never reused.
 
 A consumer's gate reads `ChecklistAssessment.blocking_unmet`, for example a
 decision's `validate_verdict`.

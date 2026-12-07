@@ -350,6 +350,21 @@ def test_attach_creates_the_edge_idempotently_under_the_actor(party_edge: Simple
         assert objects.get().created_by_id == party_edge.owner.pk
 
 
+@pytest.mark.parametrize("permission", ("read", "comment", "write", "manage", "create", "delete"))
+def test_composed_assignment_permissions_admit_only_the_record_authority(
+    party_edge: SimpleNamespace, permission: str,
+) -> None:
+    """Extending the empty base grants the record owner and denies another vocabulary reader."""
+
+    with actor_context(party_edge.owner):
+        (edge,) = TagAssignment.objects.attach(*party_edge.party_address, [party_edge.tag.sqid])
+    assert Tag.objects.with_actor(party_edge.outsider).filter(pk=party_edge.tag.pk).exists()
+    for actor, allowed in ((party_edge.owner, True), (party_edge.outsider, False)):
+        assert edge.with_actor(actor).has_access(permission) is allowed
+        rows = TagAssignment.objects.with_actor(actor).with_action(permission).scoped()
+        assert rows.filter(pk=edge.pk).exists() is allowed
+
+
 def test_attach_fails_fast_on_a_target_the_actor_cannot_read(party_edge: SimpleNamespace) -> None:
     """The target resolves actor-scoped: an unreadable row is not taggable."""
 

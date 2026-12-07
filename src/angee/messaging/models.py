@@ -23,6 +23,7 @@ The write path lives on the managers.
 from __future__ import annotations
 
 import logging
+from collections import Counter
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -47,12 +48,15 @@ from rebac import (
     GenericTarget,
     PermissionDenied,
     SubjectRef,
+    actor_context,
     current_actor,
     generic_target,
     system_context,
+    to_object_ref,
     to_subject_ref,
 )
 from rebac.actors import current_sudo_reason
+from rebac.audit import audit_denials, naming_denial
 
 from angee.base.email_addresses import ADDRESS_WHITESPACE
 from angee.base.fields import ModelLabelField
@@ -552,6 +556,24 @@ class Thread(
             name in kwargs for name in ("home", "home_content_type", "home_content_type_id", "home_object_id")
         )
         super().__init__(*args, **kwargs)
+
+    def delete(self, using: str | None = None, keep_parents: bool = False) -> tuple[int, dict[str, int]]:
+        """Authorize the thread and delete its messages through their edge cleanup."""
+
+        actor, unscoped = self.effective_actor(strict=True)
+        if unscoped or self.pk is None:
+            return super().delete(using=using, keep_parents=keep_parents)
+        using = using or router.db_for_write(type(self), instance=self)
+        with audit_denials(), transaction.atomic(using=using):
+            if not type(self)._base_manager.using(using).select_for_update().filter(pk=self.pk).exists():
+                self.pk = None
+                return 0, {}
+            with naming_denial(actor, "delete", to_object_ref(self)):
+                self.require_access("delete")
+            messages = apps.get_model("messaging", "Message").objects.including_trashed().using(using)
+            deleted = Counter(messages.with_actor(actor).filter(thread_id=self.pk).delete()[1])
+            deleted.update(super().delete(using=using, keep_parents=keep_parents)[1])
+            return sum(deleted.values()), dict(deleted)
 
     @classmethod
     def binding_threads(cls, rows: Iterable[Self], *, using: str | None = None) -> list[models.Model]:
@@ -1378,6 +1400,34 @@ class Message(
     tag_root_field = "root"
 
     merge_policies: ClassVar[Mapping[str, Any]] = {"sender": MergePolicy.KEEP}
+
+    def delete(self, using: str | None = None, keep_parents: bool = False) -> tuple[int, dict[str, int]]:
+        """Authorize this message before removing derived edges at either endpoint.
+
+        An incoming edge belongs to its source's root, which this actor need not
+        read. Only edge cleanup is elevated; the remaining cascade keeps the actor.
+        Both steps share a transaction so a later refusal restores the graph.
+        """
+
+        actor, unscoped = self.effective_actor(strict=True)
+        if unscoped or self.pk is None:
+            return super().delete(using=using, keep_parents=keep_parents)
+        using = using or router.db_for_write(type(self), instance=self)
+        with audit_denials(), transaction.atomic(using=using):
+            if not type(self)._base_manager.using(using).select_for_update().filter(pk=self.pk).exists():
+                self.pk = None
+                return 0, {}
+            with naming_denial(actor, "delete", to_object_ref(self)):
+                self.require_access("delete")
+            edges = apps.get_model("messaging", "MessageEdge")._base_manager.using(using).filter(
+                models.Q(src_id=self.pk) | models.Q(dst_id=self.pk),
+            )
+            deleted: Counter[str] = Counter()
+            if edges.exists():
+                with actor_context(actor), system_context(reason="messaging.message.delete_edges"):
+                    deleted.update(edges.delete()[1])
+            deleted.update(super().delete(using=using, keep_parents=keep_parents)[1])
+            return sum(deleted.values()), dict(deleted)
 
     def unthreaded_root(self) -> GenericTarget:
         """Provider reservations and standalone events are rooted on their channel."""
@@ -2778,9 +2828,8 @@ class MessageEdge(ThreadRootMixin, AuditMixin, AngeeDataModel, concrete=True):
     direction indexes back the bulk BFS.
     """
 
-    homed_related = {"delete": ("dst", "delete")}
     system_written = ('create', 'update', 'delete')
-    system_write_reasons = Part.system_write_reasons
+    system_write_reasons = (*Part.system_write_reasons, "messaging.message.delete_edges")
     root_message_field = "src"
     binding_fields = ("src", "dst")
 

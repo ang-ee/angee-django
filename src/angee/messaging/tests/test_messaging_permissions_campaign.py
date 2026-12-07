@@ -10,6 +10,8 @@ from rebac import (
     actor_context,
     generic_target,
     system_context,
+    to_object_ref,
+    to_subject_ref,
 )
 
 from angee.base.models.identity import public_id_of
@@ -147,6 +149,46 @@ def test_the_policy_decides_every_messaging_permission(db, channel_home):
         for row in (notice, star):
             for permission in ("read", "comment", "write", "manage", "create", "delete"):
                 assert_access(row, actor, permission, seat in {"owner", "admin"})
+
+
+@pytest.mark.parametrize("channel_home", [False, True])
+def test_message_edge_delete_requires_its_root_manager_not_destination_authority(db, channel_home):
+    """Edge delete authority follows its root; endpoint deletion owns derived cleanup."""
+
+    owner, destination_owner, editor = (
+        make_user(f"edge-delete-{name}") for name in ("owner", "destination-owner", "editor")
+    )
+    with system_context(reason="fixtures.load"):
+        vendor = Vendor.objects.create(slug="edge-delete", display_name="Edge deletion")
+        channel = Channel.objects.create(vendor=vendor, owner=owner, backend_class="manual")
+        source_thread = Thread.objects.create(channel=channel) if channel_home else Thread.objects.create(owner=owner)
+        destination_thread = Thread.objects.create(owner=destination_owner)
+        source = Message.objects.create(thread=source_thread)
+        destination = Message.objects.create(thread=destination_thread)
+        edge = MessageEdge.objects.create(src=source, dst=destination, kind="quote")
+    root = channel.integration_ptr if channel_home else source_thread
+    grant(root, "viewer", destination_owner)
+    grant(root, "editor", editor)
+    assert_access(destination, destination_owner, "delete", True)
+    for user in (destination_owner, editor):
+        assert_access(edge, user, "read", True)
+        assert_access(edge, user, "delete", False)
+        with pytest.raises(PermissionDenied, match="cannot delete") as refused:
+            edge.with_actor(user).delete()
+        assert (refused.value.actor, refused.value.action, refused.value.resource) == (
+            to_subject_ref(user), "delete", to_object_ref(edge),
+        )
+        with pytest.raises(PermissionDenied, match="requires an audited system scope"):
+            MessageEdge.objects.with_actor(user).filter(pk=edge.pk).delete()
+        assert MessageEdge._base_manager.filter(pk=edge.pk).exists()
+    assert_access(edge, owner, "delete", True)
+    with pytest.raises(PermissionDenied, match="requires an audited system scope"):
+        edge.with_actor(owner).delete()
+    source_id = source.pk
+    source.with_actor(owner).delete()
+    assert not MessageEdge._base_manager.filter(pk=edge.pk).exists()
+    assert not Message._base_manager.filter(pk=source_id).exists()
+    assert Message._base_manager.filter(pk=destination.pk).exists()
 
 
 def test_channel_thread_is_ownerless_and_channel_transfer_moves_delete_access(db):
