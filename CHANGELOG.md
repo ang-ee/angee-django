@@ -10,6 +10,10 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- `angee.workflows`: **A run's name is its workflow's name.** It no longer
+  carries a start time: the server has no reader time zone, so the time in the
+  name disagreed with the page's own start time. Read `created_at` for the time.
+
 - `angee.mcp`, `angee.workflows_agents`: **A refused tool call keeps its cause.**
   A form-level validation error and any other expected refusal now reach the
   agent and the `call_tool` failure reason with their public message; only an
