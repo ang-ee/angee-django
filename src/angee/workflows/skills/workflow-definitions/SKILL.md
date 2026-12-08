@@ -27,13 +27,19 @@ The reference example is `examples/src/example/notes` (steps, rows, trigger, tes
 | `src/angee/workflows/definition.py`, `models.py`, `managers.py` | `Definition`, `WorkflowExtension`; `Workflow`, `WorkflowVersion`, `Trigger`; `WorkflowManager.install_definition`, `save_draft`, `publish`, `WorkflowRunManager.start` | [README](../../README.md) |
 | `src/angee/workflows/resources.py` | `WorkflowDefinitionResource`, `TriggerResource`, `WorkflowExtensionResourceKind` | docstrings |
 | `src/angee/workflows/triggers.py`, `subjects.py` | `TriggerSource`, `RecordChangedOptIn`, `TriggerGrantTarget`, `RecordChanged`, `Schedule`; `RunSubject` | docstrings |
-| `src/angee/workflows/testing/` | `register_steps`, `load_workflow`, `publish_draft`, `start_run`, `decide`, `run_until`, `RunFactory` (`drivers.py`); fixtures `register_step`, `execution`, `run_factory` (`fixtures.py`) | `testing/__init__.py` docstring |
+| `src/angee/workflows/testing/` | `register_steps`, `load_workflow`, `publish_draft`, `start_run`, `decide`, `run_until`, `step_notes`, `RunFactory` (`drivers.py`); fixtures `register_step`, `execution`, `run_factory` (`fixtures.py`) | `testing/__init__.py` docstring |
 
 ## Reuse first
 
 - The built-in steps before a new one: `ask_decision`, `map` (`Map` in `src/angee/workflows/maps.py`), `await_run` (`AwaitRun` in `awaits.py`).
 - `StepContext` verbs for every record touch: `ctx.subject` / `ctx.subject_for_update()`, `ctx.load(model, id, permission=, lock=)`,
-  `ctx.record(record, operation=)`, `ctx.watch(record)`, `ctx.note(message)`; never a raw `Model.objects` read in a body.
+  `ctx.record(record, operation=)`, `ctx.watch(record)`, `ctx.note(message, tone=, kind=, data=)` (kept on the attempt,
+  a failed one too); never a raw `Model.objects` read in a body.
+- `Step.grant_targets(config)` for each record a node's config names that the principal acts on: publish refuses the node
+  while its publisher cannot delegate a target (`publisher_access`), and the body rechecks the same targets with
+  `ctx.run.version.require_publisher_access(self.grant_targets(ctx.config))` (`AgentCall`, `ReadKnowledgePage`).
+- For an assistant editing a draft at run time: the MCP tools `list_step_types`, `read_workflow`, `edit_draft` (whole
+  draft against its revision, returns its issues) and `explain_run` (`workflows/mcp_tools.py`); none publishes.
 - The subject model's own verbs for domain work (`Note.publish`, `Note.publication_summary`,
   `examples/src/example/notes/models.py`); a step dispatches, it does not decide.
 - `DecisionRequest`, `DecisionProposal`, `DecisionContext`, `DecisionFact` (`src/angee/decisions/contracts.py`);

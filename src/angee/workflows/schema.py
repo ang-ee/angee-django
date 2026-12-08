@@ -999,10 +999,17 @@ class WorkflowStudioQuery:
     """Monitor-readable adapters over the rowless implementation and step owners."""
 
     @strawberry.field
-    def workflow_step_choices(self, info: strawberry.Info, id: PublicID) -> list[WorkflowStepChoice]:
-        """Offer registered steps, including internal metadata for retained nodes."""
+    def workflow_step_choices(
+        self, info: strawberry.Info, id: PublicID, offset: int = 0, limit: int | None = None,
+    ) -> list[WorkflowStepChoice]:
+        """Offer registered steps in key order, including internal metadata for retained nodes.
+
+        ``offset`` and ``limit`` page the list for a bounded reader; Studio reads it whole.
+        """
         authorized_permission_target(info, Workflow, id, 'read')
-        return [WorkflowStepChoice.from_step(step) for step in resolve_all_impl_classes(Step)]
+        steps = sorted(resolve_all_impl_classes(Step), key=lambda step: step.key)
+        end = None if limit is None else offset + max(limit, 0)
+        return [WorkflowStepChoice.from_step(step) for step in steps[max(offset, 0):end]]
 
     @strawberry.field
     def workflow_step_outcomes(

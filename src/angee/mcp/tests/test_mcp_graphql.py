@@ -713,3 +713,14 @@ def test_mcp_cold_schema_error_recycles_connections(monkeypatch: pytest.MonkeyPa
     with pytest.raises(ValueError, match="Broken schema"):
         async_to_sync(execute_under_actor)("public", "query { operation }")
     assert seen == ["recycle", "build", "recycle"]
+
+
+def test_a_stale_revision_tells_the_agent_to_read_again() -> None:
+    from graphql import GraphQLError
+
+    from angee.mcp.graphql import _tool_error
+
+    stale = GraphQLError("STALE_REVISION", extensions={"code": "STALE_REVISION", "current_revision": 4})
+    gone = GraphQLError("STALE_REVISION", extensions={"code": "STALE_REVISION", "current_revision": None})
+    assert str(_tool_error(stale)) == "The record changed since it was read: its revision is now 4. Read it again."
+    assert str(_tool_error(gone)) == "The record no longer exists."
