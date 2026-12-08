@@ -361,7 +361,7 @@ class AgentCallConfig(BaseModel):
     prompt_template: str = Field(min_length=1)
     inputs: list[InputName] = Field(default_factory=list)
     """Named inputs, each bound on its own; the template reads them as ``input[name]``. Empty keeps ``data``."""
-    output: dict[str, Any]
+    output: dict[str, Any] = Field(json_schema_extra={"widget": "jsonSchemaFields"})
     fallback: dict[str, Any]
 
     @field_validator("inputs")
