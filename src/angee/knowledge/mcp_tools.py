@@ -40,8 +40,9 @@ def register(server: FastMCP) -> None:
                 operation="create_page",
                 name="create_page",
                 fields=("sqid", "title", "kind", _MARKDOWN),
-                args=("vault", "title"),
-                description="Create a page in a writable vault. Supply the vault public id and title.",
+                args=("vault", "title", "body"),
+                description="Create a page in a writable vault. Supply the vault public id and title, "
+                "and optionally its Markdown body.",
             ),
             GraphQLTool(
                 operation="vaults",
