@@ -298,7 +298,7 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
         <Button type="button" size="sm" variant="danger" disabled={disabled} onClick={() => void discard()}>{t("studio.discard")}</Button>
       </>} /> : null}
       {dependents.length ? <Alert tone="info">{t("studio.dependents", { names: dependents.join(", ") })}</Alert> : null}
-      <StudioGraph form={form} ready={Boolean(outcomes.data)} outcomesError={outcomes.error} offered={offered}
+      <StudioGraph form={form} choices={initial.workflow_step_choices} ready={Boolean(outcomes.data)} outcomesError={outcomes.error} offered={offered}
         problemIds={problems.flatMap((problem) => problem.node === undefined ? [] : [problem.node])}
         topology={topology} publication={published} selection={selection}
         select={select} disabled={disabled} update={update} add={setIntent} layoutResolved={layoutResolved} />
@@ -445,8 +445,8 @@ const StructureProjection = v.array(v.object({
   clientId: v.string(), key: v.string(), step: v.string(), label: v.string(),
   next: v.record(v.string(), v.union([v.string(), v.array(v.string())])),
 }));
-function StudioGraph({ form, ready, outcomesError, offered, problemIds, topology, publication, selection, select, disabled, update, add, layoutResolved }: {
-  form: Form; ready: boolean; outcomesError: unknown; offered: Offered; problemIds: readonly string[];
+function StudioGraph({ form, choices, ready, outcomesError, offered, problemIds, topology, publication, selection, select, disabled, update, add, layoutResolved }: {
+  form: Form; choices: readonly Choice[]; ready: boolean; outcomesError: unknown; offered: Offered; problemIds: readonly string[];
   topology: string; selection: GraphEditorSelection;
   publication: StudioPublication;
   select: (value: GraphEditorSelection) => void; disabled: boolean;
@@ -481,15 +481,23 @@ function StudioGraph({ form, ready, outcomesError, offered, problemIds, topology
     ];
     const ids = new Set(entries.map((entry) => entry.clientId));
     return {
-      nodes: entries.map((entry) => ({ id: entry.clientId, kind: entry.step, title: `${entry.label || entry.step} (${entry.key})`,
-        code: entry.key, detail: entry.sourceAddon === undefined ? undefined : t("studio.contributedBy", { addon: entry.sourceAddon }),
-        readOnly: entry.sourceAddon !== undefined,
-        ports: Object.entries(offered.get(entry.clientId) ?? {}).map(([id, label]) => ({ id, label })) })),
+      nodes: entries.map((entry) => {
+        // One title: the node's label, else its step type; the type badge shows only when it adds something.
+        const stepLabel = choices.find((choice) => choice.key === entry.step)?.label ?? entry.step;
+        const title = entry.label || stepLabel;
+        return { id: entry.clientId, kind: entry.step, kindLabel: stepLabel, title, ariaLabel: `${title} (${entry.key})`,
+          code: entry.key, detail: entry.sourceAddon === undefined ? undefined : t("studio.contributedBy", { addon: entry.sourceAddon }),
+          readOnly: entry.sourceAddon !== undefined,
+          // An unrouted error ends the run; it gets a port only once the draft routes it.
+          ports: Object.entries(offered.get(entry.clientId) ?? {})
+            .filter(([id]) => id !== "error" || routed(entry.next[id]))
+            .map(([id, label]) => ({ id, label })) };
+      }),
       links: entries.flatMap((entry) => Object.entries(entry.next).flatMap(([port, targets]) =>
         Object.hasOwn(offered.get(entry.clientId) ?? {}, port) ? (typeof targets === "string" ? [targets] : targets)
           .filter((to) => ids.has(to)).map((to) => ({ from: entry.clientId, port, to })) : [])),
     };
-  }, [topology, publication, offered, t]);
+  }, [topology, publication, offered, choices, t]);
   const status = Object.fromEntries(problemIds.map((id) => [id, { label: t("studio.issues"), tone: "danger" as const }]));
   const canLink = React.useCallback((from: string, _port: string, to: string) => {
     const visited = new Set<string>();
@@ -509,7 +517,7 @@ function StudioGraph({ form, ready, outcomesError, offered, problemIds, topology
   }
   return <div className="flex min-h-0 flex-1 flex-col" data-testid="workflow-studio-canvas">
     {outcomesError ? <ErrorBanner description={errorMessage(outcomesError, t("studio.outcomesFailed"))} /> : null}
-    <GraphEditor {...graph} layoutOptions={{ rankdir: "LR" }} initialView={{ minZoom: 0.65, ready }} miniMap layout={layout} selected={selection} onSelectionChange={select} readOnly={disabled || !ready}
+    <GraphEditor {...graph} layoutOptions={{ rankdir: "LR" }} initialView={{ minZoom: 0.65, ready }} miniMap connectionList={false} layout={layout} selected={selection} onSelectionChange={select} readOnly={disabled || !ready}
       className="min-h-0 flex-1" status={status} canLink={canLink} onLink={(value) => link(value)} onUnlink={(value) => link(value, true)}
       onLayoutResolved={(value) => layoutResolved(Object.fromEntries(Object.entries(value).filter(([id]) => !contributionIds(publication).has(id))))}
       onLayoutChange={(value) => update((values) => { values.layout = Object.fromEntries(Object.entries(value).filter(([id]) => !contributionIds(publication).has(id))); })}
@@ -524,6 +532,10 @@ function StudioGraph({ form, ready, outcomesError, offered, problemIds, topology
       })} onAddFromPort={(from, port, position) => add({ from, port, position })}
       onInsertOnLink={(value, position) => add({ from: value.from, port: value.port, link: value, position })} />
   </div>;
+}
+
+function routed(targets: StudioNode["next"][string] | undefined): boolean {
+  return targets !== undefined && (typeof targets === "string" || targets.length > 0);
 }
 
 function contributionIds(publication: StudioPublication): ReadonlySet<string> {

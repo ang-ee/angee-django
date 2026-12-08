@@ -10,6 +10,12 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- `angee.workflows`, `angee.ui`: **Studio graph reads once.** A node shows its
+  label (or its step type) over its key, with the type badge only when it adds
+  something. An `error` outcome gets a port only when the draft routes it. The
+  Studio turns off `GraphEditor`'s new `connectionList`, so the canvas fills the
+  tab and links carry no repeated port name.
+
 - `angee.workflows_agents`, `angee.agents`: **Agent steps share one contract.**
   `AgentPromptConfig` and `AgentStep` own the agent, prompt, named inputs, the
   `output` answer schema and the access checks of `agent_call` and
