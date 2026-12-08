@@ -29,7 +29,7 @@ def reference_rows(db):
         initiative = Initiative.objects.create(name="Reference")
         project = Project.objects.create(title="Reference")
         placement = InitiativeProject.objects.create(initiative=initiative, project=project)
-        update = Update.objects.create(target=initiative, health="on_track", body="Reference")
+        update = Update.objects.create(parent=initiative, health="on_track", body="Reference")
         release = Release.objects.create(product=product, name="Reference")
         kit = BrandKit.objects.create(
             name="Reference", brand="#e7b008", accent="#6366f1", neutral="#71717a", canvas="#fafaf9",

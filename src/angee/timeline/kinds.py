@@ -66,15 +66,21 @@ class TimelineKind(ABC):
         """Whether this record model can carry the kind."""
 
     @abstractmethod
-    def occurs(self, record: models.Model) -> bool:
-        """Whether this record has structural occurrences, before authorizing a branch.
+    def occurrences(self, record: models.Model) -> models.QuerySet:
+        """Structural rows on this record, before authorizing a branch.
 
         Query the source's record predicate through its unscoped base manager.
         Share that predicate with ``queryset`` at its manager/queryset owner;
         document any deliberately broader structural population on the kind.
-        Return only existence: no permission scope, system context or audit row.
-        A positive result never grants read access; ``queryset`` still owns that.
+        Return an unevaluated queryset without permission scope or system context.
+        The reader combines existence probes in one statement. A positive result
+        never grants read access; ``queryset`` still owns that.
         """
+
+    def occurs(self, record: models.Model) -> bool:
+        """Probe this kind alone; timeline reads batch the same structural predicate."""
+
+        return self.occurrences(record).exists()
 
     @abstractmethod
     def queryset(self, record: models.Model, actor: Any) -> models.QuerySet:

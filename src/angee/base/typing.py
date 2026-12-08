@@ -25,7 +25,7 @@ from mypy.nodes import (
     TypeInfo,
     Var,
 )
-from mypy.plugin import AttributeContext, ClassDefContext, DynamicClassDefContext
+from mypy.plugin import AttributeContext, ClassDefContext, DynamicClassDefContext, MethodSigContext
 from mypy.plugins.common import add_method_to_class
 from mypy.typeops import make_simplified_union
 from mypy.types import AnyType, CallableType, Instance, NoneType, TypedDictType, TypeType, get_proper_type
@@ -75,6 +75,29 @@ class BasePlugin(CompositionPlugin):
         if fullname.rpartition(".")[0] == fullnames.DUMMY_SETTINGS_BASE_CLASS and native is not None:
             return partial(self._autoconfig_setting, native=native)
         return native
+
+    def get_method_signature_hook(self, fullname: str) -> Callable[[MethodSigContext], CallableType] | None:
+        class_name, _, method_name = fullname.rpartition(".")
+        if method_name in {"get_queryset", "including_trashed", "trashed"}:
+            info = self._get_typeinfo_or_none(class_name)
+            symbol = info.get(method_name) if info is not None else None
+            if symbol is not None and symbol.node is not None and symbol.node.fullname == (
+                f"angee.base.managers.AngeeManager.{method_name}"
+            ):
+                return self._manager_queryset
+        return super().get_method_signature_hook(fullname)
+
+    def _manager_queryset(self, ctx: MethodSigContext) -> CallableType:
+        """The trash scopes preserve the factory's queryset class, as native all() does."""
+
+        method = get_proper_type(helpers.analyze_member_access(
+            "all", ctx.type, ctx.context, is_lvalue=False,
+            is_super=False, is_operator=False, original_type=ctx.type,
+            chk=helpers.get_typechecker_api(ctx),
+        ))
+        if isinstance(method, CallableType):
+            return ctx.default_signature.copy_modified(ret_type=method.ret_type)
+        return ctx.default_signature
 
     @staticmethod
     def _whole_setting_types(declaration: TypedDictType, name: str) -> list[MypyType]:

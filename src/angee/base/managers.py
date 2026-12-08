@@ -29,7 +29,10 @@ class AngeeManager[T: models.Model](_AngeeManagerBase[T]):
         return super().get_queryset()
 
     def trashed(self) -> Any:
-        return self.including_trashed().trashed()
+        rows = self.including_trashed()
+        if not isinstance(rows, TrashQuerySet):
+            raise TypeError(f"{self.model._meta.label} does not support trash.")
+        return rows.trashed()
 
     def admit_view_as(self, actor: Any, public_id: str) -> T | None:
         """Refuse a preview identity unless its manager declares an admission policy."""

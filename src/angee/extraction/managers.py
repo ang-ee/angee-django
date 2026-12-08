@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict
 from typing import TYPE_CHECKING, Any
@@ -68,6 +68,35 @@ EvidenceManager = AngeeManager.from_queryset(EvidenceQuerySet)
 
 class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
     """Retain evidence after actor, schema, source and identity validation."""
+
+    def discard_exact(self, extraction_ids: Collection[int], *, actor: Any) -> int:
+        """Discard complete managed lineages, retaining source files and all outside protection.
+
+        The lineage lock serializes with revision allocation. Its entire current set
+        of revisions must equal the caller's IDs; new or missing revisions refuse
+        rather than silently widening a reset. Native collectors protect cited rows
+        and roll back the head and all children if any outside reference survives.
+        """
+        if actor is None:
+            raise PermissionDenied("Discarding extraction evidence requires an explicit managing actor.")
+        expected = frozenset(extraction_ids)
+        lineage_model = self.model._meta.apps.get_model("extraction", "ExtractionLineage")
+        with transaction.atomic(), system_context(reason="extraction.discard"):
+            lineage_ids = self.filter(pk__in=expected).order_by().values("lineage_id")
+            lineages = list(lineage_model.objects.filter(pk__in=lineage_ids).order_by("pk").lock_if_supported())
+            ids = [lineage.pk for lineage in lineages]
+            revisions = list(self.filter(lineage_id__in=ids).order_by("pk").lock_if_supported())
+            if {revision.pk for revision in revisions} != expected:
+                raise ValidationError("Discard requires the complete unchanged extraction lineage.")
+            for revision in revisions:
+                revision.require_access("manage", actor)
+            lineage_model.objects.filter(pk__in=ids).owner_update(head=None)
+            for name in ("ExtractionPart", "ExtractionPage", "ExtractionSource"):
+                model = self.model._meta.apps.get_model("extraction", name)
+                model.objects.filter(extraction_id__in=expected).owner_delete()
+            self.filter(pk__in=expected).owner_delete()
+            lineage_model.objects.filter(pk__in=ids).owner_delete()
+        return len(expected)
 
     def prepare_pages(
         self,

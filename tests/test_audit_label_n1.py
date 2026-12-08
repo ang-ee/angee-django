@@ -74,9 +74,10 @@ def _author_pages(vault: Any, authors: list[Any], count: int, *, start: int = 0)
         ("created_by updated_by", 0),
     ],
 )
-def test_audited_list_labels_batch_distinct_authors(db: None, selection: str, label_queries: int) -> None:
+def test_audited_list_labels_batch_distinct_authors(db: None, settings, selection: str, label_queries: int) -> None:
     """One or 25 distinct authors cost one query per selected label relation."""
 
+    settings.REBAC_AUDIT_BYPASSES = True
     alice = create_user("alice")
     vault = vault_for(alice, name="Research")
     authors = [create_user(f"author-{index}") for index in range(25)]

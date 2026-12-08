@@ -235,7 +235,7 @@ def test_delete_preview_batches_holds_across_a_large_cascade(linked_deletion):
         assert preview.has_blockers and preview.blocked[0].count == 1
         hold_reads = [query for query in queries if "_angee_holds_deleted_target" in query["sql"]]
         assert len(hold_reads) == 1  # The root and every child share one target type.
-        assert len(queries) <= 30
+        assert len(queries) <= 30, "\n".join(query["sql"] for query in queries)
         counts.append(len(queries))
         assert ProjectionDoc._base_manager.filter(parent=root).count() == size
     assert counts[1] <= counts[0]

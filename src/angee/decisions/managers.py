@@ -1,8 +1,9 @@
 """Question admission and the decision selections."""
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from datetime import datetime
+from graphlib import TopologicalSorter
 from typing import TYPE_CHECKING, Any
 
 from django.apps import apps
@@ -259,6 +260,37 @@ _DecisionManagerBase = AngeeManager.from_queryset(DecisionQuerySet)
 
 
 class DecisionManager[T: Decision](_DecisionManagerBase[T]):
+    def discard_exact(self, decision_ids: Collection[int], *, actor: Any) -> int:
+        """Withdraw and discard an exact, managed set through its contributed teardown hooks.
+
+        Concern rows cascade from their question. Outside requesters, protected
+        receipts and partial supersession chains refuse the entire transaction.
+        Addons remove only their owned dependents in ``discard_dependents``.
+        """
+        if actor is None:
+            raise PermissionDenied("Discarding decisions requires an explicit managing actor.")
+        expected = frozenset(decision_ids)
+        with transaction.atomic(), system_context(reason="decisions.discard"):
+            decisions = list(self.filter(pk__in=expected).order_by("pk").lock_if_supported())
+            if {decision.pk for decision in decisions} != expected:
+                raise ValidationError("The admitted decisions changed.")
+            for decision in decisions:
+                decision.require_access("manage", actor)
+            if (self.filter(superseded_by_id__in=expected).exclude(pk__in=expected).exists()
+                    or any(row.superseded_by_id is not None and row.superseded_by_id not in expected
+                           for row in decisions)):
+                raise ValidationError("A superseded question lies outside the admitted decisions.")
+            before: dict[int, set[int]] = {pk: set() for pk in sorted(expected)}
+            for decision in decisions:
+                if decision.superseded_by_id is not None:
+                    before[decision.superseded_by_id].add(decision.pk)
+                decision.withdraw(actor=actor, reason="Exact managed discard.")
+                decision.discard_dependents(actor=actor)
+            ordered = TopologicalSorter({pk: sorted(dependencies) for pk, dependencies in before.items()})
+            for pk in ordered.static_order():
+                self.filter(pk=pk).owner_delete()
+        return len(expected)
+
     def remind_due(self, *, now: datetime, limit: int = 200) -> int:
         """Remind up to ``limit`` open questions whose ``remind_after`` has passed; return how many were sent.
 

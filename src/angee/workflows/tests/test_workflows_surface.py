@@ -44,14 +44,16 @@ EXPECTED_VERBS = {
         "revoke_grant"
     ),
     "Trigger.queryset": "bulk_create update",
-    "TriggerEvent.manager": "prune record_change record_changes record_occurrences skip_pending_occurrences",
+    "TriggerEvent.manager": (
+        "discard_exact prune record_change record_changes record_occurrences skip_pending_occurrences"
+    ),
     "TriggerEvent.queryset": "pending",
     "Workflow.manager": (
         "acquire_publication_hold authoring_outcomes install_definition publish published_step_config "
         "release_publication_hold save_draft save_identity verify_publication_hold"
     ),
     "Workflow.queryset": "bulk_create update",
-    "WorkflowRun.manager": "cancel cancel_abandoned prune reap_interrupted reprocess start",
+    "WorkflowRun.manager": "cancel cancel_abandoned discard_exact prune reap_interrupted reprocess start",
     "WorkflowRun.queryset": (
         "about about_filter blocking concerns for_subject lock_owned_runs lock_run lock_run_tree retention_candidates "
         "with_ancestors with_descendants working_on"

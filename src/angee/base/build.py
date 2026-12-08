@@ -46,7 +46,7 @@ revision in ``@rebac_extended_by`` for provenance. The base package does **not**
 bump its own ``@rebac_schema_revision`` for an additive extension — the
 contribution is owned, and revisioned, by the contributing addon.
 
-With no extension fragments, merging emits nothing. Phase-2 binding still
+With no extension fragments or model-owned record identity gates, merging emits nothing. Phase-2 binding still
 connects manifest-declared permission files to the upstream AppConfig seam.
 The runtime's ``angee.E024`` check reads those effective files and rejects
 caveated relation subjects because framework actor-scoped querysets have no
@@ -69,7 +69,7 @@ from django_compose.serving import GENERATED_SENTINEL
 from rebac.resources import model_resource_type
 from rebac.schema import Definition, Permission, Schema, parse_zed, validate_schema
 from rebac.schema import render_zed as render_schema
-from rebac.schema.ast import PermBinOp, PermNil
+from rebac.schema.ast import AllowedSubject, FieldBinding, PermArrow, PermBinOp, PermExpr, PermNil, Relation
 
 from angee.base.permissions import RecordGrant, declared_grants, declared_schema_path, merged_schema_relpath
 
@@ -172,22 +172,20 @@ def merged_schemas(
 ) -> dict[str, Schema]:
     """Return ``{owning package -> merged full Schema}`` for extended packages.
 
-    Only packages whose base definitions receive a contribution appear. The
-    merged Schema is the package's whole ``permissions.zed`` with each extended
+    Only packages whose base definitions receive a contribution or a model-owned
+    record identity gate appear. The merged Schema is the package's whole
+    ``permissions.zed`` with each extended
     definition replaced by ``base + contributions``; unextended definitions and
     caveats pass through so the emitted file is a faithful superset the library
     can sync (and prune against) as that package's schema.
 
-    Empty when no ``permissions.extends.zed`` exists — the dormant path.
+    Empty when no extension or record identity gate is declared.
     """
 
     app_configs = list(app_configs)
     for app_config in app_configs:
         declared_schema_path(app_config)
     fragments = _extension_fragments(app_configs)
-    if not fragments:
-        return {}
-
     bases, owner_of = _base_index(app_configs)
 
     # target resource_type -> ordered list of (contributor package, extension def)
@@ -223,6 +221,7 @@ def merged_schemas(
             merged_def if d.resource_type == resource_type else d for d in owner_schema.definitions
         ]
 
+    _record_identity_gates(app_configs, bases, owner_of, merged)
     for owner, schema in merged.items():
         # A package's merged fragment may name types another installed app
         # declares; the composed whole is validated strictly at sync (E029).
@@ -230,6 +229,68 @@ def merged_schemas(
         if errors:
             raise SchemaExtensionError(f"{owner}: merged schema invalid: {'; '.join(errors)}")
     return merged
+
+
+def _record_identity_gates(
+    configs: Iterable[AppConfig], bases: Mapping[str, Schema], owner_of: Mapping[str, str],
+    merged: dict[str, Schema],
+) -> None:
+    """Compile opted-in generic identity fields into native batched source-read gates."""
+    from angee.base.models.refs import RecordRefMixin
+
+    # Phase 2 has populated AppConfig.models; the registry is not models_ready yet.
+    model_types = tuple(model for config in configs for model in (config.models or {}).values())
+
+    def definition_for(model: type[models.Model]) -> Definition | None:
+        resource_type = model_resource_type(model)
+        if resource_type is None:
+            return None
+        owner = owner_of.get(resource_type)
+        return merged.get(owner, bases[owner]).get_definition(resource_type) if owner is not None else None
+
+    for model in sorted(model_types, key=lambda model: model._meta.label_lower):
+        if not issubclass(model, RecordRefMixin) or not model.record_identity_read:
+            continue
+        if not model.accepts_any_record_target:
+            raise SchemaExtensionError(
+                f"{model._meta.label}: record identity gates require an open record edge; "
+                "closed edges declare their field gates with their target relations"
+            )
+        definition = definition_for(model)
+        if definition is None:
+            raise SchemaExtensionError(f"{model._meta.label}: record identity gates require a REBAC definition")
+        pointer = model.record_ref_field()
+        relations = []
+        expression: PermExpr = PermNil()
+        for target in sorted(model_types, key=lambda model: model._meta.label_lower):
+            target_type = model_resource_type(target)
+            target_definition = definition_for(target)
+            if target_type is None or target_definition is None:
+                continue
+            # Generic bindings name the PK-sharing typed ancestor. At phase 2
+            # REBAC's canonical_model cannot use related_model yet; Django's
+            # resolved ancestry supplies that same exclusion without loading it.
+            if target._meta.proxy or any(
+                model_resource_type(parent) and target._meta.get_ancestor_link(parent) is target._meta.pk
+                for parent in target._meta.get_parent_list()
+            ):
+                continue
+            if not any(p.name == "read" for p in target_definition.permissions):
+                continue  # A type without read authority cannot disclose an identity.
+            relation = f"{pointer.name}__{target._meta.app_label}_{target._meta.model_name}"
+            relations.append(Relation(relation, (AllowedSubject(target_type),), backing=FieldBinding(pointer.name)))
+            arrow = PermArrow(relation, "read")
+            expression = arrow if isinstance(expression, PermNil) else PermBinOp("+", expression, arrow)
+        permissions = tuple(Permission(f"read__{name}", expression) for name in (pointer.ct_field, pointer.fk_field))
+        names = {item.name for item in (*definition.relations, *definition.permissions)}
+        collisions = names.intersection(item.name for item in (*relations, *permissions))
+        if collisions:
+            raise SchemaExtensionError(f"{model._meta.label}: record identity gate collision: {sorted(collisions)}")
+        guarded = replace(definition, relations=(*definition.relations, *relations),
+                          permissions=(*definition.permissions, *permissions))
+        owner = owner_of[definition.resource_type]
+        schema = merged.setdefault(owner, _clone_schema(bases[owner]))
+        schema.definitions = [guarded if d.resource_type == definition.resource_type else d for d in schema.definitions]
 
 
 def _merge_definition(
@@ -359,7 +420,7 @@ def extension_source_map(
     """Return ``{runtime-relative path -> merged zed text}`` for emission.
 
     Consumed by PermissionIntegration in the compiler models phase.
-    Empty when no addon contributes an extension.
+    Empty when no addon contributes an extension or a record identity gate.
     """
 
     return {

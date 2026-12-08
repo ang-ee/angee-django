@@ -19,7 +19,7 @@ from strawberry.extensions import FieldExtension
 from strawberry.types.field import StrawberryField
 from strawberry_django.fields.field import StrawberryDjangoField
 
-from angee.base.models.parent_access import ParentAccessMixin
+from angee.base.managers import AngeeManager
 from angee.base.permissions import declared_rebac_definition, require_rebac_queryset
 
 _ACTOR = "_angee_permission_actor"
@@ -70,9 +70,13 @@ def held_permissions(
         for name in names
     ):
         annotations = permission_annotations(owner, names)
+        manager = owner._default_manager
+        rows = (
+            manager.including_trashed().with_actor(actor) if isinstance(manager, AngeeManager)
+            else require_rebac_queryset(owner, actor=actor)
+        )
         values = (
-            require_rebac_queryset(owner, actor=actor)
-            .filter(pk=record.pk).scoped().annotate(**annotations).values(*annotations).first()
+            rows.filter(pk=record.pk).scoped().annotate(**annotations).values(*annotations).first()
             or {}
         )
     return frozenset(name for name in names if values.get(_permission_key(owner, name)))
@@ -156,9 +160,6 @@ def permission_expression(queryset: models.QuerySet[Any], name: str) -> models.E
 def _actor_permission(model: type[models.Model], name: str, actor: Any) -> models.Expression:
     if actor is None:
         return models.Value(False)
-    if issubclass(model, ParentAccessMixin) and name in model.parent_permissions:
-        rows = model._default_manager.filter(pk=models.OuterRef("pk")).through_parent(actor=actor, permission=name)
-        return models.Exists(rows)
     return native_permission_expression(model, name, actor=actor)
 
 

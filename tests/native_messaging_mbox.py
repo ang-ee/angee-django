@@ -164,7 +164,7 @@ class MboxImportTests(TransactionTestCase):
             rows = list(self.messages.order_by("external_id"))
             self.assertEqual(len(rows), 4)
             self.assertEqual(len({row.thread_id for row in rows}), 1)
-            self.assertEqual(self.messages.filter(parent__isnull=False).count(), 3)
+            self.assertEqual(self.messages.filter(reply_to__isnull=False).count(), 3)
 
     def test_changed_mount_bytes_are_rejected_before_the_next_page(self):
         file = self.file(mbox_bytes(email_bytes("one"), email_bytes("two")), referenced=True)
@@ -225,7 +225,7 @@ class MboxImportTests(TransactionTestCase):
         file = self.file(mbox_bytes(email_bytes()))
         with system_context(reason="read-only user"):
             reader = get_user_model().objects.create_user(username="reader")
-        self.channel.with_actor(self.actor).grant_record_access("reader", reader)
+        self.channel.integration_ptr.with_actor(self.actor).grant_record_access("viewer", reader)
         with self.assertRaises(PermissionDenied):
             self.page(file, actor=reader)
         file.with_actor(self.actor).grant_record_access("viewer", reader)

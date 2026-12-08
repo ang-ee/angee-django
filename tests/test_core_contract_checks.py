@@ -35,17 +35,17 @@ def test_ownership_requires_transfer_backing_and_the_owner_gate(ownership_schema
     if mutation == "no-definition":
         text = "definition auth/user {}"
     elif mutation == "no-transfer":
-        text = text.replace("permission transfer = owner", "")
+        text = text.replace("permission manage = owner", "")
     elif mutation == "stored-owner":
         text = text.replace(" // rebac:field=owner", "")
     elif mutation == "audit-owner":
         text = text.replace("rebac:field=owner", "rebac:field=created_by")
     elif mutation == "no-owner-gate":
-        text = text.replace("permission write__owner = transfer", "")
+        text = text.replace("permission write__owner = manage", "")
     elif mutation == "wrong-owner-gate":
-        text = text.replace("write__owner = transfer", "write__owner = write")
+        text = text.replace("write__owner = manage", "write__owner = write")
     elif mutation == "widened-owner-gate":
-        text = text.replace("write__owner = transfer", "write__owner = transfer + write")
+        text = text.replace("write__owner = manage", "write__owner = manage + write")
     path.write_text(text)
     errors = [*check_ownership([config]), *OwnedRow.check()]
     if mutation == "valid":
@@ -54,8 +54,8 @@ def test_ownership_requires_transfer_backing_and_the_owner_gate(ownership_schema
         assert [error.id for error in errors] == ["angee.E022", "angee.E027"]
         assert all(error.obj is OwnedRow for error in errors)
     elif mutation in {"stored-owner", "audit-owner"}:
-        # An owner relation off the owner column is also a second spelling of ownership.
-        assert [error.id for error in errors] == ["angee.E045", "angee.E022"]
+        # OwnerMixin requires its own column; E045 concerns models without the mixin.
+        assert [error.id for error in errors] == ["angee.E022"]
         assert all(error.obj is OwnedRow for error in errors)
     else:
         [error] = errors
@@ -63,7 +63,7 @@ def test_ownership_requires_transfer_backing_and_the_owner_gate(ownership_schema
         if mutation.endswith("owner-gate"):
             assert error.id == "angee.E027"
             assert error.msg == (
-                "scopedemo.OwnedRow: definition 'scopedemo/owned_row' must declare write__owner = transfer."
+                "scopedemo.OwnedRow: definition 'scopedemo/owned_row' must declare write__owner = manage."
             )
         else:
             assert error.id == "angee.E022"
@@ -73,9 +73,9 @@ def test_ownership_honors_the_models_declared_transfer_permission(ownership_sche
     config, path = ownership_schema
     monkeypatch.setattr(OwnedRow, "owner_transfer_permission", "reassign")
     assert [error.id for error in OwnedRow.check()] == ["angee.E022", "angee.E027"]
-    path.write_text(OWNERSHIP_SCHEMA.replace("permission transfer", "permission reassign"))
+    path.write_text(OWNERSHIP_SCHEMA.replace("permission manage", "permission reassign"))
     assert [error.id for error in OwnedRow.check()] == ["angee.E027"]
-    path.write_text(OWNERSHIP_SCHEMA.replace("transfer", "reassign"))
+    path.write_text(OWNERSHIP_SCHEMA.replace("manage", "reassign"))
     assert OwnedRow.check() == []
 
 

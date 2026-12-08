@@ -79,7 +79,10 @@ def test_step_operators_do_not_gain_decision_read(schema, linked_decision):
     data = result_data(execute_schema(schema, query, user=owner))
     assert data["steprun"][0]["decision"]["id"] == decision.sqid
     assert data["steprun"][0]["decision"]["is_open"]
-    assert "write" in data["steprun"][0]["decision"]["permissions"]
+    # Requesters read their question; only its assignees/editors/managers may write it.
+    assert data["steprun"][0]["decision"]["permissions"] == []
+    assert not decision.with_actor(owner).has_access("write")
+    assert decision.with_actor(assignee).has_access("write")
     assert data["decisions"] == [{"id": decision.sqid}]
     for viewer in (operator, stranger):
         assert result_data(execute_schema(schema, query, user=viewer)) == {

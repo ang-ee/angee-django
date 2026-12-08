@@ -245,3 +245,20 @@ def test_unused_record_reference_guard_compiles_without_reads(referenced_decisio
     assert list(guarded.values_list("pk", "_angee_record_readable")) == [
         (row.pk, True) for row in sorted(decisions, key=lambda row: row.pk)
     ]
+
+
+def test_reference_projection_selects_its_guard_only_when_requested(referenced_decisions):
+    """Unrelated fields do no target discovery; selected identities retain their read gate."""
+
+    owner, _outsider, records, decisions = referenced_decisions
+    schema = addon_schema(decision_schema.schemas, "console")
+    with CaptureQueriesContext(connection) as queries:
+        data = result_data(execute_schema(schema, "{ decision_records { id } }", user=owner))
+    assert {row["id"] for row in data["decision_records"]} == {row.sqid for row in decisions}
+    assert not any(query["sql"].startswith('SELECT "django_content_type"') for query in queries)
+    data = result_data(execute_schema(
+        schema, "{ decision_records { id record_model record_id } }", user=owner,
+    ))
+    assert {(row["record_model"], row["record_id"]) for row in data["decision_records"]} == {
+        (record._meta.label, record.sqid) for record in records
+    }

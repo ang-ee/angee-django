@@ -75,7 +75,7 @@ fragment MessageSenderFields on HandleType {
 
 fragment MessagePartFields on PartType {
   id name type position role disposition cid
-  parent { id type }
+  parent_part { id type }
   fragment { id text }
   file {
     id filename title size_bytes url
@@ -116,7 +116,7 @@ fragment MessageFeedWindowFields on MessageFeedPage {
 fragment TranscriptMessageFields on MessageType {
   id channel { id display_name }
   feed_order_key direction preview
-  parent { ...MessageReplyFields }
+  reply_to { ...MessageReplyFields }
   message_type status is_locally_written scheduled_at delivery_attempts sent_at created_at
   sender { ...MessageSenderFields }
   parts { ...MessagePartFields }
@@ -138,7 +138,7 @@ fragment MessageSenderFields on HandleType {
 
 fragment MessagePartFields on PartType {
   id name type position role disposition cid
-  parent { id type }
+  parent_part { id type }
   fragment { id text }
   file {
     id filename title size_bytes url
@@ -230,13 +230,14 @@ query AngeeViewAsIdentity($refs: [String!]!) {
 }
 """
 
-# One `requires` ref, and several across two addons, as a composition declares them.
+# One `requires` ref, and several across addons, including authenticated reference data.
+# Group directories now require membership; Currency retains the authenticated read contract.
 VIEW_AS_REF = ["iam.User#create"]
 VIEW_AS_REFS = [
     "iam.User#create",
     "iam.User#delete",
     "iam.User#read",
-    "iam.Group#read",
+    "money.Currency#read",
     "projects.Task#write",
     "projects.Task#delete",
 ]
@@ -255,7 +256,7 @@ fragment MessageSenderFields on HandleType {
 PART = """
 fragment MessagePartFields on PartType {
   id name type position role disposition cid
-  parent { id type }
+  parent_part { id type }
   fragment { id text }
   file {
     id filename content_hash title size_bytes url
@@ -286,7 +287,7 @@ fragment MessageReaderFields on MessageType {
   channel { id display_name }
   title preview sent_at created_at starred
   sender { ...MessageSenderFields }
-  parent { ...MessageReplyFields }
+  reply_to { ...MessageReplyFields }
   recipients { id role handle { ...MessageSenderFields } }
   parts { ...MessagePartFields }
 }
@@ -442,8 +443,9 @@ ROW_DOCUMENTS = ("inbox", "transcript", "person", "projects", "selected", "conne
 ROW_SIZES = (2, 6)
 
 
-# SELECT count and total planner allocation rounded up to MiB, measured on PostgreSQL 17,
-# the CI server, with django-zed-rebac 0.37.0. Person's two audit
+# SELECT counts follow the shared resolver path, including lazy reference guards
+# and batched use counts. Total planner allocations below are the last PostgreSQL 17
+# measurements, with django-zed-rebac 0.37.0. Person's two audit
 # INSERTs keep its 21-statement document ceiling. PostgreSQL 18 allocates slightly less and
 # is not the gate's reference.
 #
@@ -462,13 +464,13 @@ ROW_SIZES = (2, 6)
 # web-only change against 592,189 KiB on main. The gate admits that one block over a ceiling.
 PLANNER_BLOCK_KIB = 8 * 1024
 PLANNER_BUDGETS = {
-    "person": (18, 327),  # 334,346 KiB
+    "person": (16, 327),  # 334,346 KiB
     "projects": (9, 106),  # 107,953 KiB
     # The member's inbox selection reads plan the merged policy's non-admin id sets, the
     # largest remaining planner cost.
-    "selected": (23, 695),  # 711,115 KiB
-    "connections": (14, 397),  # 405,618 KiB
-    "related": (18, 493),  # 504,291 KiB
+    "selected": (22, 695),  # 711,115 KiB
+    "connections": (13, 397),  # 405,618 KiB
+    "related": (17, 493),  # 504,291 KiB
 }
 
 

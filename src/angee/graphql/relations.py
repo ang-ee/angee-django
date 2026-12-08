@@ -115,7 +115,11 @@ class _ActorScopedSubquery(models.Expression):
         return []
 
 
-def with_record_reference_access(queryset: models.QuerySet[Any]) -> models.QuerySet[Any]:
+RECORD_REFERENCE_READ = {"_angee_record_readable": models.F("_angee_record_readable")}
+"""Native field hints select the reference guard only when a reference is projected."""
+
+
+def with_record_reference_access(queryset: models.QuerySet[Any], *, select: bool = True) -> models.QuerySet[Any]:
     """Annotate references with read guards for their represented target types.
 
     Retained targets remain readable independently of the edge's current write
@@ -125,7 +129,8 @@ def with_record_reference_access(queryset: models.QuerySet[Any]) -> models.Query
 
     if not issubclass(queryset.model, RecordRefMixin):
         raise ImproperlyConfigured("Record-reference access requires RecordRefMixin.")
-    return queryset.annotate(_angee_record_readable=_RecordReferenceAccess(queryset))
+    annotate = queryset.annotate if select else queryset.alias
+    return annotate(_angee_record_readable=_RecordReferenceAccess(queryset))
 
 
 class _RecordReferenceAccess(models.Expression):
@@ -175,14 +180,15 @@ def readable_record_references(queryset: models.QuerySet[Any]) -> models.QuerySe
 class RecordReferenceNode(AngeeNode):
     """Project a generic reference only while its current target is readable.
 
-    ``get_queryset`` batches the target read into the rows' own query. A row
+    ``get_queryset`` declares a lazy guard; reference fields select it with
+    ``annotate=RECORD_REFERENCE_READ``. A row
     loaded another way (a to-one fallback, a mutation result) answers the same
     annotation on a one-row queryset under the current actor.
     """
 
     @classmethod
     def get_queryset(cls, queryset: models.QuerySet[Any], info: Info) -> models.QuerySet[Any]:
-        return with_record_reference_access(queryset)
+        return with_record_reference_access(queryset, select=False)
 
     def reference_model(self) -> str | None:
         row = cast(Any, self)

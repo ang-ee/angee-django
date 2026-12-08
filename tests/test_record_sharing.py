@@ -72,6 +72,19 @@ def test_require_access_pinned_actor_precedes_ambient_actor(
         assert project.require_access("write") == to_subject_ref(owner)
 
 
+@pytest.mark.parametrize("binding", ["ambient", "pinned"])
+def test_require_access_retains_requester_when_enforcement_is_disabled(record_access_target, settings, binding):
+    project, owner, outsider = record_access_target
+    settings.REBAC_ENABLED = False
+    if binding == "pinned":
+        project.with_actor(owner)
+    with actor_context(owner if binding == "ambient" else outsider):
+        assert project.require_access("write") == to_subject_ref(owner)
+        assert project.actor() == to_subject_ref(owner)
+    with pytest.raises(PermissionDenied, match="requires an actor"):
+        type(project)(pk=project.pk).require_access("write")
+
+
 @pytest.mark.parametrize("strict_mode", [False, True])
 def test_require_access_fails_closed_without_actor_and_retains_system_scope(
     record_access_target: tuple[Project, Any, Any], settings: Any, strict_mode: bool,
@@ -84,8 +97,11 @@ def test_require_access_fails_closed_without_actor_and_retains_system_scope(
     with system_context(reason="test.require_access.ambient"):
         project.require_access("write")
     project.sudo(reason="test.require_access.instance")
-    with actor_context(outsider), pytest.raises(PermissionDenied, match="'write'"):
+    with actor_context(outsider):
+        # Native instance scope precedes ambient actors; an explicit requester clears it.
         project.require_access("write")
+        with pytest.raises(PermissionDenied, match="'write'"):
+            project.require_access("write", outsider)
 
 
 def test_group_access_projects_canonical_subject_identity() -> None:

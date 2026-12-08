@@ -30,6 +30,7 @@ from angee.graphql.ids import PublicID, require_instance_for_id
 from angee.graphql.node import AngeeNode
 from angee.graphql.related_counts import RelatedCount
 from angee.graphql.relations import (
+    RECORD_REFERENCE_READ,
     RecordReferenceNode,
     actor_scoped_to_many,
     actor_scoped_to_one,
@@ -71,9 +72,11 @@ class DecisionRecordType(RecordReferenceNode):
     decision: DecisionType = actor_scoped_to_one("decision")
     record_model: str | None = strawberry_django.field(
         resolver=RecordReferenceNode.reference_model, only=["content_type_id", "object_id"],
+        annotate=RECORD_REFERENCE_READ,
     )
     record_id: PublicID | None = strawberry_django.field(
         resolver=RecordReferenceNode.reference_id, only=["content_type_id", "object_id"],
+        annotate=RECORD_REFERENCE_READ,
     )
 
 

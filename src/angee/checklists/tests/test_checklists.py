@@ -33,6 +33,8 @@ from rebac import (
     write_relationships,
 )
 from rebac.models import SchemaOverride, SchemaPermission
+from rebac.relationships import delete_relationships
+from rebac.types import RelationshipFilter
 from strawberry import auto
 from tests.checklistdemo.models import CraneInspection, Inspection, Notice, Report, Shipment
 from tests.mtidemo.models import MtiParent
@@ -296,7 +298,7 @@ def test_an_actor_can_record_with_the_records_read_and_write_and_is_told_without
 # The read rule.
 
 
-def test_a_result_follows_its_checked_parent_while_source_references_keep_their_identity(world: Any) -> None:
+def test_a_result_follows_its_checked_parent_while_citations_require_source_read(world: Any) -> None:
     _record(world, "owner", "passed", evidence=(world.report,))
     _record(world, "signature", "risk", "Signature smudged.", evidence=(world.report, world.hidden))
     _record(world, "totals", "conflict", "Totals differ.")
@@ -329,7 +331,126 @@ def test_the_latest_result_wins_even_when_its_source_is_unreadable(world: Any) -
     owner = next(item for item in assessed.items if item.key == "owner")
     assert (owner.status, owner.result, owner.detail) == ("risk", latest, "Rechecked with private evidence.")
     assert _statuses(_assess(world, world.outsider))["owner"] == "not_checked"
-    assert [ref.id for ref in owner.evidence] == [world.hidden.sqid]
+    assert owner.evidence == ()
+    assert owner.recorded_at == latest.created_at
+    assert assessed.revision == latest.revision
+
+
+@pytest.mark.parametrize("page", [False, True], ids=["scalar", "page"])
+def test_citation_revocation_keeps_findings_and_batches_mixed_sources(world: Any, page: bool) -> None:
+    with system_context(reason="tests.checklists.citations"):
+        public = Notice.objects.create(text="Public source")
+    results = [
+        _record(world, key, "risk", "A readable finding.", evidence=(public, world.report, world.hidden))
+        for key in ("owner", "signature")
+    ]
+
+    def read():
+        with actor_context(world.auditor), CaptureQueriesContext(connection) as queries:
+            value = (
+                ChecklistResult.objects.assess_page(Inspection, [world.inspection.pk], actor=world.auditor)[
+                    world.inspection.pk
+                ] if page else world.inspection.checklist_assessment()
+            )
+        # Each cited model is fetched once, regardless of the number of items or links.
+        for model in (Report, Notice):
+            assert sum(f'FROM "{model._meta.db_table}"' in query["sql"] for query in queries) == 1
+        return [item for item in value.items if item.key in {"owner", "signature"}]
+
+    before = read()
+    assert all([ref.id for ref in item.evidence] == [public.sqid, world.report.sqid] for item in before)
+    target, subject = to_object_ref(world.report), to_subject_ref(world.auditor).object
+    delete_relationships(RelationshipFilter(
+        resource_type=target.resource_type, resource_id=target.resource_id, relation="reader",
+        subject_type=subject.resource_type, subject_id=subject.resource_id,
+    ))
+    after = read()
+    assert all([ref.id for ref in item.evidence] == [public.sqid] for item in after)
+    assert [(item.status, item.detail, item.result, item.recorded_at) for item in after] == [
+        ("risk", "A readable finding.", result, result.created_at) for result in results
+    ]
+
+
+@pytest.mark.parametrize("path", ["latest", "older", "direct", "iterator", "prefetch", "deferred"])
+def test_evidence_identities_require_source_read_on_every_row_path(world, path):
+    older = _record(world, "owner", "passed", evidence=(world.report, world.hidden))
+    latest = _record(world, "owner", "risk", "Readable finding.", evidence=(world.report, world.hidden))
+    with actor_context(world.auditor):
+        item = next(item for item in world.inspection.checklist_assessment().items if item.key == "owner")
+        assert (item.result.pk, item.status, item.detail) == (latest.pk, "risk", "Readable finding.")
+        result = ChecklistResult.objects.get(pk=older.pk) if path == "older" else item.result
+        rows = result.evidence.with_actor(world.auditor).order_by("pk")
+        if path == "direct":
+            rows = ChecklistEvidence.objects.with_actor(world.auditor).filter(result=latest).order_by("pk")
+        if path == "iterator":
+            links = list(rows.iterator(chunk_size=100))
+        elif path == "prefetch":
+            result = ChecklistResult.objects.with_actor(world.auditor).prefetch_related("evidence").get(pk=latest.pk)
+            links = list(result.evidence.all())
+        elif path == "deferred":
+            links = list(rows.only("pk", "result"))
+        else:
+            links = list(rows)
+        assert len(links) == 2  # The link's parent policy still admits its row.
+        readable, hidden = links
+        assert readable.object_id == world.report.pk
+        assert readable.record_public_id == world.report.sqid
+        assert hidden.object_id is None
+        assert hidden.content_type_id is None
+        assert hidden.record_ref.object_id is None
+        assert hidden.record_ref.model_label == hidden.record_public_id == ""
+
+
+@pytest.mark.parametrize("path", ["values", "values_list", "related-values"])
+def test_evidence_identity_projections_refuse_raw_source_columns(world, path):
+    result = _record(world, "owner", "risk", evidence=(world.hidden,))
+    with actor_context(world.auditor):
+        if path == "related-values":
+            rows = ChecklistResult.objects.filter(pk=result.pk).values("evidence__object_id")
+        else:
+            rows = result.evidence.with_actor(world.auditor)
+            rows = rows.values("object_id", "content_type_id") if path == "values" else rows.values_list("object_id")
+        # Native gated-field projection refuses raw identity columns; callers use readable().
+        with pytest.raises(PermissionDenied):
+            list(rows)
+
+
+def test_evidence_identity_redaction_is_batched_and_rechecks_revocation(world):
+    with system_context(reason="tests.checklists.citations"):
+        public = Notice.objects.create(text="Public evidence")
+    results = [
+        _record(world, key, "risk", evidence=(public, world.report, world.hidden))
+        for key in ("owner", "signature", "totals", "marker")
+    ]
+    rows = ChecklistEvidence.objects.filter(result__in=results).order_by("pk")
+
+    def read(actor):
+        with actor_context(actor), CaptureQueriesContext(connection) as queries:
+            links = list(rows.all())
+            identities = [link.record_public_id for link in links]
+        # One evidence fetch plus native batched field checks, independent of link count.
+        selects = [query["sql"] for query in queries if query["sql"].lstrip().upper().startswith(("SELECT", "WITH"))]
+        assert len(selects) <= 5, selects
+        return identities
+
+    assert read(world.auditor) == [public.sqid, world.report.sqid, ""] * len(results)
+    target, subject = to_object_ref(world.report), to_subject_ref(world.auditor).object
+    delete_relationships(RelationshipFilter(
+        resource_type=target.resource_type, resource_id=target.resource_id, relation="reader",
+        subject_type=subject.resource_type, subject_id=subject.resource_id,
+    ))
+    assert read(world.auditor) == [public.sqid, "", ""] * len(results)
+    assert read(world.writer) == [public.sqid, world.report.sqid, world.hidden.sqid] * len(results)
+
+
+def test_anonymous_evidence_identity_requires_the_public_sources_read(world):
+    with system_context(reason="tests.checklists.public-finding"):
+        notice = Notice.objects.create(text="Public finding")
+        result = notice.checklist_record("wording", "risk", evidence=(world.hidden,))
+    with actor_context(AnonymousUser()):
+        link = ChecklistResult.objects.get(pk=result.pk).evidence.get()
+        assert link.object_id is None
+        assert link.record_public_id == ""
 
 
 # The status rule.
@@ -674,7 +795,7 @@ def test_the_node_projection_reads_the_rule_with_readable_evidence(world: Any) -
     ]
     assert items["owner"]["waiting"] is None, "an inspection's items wait on nobody"
     assert (items["signature"]["status"], items["signature"]["evidence"]) == (
-        "risk", [{"model": "checklistdemo.Report", "id": world.hidden.sqid, "label": ""}],
+        "risk", [],
     )
 
 
@@ -707,12 +828,10 @@ def test_prefetched_assessment_rechecks_when_a_reused_row_changes_reader(world: 
     auditor = items(world.auditor)
     assert auditor["owner"]["status"] == "passed" and auditor["owner"]["evidence"]
     assert auditor["signature"]["status"] == "risk"
-    assert auditor["signature"]["evidence"][0]["label"] == ""
+    assert auditor["signature"]["evidence"] == []
     reader = items(world.reader)
     assert reader["owner"]["status"] == "passed"
-    assert reader["owner"]["evidence"] == [
-        {"model": "checklistdemo.Report", "id": world.report.sqid, "label": ""},
-    ]
+    assert reader["owner"]["evidence"] == []
     assert reader["owner"]["detail"] == "Visible to the auditor."
     assert auditor["owner"]["evidence"][0]["label"] == str(world.report)
 
@@ -867,21 +986,20 @@ def test_the_node_projection_reads_a_page_in_a_flat_statement_budget(
     # One assessment statement carries the page's statuses; the records its results cite are read once for the
     # page, and what its items wait on is asked once for the page, not once per row.
     one, many = page(1), page(25)
-    assert one.statements == many.statements and one.statements > bare.statements + 3
+    assert one.statements == many.statements == bare.statements + 3
     assert waits == [1, 25]
-    # A list that shows statuses reads neither the cited records nor the waits, also when it names what each
-    # item cites: a citation's model and id come from the assessment, and only its label reads the record.
+    # Citation identifiers need the same source-read proof as labels. Status projections reuse that
+    # single batch and do not load waits.
     statuses = """
         query { inspections { name checklist {
           status groups { key status } items { status evidence { model id } }
         } } }
     """
     projected = page(25, statuses)
-    # One page token read, one bounded parent read, one assessment and two native audit writes
-    # for its status and latest-result projections of the admitted result scope.
-    assert projected.statements == bare.statements + 5
+    # One page token read, one assessment, and one source-read batch; structural reads write no audit.
+    assert projected.statements == bare.statements + 3
     assert sum('AS "_statuses"' in sql for sql in projected.sql) == 1
-    assert sum('INSERT INTO "rebac_permissionauditevent"' in sql for sql in projected.sql) == 2
+    assert sum('INSERT INTO "rebac_permissionauditevent"' in sql for sql in projected.sql) == 0
     assert waits == [1, 25]
 
 
@@ -974,7 +1092,7 @@ def test_an_anonymous_reader_follows_the_public_checked_root(world: Any) -> None
     with actor_context(anonymous):
         [item] = notice.checklist_assessment().items
         assert item.status == "passed"
-        assert [ref.id for ref in item.evidence] == [world.report.sqid]
+        assert item.evidence == ()
         assert not Report.objects.filter(pk=world.report.pk).exists()
     with actor_context(world.writer):
         notice.checklist_record("wording", "risk", "Recorded without evidence.")
@@ -1304,17 +1422,17 @@ def test_deleting_a_multi_table_child_deletes_its_results_once(world: Any, delet
 
 
 def test_assessing_one_record_reads_statuses_and_results_in_one_statement(world: Any) -> None:
-    """A scalar payload keeps one assessment statement plus its bounded parent admission."""
+    """A scalar payload shares one assessment and one admitted citation batch."""
 
     _record(world, "owner", "passed", "Owner confirmed.", evidence=(world.report,))
     _record(world, "signature", "risk", "Signature smudged.", evidence=(world.hidden,))
     _assess(world, world.auditor)
     with CaptureQueriesContext(connection) as captured:
         assessed = _assess(world, world.auditor)
-    # One revision witness, one bounded parent read, one assessment, two native audits.
-    assert len(captured) <= 5
+    # One revision witness, one parent check, one assessment, one source batch; no structural-read audit.
+    assert len(captured) <= 4
     assert sum('AS "_statuses"' in query["sql"] for query in captured) == 1
-    assert sum('INSERT INTO "rebac_permissionauditevent"' in query["sql"] for query in captured) == 2
+    assert sum('INSERT INTO "rebac_permissionauditevent"' in query["sql"] for query in captured) == 0
     items = {item.key: item for item in assessed.items}
     assert (items["owner"].status, items["owner"].detail) == ("passed", "Owner confirmed.")
     loaded = items["owner"].result
@@ -1325,7 +1443,7 @@ def test_assessing_one_record_reads_statuses_and_results_in_one_statement(world:
     ]
     assert [(ref.model, ref.id) for ref in items["owner"].evidence] == [("checklistdemo.Report", world.report.sqid)]
     assert items["signature"].status == "risk" and items["signature"].result is not None
-    assert [ref.id for ref in items["signature"].evidence] == [world.hidden.sqid]
+    assert items["signature"].evidence == ()
 
 
 def test_a_stale_batch_cannot_replace_current_findings_or_lose_successful_siblings(world: Any) -> None:

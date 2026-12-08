@@ -159,6 +159,14 @@ question learns nothing about records it cannot read.
 in the asking owner's system context and keeps the reason as `withdrawal_reason`.
 Decisions cannot tell askers apart: any named system context counts as the asking
 owner's, for `withdraw` and `supersede` alike.
+
+`Decision.objects.discard_exact(ids, actor=actor)` requires explicit manage
+authority over the whole locked set, withdraws open questions, and deletes through
+the native collector. Partial supersession chains and outside protected references
+refuse the transaction. Addons with protected assignment or notice rows extend
+`Decision.discard_dependents(actor=...)`, call their own teardown owner for that
+question, then `super()`. Concern links cascade from the authorized question.
+The mail integration releases its notices while keeping delivered messages.
 `Decision.objects.supersede(decision, request, actor=actor, reason="...")` replaces an
 open question in one transaction, again only in the asking owner's system context: it
 asks `request`, withdraws the old question with the reason and links the replacement as
