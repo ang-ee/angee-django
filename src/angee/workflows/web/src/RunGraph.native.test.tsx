@@ -133,10 +133,11 @@ test("a failed step's inspector reads result first: status, error, input, then R
   fireEvent.click(await screen.findByTestId("rf__node-inspect"));
   const inspector = within(screen.getByTestId("shell-chatter"));
   const retry = await inspector.findByRole("button", { name: "Retry" });
-  const error = inspector.getAllByText("The operation did not finish.")[0]!;
+  const error = inspector.getByText("The operation did not finish.");
   const input = inspector.getByText(/"reference": "R-7"/);
   // Error before input, input before the machinery.
   expect(error.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(input.compareDocumentPosition(inspector.getByText("Technical details")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(retry).toBeTruthy();
   expect(requests.filter(({ operationName }) => operationName === "StepRunResult").map(({ variables }) => variables.id)).toEqual(["wsr_inspect"]);
 });
