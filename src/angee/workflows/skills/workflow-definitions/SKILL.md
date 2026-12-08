@@ -79,6 +79,12 @@ The reference example is `examples/src/example/notes` (steps, rows, trigger, tes
    [Workflow contracts](../../../../../docs/backend/guidelines.md#workflow-contracts) fixes the boundary: database steps
    keep external I/O out; IO bodies cannot roll back their writes.
 
+   **Wait through an existing kind, never a private loop.** The engine calls `run` again on each wake; the body
+   reloads its handle from `ctx.state` and returns `done`, `fail` or `wait` again. A record change: `ctx.watch(record)`
+   plus `ctx.wait(until=deadline, state=)`, with a `watch_only` `TriggerSource` naming the model and fields
+   (`AgentTurnWatch`, `workflows_agents/watches.py`). A time: `ctx.wait(until=)`. A person: a `DecisionStep` and
+   `ctx.ask`. Another run: `await_run`. `WaitingKind` (`states.py`) lists them; the run page shows each the same way.
+
 4. **Register the key in `<addon>/autoconfig.py`.**
 
    ```python
