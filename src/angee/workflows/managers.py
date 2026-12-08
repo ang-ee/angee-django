@@ -1317,7 +1317,7 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
             keys = list(self.lock_if_supported().order_by("pk").values_list("pk", flat=True))
             changed = sum(batch.update(**values) for batch in by_key(self, keys))
             if changed and not changes_muted():
-                rows = self.model._base_manager.defer("input", "output", "state", "notes")
+                rows = self.model._base_manager.defer("input", "output", "state")
                 for batch in by_key(rows, keys):
                     send_bulk_update(sender=self.model, instances=batch, update_fields=values)
             return changed
@@ -1528,7 +1528,7 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
             attempt.result, attempt.diagnostic_error or attempt.error, attempt.stacktrace, notes=list(attempt.notes),
         ) != 1:
             raise Superseded
-        current = self.model._base_manager.defer("input", "output", "state", "notes").get(pk=step_run.pk)
+        current = self.model._base_manager.defer("input", "output", "state").get(pk=step_run.pk)
         send_bulk_update(
             sender=self.model, instances=(current,), update_fields=frozenset(("status", "decision_id")),
         )

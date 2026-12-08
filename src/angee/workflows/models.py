@@ -1108,7 +1108,6 @@ class StepRun(AngeeDataModel, concrete=True):
     output = models.JSONField(default=dict)
     outcome = models.CharField(max_length=NAME_MAX_LENGTH, blank=True, default="")
     state = models.JSONField(default=dict)
-    notes = models.JSONField(default=list)
 
     objects = StepRunManager()
 
