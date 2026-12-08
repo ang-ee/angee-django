@@ -24,12 +24,16 @@ path = "demo/015_parties.party.yaml"
 depends_on = "demo/005_iam.user.yaml"
 
 [[tool.angee.resources.demo]]
+path = "demo/018_proposals.call.yaml"
+depends_on = "demo/005_iam.user.yaml"
+
+[[tool.angee.resources.demo]]
 path = "demo/020_proposals.round.yaml"
-depends_on = ["demo/010_projects.project.yaml", "demo/015_parties.party.yaml"]
+depends_on = ["demo/010_projects.project.yaml", "demo/015_parties.party.yaml", "demo/018_proposals.call.yaml"]
 
 [[tool.angee.resources.demo]]
 path = "demo/030_proposals.topic.yaml"
-depends_on = "demo/020_proposals.round.yaml"
+depends_on = ["demo/018_proposals.call.yaml", "demo/020_proposals.round.yaml"]
 
 [[tool.angee.resources.demo]]
 path = "demo/040_proposals.proposal.yaml"
