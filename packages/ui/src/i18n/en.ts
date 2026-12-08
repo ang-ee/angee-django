@@ -794,6 +794,7 @@ export const enUiMessages: Record<string, string> = {
   "schemaFields.type.boolean": "Yes or no",
   "schemaFields.type.textList": "List of text",
   "schemaFields.type.custom": "Custom (edit as JSON)",
+  "schemaFields.type.customRead": "Custom",
   "schemaFields.required": "Required",
   "schemaFields.remove": "Remove {name}",
   "schemaFields.removeShort": "Remove",

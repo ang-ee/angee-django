@@ -66,3 +66,15 @@ test("adding a text field writes a required string property; a name commits once
   expect(second!.value).toBe("field_2");
   expect(commit).toHaveBeenCalledTimes(1);
 });
+
+test("the read view lists each field with its type and whether it is required; another shape reads as JSON", () => {
+  const Read = jsonSchemaFieldsWidget.read;
+  const { unmount } = render(<Read value={{ type: "object", required: ["title"],
+    properties: { title: { type: "string" }, tags: { type: "array", items: { type: "string" } }, data: { type: "object" } } }} readOnly />);
+  const items = screen.getAllByRole("listitem").map((item) => item.textContent);
+  expect(items).toEqual(["titleTextRequired", "tagsList of text", "dataCustom"]);
+  unmount();
+  render(<Read value={["not", "a", "schema"]} readOnly />);
+  expect(screen.queryByRole("listitem")).toBeNull();
+  expect(screen.getByText(/"not"/)).toBeTruthy();
+});
