@@ -87,21 +87,69 @@ class GroundingPolicy(BaseModel):
         return f"The agent answer is ungrounded: {'; '.join(missing)}. The turn called {made}."
 
 
+InputName = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,39}$")]
+RESERVED_INPUT_NAMES = frozenset({"data", "session", "label"})
+
+
+def unique_input_names(names: list[str]) -> list[str]:
+    """Refuse repeated names and the input fields the step already owns."""
+    if len(set(names)) != len(names):
+        raise ValueError("Input names must be unique.")
+    if reserved := RESERVED_INPUT_NAMES.intersection(names):
+        raise ValueError(f"Input names cannot be {', '.join(sorted(reserved))}.")
+    return names
+
+
+def named_input_schema(base: dict[str, Any], names: list[str]) -> dict[str, Any]:
+    """Replace the single ``data`` field with one required field per configured input name."""
+    properties = {key: value for key, value in base.get("properties", {}).items() if key != "data"}
+    properties.update({name: {"title": name.replace("_", " ").capitalize()} for name in names})
+    required = [name for name in base.get("required", []) if name != "data"] + names
+    return {**base, "properties": properties, "required": required, "additionalProperties": False}
+
+
 class StartConversationConfig(BaseModel):
     """Select an agent and plain format text over subject identity and bound JSON."""
 
     model_config = ConfigDict(extra="forbid")
     agent: str = Field(min_length=1, json_schema_extra={"relation": {"resource": "agents.Agent"}})
     prompt_template: str = Field(min_length=1)
+    inputs: list[InputName] = Field(default_factory=list)
+    """Named inputs, each bound on its own; the template reads them as ``input[name]``. Empty keeps ``data``."""
     timeout: timedelta = Field(default_factory=conversation_timeout, gt=timedelta())
     grounding: GroundingPolicy = Field(default_factory=GroundingPolicy)
 
+    @field_validator("inputs")
+    @classmethod
+    def unique_inputs(cls, names: list[str]) -> list[str]:
+        """Refuse repeated or reserved input names at publication."""
+        return unique_input_names(names)
+
 
 class PromptInput(BaseModel):
-    """JSON the engine binds; the prompt template reads it as ``input``."""
+    """JSON the engine binds; the prompt template reads it as ``input``.
 
-    model_config = ConfigDict(extra="forbid")
+    With configured ``inputs``, each named field arrives on its own; publication
+    checks them through ``input_schema(config=)``, so only declared names reach here.
+    """
+
+    model_config = ConfigDict(extra="allow")
     data: JsonValue = Field(default_factory=dict)
+
+    def prompt_data(self, names: list[str]) -> JsonValue:
+        """Return the named inputs as one object, or ``data`` when the step declares none."""
+        extra = self.model_extra or {}
+        return {name: extra.get(name) for name in names} if names else self.data
+
+
+class NamedInputs:
+    """Expose configured named inputs as the step's input contract."""
+
+    @classmethod
+    def input_schema(cls, *, config: Any = None) -> dict[str, Any]:
+        base = super().input_schema()  # type: ignore[misc]
+        base = {**base, "additionalProperties": False}
+        return named_input_schema(base, config.inputs) if config is not None and config.inputs else base
 
 
 class ConversationInput(PromptInput):
@@ -166,7 +214,7 @@ class _CancelTurnAndFail(Fail):
         return super().transition(rows, step_run, attempt)
 
 
-class StartConversation(Step[ConversationInput, ConversationOutput, StartConversationConfig]):
+class StartConversation(NamedInputs, Step[ConversationInput, ConversationOutput, StartConversationConfig]):
     """Post atomically, then observe status or recover bounded task-delivery loss."""
 
     key = "start_conversation"
@@ -185,7 +233,8 @@ class StartConversation(Step[ConversationInput, ConversationOutput, StartConvers
         sessions = apps.get_model("agents", "AgentSession")
         turns = apps.get_model("agents", "AgentTurn")
         context = subject_context(ctx.subject)
-        prompt = render_prompt(ctx.config.prompt_template, context=context, data=ctx.input.data)
+        data = ctx.input.prompt_data(ctx.config.inputs)
+        prompt = render_prompt(ctx.config.prompt_template, context=context, data=data)
         agent = ctx.load(apps.get_model("agents", "Agent"), ctx.config.agent, permission='comment')
         ctx.run.version.require_publisher_access((
             TriggerGrantTarget(to_object_ref(agent), "commenter", grant_permission='comment'),
@@ -291,8 +340,16 @@ class AgentCallConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
     agent: str = Field(min_length=1, json_schema_extra={"relation": {"resource": "agents.Agent"}})
     prompt_template: str = Field(min_length=1)
+    inputs: list[InputName] = Field(default_factory=list)
+    """Named inputs, each bound on its own; the template reads them as ``input[name]``. Empty keeps ``data``."""
     output: dict[str, Any]
     fallback: dict[str, Any]
+
+    @field_validator("inputs")
+    @classmethod
+    def unique_inputs(cls, names: list[str]) -> list[str]:
+        """Refuse repeated or reserved input names at publication."""
+        return unique_input_names(names)
 
     @field_validator("output")
     @classmethod
@@ -317,7 +374,7 @@ class AgentCallConfig(BaseModel):
         return self
 
 
-class AgentCall(Step[PromptInput, Any, AgentCallConfig]):
+class AgentCall(NamedInputs, Step[PromptInput, Any, AgentCallConfig]):
     """Ask one agent's model once for an object valid under the configured schema, or settle the fallback.
 
     ``done`` carries the model's answer and ``no_answer`` the configured fallback;
@@ -349,7 +406,8 @@ class AgentCall(Step[PromptInput, Any, AgentCallConfig]):
 
     def run(self, ctx: Any) -> Done:
         """Check access as ``start_conversation`` does, then ask the agent's model once as the agent."""
-        prompt = render_prompt(ctx.config.prompt_template, context=subject_context(ctx.subject), data=ctx.input.data)
+        data = ctx.input.prompt_data(ctx.config.inputs)
+        prompt = render_prompt(ctx.config.prompt_template, context=subject_context(ctx.subject), data=data)
         agent = ctx.load(apps.get_model("agents", "Agent"), ctx.config.agent, permission='comment')
         ctx.run.version.require_publisher_access((
             TriggerGrantTarget(to_object_ref(agent), "commenter", grant_permission='comment'),

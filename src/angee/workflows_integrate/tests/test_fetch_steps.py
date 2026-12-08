@@ -134,3 +134,34 @@ def test_a_dtd_is_refused_in_any_encoding(execution: Any) -> None:
     assert row.outcome == "empty"
     body_row = StepRun.system_queryset().get(run=run, node_key="fetch.body", map_index=0)
     assert body_row.status == "failed"
+
+
+BRIEF = """# Morning one-pager
+
+Focus on developer tools and AI infrastructure. Skip celebrity news.
+
+| name | url | format | items_path | published_field |
+|---|---|---|---|---|
+| Hacker News | https://hn.algolia.com/api/v1/search?tags=front_page | json | hits | created_at |
+| Example blog | https://blog.example.com/feed.xml | rss | | |
+
+Keep it to one page.
+"""
+
+
+def test_a_brief_table_becomes_typed_sources_and_the_rest_is_focus(execution: Any) -> None:
+    actor, _sent = execution
+    workflow = load_workflow(
+        {"nodes": {"brief": {"step": "feed_sources_from_markdown", "input": {"body": {"from": "input", "path": ["body"]}}}},
+         "results": [{"from": "brief"}]},
+        key="test-brief-sources", actor=actor, subject_model="",
+    )
+
+    run = run_until(start_run(workflow, actor=actor, input={"body": BRIEF}))
+
+    output = StepRun.system_queryset().get(run=run, node_key="brief").output
+    assert [source["name"] for source in output["sources"]] == ["Hacker News", "Example blog"]
+    assert output["sources"][0]["items_path"] == ["hits"]
+    assert output["sources"][1]["format"] == "rss"
+    assert "developer tools" in output["focus"] and "Keep it to one page." in output["focus"]
+    assert "|" not in output["focus"]

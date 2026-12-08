@@ -172,6 +172,72 @@ def parse_rss_items(body: bytes, source: FeedSource) -> list[FeedItem]:
     return items
 
 
+class BriefInput(BaseModel):
+    """Markdown that holds a sources table; any reader's text output fits."""
+
+    model_config = ConfigDict(extra="ignore")
+    body: str
+
+
+class Brief(BaseModel):
+    """The sources a brief lists, and its remaining text as the writer's focus."""
+
+    model_config = ConfigDict(extra="forbid")
+    sources: list[FeedSource]
+    focus: str
+
+
+_SOURCE_COLUMNS = {"name", "url", "format", "items_path", "title_field", "url_field", "published_field"}
+
+
+class FeedSourcesFromMarkdown(Step[BriefInput, Brief, None]):
+    """Read the first Markdown table whose header has ``name``, ``url`` and ``format`` columns.
+
+    ``items_path`` is dot-separated; empty cells keep each field's default. All
+    text outside the table becomes ``focus``.
+    """
+
+    key = "feed_sources_from_markdown"
+    label = "Read sources table"
+
+    def run(self, ctx: Any) -> Settlement:
+        lines = ctx.input.body.splitlines()
+        sources: list[FeedSource] = []
+        header: list[str] | None = None
+        table: set[int] = set()
+        for index, line in enumerate(lines):
+            cells = [cell.strip() for cell in line.strip().strip("|").split("|")] if line.strip().startswith("|") else None
+            if cells is None:
+                if header is not None and sources:
+                    break
+                header = None
+                continue
+            if header is None:
+                names = [cell.lower() for cell in cells]
+                if {"name", "url", "format"} <= set(names):
+                    header = names
+                    table.add(index)
+                continue
+            table.add(index)
+            if all(set(cell) <= set("-: ") for cell in cells):
+                continue
+            row = {
+                column: value for column, value in zip(header, cells, strict=False)
+                if column in _SOURCE_COLUMNS and value
+            }
+            if "items_path" in row:
+                row["items_path"] = [part for part in row["items_path"].split(".") if part]
+            try:
+                sources.append(FeedSource.model_validate(row))
+            except ValueError as error:
+                raise ValidationError(f"Sources table row {len(sources) + 1} is invalid: {error}") from error
+        if not sources:
+            raise ValidationError("The brief has no sources table with name, url and format columns.")
+        focus = "\n".join(line for index, line in enumerate(lines) if index not in table).strip()
+        ctx.note(f"The brief lists {len(sources)} sources.")
+        return ctx.done(Brief(sources=sources, focus=focus))
+
+
 class DedupeInput(BaseModel):
     """The fetch map's per-source results; failed sources are skipped."""
 
