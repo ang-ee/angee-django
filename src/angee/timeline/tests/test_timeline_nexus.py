@@ -174,13 +174,12 @@ def test_nexus_dependency_removals_are_immediately_visible(correspondence) -> No
 
 def test_nexus_correspondence_excludes_record_chatter(correspondence) -> None:  # noqa: ANN001
     data = correspondence
-    content_type, object_id = generic_pointer_target(data.party)
-    attachment = apps.get_model("messaging", "ThreadAttachment")._base_manager.create(
-        thread=data.thread, content_type=content_type, object_id=object_id, role="chatter",
+    chatter = apps.get_model("messaging", "Thread")._base_manager.create(
+        parent=data.party, kind="chatter", merged_into=data.thread,
     )
     assert all(timeline_entries(record, data.actor) == []
                for record in (data.party, data.other, data.circle, data.parent))
-    attachment.delete()
+    chatter.delete()
     assert all(len(timeline_entries(record, data.actor)) == 1 for record in (data.party, data.circle, data.parent))
 
 

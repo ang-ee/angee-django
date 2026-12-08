@@ -219,8 +219,8 @@ def test_a_declared_moderation_permission_narrows_moderation_below_write(
 def test_notes_and_tracked_messages_stay_out_of_the_trash(discussion: Any) -> None:
     case = discussion
     with system_context(reason="test.messaging.trash.note"):
-        attachment = ThreadAttachment.objects.ensure_for_record(case.record)
-        note = Message.objects.create(thread=attachment.thread, message_type="notification", direction="internal")
+        chatter = Thread.objects.ensure_chatter(case.record)
+        note = Message.objects.create(thread=chatter, message_type="notification", direction="internal")
     retained = pytest.raises(ValidationError, match="Only comments and received messages")
     with actor_context(case.writer), retained as kept:
         case.record.message_trash(note)

@@ -515,6 +515,7 @@ def test_record_edges_invert_the_declared_targets_into_resource_metadata(db: Non
     assert [edge._meta.label for edge in index[Task]] == [
         "integrate.RecordLink",
         "knowledge.RecordBinding",
+        "messaging.Thread",
         "projects.Activity",
         "projects.Link",
         "storage.File", "tags.TagAssignment",
@@ -535,6 +536,7 @@ def test_record_edges_invert_the_declared_targets_into_resource_metadata(db: Non
     # Chatter follows access to a page; it no longer depends on a typed attachment edge.
     pages = {item.model_label: item for item in addon_schema(knowledge_schema.schemas, "public").angee_resources}
     assert "messaging.ThreadAttachment" not in pages["knowledge.Page"].record_edges
+    assert "messaging.Thread:chatter" in pages["knowledge.Page"].record_edges
 
 
 

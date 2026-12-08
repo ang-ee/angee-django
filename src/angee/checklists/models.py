@@ -290,6 +290,7 @@ class ChecklistResult(ParentAccessMixin, AppendOnlyModel, AuditMixin, RecordRefM
     binding_fields = ("parent_content_type", "parent_object_id")
 
     sqid_prefix = "ckr_"
+    record_ref_name = "parent"
     merge_policy = MergePolicy.KEEP
 
     parent_content_type = models.ForeignKey(ContentType, on_delete=models.PROTECT, related_name="+")

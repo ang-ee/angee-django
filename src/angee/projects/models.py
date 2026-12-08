@@ -1833,6 +1833,8 @@ class ActivityType(AuditMixin, AngeeDataModel, concrete=True):
 class Activity(ParentAccessMixin, RecordRefMixin, HistoryMixin, AngeeDataModel, concrete=True):
     """An assigned action under one record, readable only with that record."""
 
+    record_ref_name = "parent"
+
     parent_permissions = {**ParentAccessMixin.parent_permissions, "create": "comment", "delete": "write"}
     direct_permissions = {"comment": "comment__direct"}
     conditional_permissions = {"write": ("read", "assignee"), "comment": ("read", "assignee")}

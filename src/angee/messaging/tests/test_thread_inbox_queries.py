@@ -134,14 +134,7 @@ def test_message_inbox_does_not_rescan_chatter_exclusion(record_property) -> Non
     owner = channel.owner
     with system_context(reason="test.inbox.plan.seed"):
         records = ChatterDoc._base_manager.bulk_create([ChatterDoc(title=f"Record {index}") for index in range(500)])
-        chatter = Thread._base_manager.bulk_create([Thread() for _ in records])
-        content_type = ContentType.objects.get_for_model(ChatterDoc)
-        ThreadAttachment._base_manager.bulk_create(
-            [
-                ThreadAttachment(thread=thread, content_type=content_type, object_id=record.pk, role="chatter")
-                for record, thread in zip(records, chatter, strict=True)
-            ]
-        )
+        chatter = Thread._base_manager.bulk_create([Thread(parent=record, kind="chatter") for record in records])
         ordinary = Thread._base_manager.bulk_create([Thread(channel=channel, created_by=owner) for _ in range(100)])
         messages = Message._base_manager.bulk_create(
             [Message(thread=thread, channel=channel, status="synced", created_by=owner) for thread in [*ordinary, None]]

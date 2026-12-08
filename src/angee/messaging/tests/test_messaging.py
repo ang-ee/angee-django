@@ -339,7 +339,7 @@ def test_derived_part_name_slugs_and_caps_the_content_id() -> None:
 
 
 def test_threaded_model_resolves_one_chatter_thread(db: None) -> None:
-    """A threaded model row owns one stable chatter thread attachment."""
+    """A threaded model row owns one stable chatter thread."""
 
     del db
     with system_context(reason="test threaded model setup"):
@@ -353,11 +353,9 @@ def test_threaded_model_resolves_one_chatter_thread(db: None) -> None:
     assert first.title is not None
     assert first.title.text == "Escalation"
     assert str(first) == "Escalation"
-    assert ThreadAttachment._base_manager.count() == 1
-    attachment = ThreadAttachment._base_manager.get()
-    assert attachment.thread_id == first.pk
-    assert attachment.object_id == ticket.pk
-    assert attachment.role == "chatter"
+    assert not ThreadAttachment._base_manager.exists()
+    assert first.parent_object_id == ticket.pk
+    assert first.kind == "chatter"
 
 
 def test_historical_ingest_binds_explicit_thread_and_heals_reply_order(channel: Any) -> None:
@@ -555,19 +553,17 @@ def test_record_chatter_dedups_across_mti_levels(db: None) -> None:
     with system_context(reason="chatter mti dedup"):
         child = Person.objects.create(display_name="Acme")
         reply_to = Party.objects.get(pk=child.pk)
-        via_child = ThreadAttachment.objects.ensure_for_record(child)
-        via_parent = ThreadAttachment.objects.ensure_for_record(reply_to)
+        via_child = Thread.objects.ensure_chatter(child)
+        via_parent = Thread.objects.ensure_chatter(reply_to)
 
-        # One attachment, one thread — the reply_to address converges on the child's edge.
+        # Both MTI levels name the same canonical parent and chatter thread.
         assert via_child.pk == via_parent.pk
-        assert via_child.thread_id == via_parent.thread_id
-        assert ThreadAttachment.objects.for_record(reply_to).pk == via_child.pk
-        assert ThreadAttachment.objects.for_record(child).pk == via_child.pk
+        assert Thread.objects.chatter_for(reply_to).pk == via_child.pk
+        assert Thread.objects.chatter_for(child).pk == via_child.pk
 
-    attachment = ThreadAttachment._base_manager.get()
-    assert attachment.content_type == ContentType.objects.get_for_model(Party)
-    assert attachment.object_id == child.pk
-    assert ThreadAttachment._base_manager.count() == 1
+    assert via_child.parent_content_type == ContentType.objects.get_for_model(Party)
+    assert via_child.parent_object_id == child.pk
+    assert not ThreadAttachment._base_manager.exists()
 
 
 def test_threaded_model_posts_internal_message(db: None) -> None:
@@ -766,8 +762,8 @@ def test_threaded_record_delete_tears_down_chatter_graph(delete_args: tuple[str,
     """Hard-deleting a chattered record collects its whole private thread subtree (M1).
 
     The record's chatter thread is private to it, so deleting the record must remove its
-    thread, attachment, messages, followers and notifications rather than orphaning them
-    (a leftover attachment on a reused primary key would mis-resolve). A sibling record's
+    thread, messages, followers and notifications rather than orphaning them
+    (a leftover thread on a reused primary key would mis-resolve). A sibling record's
     chatter is untouched. Record tasks point at their subject directly and go with it
     through the task owner (projects), not through the thread.
     """
@@ -786,7 +782,6 @@ def test_threaded_record_delete_tears_down_chatter_graph(delete_args: tuple[str,
     thread = ticket.message_thread(create=False)
     assert thread is not None
     thread_pk = thread.pk
-    attachment_pk = ThreadAttachment._base_manager.get(object_id=ticket.pk).pk
     assert Message._base_manager.filter(thread_id=thread_pk).exists()
     assert ThreadFollower._base_manager.filter(thread_id=thread_pk).exists()
 
@@ -794,7 +789,7 @@ def test_threaded_record_delete_tears_down_chatter_graph(delete_args: tuple[str,
         ticket.delete(*delete_args)
 
     assert not Thread._base_manager.filter(pk=thread_pk).exists()
-    assert not ThreadAttachment._base_manager.filter(pk=attachment_pk).exists()
+    assert not ThreadAttachment._base_manager.filter(thread_id=thread_pk).exists()
     assert not Message._base_manager.filter(thread_id=thread_pk).exists()
     assert not ThreadFollower._base_manager.filter(thread_id=thread_pk).exists()
     assert not ThreadNotification._base_manager.filter(thread_id=thread_pk).exists()
@@ -885,10 +880,8 @@ def test_record_denied_delete_does_not_teardown_private_chatter_graph(db: None) 
 def test_threaded_record_bulk_delete_tears_down_chatter_graph() -> None:
     """A bulk ``QuerySet.delete()`` tears down the thread subtree too, not just the row (M1).
 
-    The ``GenericForeignKey`` the attachment binds through points *at* the thread, so the
-    delete collector can never cascade from a deleted record up to its private ``Thread``
-    or that thread's messages. The generic target-delete owner must remove the edge and
-    its private graph on both instance and queryset paths.
+    The retained generic relation delegates to the thread's target-delete owner,
+    which removes its private graph on both instance and queryset paths.
     """
 
     with system_context(reason="test threaded model bulk delete setup"):
@@ -917,12 +910,12 @@ def test_threaded_record_bulk_delete_tears_down_chatter_graph() -> None:
     assert Thread._base_manager.filter(pk=survivor_thread.pk).exists()
 
 
-def test_threaded_mti_child_delete_leaves_no_attachment_row(db: None) -> None:
-    """Deleting a threaded MTI child collects its chatter attachment, leaving no orphan.
+def test_threaded_mti_child_delete_leaves_no_chatter_thread(db: None) -> None:
+    """Deleting a threaded MTI child collects its chatter, leaving no orphan.
 
     ``TrackedRecordChild`` composes ``ThreadedModelMixin`` through its MTI parent, so the
-    chatter edge, reverse ``thread_attachments`` relation and target-delete policy must all
-    agree on the child's canonical content type. A leftover attachment on
+    thread, reverse ``chatter_threads`` relation and target-delete policy must all
+    agree on the child's canonical content type. A leftover thread on
     a reused primary key would mis-resolve, so the delete must remove it (the placement
     invariant in ``angee.base.refs``).
     """
@@ -930,14 +923,12 @@ def test_threaded_mti_child_delete_leaves_no_attachment_row(db: None) -> None:
     del db
     with system_context(reason="test threaded mti child delete"):
         record = TrackedRecordChild.objects.create(title="Child record", note="child column")
-        attachment = record.message_thread_attachment(create=True)
-        attachment_pk = attachment.pk
-        thread_pk = attachment.thread_id
-        assert ThreadAttachment._base_manager.filter(pk=attachment_pk).exists()
+        chatter = record.message_thread(create=True)
+        thread_pk = chatter.pk
+        assert Thread._base_manager.filter(pk=thread_pk).exists()
 
         record.delete()
 
-    assert not ThreadAttachment._base_manager.filter(pk=attachment_pk).exists()
     assert not ThreadAttachment._base_manager.filter(object_id=record.pk).exists()
     assert not Thread._base_manager.filter(pk=thread_pk).exists()
 
@@ -1027,7 +1018,7 @@ def test_threaded_model_subscribe_and_unsubscribe(db: None) -> None:
     again.refresh_from_db()
     assert follower.pk == again.pk
     assert follower.party_id == ThreadFollower.objects.get_party_id(user=user)
-    assert follower.thread_id == ThreadAttachment._base_manager.get().thread_id
+    assert follower.thread_id == Thread._base_manager.get(kind="chatter").pk
     assert follower.notification_policy == "email"
     assert follower.subtype_keys == ["comment", "activity"]
     with actor_context(user):
@@ -1153,7 +1144,7 @@ def test_threaded_model_post_notifies_matching_followers(db: None) -> None:
     notification = ThreadNotification._base_manager.select_related("message", "user").get(user=watcher)
     assert notification.message_id == message.pk
     assert notification.thread_id == message.thread_id
-    assert notification.attachment_id == ThreadAttachment._base_manager.get().pk
+    assert notification.attachment_id is None
     assert notification.user_id == watcher.pk
     assert notification.notification_type == "email"
     assert notification.follower_id == ThreadFollower._base_manager.get(party__person__user=watcher).pk
@@ -1702,7 +1693,7 @@ def test_threaded_model_schedules_and_completes_an_activity() -> None:
     completed.refresh_from_db()
     assert completed.state == "done"
     message = Message._base_manager.get(subtype__key="activity_done")
-    assert message.thread_id == ThreadAttachment._base_manager.get(object_id=ticket.pk).thread_id
+    assert message.thread_id == Thread.objects.chatter_for(ticket).pk
     assert Part._base_manager.select_related("fragment").get(message=message).fragment.text == (
         "Call done: Call customer\n\nCustomer confirmed."
     )
@@ -2809,7 +2800,7 @@ def test_stale_broadcast_flag_heals_on_next_activity(db: None) -> None:
 
     ``host_broadcasts_changes`` is stamped only in the ``get_or_create`` defaults, so a
     thread created while the host was silent would keep the stale ``False``;
-    ``ensure_for_record`` re-stamps it from the host on the next activity.
+    ``ensure_chatter`` re-stamps it from the host on the next activity.
     """
 
     del db

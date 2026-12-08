@@ -353,8 +353,9 @@ def test_references_include_hidden_foreign_keys_and_each_edges_policy() -> None:
     assert edges["workflows.StepWatch"] == MergePolicy.MOVE
     assert edges["workflows.WorkflowRun"] == MergePolicy.KEEP
     assert edges["integrate.RecordLink"] == MergePolicy.MOVE
-    # A merge folds the merged record's chatter into the survivor's (the edge's merge contract).
+    # Source links move; the thread contract folds chatter into the survivor's thread.
     assert edges["messaging.ThreadAttachment"] == MergePolicy.MOVE
+    assert edges["messaging.Thread"] == MergePolicy.MOVE
     assert edges["projects.Activity"] == MergePolicy.BLOCK
 
 

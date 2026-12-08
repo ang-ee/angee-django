@@ -1469,6 +1469,8 @@ class File(
     ``delete()`` moves the file to the trash; :meth:`purge` is the real delete.
     """
 
+    record_ref_name = "parent"
+
     parent_permissions = {
         **ParentAccessMixin.parent_permissions,
         "create": "write",

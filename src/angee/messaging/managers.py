@@ -964,7 +964,7 @@ class ThreadQuerySet[ThreadT: Thread](
     def inbox(self) -> Self:
         """Return channel/inbox threads — those not attached to a record — under ``read``.
 
-        A thread bound to a model row by a chatter-role ``ThreadAttachment`` is
+        A thread whose ``kind`` is ``chatter`` is
         record chatter; it is reachable only through the record-scoped ``record_thread``
         payload (gated on the parent record's read) and must never surface in the
         owner-scoped generic ``threads`` list, aggregate, or by-pk lookup.
@@ -993,8 +993,7 @@ class ThreadQuerySet[ThreadT: Thread](
         # The base manager supplies every redirect group structurally, without
         # opening a separately audited system read.
         thread_model = apps.get_model("messaging", "Thread")
-        chatter_role = apps.get_model("messaging", "ThreadAttachment").AttachmentRole.CHATTER
-        chatter = thread_model._base_manager.filter(attachments__role=chatter_role).survivor_ids()
+        chatter = thread_model._base_manager.filter(kind=thread_model.Kind.CHATTER).survivor_ids()
         attached = thread_model._base_manager.redirect_groups(chatter).order_by().values("pk")
         return ~models.Q(**{f"{through}pk__in": attached})
 
@@ -1072,6 +1071,121 @@ _ThreadManagerBase = AngeeHistoryManager.from_queryset(ThreadQuerySet)
 
 class ThreadManager[ThreadT: Thread](_ThreadManagerBase[ThreadT]):
     """Owns thread resolution — the 4-step RFC-5322 priority under a row lock."""
+
+    @staticmethod
+    def for_record_filter(record: Any, *, role: str = "chatter") -> models.Q:
+        """Structural thread membership for a record and its requested transcript role."""
+
+        if role != "chatter":
+            edge = apps.get_model("messaging", "ThreadAttachment")
+            links = edge._base_manager.filter(edge.objects.for_record_filter(record, role=role))
+            return models.Q(pk__in=links.values("thread_id")[:1])
+        if record.pk is None:
+            return models.Q(pk__in=[])
+        content_type, object_id = generic_pointer_target(record)
+        return models.Q(parent_content_type=content_type, parent_object_id=object_id, kind="chatter")
+
+    def chatter_for(self, record: Any) -> ThreadT | None:
+        """Resolve existing chatter, admitting the surviving record when redirected."""
+
+        thread = self.model._base_manager.filter(self.for_record_filter(record)).first()
+        if thread is not None and thread.merged_into_id is not None:
+            thread = thread.canonical()
+            target = thread.require_threaded_target()
+            if isinstance(target, AngeeModel):
+                target.require_access(target.thread_read_access)
+            elif not target._message_read_allowed():
+                raise PermissionDenied("Reading a redirected chatter thread requires record read access.")
+        return thread
+
+    def readable_for_record(self, record: Any, *, role: str = "chatter") -> ThreadT | None:
+        """An admitted record reveals its chatter; source transcripts require thread read too."""
+
+        if role != "chatter":
+            edge = apps.get_model("messaging", "ThreadAttachment").objects.readable_for_record(record, role=role)
+            return edge.thread if edge is not None else None
+        actor = current_actor()
+        if (thread := _READABLE_THREADS.get(record, role, actor)) is not None:
+            return thread
+        thread = self.chatter_for(record)
+        _READABLE_THREADS.remember(record, role, actor, thread)
+        return thread
+
+    def ensure_chatter(self, record: Any, *, title: str = "") -> ThreadT:
+        """Create one ownerless, channel-free chatter on the canonical record parent.
+
+        The parent constraint guarantees one chatter; the deterministic external
+        identity converges concurrent first posts on that same physical row.
+        The record's verb owns admission; these rows are its bookkeeping.
+        """
+
+        if record.pk is None:
+            raise ValueError("Cannot attach a thread to an unsaved record.")
+        content_type, object_id = generic_pointer_target(record)
+        _assert_canonical_composes_thread_mixin(record, content_type)
+        host_broadcasts = isinstance(record, ThreadedModelMixin) and record.thread_broadcasts_changes
+        thread = self.chatter_for(record)
+        with system_context(reason="messaging.thread.chatter"), transaction.atomic():
+            if thread is None:
+                fragment_model = apps.get_model("messaging", "Fragment")
+                title_text = strip_null_bytes(title or str(record)).strip()
+                title_fragment = fragment_model.objects.upsert(text=title_text) if title_text else None
+                thread, _created = self.get_or_create_by_external_id(
+                    platform=Handle.Platform.OTHER,
+                    external_id=f"record:{content_type.app_label}.{content_type.model}:{object_id}:chatter",
+                    ownerless=True,
+                    defaults={
+                        **generic_target(record).lookups(self.model, "parent"),
+                        "kind": self.model.Kind.CHATTER,
+                        "title_id": title_fragment.pk if title_fragment is not None else None,
+                        "modality": self.model.Modality.GROUP,
+                        "visibility": self.model.Visibility.PRIVATE,
+                        "host_broadcasts_changes": host_broadcasts,
+                    },
+                )
+            if thread.kind != self.model.Kind.CHATTER:
+                raise ValidationError("The record's chatter identity already names a conversation.")
+            if thread.host_broadcasts_changes != host_broadcasts:
+                self.model._base_manager.filter(pk=thread.pk).update(host_broadcasts_changes=host_broadcasts)
+                thread.host_broadcasts_changes = host_broadcasts
+            if thread.owner_id is not None:
+                self.filter(pk=thread.pk).release(get_user_model()(pk=thread.owner_id))
+                thread.owner = None
+        return thread
+
+    def teardown_for_target(self, target: Any) -> None:
+        """Retire private chatter; merged containers keep messages, follows and receipts.
+
+        Source attachments can keep an otherwise unmerged thread shared, as before.
+        Independently retained conversations are never deleted with a record parent.
+        """
+
+        _READABLE_THREADS.forget(target)
+        if target.pk is None:
+            return
+        content_type, object_id = generic_pointer_target(target)
+        target_model = content_type.model_class()
+        if target_model is None:
+            return
+        with system_context(reason="messaging.record_thread.teardown"), transaction.atomic():
+            row_lock_queryset(target_model).filter(pk=object_id).exists()
+            threads = list(self.model._base_manager.all().lock_if_supported().filter(
+                self.for_record_filter(target),
+            ).order_by("pk"))
+            for thread in threads:
+                if thread.merged_into_id is not None:
+                    survivor = thread.canonical()
+                    if survivor.kind != self.model.Kind.CHATTER or survivor.parent is None:
+                        raise ValidationError("Retained chatter requires a surviving record thread before deletion.")
+                elif not thread.attachments.exclude(
+                    apps.get_model("messaging", "ThreadAttachment").objects.source_record_filter(target),
+                ).exists():
+                    thread.delete()
+                    continue
+                # The retired record no longer owns chatter. A retained container
+                # stays in its redirect group, whose surviving chatter still hides it.
+                thread.kind = self.model.Kind.CONVERSATION
+                thread.save(update_fields=("kind", "updated_at"))
 
     @staticmethod
     def chat_key_prefix(channel: Any) -> str:
@@ -1365,22 +1479,14 @@ class ThreadManager[ThreadT: Thread](_ThreadManagerBase[ThreadT]):
             self.for_channel(channel).delete()
 
 
+_READABLE_THREADS = ReaderMemo("_messaging_readable_threads")
+
 _READABLE_ATTACHMENTS = ReaderMemo("_messaging_readable_attachments")
 """A record's readable thread attachments per role, for the reader that read them."""
 
 
 class ThreadAttachmentManager[ThreadAttachmentT: ThreadAttachment](ThreadBindingHistoryManager[ThreadAttachmentT]):
-    """Owns the polymorphic edge from a model row to its chatter thread.
-
-    The edge names its record by :func:`angee.base.refs.generic_pointer_target`.
-    Chatter also requires the record's REBAC canonical identity as ``Thread.parent``;
-    a record and its typed MTI ancestors share that parent. Ungated targets cannot
-    own chatter. ``permissions.zed``
-    backs one relation per attachable record type with ``target``, so a source
-    edge is created and deleted under the actor with write on its record; the
-    chatter edge is the record's own thread, which the record's verbs
-    materialize under system context.
-    """
+    """Own source-conversation links; the thread manager owns record chatter."""
 
     def _label(self, value: str) -> str:
         """Bound the edge's display label; the record and title fragment retain full text."""
@@ -1388,14 +1494,16 @@ class ThreadAttachmentManager[ThreadAttachmentT: ThreadAttachment](ThreadBinding
         return strip_null_bytes(value)[: self.model._meta.get_field("label").max_length]
 
     @staticmethod
-    def for_record_filter(record: Any, *, role: str = "chatter") -> models.Q:
+    def for_record_filter(record: Any, *, role: str = "source") -> models.Q:
         """Saved attachment identity, usable on structural or authorized rows."""
+        if role != "source":
+            raise ValueError("Thread attachments support only source links.")
         if record.pk is None:
             return models.Q(pk__in=[])
         content_type, object_id = generic_pointer_target(record)
         return models.Q(content_type=content_type, object_id=object_id, role=role)
 
-    def for_record(self, record: Any, *, role: str = "chatter") -> ThreadAttachmentT | None:
+    def for_record(self, record: Any, *, role: str = "source") -> ThreadAttachmentT | None:
         """Return the existing thread attachment for ``record`` and ``role``."""
 
         if record.pk is None:
@@ -1406,25 +1514,13 @@ class ThreadAttachmentManager[ThreadAttachmentT: ThreadAttachment](ThreadBinding
             .filter(self.for_record_filter(record, role=role))
             .first()
         )
-        if (
-            attachment is not None
-            and role == self.model.AttachmentRole.CHATTER
-            and attachment.thread.merged_into_id is not None
-        ):
-            thread = attachment.thread.canonical()
-            attachment = edges.select_related("thread").get(thread=thread, role=role)
-            target = attachment.require_threaded_target()
-            if isinstance(target, AngeeModel):
-                target.require_access(target.thread_read_access)
-            elif not target._message_read_allowed():
-                raise PermissionDenied("Reading a redirected chatter thread requires record read access.")
         return attachment
 
-    def readable_for_record(self, record: Any, *, role: str = "chatter") -> ThreadAttachmentT | None:
+    def readable_for_record(self, record: Any, *, role: str = "source") -> ThreadAttachmentT | None:
         """Return ``for_record``'s edge once the actor may read the thread it discloses.
 
-        An admitted record implies only its own chatter role. Any other role, such
-        as an attached ``source`` conversation, also requires the thread's read.
+        An attached source conversation requires its thread's read in addition
+        to the record's admission.
         The edge is remembered on ``record`` per role for the reader (a
         ``ReaderMemo``: never without an actor or under sudo), so the reads of one
         record payload resolve it once. An absent edge is not remembered (a verb
@@ -1436,8 +1532,7 @@ class ThreadAttachmentManager[ThreadAttachmentT: ThreadAttachment](ThreadBinding
         if (attachment := _READABLE_ATTACHMENTS.get(record, role, actor)) is not None:
             return attachment
         attachment = self.for_record(record, role=role)
-        own_role = role == self.model.AttachmentRole.CHATTER
-        if attachment is not None and not own_role and not attachment.thread.has_access("read"):
+        if attachment is not None and not attachment.thread.has_access("read"):
             raise PermissionDenied("Reading this attachment requires thread read access.")
         _READABLE_ATTACHMENTS.remember(record, role, actor, attachment)
         return attachment
@@ -1483,9 +1578,9 @@ class ThreadAttachmentManager[ThreadAttachmentT: ThreadAttachment](ThreadBinding
 
         Source edges do not turn the conversation into record chatter. The edge's
         ``create`` requires write on the record through the relation its type
-        declares, so a type no relation names is refused under an actor. A
-        thread reads its record relations through its attachments, so the
-        library's backed-edge gate also requires write on the thread.
+        declares, so a type no relation names is refused under an actor. An
+        edge also names its thread, so the library's backed-edge gate requires
+        write on that thread.
         ``ValueError`` names an unsaved or untyped record.
         """
 
@@ -1523,162 +1618,6 @@ class ThreadAttachmentManager[ThreadAttachmentT: ThreadAttachment](ThreadBinding
             raise ValueError("Source attachment target model is unavailable.")
         target_model.system_queryset(lock=("self",)).get(pk=key["object_id"])
         type(thread).system_queryset(lock=("self",)).get(pk=thread.pk)
-
-    def ensure_for_record(self, record: Any, *, role: str = "chatter", title: str = "") -> ThreadAttachmentT:
-        """Return ``record``'s attachment, creating its private chatter thread if needed.
-
-        Both the thread and the attachment are resolved with ``get_or_create`` on a
-        deterministic key (the thread on its ``record:…:role`` external id, the
-        attachment on the ``(content_type, object_id, role)`` unique constraint), so
-        two concurrent first-posts converge on one row instead of the second raising
-        an ``IntegrityError`` — ``select_for_update`` cannot lock a row that does not
-        exist yet, so a lock-then-create cannot serialise the first insert. The
-        record's label is interned as the thread's title fragment. A chatter thread
-        is the record's bookkeeping and has no owner: the record lends its access
-        through its canonical parent, so nobody keeps it after losing the record. Its creator
-        remains its attribution.
-        """
-
-        if record.pk is None:
-            raise ValueError("Cannot attach a thread to an unsaved record.")
-        # The host owns whether its record chatter streams over changes(); stamp its
-        # opt-in onto the thread so broadcasts_changes() is O(1) at publish time and
-        # never re-resolves the polymorphic target.
-        host_broadcasts = isinstance(record, ThreadedModelMixin) and record.thread_broadcasts_changes
-        chatter = role == self.model.AttachmentRole.CHATTER
-        if existing := self.for_record(record, role=role):
-            self._reconcile_record_thread(existing.thread, chatter=chatter, host_broadcasts=host_broadcasts)
-            return existing
-        content_type, object_id = generic_pointer_target(record)
-        _assert_canonical_composes_thread_mixin(record, content_type)
-        external_id = f"record:{content_type.app_label}.{content_type.model}:{object_id}:{role}"
-        thread_model = self.model.thread.field.related_model
-        fragment_model = apps.get_model("messaging", "Fragment")
-        title_text = strip_null_bytes(title or str(record)).strip()
-        # A chatter edge is the record's own thread: the record's verb has admitted
-        # the actor, and the edge and its thread are written as system rows. A
-        # source edge is created under the actor, who needs write on the record.
-        elevated = system_context(reason="messaging.thread_attachment.chatter") if chatter else nullcontext()
-        with elevated, transaction.atomic():
-            title_fragment = fragment_model.objects.upsert(text=title_text) if title_text else None
-            thread, _created = thread_model.objects.get_or_create_by_external_id(
-                platform=Handle.Platform.OTHER,
-                external_id=external_id,
-                ownerless=chatter,
-                defaults={
-                    **(generic_target(record).lookups(thread_model, "parent") if chatter else {}),
-                    "title_id": title_fragment.pk if title_fragment is not None else None,
-                    "modality": thread_model.Modality.GROUP,
-                    "visibility": thread_model.Visibility.PRIVATE,
-                    "host_broadcasts_changes": host_broadcasts,
-                },
-            )
-            self._reconcile_record_thread(thread, chatter=chatter, host_broadcasts=host_broadcasts)
-            attachment, _created = self.model._base_manager.get_or_create(
-                content_type_id=content_type.pk,
-                object_id=object_id,
-                role=role,
-                defaults={
-                    "thread_id": thread.pk,
-                    "label": self._label(str(record)),
-                },
-            )
-            # The thread is deterministic from (content_type, object_id, role), so an
-            # existing attachment for this record+role already points at this thread;
-            # prime the FK cache to keep the select_related the callers relied on.
-            attachment.thread = thread
-            return attachment
-
-    @staticmethod
-    def _reconcile_record_thread(thread: Any, *, chatter: bool, host_broadcasts: bool) -> None:
-        """Heal a record thread's broadcast state and ownership to match its role and host, in place.
-
-        A record's chatter and a broadcasting host's thread have no owner: their
-        access follows the record or the host's membership, never a person who
-        could outlive it, so an owner such a thread still carries is released.
-        The enclosing record operation owns authorization; the base release seam
-        retains the original creation attribution.
-        """
-
-        if thread.host_broadcasts_changes != host_broadcasts:
-            type(thread)._base_manager.filter(pk=thread.pk).update(host_broadcasts_changes=host_broadcasts)
-            thread.host_broadcasts_changes = host_broadcasts
-        if (chatter or host_broadcasts) and thread.owner_id is not None:
-            type(thread).objects.filter(pk=thread.pk).release(get_user_model()(pk=thread.owner_id))
-            thread.owner = None
-
-    def teardown_for_target(self, target: Any) -> None:
-        """Remove target edges while preserving redirected chatter bookkeeping.
-
-        Rebind followers and notifications before deleting a retired host's edge;
-        their physical thread identities, preferences and receipts remain intact.
-        Only an unshared, unmerged private chatter thread is deleted with its
-        native cascade. Source threads retain their independently owned graph.
-        """
-
-        self.forget_for_record(target)
-        if target.pk is None:
-            return
-        content_type, object_id = generic_pointer_target(target)
-        target_model = content_type.model_class()
-        if target_model is None:
-            return
-        thread_model = self.model.thread.field.related_model
-        with system_context(reason="messaging.record_thread.teardown"), transaction.atomic():
-            row_lock_queryset(target_model).filter(pk=object_id).exists()
-            edges = self.model._base_manager
-            attachments = list(
-                edges.all()
-                .lock_if_supported()
-                .filter(content_type=content_type, object_id=object_id)
-                .order_by("pk")
-            )
-            if not attachments:
-                return
-            thread_ids = {edge.thread_id for edge in attachments}
-            threads = {
-                thread.pk: thread
-                for thread in thread_model._base_manager
-                .all()
-                .lock_if_supported()
-                .filter(pk__in=thread_ids)
-                .order_by("pk")
-            }
-            attachment_ids = [edge.pk for edge in attachments]
-            chatter_thread_ids = set()
-            replacements = {}
-            for edge in attachments:
-                if edge.role != self.model.AttachmentRole.CHATTER:
-                    continue
-                chatter_thread_ids.add(edge.thread_id)
-                thread = threads[edge.thread_id]
-                if thread.merged_into_id is None:
-                    continue
-                survivor = thread.canonical()
-                replacement = (
-                    edges.all()
-                    .lock_if_supported()
-                    .filter(thread_id=survivor.pk, role=self.model.AttachmentRole.CHATTER)
-                    .exclude(pk__in=attachment_ids)
-                    .first()
-                )
-                if replacement is None or replacement.target is None:
-                    raise ValidationError("Retained chatter requires a surviving record attachment before deletion.")
-                replacements[edge.pk] = replacement.pk
-            for old_id, new_id in replacements.items():
-                for name in ("ThreadFollower", "ThreadNotification"):
-                    apps.get_model("messaging", name)._base_manager.filter(attachment_id=old_id).update(
-                        attachment_id=new_id,
-                    )
-            edges.filter(pk__in=attachment_ids).delete()
-            orphaned_chatter_ids = [
-                thread_id for thread_id in chatter_thread_ids if not edges.filter(thread_id=thread_id).exists()
-            ]
-            if orphaned_chatter_ids:
-                thread_model._base_manager.filter(
-                    pk__in=orphaned_chatter_ids,
-                    merged_into__isnull=True,
-                ).delete()
 
 
 class ThreadFollowerQuerySet[ThreadFollowerT: ThreadFollower](
@@ -1719,9 +1658,6 @@ class ThreadFollowerQuerySet[ThreadFollowerT: ThreadFollower](
             .values("pk")[:1]
         )
         return self.filter(thread_id__in=members, pk=models.Subquery(kept))
-
-    def for_attachment(self, attachment: Any) -> Self:
-        return self.effective_for_thread(attachment.thread)
 
 
 _ThreadFollowerManagerBase = AngeeHistoryManager.from_queryset(ThreadFollowerQuerySet)
@@ -1787,90 +1723,68 @@ class ThreadFollowerManager[ThreadFollowerT: ThreadFollower](_ThreadFollowerMana
     def end_unreadable_for_record(self, record: Any, *, role: str = "chatter") -> int:
         """End person-account follows after an access owner's revoke or seat removal."""
 
-        attachment = _record_attachment(record, role=role)
-        if attachment is None:
+        thread = apps.get_model("messaging", "Thread").objects.readable_for_record(record, role=role)
+        if thread is None:
             return 0
         people = list(
             apps.get_model("parties", "Person")
             ._base_manager.filter(
                 pk__in=self.model._base_manager.filter(
-                    thread_id__in=attachment.thread.member_threads().values("pk"),
+                    thread_id__in=thread.member_threads().values("pk"),
                 ).values("party_id"),
                 user__kind="person",
             )
             .select_related("user")
         )
-        allowed = attachment.require_threaded_target().thread_reader_ids(
+        allowed = thread.require_threaded_target().thread_reader_ids(
             account for person in people if (account := person.user) is not None
         )
         with system_context(reason="messaging.follower.read_revoked"):
             removed, _ = self.model._base_manager.filter(
-                thread_id__in=attachment.thread.member_threads().values("pk"),
+                thread_id__in=thread.member_threads().values("pk"),
                 party_id__in=[person.pk for person in people if person.user_id not in allowed],
             ).delete()
         return removed
 
     def end_unreadable_for_party(self, party: Any) -> int:
-        """Recheck a removed seat's account follows, including indirect record reads."""
+        """Recheck an account's follows against the surviving chatter parent."""
 
         with system_context(reason="messaging.follower.seat_revoked"):
-            attachment_model = apps.get_model("messaging", "ThreadAttachment")
-            attachments = attachment_model._base_manager.filter(
-                pk__in=self.model._base_manager.filter(party_id=party.pk).values("attachment_id"),
-                role=attachment_model.AttachmentRole.CHATTER,
-            ).values_list("pk", "content_type_id", "object_id")
-            return self._end_unreadable_attachments(attachments, party_id=party.pk)
+            threads = apps.get_model("messaging", "Thread")._base_manager.filter(
+                pk__in=self.model._base_manager.filter(party_id=party.pk).values("thread_id"),
+            )
+            return self._end_unreadable_threads(threads, party_id=party.pk)
 
     def end_unreadable_for_collections(self, collections: Sequence[models.QuerySet[Any]]) -> int:
-        """Recheck record follows across several changed access collections in batches."""
+        """Recheck record follows across changed access collections in batches."""
 
-        attachment_model = apps.get_model("messaging", "ThreadAttachment")
         selection = models.Q(pk__in=[])
         for rows in collections:
             if not issubclass(rows.model, ThreadedModelMixin):
                 continue
             content_type = ContentType.objects.get_for_model(generic_pointer_model(rows.model))
-            selection |= models.Q(
-                content_type=content_type,
-                object_id__in=rows.order_by().values("pk"),
-                role=attachment_model.AttachmentRole.CHATTER,
-            )
+            selection |= models.Q(parent_content_type=content_type, parent_object_id__in=rows.order_by().values("pk"))
         with system_context(reason="messaging.follower.access_revoked"):
-            attachments = attachment_model._base_manager.filter(selection).values_list(
-                "pk",
-                "content_type_id",
-                "object_id",
-            )
-            return self._end_unreadable_attachments(attachments)
+            threads = apps.get_model("messaging", "Thread")._base_manager.filter(selection, kind="chatter")
+            return self._end_unreadable_threads(threads)
 
-    def _end_unreadable_attachments(self, attachments: Any, *, party_id: Any | None = None) -> int:
-        """Use each model's native account read scope and delete revoked follows together."""
+    def _end_unreadable_threads(self, threads: Any, *, party_id: Any | None = None) -> int:
+        """Use each surviving parent's account scope and delete revoked follows together."""
 
-        selected = [pk for pk, _content_type_id, _object_id in attachments]
-        if not selected:
-            return 0
-        attachment_model = apps.get_model("messaging", "ThreadAttachment")
         thread_model = apps.get_model("messaging", "Thread")
-        survivor = thread_model(pk=MergeableQuerySet.survivor_id("thread__", ref=models.OuterRef))
-        selected_group = thread_model.objects.system_context(
-            reason="messaging.follower.redirect_group"
-        ).redirect_group(survivor).filter(attachments__pk__in=selected)
-        members = list(attachment_model._base_manager.alias(
-            _selected_group=models.Exists(selected_group),
-        ).filter(
-            _selected_group=True,
-            role=attachment_model.AttachmentRole.CHATTER,
-        ).values_list("pk", "thread_id", "thread__merged_into_id", "content_type_id", "object_id"))
-        targets = {thread_id: (content_type_id, object_id)
-                   for _pk, thread_id, merged_into_id, content_type_id, object_id in members
-                   if merged_into_id is None}
-        edges = {pk: targets[merged_into_id or thread_id]
-                 for pk, thread_id, merged_into_id, _content_type_id, _object_id in members
-                 if (merged_into_id or thread_id) in targets}
-        follows = self.model._base_manager.filter(attachment_id__in=edges)
+        members = list(thread_model._base_manager.redirect_groups(threads.survivor_ids()).values_list(
+            "pk", "merged_into_id", "parent_content_type_id", "parent_object_id", "kind",
+        ))
+        targets = {pk: (content_type_id, object_id)
+                   for pk, merged_into_id, content_type_id, object_id, kind in members
+                   if merged_into_id is None and kind == thread_model.Kind.CHATTER}
+        parents = {pk: targets[merged_into_id or pk]
+                   for pk, merged_into_id, _content_type_id, _object_id, _kind in members
+                   if (merged_into_id or pk) in targets}
+        follows = self.model._base_manager.filter(thread_id__in=parents)
         if party_id is not None:
             follows = follows.filter(party_id=party_id)
-        follow_rows = list(follows.values_list("pk", "attachment_id", "party_id"))
+        follow_rows = list(follows.values_list("pk", "thread_id", "party_id"))
         people = (
             apps.get_model("parties", "Person")
             ._base_manager.filter(
@@ -1880,11 +1794,11 @@ class ThreadFollowerManager[ThreadFollowerT: ThreadFollower](_ThreadFollowerMana
             .select_related("user")
         )
         accounts = {person.pk: person.user for person in people}
-        types = ContentType.objects.in_bulk({content_type_id for content_type_id, _ in edges.values()})
+        types = ContentType.objects.in_bulk({content_type_id for content_type_id, _ in parents.values()})
         grouped: dict[tuple[Any, Any], set[Any]] = {}
-        for _, attachment_id, follower_party_id in follow_rows:
+        for _, thread_id, follower_party_id in follow_rows:
             if follower_party_id in accounts:
-                content_type_id, object_id = edges[attachment_id]
+                content_type_id, object_id = parents[thread_id]
                 grouped.setdefault((content_type_id, follower_party_id), set()).add(object_id)
         allowed: dict[tuple[Any, Any], set[Any]] = {}
         for (content_type_id, follower_party_id), record_ids in grouped.items():
@@ -1903,8 +1817,8 @@ class ThreadFollowerManager[ThreadFollowerT: ThreadFollower](_ThreadFollowerMana
             )
             allowed[(content_type_id, follower_party_id)] = set(readable.order_by().values_list("pk", flat=True))
         revoked = []
-        for pk, attachment_id, follower_party_id in follow_rows:
-            content_type_id, record_id = edges[attachment_id]
+        for pk, thread_id, follower_party_id in follow_rows:
+            content_type_id, record_id = parents[thread_id]
             readable_ids = allowed.get((content_type_id, follower_party_id))
             if readable_ids is not None and record_id not in readable_ids:
                 revoked.append(pk)
@@ -1914,10 +1828,10 @@ class ThreadFollowerManager[ThreadFollowerT: ThreadFollower](_ThreadFollowerMana
     def for_record(self, record: Any, *, role: str = "chatter") -> Any:
         """Return followers for ``record`` and ``role``."""
 
-        attachment = _record_attachment(record, role=role)
-        if attachment is None:
+        thread = apps.get_model("messaging", "Thread").objects.readable_for_record(record, role=role)
+        if thread is None:
             return self.none()
-        return self.for_attachment(attachment)
+        return self.effective_for_thread(thread)
 
     def is_following(
         self, record: Any, *, party: Any = None, user: Any = None, user_id: Any = None, role: str = "chatter"
@@ -1927,11 +1841,11 @@ class ThreadFollowerManager[ThreadFollowerT: ThreadFollower](_ThreadFollowerMana
         party_id = self.get_party_id(party=party, user=user, user_id=user_id)
         if party_id is None:
             return False
-        attachment = _record_attachment(record, role=role)
-        if attachment is None:
+        thread = apps.get_model("messaging", "Thread").objects.readable_for_record(record, role=role)
+        if thread is None:
             return False
         return self.model._base_manager.filter(
-            thread_id__in=attachment.thread.member_threads().values("pk"), party_id=party_id,
+            thread_id__in=thread.member_threads().values("pk"), party_id=party_id,
         ).exists()
 
     def subscribe(
@@ -1953,12 +1867,12 @@ class ThreadFollowerManager[ThreadFollowerT: ThreadFollower](_ThreadFollowerMana
         needs that record's moderation (``can_moderate``). Only a new follow seeds a receipt.
         """
 
-        attachments = apps.get_model("messaging", "ThreadAttachment").objects
+        threads = apps.get_model("messaging", "Thread").objects
         with transaction.atomic():
-            attachment = attachments.for_record(record, role=role)
-            target = attachment.target if attachment is not None else record
+            thread = threads.readable_for_record(record, role=role)
+            target = thread.require_threaded_target() if thread is not None and role == "chatter" else record
             if target is None:
-                raise ValidationError("A chatter follow requires a surviving record attachment.")
+                raise ValidationError("A chatter follow requires a surviving record thread.")
             if party is None:
                 resolved_user_id = _resolve_user_id(user=user, user_id=user_id)
                 if resolved_user_id is None:
@@ -1975,20 +1889,26 @@ class ThreadFollowerManager[ThreadFollowerT: ThreadFollower](_ThreadFollowerMana
                 if account is not None and not target.thread_reader_allowed(account):
                     raise PermissionDenied("Only a person with record read access may follow.")
             self._require_follow_access(target, party_id)
-            if attachment is None:
-                attachment = attachments.ensure_for_record(record, role=role, title=record.message_thread_title())
+            if thread is None:
+                if role != "chatter":
+                    raise ValueError("Bind a source conversation before following it.")
+                thread = threads.ensure_chatter(record, title=record.message_thread_title())
+            source = (
+                apps.get_model("messaging", "ThreadAttachment").objects.for_record(record, role=role)
+                if role != "chatter" else None
+            )
             with system_context(reason="messaging.follower.subscribe"):
-                type(attachment.thread).system_queryset(lock=("self",)).get(pk=attachment.thread_id)
-                follower = self.effective_for_thread(attachment.thread).lock_if_supported().filter(
+                type(thread).system_queryset(lock=("self",)).get(pk=thread.pk)
+                follower = self.effective_for_thread(thread).lock_if_supported().filter(
                     party_id=party_id,
                 ).first()
                 created = False
                 if follower is None:
                     follower, created = self.model._base_manager.get_or_create(
-                        thread_id=attachment.thread_id,
+                        thread_id=thread.pk,
                         party_id=party_id,
                         defaults={
-                            "attachment_id": attachment.pk,
+                            "attachment_id": source.pk if source is not None else None,
                             "notification_policy": self.model.NotificationPolicy.INBOX
                             if notification_policy is None else notification_policy,
                             "subtype_keys": [] if subtype_keys is None else list(subtype_keys),
@@ -1996,9 +1916,9 @@ class ThreadFollowerManager[ThreadFollowerT: ThreadFollower](_ThreadFollowerMana
                         },
                     )
                 if created:
-                    self._seed_receipt(follower, attachment.thread, history_before=history_before)
+                    self._seed_receipt(follower, thread, history_before=history_before)
                 else:
-                    updates: dict[str, Any] = {"attachment_id": attachment.pk}
+                    updates: dict[str, Any] = {"attachment_id": source.pk if source is not None else None}
                     if notification_policy is not None:
                         updates["notification_policy"] = notification_policy
                     if subtype_keys is not None:
@@ -2135,10 +2055,10 @@ class ThreadFollowerManager[ThreadFollowerT: ThreadFollower](_ThreadFollowerMana
     ) -> int:
         """Return ``user``'s unread message count on ``record``'s chatter thread."""
 
-        attachment = _record_attachment(record, role=role)
-        if attachment is None:
+        thread = apps.get_model("messaging", "Thread").objects.readable_for_record(record, role=role)
+        if thread is None:
             return 0
-        return int(self.unread_messages(attachment.thread, party=party, user=user, user_id=user_id).count())
+        return int(self.unread_messages(thread, party=party, user=user, user_id=user_id).count())
 
     def mark_read_for_record(
         self,
@@ -2151,10 +2071,10 @@ class ThreadFollowerManager[ThreadFollowerT: ThreadFollower](_ThreadFollowerMana
     ) -> int:
         """Advance ``user``'s receipt on ``record``'s chatter thread to the latest message."""
 
-        attachment = _record_attachment(record, role=role)
-        if attachment is None:
+        thread = apps.get_model("messaging", "Thread").objects.readable_for_record(record, role=role)
+        if thread is None:
             return 0
-        return self.mark_read_up_to(attachment.thread, party=party, user=user, user_id=user_id)
+        return self.mark_read_up_to(thread, party=party, user=user, user_id=user_id)
 
     def needaction_for_messages(self, thread: Any, messages: Sequence[Any], *, user: Any) -> None:
         """Answer :meth:`needaction_for_message` for a page of ``thread``'s messages with one unread scan.
@@ -2214,13 +2134,13 @@ class ThreadFollowerManager[ThreadFollowerT: ThreadFollower](_ThreadFollowerMana
         party_id = self.get_party_id(party=party, user=user, user_id=user_id)
         if party_id is None:
             return 0
-        attachment = _record_attachment(record, role=role)
-        if attachment is None:
+        thread = apps.get_model("messaging", "Thread").objects.readable_for_record(record, role=role)
+        if thread is None:
             return 0
         self._require_follow_access(record, party_id)
         with system_context(reason="messaging.follower.unsubscribe"):
             deleted, _details = self.model._base_manager.filter(
-                thread_id__in=attachment.thread.member_threads().values("pk"), party_id=party_id,
+                thread_id__in=thread.member_threads().values("pk"), party_id=party_id,
             ).delete()
         return deleted
 
@@ -2289,12 +2209,10 @@ class ThreadNotificationQuerySet[ThreadNotificationT: ThreadNotification](
             )
         return rows.filter(predicate)
 
-    def for_attachment(self, attachment: Any) -> Self:
-        """Return notifications bound to one record's chatter attachment edge."""
+    def for_thread(self, thread: Any) -> Self:
+        """Notifications in a record transcript, including retained containers."""
 
-        return self.filter(
-            thread_id__in=attachment.thread.member_threads().values("pk"),
-        )
+        return self.filter(thread_id__in=thread.member_threads().values("pk"))
 
 
 _ThreadNotificationManagerBase = AngeeManager.from_queryset(ThreadNotificationQuerySet)
@@ -2312,7 +2230,11 @@ class ThreadNotificationManager[ThreadNotificationT: ThreadNotification](
             return {}
         visible = (
             self.with_actor(actor).filter(pk__in=[row.pk for row in rows]).inbox()
-            .select_related("message__subtype", "attachment__content_type")
+            .select_related(
+                "message__subtype", "attachment__content_type",
+                "message__thread__parent_content_type", "message__thread__title",
+                "message__thread__merged_into__parent_content_type", "message__thread__merged_into__title",
+            )
         )
         pointers = {}
         for row in visible:
@@ -2322,7 +2244,15 @@ class ThreadNotificationManager[ThreadNotificationT: ThreadNotification](
                 message.parent_content_type_id,
                 message.parent_object_id,
             ):
-                message._inbox_attachment = attachment
+                message._inbox_record = attachment.record_ref
+                message._inbox_record_label = attachment.label
+            elif message.thread_id is not None:
+                thread = message.thread.canonical()
+                if thread.kind == thread.Kind.CHATTER and (thread.parent_content_type_id, thread.parent_object_id) == (
+                    message.parent_content_type_id, message.parent_object_id,
+                ):
+                    message._inbox_record = thread.record_ref
+                    message._inbox_record_label = thread.display_title
             pointers[row.pk] = message
         senders = {
             sender.pk: sender
@@ -2366,11 +2296,11 @@ class ThreadNotificationManager[ThreadNotificationT: ThreadNotification](
         resolved_user_id = _resolve_user_id(user=user, user_id=user_id)
         if resolved_user_id is None:
             return self.none()
-        attachment = _record_attachment(record, role=role)
-        if attachment is None:
+        thread = apps.get_model("messaging", "Thread").objects.readable_for_record(record, role=role)
+        if thread is None:
             return self.none()
         recipient = user or get_user_model()._base_manager.get(pk=resolved_user_id)
-        return self.with_actor(recipient).inbox().for_attachment(attachment)
+        return self.with_actor(recipient).inbox().for_thread(thread)
 
     def fanout_for_message(
         self,
@@ -2486,10 +2416,10 @@ class ThreadNotificationManager[ThreadNotificationT: ThreadNotification](
 def _assert_canonical_composes_thread_mixin(record: Any, canonical_content_type: Any) -> None:
     """Fail fast on a child-composed / parent-uncomposed threaded MTI split.
 
-    ``ThreadedModelMixin`` owns the reverse ``thread_attachments`` GenericRelation while
-    the attachment row and target-delete policy key on the *canonical* (topmost REBAC-typed) target
+    ``ThreadedModelMixin`` owns the reverse ``chatter_threads`` GenericRelation while
+    the thread parent and target-delete policy key on the *canonical* (topmost REBAC-typed) target
     (:func:`angee.base.refs.generic_pointer_target`). If a child composes the mixin but its canonical ancestor
-    does not, the ancestor cannot collect the child's attachment on delete and a reused
+    does not, the ancestor cannot collect the child's chatter thread on delete and a reused
     primary key would mis-resolve. Guard it where the write keys — the placement
     invariant stated in :mod:`angee.base.refs`.
     """
@@ -2503,22 +2433,8 @@ def _assert_canonical_composes_thread_mixin(record: Any, canonical_content_type:
         raise ImproperlyConfigured(
             f"{type(record)._meta.label} composes ThreadedModelMixin but its canonical record "
             f"target {canonical_model._meta.label} does not; compose the mixin on the topmost "
-            "REBAC-typed MTI ancestor the chatter edge keys on."
+            "REBAC-typed MTI ancestor the chatter thread keys on."
         )
-
-
-def _record_attachment(record: Any, *, role: str = "chatter") -> ThreadAttachment | None:
-    """Return the chatter attachment edge for ``record`` via its owning manager.
-
-    The resolution logic (content-type lookup, ``select_related`` on the thread,
-    unscoped read) lives once on :meth:`ThreadAttachmentManager.for_record`; the
-    message, follower and notification managers resolve their bookkeeping edge
-    through :meth:`ThreadAttachmentManager.readable_for_record`, so a role other
-    than the record's own chatter also requires the thread's read, and the
-    reads of one record payload resolve that edge once.
-    """
-
-    return apps.get_model("messaging", "ThreadAttachment").objects.readable_for_record(record, role=role)
 
 
 def _resolve_user_id(*, user: Any = None, user_id: Any = None) -> Any | None:
@@ -2824,7 +2740,7 @@ class MessageQuerySet[MessageT: Message](
     def inbox(self) -> Self:
         """Return channel/inbox messages — those not attached to a record thread — under ``read``.
 
-        A message whose thread's redirect group carries a chatter-role ``ThreadAttachment`` is record chatter,
+        A message whose thread's redirect group contains a ``kind=chatter`` thread is record chatter,
         reachable only through the record-scoped ``record_thread`` payload (gated on
         the parent record's read); it must never surface in the owner-scoped generic
         ``messages`` list, aggregate, or by-pk lookup. A message with no thread (an
@@ -3130,22 +3046,19 @@ class MessageQuerySet[MessageT: Message](
 
     @staticmethod
     def record_filter(
-        record: Any, *, role: str = "chatter", trashed: bool = False, attachment: ThreadAttachment | None = None,
+        record: Any, *, role: str = "chatter", trashed: bool = False, thread: Thread | None = None,
     ) -> models.Q:
         """Messages in the record's attached thread, including its retained redirects.
 
-        Match ``for_record``'s first attachment for the role. This is structural
+        Match ``for_record``'s first thread for the role. This is structural
         membership only; ``record_scope`` also authorizes the record and any
-        redirected or source attachment before exposing the transcript, and pins
-        the filter to that authorized attachment rather than resolving it again.
+        redirected or source thread before exposing the transcript, and pins
+        the filter to that authorized thread rather than resolving it again.
         """
-        threads = apps.get_model("messaging", "Thread")._base_manager.all()
-        if attachment is None:
-            edge = apps.get_model("messaging", "ThreadAttachment")
-            edges = edge._base_manager.filter(edge.objects.for_record_filter(record, role=role))
-            threads = threads.filter(pk__in=edges.values("thread_id")[:1])
-        else:
-            threads = threads.filter(pk=attachment.thread_id)
+        model = apps.get_model("messaging", "Thread")
+        threads = model._base_manager.filter(
+            model.objects.for_record_filter(record, role=role) if thread is None else models.Q(pk=thread.pk),
+        )
         survivors = threads.survivor_ids()
         return models.Q(In(MergeableQuerySet.survivor_id("thread__"), models.Subquery(survivors)), is_trashed=trashed)
 
@@ -3160,15 +3073,15 @@ class MessageQuerySet[MessageT: Message](
     ) -> MessageQuerySet[WithAnnotations[MessageT, _MessageChronology]]:
         """The record-gated, hydrated message scope shared by transcript windows."""
 
-        attachment = _record_attachment(record, role=role)
-        if attachment is None:
+        thread = apps.get_model("messaging", "Thread").objects.readable_for_record(record, role=role)
+        if thread is None:
             return self.none().annotate(_order_at=self.chronological_time())
         # Chatter reads bypass per-row REBAC: the record-level gate (and, for any other
         # role, the thread's read) already authorised the whole feed, so scope with sudo
         # and compose the chainable read predicates.
         queryset = (
             self.sudo(reason="messaging.message.for_record")
-            .filter(self.record_filter(record, role=role, trashed=trashed, attachment=attachment))
+            .filter(self.record_filter(record, role=role, trashed=trashed, thread=thread))
             .select_related("thread", "subtype", "sender", "channel", "reply_to", "reply_to__subtype")
             .prefetch_related(
                 models.Prefetch("parts", queryset=apps.get_model("messaging", "Part").objects.all()),
@@ -4657,8 +4570,8 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
             raise ValueError("Message body or attachment is required.")
         if reply_to is not None and not thread.member_threads().filter(pk=reply_to.thread_id).exists():
             raise ValueError("Parent message does not belong to this thread.")
-        if (autofollow_author or autofollow_recipients) and (record is None or attachment is None):
-            raise ValueError("Autofollow requires the record and its thread attachment.")
+        if (autofollow_author or autofollow_recipients) and record is None:
+            raise ValueError("Autofollow requires the chatter record.")
         part_model = apps.get_model("messaging", "Part")
         fragment_model = apps.get_model("messaging", "Fragment")
         notification_model = apps.get_model("messaging", "ThreadNotification")
@@ -4733,9 +4646,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                 recipient_user_ids=recipient_user_ids,
             )
             follower_model = apps.get_model("messaging", "ThreadFollower")
-            if attachment is not None and (autofollow_author or autofollow_recipients):
-                if record is None:
-                    raise ValueError("An attached record is required for automatic follows.")
+            if record is not None and (autofollow_author or autofollow_recipients):
                 # The record already authorized the post. Keep its follow bookkeeping
                 # in the same transaction, after fan-out, and never repeat it on replay.
                 with system_context(reason="messaging.autofollow"):
@@ -4746,7 +4657,9 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                     readers = record.thread_reader_ids(account for account in accounts if account.kind == "person")
                     for account in accounts:
                         if account.kind != "person" or account.pk in readers:
-                            follower_model.objects.subscribe(record, user=account, role=attachment.role)
+                            follower_model.objects.subscribe(
+                                record, user=account, role=attachment.role if attachment is not None else "chatter",
+                            )
             if created_by_id is not None:
                 follower_model.objects.mark_read_up_to(thread, user_id=created_by_id, message=message)
             with system_context(reason="messaging.thread.count"):
@@ -4913,12 +4826,12 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
         other than the record's own chatter also requires the thread's read.
         """
 
-        attachment = apps.get_model("messaging", "ThreadAttachment").objects.readable_for_record(record, role=role)
-        if attachment is None:
+        thread = apps.get_model("messaging", "Thread").objects.readable_for_record(record, role=role)
+        if thread is None:
             return None
         return (
             self.sudo(reason="messaging.message.in_record")
-            .for_thread(attachment.thread)
+            .for_thread(thread)
             .filter(is_trashed=trashed, **self.model.public_id_lookup(str(message_id)))
             .first()
         )

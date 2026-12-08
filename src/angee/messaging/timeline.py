@@ -23,8 +23,7 @@ class CommentKind(TimelineKind):
     source_models = {
         "messaging.Message": ("thread", "is_trashed", "preview", "sent_at", "created_at", "created_by",
                               "subtype", "message_type"),
-        "messaging.ThreadAttachment": ("thread", "role"),
-        "messaging.Thread": ("merged_into",),
+        "messaging.Thread": ("merged_into", "kind", "parent_content_type", "parent_object_id"),
     }
 
     def eligible(self, model: type[models.Model]) -> bool:
@@ -49,11 +48,6 @@ class CommentKind(TimelineKind):
                 None,
             ).select_related("subtype", "sender", "created_by").filter(models.Exists(readers.scoped()))
 
-    def targets(self, row: Any) -> Iterable[models.Model]:
-        if row._meta.label == "messaging.ThreadAttachment" and row.role != "chatter":
-            return ()
-        return (row,)
-
     def present(self, rows: Iterable[Any]) -> dict[int, Presentation]:
         return {row.pk: Presentation(
             row.preview, row.subtype.name if row.subtype_id else row.get_message_type_display(), row.authorship()[1],
@@ -62,8 +56,6 @@ class CommentKind(TimelineKind):
     def records(self, row: Any) -> Iterable[RecordIdentity]:
         if row._meta.label == "messaging.Message":
             record = row.threaded_record_ref()
-        elif row._meta.label == "messaging.ThreadAttachment":
-            record = row.record_ref
         else:
             record = row.chatter_record_ref()
         if record is not None:

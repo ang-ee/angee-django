@@ -58,7 +58,7 @@ def _message(
     thread: Any,
     sent_at: datetime,
     external_id: str,
-    parent: Any | None = None,
+    reply_to: Any | None = None,
     platform: str = "email",
 ) -> Any:
     return Message._base_manager.create(
@@ -66,7 +66,7 @@ def _message(
         sender=sender,
         sent_at=sent_at,
         external_id=external_id,
-        parent=parent,
+        reply_to=reply_to,
         platform=platform,
     )
 
@@ -301,7 +301,7 @@ def test_recompute_derives_addressed_reply_and_mention_edges_once(db: None) -> N
             thread=thread,
             sent_at=_T0 + timedelta(days=1),
             external_id="reply",
-            parent=parent,
+            reply_to=parent,
         )
         _address(reply, bob_handle, "to")
         MessageEdge._base_manager.create(
