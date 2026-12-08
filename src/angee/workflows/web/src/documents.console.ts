@@ -19,6 +19,13 @@ export const StepDecisionDocument = graphql(`
   }
 `);
 
+/** The selected run-graph step's result: what it took and gave, and whether it may run again. */
+export const StepRunResultDocument = graphql(`
+  query StepRunResult($id: String!) {
+    steprun_by_pk(id: $id) { id input output can_retry requires_duplicate_acknowledgement }
+  }
+`);
+
 export const RecordTimelineDocument = graphql(`
   query RecordTimeline($records: [TimelineRecordInput!]!, $runLimit: Int = 20, $run: String) {
     record_timeline(records: $records, run_limit: $runLimit, run: $run) {

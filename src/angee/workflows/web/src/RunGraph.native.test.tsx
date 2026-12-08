@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { createAngeeChangeLiveProvider } from "@angee/refine";
 import { createRefineTestProviders } from "@angee/refine/testing";
@@ -125,4 +125,26 @@ test("an unknown node deep link opens the empty inspector", async () => {
   expect(screen.getByText("Select a node to inspect its progress and retained evidence.")).toBeTruthy();
   expect(screen.getByTestId("rf__node-inspect").className).not.toContain("selected");
   expect(screen.getByTestId("graph-node-selection").textContent).toBe("removed");
+});
+
+test("a failed step's inspector reads result first: status, error, input, then Retry", async () => {
+  const requests: GraphQLWireRequest[] = [];
+  render(<RunGraphStory onRequest={(request) => requests.push(request)} />);
+  fireEvent.click(await screen.findByTestId("rf__node-inspect"));
+  const inspector = within(screen.getByTestId("shell-chatter"));
+  const retry = await inspector.findByRole("button", { name: "Retry" });
+  const error = inspector.getAllByText("The operation did not finish.")[0]!;
+  const input = inspector.getByText(/"reference": "R-7"/);
+  // Error before input, input before the machinery.
+  expect(error.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(retry).toBeTruthy();
+  expect(requests.filter(({ operationName }) => operationName === "StepRunResult").map(({ variables }) => variables.id)).toEqual(["wsr_inspect"]);
+});
+
+test("a map node reads no single step result", async () => {
+  const requests: GraphQLWireRequest[] = [];
+  render(<RunGraphStory graph={mappedRunGraphFixture()} onRequest={(request) => requests.push(request)} />);
+  fireEvent.click(await screen.findByTestId("rf__node-reviews"));
+  await waitFor(() => expect(requests.some(({ fields }) => fields.includes("steprun"))).toBe(true));
+  expect(requests.some(({ operationName }) => operationName === "StepRunResult")).toBe(false);
 });
