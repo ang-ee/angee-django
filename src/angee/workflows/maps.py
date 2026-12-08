@@ -66,6 +66,7 @@ class Map(Step[MapInput, list[MapItem[Any]], None]):
 
     key = "map"
     label = "Map"
+    summary = "Run one step for each item of a list and collect the results in order."
     outcomes = {DONE_OUTCOME: "Done", MAP_FAILED_OUTCOME: "Failed"}
 
     @classmethod

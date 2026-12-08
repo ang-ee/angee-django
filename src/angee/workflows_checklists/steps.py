@@ -132,6 +132,7 @@ class RunChecklistItem(DecisionStep[ItemInput, ItemOutput, None]):
 
     key = "checklist_item"
     label = "Checklist item"
+    summary = "Check one checklist item, asking its question at most once."
     outcomes = {
         ItemOutcome.DONE: "Checked",
         ItemOutcome.ADVANCED: "Record updated; checks restarted",
@@ -259,6 +260,7 @@ class RecordUncheckedItems(Step[UncheckedInput, None, None]):
 
     key = "checklist_unchecked"
     label = "Record unchecked items"
+    summary = "Record the checklist items that could not be checked."
     retry = RECORD_RETRY
     lock_timeout = RECORD_LOCK_TIMEOUT
 

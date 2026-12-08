@@ -105,6 +105,7 @@ class ReadKnowledgePage(Step[None, ReadPageOutput, ReadPageConfig]):
 
     key = "knowledge_read_page"
     label = "Read knowledge page"
+    summary = "Read a knowledge page's text and where it is filed."
     subject = "knowledge.Page"
     mode = StepMode.DATABASE
 
@@ -198,6 +199,7 @@ class FileKnowledgePages(Step[FilePagesInput, FilePagesOutput, FilePagesConfig])
 
     key = "knowledge_file_pages"
     label = "File knowledge pages"
+    summary = "Create the written pages in a vault, all or none."
     mode = StepMode.DATABASE
 
     def run(self, ctx: Any) -> Settlement:
@@ -255,6 +257,7 @@ class CheckKnowledgeContribution(Step[CheckContributionInput, None, None]):
 
     key = "knowledge_check_contribution"
     label = "Check knowledge contribution"
+    summary = "Check that the brief's vault can be offered before work starts."
     subject = "knowledge.Page"
     mode = StepMode.DATABASE
 
@@ -288,6 +291,7 @@ class ContributeKnowledgePages(DecisionStep[ContributePagesInput, ContributePage
 
     key = "knowledge_contribute_pages"
     label = "Contribute knowledge pages"
+    summary = "Ask the destination's writers to accept the new pages."
     subject = "knowledge.Page"
     mode = StepMode.DATABASE
     kind = "knowledge_contribution"

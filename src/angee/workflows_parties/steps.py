@@ -75,6 +75,7 @@ class IdentityReview(DecisionStep[IdentityInput, IdentityOutput, IdentityReviewC
 
     key = "parties_identity_review"
     label = "Review party identity"
+    summary = "Ask a person to review a party's identity."
     outcomes = {"applied": "Applied", "unchanged": "Unchanged", "rejected": "Rejected", "escalated": "Escalated"}
 
     def ask(self, ctx: Any) -> Settlement:
@@ -224,6 +225,7 @@ class DedupeScan(Step[DedupeInput, list[SameAsPair], DedupeConfig]):
 
     key = "parties_dedupe_scan"
     label = "Find same identity statements"
+    summary = "Find statements that may describe the same party."
 
     def run(self, ctx: Any) -> Settlement:
         """Read pending same_as statements through the parties owner."""
@@ -270,6 +272,7 @@ class DedupeReview(DecisionStep[SameAsReviewInput, SameAsOutput, None]):
 
     key = "parties_dedupe_review"
     label = "Review same identity statements"
+    summary = "Ask a person whether two statements describe the same party."
     outcomes = {
         "merge_left": "Merged into the left party",
         "merge_right": "Merged into the right party",

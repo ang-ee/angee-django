@@ -988,6 +988,29 @@ def test_studio_registry_projection_resolves_and_builds_each_choice_once(monkeyp
     assert projected.outcomes == {"done": "Done", "error": "Error"}
 
 
+def test_step_choices_carry_summary_and_contracts(register_step) -> None:
+    """The palette reads each step's summary and contracts; config-shaped contracts say so."""
+    from angee.base.implementations import resolve_all_impl_classes
+    from angee.workflows.schema import WorkflowStepChoice
+
+    class Described(Step[Value, Value, None]):
+        key = "studio_described"
+        summary = "Echo one value."
+
+    register_step(Described)
+    choices = {choice.key: choice for choice in (
+        WorkflowStepChoice.from_step(step) for step in resolve_all_impl_classes(Step)
+    )}
+    described = choices["studio_described"]
+    assert described.summary == "Echo one value."
+    assert described.input_schema == Described.input_schema()
+    assert described.output_schema == Described.output_schema()
+    assert described.schema_depends_on_config is False
+    awaited = choices["await_run"]
+    assert awaited.schema_depends_on_config is True
+    assert awaited.output_schema is None
+
+
 @pytest.mark.parametrize("broken", ["retired", "tightened", "malformed"])
 def test_broken_published_child_is_a_located_issue_for_query_save_and_publish(schema, callers, register_step, broken):
     from angee.workflows.awaits import AwaitRun

@@ -63,6 +63,7 @@ class AwaitRun(Step[AwaitRunInput, Any, AwaitRunConfig]):
 
     key = "await_run"
     label = "Await run"
+    summary = "Wait for another workflow run to finish and return its result."
     empty_outcomes = frozenset()
 
     @classmethod

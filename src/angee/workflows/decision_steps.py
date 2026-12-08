@@ -135,6 +135,7 @@ class AskDecision(DecisionStep[None, None, DecisionConfig]):
 
     key = "ask_decision"
     label = "Ask decision"
+    summary = "Ask a person a configured question about the run's record."
 
     @classmethod
     def outcomes_for(cls, config: DecisionConfig) -> dict[str, str]:

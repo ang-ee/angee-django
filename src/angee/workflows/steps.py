@@ -357,6 +357,22 @@ class Step[I, O, C](ImplBase):
         return cls._schema(cls.output_model, "serialization")
 
     @classmethod
+    def schema_depends_on_config(cls) -> bool:
+        """Whether this step overrides its input or output contract to read its node's config."""
+        return any(
+            getattr(cls, name).__func__ is not getattr(Step, name).__func__
+            for name in ("input_schema", "output_schema")
+        )
+
+    @classmethod
+    def unconfigured_schema(cls, name: str) -> dict[str, Any] | None:
+        """Return a contract known without a node's config, or None when only a configured node knows it.
+
+        Overrides answer an unconfigured call with ``{}`` (unknown) or their static base contract.
+        """
+        return getattr(cls, name)() or None
+
+    @classmethod
     def subject_for(cls, config: Any) -> str | None:
         """Return the subject model this node requires; a config that names its own record may need none."""
         return cls.subject

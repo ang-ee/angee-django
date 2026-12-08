@@ -219,6 +219,7 @@ class StartConversation(NamedInputs, Step[ConversationInput, ConversationOutput,
 
     key = "start_conversation"
     label = "Start conversation"
+    summary = "Ask an agent in a conversation where it can use its tools, and wait for its answer."
     outcomes = {"done": "Answer prepared", "no_reply": "No answer"}
 
     @classmethod
@@ -326,6 +327,7 @@ class CloseConversation(Step[ConversationOutput, ConversationOutput, None]):
 
     key = "close_conversation"
     label = "Close conversation"
+    summary = "Close a conversation this run started, so no one can post in it."
 
     def run(self, ctx: Any) -> Settlement:
         turn = require_run_turn(ctx, ctx.input)
@@ -384,6 +386,7 @@ class AgentCall(NamedInputs, Step[PromptInput, Any, AgentCallConfig]):
 
     key = "agent_call"
     label = "Call agent"
+    summary = "Ask an agent once, without tools, for an answer that matches a schema."
     mode = StepMode.IO
     timeout = agent_call_claim()
     retry = RetryPolicy(max_attempts=2)

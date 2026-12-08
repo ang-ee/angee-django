@@ -27,6 +27,7 @@ class ImplChoice:
     category: str
     defaults: dict[str, Any]
     config_schema: dict[str, Any] | None
+    summary: str = ""
 
 
 class RegistryBase(Protocol):
@@ -51,6 +52,8 @@ class ImplBase:
     key: ClassVar[str] = ""
     registry_setting: ClassVar[str] = ""
     label: ClassVar[str] = ""
+    summary: ClassVar[str] = ""
+    """One reader-facing sentence on what choosing this implementation does."""
     icon: ClassVar[str] = ""
     category: ClassVar[str] = ""
     defaults: ClassVar[dict[str, Any]] = {}
@@ -135,6 +138,7 @@ class ImplBase:
             category=cls.category,
             defaults=cls.effective_defaults(config_schema=schema),
             config_schema=cls.config_form_spec(config_schema=schema),
+            summary=cls.summary,
         )
 
     @classmethod

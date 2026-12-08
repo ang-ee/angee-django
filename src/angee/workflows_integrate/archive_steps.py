@@ -153,6 +153,7 @@ class ArchiveProbe(Step[None, ArchiveProbeOutput, None]):
 
     key = "archive_probe"
     label = "Probe archive"
+    summary = "Find what an archive contains and propose where to import it."
     mode = StepMode.IO
     outcomes = {"recognized": "Recognized", "unrecognized": "Unrecognized"}
 
@@ -177,6 +178,7 @@ class ArchiveGate(DecisionStep[ArchiveProbeOutput, list[ArchiveMappingUnit], Arc
 
     key = "archive_gate"
     label = "Confirm archive targets"
+    summary = "Ask a person to confirm the archive's import targets."
     outcomes = {"mapped": "Mapped", "skipped": "Skipped", "unsupported": "Missing or incompatible targets"}
 
     def ask(self, ctx: Any) -> Settlement:
@@ -253,6 +255,7 @@ class ArchiveExecute(Step[ArchiveMappingUnit, ArchiveExecutionOutput, None]):
 
     key = "archive_execute"
     label = "Import archive unit"
+    summary = "Import one unit of an archive."
     mode = StepMode.IO
     effect_idempotent = True
     outcomes = {"completed": "Completed"}
@@ -285,6 +288,7 @@ class ArchiveSummary(Step[list[MapItem[ArchiveExecutionOutput]], list[MapItem[Ar
 
     key = "archive_summary"
     label = "Summarize archive import"
+    summary = "Summarize what an archive import did, item by item."
     outcomes = {"complete": "Complete", "partial": "Partial import"}
 
     def run(self, ctx: Any) -> Settlement:

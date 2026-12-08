@@ -113,6 +113,7 @@ class PreparePagesStep(_IOStep, Step[ExtractionSourceInput, PreparePagesOutput, 
 
     key = "prepare_pages"
     label = "Prepare document pages"
+    summary = "Prepare a document's pages for recognition."
     outcomes = {"prepared": "Prepared"}
 
     def run(self, ctx: Any) -> Done:
@@ -146,6 +147,7 @@ class RecognizePageStep(_IOStep, Step[RecognizePageInput, RecognitionOutput, Inf
 
     key = "recognize_page"
     label = "Recognize one page"
+    summary = "Recognize the text on one document page."
     outcomes = {"recognized": "Recognized"}
 
     def run(self, ctx: Any) -> Done:
@@ -273,6 +275,7 @@ class ProcessEvidenceStep(_IOStep, Step[ProcessEvidenceInput, ProcessEvidenceOut
 
     key = "process_evidence"
     label = "Retain processed evidence"
+    summary = "Interpret recognized pages and keep one revision of the evidence."
     outcomes = {"processed": "Processed", "source_hold": "Source hold"}
 
     def run(self, ctx: Any) -> Done:
@@ -383,6 +386,7 @@ class InferEvidenceStep(_IOStep, Step[InferEvidenceInput, InferEvidenceOutput, I
 
     key = "infer_evidence"
     label = "Infer unresolved evidence"
+    summary = "Fill in evidence that recognition left unresolved."
     outcomes = {
         "inferred": "Inferred",
         "unchanged": "Unchanged",
