@@ -26,7 +26,7 @@ from copy import copy, deepcopy
 from dataclasses import replace
 from datetime import datetime, timedelta
 from enum import StrEnum
-from itertools import batched
+from itertools import batched, groupby
 from typing import TYPE_CHECKING, Any, ClassVar, Self, cast
 from urllib.parse import urlsplit, urlunsplit
 
@@ -51,7 +51,7 @@ from django.db.models import (
     Value,
     When,
 )
-from django.db.models.functions import Cast, Concat, JSONObject, NullIf
+from django.db.models.functions import Cast, Coalesce, Concat, JSONObject, NullIf
 from django.utils import timezone
 from django.utils.crypto import salted_hmac
 from django.views.decorators.debug import sensitive_variables
@@ -6266,6 +6266,7 @@ class RecordLinkQuerySet[RecordLinkT: RecordLink](AngeeHistoryQuerySet[RecordLin
                 "stream_id",
                 "parent_id",
                 "external_key",
+                "pinned",
                 "status",
                 "inbound",
                 "outbox_state",
@@ -6283,27 +6284,47 @@ class RecordLinkQuerySet[RecordLinkT: RecordLink](AngeeHistoryQuerySet[RecordLin
             for row in link.failures(open_only=True)
         )
 
-    def rescan(self, *, limit: int, due_by: datetime | None = None) -> tuple[SyncFailure, ...]:
-        """Bound inbound failures due by ``due_by`` (now) after excluding every conflicted aggregate."""
+    def rescan(
+        self, *, limit: int, due_by: datetime | None = None, exclude_ids: Collection[str] = (),
+    ) -> tuple[SyncFailure, ...]:
+        """Bound unpinned inbound failures due by ``due_by`` (now), excluding conflicted aggregates.
+
+        A pinned root also withholds its children. Read in aggregate order so a
+        child's conflict is checked before admitting its parent, then stop once
+        the bound is met instead of projecting every open failure. Pinned children
+        still contribute conflicts, even though their own failures cannot retry.
+        Excluded failure IDs do not consume the bound; their aggregate's conflicts
+        still withhold every retry, including failures not yet selected.
+        """
         if limit < 1:
             raise ValueError("A failure rescan limit must be positive.")
-        links = self.with_open_failures().select_related("stream")
+        links = (
+            self.with_open_failures()
+            .filter(Q(pinned=False) | Q(parent__isnull=False))
+            .exclude(parent__pinned=True)
+            .select_related("stream")
+            .order_by(Coalesce("parent_id", "pk"), "pk")
+        )
         due_by = due_by or timezone.now()
-        conflicts = set()
         candidates = []
-        for link in links.iterator(chunk_size=500):
-            aggregate = link.parent_id or link.pk
-            failures = link.failures(open_only=True)
-            if any(row.kind == SyncFailureKind.CONFLICT for row in failures):
-                conflicts.add(aggregate)
-            for row in failures:
-                if (
-                    row.slot is not None
-                    and row.kind != SyncFailureKind.REMOTE_REJECTED
-                    and (row.retry_at is None or row.retry_at <= due_by)
-                ):
-                    candidates.append((aggregate, row))
-        return tuple(row for aggregate, row in candidates if aggregate not in conflicts)[:limit]
+        for _root, aggregate in groupby(links.iterator(chunk_size=500), key=lambda link: link.parent_id or link.pk):
+            failures = [(link, link.failures(open_only=True)) for link in aggregate]
+            if any(row.kind == SyncFailureKind.CONFLICT for _link, rows in failures for row in rows):
+                continue
+            for link, rows in failures:
+                if link.pinned:
+                    continue
+                for row in rows:
+                    if (
+                        row.slot is not None
+                        and row.id not in exclude_ids
+                        and row.kind != SyncFailureKind.REMOTE_REJECTED
+                        and (row.retry_at is None or row.retry_at <= due_by)
+                    ):
+                        candidates.append(row)
+                        if len(candidates) == limit:
+                            return tuple(candidates)
+        return tuple(candidates)
 
 
 _RecordLinkManagerBase = AngeeHistoryManager.from_queryset(RecordLinkQuerySet)

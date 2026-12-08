@@ -2614,7 +2614,17 @@ bridge advisory lock as polling and delivery settlement.
   transactional apply path while preserving the cursor. Only adapters without
   this operation fall back to a baseline, with that fallback recorded in
   inbound details. Event feeds skip rescan. Semantic failures back off
-  between attempts; conflicts await explicit resolution and never auto-retry.
+  between attempts; pinned links withhold automatic updates, and conflicts await
+  explicit resolution and never auto-retry.
+  Workflow stream stages run this bounded recovery in dependency order before
+  incremental extraction; recovery must not depend on reaching final coverage
+  after later stages ([`StreamStage`](../../src/angee/workflows_integrate/steps.py)).
+  Workflow recovery checkpoints the driver's selected failure IDs and excludes
+  them from later selection and continuation checks in the same step run, even
+  when application leaves a failure unchanged. A stream stage retains its
+  first-pass cutoff; a rescan retains a fixed waiting horizon. Both drain at most
+  one fallback baseline per partition and run, including one already underway.
+  Elapsed backoff and source churn must not extend a run's recovery horizon.
   The shared driver owns budgets, repeated-page detection and partition
   concurrency.
   Workflow execution and durable scheduling stay with their existing

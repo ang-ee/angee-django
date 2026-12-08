@@ -452,7 +452,7 @@ def test_new_evidence_replaces_same_link_problem_without_losing_history_or_confl
     assert {first_event.pk, second_event.pk} <= stream_failures
 
 
-def test_failure_rescan_is_bounded_before_materialization(replica: Any) -> None:
+def test_failure_rescan_is_bounded_before_materialization(replica: Any, monkeypatch) -> None:
     rows = [
         RecordLink.objects.observe(replica, f"person:{index}").record_failure(
             kind=SyncFailureKind.SEMANTIC, code=f"bad_{index}"
@@ -461,9 +461,62 @@ def test_failure_rescan_is_bounded_before_materialization(replica: Any) -> None:
     ]
     for row in rows:
         failure_state(row, retry_at=timezone.now())
+    projected = []
+    failures = RecordLink.failures
+
+    def project(link, **kwargs):
+        projected.append(link.pk)
+        return failures(link, **kwargs)
+
+    monkeypatch.setattr(RecordLink, "failures", project)
     assert [row.pk for row in RecordLink.objects.filter(stream=replica).rescan(limit=2)] == [row.pk for row in rows[:2]]
+    assert projected == [row.link_pk for row in rows[:2]]
     with pytest.raises(ValueError, match="positive"):
         RecordLink.objects.filter(stream=replica).rescan(limit=0)
+
+
+def test_rescan_excludes_failure_ids_before_bounding_without_hiding_conflicts(replica: Any) -> None:
+    parent = RecordLink.objects.observe(replica, "aggregate")
+    first = parent.record_failure(kind=SyncFailureKind.MISSING_DEPENDENCY, code="first").retry()
+    second = parent.record_failure(kind=SyncFailureKind.SEMANTIC, code="second").retry()
+    later = RecordLink.objects.observe(replica, "later").record_failure(
+        kind=SyncFailureKind.SEMANTIC, code="later",
+    ).retry()
+    links = RecordLink.objects.filter(stream=replica)
+
+    assert [row.id for row in links.rescan(limit=1, exclude_ids={first.id})] == [second.id]
+    assert [row.id for row in links.rescan(limit=1, exclude_ids={first.id, second.id})] == [later.id]
+    child = RecordLink.objects.observe(replica, "child", parent=parent)
+    conflict = child.record_failure(kind=SyncFailureKind.CONFLICT, code="blocked")
+    assert [row.id for row in links.rescan(limit=1, exclude_ids={first.id, conflict.id})] == [later.id]
+    assert not links.rescan(limit=1, exclude_ids={first.id, second.id, later.id, conflict.id})
+
+
+@pytest.mark.parametrize("pin_parent", [False, True])
+def test_rescan_excludes_pinned_links_and_children_of_pinned_roots(replica: Any, pin_parent) -> None:
+    parent = RecordLink.objects.observe(replica, "aggregate:pinned")
+    child = RecordLink.objects.observe(replica, "member:pinned", parent=parent)
+    failure = child.record_failure(kind=SyncFailureKind.SEMANTIC, code="held").retry()
+    pinned = parent if pin_parent else child
+    pinned.pin()
+
+    assert not RecordLink.objects.filter(stream=replica).rescan(limit=1)
+    assert failure_state(failure).is_open
+    pinned.unpin()
+    assert [row.id for row in RecordLink.objects.filter(stream=replica).rescan(limit=1)] == [failure.id]
+
+
+def test_rescan_keeps_a_pinned_childs_conflict_when_bounding_aggregates(replica: Any) -> None:
+    parent = RecordLink.objects.observe(replica, "aggregate:conflicted")
+    retryable = RecordLink.objects.observe(replica, "person:retryable").record_failure(
+        kind=SyncFailureKind.SEMANTIC, code="held",
+    ).retry()
+    child = RecordLink.objects.observe(replica, "member:conflicted", parent=parent)
+    child.record_failure(kind=SyncFailureKind.CONFLICT, code="conflict")
+    child.pin()
+    parent.record_failure(kind=SyncFailureKind.SEMANTIC, code="blocked_parent").retry()
+
+    assert [row.id for row in RecordLink.objects.filter(stream=replica).rescan(limit=1)] == [retryable.id]
 
 
 def test_rescan_filters_conflicted_aggregates_and_unlinked_failures_before_limit(replica: Any) -> None:
