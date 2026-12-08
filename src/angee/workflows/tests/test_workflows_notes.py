@@ -8,12 +8,10 @@ from django.apps import apps
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema
 from angee.workflows import schema as workflow_schema
-
 from angee.workflows.runner import runner
 from angee.workflows.steps import Retryable, RetryPolicy, Step
 from angee.workflows.testing.drivers import load_workflow, run_until, start_run
-from angee.workflows.testing.steps import Echo
-from angee.workflows.testing.steps import Value
+from angee.workflows.testing.steps import Echo, Value
 
 
 def step_runs():

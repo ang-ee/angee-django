@@ -85,7 +85,7 @@ EXPECTED_RUNNER = tuple(
 
 EXPECTED_TEST_DRIVERS = (
     "RunFactory", "decide", "load_workflow", "publish_draft", "register_steps",
-    "replay_cancel", "replay_decision_wakes", "run_until", "start_run",
+    "replay_cancel", "replay_decision_wakes", "run_until", "start_run", "step_notes",
 )
 
 

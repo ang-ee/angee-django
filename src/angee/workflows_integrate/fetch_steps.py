@@ -208,7 +208,8 @@ class FeedSourcesFromMarkdown(Step[BriefInput, Brief, None]):
         header: list[str] | None = None
         table: set[int] = set()
         for index, line in enumerate(lines):
-            cells = [cell.strip() for cell in line.strip().strip("|").split("|")] if line.strip().startswith("|") else None
+            row = line.strip()
+            cells = [cell.strip() for cell in row.strip("|").split("|")] if row.startswith("|") else None
             if cells is None:
                 if header is not None and sources:
                     break

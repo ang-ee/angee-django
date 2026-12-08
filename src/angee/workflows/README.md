@@ -93,7 +93,7 @@ child runs that exist when it is evaluated. A system caller builds and evaluates
 `system_context(...)`; a `system_queryset()` run set read outside it raises
 `MissingActorError`. A merged record answers as itself; `about(record.canonical())` reads
 back from its survivor. `step.records` lists one step's links.
-`ctx.note(message, tone="info")` adds a small recorded note.
+`ctx.note(message, tone="info", kind="", data=None)` adds a small note to the current attempt, kept when it fails.
 The three reader-facing `StepRun.hold` states are `decision`, `run` and `error`;
 timer, record-change and map scheduling remain internal wait mechanics.
 A run's `hold` is its most urgent step hold: `error`, then `run`, then `decision`.
@@ -298,7 +298,8 @@ with a routed result (succeeded, skipped, or failed through a declared error rou
 and a map item only with its reused map; every other row outside the reach (one that
 never settled, an unrouted failure, an item of a map planned afresh) runs again too.
 The node must be a declared step of the run that ran. Copies keep their status,
-outcome, input, output and notes, and carry no attempts, decision link, awaited run,
+outcome, input and output, link the row that ran (`reused_from`, whose attempts and
+notes they show), and carry no attempts of their own, decision link, awaited run,
 checkpoint or evidence, so a reused decision step grants the new run's actor nothing;
 the replacement's `reprocess_of` names the retained run, which never changes. A run
 with an open replacement refuses another reprocess, whole or from a step, so a repeated

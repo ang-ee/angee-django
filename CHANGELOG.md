@@ -10,6 +10,17 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- `angee.workflows`: **A step's notes belong to the attempt that wrote them.**
+  `ctx.note(message, *, tone, kind, data)` notes are kept on `StepAttempt.notes`,
+  a failed attempt's too, bounded per attempt; `StepRun.notes` is removed. The
+  GraphQL `notes` of a step lists every attempt's notes in order with its
+  attempt number. A reprocess no longer copies notes: a reused row links the row
+  that ran (`StepRun.reused_from`) and shows its attempts' notes.
+  **Upgrade:** a host whose workflows history has `StepRun.notes` copies
+  `compose_migrations/workflows/step_notes_to_attempts.py` unchanged, pinning its
+  placeholder to the host's workflows leaf, before `makemigrations`. It adds the
+  two fields, links reused rows, gives each row's notes to its latest attempt,
+  logs how many rows had notes and no attempt, and drops `StepRun.notes`.
 - `@angee/app`, `@angee/ui`: **A deployment has one remote-image choice for
   rendered Markdown and mail.** `ANGEE_UI.shell.remoteImages` left unset keeps
   Markdown loading and mail withholding cross-origin images; `false` withholds

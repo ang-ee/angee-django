@@ -337,7 +337,10 @@ class StepRunType(AngeeNode):
         """Every attempt's notes in order, each told with its attempt number."""
         step = cast(Any, self)
         ran = step.reused_from if step.reused_from_id is not None else step
-        return [StepNoteType(**note, attempt=attempt.number) for attempt in getattr(ran, _NOTE_ATTEMPTS) for note in attempt.notes]
+        return [
+            StepNoteType(**note, attempt=attempt.number)
+            for attempt in getattr(ran, _NOTE_ATTEMPTS) for note in attempt.notes
+        ]
 
     @strawberry_django.field(only=["node_key", "run_id"], prefetch_related=_STEP_POLICY_VERSION)
     def map_steps(self, info: strawberry.Info) -> list[StepRunType]:
@@ -909,10 +912,14 @@ class WorkflowStepChoice(ImplChoice):
 
     internal: bool
     outcomes: JSON
-    input_schema: JSON | None = strawberry.field(description="Accepted input; null when only a configured node knows it.")
-    output_schema: JSON | None = strawberry.field(description="Produced output; null when only a configured node knows it.")
+    input_schema: JSON | None = strawberry.field(
+        description="Accepted input; null when only a configured node knows it.",
+    )
+    output_schema: JSON | None = strawberry.field(
+        description="Produced output; null when only a configured node knows it.",
+    )
     schema_depends_on_config: bool = strawberry.field(
-        description="True when a node's config changes its input or output; ask a configured node for the exact contract.",
+        description="True when a node's config changes its input or output; a configured node has the exact contract.",
     )
 
     @classmethod
