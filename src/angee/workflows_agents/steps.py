@@ -116,12 +116,28 @@ class AgentPromptConfig(BaseModel):
     prompt_template: str = Field(min_length=1)
     inputs: list[InputName] = Field(default_factory=list)
     """Named inputs, each bound on its own; the template reads them as ``input[name]``. Empty keeps ``data``."""
+    output: dict[str, Any] | None = Field(default=None, json_schema_extra={"widget": "jsonSchemaFields"})
+    """The object JSON schema of the answer, carried as the step result's ``output``; none asks for text."""
 
     @field_validator("inputs")
     @classmethod
     def unique_inputs(cls, names: list[str]) -> list[str]:
         """Refuse repeated or reserved input names at publication."""
         return unique_input_names(names)
+
+    @field_validator("output")
+    @classmethod
+    def object_schema(cls, schema: dict[str, Any] | None) -> dict[str, Any] | None:
+        """Require a checked JSON schema of type object that the step's output schema can embed."""
+        if schema is None:
+            return None
+        if schema.get("type") != "object":
+            raise ValueError("The output schema must have type object.")
+        try:
+            embed_schema(schema, {})
+        except ValidationError as error:
+            raise ValueError("; ".join(error.messages)) from None
+        return schema
 
 
 class StartConversationConfig(AgentPromptConfig):
@@ -155,6 +171,18 @@ class AgentStep[I: PromptInput, O, C: AgentPromptConfig](Step[I, O, C]):
         """Expose configured named inputs as the step's input contract."""
         base = {**super().input_schema(), "additionalProperties": False}
         return named_input_schema(base, config.inputs) if config is not None and config.inputs else base
+
+    @classmethod
+    def output_schema(cls, *, config: Any = None, outcomes: set[str] | None = None) -> dict[str, Any]:
+        """Add the configured answer schema as ``output``, so publication checks later bindings against it."""
+        base = super().output_schema(outcomes=outcomes)
+        if config is None or config.output is None:
+            return base
+        definitions = dict(base.get("$defs", {}))
+        properties = {**base.get("properties", {}), "output": embed_schema(config.output, definitions)}
+        required = [*base.get("required", []), "output"]
+        return {**base, "type": "object", "properties": properties, "required": required,
+                "additionalProperties": False, "$defs": definitions}
 
     @classmethod
     def grant_targets(cls, config: Any) -> tuple[TriggerGrantTarget, ...]:
@@ -195,9 +223,14 @@ class ConversationIdentity(BaseModel):
 
 
 class ConversationOutput(ConversationIdentity):
-    """The completed turn's final answer, independent of any tool side effect."""
+    """The completed turn's final answer, independent of any tool side effect.
+
+    With a configured ``output`` schema, ``output`` is the answer object and ``text`` shows it as JSON;
+    the configured step's output schema declares it, so the base schema skips it.
+    """
 
     text: str
+    output: SkipJsonSchema[dict[str, Any] | None] = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ConversationState(ConversationIdentity):
@@ -298,7 +331,9 @@ class StartConversation(AgentStep[ConversationInput, ConversationOutput, StartCo
             deadline = ctx.now + ctx.config.timeout
             # A retried ungrounded answer re-asks with its reason, also on a continued session.
             asked = f"{prompt}\n\n{ungrounded}" if ungrounded else prompt
-            turn = session.post(asked, context=context, actor=ctx.actor, dispatch_expires=deadline)
+            turn = session.post(
+                asked, context=context, actor=ctx.actor, dispatch_expires=deadline, output_schema=ctx.config.output,
+            )
             ctx.record(turn, "Agent turn", operation="created")
             retained = ConversationState(
                 session=public_id_of(session), turn=public_id_of(turn),
@@ -308,6 +343,18 @@ class StartConversation(AgentStep[ConversationInput, ConversationOutput, StartCo
             if ungrounded:
                 return ctx.fail(ungrounded)
             ctx.record(turn, "Agent answer")
+            if ctx.config.output is not None:
+                # The runtime asked again with the reasons; an answer still outside the schema fails the step.
+                if turn.output is None:
+                    return ctx.fail("The agent did not answer with the requested object.")
+                try:
+                    validate(ctx.config.output, turn.output)
+                except ValidationError as error:
+                    return ctx.fail("The agent's answer does not match the output schema: " + "; ".join(error.messages))
+                ctx.note("Agent prepared an answer.")
+                return ctx.done(ConversationOutput(
+                    session=retained.session, turn=retained.turn, text=turn.text, output=turn.output,
+                ))
             outcome = "done" if turn.text.strip() else "no_reply"
             ctx.note("Agent prepared an answer." if outcome == "done" else "Agent returned no reply text.")
             return ctx.done(ConversationOutput(
@@ -368,18 +415,6 @@ class AgentCallConfig(AgentPromptConfig):
     output: dict[str, Any] = Field(json_schema_extra={"widget": "jsonSchemaFields"})
     fallback: dict[str, Any]
 
-    @field_validator("output")
-    @classmethod
-    def object_schema(cls, schema: dict[str, Any]) -> dict[str, Any]:
-        """Require a checked JSON schema of type object that the step's output schema can embed."""
-        if schema.get("type") != "object":
-            raise ValueError("The output schema must have type object.")
-        try:
-            embed_schema(schema, {})
-        except ValidationError as error:
-            raise ValueError("; ".join(error.messages)) from None
-        return schema
-
     @model_validator(mode="after")
     def fallback_under_output(self) -> Self:
         """Refuse, at publication, a fallback the output schema does not accept."""
@@ -407,20 +442,6 @@ class AgentCall(AgentStep[PromptInput, Any, AgentCallConfig]):
     retry = RetryPolicy(max_attempts=2)
     outcomes = {"done": "Answered", "no_answer": "Fallback used"}
     effect_idempotent = True
-
-    @classmethod
-    def output_schema(cls, *, config: Any = None, outcomes: set[str] | None = None) -> dict[str, Any]:
-        """Nest the configured schema under ``output`` so publication checks later bindings against it."""
-        if config is None:
-            return {}
-        definitions: dict[str, Any] = {}
-        return {
-            "type": "object",
-            "properties": {"output": embed_schema(config.output, definitions)},
-            "required": ["output"],
-            "additionalProperties": False,
-            "$defs": definitions,
-        }
 
     def run(self, ctx: Any) -> Done:
         """Check access as ``start_conversation`` does, then ask the agent's model once as the agent."""
