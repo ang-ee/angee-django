@@ -1,8 +1,10 @@
 # Workflow agents
 
-Two ways for a workflow to use an agent: a persisted conversation
-(`start_conversation`, `close_conversation`) and one agent call that returns a
-typed object (`agent_call`).
+Two ways for a workflow to use an agent: a persisted conversation where the
+agent can use its tools (`start_conversation`) and one agent call without tools
+(`agent_call`). Both share `AgentStep`: the agent, the prompt template, named
+`inputs` and an `output` object schema. `agent_call` requires `output`; with it,
+`start_conversation` ends the turn on a matching object instead of text.
 
 ## Conversations
 
@@ -81,11 +83,8 @@ For comment responding, the workflow holds channel `replier` authority and the
 agent holds only read access and read tools. Scheduling belongs to the
 `workflows_posts` step that consumes the completed answer.
 
-Sessions retain replay history for explicit continuation. Route completed
-conversation output through `close_conversation` when finished; it invokes
-`AgentSession.close` and forwards the completed answer. Route `no_reply` through
-the same close step to release an empty conversation. Workflow
-terminal transitions close all sessions the run created and cancel their open
+Sessions retain replay history for explicit continuation. When a run finishes,
+whatever its outcome, it closes all sessions it created and cancels their open
 turns. Deferred cancellation, including subject deletion, waits until its task
 owns the run locks before cleanup. Explicitly continued sessions stay open;
 cleanup cancels only open turns that this run created on them. Cleanup receivers

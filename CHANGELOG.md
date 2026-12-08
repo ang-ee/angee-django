@@ -10,6 +10,17 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- `angee.workflows_agents`, `angee.agents`: **Agent steps share one contract.**
+  `AgentPromptConfig` and `AgentStep` own the agent, prompt, named inputs, the
+  `output` answer schema and the access checks of `agent_call` and
+  `start_conversation`. `AgentSession.post(output_schema=)` makes a turn end on
+  a matching object (kept in `AgentTurn.output`); the pydantic-ai runner asks
+  again with the reasons when it does not match. The research writers answer
+  `{markdown}`, and `knowledge_file_pages` files `output.markdown`. A map's item
+  schema now carries its body's configured output. **Removed:**
+  `close_conversation`; a run closes the conversations it started when it
+  finishes. Workflows that routed to it drop that node.
+
 - `angee.workflows`, `angee.ui`: **Studio reads every step the same way.** The
   inspector shows type, input sources, settings and each outcome's target or
   "Not connected"; one problems list holds every draft issue and selects its
