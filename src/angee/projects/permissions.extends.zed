@@ -1,134 +1,134 @@
 // @rebac_package: projects
-// @rebac_schema_revision: 11
+// @rebac_schema_revision: 12
 use typechecking
 
 definition messaging/message {
-    relation root__projects_project: projects/project // rebac:field=root
-    relation root__projects_task: projects/task // rebac:field=root
+    relation parent__projects_project: projects/project // rebac:field=parent
+    relation parent__projects_task: projects/task // rebac:field=parent
 
-    permission comment = (root__projects_project->comment + root__projects_task->comment)
-    permission create = (root__projects_project->comment + root__projects_task->comment)
-    permission delete = (root__projects_project->write + root__projects_task->write)
-    permission manage = (root__projects_project->manage + root__projects_task->manage)
-    permission read = (root__projects_project->read + root__projects_task->read)
-    permission write = (root__projects_project->write + root__projects_task->write)
+    permission comment = (parent__projects_project->comment + parent__projects_task->comment)
+    permission create = (parent__projects_project->comment + parent__projects_task->comment)
+    permission delete = (parent__projects_project->write + parent__projects_task->write)
+    permission manage = (parent__projects_project->manage + parent__projects_task->manage)
+    permission read = (parent__projects_project->read + parent__projects_task->read)
+    permission write = (parent__projects_project->write + parent__projects_task->write)
 }
 
 definition messaging/message_edge {
-    relation root__projects_project: projects/project // rebac:field=root
-    relation root__projects_task: projects/task // rebac:field=root
+    relation parent__projects_project: projects/project // rebac:field=parent
+    relation parent__projects_task: projects/task // rebac:field=parent
 
-    permission comment = (root__projects_project->comment + root__projects_task->comment)
-    permission create = (root__projects_project->manage + root__projects_task->manage)
-    permission delete = (root__projects_project->manage + root__projects_task->manage)
-    permission manage = (root__projects_project->manage + root__projects_task->manage)
-    permission read = (root__projects_project->read + root__projects_task->read)
-    permission write = (root__projects_project->write + root__projects_task->write)
+    permission comment = (parent__projects_project->comment + parent__projects_task->comment)
+    permission create = (parent__projects_project->manage + parent__projects_task->manage)
+    permission delete = (parent__projects_project->manage + parent__projects_task->manage)
+    permission manage = (parent__projects_project->manage + parent__projects_task->manage)
+    permission read = (parent__projects_project->read + parent__projects_task->read)
+    permission write = (parent__projects_project->write + parent__projects_task->write)
 }
 
 definition messaging/part {
-    relation root__projects_project: projects/project // rebac:field=root
-    relation root__projects_task: projects/task // rebac:field=root
+    relation parent__projects_project: projects/project // rebac:field=parent
+    relation parent__projects_task: projects/task // rebac:field=parent
 
-    permission comment = (root__projects_project->comment + root__projects_task->comment)
-    permission create = (root__projects_project->manage + root__projects_task->manage)
-    permission delete = (root__projects_project->manage + root__projects_task->manage)
-    permission manage = (root__projects_project->manage + root__projects_task->manage)
-    permission read = (root__projects_project->read + root__projects_task->read)
-    permission write = (root__projects_project->write + root__projects_task->write)
+    permission comment = (parent__projects_project->comment + parent__projects_task->comment)
+    permission create = (parent__projects_project->manage + parent__projects_task->manage)
+    permission delete = (parent__projects_project->manage + parent__projects_task->manage)
+    permission manage = (parent__projects_project->manage + parent__projects_task->manage)
+    permission read = (parent__projects_project->read + parent__projects_task->read)
+    permission write = (parent__projects_project->write + parent__projects_task->write)
 }
 
 definition messaging/reaction {
-    relation root__projects_project: projects/project // rebac:field=root
-    relation root__projects_task: projects/task // rebac:field=root
+    relation parent__projects_project: projects/project // rebac:field=parent
+    relation parent__projects_task: projects/task // rebac:field=parent
 
-    permission comment = (root__projects_project->comment + root__projects_task->comment)
-    permission create = (root__projects_project->comment + root__projects_task->comment)
-    permission delete = (root__projects_project->write + root__projects_task->write)
-    permission manage = (root__projects_project->manage + root__projects_task->manage)
-    permission read = (root__projects_project->read + root__projects_task->read)
-    permission write = (root__projects_project->write + root__projects_task->write)
+    permission comment = (parent__projects_project->comment + parent__projects_task->comment)
+    permission create = (parent__projects_project->comment + parent__projects_task->comment)
+    permission delete = (parent__projects_project->write + parent__projects_task->write)
+    permission manage = (parent__projects_project->manage + parent__projects_task->manage)
+    permission read = (parent__projects_project->read + parent__projects_task->read)
+    permission write = (parent__projects_project->write + parent__projects_task->write)
 }
 
 definition messaging/recipient {
-    relation root__projects_project: projects/project // rebac:field=root
-    relation root__projects_task: projects/task // rebac:field=root
+    relation parent__projects_project: projects/project // rebac:field=parent
+    relation parent__projects_task: projects/task // rebac:field=parent
 
-    permission comment = (root__projects_project->comment + root__projects_task->comment)
-    permission create = (root__projects_project->manage + root__projects_task->manage)
-    permission delete = (root__projects_project->manage + root__projects_task->manage)
-    permission manage = (root__projects_project->manage + root__projects_task->manage)
-    permission read = (root__projects_project->read + root__projects_task->read)
-    permission write = (root__projects_project->write + root__projects_task->write)
+    permission comment = (parent__projects_project->comment + parent__projects_task->comment)
+    permission create = (parent__projects_project->manage + parent__projects_task->manage)
+    permission delete = (parent__projects_project->manage + parent__projects_task->manage)
+    permission manage = (parent__projects_project->manage + parent__projects_task->manage)
+    permission read = (parent__projects_project->read + parent__projects_task->read)
+    permission write = (parent__projects_project->write + parent__projects_task->write)
 }
 
 definition messaging/thread {
-    relation home__projects_project: projects/project // rebac:field=home
-    relation home__projects_task: projects/task // rebac:field=home
+    relation parent__projects_project: projects/project // rebac:field=parent
+    relation parent__projects_task: projects/task // rebac:field=parent
 
-    permission comment = (home__projects_project->comment + home__projects_task->comment)
-    permission create = (home__projects_project->comment + home__projects_task->comment)
-    permission manage = (home__projects_project->manage + home__projects_task->manage)
-    permission read = (home__projects_project->read + home__projects_task->read)
-    permission write = (home__projects_project->write + home__projects_task->write)
+    permission comment = (parent__projects_project->comment + parent__projects_task->comment)
+    permission create = (parent__projects_project->comment + parent__projects_task->comment)
+    permission manage = (parent__projects_project->manage + parent__projects_task->manage)
+    permission read = (parent__projects_project->read + parent__projects_task->read)
+    permission write = (parent__projects_project->write + parent__projects_task->write)
 }
 
 definition messaging/thread_attachment {
-    relation root__projects_project: projects/project // rebac:field=root
-    relation root__projects_task: projects/task // rebac:field=root
+    relation parent__projects_project: projects/project // rebac:field=parent
+    relation parent__projects_task: projects/task // rebac:field=parent
 
-    permission comment = (root__projects_project->comment + root__projects_task->comment)
-    permission create = (root__projects_project->write + root__projects_task->write)
-    permission delete = (root__projects_project->write + root__projects_task->write)
-    permission manage = (root__projects_project->manage + root__projects_task->manage)
-    permission read = (root__projects_project->read + root__projects_task->read)
-    permission write = (root__projects_project->write + root__projects_task->write)
+    permission comment = (parent__projects_project->comment + parent__projects_task->comment)
+    permission create = (parent__projects_project->write + parent__projects_task->write)
+    permission delete = (parent__projects_project->write + parent__projects_task->write)
+    permission manage = (parent__projects_project->manage + parent__projects_task->manage)
+    permission read = (parent__projects_project->read + parent__projects_task->read)
+    permission write = (parent__projects_project->write + parent__projects_task->write)
 }
 
 definition messaging/thread_follower {
-    relation root__projects_project: projects/project // rebac:field=root
-    relation root__projects_task: projects/task // rebac:field=root
+    relation parent__projects_project: projects/project // rebac:field=parent
+    relation parent__projects_task: projects/task // rebac:field=parent
 
-    permission comment = (root__projects_project->comment + root__projects_task->comment)
-    permission create = (root__projects_project->comment + root__projects_task->comment)
-    permission delete = (root__projects_project->write + root__projects_task->write)
-    permission manage = (root__projects_project->manage + root__projects_task->manage)
-    permission read = (root__projects_project->read + root__projects_task->read)
-    permission write = (root__projects_project->write + root__projects_task->write)
+    permission comment = (parent__projects_project->comment + parent__projects_task->comment)
+    permission create = (parent__projects_project->comment + parent__projects_task->comment)
+    permission delete = (parent__projects_project->write + parent__projects_task->write)
+    permission manage = (parent__projects_project->manage + parent__projects_task->manage)
+    permission read = (parent__projects_project->read + parent__projects_task->read)
+    permission write = (parent__projects_project->write + parent__projects_task->write)
 }
 
 definition projects/activity {
-    relation root__knowledge_page: knowledge/page // rebac:field=root
-    relation root__knowledge_vault: knowledge/vault // rebac:field=root
-    relation root__parties_party: parties/party // rebac:field=root
+    relation parent__knowledge_page: knowledge/page // rebac:field=parent
+    relation parent__knowledge_vault: knowledge/vault // rebac:field=parent
+    relation parent__parties_party: parties/party // rebac:field=parent
 
-    permission comment = ((root__knowledge_page->comment + root__knowledge_vault->comment) + root__parties_party->comment)
-    permission create = ((root__knowledge_page->comment + root__knowledge_vault->comment) + root__parties_party->comment)
-    permission delete = ((root__knowledge_page->write + root__knowledge_vault->write) + root__parties_party->write)
-    permission manage = ((root__knowledge_page->manage + root__knowledge_vault->manage) + root__parties_party->manage)
-    permission read = ((root__knowledge_page->read + root__knowledge_vault->read) + root__parties_party->read)
-    permission write = ((((root__knowledge_page->write + root__knowledge_vault->write) + (assignee & root__knowledge_page->read)) + (assignee & root__knowledge_vault->read)) + (root__parties_party->write + (assignee & root__parties_party->read)))
+    permission comment = ((parent__knowledge_page->comment + parent__knowledge_vault->comment) + parent__parties_party->comment)
+    permission create = ((parent__knowledge_page->comment + parent__knowledge_vault->comment) + parent__parties_party->comment)
+    permission delete = ((parent__knowledge_page->write + parent__knowledge_vault->write) + parent__parties_party->write)
+    permission manage = ((parent__knowledge_page->manage + parent__knowledge_vault->manage) + parent__parties_party->manage)
+    permission read = ((parent__knowledge_page->read + parent__knowledge_vault->read) + parent__parties_party->read)
+    permission write = ((((parent__knowledge_page->write + parent__knowledge_vault->write) + (assignee & parent__knowledge_page->read)) + (assignee & parent__knowledge_vault->read)) + (parent__parties_party->write + (assignee & parent__parties_party->read)))
 }
 
 definition storage/file {
-    relation home__projects_project: projects/project // rebac:field=home
-    relation home__projects_task: projects/task // rebac:field=home
+    relation parent__projects_project: projects/project // rebac:field=parent
+    relation parent__projects_task: projects/task // rebac:field=parent
 
-    permission comment = (home__projects_project->comment + home__projects_task->comment)
-    permission create = (home__projects_project->write + home__projects_task->write)
-    permission manage = (home__projects_project->manage + home__projects_task->manage)
-    permission read = (home__projects_project->read + home__projects_task->read)
-    permission write = (home__projects_project->write + home__projects_task->write)
+    permission comment = (parent__projects_project->comment + parent__projects_task->comment)
+    permission create = (parent__projects_project->write + parent__projects_task->write)
+    permission manage = (parent__projects_project->manage + parent__projects_task->manage)
+    permission read = (parent__projects_project->read + parent__projects_task->read)
+    permission write = (parent__projects_project->write + parent__projects_task->write)
 }
 
 definition tags/tag_assignment {
-    relation root__projects_project: projects/project // rebac:field=root
-    relation root__projects_task: projects/task // rebac:field=root
+    relation parent__projects_project: projects/project // rebac:field=parent
+    relation parent__projects_task: projects/task // rebac:field=parent
 
-    permission comment = (root__projects_project->comment + root__projects_task->comment)
-    permission create = (root__projects_project->write + root__projects_task->write)
-    permission delete = (root__projects_project->write + root__projects_task->write)
-    permission manage = (root__projects_project->manage + root__projects_task->manage)
-    permission read = (root__projects_project->read + root__projects_task->read)
-    permission write = (root__projects_project->write + root__projects_task->write)
+    permission comment = (parent__projects_project->comment + parent__projects_task->comment)
+    permission create = (parent__projects_project->write + parent__projects_task->write)
+    permission delete = (parent__projects_project->write + parent__projects_task->write)
+    permission manage = (parent__projects_project->manage + parent__projects_task->manage)
+    permission read = (parent__projects_project->read + parent__projects_task->read)
+    permission write = (parent__projects_project->write + parent__projects_task->write)
 }

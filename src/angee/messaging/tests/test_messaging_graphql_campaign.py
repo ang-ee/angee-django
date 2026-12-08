@@ -57,30 +57,40 @@ def test_thread_reader_gets_identity_for_private_to_one_relations(
         vendor = Vendor.objects.create(slug="private-relations", display_name="Private")
         channel = Channel.objects.create(vendor=vendor, owner=owner, backend_class="manual")
         thread = Thread.objects.create(owner=owner)
-        parent = Message.objects.create(thread=thread, channel=channel)
+        reply_to = Message.objects.create(thread=thread, channel=channel)
         sender = Handle.objects.create(platform="email", value="hidden@example.com", created_by=owner)
-        message = Message.objects.create(thread=thread, channel=channel, parent=parent, sender=sender)
+        message = Message.objects.create(thread=thread, channel=channel, reply_to=reply_to, sender=sender)
         Recipient.objects.create(message=message, handle=sender)
-        hidden_parent = Part.objects.create(message=parent, position=0)
+        hidden_parent = Part.objects.create(message=reply_to, position=0)
         _storage_drive(tmp_path, owner=owner)
         private_file, _created = StorageFile.objects.ingest_bytes(b"Private attachment", filename="private.txt")
-        private_file = private_file.occurrence(message.root)
-        Part.objects.create(message=message, parent=hidden_parent, position=0, file=private_file)
+        private_file = private_file.occurrence(message.parent)
+        Part.objects.create(message=message, parent_part=hidden_parent, position=0, file=private_file)
     grant(thread, "viewer", viewer)
-    result = result_data(execute_schema(campaign_schema, """
+    result = result_data(
+        execute_schema(
+            campaign_schema,
+            """
         query Read($id: String!) {
           messages_by_pk(id: $id) {
-            id thread { id } channel { id } parent { id } sender { id }
+            id thread { id } channel { id } reply_to { id } sender { id }
             recipients { handle { id } }
-            parts { parent { id } file { id } }
+            parts { parent_part { id } file { id } }
           }
         }
-    """, {"id": message.sqid}, user=viewer))
+    """,
+            {"id": message.sqid},
+            user=viewer,
+        )
+    )
     assert result["messages_by_pk"] == {
-        "id": message.sqid, "thread": {"id": thread.sqid}, "channel": {"id": channel.sqid},
-        "parent": {"id": parent.sqid}, "sender": {"id": sender.sqid},
+        "id": message.sqid,
+        "thread": {"id": thread.sqid},
+        "channel": {"id": channel.sqid},
+        "reply_to": {"id": reply_to.sqid},
+        "sender": {"id": sender.sqid},
         "recipients": [{"handle": {"id": sender.sqid}}],
-        "parts": [{"parent": {"id": hidden_parent.sqid}, "file": {"id": str(private_file.sqid)}}],
+        "parts": [{"parent_part": {"id": hidden_parent.sqid}, "file": {"id": str(private_file.sqid)}}],
     }
 
 
@@ -135,7 +145,7 @@ def test_owner_can_delete_message_or_thread_with_cross_channel_quote(
     root = f"delete_{target}s_by_pk"
     mutation = f"mutation Delete($id: String!) {{ {root}(id: $id) {{ id }} }}"
     reader = make_user("delete-reader")
-    grant(message.root, "viewer", reader)
+    grant(message.parent, "viewer", reader)
     assert row.with_actor(reader).has_access("read")
     assert not row.has_access("delete")
     assert row.with_actor(owners[endpoint]).has_access("delete")
@@ -186,7 +196,7 @@ def test_refused_delete_is_audited(cross_channel_quote, settings, target, delete
     settings.REBAC_AUDIT_DENIALS = True
     owners, messages, edge = cross_channel_quote
     reader = make_user("refused-delete-reader")
-    grant(messages[1].root, "viewer", reader)
+    grant(messages[1].parent, "viewer", reader)
     row = messages[1] if target == "message" else messages[1].thread
     with actor_context(owners[0]), pytest.raises(PermissionDenied) as refused:
         if delete_path == "queryset":
@@ -239,7 +249,7 @@ def test_bulk_message_delete_requires_authority_on_every_selected_message(cross_
     settings.REBAC_AUDIT_ENABLED = True
     settings.REBAC_AUDIT_DENIALS = True
     owners, messages, edge = cross_channel_quote
-    grant(messages[0].root, "viewer", owners[1])
+    grant(messages[0].parent, "viewer", owners[1])
     rows = messages if target == "message" else [message.thread for message in messages]
     selected = type(rows[0]).objects.with_actor(owners[1]).filter(pk__in=[row.pk for row in rows])
     assert selected.count() == 2
@@ -496,7 +506,7 @@ def test_unlisted_projection_types_regate_sudo_cached_relations(activity_catalog
         }
         row = type(rows[projection])._base_manager.select_related(*fields).get(pk=rows[projection].pk)
     if projection in {"MessageEdgeType", "ReactionType", "RecipientType"}:
-        grant(message.root, "viewer", viewer)
+        grant(message.parent, "viewer", viewer)
     assert row.with_actor(viewer).has_access("read")
     with actor_context(viewer):
         definition = getattr(messaging_schema, projection).__strawberry_definition__

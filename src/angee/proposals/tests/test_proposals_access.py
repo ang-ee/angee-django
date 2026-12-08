@@ -253,7 +253,7 @@ def test_named_task_and_document_shares_do_not_expand_to_the_track_or_late_respo
                                    owner=c.person("facilitator"))
         drive = Drive.objects.get(project_bindings__project=proposal.track)
         file = File.objects.create(
-            drive=drive, filename="Details.txt", storage_path="details.txt", content_hash="d" * 64, home=task
+            drive=drive, filename="Details.txt", storage_path="details.txt", content_hash="d" * 64, parent=task
         )
         file.occurrence(task)
     manager, responder, peer = c.person("facilitator"), c.person("responder"), c.person("peer")

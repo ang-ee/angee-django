@@ -517,7 +517,7 @@ def test_revalidation_sql_cost_with_native_authorization(size: int, capsys: Any)
             [
                 File(
                     drive=drive,
-                    home=drive,
+                    parent=drive,
                     owner=None,
                     mime_type=mime,
                     filename=f"{index}.pdf",

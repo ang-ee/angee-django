@@ -1,142 +1,142 @@
 // @rebac_package: proposals
-// @rebac_schema_revision: 12
+// @rebac_schema_revision: 13
 use typechecking
 
 definition messaging/message {
-    relation root__proposals_call: proposals/call // rebac:field=root
-    relation root__proposals_proposal: proposals/proposal // rebac:field=root
-    relation root__proposals_round: proposals/round // rebac:field=root
+    relation parent__proposals_call: proposals/call // rebac:field=parent
+    relation parent__proposals_proposal: proposals/proposal // rebac:field=parent
+    relation parent__proposals_round: proposals/round // rebac:field=parent
 
-    permission comment = ((root__proposals_call->comment + root__proposals_proposal->comment) + root__proposals_round->comment)
-    permission create = ((root__proposals_call->comment + root__proposals_proposal->comment) + root__proposals_round->comment)
-    permission delete = ((root__proposals_call->write + root__proposals_proposal->write) + root__proposals_round->write)
-    permission manage = ((root__proposals_call->manage + root__proposals_proposal->manage) + root__proposals_round->manage)
-    permission read = ((root__proposals_call->read + root__proposals_proposal->read) + root__proposals_round->read)
-    permission write = ((root__proposals_call->write + root__proposals_proposal->write) + root__proposals_round->write)
+    permission comment = ((parent__proposals_call->comment + parent__proposals_proposal->comment) + parent__proposals_round->comment)
+    permission create = ((parent__proposals_call->comment + parent__proposals_proposal->comment) + parent__proposals_round->comment)
+    permission delete = ((parent__proposals_call->write + parent__proposals_proposal->write) + parent__proposals_round->write)
+    permission manage = ((parent__proposals_call->manage + parent__proposals_proposal->manage) + parent__proposals_round->manage)
+    permission read = ((parent__proposals_call->read + parent__proposals_proposal->read) + parent__proposals_round->read)
+    permission write = ((parent__proposals_call->write + parent__proposals_proposal->write) + parent__proposals_round->write)
 }
 
 definition messaging/message_edge {
-    relation root__proposals_call: proposals/call // rebac:field=root
-    relation root__proposals_proposal: proposals/proposal // rebac:field=root
-    relation root__proposals_round: proposals/round // rebac:field=root
+    relation parent__proposals_call: proposals/call // rebac:field=parent
+    relation parent__proposals_proposal: proposals/proposal // rebac:field=parent
+    relation parent__proposals_round: proposals/round // rebac:field=parent
 
-    permission comment = ((root__proposals_call->comment + root__proposals_proposal->comment) + root__proposals_round->comment)
-    permission create = ((root__proposals_call->manage + root__proposals_proposal->manage) + root__proposals_round->manage)
-    permission delete = ((root__proposals_call->manage + root__proposals_proposal->manage) + root__proposals_round->manage)
-    permission manage = ((root__proposals_call->manage + root__proposals_proposal->manage) + root__proposals_round->manage)
-    permission read = ((root__proposals_call->read + root__proposals_proposal->read) + root__proposals_round->read)
-    permission write = ((root__proposals_call->write + root__proposals_proposal->write) + root__proposals_round->write)
+    permission comment = ((parent__proposals_call->comment + parent__proposals_proposal->comment) + parent__proposals_round->comment)
+    permission create = ((parent__proposals_call->manage + parent__proposals_proposal->manage) + parent__proposals_round->manage)
+    permission delete = ((parent__proposals_call->manage + parent__proposals_proposal->manage) + parent__proposals_round->manage)
+    permission manage = ((parent__proposals_call->manage + parent__proposals_proposal->manage) + parent__proposals_round->manage)
+    permission read = ((parent__proposals_call->read + parent__proposals_proposal->read) + parent__proposals_round->read)
+    permission write = ((parent__proposals_call->write + parent__proposals_proposal->write) + parent__proposals_round->write)
 }
 
 definition messaging/part {
-    relation root__proposals_call: proposals/call // rebac:field=root
-    relation root__proposals_proposal: proposals/proposal // rebac:field=root
-    relation root__proposals_round: proposals/round // rebac:field=root
+    relation parent__proposals_call: proposals/call // rebac:field=parent
+    relation parent__proposals_proposal: proposals/proposal // rebac:field=parent
+    relation parent__proposals_round: proposals/round // rebac:field=parent
 
-    permission comment = ((root__proposals_call->comment + root__proposals_proposal->comment) + root__proposals_round->comment)
-    permission create = ((root__proposals_call->manage + root__proposals_proposal->manage) + root__proposals_round->manage)
-    permission delete = ((root__proposals_call->manage + root__proposals_proposal->manage) + root__proposals_round->manage)
-    permission manage = ((root__proposals_call->manage + root__proposals_proposal->manage) + root__proposals_round->manage)
-    permission read = ((root__proposals_call->read + root__proposals_proposal->read) + root__proposals_round->read)
-    permission write = ((root__proposals_call->write + root__proposals_proposal->write) + root__proposals_round->write)
+    permission comment = ((parent__proposals_call->comment + parent__proposals_proposal->comment) + parent__proposals_round->comment)
+    permission create = ((parent__proposals_call->manage + parent__proposals_proposal->manage) + parent__proposals_round->manage)
+    permission delete = ((parent__proposals_call->manage + parent__proposals_proposal->manage) + parent__proposals_round->manage)
+    permission manage = ((parent__proposals_call->manage + parent__proposals_proposal->manage) + parent__proposals_round->manage)
+    permission read = ((parent__proposals_call->read + parent__proposals_proposal->read) + parent__proposals_round->read)
+    permission write = ((parent__proposals_call->write + parent__proposals_proposal->write) + parent__proposals_round->write)
 }
 
 definition messaging/reaction {
-    relation root__proposals_call: proposals/call // rebac:field=root
-    relation root__proposals_proposal: proposals/proposal // rebac:field=root
-    relation root__proposals_round: proposals/round // rebac:field=root
+    relation parent__proposals_call: proposals/call // rebac:field=parent
+    relation parent__proposals_proposal: proposals/proposal // rebac:field=parent
+    relation parent__proposals_round: proposals/round // rebac:field=parent
 
-    permission comment = ((root__proposals_call->comment + root__proposals_proposal->comment) + root__proposals_round->comment)
-    permission create = ((root__proposals_call->comment + root__proposals_proposal->comment) + root__proposals_round->comment)
-    permission delete = ((root__proposals_call->write + root__proposals_proposal->write) + root__proposals_round->write)
-    permission manage = ((root__proposals_call->manage + root__proposals_proposal->manage) + root__proposals_round->manage)
-    permission read = ((root__proposals_call->read + root__proposals_proposal->read) + root__proposals_round->read)
-    permission write = ((root__proposals_call->write + root__proposals_proposal->write) + root__proposals_round->write)
+    permission comment = ((parent__proposals_call->comment + parent__proposals_proposal->comment) + parent__proposals_round->comment)
+    permission create = ((parent__proposals_call->comment + parent__proposals_proposal->comment) + parent__proposals_round->comment)
+    permission delete = ((parent__proposals_call->write + parent__proposals_proposal->write) + parent__proposals_round->write)
+    permission manage = ((parent__proposals_call->manage + parent__proposals_proposal->manage) + parent__proposals_round->manage)
+    permission read = ((parent__proposals_call->read + parent__proposals_proposal->read) + parent__proposals_round->read)
+    permission write = ((parent__proposals_call->write + parent__proposals_proposal->write) + parent__proposals_round->write)
 }
 
 definition messaging/recipient {
-    relation root__proposals_call: proposals/call // rebac:field=root
-    relation root__proposals_proposal: proposals/proposal // rebac:field=root
-    relation root__proposals_round: proposals/round // rebac:field=root
+    relation parent__proposals_call: proposals/call // rebac:field=parent
+    relation parent__proposals_proposal: proposals/proposal // rebac:field=parent
+    relation parent__proposals_round: proposals/round // rebac:field=parent
 
-    permission comment = ((root__proposals_call->comment + root__proposals_proposal->comment) + root__proposals_round->comment)
-    permission create = ((root__proposals_call->manage + root__proposals_proposal->manage) + root__proposals_round->manage)
-    permission delete = ((root__proposals_call->manage + root__proposals_proposal->manage) + root__proposals_round->manage)
-    permission manage = ((root__proposals_call->manage + root__proposals_proposal->manage) + root__proposals_round->manage)
-    permission read = ((root__proposals_call->read + root__proposals_proposal->read) + root__proposals_round->read)
-    permission write = ((root__proposals_call->write + root__proposals_proposal->write) + root__proposals_round->write)
+    permission comment = ((parent__proposals_call->comment + parent__proposals_proposal->comment) + parent__proposals_round->comment)
+    permission create = ((parent__proposals_call->manage + parent__proposals_proposal->manage) + parent__proposals_round->manage)
+    permission delete = ((parent__proposals_call->manage + parent__proposals_proposal->manage) + parent__proposals_round->manage)
+    permission manage = ((parent__proposals_call->manage + parent__proposals_proposal->manage) + parent__proposals_round->manage)
+    permission read = ((parent__proposals_call->read + parent__proposals_proposal->read) + parent__proposals_round->read)
+    permission write = ((parent__proposals_call->write + parent__proposals_proposal->write) + parent__proposals_round->write)
 }
 
 definition messaging/thread {
-    relation home__proposals_call: proposals/call // rebac:field=home
-    relation home__proposals_proposal: proposals/proposal // rebac:field=home
-    relation home__proposals_round: proposals/round // rebac:field=home
+    relation parent__proposals_call: proposals/call // rebac:field=parent
+    relation parent__proposals_proposal: proposals/proposal // rebac:field=parent
+    relation parent__proposals_round: proposals/round // rebac:field=parent
 
-    permission comment = ((home__proposals_call->comment + home__proposals_proposal->comment) + home__proposals_round->comment)
-    permission create = ((home__proposals_call->comment + home__proposals_proposal->comment) + home__proposals_round->comment)
-    permission manage = ((home__proposals_call->manage + home__proposals_proposal->manage) + home__proposals_round->manage)
-    permission read = ((home__proposals_call->read + home__proposals_proposal->read) + home__proposals_round->read)
-    permission write = ((home__proposals_call->write + home__proposals_proposal->write) + home__proposals_round->write)
+    permission comment = ((parent__proposals_call->comment + parent__proposals_proposal->comment) + parent__proposals_round->comment)
+    permission create = ((parent__proposals_call->comment + parent__proposals_proposal->comment) + parent__proposals_round->comment)
+    permission manage = ((parent__proposals_call->manage + parent__proposals_proposal->manage) + parent__proposals_round->manage)
+    permission read = ((parent__proposals_call->read + parent__proposals_proposal->read) + parent__proposals_round->read)
+    permission write = ((parent__proposals_call->write + parent__proposals_proposal->write) + parent__proposals_round->write)
 }
 
 definition messaging/thread_attachment {
-    relation root__proposals_call: proposals/call // rebac:field=root
-    relation root__proposals_proposal: proposals/proposal // rebac:field=root
-    relation root__proposals_round: proposals/round // rebac:field=root
+    relation parent__proposals_call: proposals/call // rebac:field=parent
+    relation parent__proposals_proposal: proposals/proposal // rebac:field=parent
+    relation parent__proposals_round: proposals/round // rebac:field=parent
 
-    permission comment = ((root__proposals_call->comment + root__proposals_proposal->comment) + root__proposals_round->comment)
-    permission create = ((root__proposals_call->write + root__proposals_proposal->write) + root__proposals_round->write)
-    permission delete = ((root__proposals_call->write + root__proposals_proposal->write) + root__proposals_round->write)
-    permission manage = ((root__proposals_call->manage + root__proposals_proposal->manage) + root__proposals_round->manage)
-    permission read = ((root__proposals_call->read + root__proposals_proposal->read) + root__proposals_round->read)
-    permission write = ((root__proposals_call->write + root__proposals_proposal->write) + root__proposals_round->write)
+    permission comment = ((parent__proposals_call->comment + parent__proposals_proposal->comment) + parent__proposals_round->comment)
+    permission create = ((parent__proposals_call->write + parent__proposals_proposal->write) + parent__proposals_round->write)
+    permission delete = ((parent__proposals_call->write + parent__proposals_proposal->write) + parent__proposals_round->write)
+    permission manage = ((parent__proposals_call->manage + parent__proposals_proposal->manage) + parent__proposals_round->manage)
+    permission read = ((parent__proposals_call->read + parent__proposals_proposal->read) + parent__proposals_round->read)
+    permission write = ((parent__proposals_call->write + parent__proposals_proposal->write) + parent__proposals_round->write)
 }
 
 definition messaging/thread_follower {
-    relation root__proposals_call: proposals/call // rebac:field=root
-    relation root__proposals_proposal: proposals/proposal // rebac:field=root
-    relation root__proposals_round: proposals/round // rebac:field=root
+    relation parent__proposals_call: proposals/call // rebac:field=parent
+    relation parent__proposals_proposal: proposals/proposal // rebac:field=parent
+    relation parent__proposals_round: proposals/round // rebac:field=parent
 
-    permission comment = ((root__proposals_call->comment + root__proposals_proposal->comment) + root__proposals_round->comment)
-    permission create = ((root__proposals_call->comment + root__proposals_proposal->comment) + root__proposals_round->comment)
-    permission delete = ((root__proposals_call->write + root__proposals_proposal->write) + root__proposals_round->write)
-    permission manage = ((root__proposals_call->manage + root__proposals_proposal->manage) + root__proposals_round->manage)
-    permission read = ((root__proposals_call->read + root__proposals_proposal->read) + root__proposals_round->read)
-    permission write = ((root__proposals_call->write + root__proposals_proposal->write) + root__proposals_round->write)
+    permission comment = ((parent__proposals_call->comment + parent__proposals_proposal->comment) + parent__proposals_round->comment)
+    permission create = ((parent__proposals_call->comment + parent__proposals_proposal->comment) + parent__proposals_round->comment)
+    permission delete = ((parent__proposals_call->write + parent__proposals_proposal->write) + parent__proposals_round->write)
+    permission manage = ((parent__proposals_call->manage + parent__proposals_proposal->manage) + parent__proposals_round->manage)
+    permission read = ((parent__proposals_call->read + parent__proposals_proposal->read) + parent__proposals_round->read)
+    permission write = ((parent__proposals_call->write + parent__proposals_proposal->write) + parent__proposals_round->write)
 }
 
 definition projects/activity {
-    relation root__proposals_round: proposals/round // rebac:field=root
+    relation parent__proposals_round: proposals/round // rebac:field=parent
 
-    permission comment = root__proposals_round->comment
-    permission create = root__proposals_round->comment
-    permission delete = root__proposals_round->write
-    permission manage = root__proposals_round->manage
-    permission read = root__proposals_round->read
-    permission write = (root__proposals_round->write + (assignee & root__proposals_round->read))
+    permission comment = parent__proposals_round->comment
+    permission create = parent__proposals_round->comment
+    permission delete = parent__proposals_round->write
+    permission manage = parent__proposals_round->manage
+    permission read = parent__proposals_round->read
+    permission write = (parent__proposals_round->write + (assignee & parent__proposals_round->read))
 }
 
 definition storage/file {
-    relation home__proposals_call: proposals/call // rebac:field=home
-    relation home__proposals_proposal: proposals/proposal // rebac:field=home
-    relation home__proposals_round: proposals/round // rebac:field=home
+    relation parent__proposals_call: proposals/call // rebac:field=parent
+    relation parent__proposals_proposal: proposals/proposal // rebac:field=parent
+    relation parent__proposals_round: proposals/round // rebac:field=parent
 
-    permission comment = ((home__proposals_call->comment + home__proposals_proposal->comment) + home__proposals_round->comment)
-    permission create = ((home__proposals_call->write + home__proposals_proposal->write) + home__proposals_round->write)
-    permission manage = ((home__proposals_call->manage + home__proposals_proposal->manage) + home__proposals_round->manage)
-    permission read = ((home__proposals_call->read + home__proposals_proposal->read) + home__proposals_round->read)
-    permission write = ((home__proposals_call->write + home__proposals_proposal->write) + home__proposals_round->write)
+    permission comment = ((parent__proposals_call->comment + parent__proposals_proposal->comment) + parent__proposals_round->comment)
+    permission create = ((parent__proposals_call->write + parent__proposals_proposal->write) + parent__proposals_round->write)
+    permission manage = ((parent__proposals_call->manage + parent__proposals_proposal->manage) + parent__proposals_round->manage)
+    permission read = ((parent__proposals_call->read + parent__proposals_proposal->read) + parent__proposals_round->read)
+    permission write = ((parent__proposals_call->write + parent__proposals_proposal->write) + parent__proposals_round->write)
 }
 
 definition tags/tag_assignment {
-    relation root__proposals_call: proposals/call // rebac:field=root
-    relation root__proposals_proposal: proposals/proposal // rebac:field=root
-    relation root__proposals_round: proposals/round // rebac:field=root
+    relation parent__proposals_call: proposals/call // rebac:field=parent
+    relation parent__proposals_proposal: proposals/proposal // rebac:field=parent
+    relation parent__proposals_round: proposals/round // rebac:field=parent
 
-    permission comment = ((root__proposals_call->comment + root__proposals_proposal->comment) + root__proposals_round->comment)
-    permission create = ((root__proposals_call->write + root__proposals_proposal->write) + root__proposals_round->write)
-    permission delete = ((root__proposals_call->write + root__proposals_proposal->write) + root__proposals_round->write)
-    permission manage = ((root__proposals_call->manage + root__proposals_proposal->manage) + root__proposals_round->manage)
-    permission read = ((root__proposals_call->read + root__proposals_proposal->read) + root__proposals_round->read)
-    permission write = ((root__proposals_call->write + root__proposals_proposal->write) + root__proposals_round->write)
+    permission comment = ((parent__proposals_call->comment + parent__proposals_proposal->comment) + parent__proposals_round->comment)
+    permission create = ((parent__proposals_call->write + parent__proposals_proposal->write) + parent__proposals_round->write)
+    permission delete = ((parent__proposals_call->write + parent__proposals_proposal->write) + parent__proposals_round->write)
+    permission manage = ((parent__proposals_call->manage + parent__proposals_proposal->manage) + parent__proposals_round->manage)
+    permission read = ((parent__proposals_call->read + parent__proposals_proposal->read) + parent__proposals_round->read)
+    permission write = ((parent__proposals_call->write + parent__proposals_proposal->write) + parent__proposals_round->write)
 }

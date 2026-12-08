@@ -39,8 +39,8 @@ class ActivityKind(TimelineKind):
         return result
 
     def records(self, row: Any) -> Iterable[RecordIdentity]:
-        if row.root_object_id is not None and (model := row.root_content_type.model_class()) is not None:
-            yield model, row.root_object_id
+        if row.parent_object_id is not None and (model := row.parent_content_type.model_class()) is not None:
+            yield model, row.parent_object_id
 
 
 def timeline_kinds() -> tuple[TimelineKind, ...]:

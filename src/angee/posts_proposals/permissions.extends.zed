@@ -1,16 +1,16 @@
 // @rebac_package: posts_proposals
-// @rebac_schema_revision: 1
+// @rebac_schema_revision: 2
 use typechecking
 
 definition posts/post_metrics {
-    relation root__proposals_call: proposals/call // rebac:field=root
-    relation root__proposals_proposal: proposals/proposal // rebac:field=root
-    relation root__proposals_round: proposals/round // rebac:field=root
+    relation parent__proposals_call: proposals/call // rebac:field=parent
+    relation parent__proposals_proposal: proposals/proposal // rebac:field=parent
+    relation parent__proposals_round: proposals/round // rebac:field=parent
 
-    permission comment = ((root__proposals_call->comment + root__proposals_proposal->comment) + root__proposals_round->comment)
-    permission create = ((root__proposals_call->manage + root__proposals_proposal->manage) + root__proposals_round->manage)
-    permission delete = ((root__proposals_call->manage + root__proposals_proposal->manage) + root__proposals_round->manage)
-    permission manage = ((root__proposals_call->manage + root__proposals_proposal->manage) + root__proposals_round->manage)
-    permission read = ((root__proposals_call->read + root__proposals_proposal->read) + root__proposals_round->read)
-    permission write = ((root__proposals_call->write + root__proposals_proposal->write) + root__proposals_round->write)
+    permission comment = ((parent__proposals_call->comment + parent__proposals_proposal->comment) + parent__proposals_round->comment)
+    permission create = ((parent__proposals_call->manage + parent__proposals_proposal->manage) + parent__proposals_round->manage)
+    permission delete = ((parent__proposals_call->manage + parent__proposals_proposal->manage) + parent__proposals_round->manage)
+    permission manage = ((parent__proposals_call->manage + parent__proposals_proposal->manage) + parent__proposals_round->manage)
+    permission read = ((parent__proposals_call->read + parent__proposals_proposal->read) + parent__proposals_round->read)
+    permission write = ((parent__proposals_call->write + parent__proposals_proposal->write) + parent__proposals_round->write)
 }

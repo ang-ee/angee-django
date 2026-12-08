@@ -1,15 +1,15 @@
 // @rebac_package: posts_projects
-// @rebac_schema_revision: 1
+// @rebac_schema_revision: 2
 use typechecking
 
 definition posts/post_metrics {
-    relation root__projects_project: projects/project // rebac:field=root
-    relation root__projects_task: projects/task // rebac:field=root
+    relation parent__projects_project: projects/project // rebac:field=parent
+    relation parent__projects_task: projects/task // rebac:field=parent
 
-    permission comment = (root__projects_project->comment + root__projects_task->comment)
-    permission create = (root__projects_project->manage + root__projects_task->manage)
-    permission delete = (root__projects_project->manage + root__projects_task->manage)
-    permission manage = (root__projects_project->manage + root__projects_task->manage)
-    permission read = (root__projects_project->read + root__projects_task->read)
-    permission write = (root__projects_project->write + root__projects_task->write)
+    permission comment = (parent__projects_project->comment + parent__projects_task->comment)
+    permission create = (parent__projects_project->manage + parent__projects_task->manage)
+    permission delete = (parent__projects_project->manage + parent__projects_task->manage)
+    permission manage = (parent__projects_project->manage + parent__projects_task->manage)
+    permission read = (parent__projects_project->read + parent__projects_task->read)
+    permission write = (parent__projects_project->write + parent__projects_task->write)
 }

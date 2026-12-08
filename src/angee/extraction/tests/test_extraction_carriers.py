@@ -91,7 +91,9 @@ def test_message_target_accepts_its_attachment_file_source(message_evidence, evi
     with pytest.raises(ValidationError, match="belongs to the extraction target"):
         retain(sources=(source,), result=result, request_key="unrelated-file")
     with system_context(reason="fixtures.load"), mute_changes():
+        file = file.occurrence(values["target"].parent)
         Part.objects.filter(pk=parts["attachment"].pk).update(file=file)
+    source = replace(source, file=file)
     retained = retain(sources=(source,), result=result, request_key="attached-file")
     assert retained.document_sources()[0].file.pk == file.pk
 
@@ -112,8 +114,12 @@ def test_file_target_accepts_parts_of_the_message_that_delivered_it(message_evid
     with pytest.raises(ValidationError, match="belongs to the extraction target"):
         retain_file(sources=(file_source, context), result=result, request_key="undelivered-file", actor=reader)
     with system_context(reason="fixtures.load"), mute_changes():
+        file = file.occurrence(message_values["target"].parent)
         Part.objects.filter(pk=parts["attachment"].pk).update(file=file)
-    retained = retain_file(sources=(file_source, context), result=result, request_key="delivered-file", actor=reader)
+    file_source = replace(file_source, file=file)
+    retained = retain_file(
+        target=file, sources=(file_source, context), result=result, request_key="delivered-file", actor=reader
+    )
     sources = retained.document_sources()
     assert sources[0].file.pk == file.pk
     assert sources[1].message_part.pk == body.message_part.pk

@@ -380,7 +380,7 @@ def test_confirmed_senders_consolidate_but_suggestions_do_not():
 
 def test_navigator_headers_and_members_page_independently_with_distinct_root_counts():
     owner = User.objects.create_user(audience="member", username="explorer-platform-groups")
-    with system_context(reason="seed parent thread"):
+    with system_context(reason="seed reply_to thread"):
         thread = Thread._base_manager.create(owner=owner, created_by=owner)
     with system_context(reason="seed independently paged groups"):
         handles = [
@@ -634,8 +634,7 @@ def test_related_relations_authorize_both_endpoints_and_keep_reply_provenance():
     with system_context(reason="fixtures.load"):
         source = Message._base_manager.create(channel=channel, created_by=owner, status="synced", sent_at=T0)
         reply = Message._base_manager.create(
-            channel=channel,
-            created_by=owner, status="synced", parent=source, sent_at=T0 + timedelta(days=1)
+            channel=channel, created_by=owner, status="synced", reply_to=source, sent_at=T0 + timedelta(days=1)
         )
         hidden = Message._base_manager.create(channel=other_channel, created_by=other, status="synced", sent_at=T0)
         edge = Edge._base_manager.create(created_by=owner, src=source, dst=reply, kind="quote")

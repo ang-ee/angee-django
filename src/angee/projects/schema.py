@@ -195,7 +195,7 @@ class TemplateRoleInput:
 
 
 @strawberry.input
-class ProjectLinkTargetInput:
+class ProjectLinkParentInput:
     """A project or task record that may own an external link."""
 
     model_label: str = strawberry.field(name="model_label")
@@ -570,14 +570,14 @@ class ProjectLinkType(AuthoredRefMixin, AngeeNode):
     updated_at: auto
 
     @strawberry.field
-    def target_model(self) -> str:
-        """Return the target's Django model label."""
+    def parent_model(self) -> str:
+        """Return the parent's Django model label."""
 
         return cast(Any, self).record_model_label
 
     @strawberry.field
-    def target_id(self) -> strawberry.ID:
-        """Return the target's stable public id."""
+    def parent_id(self) -> strawberry.ID:
+        """Return the parent's stable public id."""
 
         return cast(strawberry.ID, cast(Any, self).record_public_id)
 
@@ -968,17 +968,17 @@ class ProjectTaskActionMutation:
     def attach_link(
         self,
         info: strawberry.Info,
-        target: ProjectLinkTargetInput,
+        parent: ProjectLinkParentInput,
         url: str,
         title: str = "",
         metadata: JSON | None = None,
     ) -> ActionResult:
         """Create or refresh one URL-keyed link on a writable project or task."""
 
-        target_model = Link.declared_target_model(target.model_label)
-        target_record = authorized_action_target(info, target_model, target.record_id, "write")
+        target_model = Link.declared_target_model(parent.model_label)
+        target_record = authorized_action_target(info, target_model, parent.record_id, "write")
         link = Link.objects.upsert(
-            target=target_record,
+            parent=target_record,
             url=url,
             title=title,
             metadata=cast(dict[str, Any] | None, metadata),

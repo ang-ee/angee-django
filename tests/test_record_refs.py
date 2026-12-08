@@ -217,10 +217,10 @@ def test_record_ref_mixin_uses_arbitrary_field_and_column_names(record_ref_table
         ("angee.knowledge.models.RecordBinding", "target"),
         ("angee.messaging.models.ThreadAttachment", "target"),
         ("angee.money.models.CurrencyRate", "context"),
-        ("angee.portfolio.models.Update", "target"),
+        ("angee.portfolio.models.Update", "parent"),
         ("angee.projects.models.ProjectBinding", "target"),
-        ("angee.projects.models.Link", "target"),
-        ("angee.storage.models.File", "home"),
+        ("angee.projects.models.Link", "parent"),
+        ("angee.storage.models.File", "parent"),
         ("angee.tags.models.TagAssignment", "target"),
         ("angee.workflows.models.WorkflowRun", "subject"),
     ],
@@ -308,9 +308,9 @@ def test_record_ref_mixin_selects_an_explicit_edge(name: str) -> None:
         content_type = models.ForeignKey(ContentType, on_delete=models.CASCADE)
         object_id = models.PositiveBigIntegerField()
         target = GenericForeignKey()
-        root_content_type = models.ForeignKey(ContentType, on_delete=models.PROTECT, related_name="+")
-        root_object_id = models.PositiveBigIntegerField()
-        root = GenericForeignKey("root_content_type", "root_object_id")
+        parent_content_type = models.ForeignKey(ContentType, on_delete=models.PROTECT, related_name="+")
+        parent_object_id = models.PositiveBigIntegerField()
+        parent = GenericForeignKey("parent_content_type", "parent_object_id")
 
         class Meta:
             app_label = "auth"
@@ -532,7 +532,7 @@ def test_record_edges_invert_the_declared_targets_into_resource_metadata(db: Non
     )
     wire = {item["modelLabel"]: item for item in schema._schema.extensions["angee"]["resources"]}
     assert wire["storage.File"]["recordEdges"] == list(resources["storage.File"].record_edges)
-    # Chatter is homed on a page; it no longer depends on a typed attachment edge.
+    # Chatter follows access to a page; it no longer depends on a typed attachment edge.
     pages = {item.model_label: item for item in addon_schema(knowledge_schema.schemas, "public").angee_resources}
     assert "messaging.ThreadAttachment" not in pages["knowledge.Page"].record_edges
 

@@ -172,11 +172,11 @@ class FileType(AuthoredRefMixin, TrashedRefMixin, RecordReferenceNode):
 
     model_label: str | None = strawberry_django.field(
         resolver=RecordReferenceNode.reference_model,
-        only=["home_content_type_id", "home_object_id"],
+        only=["parent_content_type_id", "parent_object_id"],
     )
     record_id: PublicID | None = strawberry_django.field(
         resolver=RecordReferenceNode.reference_id,
-        only=["home_content_type_id", "home_object_id"],
+        only=["parent_content_type_id", "parent_object_id"],
     )
 
     @strawberry_django.field(only=["filename", "upload_state", "content_hash"])
@@ -223,7 +223,7 @@ class StorageQuery:
 
         Which record types carry files is the edge schema's fact, projected to
         clients as resource metadata; an upload requires a declared canonical
-        File home and write on that record.
+        File parent and write on that record.
         """
 
         try:
@@ -546,7 +546,7 @@ _SHARED_TYPES = [
 
 
 def _file_occurrences(file: Any) -> Any:
-    """Readable occurrences of these bytes, each pointing to its own home."""
+    """Readable occurrences of these bytes, each pointing to its own parent."""
 
     return File.objects.filter(blob_id=file.blob_id).untrashed() if file.blob_id else File.objects.none()
 

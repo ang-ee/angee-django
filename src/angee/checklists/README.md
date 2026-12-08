@@ -44,13 +44,13 @@ The owning addon declares the type's relation in its `permissions.extends.zed`:
 
 ```zed
 definition checklists/result {
-    relation inspection: inspections/inspection // rebac:field=record
-    permission read = inspection->read
-    permission comment = inspection->comment
-    permission write = inspection->write
-    permission manage = inspection->manage
-    permission create = inspection->manage
-    permission delete = inspection->manage
+    relation parent__inspections_inspection: inspections/inspection // rebac:field=parent
+    permission read = parent__inspections_inspection->read
+    permission comment = parent__inspections_inspection->comment
+    permission write = parent__inspections_inspection->write
+    permission manage = parent__inspections_inspection->manage
+    permission create = parent__inspections_inspection->manage
+    permission delete = parent__inspections_inspection->manage
 }
 ```
 
@@ -72,26 +72,26 @@ the record's current token and links each evidence record. Hold the record's
 row lock from the check's reads until recording, so a concurrent edit cannot
 be stamped as checked content. The result's `create` follows the owning type's
 declared gate. Evidence must have a canonical identity and be readable by the
-recording actor. Its retained link binds the checked record as `root`; the
+recording actor. Its retained link binds the checked record as `parent`; the
 source evidence remains its separate `record` reference. Declare the checked
-type's root-backed permissions:
+type's parent-backed permissions:
 
 ```zed
 definition checklists/evidence {
-    relation inspection: inspections/inspection // rebac:field=root
-    permission read = inspection->read
-    permission comment = inspection->comment
-    permission write = inspection->write
-    permission manage = inspection->manage
-    permission create = inspection->manage
-    permission delete = inspection->manage
+    relation parent__inspections_inspection: inspections/inspection // rebac:field=parent
+    permission read = parent__inspections_inspection->read
+    permission comment = parent__inspections_inspection->comment
+    permission write = parent__inspections_inspection->write
+    permission manage = parent__inspections_inspection->manage
+    permission create = parent__inspections_inspection->manage
+    permission delete = parent__inspections_inspection->manage
 }
 ```
 
 The recorder writes admitted results and evidence through its own audited
-system reasons. Both roots are binding keys: ordinary saves, raw saves and
-collection writes cannot rebind them. A result already uses its canonical
-`record` pair as its root and needs no second stored identity.
+system reasons. Both parents are binding keys: ordinary saves, raw saves and
+collection writes cannot rebind them. A result stores its canonical checked
+record in `parent_content_type` and `parent_object_id`.
 
 For a complete evaluation, capture `checklist_revision()` in the same snapshot
 as the inputs. Publish one `ChecklistFinding` per declared item with
@@ -150,7 +150,7 @@ and the checked record's timeline refresh).
 ## Read
 
 A result shows when its declared `checklists/result#read` admits the reader.
-Evidence links follow their checked root; displaying a cited source still
+Evidence links follow their checked parent; displaying a cited source still
 requires that source's own read permission. The latest result per item wins.
 An unreadable latest result shows nothing, never an older readable one.
 
@@ -177,9 +177,9 @@ process (a run, a verb), not on the checklist.
 
 The record's token is computed once per row; each item reads its latest row and
 checks that the reader holds `checklists/result#read` on it. A materialized page
-binds results to its canonical home type and record ids through
-`HomedModelMixin` and `for_homes(model, record_ids)`. Those ids are a bound, not
-authorization: one native actor-scoped home read admits them before the status
+binds results to its canonical parent type and record ids through
+`ParentAccessMixin` and `for_parents(model, record_ids)`. Those ids are a bound, not
+authorization: one native actor-scoped parent read admits them before the status
 and latest-result projections share the admitted result scope. The scope lives
 only for that assessment fetch. Native audit writes remain enabled.
 
@@ -191,8 +191,8 @@ guards. Single-record assessments, filters and mutation checks keep the token
 expression in their own statement, and recording retains its lock and fresh
 revision check.
 
-Checklist results use bounded home admission only; ordinary result queries and
-mutations retain native REBAC checks. The home owner verifies the declared read
+Checklist results use bounded parent admission only; ordinary result queries and
+mutations retain native REBAC checks. The parent owner verifies the declared read
 decomposition using native schema introspection and evaluation. Stricter authored
 rules and effective policy overrides fall back to native full result admission.
 The complete permission therefore remains authoritative.
@@ -218,7 +218,7 @@ These readers share the rule:
   completion test as one statement over many records. A system caller reads it
   under a named system context, whoever could read the results.
 - `ChecklistNode`, a donor for the type's node. It reads status and latest
-  evidence in one statement after bounded home admission for the materialized page. An empty page issues
+  evidence in one statement after bounded parent admission for the materialized page. An empty page issues
   no assessment statement and its root query carries no assessment expression.
   What a row shows beside its statuses is read once for the page too, and only
   when the query selects it: the labels of the records its results cite
@@ -227,7 +227,7 @@ These readers share the rule:
   page asks of `ChecklistMixin.checklist_waiting_page(records, actor=...)`. A
   model that can read the waits of many records together overrides that
   classmethod; the default asks each record's `checklist_waiting`. A list that
-  selects statuses alone costs one token read, one home read and one assessment statement,
+  selects statuses alone costs one token read, one parent read and one assessment statement,
   plus native admission audits. Other page consumers call
   `_remember_checklist_page` on the same listed instances. A second call for
   those rows and reader reuses the assessment within the current native

@@ -19,13 +19,13 @@ from angee.messaging.constants import SYSTEM_MAILER_BACKEND, TRANSPORT_MAILER_AL
 SEALED = {"messaging/thread": ("share", "delete")}
 """Sharing and deletion remain derived from the thread's management permission.
 
-Home and root fragments extend the closed ladder directly. Inbox selection and
+Parent fragments extend the closed ladder directly. Inbox selection and
 row state belong to their querysets, rather than separate permission names.
 """
 
 check_messaging_seals = partial(
     check_sealed_permissions, "messaging", SEALED, "messaging.E003",
-    "Extend the thread's home ladder; sharing and deletion derive from manage.",
+    "Extend the thread's parent ladder; sharing and deletion derive from manage.",
 )
 
 

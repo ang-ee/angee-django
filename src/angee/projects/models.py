@@ -36,12 +36,12 @@ from angee.base.fields.state import StateField
 from angee.base.models.audit import AuditMixin, retained_set_null
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.hierarchy import HierarchyMixin, HierarchyQuerySet
-from angee.base.models.homed import HomedModelMixin
 from angee.base.models.identity import instances_from_public_ids
 from angee.base.models.locks import ImmutableFieldsMixin, OptimisticLockMixin
 from angee.base.models.merge import MergeableMixin
 from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import ItemOwnershipMixin, OwnerMixin, OwnerQuerySet
+from angee.base.models.parent_access import ParentAccessMixin
 from angee.base.models.refs import RecordRefMixin
 from angee.base.models.rules import lock_binding_targets
 from angee.base.models.timestamps import update_fields_with_auto_now
@@ -404,7 +404,7 @@ class ProjectQuerySet[ProjectT: Project](OwnerQuerySet[ProjectT], AngeeHistoryQu
     """Project rows with the shared ownership release contract."""
 
     def update(self, **kwargs: Any) -> int:
-        """Keep home-folder access changes on the both-end authorization path."""
+        """Keep parent-folder access changes on the both-end authorization path."""
 
         if {"folder", "folder_id"}.intersection(kwargs):
             raise ValueError("Project.folder requires both-end authorization through save().")
@@ -418,7 +418,7 @@ class ProjectQuerySet[ProjectT: Project](OwnerQuerySet[ProjectT], AngeeHistoryQu
         return super().bulk_update(objs, fields, *args, **kwargs)
 
     def bulk_create(self, objs: Iterable[ProjectT], *args: Any, **kwargs: Any) -> list[ProjectT]:
-        """Require target authorization for every new home-folder attachment."""
+        """Require target authorization for every new parent-folder attachment."""
 
         objs = tuple(objs)
         if any(project.folder_id is not None for project in objs):
@@ -850,7 +850,7 @@ class ActivityQuerySet[ActivityT: Activity](AngeeHistoryQuerySet[ActivityT]):
 
     def for_record(self, record: models.Model, *, include_done: bool = True) -> Self:
         self.model.validate_target(record)
-        rows = self.for_home(record)
+        rows = self.for_parent(record)
         return rows if include_done else rows.filter(state=self.model.State.OPEN)
 
     def assigned_to(self, actor: Any) -> Self:
@@ -859,7 +859,7 @@ class ActivityQuerySet[ActivityT: Activity](AngeeHistoryQuerySet[ActivityT]):
         user_id = actor_user_id(to_subject_ref(actor)) if actor is not None else None
         if user_id is None:
             return self.none()
-        return self.filter(assignee_id=user_id).through_home(actor=actor)
+        return self.filter(assignee_id=user_id).through_parent(actor=actor)
 
 
 _ActivityManagerBase = AngeeHistoryManager.from_queryset(ActivityQuerySet)
@@ -884,14 +884,16 @@ class ActivityManager[ActivityT: Activity](_ActivityManagerBase[ActivityT]):
         kinds = self.model.activity_type.field.related_model
         with transaction.atomic():
             row = self.model(
-                title=title, note=strip_null_bytes(note or ""), assignee_id=assignee_id,
+                title=title,
+                note=strip_null_bytes(note or ""),
+                assignee_id=assignee_id,
                 due_date=due_date or timezone.localdate(),
                 activity_type_id=activity_type or kinds.DEFAULT_KEY,
-                **generic_target(record).lookups(self.model, "root"),
+                **generic_target(record).lookups(self.model, "parent"),
             )
             if actor is not None and not elevated:
                 row.with_actor(actor)
-            with row.home_write("create", reason="projects.activity.schedule"):
+            with row.parent_write("create", reason="projects.activity.schedule"):
                 row.full_clean(validate_unique=False, validate_constraints=False)
                 row.save()
         return row
@@ -915,7 +917,7 @@ class LinkManager[LinkT: Link](AngeeHistoryManager[LinkT]):
 
     permissions.zed backs the link's project and task relations with
     its GenericForeignKey, so a link is created, read, written and deleted
-    with the matching permission on its target. Links are stored at
+    with the matching permission on its parent. Links are stored at
     :func:`rebac.generic_target` and written under the actor.
     """
 
@@ -923,32 +925,32 @@ class LinkManager[LinkT: Link](AngeeHistoryManager[LinkT]):
         """Create through the URL-keyed upsert contract."""
 
         try:
-            target = kwargs.pop("target")
+            parent = kwargs.pop("parent")
             url = kwargs.pop("url")
         except KeyError as error:
-            raise TypeError("Link.objects.create() requires target and url.") from error
-        return self.upsert(target=target, url=url, **kwargs)
+            raise TypeError("Link.objects.create() requires parent and url.") from error
+        return self.upsert(parent=parent, url=url, **kwargs)
 
     def upsert(
         self,
         *,
-        target: models.Model,
+        parent: models.Model,
         url: str,
         title: str = "",
         metadata: Mapping[str, Any] | None = None,
         preserve_existing: bool = False,
         **fields: Any,
     ) -> LinkT:
-        """Create or update one link per canonical target and URL.
+        """Create or update one link per canonical parent and URL.
 
-        The link's create requires write on the target through the relation
-        its type declares; a target type without one is refused under an actor,
-        and ValueError names an unsaved or untyped target. An importer supplies
+        The link's create requires write on the parent through the relation
+        its type declares; a parent type without one is refused under an actor,
+        and ValueError names an unsaved or untyped parent. An importer supplies
         ``preserve_existing`` to add the URL without changing title or metadata
         a person already set.
         """
 
-        key = generic_target(target).lookups(self.model, "target")
+        key = generic_target(parent).lookups(self.model, "parent")
         values = {"title": title, "metadata": dict(metadata or {}), **fields}
         with transaction.atomic():
             link = self.filter(url=url, **key).first()
@@ -1115,8 +1117,8 @@ class Project(
     """Named due anchors (name to ``angee.scheduling.due.Anchor`` JSON), written by :meth:`set_due_anchor`."""
     links = GenericRelation(
         "projects.Link",
-        content_type_field="content_type",
-        object_id_field="object_id",
+        content_type_field="parent_content_type",
+        object_id_field="parent_object_id",
         related_query_name="project",
     )
 
@@ -1828,18 +1830,18 @@ class ActivityType(AuditMixin, AngeeDataModel, concrete=True):
         return f"{kind.name} done: {title}"
 
 
-class Activity(HomedModelMixin, RecordRefMixin, HistoryMixin, AngeeDataModel, concrete=True):
+class Activity(ParentAccessMixin, RecordRefMixin, HistoryMixin, AngeeDataModel, concrete=True):
     """An assigned action under one record, readable only with that record."""
 
-    homed_permissions = {**HomedModelMixin.homed_permissions, "create": "comment", "delete": "write"}
-    homed_direct = {"comment": "comment__direct"}
-    homed_conditional = {"write": ("read", "assignee"), "comment": ("read", "assignee")}
+    parent_permissions = {**ParentAccessMixin.parent_permissions, "create": "comment", "delete": "write"}
+    direct_permissions = {"comment": "comment__direct"}
+    conditional_permissions = {"write": ("read", "assignee"), "comment": ("read", "assignee")}
     system_write_reasons = (
         "projects.activity.schedule", "projects.activity.assign",
         "projects.activity.complete", "projects.activity.drop",
     )
 
-    binding_fields = ("root_content_type_id", "root_object_id")
+    binding_fields = ("parent_content_type_id", "parent_object_id")
     objects = ActivityManager()
 
     class State(models.TextChoices):
@@ -1850,12 +1852,14 @@ class Activity(HomedModelMixin, RecordRefMixin, HistoryMixin, AngeeDataModel, co
         DROPPED = "dropped", "Dropped"
 
     sqid_prefix = "avt_"
-    root_content_type = models.ForeignKey(
+    parent_content_type = models.ForeignKey(
         ContentType,
-        on_delete=models.PROTECT, related_name="+", editable=False,
+        on_delete=models.PROTECT,
+        related_name="+",
+        editable=False,
     )
-    root_object_id = models.PositiveBigIntegerField(editable=False)
-    root = GenericForeignKey("root_content_type", "root_object_id")
+    parent_object_id = models.PositiveBigIntegerField(editable=False)
+    parent = GenericForeignKey("parent_content_type", "parent_object_id")
     """Canonical record identity, assigned through ``rebac.generic_target``."""
     title = models.CharField(max_length=240)
     note = models.TextField(blank=True, default="")
@@ -1874,8 +1878,7 @@ class Activity(HomedModelMixin, RecordRefMixin, HistoryMixin, AngeeDataModel, co
         abstract = True
         rebac_resource_type = "projects/activity"
         ordering = ("-state", "due_date", "pk")
-        indexes = (models.Index(fields=("root_content_type", "root_object_id")),)
-
+        indexes = (models.Index(fields=("parent_content_type", "parent_object_id")),)
 
     def __str__(self) -> str:
         return self.title
@@ -1884,34 +1887,38 @@ class Activity(HomedModelMixin, RecordRefMixin, HistoryMixin, AngeeDataModel, co
         self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
     ) -> None:
         super().validate_persistence(previous, fields=fields, reason=reason)
-        if self.root_content_type_id is None or self.root_object_id is None:
-            raise ValidationError({"root": "An activity requires a record."})
-        model = self.root_content_type.model_class()
+        if self.parent_content_type_id is None or self.parent_object_id is None:
+            raise ValidationError({"parent": "An activity requires a record."})
+        model = self.parent_content_type.model_class()
         if model is None:
-            raise ValidationError({"root": "The activity record is unavailable."})
-        root = model(pk=self.root_object_id)
-        self.validate_target(root)
-        target = generic_target(root)
-        with lock_binding_targets([root], using=self._state.db):
+            raise ValidationError({"parent": "The activity record is unavailable."})
+        parent = model(pk=self.parent_object_id)
+        self.validate_target(parent)
+        target = generic_target(parent)
+        with lock_binding_targets([parent], using=self._state.db):
             pass
-        if (target.content_type.pk, target.object_id) != (self.root_content_type_id, self.root_object_id):
-            raise ValidationError({"root": "Use the record's canonical identity."})
+        if (target.content_type.pk, target.object_id) != (self.parent_content_type_id, self.parent_object_id):
+            raise ValidationError({"parent": "Use the record's canonical identity."})
         if self.assignee_id is not None and (
             previous is None or ("assignee_id" in fields and previous.assignee_id != self.assignee_id)
         ):
-            if not model.objects.with_actor(user_subject_ref(user_id=self.assignee_id)).filter(
-                pk=self.root_object_id,
-            ).exists():
+            if (
+                not model.objects.with_actor(user_subject_ref(user_id=self.assignee_id))
+                .filter(
+                    pk=self.parent_object_id,
+                )
+                .exists()
+            ):
                 raise ValidationError({"assignee": "The assignee must be able to read the record."})
 
     def assign(self, assignee: Any) -> Self:
-        with self.home_write("write", reason="projects.activity.assign"):
+        with self.parent_write("write", reason="projects.activity.assign"):
             self.assignee_id = assignee.pk if isinstance(assignee, models.Model) else assignee
             self.save(update_fields=("assignee", "updated_at"))
         return self
 
     def complete(self, *, feedback: str = "") -> Self:
-        with transaction.atomic(), self.home_write("write", reason="projects.activity.complete"):
+        with transaction.atomic(), self.parent_write("write", reason="projects.activity.complete"):
             self.refresh_from_db(from_queryset=type(self).system_queryset(lock=("self",)))
             if self.state == self.State.DONE:
                 return self
@@ -1920,7 +1927,7 @@ class Activity(HomedModelMixin, RecordRefMixin, HistoryMixin, AngeeDataModel, co
             self.state = self.State.DONE
             self.save(update_fields=("state", "updated_at"))
             with system_context(reason="projects.activity.complete"):
-                record = self.root
+                record = self.parent
                 kind = self.activity_type
             if isinstance(record, ThreadedModelMixin):
                 line = type(self).activity_type.field.related_model.completion_line(kind, self.title)
@@ -1932,7 +1939,7 @@ class Activity(HomedModelMixin, RecordRefMixin, HistoryMixin, AngeeDataModel, co
         return self
 
     def drop(self) -> Self:
-        with transaction.atomic(), self.home_write("write", reason="projects.activity.drop"):
+        with transaction.atomic(), self.parent_write("write", reason="projects.activity.drop"):
             self.refresh_from_db(from_queryset=type(self).system_queryset(lock=("self",)))
             if self.state == self.State.DROPPED:
                 return self
@@ -2232,12 +2239,14 @@ class Task(
     dropped_at = models.DateTimeField(null=True, blank=True, db_index=True)
     links = GenericRelation(
         "projects.Link",
-        content_type_field="content_type",
-        object_id_field="object_id",
+        content_type_field="parent_content_type",
+        object_id_field="parent_object_id",
         related_query_name="task",
     )
     files = GenericRelation(
-        "storage.File", content_type_field="home_content_type", object_id_field="home_object_id",
+        "storage.File",
+        content_type_field="parent_content_type",
+        object_id_field="parent_object_id",
         related_query_name="task",
     )
 
@@ -3098,12 +3107,12 @@ class Link(HistoryMixin, AuditMixin, RecordRefMixin, AngeeDataModel, concrete=Tr
     """A URL-keyed external reference attached to a project or task."""
 
     merge_policy = MergePolicy.MOVE
-    merge_identity = (("content_type", "object_id", "url"),)
+    merge_identity = (("parent_content_type", "parent_object_id", "url"),)
     sqid_prefix = "plk_"
 
-    content_type = models.ForeignKey(ContentType, on_delete=models.CASCADE, related_name="+")
-    object_id = models.PositiveBigIntegerField()
-    target = GenericForeignKey("content_type", "object_id")
+    parent_content_type = models.ForeignKey(ContentType, on_delete=models.CASCADE, related_name="+")
+    parent_object_id = models.PositiveBigIntegerField()
+    parent = GenericForeignKey("parent_content_type", "parent_object_id")
     url = models.URLField(max_length=2048)
     title = models.CharField(max_length=240, blank=True, default="")
     metadata = models.JSONField(blank=True, default=dict)
@@ -3118,19 +3127,19 @@ class Link(HistoryMixin, AuditMixin, RecordRefMixin, AngeeDataModel, concrete=Tr
         rebac_resource_type = "projects/link"
         constraints: ClassVar[list[models.BaseConstraint] | tuple[models.BaseConstraint, ...]] = (
             models.UniqueConstraint(
-                fields=("content_type", "object_id", "url"),
-                name="uq_projects_link_target_url",
+                fields=("parent_content_type", "parent_object_id", "url"),
+                name="uq_projects_link_parent_url",
             ),
         )
-        indexes = (models.Index(fields=("content_type", "object_id")),)
+        indexes = (models.Index(fields=("parent_content_type", "parent_object_id")),)
 
     def clean(self) -> None:
         """Reject targets outside the project/task record surface."""
 
         super().clean()
-        if self.target is None:
-            raise ValidationError({"target": "A project or task target is required."})
-        self.validate_target(self.target)
+        if self.parent is None:
+            raise ValidationError({"parent": "A project or task parent is required."})
+        self.validate_target(self.parent)
 
     def __str__(self) -> str:
         """Return the link title or URL."""

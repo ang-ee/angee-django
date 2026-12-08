@@ -57,7 +57,7 @@ def test_activity_assignment_requires_record_read_and_never_lends_it(stable_user
         row = Activity.objects.schedule(record, title="Follow up", assignee=peer)
         with pytest.raises(ValidationError, match="read the record"):
             Activity.objects.schedule(record, title="Hidden", assignee=stranger)
-    assert row.root_object_id == record.pk
+    assert row.parent_object_id == record.pk
     assert list(Activity.objects.assigned_to(peer)) == [row]
     assert list(Activity.objects.assigned_to(stranger)) == []
     with actor_context(peer):
@@ -77,9 +77,13 @@ def test_assignee_read_precondition_covers_collection_writers(stable_user_factor
         row = Activity.objects.schedule(record, title="Work", assignee=owner)
         with pytest.raises(ValidationError, match="read the record"):
             if path == "bulk_create":
-                Activity.objects.bulk_create([
-                    Activity(title="Forged", assignee=stranger, **generic_target(record).lookups(Activity, "root")),
-                ])
+                Activity.objects.bulk_create(
+                    [
+                        Activity(
+                            title="Forged", assignee=stranger, **generic_target(record).lookups(Activity, "parent")
+                        ),
+                    ]
+                )
             elif path == "update":
                 Activity._base_manager.filter(pk=row.pk).update(assignee=stranger)
             else:
@@ -90,14 +94,14 @@ def test_assignee_read_precondition_covers_collection_writers(stable_user_factor
                     Activity.objects.bulk_update([row], ["assignee"])
 
 
-def test_activity_root_is_bound_and_task_has_no_record_subject(stable_user_factory: Any) -> None:
+def test_activity_parent_is_bound_and_task_has_no_record_subject(stable_user_factory: Any) -> None:
     owner = stable_user_factory("owner")
-    with system_context(reason="tests.activity.root"):
+    with system_context(reason="tests.activity.parent"):
         first = Project.objects.create(title="First", owner=owner)
         second = Project.objects.create(title="Second", owner=owner)
         row = Activity.objects.schedule(first, title="Bound", assignee=owner)
         with pytest.raises(ValidationError, match="binding"):
-            Activity._base_manager.filter(pk=row.pk).update(root_object_id=second.pk)
+            Activity._base_manager.filter(pk=row.pk).update(parent_object_id=second.pk)
     for field in ("subject", "subject_content_type", "subject_object_id", "activity_type"):
         with pytest.raises(FieldDoesNotExist):
             Task._meta.get_field(field)

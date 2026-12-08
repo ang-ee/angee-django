@@ -41,12 +41,12 @@ Thread = apps.get_model("messaging", "Thread")
 
 COMPOSE = """
 mutation ComposeMessage(
-  $text: String!, $idempotency_key: String!, $queued: Boolean!, $parent: ID, $channel: ID,
+  $text: String!, $idempotency_key: String!, $queued: Boolean!, $reply_to: ID, $channel: ID,
   $to: [String!], $cc: [String!], $bcc: [String!], $subject: String! = "", $attachments: [ID!],
   $scheduled_at: DateTime
 ) {
   compose_message(
-    text: $text, idempotency_key: $idempotency_key, queued: $queued, parent: $parent, channel: $channel,
+    text: $text, idempotency_key: $idempotency_key, queued: $queued, reply_to: $reply_to, channel: $channel,
     to: $to, cc: $cc, bcc: $bcc, subject: $subject, attachments: $attachments, scheduled_at: $scheduled_at
   ) { ok message code validation_errors id }
 }
@@ -116,9 +116,9 @@ def _statements(queries: CaptureQueriesContext) -> list[str]:
 
 def test_an_answer_is_composed_on_the_parent_it_names(console: Any, desk: Any) -> None:
     request = _receive(desk, "answered")
-    composed = _compose(console, desk.owner, parent=request.public_id, text="Which team?", idempotency_key="answer")
+    composed = _compose(console, desk.owner, reply_to=request.public_id, text="Which team?", idempotency_key="answer")
     message = Message._base_manager.get(sqid=composed["id"])
-    assert (message.parent_id, message.thread_id, message.status) == (request.pk, request.thread_id, "queued")
+    assert (message.reply_to_id, message.thread_id, message.status) == (request.pk, request.thread_id, "queued")
 
 
 def test_a_new_email_carries_each_argument_to_compose(console: Any, desk: Any) -> None:
@@ -153,10 +153,13 @@ def test_a_new_email_carries_each_argument_to_compose(console: Any, desk: Any) -
         pytest.param({"to": [], "bcc": ["x" * 320 + "@example.test"]}, "bcc", id="bcc"),
         pytest.param({"attachments": "over the bound"}, "attachments", id="too-many-attachments"),
         pytest.param({"queued": True, "scheduled_at": "later"}, "scheduled_at", id="scheduled-at"),
-        pytest.param({"queued": False, "scheduled_at": "2030-01-01T10:00:00"}, "scheduled_at",
-                     id="scheduled-at-without-an-offset"),
+        pytest.param(
+            {"queued": False, "scheduled_at": "2030-01-01T10:00:00"},
+            "scheduled_at",
+            id="scheduled-at-without-an-offset",
+        ),
         pytest.param({"idempotency_key": " "}, "idempotency_key", id="idempotency-key"),
-        pytest.param({"parent": "a sender that is no address"}, "parent", id="parent-sender-not-an-address"),
+        pytest.param({"reply_to": "a sender that is no address"}, "reply_to", id="reply_to-sender-not-an-address"),
     ],
 )
 def test_compose_refuses_an_argument_under_its_name(
@@ -177,8 +180,8 @@ def test_compose_refuses_an_argument_under_its_name(
         attached = _file(desk.owner, b"Attached.").public_id
         arguments = {**arguments, "attachments": [attached] * (settings.ANGEE_MESSAGING_MAX_ATTACHMENTS + 1)}
     values = _new(desk)
-    if arguments.get("parent") == "a sender that is no address":
-        values = {"text": "Thanks.", "parent": _receive(desk, "unaddressed", sender="a\x1bb@example.test").public_id}
+    if arguments.get("reply_to") == "a sender that is no address":
+        values = {"text": "Thanks.", "reply_to": _receive(desk, "unaddressed", sender="a\x1bb@example.test").public_id}
         arguments = {}
     with pytest.raises(_Refusal) as refused:
         _compose(console, desk.owner, **{**values, "idempotency_key": f"refused-{key}", **arguments})
@@ -196,7 +199,7 @@ def test_a_refusal_with_a_code_reaches_the_client_with_it(console: Any, desk: An
     request = _receive(desk, "unconfigured")
     settings.MAILERS = NO_TRANSPORT
     with pytest.raises(_Refusal) as refused:
-        _compose(console, desk.owner, parent=request.public_id, text="Which team?", idempotency_key="unconfigured")
+        _compose(console, desk.owner, reply_to=request.public_id, text="Which team?", idempotency_key="unconfigured")
     payload = refused.value.payload
     assert payload is not None and list(payload["validation_errors"]) == ["channel"]
     assert set(payload["validation_errors"]) <= _argument_names(console)
@@ -219,7 +222,7 @@ def test_the_key_and_queued_are_required(console: Any, desk: Any) -> None:
 
 def test_a_caller_without_a_session_is_refused_before_anything_is_read(console: Any, desk: Any) -> None:
     request = _receive(desk, "anonymous")
-    for values in ({"parent": request.public_id, "text": "Which team?"}, _new(desk)):
+    for values in ({"reply_to": request.public_id, "text": "Which team?"}, _new(desk)):
         with CaptureQueriesContext(connection) as queries, pytest.raises(_Refusal) as refused:
             _compose(console, None, **values, idempotency_key="anonymous")
         assert refused.value.code == "PERMISSION_DENIED"
@@ -232,22 +235,28 @@ def test_a_parent_the_caller_cannot_read_is_not_found_whether_unreadable_missing
     """The resolver reads the parent under the caller's read, and every way of missing it answers alike."""
 
     request = _receive(desk, "hidden")
-    for actor, parent in (
+    for actor, reply_to in (
         (make_user("compose-graphql-outsider"), request.public_id),
         (desk.owner, Message.public_id_from_pk(10**9)),
         (desk.owner, "msg_not-a-public-id"),
     ):
         with pytest.raises(_Refusal) as refused:
-            _compose(console, actor, parent=parent, text="Which team?", idempotency_key="hidden")
-        assert refused.value.payload is not None, parent
+            _compose(console, actor, reply_to=reply_to, text="Which team?", idempotency_key="hidden")
+        assert refused.value.payload is not None, reply_to
         assert (refused.value.payload["code"], refused.value.payload["validation_errors"]) == ("not_found", None)
 
 
 def test_an_answer_naming_a_channel_is_refused_before_anything_is_read(console: Any, desk: Any) -> None:
     request = _receive(desk, "anchored")
     with CaptureQueriesContext(connection) as queries, pytest.raises(_Refusal) as refused:
-        _compose(console, desk.owner, parent=request.public_id, channel=desk.public_id, text="Hi.",
-                 idempotency_key="anchored")
+        _compose(
+            console,
+            desk.owner,
+            reply_to=request.public_id,
+            channel=desk.public_id,
+            text="Hi.",
+            idempotency_key="anchored",
+        )
     assert refused.value.payload is not None and list(refused.value.payload["validation_errors"]) == ["channel"]
     assert _statements(queries) == []
 
@@ -454,8 +463,10 @@ def _conversation(desk: Any, rows: int) -> dict[str, Any]:
             external_id=f"<conversation-{rows}@example.test>", platform="email", subject=f"Conversation {rows}",
             sender=ParsedHandle(platform="email", value="requester@example.test"), body=ParsedPart(text="Hello."),
         )], channel=desk)
-    answers = [Message.objects.compose(parent=request, text=f"Answer {index}.", actor=desk.owner)
-               for index in range(rows - 1)]
+    answers = [
+        Message.objects.compose(reply_to=request, text=f"Answer {index}.", actor=desk.owner)
+        for index in range(rows - 1)
+    ]
     for answer in answers[::2]:
         _settle(answer, delivery_error="Refused.", delivery_attempts=2)
     thread = Thread._base_manager.get(pk=request.thread_id).public_id
@@ -538,17 +549,21 @@ def test_the_mutation_executes_what_compose_executes(console: Any, desk: Any) ->
         channel=desk, to=known, text="Hi.", actor=desk.owner, authored_user=desk.owner, idempotency_key="warm",
     )
     Message.objects.compose(
-        parent=request, text="Hi.", actor=desk.owner, authored_user=desk.owner, idempotency_key="warm-answer",
+        reply_to=request,
+        text="Hi.",
+        actor=desk.owner,
+        authored_user=desk.owner,
+        idempotency_key="warm-answer",
     )
     cases: dict[int | str, tuple[dict[str, Any], dict[str, Any], dict[str, Any]]] = {
         **{size: ({"channel": desk}, {"channel": desk.public_id}, {"to": known[:size]}) for size in (1, 20)},
-        "answer": ({"parent": request}, {"parent": request.public_id}, {}),
+        "answer": ({"reply_to": request}, {"reply_to": request.public_id}, {}),
     }
     counts = {}
     for case, (direct_anchor, mutation_anchor, values) in cases.items():
-        if "parent" in direct_anchor:
-            # Read fresh, as the resolver reads it, so compose loads the parent's sender on both sides.
-            direct_anchor = {"parent": Message._base_manager.get(pk=request.pk)}
+        if "reply_to" in direct_anchor:
+            # Read fresh, as the resolver reads it, so compose loads the reply_to's sender on both sides.
+            direct_anchor = {"reply_to": Message._base_manager.get(pk=request.pk)}
         reset_queries()
         with evaluator_scope(), CaptureQueriesContext(connection) as direct:
             authored = Message.objects.compose(

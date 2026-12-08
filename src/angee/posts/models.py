@@ -47,7 +47,7 @@ from angee.base.models.trash import TrashQuerySet
 from angee.base.querysets import MergeableQuerySet
 from angee.integrate.models import IntegrationCreateMode
 from angee.messaging.managers import MessageQuerySet
-from angee.messaging.models import ThreadRootMixin
+from angee.messaging.models import ThreadParentMixin
 from angee.posts.backends import FeedBackend, ParsedPost
 from angee.posts.managers import (
     FeedFollowManager,
@@ -241,7 +241,7 @@ class FeedFollow(AuditMixin, HistoryMixin, AngeeDataModel, concrete=True):
         return f"{self.handle_id} → {self.feed_id}"
 
 
-class PostMetrics(ThreadRootMixin, AuditMixin, AngeeDataModel, concrete=True):
+class PostMetrics(ThreadParentMixin, AuditMixin, AngeeDataModel, concrete=True):
     """Rolled-up public engagement counts for one message (the platform snapshot).
 
     Flat one-to-one, not MTI — the counter set overlaps heavily across platforms;
@@ -259,7 +259,7 @@ class PostMetrics(ThreadRootMixin, AuditMixin, AngeeDataModel, concrete=True):
 
     sqid_prefix = "pmx_"
 
-    root_message_field = "message"
+    parent_message_field = "message"
     binding_fields = ("message",)
 
     message = models.OneToOneField(
@@ -385,7 +385,7 @@ class CommentAnswered(ValidationError):
 class MessagePublic(Composable, extends="messaging.Message"):
     """Public-post fields posts contributes onto ``messaging.Message`` (same row).
 
-    ``is_original_post`` marks the root post of a public thread (a post with no parent).
+    ``is_original_post`` marks the root post of a public thread (a post with no reply_to).
     It has no producer in base messaging, so posts owns it and the composer folds it
     onto the single ``messaging.Message`` table. ``Message.posts`` is the separately
     named manager carrying public-post landing; ``Message.objects`` stays the
@@ -449,18 +449,18 @@ class MessagePublic(Composable, extends="messaging.Message"):
         """Resolve the provider anchor once within this feed's parent chain."""
 
         message = cast("Message", self)
-        parent = message.parent
+        reply_to = message.reply_to
         visited = {message.pk}
-        while parent is not None:
-            if parent.pk in visited or parent.channel_id != message.channel_id or not parent.external_id:
-                raise ValidationError("The comment parent chain is invalid.")
-            visited.add(parent.pk)
-            ancestor = parent.parent
-            if parent.is_original_post or (
+        while reply_to is not None:
+            if reply_to.pk in visited or reply_to.channel_id != message.channel_id or not reply_to.external_id:
+                raise ValidationError("The comment reply_to chain is invalid.")
+            visited.add(reply_to.pk)
+            ancestor = reply_to.reply_to
+            if reply_to.is_original_post or (
                 ancestor is not None and ancestor.is_original_post and ancestor.channel_id == message.channel_id
             ):
-                return parent
-            parent = ancestor
+                return reply_to
+            reply_to = ancestor
         raise ValidationError("The comment's original post is unavailable.")
 
     def has_ambiguous_delivery_reply(self, *, since: datetime) -> bool:
@@ -483,27 +483,27 @@ class MessagePublic(Composable, extends="messaging.Message"):
         active_in, possible_in = (", ".join(["%s"] * len(statuses)) for statuses in (active, possible))
         lower_bound = message._meta.get_field("created_at").get_db_prep_value(since, connection)
         sql = f"""WITH RECURSIVE candidates AS (
-            SELECT id, parent_id FROM {table}
+            SELECT id, reply_to_id FROM {table}
             WHERE id = %s OR (
-                channel_id = %s AND direction = 'outbound' AND parent_id IS NOT NULL
+                channel_id = %s AND direction = 'outbound' AND reply_to_id IS NOT NULL
                 AND (created_at >= %s OR delivery_started_at >= %s)
                 AND ((NOT is_trashed AND status IN ({active_in}))
                      OR status IN ({possible_in}) OR delivery_possibly_accepted)
             )
         ), chain AS (
-            SELECT c.id AS candidate_id, p.id AS parent_id
-            FROM candidates c JOIN {table} p ON p.id = c.parent_id
+            SELECT c.id AS candidate_id, p.id AS reply_to_id
+            FROM candidates c JOIN {table} p ON p.id = c.reply_to_id
             WHERE p.channel_id = %s AND p.external_id <> ''
             UNION
             SELECT c.candidate_id, a.id
-            FROM chain c JOIN {table} p ON p.id = c.parent_id
-            JOIN {table} a ON a.id = p.parent_id
+            FROM chain c JOIN {table} p ON p.id = c.reply_to_id
+            JOIN {table} a ON a.id = p.reply_to_id
             WHERE NOT p.is_original_post AND NOT a.is_original_post
                 AND a.channel_id = %s AND a.external_id <> ''
         ), anchors AS (
             SELECT c.candidate_id, p.id AS anchor_id
-            FROM chain c JOIN {table} p ON p.id = c.parent_id
-            LEFT JOIN {table} a ON a.id = p.parent_id
+            FROM chain c JOIN {table} p ON p.id = c.reply_to_id
+            LEFT JOIN {table} a ON a.id = p.reply_to_id
             WHERE p.is_original_post OR (a.is_original_post AND a.channel_id = %s)
         ), bodies AS (
             SELECT c.id, {body_sql} AS body FROM candidates c
@@ -557,8 +557,12 @@ class MessagePublic(Composable, extends="messaging.Message"):
             )
             if handle_id is not None and sender_id == handle_id:
                 return True
-            replies = type(message)._base_manager.filter(parent_id=message.pk, channel_id=channel_id).alias(
-                _sender=sender,
+            replies = (
+                type(message)
+                ._base_manager.filter(reply_to_id=message.pk, channel_id=channel_id)
+                .alias(
+                    _sender=sender,
+                )
             )
             active = TrashQuerySet.untrashed_q() & models.Q(
                 direction=message.Direction.OUTBOUND, status__in=message.ACTIVE_OUTBOUND_STATUSES,
@@ -588,29 +592,29 @@ class MessagePublic(Composable, extends="messaging.Message"):
         if actor is None:
             raise PermissionDenied("Comment read access is required.")
         with transaction.atomic():
-            parent = type(self).objects.with_actor(actor).lock_if_supported(no_key=True).filter(pk=self.pk).first()
-            if parent is None:
+            reply_to = type(self).objects.with_actor(actor).lock_if_supported(no_key=True).filter(pk=self.pk).first()
+            if reply_to is None:
                 raise PermissionDenied("Comment read access is required.")
             if (
-                parent.is_trashed
-                or parent.direction != parent.Direction.INBOUND
-                or parent.is_original_post
-                or parent.parent_id is None
+                reply_to.is_trashed
+                or reply_to.direction != reply_to.Direction.INBOUND
+                or reply_to.is_original_post
+                or reply_to.reply_to_id is None
             ):
-                raise ValidationError("Reply requires an inbound comment with an available parent.")
-            if parent.channel_id is None:
+                raise ValidationError("Reply requires an inbound comment with an available reply_to.")
+            if reply_to.channel_id is None:
                 raise ValidationError("The comment's feed has no publishing identity.")
-            feed = apps.get_model("posts", "Feed").objects.with_actor(actor).filter(pk=parent.channel_id).first()
+            feed = apps.get_model("posts", "Feed").objects.with_actor(actor).filter(pk=reply_to.channel_id).first()
             if feed is None or feed.handle is None:
                 raise ValidationError("The comment's feed has no publishing identity.")
             handle = feed.handle.canonical()
 
             def admit() -> None:
-                if parent.reply_state():
+                if reply_to.reply_state():
                     raise CommentAnswered("The comment is already answered.")
 
             return apps.get_model("messaging", "Message").objects.compose(
-                parent=parent,
+                reply_to=reply_to,
                 text=body,
                 sender=handle,
                 actor=actor,

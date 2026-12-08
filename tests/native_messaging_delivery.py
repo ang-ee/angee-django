@@ -1090,10 +1090,22 @@ class DeliveryContracts(DeliveryFixtures):
             self.assertTrue(comment.has_access("read"))
             seen.append(comment.pk)
 
-        first = Message.objects.compose(parent=comment, text="Reply", sender=self.feed.handle, actor=self.agent,
-                                        idempotency_key="admitted", admit=admit)
-        replay = Message.objects.compose(parent=comment, text="Reply", sender=self.feed.handle, actor=self.agent,
-                                         idempotency_key="admitted", admit=admit)
+        first = Message.objects.compose(
+            reply_to=comment,
+            text="Reply",
+            sender=self.feed.handle,
+            actor=self.agent,
+            idempotency_key="admitted",
+            admit=admit,
+        )
+        replay = Message.objects.compose(
+            reply_to=comment,
+            text="Reply",
+            sender=self.feed.handle,
+            actor=self.agent,
+            idempotency_key="admitted",
+            admit=admit,
+        )
         self.assertEqual(first.pk, replay.pk)
         self.assertEqual(seen, [comment.pk])
 
@@ -1103,8 +1115,9 @@ class DeliveryContracts(DeliveryFixtures):
             stranger = get_user_model().objects.create_user(username="unprivileged-replier")
         for actor in (stranger, self.agent):
             with system_context(reason="elevated reply caller"), self.assertRaises(RuntimeError):
-                Message.objects.compose(parent=comment, text="Reply", sender=self.feed.handle, actor=actor,
-                                        idempotency_key="elevated")
+                Message.objects.compose(
+                    reply_to=comment, text="Reply", sender=self.feed.handle, actor=actor, idempotency_key="elevated"
+                )
         self.assertFalse(changeset_model()._base_manager.filter(key="elevated").exists())
 
     def test_failed_discovery_receiver_is_repaired_before_classifying_the_next_record(self):
@@ -1240,7 +1253,7 @@ class FeedDeliveryContracts(DeliveryFixtures):
         row = self.queued_reply()
         provider = self.use_provider()
         with system_context(reason="pre-send anchor refusal"):
-            Message.objects.filter(pk=row.parent_id).update(external_id="")
+            Message.objects.filter(pk=row.reply_to_id).update(external_id="")
             self.assertEqual(self.run_delivery(row)["status"], "failed")
             row.refresh_from_db()
             self.assertFalse(row.delivery_possibly_accepted)
@@ -1256,7 +1269,7 @@ class FeedDeliveryContracts(DeliveryFixtures):
             provider.deliver(claimed)
             Message.objects.record_delivery(row.pk, token=row.external_id, claim=claimed.delivery_claim,
                                             error=DeliveryUncertain("Lost acknowledgement."))
-            Message.objects.filter(pk=row.parent_id).update(external_id="")
+            Message.objects.filter(pk=row.reply_to_id).update(external_id="")
             self.assertEqual(self.run_delivery(row)["status"], "uncertain")
             self.assertEqual(provider.current_quota_period().quota_used, provider.publish_reply_cost)
         self.assertEqual(provider.posts, 1)
@@ -1315,12 +1328,24 @@ class FeedDeliveryContracts(DeliveryFixtures):
             self.assertTrue(accepted.accepted)
             # A duplicate task with a live row claim cannot make another provider call.
             self.assertIsNone(Message.objects.claim_delivery(row.pk, token=row.external_id))
-            provider.published.extend([
-                {"id": "other-parent", "parent": -1, "author": self.feed.handle_id,
-                 "created_at": timezone.now(), "body": "Thanks!"},
-                {"id": "old-reply", "parent": row.parent_id, "author": self.feed.handle_id,
-                 "created_at": claimed.delivery_started_at - timedelta(minutes=10), "body": "Thanks!"},
-            ])
+            provider.published.extend(
+                [
+                    {
+                        "id": "other-parent",
+                        "parent": -1,
+                        "author": self.feed.handle_id,
+                        "created_at": timezone.now(),
+                        "body": "Thanks!",
+                    },
+                    {
+                        "id": "old-reply",
+                        "parent": row.reply_to_id,
+                        "author": self.feed.handle_id,
+                        "created_at": claimed.delivery_started_at - timedelta(minutes=10),
+                        "body": "Thanks!",
+                    },
+                ]
+            )
             Message.objects.filter(pk=row.pk).update(delivery_lease_until=timezone.now() - timedelta(seconds=1))
             self.assertEqual(Message.objects.release_held_messages(), 1)
             row.refresh_from_db()
@@ -1507,7 +1532,7 @@ class FeedDeliveryContracts(DeliveryFixtures):
             provider.deliver(claimed)
             Message.objects.record_delivery(row.pk, token=row.external_id, claim=claimed.delivery_claim,
                                             error=DeliveryUncertain("Acknowledgement lost."))
-            Message.objects.filter(pk=row.pk).update(parent=None)
+            Message.objects.filter(pk=row.pk).update(reply_to=None)
             self.assertEqual(self.run_delivery(row)["status"], "uncertain")
         self.assertEqual(provider.posts, 1)
         self.assertEqual(provider.lookups, [])
@@ -1614,7 +1639,7 @@ class FeedDeliveryContracts(DeliveryFixtures):
         with system_context(reason="prior effect still reserved"):
             row.refresh_from_db()
             self.assertTrue(row.delivery_needs_reconciliation)
-            self.assertTrue(row.parent.reply_state())
+            self.assertTrue(row.reply_to.reply_state())
         with actor_context(self.operator):
             row = row.retry_delivery(actor=self.operator, expected_revision=row.revision)
         self.assertTrue(self.run_delivery(row)["delivered"])
@@ -1632,13 +1657,13 @@ class FeedDeliveryContracts(DeliveryFixtures):
             row.trash(reason="Removed locally during publication.")
             self.assertEqual(row.status, "uncertain")
             self.assertEqual(row.delivery_lease_until, claimed.delivery_lease_until)
-            self.assertTrue(row.parent.reply_state())
+            self.assertTrue(row.reply_to.reply_state())
             Message.objects.filter(pk=row.pk).update(delivery_lease_until=timezone.now() - timedelta(seconds=1))
             self.assertEqual(Message.objects.release_held_messages(), 1)
             self.assertTrue(self.run_delivery(row)["delivered"])
             row.refresh_from_db()
             self.assertTrue(row.is_trashed)
-            self.assertTrue(row.parent.reply_state())
+            self.assertTrue(row.reply_to.reply_state())
         self.assertEqual(provider.posts, 1)
         self.assertEqual(len(provider.lookups), 1)
 
@@ -1682,13 +1707,14 @@ class FeedDeliveryContracts(DeliveryFixtures):
         self.run_delivery(row)
         for index in range(35):
             with actor_context(self.operator):
-                Message.objects.compose(parent=row.parent, text=f"Other {index}",
-                                        sender=self.feed.handle, actor=self.operator)
+                Message.objects.compose(
+                    reply_to=row.reply_to, text=f"Other {index}", sender=self.feed.handle, actor=self.operator
+                )
         with system_context(reason="unrelated broken chain"):
             broken = Message.objects.create(channel_id=self.feed.pk, thread_id=row.thread_id,
                                             external_id="unrooted", direction="inbound", platform="youtube")
         with actor_context(self.operator):
-            Message.objects.compose(parent=broken, text="Thanks!", sender=self.feed.handle, actor=self.operator)
+            Message.objects.compose(reply_to=broken, text="Thanks!", sender=self.feed.handle, actor=self.operator)
         since = timezone.now() - timedelta(days=3)
         with CaptureQueriesContext(connection) as queries:
             self.assertFalse(row.has_ambiguous_delivery_reply(since=since))
@@ -1702,27 +1728,43 @@ class FeedDeliveryContracts(DeliveryFixtures):
     def test_sql_plain_body_matches_the_tree_reader_and_detects_multipart_ambiguity(self):
         row = self.queued_reply()
         with actor_context(self.operator):
-            other = Message.objects.compose(parent=row.parent, text="Other",
-                                            sender=self.feed.handle, actor=self.operator)
+            other = Message.objects.compose(
+                reply_to=row.reply_to, text="Other", sender=self.feed.handle, actor=self.operator
+            )
         with system_context(reason="fixtures.load"):
             Part = apps.get_model("messaging", "Part")
             bodies = Message.objects.annotate(plain_body=Part.objects.plain_body_expression(F("pk")))
             for message in (row, other):
                 # Each reply keeps its composer pinned, and a related manager would scope to it.
                 Part.objects.filter(message=message).delete()
-                Message.objects._build_parts(message, ParsedPart(type="multipart/mixed", children=(
-                    ParsedPart(text="One"), ParsedPart(type="multipart/alternative", children=(
-                        ParsedPart(text="Two"), ParsedPart(type="text/html", text="<p>Two</p>"),
-                    )),
-                )), parent=None, position=0, created_by_id=self.operator.pk)
+                Message.objects._build_parts(
+                    message,
+                    ParsedPart(
+                        type="multipart/mixed",
+                        children=(
+                            ParsedPart(text="One"),
+                            ParsedPart(
+                                type="multipart/alternative",
+                                children=(
+                                    ParsedPart(text="Two"),
+                                    ParsedPart(type="text/html", text="<p>Two</p>"),
+                                ),
+                            ),
+                        ),
+                    ),
+                    parent_part=None,
+                    position=0,
+                    created_by_id=self.operator.pk,
+                )
                 self.assertEqual(bodies.values_list("plain_body", flat=True).get(pk=message.pk), message.body_text())
             self.assertTrue(row.has_ambiguous_delivery_reply(since=timezone.now() - timedelta(days=1)))
 
     def test_sql_ambiguity_window_includes_the_exact_creation_or_claim_boundary(self):
         row = self.queued_reply()
         with actor_context(self.operator):
-            other = Message.objects.compose(parent=row.parent, text="Thanks!",
-                                            sender=self.feed.handle, actor=self.operator)
+            other = Message.objects.compose(
+                reply_to=row.reply_to, text="Thanks!", sender=self.feed.handle, actor=self.operator
+            )
         since = timezone.now() - timedelta(minutes=1)
         with system_context(reason="native datetime preparation for the SQL window"):
             Message.objects.filter(pk=other.pk).update(created_at=since)
@@ -1883,8 +1925,15 @@ class FeedDeliveryContracts(DeliveryFixtures):
         provider = self.use_provider()
         with system_context(reason="manual Page reply in the original claim window"):
             claimed = Message.objects.claim_delivery(row.pk, token=row.external_id)
-            provider.published.append({"id": "manual-page-reply", "parent": row.parent_id,
-                                       "author": self.feed.handle_id, "created_at": timezone.now(), "body": "Thanks!"})
+            provider.published.append(
+                {
+                    "id": "manual-page-reply",
+                    "parent": row.reply_to_id,
+                    "author": self.feed.handle_id,
+                    "created_at": timezone.now(),
+                    "body": "Thanks!",
+                }
+            )
             Message.objects.record_delivery(row.pk, token=row.external_id, claim=claimed.delivery_claim,
                                             error=DeliveryUncertain("Acknowledgement lost."))
             self.assertTrue(self.run_delivery(row)["delivered"])

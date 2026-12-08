@@ -152,7 +152,7 @@ def test_the_policy_decides_every_messaging_permission(db, channel_home):
 
 
 @pytest.mark.parametrize("channel_home", [False, True])
-def test_message_edge_delete_requires_its_root_manager_not_destination_authority(db, channel_home):
+def test_message_edge_delete_requires_its_parent_manager_not_destination_authority(db, channel_home):
     """Edge delete authority follows its root; endpoint deletion owns derived cleanup."""
 
     owner, destination_owner, editor = (

@@ -47,7 +47,7 @@ def part_tree(db: None) -> tuple[Any, dict[str, Any]]:
         thread = apps.get_model("messaging", "Thread").objects.create()
         message = message_model.objects.create(thread=thread, platform=Handle.Platform.EMAIL)
         parts: dict[str, Any] = {}
-        for name, parent, position, media, text in (
+        for name, parent_part, position, media, text in (
             ("mixed", None, 0, "multipart/mixed", None),
             ("alternative", "mixed", 0, "multipart/alternative", None),
             ("plain", "alternative", 0, "text/plain", "Plain body"),
@@ -63,7 +63,7 @@ def part_tree(db: None) -> tuple[Any, dict[str, Any]]:
         ):
             parts[name] = part_model.objects.create(
                 message=message,
-                parent=parts[parent] if parent is not None else None,
+                parent_part=parts[parent_part] if parent_part is not None else None,
                 position=position,
                 type=media,
                 role=Part.PartRole.HEADER if name == "header" else Part.PartRole.BODY,

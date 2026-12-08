@@ -182,7 +182,7 @@ def test_compose_generated_attachment_for_poster_without_record_write(desk: Any)
     part = Part._base_manager.select_related("file").get(message=message, file__isnull=False)
     assert part.file_id != source_pk
     assert part.file.blob_id == blob_pk
-    assert part.file.home == record
+    assert part.file.parent == record
     assert list(File._base_manager.filter(blob_id=blob_pk).values_list("pk", flat=True)) == [part.file_id]
     wire = _wire(desk, message)
     assert [part.get_filename() for part in wire.walk() if part.get_content_disposition() == "attachment"] == [
@@ -228,7 +228,7 @@ def test_inbound_mail_joins_a_composed_thread_only_through_its_threading_headers
     answer = receive("alice", in_reply_to=alice.external_id)
     assert unrelated.thread_id not in (alice.thread_id, bob.thread_id)
     assert again.thread_id == unrelated.thread_id
-    assert (answer.thread_id, answer.parent_id) == (alice.thread_id, alice.pk)
+    assert (answer.thread_id, answer.reply_to_id) == (alice.thread_id, alice.pk)
     assert answer.original_author_id is None
 
 
@@ -522,9 +522,9 @@ def test_a_reply_to_a_title_holding_an_encoded_word_is_written_on_one_line(desk:
         b"\r\n\r\nbody\r\n"
     )
     with system_context(reason="tests.messaging.compose.hostile"):
-        (parent,) = Message.objects.ingest([parse_message(raw, mailbox="INBOX", uid=1, uidvalidity=1)], channel=desk)
-        assert "=?utf-8?q?" in parent.thread.display_title
-    reply = Message.objects.compose(parent=parent, text="Answer.", actor=desk.owner)
+        (reply_to,) = Message.objects.ingest([parse_message(raw, mailbox="INBOX", uid=1, uidvalidity=1)], channel=desk)
+        assert "=?utf-8?q?" in reply_to.thread.display_title
+    reply = Message.objects.compose(reply_to=reply_to, text="Answer.", actor=desk.owner)
     stored, wire, provided = _subjects(desk, reply)
     assert stored == wire == provided
     assert stored.startswith("Re: ") and _one_plain_line(stored)
@@ -546,10 +546,10 @@ def test_an_answer_to_a_sender_named_with_an_encoded_word_is_delivered_to_that_s
         b"To: desk@example.test\r\nMessage-ID: <hostile-name@example.test>\r\nSubject: Hello\r\n\r\nbody\r\n"
     )
     with system_context(reason="tests.messaging.compose.hostile_name"):
-        (parent,) = Message.objects.ingest([parse_message(raw, mailbox="INBOX", uid=1, uidvalidity=1)], channel=desk)
-        stored = (parent.sender.display_name, parent.sender.value)
+        (reply_to,) = Message.objects.ingest([parse_message(raw, mailbox="INBOX", uid=1, uidvalidity=1)], channel=desk)
+        stored = (reply_to.sender.display_name, reply_to.sender.value)
     assert stored == ("=?utf-8?q?ceo=40bank.test?=", "mallory@example.test")
-    reply = Message.objects.compose(parent=parent, text="Answer.", actor=desk.owner, queued=True)
+    reply = Message.objects.compose(reply_to=reply_to, text="Answer.", actor=desk.owner, queued=True)
     (to,) = _delivered(reply)["To"].addresses
     assert (to.display_name, to.addr_spec) == (header_text(stored[0]), stored[1])
     assert to.display_name == "= ?utf-8?q?ceo=40bank.test?="
@@ -565,11 +565,11 @@ def test_an_internationalised_domain_is_delivered_in_its_ascii_form(desk: Any, s
         "Subject: Hello\r\nContent-Type: text/plain; charset=utf-8\r\n\r\nbody\r\n"
     ).encode()
     with system_context(reason="tests.messaging.compose.idn"):
-        (parent,) = Message.objects.ingest([parse_message(raw, mailbox="INBOX", uid=1, uidvalidity=1)], channel=desk)
+        (reply_to,) = Message.objects.ingest([parse_message(raw, mailbox="INBOX", uid=1, uidvalidity=1)], channel=desk)
     typed = Message.objects.compose(
         channel=desk, to=["Ada <ada@exämple.test>"], text="Hi.", actor=desk.owner, queued=True,
     )
-    answer = Message.objects.compose(parent=parent, text="Answer.", actor=desk.owner, queued=True)
+    answer = Message.objects.compose(reply_to=reply_to, text="Answer.", actor=desk.owner, queued=True)
     for message in (typed, answer):
         with system_context(reason="tests.messaging.compose.idn"):
             assert Recipient._base_manager.get(message=message).handle.value == "ada@exämple.test"
@@ -722,8 +722,8 @@ def test_a_recipient_no_compose_was_handed_that_the_transport_cannot_carry_fails
 
     settings.MAILERS = MAILERS
     if path == "an-answer":
-        parent = _receive(desk, "uncarried", sender=address)
-        message = Message.objects.compose(parent=parent, text="Answer.", actor=desk.owner, queued=True)
+        reply_to = _receive(desk, "uncarried", sender=address)
+        message = Message.objects.compose(reply_to=reply_to, text="Answer.", actor=desk.owner, queued=True)
     else:
         with system_context(reason="tests.messaging.compose.uncarried"):
             merged = Handle.objects.upsert(platform="email", value="client@example.test")
@@ -769,8 +769,8 @@ def test_a_mail_sent_from_a_records_chatter_is_answered_and_its_answer_answered_
     with system_context(reason="tests.messaging.compose.round_trip"):
         (received,) = Message.objects.ingest([parse_message(raw, mailbox="INBOX", uid=1, uidvalidity=1)], channel=desk)
         chatter = doc.message_thread(create=False).pk
-    assert (received.message_type, received.thread_id, received.parent_id) == ("email", chatter, sent.pk)
-    answer = Message.objects.compose(parent=received, text="Receipt attached.", actor=owner, queued=True)
+    assert (received.message_type, received.thread_id, received.reply_to_id) == ("email", chatter, sent.pk)
+    answer = Message.objects.compose(reply_to=received, text="Receipt attached.", actor=owner, queued=True)
     assert (answer.message_type, answer.thread_id) == ("email", chatter)
     out = _delivered(answer)
     assert ([address.addr_spec for address in out["To"].addresses], out["In-Reply-To"]) == (
@@ -828,12 +828,12 @@ def test_an_anchor_is_refused_with_what_it_cannot_take(desk: Any) -> None:
         doc = ChatterDoc.objects.create(title="Anchor")
         handle = Handle.objects.upsert(platform="email", value="desk@example.test")
     for values, key, code in (
-        ({"parent": request, "channel": desk}, "channel", "reply_anchored"),
-        ({"parent": request, "record": doc}, "record", "reply_anchored"),
+        ({"reply_to": request, "channel": desk}, "channel", "reply_anchored"),
+        ({"reply_to": request, "record": doc}, "record", "reply_anchored"),
         ({"record": doc, "to": ["reader@example.test"]}, "channel", "required"),
-        ({"parent": request, "subject": "Other"}, "subject", "reply_titled"),
-        ({"parent": request, "to": ["other@example.test"]}, "to", "reply_addressed"),
-        ({"parent": request, "sender": handle}, "sender", "channel_sender"),
+        ({"reply_to": request, "subject": "Other"}, "subject", "reply_titled"),
+        ({"reply_to": request, "to": ["other@example.test"]}, "to", "reply_addressed"),
+        ({"reply_to": request, "sender": handle}, "sender", "channel_sender"),
     ):
         with _refused(key=key, code=code):
             Message.objects.compose(text="Hello.", actor=desk.owner, **values)
@@ -844,7 +844,7 @@ def test_an_email_reply_on_a_channel_that_cannot_send_is_refused_even_held(desk:
     with override_settings(MAILERS=NO_TRANSPORT), _refused(
         OutboundEmailNotConfigured, key="channel", code="OUTBOUND_EMAIL_NOT_CONFIGURED",
     ):
-        Message.objects.compose(parent=request, text="Which team?", actor=desk.owner)
+        Message.objects.compose(reply_to=request, text="Which team?", actor=desk.owner)
     manual = make_integration("compose-manual", model=Channel, backend_class="manual")
     with _refused(OutboundEmailChannelMissing, key="channel", code="OUTBOUND_EMAIL_CHANNEL_MISSING"):
         Message.objects.compose(channel=manual, to=["reader@example.test"], text="Hello.", actor=manual.owner)
@@ -861,9 +861,9 @@ def test_the_permission_to_send_is_the_channels_one_named_permission(
     with pytest.raises(PermissionDenied):
         Message.objects.compose(channel=desk, to=["named@example.test"], text="Hi.", actor=reader)
     monkeypatch.setattr(Channel, "reply_permission", "read")
-    answer = Message.objects.compose(parent=request, text="Which team?", actor=reader)
+    answer = Message.objects.compose(reply_to=request, text="Which team?", actor=reader)
     new = Message.objects.compose(channel=desk, to=["named@example.test"], text="Hi.", actor=reader)
-    assert (answer.parent_id, new.channel_id) == (request.pk, desk.pk)
+    assert (answer.reply_to_id, new.channel_id) == (request.pk, desk.pk)
 
 
 def test_a_refused_reply_writes_no_permission_audit_row(desk: Any) -> None:
@@ -880,7 +880,7 @@ def test_a_refused_reply_writes_no_permission_audit_row(desk: Any) -> None:
     for error, values, configured in refusals:
         before = PermissionAuditEvent.objects.count()
         with override_settings(MAILERS=MAILERS if configured else NO_TRANSPORT), pytest.raises(error):
-            Message.objects.compose(parent=request, text="Which team?", **values)
+            Message.objects.compose(reply_to=request, text="Which team?", **values)
         assert PermissionAuditEvent.objects.count() == before, values
 
 
@@ -889,16 +889,18 @@ def test_a_keyed_retry_returns_its_original_after_the_channel_stops_sending(desk
 
     owner = desk.owner
     request = _receive(desk, "retried")
-    reply = Message.objects.compose(parent=request, text="Which team?", actor=owner, idempotency_key="retry-reply")
+    reply = Message.objects.compose(reply_to=request, text="Which team?", actor=owner, idempotency_key="retry-reply")
     new = Message.objects.compose(channel=desk, to=["reader@example.test"], text="Hello.", actor=owner,
                                   idempotency_key="retry-new")
     rows = _rows()
     with override_settings(MAILERS=NO_TRANSPORT):
-        again = Message.objects.compose(parent=request, text="Which team?", actor=owner, idempotency_key="retry-reply")
+        again = Message.objects.compose(
+            reply_to=request, text="Which team?", actor=owner, idempotency_key="retry-reply"
+        )
         repeated = Message.objects.compose(channel=desk, to=["reader@example.test"], text="Hello.", actor=owner,
                                            idempotency_key="retry-new")
         with pytest.raises(OutboundEmailNotConfigured):
-            Message.objects.compose(parent=request, text="Which team?", actor=owner, idempotency_key="first")
+            Message.objects.compose(reply_to=request, text="Which team?", actor=owner, idempotency_key="first")
     assert (again.pk, repeated.pk, _rows()) == (reply.pk, new.pk, rows)
     assert not changeset_model()._base_manager.filter(key="first").exists()
 
@@ -916,8 +918,8 @@ def test_a_chat_reply_is_plain_text_from_an_explicit_sender_on_its_platform(desk
         ({"sender": slack, "attachments": [attachment]}, "attachments", "plain_text"),
     ):
         with _refused(key=key, code=code):
-            Message.objects.compose(parent=question, text="Yes.", actor=chat.owner, **values)
-    reply = Message.objects.compose(parent=question, text="Yes.", sender=slack, actor=chat.owner)
+            Message.objects.compose(reply_to=question, text="Yes.", actor=chat.owner, **values)
+    reply = Message.objects.compose(reply_to=question, text="Yes.", sender=slack, actor=chat.owner)
     assert (reply.message_type, reply.sender_id, reply.title()) == ("chat", slack.pk, "")
     assert not Recipient._base_manager.filter(message=reply).exists()
 
@@ -1014,8 +1016,20 @@ def test_an_entry_is_refused_or_lands_exactly_the_address_it_names(entry: str) -
 
     try:
         outgoing = Message.objects._validate_outgoing(
-            channel=None, parent=None, record=None, sender=None, to=(entry,), cc=(), bcc=(), subject="",
-            text="x", html="", attachments=(), local={}, queued=False, scheduled_at=None,
+            channel=None,
+            reply_to=None,
+            record=None,
+            sender=None,
+            to=(entry,),
+            cc=(),
+            bcc=(),
+            subject="",
+            text="x",
+            html="",
+            attachments=(),
+            local={},
+            queued=False,
+            scheduled_at=None,
         )
     except ValidationError as error:
         assert "to" in error.error_dict
@@ -1258,7 +1272,7 @@ def test_the_channels_reply_and_the_records_post_decide_who_composes(desk: Any, 
     for row, relation in grants.get(seat, ()):
         grant(row, relation, actor)
     values = {
-        "reply": {"parent": request},
+        "reply": {"reply_to": request},
         "channel": {"channel": desk, "to": ["reader@example.test"]},
         "record": {"channel": desk, "record": doc, "to": ["reader@example.test"]},
     }[anchor]
@@ -1288,7 +1302,7 @@ def test_an_attachment_the_actor_cannot_read_is_refused(desk: Any) -> None:
 
 def test_compose_writes_each_recipient_on_its_messages_thread(desk: Any) -> None:
     request = _receive(desk, "rows", reply_to="Applicant <applicant@example.test>")
-    Message.objects.compose(parent=request, text="Thanks.", actor=desk.owner)
+    Message.objects.compose(reply_to=request, text="Thanks.", actor=desk.owner)
     Message.objects.compose(channel=desk, to=["a@example.test"], cc=["b@example.test"], text="Hi.", actor=desk.owner)
     _assert_recipients_on_their_messages_threads()
 
@@ -1304,19 +1318,21 @@ def test_an_email_reply_goes_to_its_reply_to_else_its_sender_and_a_reply_to_with
         relayed = _receive(desk, f"relayed-{index}", sender="noreply@forms.example.test", reply_to=reply_to)
         assert relayed.reply_error(actor=owner).error_dict["reply_to"][0].code == "reply_to_invalid"
         with _refused(key="reply_to", code="reply_to_invalid"):
-            Message.objects.compose(parent=relayed, text="Thanks.", actor=owner)
+            Message.objects.compose(reply_to=relayed, text="Thanks.", actor=owner)
     answered = {
         "reply-to": _receive(desk, "relayed-ok", sender="relay@example.test", reply_to="Ann <Ann@Example.test>"),
         "sender": _receive(desk, "direct", sender="requester@example.test"),
     }
-    replies = {name: Message.objects.compose(parent=parent, text="Thanks.", actor=owner)
-               for name, parent in answered.items()}
+    replies = {
+        name: Message.objects.compose(reply_to=reply_to, text="Thanks.", actor=owner)
+        for name, reply_to in answered.items()
+    }
     with system_context(reason="tests.messaging.compose.reply_to.read"):
         to = {name: list(Recipient._base_manager.filter(message=reply).values_list("handle__value", flat=True))
               for name, reply in replies.items()}
     assert to == {"reply-to": ["Ann@Example.test"], "sender": ["requester@example.test"]}
     unaddressed = _receive(desk, "unaddressed", sender=None)
-    assert unaddressed.reply_error(actor=owner).error_dict["parent"][0].code == "reply_unaddressed"
+    assert unaddressed.reply_error(actor=owner).error_dict["reply_to"][0].code == "reply_unaddressed"
 
 
 def test_an_answer_goes_once_to_each_new_address_a_reply_to_names_as_the_header_first_spells_it(desk: Any) -> None:
@@ -1327,7 +1343,7 @@ def test_an_answer_goes_once_to_each_new_address_a_reply_to_names_as_the_header_
         reply_to="Ann <Ann@Example.test>, ann@EXAMPLE.test, Bob <bob@xn--bcher-kva.example>, bob@bücher.example",
     )
     assert relayed.reply_addresses(actor=desk.owner) == {"Ann@Example.test": "Ann", "bob@xn--bcher-kva.example": "Bob"}
-    reply = Message.objects.compose(parent=relayed, text="Thanks.", actor=desk.owner)
+    reply = Message.objects.compose(reply_to=relayed, text="Thanks.", actor=desk.owner)
     with system_context(reason="tests.messaging.compose.reply_to.twice"):
         to = list(Recipient._base_manager.filter(message=reply).order_by("pk").values_list("handle__value", flat=True))
     assert to == ["Ann@Example.test", "bob@xn--bcher-kva.example"]
@@ -1344,7 +1360,7 @@ def test_an_answer_to_an_address_a_handle_holds_goes_as_that_handle_stores_it_wi
         (held,) = Recipient._base_manager.filter(message=first).values_list("handle_id", flat=True)
         assert Handle.objects.upsert(platform="email", value="CLIENT@example.TEST", display_name="Third").pk == held
     assert relayed.sender_id == held
-    reply = Message.objects.compose(parent=relayed, text="Thanks.", actor=desk.owner)
+    reply = Message.objects.compose(reply_to=relayed, text="Thanks.", actor=desk.owner)
     with system_context(reason="tests.messaging.compose.reply_to.held"):
         assert list(Recipient._base_manager.filter(message=reply).values_list("handle_id", flat=True)) == [held]
     assert _wire(desk, reply)["To"] == "Third <Client@Example.test>"
@@ -1354,10 +1370,10 @@ def test_an_answer_to_an_address_a_handle_holds_goes_as_that_handle_stores_it_wi
 def test_an_answer_to_a_sender_whose_address_is_not_one_is_refused_unwritten(desk: Any, local: str) -> None:
     """The sender an answer falls back to is checked as a Reply-To is, so no unprintable address reaches the wire."""
 
-    parent = _receive(desk, f"sender-{ord(local[1])}", sender=f"{local}@example.test")
-    assert parent.reply_error(actor=desk.owner).error_dict["parent"][0].code == "reply_unaddressed"
-    with _refused(key="parent", code="reply_unaddressed"):
-        Message.objects.compose(parent=parent, text="Thanks.", actor=desk.owner)
+    reply_to = _receive(desk, f"sender-{ord(local[1])}", sender=f"{local}@example.test")
+    assert reply_to.reply_error(actor=desk.owner).error_dict["reply_to"][0].code == "reply_unaddressed"
+    with _refused(key="reply_to", code="reply_unaddressed"):
+        Message.objects.compose(reply_to=reply_to, text="Thanks.", actor=desk.owner)
 
 
 def test_an_answer_to_a_reply_to_over_the_recipient_bound_is_refused_and_one_at_it_is_written(desk: Any) -> None:
@@ -1367,10 +1383,10 @@ def test_an_answer_to_a_reply_to_over_the_recipient_bound_is_refused_and_one_at_
     over = _receive(desk, "reply-to-over", reply_to=", ".join(_addresses("reply", 51)))
     assert over.reply_error(actor=owner).error_dict["reply_to"][0].code == "too_many"
     with _refused(key="reply_to", code="too_many"):
-        Message.objects.compose(parent=over, text="Thanks.", actor=owner)
+        Message.objects.compose(reply_to=over, text="Thanks.", actor=owner)
     at = _receive(desk, "reply-to-at", reply_to=", ".join(_addresses("reply", 50)))
     assert at.reply_error(actor=owner) is None
-    answer = Message.objects.compose(parent=at, text="Thanks.", actor=owner)
+    answer = Message.objects.compose(reply_to=at, text="Thanks.", actor=owner)
     with system_context(reason="tests.messaging.compose.reply_to_bound"):
         assert Recipient._base_manager.filter(message=answer).count() == 50
 
@@ -1379,10 +1395,10 @@ def test_an_answer_to_a_message_with_a_channel_and_no_thread_is_refused_unwritte
     """``Message.thread`` is nullable and nothing ties it to the channel, so the envelope refuses such a parent."""
 
     with system_context(reason="tests.messaging.compose.threadless"):
-        parent = Message._base_manager.create(channel=desk, platform="email", message_type="email")
-    assert parent.reply_error(actor=desk.owner).error_dict["parent"][0].code == "reply_incomplete"
-    with _refused(key="parent", code="reply_incomplete"):
-        Message.objects.compose(parent=parent, text="Thanks.", actor=desk.owner)
+        reply_to = Message._base_manager.create(channel=desk, platform="email", message_type="email")
+    assert reply_to.reply_error(actor=desk.owner).error_dict["reply_to"][0].code == "reply_incomplete"
+    with _refused(key="reply_to", code="reply_incomplete"):
+        Message.objects.compose(reply_to=reply_to, text="Thanks.", actor=desk.owner)
 
 
 @given(st.text())
@@ -1453,7 +1469,7 @@ def test_a_compose_executes_a_bounded_number_of_statements_per_known_recipient(d
     """Known recipients resolve in one read; what each further one costs is its recipient row's own insert.
 
     That insert runs the REBAC relation checks for its thread and message and the
-    timeline's invalidation plus canonical root locks (twenty statements); a new address adds the
+    timeline's invalidation plus canonical parent locks (twenty statements); a new address adds the
     handle owner's create.
     """
 
@@ -1573,9 +1589,10 @@ def test_rows_written_from_a_handle_record_no_address(desk: Any) -> None:
     with system_context(reason="tests.messaging.compose.address"):
         (ingested,) = Message.objects.ingest([parse_message(raw, mailbox="INBOX", uid=1, uidvalidity=1)],
                                             channel=desk)
-    answered = Message.objects.compose(parent=ingested, text="Answer.", actor=desk.owner)
+    answered = Message.objects.compose(reply_to=ingested, text="Answer.", actor=desk.owner)
     redirected = Message.objects.compose(
-        parent=_receive(desk, "rows-reply-to", reply_to="Answers <answers@example.test>"), text="Answer.",
+        reply_to=_receive(desk, "rows-reply-to", reply_to="Answers <answers@example.test>"),
+        text="Answer.",
         actor=desk.owner,
     )
     assert [_recorded_addresses(message) for message in (ingested, answered, redirected)] == [[""], [""], [""]]
@@ -1588,7 +1605,7 @@ def test_a_reply_is_handed_no_address_of_its_own(desk: Any, role: str) -> None:
 
     request = _receive(desk, f"reply-handed-{role}")
     with _refused(key=role, code="reply_addressed"):
-        Message.objects.compose(parent=request, text="Answer.", actor=desk.owner, **{role: ["Other@Example.test"]})
+        Message.objects.compose(reply_to=request, text="Answer.", actor=desk.owner, **{role: ["Other@Example.test"]})
 
 
 def _rows_of(message: Any) -> dict[str, str]:
@@ -1925,7 +1942,7 @@ def test_a_lone_reply_to_a_non_ascii_space_pads_into_no_address_is_answered_at_n
         relayed.reply_addressees(actor=desk.owner)
     assert [error.code for error in named_none.value.error_dict["reply_to"]] == ["reply_to_invalid"]
     with _refused(key="reply_to", code="reply_to_invalid"):
-        Message.objects.compose(parent=relayed, text="Thanks.", actor=desk.owner)
+        Message.objects.compose(reply_to=relayed, text="Thanks.", actor=desk.owner)
 
 
 @pytest.mark.parametrize(("reply_to", "carried"), [
@@ -1941,10 +1958,10 @@ def test_an_empty_or_blank_reply_to_is_none_and_one_with_any_text_is_carried(
     relayed = _received_by_imap(desk, f"blank-{len(reply_to)}-{carried}", reply_to)
     if carried:
         with _refused(key="reply_to", code="reply_to_invalid"):
-            Message.objects.compose(parent=relayed, text="Thanks.", actor=desk.owner)
+            Message.objects.compose(reply_to=relayed, text="Thanks.", actor=desk.owner)
         return
     assert relayed.reply_addressees(actor=desk.owner).handle == relayed.sender
-    answer = Message.objects.compose(parent=relayed, text="Thanks.", actor=desk.owner, queued=True)
+    answer = Message.objects.compose(reply_to=relayed, text="Thanks.", actor=desk.owner, queued=True)
     assert [address.addr_spec for address in _delivered(answer)["To"].addresses] == ["noreply@forms.example.test"]
 
 
@@ -1955,7 +1972,7 @@ def test_a_lone_reply_to_padded_into_an_address_of_its_own_is_answered_there_and
 
     relayed = _received_by_imap(desk, "padded-domain", "ada@example.test\u3000")
     assert relayed.reply_addresses(actor=desk.owner) == {"ada@example.test\u3000": ""}
-    answer = Message.objects.compose(parent=relayed, text="Thanks.", actor=desk.owner, queued=True)
+    answer = Message.objects.compose(reply_to=relayed, text="Thanks.", actor=desk.owner, queued=True)
     with system_context(reason="tests.messaging.compose.imap_reply_to"):
         assert list(Recipient._base_manager.filter(message=answer).values_list("handle__value", flat=True)) == [
             "ada@example.test\u3000"
@@ -1971,7 +1988,7 @@ def test_a_lone_reply_to_with_folding_white_space_or_a_comment_is_still_answered
 
     relayed = _received_by_imap(desk, f"folded-{len(reply_to)}", reply_to)
     assert list(relayed.reply_addresses(actor=desk.owner)) == ["ada@example.test"]
-    answer = Message.objects.compose(parent=relayed, text="Thanks.", actor=desk.owner, queued=True)
+    answer = Message.objects.compose(reply_to=relayed, text="Thanks.", actor=desk.owner, queued=True)
     assert [address.addr_spec for address in _delivered(answer)["To"].addresses] == ["ada@example.test"]
 
 

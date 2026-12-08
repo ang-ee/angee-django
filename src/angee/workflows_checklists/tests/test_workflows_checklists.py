@@ -141,7 +141,7 @@ def _history(survey: Any) -> list[dict[str, str]]:
 
 
 def _results(survey: Any, key: str) -> list[tuple[str, str]]:
-    rows = ChecklistResult._base_manager.filter(object_id=survey.pk, key=key).order_by("created_at", "pk")
+    rows = ChecklistResult._base_manager.filter(parent_object_id=survey.pk, key=key).order_by("created_at", "pk")
     return [(row.status, row.detail) for row in rows]
 
 
@@ -188,7 +188,7 @@ def test_a_refresh_starts_one_run_for_the_record_as_the_workflow_principal(world
     assert _results(survey, "title") == [("passed", "Title present.")]
     assert _results(survey, "owner") == [("unresolved", "Owner unknown.")]
     assert _open_question(survey).kind == "Confirm owner"
-    assert {row.revision for row in ChecklistResult._base_manager.filter(object_id=survey.pk)} == {token}
+    assert {row.revision for row in ChecklistResult._base_manager.filter(parent_object_id=survey.pk)} == {token}
 
     _refresh(world, survey)
     assert len(_runs(survey)) == 1
@@ -597,7 +597,9 @@ def test_a_record_back_at_earlier_content_runs_its_items_again(world: Any) -> No
     tokens = [run.input["items"][0]["revision"] for run in _runs(survey)]
     assert tokens[0] == tokens[2] == first != tokens[1]
     assert len({run.request_key for run in _runs(survey)}) == 3
-    latest = ChecklistResult._base_manager.filter(object_id=survey.pk, key="title").order_by("-created_at", "-pk")[0]
+    latest = ChecklistResult._base_manager.filter(parent_object_id=survey.pk, key="title").order_by(
+        "-created_at", "-pk"
+    )[0]
     assert latest.revision == first
 
 
@@ -1021,13 +1023,13 @@ def test_in_flight_page_bounds_result_reads_to_the_subject_type(world: Any, monk
     assert "test_workflows_checklists_filing" not in statements[0]
 
 
-def test_in_flight_page_admits_homes_but_keeps_system_completion(world: Any) -> None:
+def test_in_flight_page_admits_parents_but_keeps_system_completion(world: Any) -> None:
     from rebac.models import SchemaOverride, SchemaPermission
 
     from angee.iam.testing import create_user
 
     survey = world.survey(owner_name="Harbour Board")
-    outsider = create_user("no-survey-home")
+    outsider = create_user("no-survey-parent")
     assert Survey.checklist_in_flight_page([survey], actor=outsider) == {}
     assert Survey.checklist_in_flight_page([survey], actor=world.admin) == {survey.pk: "pending"}
     with system_context(reason="tests.workflows_checklists.complete"):
@@ -1040,7 +1042,7 @@ def test_in_flight_page_admits_homes_but_keeps_system_completion(world: Any) -> 
         kind=SchemaOverride.KIND_TIGHTEN, target=target, expression="nil", reason="tests.workflows_checklists",
     )
     try:
-        assert not ChecklistResult.objects.for_homes(Survey, [survey.pk], actor=world.admin).exists()
+        assert not ChecklistResult.objects.for_parents(Survey, [survey.pk], actor=world.admin).exists()
         # A reader-hidden result must not turn completed system work into pending work.
         assert Survey.checklist_in_flight_page([survey], actor=world.admin, revisions=revisions) == {}
     finally:
@@ -1193,7 +1195,7 @@ def test_a_refresh_starts_nothing_for_a_record_its_model_no_longer_offers(
     first.refresh_from_db()
     # The run at the token it left is ended; nothing is started at the new one, and nothing recorded.
     assert first.status == RunStatus.CANCELED and len(_runs(survey)) == 1
-    assert ChecklistResult._base_manager.filter(object_id=survey.pk).count() == 0
+    assert ChecklistResult._base_manager.filter(parent_object_id=survey.pk).count() == 0
 
     _revise(survey, basis_note="", title="Harbour survey, reopened")
     _refresh(world, survey)

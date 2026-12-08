@@ -139,7 +139,7 @@ def test_link_retargeting_reads_live_without_writing_either_tuple_store(queue_ca
     with system_context(reason="tests.t3.link"):
         target = Task.objects.create(title="Canonical", owner=people["reader"], visibility="restricted")
     with actor_context(people["owner"]):
-        link = Link.objects.create(target=source, url="https://example.test/reference")
+        link = Link.objects.create(parent=source, url="https://example.test/reference")
     assert link.with_actor(people["member"]).has_access("read")
     before = relationship_snapshot()
     with system_context(reason="tests.t3.move_links"), CaptureQueriesContext(connection) as queries:

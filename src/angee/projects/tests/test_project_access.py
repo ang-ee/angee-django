@@ -116,13 +116,17 @@ def test_project_ladders_keep_native_owners_and_navigation_independent(db: Any) 
         activity = ActivityType.objects.create(key="projects-policy-call", name="Call")
         relation = TaskRelation.objects.create(task=task, related_task=private, kind="relates")
         participant = Participant.objects.create(project=project, party=Person.objects.for_user(seats["outsider"]))
-        task_link = Link.objects.create(target=task, url="https://example.test/spec")
-        project_link = Link.objects.create(target=project, url="https://example.test/home")
+        task_link = Link.objects.create(parent=task, url="https://example.test/spec")
+        project_link = Link.objects.create(parent=project, url="https://example.test/home")
         vendor = Vendor.objects.create(slug="projects-policy", display_name="Policy channel")
         channel = Channel.objects.create(vendor=vendor, owner=owner, backend_class="manual")
         bound_thread = Thread.objects.create()
         record_file = File.objects.create(
-            drive=drive, filename="record.txt", content_hash="a" * 64, home=private, owner=None,
+            drive=drive,
+            filename="record.txt",
+            content_hash="a" * 64,
+            parent=private,
+            owner=None,
         )
         assert record_file.occurrence(private).pk == record_file.pk
         project_chatter = ThreadAttachment.objects.ensure_for_record(project)

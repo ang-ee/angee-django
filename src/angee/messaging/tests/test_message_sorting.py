@@ -34,7 +34,7 @@ def test_unused_sender_order_does_not_prepare_identity_scopes() -> None:
     owner = get_user_model().objects.create_user(audience="member", username="unused-sender-order")
     with system_context(reason="test.messaging.unused_sender_order.seed"):
         message = Message.objects.create(thread=Thread.objects.create(), created_by=owner)
-        grant(message.root, "viewer", owner)
+        grant(message.parent, "viewer", owner)
     schema = _schema()
     counts = []
     with (
@@ -64,7 +64,7 @@ def test_sender_order_uses_current_resolved_arguments() -> None:
         for label in ("Zulu", "Alpha"):
             handle = Handle.objects.create(created_by=owner, platform="email", value=label)
             message = Message.objects.create(thread=Thread.objects.create(), created_by=owner, sender=handle)
-            grant(message.root, "viewer", owner)
+            grant(message.parent, "viewer", owner)
     schema = _schema()
     query = """
       query ResolvedOrder($order: [messages_order_by!]) {
@@ -102,7 +102,7 @@ def test_unreadable_sender_sorts_as_empty_instead_of_its_hidden_name() -> None:
         visible = Message.objects.create(thread=Thread.objects.create(), created_by=owner, sender=visible_handle)
         hidden = Message.objects.create(thread=Thread.objects.create(), created_by=owner, sender=hidden_handle)
         for message in (visible, hidden):
-            grant(message.root, "viewer", owner)
+            grant(message.parent, "viewer", owner)
 
     rows = result_data(
         execute_schema(
@@ -145,10 +145,10 @@ def test_sender_projection_matches_visible_identity_and_regates_elevated_parents
                 display_name=envelope,
             )
             message = Message.objects.create(thread=Thread.objects.create(), created_by=owner, sender=handle)
-            grant(message.root, "viewer", owner)
+            grant(message.parent, "viewer", owner)
             expected[str(message.sqid)] = label
         missing = Message.objects.create(thread=Thread.objects.create(), created_by=owner)
-        grant(missing.root, "viewer", owner)
+        grant(missing.parent, "viewer", owner)
         expected[str(missing.sqid)] = ""
         hidden = Message.objects.create(thread=Thread.objects.create(), created_by=other, sender=handle)
 
@@ -163,7 +163,7 @@ def test_sender_projection_matches_visible_identity_and_regates_elevated_parents
             _sender_name=Message.objects.sender_name_expression(),
         )
         assert {str(row.sqid): row.sender_name() for row in rows} == expected
-        # A materialized parent without optimizer annotations uses the same
+        # A materialized reply_to without optimizer annotations uses the same
         # Handle owner, including the denied sender and missing-sender cases.
         assert {str(row.sqid): row.sender_name() for row in Message._base_manager.filter(sqid__in=expected)} == expected
     # Native queryset materialization pins its actor on each model, even after
@@ -193,7 +193,7 @@ def test_sender_sorted_pages_use_the_selected_scalar_with_bounded_sql() -> None:
                 display_name=f"Envelope {index:02}",
             )
             message = Message.objects.create(thread=Thread.objects.create(), created_by=owner, sender=handle)
-            grant(message.root, "viewer", owner)
+            grant(message.parent, "viewer", owner)
             expected.append((label, message.pk, str(message.sqid)))
     expected.sort()
     schema = _schema()
@@ -234,7 +234,7 @@ def test_title_sort_uses_the_existing_title_part_projection() -> None:
             message = Message.objects.create(
                 thread=Thread.objects.create(), created_by=owner, sent_at=datetime(2026, 9, 1, tzinfo=UTC),
             )
-            grant(message.root, "viewer", owner)
+            grant(message.parent, "viewer", owner)
             if title:
                 Part.objects.create(
                     created_by=owner,
@@ -249,7 +249,7 @@ def test_title_sort_uses_the_existing_title_part_projection() -> None:
     assert rows == [{"id": public_id, "title": title} for title, public_id in sorted(expected)]
 
 
-def test_related_sort_values_follow_root_read_and_regate_elevated_vendors() -> None:
+def test_related_sort_values_follow_parent_read_and_regate_elevated_vendors() -> None:
     """Unreadable related labels cannot affect visible values or page order."""
 
     owner = get_user_model().objects.create_user(audience="member", username="related-sort-owner")
@@ -265,7 +265,7 @@ def test_related_sort_values_follow_root_read_and_regate_elevated_vendors() -> N
             Message.objects.create(thread=Thread.objects.create(), created_by=owner),
         ]
         for message in rows:
-            grant(message.root, "viewer", owner)
+            grant(message.parent, "viewer", owner)
     schema = _schema()
     query = """{
       messages(order_by: [{thread_title: asc}, {channel_vendor_name: desc}]) {

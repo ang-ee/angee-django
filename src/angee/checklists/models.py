@@ -11,7 +11,7 @@ the record's token when it was recorded. Its evidence is one
 **Read.** A result shows when its declared ``checklists/result#read`` admits
 the reader.
 The addon that owns a checklist type declares the type's ``record``-backed
-relation on ``checklists/result`` and ``root``-backed relation on
+relation on ``checklists/result`` and ``parent``-backed relation on
 ``checklists/evidence``. Cited sources retain their own read gates. The latest result per
 item wins, so an unreadable latest result shows nothing, never an older
 readable one.
@@ -48,8 +48,8 @@ from angee.base.models.append_only import AppendOnlyModel
 from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.derived import DerivedFrom
-from angee.base.models.homed import HomedModelMixin
 from angee.base.models.merge_references import MergePolicy
+from angee.base.models.parent_access import ParentAccessMixin
 from angee.base.models.refs import RecordRefMixin
 from angee.base.permissions import declared_rebac_definition
 from angee.base.prefetch import ReaderBatch, ReaderMemo
@@ -115,8 +115,8 @@ class ChecklistMixin(models.Model):
 
     checklist_results = RetainedGenericRelation(
         "checklists.ChecklistResult",
-        content_type_field="content_type",
-        object_id_field="object_id",
+        content_type_field="parent_content_type",
+        object_id_field="parent_object_id",
     )
     """The row's results, for queries; deleting the row deletes them through their owner's teardown."""
     _checklist_page = ReaderBatch("_remember_checklist_page")
@@ -267,35 +267,34 @@ def _result_model() -> type[ChecklistResult]:
     return model
 
 
-class ChecklistResult(HomedModelMixin, AppendOnlyModel, AuditMixin, RecordRefMixin, AngeeDataModel, concrete=True):
-    """One recorded outcome of one checklist item on one record.
+class ChecklistResult(ParentAccessMixin, AppendOnlyModel, AuditMixin, RecordRefMixin, AngeeDataModel, concrete=True):
+    """One recorded outcome of one checklist item on one parent.
 
-    The ``record`` generic foreign key stores :func:`rebac.generic_target`; the
-    target type's addon declares the relation authorizing this root
-    (``permissions.zed``). ``revision`` is the record's content token when the
+    The ``parent`` generic foreign key stores :func:`rebac.generic_target`; the
+    target type's addon declares the relation authorizing this parent
+    (``permissions.zed``). ``revision`` is the parent's content token when the
     result was recorded. Rows are append-only: the latest row per item is its
-    result. Merging the record keeps the rows on the merged record; deleting the
-    record, or any record a result has as evidence, deletes the results through
+    result. Merging the parent keeps the rows on the merged parent; deleting the
+    parent, or any parent a result has as evidence, deletes the results through
     :meth:`ChecklistResultManager.delete_for_record` and
     :meth:`~ChecklistResultManager.delete_supported_by`.
     """
 
     system_written = ('create', 'update', 'delete')
-    homed_field = "record"
-    homed_permissions = {"read": "read"}
-    homed_bounded_only = True
+    parent_permissions = {"read": "read"}
+    parent_bounded_only = True
     system_write_reasons = (
         "checklists.record",
         "checklists.delete",
     )
-    binding_fields = ("content_type", "object_id")
+    binding_fields = ("parent_content_type", "parent_object_id")
 
     sqid_prefix = "ckr_"
     merge_policy = MergePolicy.KEEP
 
-    content_type = models.ForeignKey(ContentType, on_delete=models.PROTECT, related_name="+")
-    object_id = models.PositiveBigIntegerField()
-    record = GenericForeignKey("content_type", "object_id")
+    parent_content_type = models.ForeignKey(ContentType, on_delete=models.PROTECT, related_name="+")
+    parent_object_id = models.PositiveBigIntegerField()
+    parent = GenericForeignKey("parent_content_type", "parent_object_id")
     key = models.CharField(max_length=100)
     status = StateField(choices_enum=ChecklistStatus, status_display="pill")
     detail = models.TextField(blank=True, default="")
@@ -309,7 +308,7 @@ class ChecklistResult(HomedModelMixin, AppendOnlyModel, AuditMixin, RecordRefMix
         abstract = True
         ordering = ("-created_at", "-id")
         rebac_resource_type = "checklists/result"
-        indexes = (models.Index(fields=("content_type", "object_id", "key", "created_at")),)
+        indexes = (models.Index(fields=("parent_content_type", "parent_object_id", "key", "created_at")),)
 
     def __str__(self) -> str:
         """Return a readable label for Django displays."""
@@ -317,24 +316,24 @@ class ChecklistResult(HomedModelMixin, AppendOnlyModel, AuditMixin, RecordRefMix
         return f"{self.key}: {self.status}"
 
     def change_related_records(self) -> tuple[RecordRef, ...]:
-        """A recorded result changes its record's reads, including the views its record inherits."""
+        """A recorded result changes its parent's reads, including the views its parent inherits."""
 
         return record_view_refs(self.record_ref)
 
     def validate_persistence(
         self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
     ) -> None:
-        """Keep the result's existing record pair as its canonical, immutable root."""
+        """Keep the result's existing parent pair as its canonical, immutable parent."""
 
         super().validate_persistence(previous, fields=fields, reason=reason)
         if previous is None:
-            target = generic_target(self.record, using=self._state.db)
-            if (self.content_type_id, self.object_id) != (target.content_type.pk, target.object_id):
-                raise ValidationError({"record": "A result must use its record's canonical identity."})
+            target = generic_target(self.parent, using=self._state.db)
+            if (self.parent_content_type_id, self.parent_object_id) != (target.content_type.pk, target.object_id):
+                raise ValidationError({"parent": "A result must use its parent's canonical identity."})
 
     @classmethod
     def teardown_for_target(cls, target: models.Model) -> None:
-        """Delete a deleted record's results and their evidence links, whoever deletes the record."""
+        """Delete a deleted parent's results and their evidence links, whoever deletes the parent."""
 
         cls.objects.delete_for_record(target)
 
@@ -343,7 +342,7 @@ class ChecklistResult(HomedModelMixin, AppendOnlyModel, AuditMixin, RecordRefMix
         """Require declared checklists, and the edge's declared target types, to agree.
 
         A checklist type composes :class:`ChecklistMixin` on its canonical model
-        and declares a ``record``-backed relation for it; each declared target
+        and declares a ``parent``-backed relation for it; each declared target
         composes the mixin. Each model with items declares unique keys, known
         categories and a content token. Compiled declarations are read, so the
         check also runs before database provisioning.
@@ -374,7 +373,7 @@ class ChecklistResult(HomedModelMixin, AppendOnlyModel, AuditMixin, RecordRefMix
                 checks.Error(
                     f"{owner._meta.label} composes ChecklistMixin, but {model_resource_type(cls)} declares no "
                     f"relation for {model_resource_type(owner)}.",
-                    hint="Declare the type's `record`-backed relation and permission arms "
+                    hint="Declare the type's `parent`-backed relation and permission arms "
                     "in the owning addon's permissions.extends.zed.",
                     obj=owner,
                     id="checklists.E002",
@@ -423,8 +422,8 @@ def _checklist_errors(model: type[ChecklistMixin]) -> list[checks.CheckMessage]:
 class ChecklistEvidence(DerivedFrom, concrete=True):
     """One retained link from a checklist result to a record that produced it.
 
-    ``root`` binds the checked record, through its canonical identity. The
-    recording addon declares its root-backed permissions on
+    ``parent`` binds the checked record, through its canonical identity. The
+    recording addon declares its parent-backed permissions on
     ``checklists/evidence``. ``record`` retains the source evidence identity;
     the recorder must be able to read that source before recording it.
 
@@ -438,21 +437,31 @@ class ChecklistEvidence(DerivedFrom, concrete=True):
         "checklists.record_evidence",
         "checklists.delete",
     )
-    binding_fields = ("result", "content_type", "object_id", "root_content_type", "root_object_id")
+    binding_fields = ("result", "content_type", "object_id", "parent_content_type", "parent_object_id")
     record_ref_name = "record"
     accepts_any_record_target = True
 
     sqid_prefix = "cke_"
 
     result = models.ForeignKey("checklists.ChecklistResult", on_delete=models.CASCADE, related_name="evidence")
-    root_content_type = models.ForeignKey(
-        ContentType, null=True, blank=True, default=None, db_default=None,
-        on_delete=models.PROTECT, related_name="+", editable=False,
+    parent_content_type = models.ForeignKey(
+        ContentType,
+        null=True,
+        blank=True,
+        default=None,
+        db_default=None,
+        on_delete=models.PROTECT,
+        related_name="+",
+        editable=False,
     )
-    root_object_id = models.PositiveBigIntegerField(
-        null=True, blank=True, default=None, db_default=None, editable=False,
+    parent_object_id = models.PositiveBigIntegerField(
+        null=True,
+        blank=True,
+        default=None,
+        db_default=None,
+        editable=False,
     )
-    root = GenericForeignKey("root_content_type", "root_object_id")
+    parent = GenericForeignKey("parent_content_type", "parent_object_id")
 
     objects = ChecklistEvidenceManager()
 
@@ -464,7 +473,7 @@ class ChecklistEvidence(DerivedFrom, concrete=True):
         rebac_resource_type = "checklists/evidence"
         indexes = (
             models.Index(fields=("content_type", "object_id")),
-            models.Index(fields=("root_content_type", "root_object_id")),
+            models.Index(fields=("parent_content_type", "parent_object_id")),
         )
         constraints = (
             models.UniqueConstraint(
@@ -481,19 +490,19 @@ class ChecklistEvidence(DerivedFrom, concrete=True):
     def validate_persistence(
         self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
     ) -> None:
-        """Bind new evidence to its result's canonical root on every insert path."""
+        """Bind new evidence to its result's canonical parent on every insert path."""
 
         super().validate_persistence(previous, fields=fields, reason=reason)
         if previous is not None:
             return
-        # The persisted result owns this immutable root, not a caller's cached instance.
+        # The persisted result owns this immutable parent, not a caller's cached instance.
         result = _result_model()._base_manager.using(self._state.db).get(pk=self.result_id)
-        root = result.record
-        target = generic_target(root, using=self._state.db)
-        supplied = (self.root_content_type_id, self.root_object_id)
+        parent = result.parent
+        target = generic_target(parent, using=self._state.db)
+        supplied = (self.parent_content_type_id, self.parent_object_id)
         if supplied != (None, None) and supplied != (target.content_type.pk, target.object_id):
-            raise ValidationError({"root": "Evidence must use its result's canonical root."})
-        self.root = root
+            raise ValidationError({"parent": "Evidence must use its result's canonical parent."})
+        self.parent = parent
 
     @classmethod
     def teardown_for_target(cls, target: models.Model) -> None:

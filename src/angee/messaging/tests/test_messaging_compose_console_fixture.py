@@ -95,9 +95,9 @@ _MESSAGE_ROW = (
     "sender { id display_name value party_link_confirmed avatar { id url } "
     "party { id display_name display_avatar { id url } } "
     "merged_into { id party_link_confirmed party { id display_name display_avatar { id url } } } } "
-    "parent { id preview message_type sender { id display_name value } thread { id modality } } "
+    "reply_to { id preview message_type sender { id display_name value } thread { id modality } } "
     "recipients { id role handle { id display_name value } } "
-    "parts { id name type position role disposition cid parent { id type } fragment { id text } "
+    "parts { id name type position role disposition cid parent_part { id type } fragment { id text } "
     "file { id filename content_hash title size_bytes url mime_type { mime_type label } } } "
     "tags { id name }"
 )
@@ -331,10 +331,20 @@ def test_the_composer_fixture_is_what_the_server_says(  # noqa: PLR0915 -- one r
     answers = {}
     for state, text in (("queued", "We are on it."), ("sent", "Done: you are in."), ("failed", "Your access is ready."),
                         ("retrying", "Checking with the team."), ("uncertain", "One more thing.")):
-        answers[state] = delivered(compose(cleo, f"support-{state}", parent=request.public_id, text=text, queued=True))
+        answers[state] = delivered(
+            compose(cleo, f"support-{state}", reply_to=request.public_id, text=text, queued=True)
+        )
     later = timezone.now() + timedelta(days=1)
-    answers["scheduled"] = delivered(compose(cleo, "support-scheduled", parent=request.public_id, text="Reminder.",
-                                             queued=False, scheduled_at=later.isoformat()))
+    answers["scheduled"] = delivered(
+        compose(
+            cleo,
+            "support-scheduled",
+            reply_to=request.public_id,
+            text="Reminder.",
+            queued=False,
+            scheduled_at=later.isoformat(),
+        )
+    )
     deliver(answers["sent"])
     refusing(421)
     deliver(answers["retrying"])
@@ -446,12 +456,16 @@ def test_the_composer_fixture_is_what_the_server_says(  # noqa: PLR0915 -- one r
             "channel": support, "to": ["client@example.test"], "text": "Second version.", "queued": True,
             "idempotency_key": "conflict",
         }, seats["ana"]))
-    reply = {"parent": request.public_id, "text": "Thanks, adding you now.", "queued": True}
+    reply = {"reply_to": request.public_id, "text": "Thanks, adding you now.", "queued": True}
     send("ana", "reply", reply, reread="support")
-    send("dana", "reply-sales", {"parent": sales_request.public_id, "text": "Quote attached soon.", "queued": True},
-         reread="sales")
-    send("ana", "reply-unaddressed", {"parent": unaddressed.public_id, "text": "Only you.", "queued": True})
-    send("ana", "reply-crowded", {"parent": crowded.public_id, "text": "Hello, all.", "queued": True})
+    send(
+        "dana",
+        "reply-sales",
+        {"reply_to": sales_request.public_id, "text": "Quote attached soon.", "queued": True},
+        reread="sales",
+    )
+    send("ana", "reply-unaddressed", {"reply_to": unaddressed.public_id, "text": "Only you.", "queued": True})
+    send("ana", "reply-crowded", {"reply_to": crowded.public_id, "text": "Hello, all.", "queued": True})
     # Ana loses her right to send on Support; the reply's key and the new email's, replayed, are refused for who may
     # write, though each original was written.
     with _rolled_back():

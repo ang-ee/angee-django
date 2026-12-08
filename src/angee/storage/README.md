@@ -1,28 +1,28 @@
 # Record files
 
 Storage contributes a **Files** group to records that declare a canonical
-`storage/file.home` relation in their policy. `record_files` checks record read,
-then lists readable files at that home. Its `can_upload` projection requires a
-declared File home and record write.
+`storage/file.parent` relation in their policy. `record_files` checks record read,
+then lists readable files at that parent. Its `can_upload` projection requires a
+declared File parent and record write.
 
-`File.home` is a binding key. New files use their folder, drive, or canonical
-record/message root. Place files retain their owner; record and message files
+`File.parent` is a binding key. New files use their folder, drive, or canonical
+record/message parent. Place files retain their owner; record and message files
 are ownerless, with `created_by` retained as attribution. Storage drives disclose
 through `visibility` (`private`, `workspace`, `signed_in`), gated by drive manage.
 The image drive uses `signed_in` and writes no wildcard grants.
 
 `file.occurrence(record)` requires file read and record
-write. It creates or reuses an occurrence in that record's home. Another record
+write. It creates or reuses an occurrence under that record. Another record
 gets another File row sharing the same verified `Blob`, so adding an attachment
 never extends the original file's audience. A draft upload supplies `record`;
 there is no independent per-file visibility setting. `File.move(folder)` moves
 a place occurrence with source manage and destination write; record occurrences
-stay bound to their record. Ordinary saves and collection writers cannot rehome
+stay bound to their record. Ordinary saves and collection writers cannot reparent
 files. Purging an occurrence retains shared bytes until their last reference.
 
 Server ingestion also takes `record=...` on `File.objects.ingest_bytes` and
 `ingest_stream`. It checks that record's write permission before entering storage's
-named persistence scope and stores the record as the ownerless file's home.
+named persistence scope and stores the record as the ownerless file's parent.
 `File.objects.with_same_content(readable_files)` selects readable occurrences by
 verified blob content hash, including across drives. A drive owns its physical
 blob; matching bytes do not transfer permission between occurrences.

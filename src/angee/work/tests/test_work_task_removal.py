@@ -129,7 +129,7 @@ class TaskRemovalTests(WorkCase):
         self.share(task, self.reader)
         with actor_context(self.owner):
             question = self.as_user(task).message_post("Can this ship today?")
-            answer = self.as_user(task).message_post("Yes, after review.", parent=question)
+            answer = self.as_user(task).message_post("Yes, after review.", reply_to=question)
         page = self.graphql(THREAD, {"id": str(task.sqid)}, user=self.reader, bucket="console")["record_thread"]
         conversation = ("Can this ship today?", "Yes, after review.")
         previews = [row["preview"] for row in page["messages"]]

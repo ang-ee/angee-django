@@ -506,8 +506,8 @@ def test_inbox_labels_coexist_with_guarded_relation_selections(db: None) -> None
     channel = make_integration("board-label-vendor", model=Channel, backend_class="manual")
     channel_owner = channel.owner
     _thread, message = _seed_thread_and_message(admin, channel=channel)
-    _grant(message.root, "viewer", reader)
-    _grant(message.root, "viewer", channel_owner)
+    _grant(message.parent, "viewer", reader)
+    _grant(message.parent, "viewer", channel_owner)
     document = """
         query InboxLabels($id: String!) {
           messages(where: {id: {_eq: $id}}, order_by: {channel_vendor_name: asc}) {
@@ -623,7 +623,7 @@ def test_inbox_sender_redacts_party_without_party_read(db: None) -> None:
         party.with_actor(owner).confirm_statement(aspect="handle", handle=handle, values={})
         message.sender = handle
         message.save(update_fields=("sender", "updated_at"))
-    _grant(message.root, "viewer", reader)
+    _grant(message.parent, "viewer", reader)
     with system_context(reason="fixtures.load"):
         handle.owner = reader
         handle.save(update_fields=("owner",))
@@ -1138,7 +1138,7 @@ def test_message_channel_groups_keep_hidden_identity_without_noop_guards(db: Non
     reader = User.objects.create_user(audience="member", username="msg-group-identity-reader")
     channel = make_integration("msg-group-hidden-channel", model=Channel, backend_class="manual")
     _thread, message = _seed_thread_and_message(admin, channel=channel)
-    _grant(message.root, "viewer", reader)
+    _grant(message.parent, "viewer", reader)
     assert not Integration.objects.with_actor(reader).filter(pk=channel.pk).exists()
     visible = make_integration("msg-group-readable-channel", model=Channel, backend_class="manual", owner=reader)
     _visible_thread, visible_message = _seed_thread_and_message(reader, channel=visible)
@@ -1365,13 +1365,13 @@ def test_record_chatter_post_reply(db: None) -> None:
         execute_schema(
             schema,
             """
-            mutation PostReply($model: String!, $id: ID!, $parent: ID!) {
+            mutation PostReply($model: String!, $id: ID!, $reply_to: ID!) {
               post_record_message(
                 input: {
                   model_label: $model
                   record_id: $id
                   body: "Reply from GraphQL."
-                  parent_message_id: $parent
+                  reply_to_id: $reply_to
                 }
               ) {
                 error
@@ -1379,7 +1379,7 @@ def test_record_chatter_post_reply(db: None) -> None:
                 message {
                   id
                   preview
-                  parent {
+                  reply_to {
                     id
                     preview
                   }
@@ -1387,7 +1387,7 @@ def test_record_chatter_post_reply(db: None) -> None:
                 thread {
                   messages {
                     preview
-                    parent { preview }
+                    reply_to { preview }
                   }
                 }
               }
@@ -1396,7 +1396,7 @@ def test_record_chatter_post_reply(db: None) -> None:
             {
                 "model": "messaging.ThreadedTicket",
                 "id": ticket.sqid,
-                "parent": root["id"],
+                "reply_to": root["id"],
             },
             user=admin,
         )
@@ -1405,10 +1405,10 @@ def test_record_chatter_post_reply(db: None) -> None:
     assert reply["error_code"] is None
     assert reply["error"] is None
     assert reply["message"]["preview"] == "Reply from GraphQL."
-    assert reply["message"]["parent"] == root
+    assert reply["message"]["reply_to"] == root
     assert reply["thread"]["messages"] == [
-        {"preview": "Reply from GraphQL.", "parent": {"preview": "Original from GraphQL."}},
-        {"preview": "Original from GraphQL.", "parent": None},
+        {"preview": "Reply from GraphQL.", "reply_to": {"preview": "Original from GraphQL."}},
+        {"preview": "Original from GraphQL.", "reply_to": None},
     ]
 
 
@@ -2922,7 +2922,7 @@ def _replace_with_nested_part_tree(message: Any, owner: Any) -> None:
     )
     part_model.objects.create(
         message=message,
-        parent=root,
+        parent_part=root,
         position=0,
         role=part_role.BODY,
         fragment=fragments["body"],
@@ -2930,7 +2930,7 @@ def _replace_with_nested_part_tree(message: Any, owner: Any) -> None:
     )
     part_model.objects.create(
         message=message,
-        parent=root,
+        parent_part=root,
         position=1,
         role=part_role.QUOTED,
         fragment=fragments["quote"],
@@ -2938,7 +2938,7 @@ def _replace_with_nested_part_tree(message: Any, owner: Any) -> None:
     )
     part_model.objects.create(
         message=message,
-        parent=root,
+        parent_part=root,
         position=2,
         role=part_role.SIGNATURE,
         fragment=fragments["signature"],
@@ -3446,7 +3446,9 @@ def test_delete_channel_preview_total_matches_real_deleted_rows(db: None) -> Non
         # a cross-message edge; a recipient on each message, plus a delivery notification
         # (message- and thread-attached, to exercise the OR predicate).
         root_part = messaging_models.Part._base_manager.create(message=msg1, fragment=fragment, role="body")
-        messaging_models.Part._base_manager.create(message=msg1, parent=root_part, fragment=fragment, role="quoted")
+        messaging_models.Part._base_manager.create(
+            message=msg1, parent_part=root_part, fragment=fragment, role="quoted"
+        )
         messaging_models.Part._base_manager.create(message=msg2, fragment=fragment, role="body")
         messaging_models.Reaction._base_manager.create(message=msg1, reaction="like", created_by_id=owner_id)
         messaging_models.MessageStar._base_manager.create(message=msg1, user_id=owner_id, created_by_id=owner_id)
@@ -3503,15 +3505,16 @@ def test_channel_purge_counts_every_recipient_row_its_writers_leave(db: None, se
     )
     other = make_integration("purge-recipients-copy", model=Channel, backend_class="email", owner=channel.owner)
     parsed = messaging_models._parsed
-    late = parsed("late@example.test", subject="Late", references=("parent@example.test",))
+    late = parsed("late@example.test", subject="Late", references=("reply_to@example.test",))
     messaging_models._ingest(
-        [parsed("request@example.test", subject="Access"), late, parsed("parent@example.test", subject="Parent")],
+        [parsed("request@example.test", subject="Access"), late, parsed("reply_to@example.test", subject="Parent")],
         channel=channel,
     )
     messaging_models._ingest([late], channel=channel)
     messaging_models._ingest([parsed("request@example.test", subject="Access")], channel=other)
     messaging_models._ingest(
-        [parsed("answer@example.test", subject="Elsewhere", in_reply_to="parent@example.test")], channel=other,
+        [parsed("answer@example.test", subject="Elsewhere", in_reply_to="reply_to@example.test")],
+        channel=other,
     )
     messages = messaging_models.Message._base_manager
     request, copy = (messages.get(channel=source, external_id="request@example.test") for source in (channel, other))
@@ -3527,11 +3530,12 @@ def test_channel_purge_counts_every_recipient_row_its_writers_leave(db: None, se
         )
     request.thread.with_actor(channel.owner).merge(records=[copy.thread.public_id])
     request.with_actor(channel.owner).merge(records=[copy.public_id])
-    reply = messaging_models.Message.objects.compose(parent=request, text="Which team?", actor=channel.owner)
+    reply = messaging_models.Message.objects.compose(reply_to=request, text="Which team?", actor=channel.owner)
     recipients = messaging_models.Recipient._base_manager
-    assert messages.get(external_id="late@example.test").thread_id == messages.get(
-        external_id="parent@example.test"
-    ).thread_id
+    assert (
+        messages.get(external_id="late@example.test").thread_id
+        == messages.get(external_id="reply_to@example.test").thread_id
+    )
     assert messages.get(external_id="corrected@example.test").thread_id == second.pk
     assert recipients.filter(message=reply).count() == 1
     assert messages.get(pk=copy.pk).merged_into_id == request.pk

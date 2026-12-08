@@ -141,11 +141,11 @@ def reader_queryset(source: type[models.Model] | RebacQuerySet[Any], actor: Any)
     """
 
     # Test plugins load these declarations before Django's model registry is ready.
-    from angee.base.models.homed import HomedModelMixin
+    from angee.base.models.parent_access import ParentAccessMixin
 
     rows = source if isinstance(source, RebacQuerySet) else require_rebac_queryset(source)
     rows = (rows.with_actor(actor) if actor is not None else rows).with_action("read")
-    return rows.through_home() if issubclass(rows.model, HomedModelMixin) else rows
+    return rows.through_parent() if issubclass(rows.model, ParentAccessMixin) else rows
 
 
 def relation_read_queryset[M: models.Model](

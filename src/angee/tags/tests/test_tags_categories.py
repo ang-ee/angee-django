@@ -283,7 +283,7 @@ def test_a_record_merge_within_the_maximum_moves_the_tags(capped: SimpleNamespac
         Party.objects.get(pk=capped.party.pk).merge(records=[public_id_of(duplicate)])
     assert _held(capped.party) == {"Prospect", "Partner", "Loose"}
     with actor_context(capped.owner):
-        assert all(edge.root == capped.party for edge in TagAssignment.objects.for_record(capped.party))
+        assert all(edge.parent == capped.party for edge in TagAssignment.objects.for_record(capped.party))
 
 
 def test_a_merge_into_an_uncapped_category_moves_tags_across_categories(capped: SimpleNamespace) -> None:

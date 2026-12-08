@@ -709,7 +709,7 @@ def test_a_feed_s_own_selector_is_repaired_leaving_the_channel_s_selector_and_it
 
     feed = make_integration("feed-two-selectors", model=Feed, feed_backend_class="manual")
     store_column(Feed, feed.pk, "feed_backend_class", "retired")
-    # The channel's selector lives on the parent row (``inherits="messaging.Channel"``).
+    # The channel's selector lives on the reply_to row (``inherits="messaging.Channel"``).
     store_column(Feed._meta.get_field("backend_class").model, feed.pk, "backend_class", "retired_channel")
     with system_context(reason="test.impl.repair.feed"):
         row = Feed._base_manager.get(pk=feed.pk)

@@ -179,7 +179,7 @@ def test_editor_can_trash_a_live_page_but_cannot_restore_it(vault: Any) -> None:
 
 @pytest.mark.parametrize("grant_on", ["vault", "ancestor", "page"])
 @pytest.mark.parametrize("resource", ["page", "thread", "file", "activity"])
-def test_trash_and_restore_gate_page_and_homed_permissions(
+def test_trash_and_restore_gate_page_and_parent_permissions(
     drive: Any,
     activity_catalog: None,
     subtests: pytest.Subtests,

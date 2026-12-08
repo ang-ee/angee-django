@@ -36,20 +36,6 @@
       "is_held": false,
       "is_locally_written": true,
       "message_type": "EMAIL",
-      "parent": {
-       "id": "msg_request",
-       "message_type": "EMAIL",
-       "preview": "Please add me.",
-       "sender": {
-        "display_name": "parties.Handle hdl_1",
-        "id": "hdl_1",
-        "value": null
-       },
-       "thread": {
-        "id": "thr_support",
-        "modality": "EMAIL_THREAD"
-       }
-      },
       "parts": [
        {
         "cid": "",
@@ -61,7 +47,7 @@
         },
         "id": "prt_1",
         "name": "",
-        "parent": null,
+        "parent_part": null,
         "position": 0,
         "role": "TITLE",
         "type": "text/plain"
@@ -76,7 +62,7 @@
         },
         "id": "prt_2",
         "name": "",
-        "parent": null,
+        "parent_part": null,
         "position": 1,
         "role": "BODY",
         "type": "text/plain"
@@ -96,6 +82,20 @@
         "role": "TO"
        }
       ],
+      "reply_to": {
+       "id": "msg_request",
+       "message_type": "EMAIL",
+       "preview": "Please add me.",
+       "sender": {
+        "display_name": "parties.Handle hdl_1",
+        "id": "hdl_1",
+        "value": null
+       },
+       "thread": {
+        "id": "thr_support",
+        "modality": "EMAIL_THREAD"
+       }
+      },
       "revision": 7,
       "scheduled_at": null,
       "sender": {
@@ -136,20 +136,6 @@
       "is_held": false,
       "is_locally_written": true,
       "message_type": "EMAIL",
-      "parent": {
-       "id": "msg_request",
-       "message_type": "EMAIL",
-       "preview": "Please add me.",
-       "sender": {
-        "display_name": "parties.Handle hdl_1",
-        "id": "hdl_1",
-        "value": null
-       },
-       "thread": {
-        "id": "thr_support",
-        "modality": "EMAIL_THREAD"
-       }
-      },
       "parts": [
        {
         "cid": "",
@@ -161,7 +147,7 @@
         },
         "id": "prt_3",
         "name": "",
-        "parent": null,
+        "parent_part": null,
         "position": 0,
         "role": "TITLE",
         "type": "text/plain"
@@ -176,7 +162,7 @@
         },
         "id": "prt_4",
         "name": "",
-        "parent": null,
+        "parent_part": null,
         "position": 1,
         "role": "BODY",
         "type": "text/plain"
@@ -196,6 +182,20 @@
         "role": "TO"
        }
       ],
+      "reply_to": {
+       "id": "msg_request",
+       "message_type": "EMAIL",
+       "preview": "Please add me.",
+       "sender": {
+        "display_name": "parties.Handle hdl_1",
+        "id": "hdl_1",
+        "value": null
+       },
+       "thread": {
+        "id": "thr_support",
+        "modality": "EMAIL_THREAD"
+       }
+      },
       "revision": 5,
       "scheduled_at": null,
       "sender": {
@@ -240,20 +240,6 @@
       "is_held": false,
       "is_locally_written": true,
       "message_type": "EMAIL",
-      "parent": {
-       "id": "msg_request",
-       "message_type": "EMAIL",
-       "preview": "Please add me.",
-       "sender": {
-        "display_name": "Requester",
-        "id": "hdl_1",
-        "value": "requester@example.test"
-       },
-       "thread": {
-        "id": "thr_support",
-        "modality": "EMAIL_THREAD"
-       }
-      },
       "parts": [
        {
         "cid": "",
@@ -265,7 +251,7 @@
         },
         "id": "prt_1",
         "name": "",
-        "parent": null,
+        "parent_part": null,
         "position": 0,
         "role": "TITLE",
         "type": "text/plain"
@@ -280,7 +266,7 @@
         },
         "id": "prt_2",
         "name": "",
-        "parent": null,
+        "parent_part": null,
         "position": 1,
         "role": "BODY",
         "type": "text/plain"
@@ -303,6 +289,20 @@
         "role": "TO"
        }
       ],
+      "reply_to": {
+       "id": "msg_request",
+       "message_type": "EMAIL",
+       "preview": "Please add me.",
+       "sender": {
+        "display_name": "Requester",
+        "id": "hdl_1",
+        "value": "requester@example.test"
+       },
+       "thread": {
+        "id": "thr_support",
+        "modality": "EMAIL_THREAD"
+       }
+      },
       "revision": 7,
       "scheduled_at": null,
       "sender": {
@@ -346,20 +346,6 @@
       "is_held": false,
       "is_locally_written": true,
       "message_type": "EMAIL",
-      "parent": {
-       "id": "msg_request",
-       "message_type": "EMAIL",
-       "preview": "Please add me.",
-       "sender": {
-        "display_name": "Requester",
-        "id": "hdl_1",
-        "value": "requester@example.test"
-       },
-       "thread": {
-        "id": "thr_support",
-        "modality": "EMAIL_THREAD"
-       }
-      },
       "parts": [
        {
         "cid": "",
@@ -371,7 +357,7 @@
         },
         "id": "prt_3",
         "name": "",
-        "parent": null,
+        "parent_part": null,
         "position": 0,
         "role": "TITLE",
         "type": "text/plain"
@@ -386,7 +372,7 @@
         },
         "id": "prt_4",
         "name": "",
-        "parent": null,
+        "parent_part": null,
         "position": 1,
         "role": "BODY",
         "type": "text/plain"
@@ -409,6 +395,20 @@
         "role": "TO"
        }
       ],
+      "reply_to": {
+       "id": "msg_request",
+       "message_type": "EMAIL",
+       "preview": "Please add me.",
+       "sender": {
+        "display_name": "Requester",
+        "id": "hdl_1",
+        "value": "requester@example.test"
+       },
+       "thread": {
+        "id": "thr_support",
+        "modality": "EMAIL_THREAD"
+       }
+      },
       "revision": 5,
       "scheduled_at": null,
       "sender": {
@@ -2899,7 +2899,8 @@
    },
    "recordEdges": [
     "integrate.RecordLink",
-    "knowledge.RecordBinding"
+    "knowledge.RecordBinding",
+    "storage.File"
    ],
    "recordRepresentation": "display_name",
    "recordSearchFields": [],
@@ -3471,7 +3472,7 @@
      "createOnly": false,
      "currencyField": null,
      "kind": "relation",
-     "name": "parent",
+     "name": "reply_to",
      "readable": true,
      "relationModelLabel": "messaging.Message",
      "relationObject": true,
@@ -5095,25 +5096,6 @@
       "sort": null,
       "values": []
      },
-     "parent": {
-      "filter": null,
-      "kind": "relation",
-      "nullable": true,
-      "relation": {
-       "identityPath": "parent.id",
-       "labelPath": "parent.title",
-       "model": "messaging.Message"
-      },
-      "row": {
-       "path": "parent.id",
-       "paths": [
-        "parent.id"
-       ]
-      },
-      "scalar": "ID",
-      "sort": null,
-      "values": []
-     },
      "parts": {
       "filter": null,
       "kind": "list",
@@ -5394,6 +5376,25 @@
        ]
       },
       "scalar": "String",
+      "sort": null,
+      "values": []
+     },
+     "reply_to": {
+      "filter": null,
+      "kind": "relation",
+      "nullable": true,
+      "relation": {
+       "identityPath": "reply_to.id",
+       "labelPath": "reply_to.title",
+       "model": "messaging.Message"
+      },
+      "row": {
+       "path": "reply_to.id",
+       "paths": [
+        "reply_to.id"
+       ]
+      },
+      "scalar": "ID",
       "sort": null,
       "values": []
      },
@@ -6022,7 +6023,6 @@
          "id": "msg_sales_request",
          "is_locally_written": false,
          "message_type": "EMAIL",
-         "parent": null,
          "parts": [
           {
            "cid": "",
@@ -6034,7 +6034,7 @@
            },
            "id": "prt_5",
            "name": "",
-           "parent": null,
+           "parent_part": null,
            "position": 0,
            "role": "TITLE",
            "type": "text/plain"
@@ -6049,7 +6049,7 @@
            },
            "id": "prt_6",
            "name": "",
-           "parent": null,
+           "parent_part": null,
            "position": 1,
            "role": "BODY",
            "type": "text/plain"
@@ -6057,6 +6057,7 @@
          ],
          "preview": "A quote, please.",
          "reaction_groups": [],
+         "reply_to": null,
          "scheduled_at": null,
          "sender": {
           "avatar": null,
@@ -6098,7 +6099,41 @@
          "id": "msg_synced",
          "is_locally_written": false,
          "message_type": "EMAIL",
-         "parent": {
+         "parts": [
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_4",
+            "text": "Access request"
+           },
+           "id": "prt_7",
+           "name": "",
+           "parent_part": null,
+           "position": 0,
+           "role": "TITLE",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_6",
+            "text": "Sent from the desk's own mail client."
+           },
+           "id": "prt_8",
+           "name": "",
+           "parent_part": null,
+           "position": 1,
+           "role": "BODY",
+           "type": "text/plain"
+          }
+         ],
+         "preview": "Sent from the desk's own mail client.",
+         "reaction_groups": [],
+         "reply_to": {
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
@@ -6116,40 +6151,6 @@
            "modality": "EMAIL_THREAD"
           }
          },
-         "parts": [
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_4",
-            "text": "Access request"
-           },
-           "id": "prt_7",
-           "name": "",
-           "parent": null,
-           "position": 0,
-           "role": "TITLE",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_6",
-            "text": "Sent from the desk's own mail client."
-           },
-           "id": "prt_8",
-           "name": "",
-           "parent": null,
-           "position": 1,
-           "role": "BODY",
-           "type": "text/plain"
-          }
-         ],
-         "preview": "Sent from the desk's own mail client.",
-         "reaction_groups": [],
          "scheduled_at": null,
          "sender": {
           "avatar": null,
@@ -6175,7 +6176,41 @@
          "id": "msg_sent",
          "is_locally_written": true,
          "message_type": "EMAIL",
-         "parent": {
+         "parts": [
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_1",
+            "text": "Re: Access request"
+           },
+           "id": "prt_9",
+           "name": "",
+           "parent_part": null,
+           "position": 0,
+           "role": "TITLE",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_7",
+            "text": "Done: you are in."
+           },
+           "id": "prt_10",
+           "name": "",
+           "parent_part": null,
+           "position": 1,
+           "role": "BODY",
+           "type": "text/plain"
+          }
+         ],
+         "preview": "Done: you are in.",
+         "reaction_groups": [],
+         "reply_to": {
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
@@ -6193,40 +6228,6 @@
            "modality": "EMAIL_THREAD"
           }
          },
-         "parts": [
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_1",
-            "text": "Re: Access request"
-           },
-           "id": "prt_9",
-           "name": "",
-           "parent": null,
-           "position": 0,
-           "role": "TITLE",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_7",
-            "text": "Done: you are in."
-           },
-           "id": "prt_10",
-           "name": "",
-           "parent": null,
-           "position": 1,
-           "role": "BODY",
-           "type": "text/plain"
-          }
-         ],
-         "preview": "Done: you are in.",
-         "reaction_groups": [],
          "scheduled_at": null,
          "sender": {
           "avatar": null,
@@ -6252,7 +6253,41 @@
          "id": "msg_scheduled",
          "is_locally_written": true,
          "message_type": "EMAIL",
-         "parent": {
+         "parts": [
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_1",
+            "text": "Re: Access request"
+           },
+           "id": "prt_11",
+           "name": "",
+           "parent_part": null,
+           "position": 0,
+           "role": "TITLE",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_8",
+            "text": "Reminder."
+           },
+           "id": "prt_12",
+           "name": "",
+           "parent_part": null,
+           "position": 1,
+           "role": "BODY",
+           "type": "text/plain"
+          }
+         ],
+         "preview": "Reminder.",
+         "reaction_groups": [],
+         "reply_to": {
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
@@ -6270,40 +6305,6 @@
            "modality": "EMAIL_THREAD"
           }
          },
-         "parts": [
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_1",
-            "text": "Re: Access request"
-           },
-           "id": "prt_11",
-           "name": "",
-           "parent": null,
-           "position": 0,
-           "role": "TITLE",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_8",
-            "text": "Reminder."
-           },
-           "id": "prt_12",
-           "name": "",
-           "parent": null,
-           "position": 1,
-           "role": "BODY",
-           "type": "text/plain"
-          }
-         ],
-         "preview": "Reminder.",
-         "reaction_groups": [],
          "scheduled_at": "2026-11-24T09:15:00+00:00",
          "sender": {
           "avatar": null,
@@ -6329,7 +6330,41 @@
          "id": "msg_uncertain",
          "is_locally_written": true,
          "message_type": "EMAIL",
-         "parent": {
+         "parts": [
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_1",
+            "text": "Re: Access request"
+           },
+           "id": "prt_3",
+           "name": "",
+           "parent_part": null,
+           "position": 0,
+           "role": "TITLE",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_3",
+            "text": "One more thing."
+           },
+           "id": "prt_4",
+           "name": "",
+           "parent_part": null,
+           "position": 1,
+           "role": "BODY",
+           "type": "text/plain"
+          }
+         ],
+         "preview": "One more thing.",
+         "reaction_groups": [],
+         "reply_to": {
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
@@ -6347,40 +6382,6 @@
            "modality": "EMAIL_THREAD"
           }
          },
-         "parts": [
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_1",
-            "text": "Re: Access request"
-           },
-           "id": "prt_3",
-           "name": "",
-           "parent": null,
-           "position": 0,
-           "role": "TITLE",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_3",
-            "text": "One more thing."
-           },
-           "id": "prt_4",
-           "name": "",
-           "parent": null,
-           "position": 1,
-           "role": "BODY",
-           "type": "text/plain"
-          }
-         ],
-         "preview": "One more thing.",
-         "reaction_groups": [],
          "scheduled_at": null,
          "sender": {
           "avatar": null,
@@ -6406,7 +6407,41 @@
          "id": "msg_retrying",
          "is_locally_written": true,
          "message_type": "EMAIL",
-         "parent": {
+         "parts": [
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_1",
+            "text": "Re: Access request"
+           },
+           "id": "prt_13",
+           "name": "",
+           "parent_part": null,
+           "position": 0,
+           "role": "TITLE",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_9",
+            "text": "Checking with the team."
+           },
+           "id": "prt_14",
+           "name": "",
+           "parent_part": null,
+           "position": 1,
+           "role": "BODY",
+           "type": "text/plain"
+          }
+         ],
+         "preview": "Checking with the team.",
+         "reaction_groups": [],
+         "reply_to": {
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
@@ -6424,40 +6459,6 @@
            "modality": "EMAIL_THREAD"
           }
          },
-         "parts": [
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_1",
-            "text": "Re: Access request"
-           },
-           "id": "prt_13",
-           "name": "",
-           "parent": null,
-           "position": 0,
-           "role": "TITLE",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_9",
-            "text": "Checking with the team."
-           },
-           "id": "prt_14",
-           "name": "",
-           "parent": null,
-           "position": 1,
-           "role": "BODY",
-           "type": "text/plain"
-          }
-         ],
-         "preview": "Checking with the team.",
-         "reaction_groups": [],
          "scheduled_at": "2026-11-24T09:14:00+00:00",
          "sender": {
           "avatar": null,
@@ -6483,7 +6484,41 @@
          "id": "msg_failed",
          "is_locally_written": true,
          "message_type": "EMAIL",
-         "parent": {
+         "parts": [
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_1",
+            "text": "Re: Access request"
+           },
+           "id": "prt_1",
+           "name": "",
+           "parent_part": null,
+           "position": 0,
+           "role": "TITLE",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_2",
+            "text": "Your access is ready."
+           },
+           "id": "prt_2",
+           "name": "",
+           "parent_part": null,
+           "position": 1,
+           "role": "BODY",
+           "type": "text/plain"
+          }
+         ],
+         "preview": "Your access is ready.",
+         "reaction_groups": [],
+         "reply_to": {
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
@@ -6501,40 +6536,6 @@
            "modality": "EMAIL_THREAD"
           }
          },
-         "parts": [
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_1",
-            "text": "Re: Access request"
-           },
-           "id": "prt_1",
-           "name": "",
-           "parent": null,
-           "position": 0,
-           "role": "TITLE",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_2",
-            "text": "Your access is ready."
-           },
-           "id": "prt_2",
-           "name": "",
-           "parent": null,
-           "position": 1,
-           "role": "BODY",
-           "type": "text/plain"
-          }
-         ],
-         "preview": "Your access is ready.",
-         "reaction_groups": [],
          "scheduled_at": null,
          "sender": {
           "avatar": null,
@@ -6560,7 +6561,41 @@
          "id": "msg_queued",
          "is_locally_written": true,
          "message_type": "EMAIL",
-         "parent": {
+         "parts": [
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_1",
+            "text": "Re: Access request"
+           },
+           "id": "prt_15",
+           "name": "",
+           "parent_part": null,
+           "position": 0,
+           "role": "TITLE",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_10",
+            "text": "We are on it."
+           },
+           "id": "prt_16",
+           "name": "",
+           "parent_part": null,
+           "position": 1,
+           "role": "BODY",
+           "type": "text/plain"
+          }
+         ],
+         "preview": "We are on it.",
+         "reaction_groups": [],
+         "reply_to": {
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
@@ -6578,40 +6613,6 @@
            "modality": "EMAIL_THREAD"
           }
          },
-         "parts": [
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_1",
-            "text": "Re: Access request"
-           },
-           "id": "prt_15",
-           "name": "",
-           "parent": null,
-           "position": 0,
-           "role": "TITLE",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_10",
-            "text": "We are on it."
-           },
-           "id": "prt_16",
-           "name": "",
-           "parent": null,
-           "position": 1,
-           "role": "BODY",
-           "type": "text/plain"
-          }
-         ],
-         "preview": "We are on it.",
-         "reaction_groups": [],
          "scheduled_at": null,
          "sender": {
           "avatar": null,
@@ -6637,7 +6638,56 @@
          "id": "msg_crowded",
          "is_locally_written": false,
          "message_type": "EMAIL",
-         "parent": {
+         "parts": [
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_4",
+            "text": "Access request"
+           },
+           "id": "prt_17",
+           "name": "",
+           "parent_part": null,
+           "position": 0,
+           "role": "TITLE",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_11",
+            "text": "member0@example.test, member1@example.test, member2@example.test, member3@example.test, member4@example.test, member5@example.test, member6@example.test, member7@example.test, member8@example.test, member9@example.test, member10@example.test, member11@example.test, member12@example.test, member13@example.test, member14@example.test, member15@example.test, member16@example.test, member17@example.test, member18@example.test, member19@example.test, member20@example.test, member21@example.test, member22@example.test, member23@example.test, member24@example.test, member25@example.test, member26@example.test, member27@example.test, member28@example.test, member29@example.test, member30@example.test, member31@example.test, member32@example.test, member33@example.test, member34@example.test, member35@example.test, member36@example.test, member37@example.test, member38@example.test, member39@example.test, member40@example.test, member41@example.test, member42@example.test, member43@example.test, member44@example.test, member45@example.test, member46@example.test, member47@example.test, member48@example.test, member49@example.test, member50@example.test"
+           },
+           "id": "prt_18",
+           "name": "reply-to",
+           "parent_part": null,
+           "position": 1,
+           "role": "HEADER",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_12",
+            "text": "Copying the whole team."
+           },
+           "id": "prt_19",
+           "name": "",
+           "parent_part": null,
+           "position": 2,
+           "role": "BODY",
+           "type": "text/plain"
+          }
+         ],
+         "preview": "Copying the whole team.",
+         "reaction_groups": [],
+         "reply_to": {
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
@@ -6655,55 +6705,6 @@
            "modality": "EMAIL_THREAD"
           }
          },
-         "parts": [
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_4",
-            "text": "Access request"
-           },
-           "id": "prt_17",
-           "name": "",
-           "parent": null,
-           "position": 0,
-           "role": "TITLE",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_11",
-            "text": "member0@example.test, member1@example.test, member2@example.test, member3@example.test, member4@example.test, member5@example.test, member6@example.test, member7@example.test, member8@example.test, member9@example.test, member10@example.test, member11@example.test, member12@example.test, member13@example.test, member14@example.test, member15@example.test, member16@example.test, member17@example.test, member18@example.test, member19@example.test, member20@example.test, member21@example.test, member22@example.test, member23@example.test, member24@example.test, member25@example.test, member26@example.test, member27@example.test, member28@example.test, member29@example.test, member30@example.test, member31@example.test, member32@example.test, member33@example.test, member34@example.test, member35@example.test, member36@example.test, member37@example.test, member38@example.test, member39@example.test, member40@example.test, member41@example.test, member42@example.test, member43@example.test, member44@example.test, member45@example.test, member46@example.test, member47@example.test, member48@example.test, member49@example.test, member50@example.test"
-           },
-           "id": "prt_18",
-           "name": "reply-to",
-           "parent": null,
-           "position": 1,
-           "role": "HEADER",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_12",
-            "text": "Copying the whole team."
-           },
-           "id": "prt_19",
-           "name": "",
-           "parent": null,
-           "position": 2,
-           "role": "BODY",
-           "type": "text/plain"
-          }
-         ],
-         "preview": "Copying the whole team.",
-         "reaction_groups": [],
          "scheduled_at": null,
          "sender": {
           "avatar": null,
@@ -6729,7 +6730,56 @@
          "id": "msg_unaddressed",
          "is_locally_written": false,
          "message_type": "EMAIL",
-         "parent": {
+         "parts": [
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_4",
+            "text": "Access request"
+           },
+           "id": "prt_20",
+           "name": "",
+           "parent_part": null,
+           "position": 0,
+           "role": "TITLE",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_13",
+            "text": "undisclosed-recipients:;"
+           },
+           "id": "prt_21",
+           "name": "reply-to",
+           "parent_part": null,
+           "position": 1,
+           "role": "HEADER",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_14",
+            "text": "Who can see this?"
+           },
+           "id": "prt_22",
+           "name": "",
+           "parent_part": null,
+           "position": 2,
+           "role": "BODY",
+           "type": "text/plain"
+          }
+         ],
+         "preview": "Who can see this?",
+         "reaction_groups": [],
+         "reply_to": {
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
@@ -6747,55 +6797,6 @@
            "modality": "EMAIL_THREAD"
           }
          },
-         "parts": [
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_4",
-            "text": "Access request"
-           },
-           "id": "prt_20",
-           "name": "",
-           "parent": null,
-           "position": 0,
-           "role": "TITLE",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_13",
-            "text": "undisclosed-recipients:;"
-           },
-           "id": "prt_21",
-           "name": "reply-to",
-           "parent": null,
-           "position": 1,
-           "role": "HEADER",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_14",
-            "text": "Who can see this?"
-           },
-           "id": "prt_22",
-           "name": "",
-           "parent": null,
-           "position": 2,
-           "role": "BODY",
-           "type": "text/plain"
-          }
-         ],
-         "preview": "Who can see this?",
-         "reaction_groups": [],
          "scheduled_at": null,
          "sender": {
           "avatar": null,
@@ -6821,7 +6822,6 @@
          "id": "msg_request",
          "is_locally_written": false,
          "message_type": "EMAIL",
-         "parent": null,
          "parts": [
           {
            "cid": "",
@@ -6833,7 +6833,7 @@
            },
            "id": "prt_23",
            "name": "",
-           "parent": null,
+           "parent_part": null,
            "position": 0,
            "role": "TITLE",
            "type": "text/plain"
@@ -6848,7 +6848,7 @@
            },
            "id": "prt_24",
            "name": "",
-           "parent": null,
+           "parent_part": null,
            "position": 1,
            "role": "BODY",
            "type": "text/plain"
@@ -6856,6 +6856,7 @@
          ],
          "preview": "Please add me.",
          "reaction_groups": [],
+         "reply_to": null,
          "scheduled_at": null,
          "sender": {
           "avatar": null,
@@ -6924,7 +6925,41 @@
          "id": "msg_synced",
          "is_locally_written": false,
          "message_type": "EMAIL",
-         "parent": {
+         "parts": [
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_4",
+            "text": "Access request"
+           },
+           "id": "prt_7",
+           "name": "",
+           "parent_part": null,
+           "position": 0,
+           "role": "TITLE",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_6",
+            "text": "Sent from the desk's own mail client."
+           },
+           "id": "prt_8",
+           "name": "",
+           "parent_part": null,
+           "position": 1,
+           "role": "BODY",
+           "type": "text/plain"
+          }
+         ],
+         "preview": "Sent from the desk's own mail client.",
+         "reaction_groups": [],
+         "reply_to": {
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
@@ -6942,40 +6977,6 @@
            "modality": "EMAIL_THREAD"
           }
          },
-         "parts": [
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_4",
-            "text": "Access request"
-           },
-           "id": "prt_7",
-           "name": "",
-           "parent": null,
-           "position": 0,
-           "role": "TITLE",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_6",
-            "text": "Sent from the desk's own mail client."
-           },
-           "id": "prt_8",
-           "name": "",
-           "parent": null,
-           "position": 1,
-           "role": "BODY",
-           "type": "text/plain"
-          }
-         ],
-         "preview": "Sent from the desk's own mail client.",
-         "reaction_groups": [],
          "scheduled_at": null,
          "sender": {
           "avatar": null,
@@ -7001,7 +7002,41 @@
          "id": "msg_sent",
          "is_locally_written": true,
          "message_type": "EMAIL",
-         "parent": {
+         "parts": [
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_1",
+            "text": "Re: Access request"
+           },
+           "id": "prt_9",
+           "name": "",
+           "parent_part": null,
+           "position": 0,
+           "role": "TITLE",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_7",
+            "text": "Done: you are in."
+           },
+           "id": "prt_10",
+           "name": "",
+           "parent_part": null,
+           "position": 1,
+           "role": "BODY",
+           "type": "text/plain"
+          }
+         ],
+         "preview": "Done: you are in.",
+         "reaction_groups": [],
+         "reply_to": {
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
@@ -7019,40 +7054,6 @@
            "modality": "EMAIL_THREAD"
           }
          },
-         "parts": [
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_1",
-            "text": "Re: Access request"
-           },
-           "id": "prt_9",
-           "name": "",
-           "parent": null,
-           "position": 0,
-           "role": "TITLE",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_7",
-            "text": "Done: you are in."
-           },
-           "id": "prt_10",
-           "name": "",
-           "parent": null,
-           "position": 1,
-           "role": "BODY",
-           "type": "text/plain"
-          }
-         ],
-         "preview": "Done: you are in.",
-         "reaction_groups": [],
          "scheduled_at": null,
          "sender": {
           "avatar": null,
@@ -7078,7 +7079,41 @@
          "id": "msg_scheduled",
          "is_locally_written": true,
          "message_type": "EMAIL",
-         "parent": {
+         "parts": [
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_1",
+            "text": "Re: Access request"
+           },
+           "id": "prt_11",
+           "name": "",
+           "parent_part": null,
+           "position": 0,
+           "role": "TITLE",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_8",
+            "text": "Reminder."
+           },
+           "id": "prt_12",
+           "name": "",
+           "parent_part": null,
+           "position": 1,
+           "role": "BODY",
+           "type": "text/plain"
+          }
+         ],
+         "preview": "Reminder.",
+         "reaction_groups": [],
+         "reply_to": {
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
@@ -7096,40 +7131,6 @@
            "modality": "EMAIL_THREAD"
           }
          },
-         "parts": [
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_1",
-            "text": "Re: Access request"
-           },
-           "id": "prt_11",
-           "name": "",
-           "parent": null,
-           "position": 0,
-           "role": "TITLE",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_8",
-            "text": "Reminder."
-           },
-           "id": "prt_12",
-           "name": "",
-           "parent": null,
-           "position": 1,
-           "role": "BODY",
-           "type": "text/plain"
-          }
-         ],
-         "preview": "Reminder.",
-         "reaction_groups": [],
          "scheduled_at": "2026-11-24T09:15:00+00:00",
          "sender": {
           "avatar": null,
@@ -7155,7 +7156,41 @@
          "id": "msg_uncertain",
          "is_locally_written": true,
          "message_type": "EMAIL",
-         "parent": {
+         "parts": [
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_1",
+            "text": "Re: Access request"
+           },
+           "id": "prt_3",
+           "name": "",
+           "parent_part": null,
+           "position": 0,
+           "role": "TITLE",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_3",
+            "text": "One more thing."
+           },
+           "id": "prt_4",
+           "name": "",
+           "parent_part": null,
+           "position": 1,
+           "role": "BODY",
+           "type": "text/plain"
+          }
+         ],
+         "preview": "One more thing.",
+         "reaction_groups": [],
+         "reply_to": {
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
@@ -7173,40 +7208,6 @@
            "modality": "EMAIL_THREAD"
           }
          },
-         "parts": [
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_1",
-            "text": "Re: Access request"
-           },
-           "id": "prt_3",
-           "name": "",
-           "parent": null,
-           "position": 0,
-           "role": "TITLE",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_3",
-            "text": "One more thing."
-           },
-           "id": "prt_4",
-           "name": "",
-           "parent": null,
-           "position": 1,
-           "role": "BODY",
-           "type": "text/plain"
-          }
-         ],
-         "preview": "One more thing.",
-         "reaction_groups": [],
          "scheduled_at": null,
          "sender": {
           "avatar": null,
@@ -7232,7 +7233,41 @@
          "id": "msg_retrying",
          "is_locally_written": true,
          "message_type": "EMAIL",
-         "parent": {
+         "parts": [
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_1",
+            "text": "Re: Access request"
+           },
+           "id": "prt_13",
+           "name": "",
+           "parent_part": null,
+           "position": 0,
+           "role": "TITLE",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_9",
+            "text": "Checking with the team."
+           },
+           "id": "prt_14",
+           "name": "",
+           "parent_part": null,
+           "position": 1,
+           "role": "BODY",
+           "type": "text/plain"
+          }
+         ],
+         "preview": "Checking with the team.",
+         "reaction_groups": [],
+         "reply_to": {
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
@@ -7250,40 +7285,6 @@
            "modality": "EMAIL_THREAD"
           }
          },
-         "parts": [
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_1",
-            "text": "Re: Access request"
-           },
-           "id": "prt_13",
-           "name": "",
-           "parent": null,
-           "position": 0,
-           "role": "TITLE",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_9",
-            "text": "Checking with the team."
-           },
-           "id": "prt_14",
-           "name": "",
-           "parent": null,
-           "position": 1,
-           "role": "BODY",
-           "type": "text/plain"
-          }
-         ],
-         "preview": "Checking with the team.",
-         "reaction_groups": [],
          "scheduled_at": "2026-11-24T09:14:00+00:00",
          "sender": {
           "avatar": null,
@@ -7309,7 +7310,41 @@
          "id": "msg_failed",
          "is_locally_written": true,
          "message_type": "EMAIL",
-         "parent": {
+         "parts": [
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_1",
+            "text": "Re: Access request"
+           },
+           "id": "prt_1",
+           "name": "",
+           "parent_part": null,
+           "position": 0,
+           "role": "TITLE",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_2",
+            "text": "Your access is ready."
+           },
+           "id": "prt_2",
+           "name": "",
+           "parent_part": null,
+           "position": 1,
+           "role": "BODY",
+           "type": "text/plain"
+          }
+         ],
+         "preview": "Your access is ready.",
+         "reaction_groups": [],
+         "reply_to": {
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
@@ -7327,40 +7362,6 @@
            "modality": "EMAIL_THREAD"
           }
          },
-         "parts": [
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_1",
-            "text": "Re: Access request"
-           },
-           "id": "prt_1",
-           "name": "",
-           "parent": null,
-           "position": 0,
-           "role": "TITLE",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_2",
-            "text": "Your access is ready."
-           },
-           "id": "prt_2",
-           "name": "",
-           "parent": null,
-           "position": 1,
-           "role": "BODY",
-           "type": "text/plain"
-          }
-         ],
-         "preview": "Your access is ready.",
-         "reaction_groups": [],
          "scheduled_at": null,
          "sender": {
           "avatar": null,
@@ -7386,7 +7387,41 @@
          "id": "msg_queued",
          "is_locally_written": true,
          "message_type": "EMAIL",
-         "parent": {
+         "parts": [
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_1",
+            "text": "Re: Access request"
+           },
+           "id": "prt_15",
+           "name": "",
+           "parent_part": null,
+           "position": 0,
+           "role": "TITLE",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_10",
+            "text": "We are on it."
+           },
+           "id": "prt_16",
+           "name": "",
+           "parent_part": null,
+           "position": 1,
+           "role": "BODY",
+           "type": "text/plain"
+          }
+         ],
+         "preview": "We are on it.",
+         "reaction_groups": [],
+         "reply_to": {
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
@@ -7404,40 +7439,6 @@
            "modality": "EMAIL_THREAD"
           }
          },
-         "parts": [
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_1",
-            "text": "Re: Access request"
-           },
-           "id": "prt_15",
-           "name": "",
-           "parent": null,
-           "position": 0,
-           "role": "TITLE",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_10",
-            "text": "We are on it."
-           },
-           "id": "prt_16",
-           "name": "",
-           "parent": null,
-           "position": 1,
-           "role": "BODY",
-           "type": "text/plain"
-          }
-         ],
-         "preview": "We are on it.",
-         "reaction_groups": [],
          "scheduled_at": null,
          "sender": {
           "avatar": null,
@@ -7463,7 +7464,56 @@
          "id": "msg_crowded",
          "is_locally_written": false,
          "message_type": "EMAIL",
-         "parent": {
+         "parts": [
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_4",
+            "text": "Access request"
+           },
+           "id": "prt_17",
+           "name": "",
+           "parent_part": null,
+           "position": 0,
+           "role": "TITLE",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_11",
+            "text": "member0@example.test, member1@example.test, member2@example.test, member3@example.test, member4@example.test, member5@example.test, member6@example.test, member7@example.test, member8@example.test, member9@example.test, member10@example.test, member11@example.test, member12@example.test, member13@example.test, member14@example.test, member15@example.test, member16@example.test, member17@example.test, member18@example.test, member19@example.test, member20@example.test, member21@example.test, member22@example.test, member23@example.test, member24@example.test, member25@example.test, member26@example.test, member27@example.test, member28@example.test, member29@example.test, member30@example.test, member31@example.test, member32@example.test, member33@example.test, member34@example.test, member35@example.test, member36@example.test, member37@example.test, member38@example.test, member39@example.test, member40@example.test, member41@example.test, member42@example.test, member43@example.test, member44@example.test, member45@example.test, member46@example.test, member47@example.test, member48@example.test, member49@example.test, member50@example.test"
+           },
+           "id": "prt_18",
+           "name": "reply-to",
+           "parent_part": null,
+           "position": 1,
+           "role": "HEADER",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_12",
+            "text": "Copying the whole team."
+           },
+           "id": "prt_19",
+           "name": "",
+           "parent_part": null,
+           "position": 2,
+           "role": "BODY",
+           "type": "text/plain"
+          }
+         ],
+         "preview": "Copying the whole team.",
+         "reaction_groups": [],
+         "reply_to": {
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
@@ -7481,55 +7531,6 @@
            "modality": "EMAIL_THREAD"
           }
          },
-         "parts": [
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_4",
-            "text": "Access request"
-           },
-           "id": "prt_17",
-           "name": "",
-           "parent": null,
-           "position": 0,
-           "role": "TITLE",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_11",
-            "text": "member0@example.test, member1@example.test, member2@example.test, member3@example.test, member4@example.test, member5@example.test, member6@example.test, member7@example.test, member8@example.test, member9@example.test, member10@example.test, member11@example.test, member12@example.test, member13@example.test, member14@example.test, member15@example.test, member16@example.test, member17@example.test, member18@example.test, member19@example.test, member20@example.test, member21@example.test, member22@example.test, member23@example.test, member24@example.test, member25@example.test, member26@example.test, member27@example.test, member28@example.test, member29@example.test, member30@example.test, member31@example.test, member32@example.test, member33@example.test, member34@example.test, member35@example.test, member36@example.test, member37@example.test, member38@example.test, member39@example.test, member40@example.test, member41@example.test, member42@example.test, member43@example.test, member44@example.test, member45@example.test, member46@example.test, member47@example.test, member48@example.test, member49@example.test, member50@example.test"
-           },
-           "id": "prt_18",
-           "name": "reply-to",
-           "parent": null,
-           "position": 1,
-           "role": "HEADER",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_12",
-            "text": "Copying the whole team."
-           },
-           "id": "prt_19",
-           "name": "",
-           "parent": null,
-           "position": 2,
-           "role": "BODY",
-           "type": "text/plain"
-          }
-         ],
-         "preview": "Copying the whole team.",
-         "reaction_groups": [],
          "scheduled_at": null,
          "sender": {
           "avatar": null,
@@ -7555,7 +7556,56 @@
          "id": "msg_unaddressed",
          "is_locally_written": false,
          "message_type": "EMAIL",
-         "parent": {
+         "parts": [
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_4",
+            "text": "Access request"
+           },
+           "id": "prt_20",
+           "name": "",
+           "parent_part": null,
+           "position": 0,
+           "role": "TITLE",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_13",
+            "text": "undisclosed-recipients:;"
+           },
+           "id": "prt_21",
+           "name": "reply-to",
+           "parent_part": null,
+           "position": 1,
+           "role": "HEADER",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_14",
+            "text": "Who can see this?"
+           },
+           "id": "prt_22",
+           "name": "",
+           "parent_part": null,
+           "position": 2,
+           "role": "BODY",
+           "type": "text/plain"
+          }
+         ],
+         "preview": "Who can see this?",
+         "reaction_groups": [],
+         "reply_to": {
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
@@ -7573,55 +7623,6 @@
            "modality": "EMAIL_THREAD"
           }
          },
-         "parts": [
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_4",
-            "text": "Access request"
-           },
-           "id": "prt_20",
-           "name": "",
-           "parent": null,
-           "position": 0,
-           "role": "TITLE",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_13",
-            "text": "undisclosed-recipients:;"
-           },
-           "id": "prt_21",
-           "name": "reply-to",
-           "parent": null,
-           "position": 1,
-           "role": "HEADER",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_14",
-            "text": "Who can see this?"
-           },
-           "id": "prt_22",
-           "name": "",
-           "parent": null,
-           "position": 2,
-           "role": "BODY",
-           "type": "text/plain"
-          }
-         ],
-         "preview": "Who can see this?",
-         "reaction_groups": [],
          "scheduled_at": null,
          "sender": {
           "avatar": null,
@@ -7647,7 +7648,6 @@
          "id": "msg_request",
          "is_locally_written": false,
          "message_type": "EMAIL",
-         "parent": null,
          "parts": [
           {
            "cid": "",
@@ -7659,7 +7659,7 @@
            },
            "id": "prt_23",
            "name": "",
-           "parent": null,
+           "parent_part": null,
            "position": 0,
            "role": "TITLE",
            "type": "text/plain"
@@ -7674,7 +7674,7 @@
            },
            "id": "prt_24",
            "name": "",
-           "parent": null,
+           "parent_part": null,
            "position": 1,
            "role": "BODY",
            "type": "text/plain"
@@ -7682,6 +7682,7 @@
          ],
          "preview": "Please add me.",
          "reaction_groups": [],
+         "reply_to": null,
          "scheduled_at": null,
          "sender": {
           "avatar": null,
@@ -7755,7 +7756,41 @@
          "id": "msg_synced",
          "is_locally_written": false,
          "message_type": "EMAIL",
-         "parent": {
+         "parts": [
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_4",
+            "text": "Access request"
+           },
+           "id": "prt_7",
+           "name": "",
+           "parent_part": null,
+           "position": 0,
+           "role": "TITLE",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_6",
+            "text": "Sent from the desk's own mail client."
+           },
+           "id": "prt_8",
+           "name": "",
+           "parent_part": null,
+           "position": 1,
+           "role": "BODY",
+           "type": "text/plain"
+          }
+         ],
+         "preview": "Sent from the desk's own mail client.",
+         "reaction_groups": [],
+         "reply_to": {
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
@@ -7773,40 +7808,6 @@
            "modality": "EMAIL_THREAD"
           }
          },
-         "parts": [
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_4",
-            "text": "Access request"
-           },
-           "id": "prt_7",
-           "name": "",
-           "parent": null,
-           "position": 0,
-           "role": "TITLE",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_6",
-            "text": "Sent from the desk's own mail client."
-           },
-           "id": "prt_8",
-           "name": "",
-           "parent": null,
-           "position": 1,
-           "role": "BODY",
-           "type": "text/plain"
-          }
-         ],
-         "preview": "Sent from the desk's own mail client.",
-         "reaction_groups": [],
          "scheduled_at": null,
          "sender": {
           "avatar": null,
@@ -7832,7 +7833,41 @@
          "id": "msg_sent",
          "is_locally_written": true,
          "message_type": "EMAIL",
-         "parent": {
+         "parts": [
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_1",
+            "text": "Re: Access request"
+           },
+           "id": "prt_9",
+           "name": "",
+           "parent_part": null,
+           "position": 0,
+           "role": "TITLE",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_7",
+            "text": "Done: you are in."
+           },
+           "id": "prt_10",
+           "name": "",
+           "parent_part": null,
+           "position": 1,
+           "role": "BODY",
+           "type": "text/plain"
+          }
+         ],
+         "preview": "Done: you are in.",
+         "reaction_groups": [],
+         "reply_to": {
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
@@ -7850,40 +7885,6 @@
            "modality": "EMAIL_THREAD"
           }
          },
-         "parts": [
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_1",
-            "text": "Re: Access request"
-           },
-           "id": "prt_9",
-           "name": "",
-           "parent": null,
-           "position": 0,
-           "role": "TITLE",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_7",
-            "text": "Done: you are in."
-           },
-           "id": "prt_10",
-           "name": "",
-           "parent": null,
-           "position": 1,
-           "role": "BODY",
-           "type": "text/plain"
-          }
-         ],
-         "preview": "Done: you are in.",
-         "reaction_groups": [],
          "scheduled_at": null,
          "sender": {
           "avatar": null,
@@ -7909,7 +7910,41 @@
          "id": "msg_scheduled",
          "is_locally_written": true,
          "message_type": "EMAIL",
-         "parent": {
+         "parts": [
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_1",
+            "text": "Re: Access request"
+           },
+           "id": "prt_11",
+           "name": "",
+           "parent_part": null,
+           "position": 0,
+           "role": "TITLE",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_8",
+            "text": "Reminder."
+           },
+           "id": "prt_12",
+           "name": "",
+           "parent_part": null,
+           "position": 1,
+           "role": "BODY",
+           "type": "text/plain"
+          }
+         ],
+         "preview": "Reminder.",
+         "reaction_groups": [],
+         "reply_to": {
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
@@ -7927,40 +7962,6 @@
            "modality": "EMAIL_THREAD"
           }
          },
-         "parts": [
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_1",
-            "text": "Re: Access request"
-           },
-           "id": "prt_11",
-           "name": "",
-           "parent": null,
-           "position": 0,
-           "role": "TITLE",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_8",
-            "text": "Reminder."
-           },
-           "id": "prt_12",
-           "name": "",
-           "parent": null,
-           "position": 1,
-           "role": "BODY",
-           "type": "text/plain"
-          }
-         ],
-         "preview": "Reminder.",
-         "reaction_groups": [],
          "scheduled_at": "2026-11-24T09:15:00+00:00",
          "sender": {
           "avatar": null,
@@ -7986,7 +7987,41 @@
          "id": "msg_uncertain",
          "is_locally_written": true,
          "message_type": "EMAIL",
-         "parent": {
+         "parts": [
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_1",
+            "text": "Re: Access request"
+           },
+           "id": "prt_3",
+           "name": "",
+           "parent_part": null,
+           "position": 0,
+           "role": "TITLE",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_3",
+            "text": "One more thing."
+           },
+           "id": "prt_4",
+           "name": "",
+           "parent_part": null,
+           "position": 1,
+           "role": "BODY",
+           "type": "text/plain"
+          }
+         ],
+         "preview": "One more thing.",
+         "reaction_groups": [],
+         "reply_to": {
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
@@ -8004,40 +8039,6 @@
            "modality": "EMAIL_THREAD"
           }
          },
-         "parts": [
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_1",
-            "text": "Re: Access request"
-           },
-           "id": "prt_3",
-           "name": "",
-           "parent": null,
-           "position": 0,
-           "role": "TITLE",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_3",
-            "text": "One more thing."
-           },
-           "id": "prt_4",
-           "name": "",
-           "parent": null,
-           "position": 1,
-           "role": "BODY",
-           "type": "text/plain"
-          }
-         ],
-         "preview": "One more thing.",
-         "reaction_groups": [],
          "scheduled_at": null,
          "sender": {
           "avatar": null,
@@ -8063,7 +8064,41 @@
          "id": "msg_retrying",
          "is_locally_written": true,
          "message_type": "EMAIL",
-         "parent": {
+         "parts": [
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_1",
+            "text": "Re: Access request"
+           },
+           "id": "prt_13",
+           "name": "",
+           "parent_part": null,
+           "position": 0,
+           "role": "TITLE",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_9",
+            "text": "Checking with the team."
+           },
+           "id": "prt_14",
+           "name": "",
+           "parent_part": null,
+           "position": 1,
+           "role": "BODY",
+           "type": "text/plain"
+          }
+         ],
+         "preview": "Checking with the team.",
+         "reaction_groups": [],
+         "reply_to": {
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
@@ -8081,40 +8116,6 @@
            "modality": "EMAIL_THREAD"
           }
          },
-         "parts": [
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_1",
-            "text": "Re: Access request"
-           },
-           "id": "prt_13",
-           "name": "",
-           "parent": null,
-           "position": 0,
-           "role": "TITLE",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_9",
-            "text": "Checking with the team."
-           },
-           "id": "prt_14",
-           "name": "",
-           "parent": null,
-           "position": 1,
-           "role": "BODY",
-           "type": "text/plain"
-          }
-         ],
-         "preview": "Checking with the team.",
-         "reaction_groups": [],
          "scheduled_at": "2026-11-24T09:14:00+00:00",
          "sender": {
           "avatar": null,
@@ -8140,7 +8141,41 @@
          "id": "msg_failed",
          "is_locally_written": true,
          "message_type": "EMAIL",
-         "parent": {
+         "parts": [
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_1",
+            "text": "Re: Access request"
+           },
+           "id": "prt_1",
+           "name": "",
+           "parent_part": null,
+           "position": 0,
+           "role": "TITLE",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_2",
+            "text": "Your access is ready."
+           },
+           "id": "prt_2",
+           "name": "",
+           "parent_part": null,
+           "position": 1,
+           "role": "BODY",
+           "type": "text/plain"
+          }
+         ],
+         "preview": "Your access is ready.",
+         "reaction_groups": [],
+         "reply_to": {
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
@@ -8158,40 +8193,6 @@
            "modality": "EMAIL_THREAD"
           }
          },
-         "parts": [
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_1",
-            "text": "Re: Access request"
-           },
-           "id": "prt_1",
-           "name": "",
-           "parent": null,
-           "position": 0,
-           "role": "TITLE",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_2",
-            "text": "Your access is ready."
-           },
-           "id": "prt_2",
-           "name": "",
-           "parent": null,
-           "position": 1,
-           "role": "BODY",
-           "type": "text/plain"
-          }
-         ],
-         "preview": "Your access is ready.",
-         "reaction_groups": [],
          "scheduled_at": null,
          "sender": {
           "avatar": null,
@@ -8217,7 +8218,41 @@
          "id": "msg_queued",
          "is_locally_written": true,
          "message_type": "EMAIL",
-         "parent": {
+         "parts": [
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_1",
+            "text": "Re: Access request"
+           },
+           "id": "prt_15",
+           "name": "",
+           "parent_part": null,
+           "position": 0,
+           "role": "TITLE",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_10",
+            "text": "We are on it."
+           },
+           "id": "prt_16",
+           "name": "",
+           "parent_part": null,
+           "position": 1,
+           "role": "BODY",
+           "type": "text/plain"
+          }
+         ],
+         "preview": "We are on it.",
+         "reaction_groups": [],
+         "reply_to": {
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
@@ -8235,40 +8270,6 @@
            "modality": "EMAIL_THREAD"
           }
          },
-         "parts": [
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_1",
-            "text": "Re: Access request"
-           },
-           "id": "prt_15",
-           "name": "",
-           "parent": null,
-           "position": 0,
-           "role": "TITLE",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_10",
-            "text": "We are on it."
-           },
-           "id": "prt_16",
-           "name": "",
-           "parent": null,
-           "position": 1,
-           "role": "BODY",
-           "type": "text/plain"
-          }
-         ],
-         "preview": "We are on it.",
-         "reaction_groups": [],
          "scheduled_at": null,
          "sender": {
           "avatar": null,
@@ -8294,7 +8295,56 @@
          "id": "msg_crowded",
          "is_locally_written": false,
          "message_type": "EMAIL",
-         "parent": {
+         "parts": [
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_4",
+            "text": "Access request"
+           },
+           "id": "prt_17",
+           "name": "",
+           "parent_part": null,
+           "position": 0,
+           "role": "TITLE",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_11",
+            "text": "member0@example.test, member1@example.test, member2@example.test, member3@example.test, member4@example.test, member5@example.test, member6@example.test, member7@example.test, member8@example.test, member9@example.test, member10@example.test, member11@example.test, member12@example.test, member13@example.test, member14@example.test, member15@example.test, member16@example.test, member17@example.test, member18@example.test, member19@example.test, member20@example.test, member21@example.test, member22@example.test, member23@example.test, member24@example.test, member25@example.test, member26@example.test, member27@example.test, member28@example.test, member29@example.test, member30@example.test, member31@example.test, member32@example.test, member33@example.test, member34@example.test, member35@example.test, member36@example.test, member37@example.test, member38@example.test, member39@example.test, member40@example.test, member41@example.test, member42@example.test, member43@example.test, member44@example.test, member45@example.test, member46@example.test, member47@example.test, member48@example.test, member49@example.test, member50@example.test"
+           },
+           "id": "prt_18",
+           "name": "reply-to",
+           "parent_part": null,
+           "position": 1,
+           "role": "HEADER",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_12",
+            "text": "Copying the whole team."
+           },
+           "id": "prt_19",
+           "name": "",
+           "parent_part": null,
+           "position": 2,
+           "role": "BODY",
+           "type": "text/plain"
+          }
+         ],
+         "preview": "Copying the whole team.",
+         "reaction_groups": [],
+         "reply_to": {
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
@@ -8312,55 +8362,6 @@
            "modality": "EMAIL_THREAD"
           }
          },
-         "parts": [
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_4",
-            "text": "Access request"
-           },
-           "id": "prt_17",
-           "name": "",
-           "parent": null,
-           "position": 0,
-           "role": "TITLE",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_11",
-            "text": "member0@example.test, member1@example.test, member2@example.test, member3@example.test, member4@example.test, member5@example.test, member6@example.test, member7@example.test, member8@example.test, member9@example.test, member10@example.test, member11@example.test, member12@example.test, member13@example.test, member14@example.test, member15@example.test, member16@example.test, member17@example.test, member18@example.test, member19@example.test, member20@example.test, member21@example.test, member22@example.test, member23@example.test, member24@example.test, member25@example.test, member26@example.test, member27@example.test, member28@example.test, member29@example.test, member30@example.test, member31@example.test, member32@example.test, member33@example.test, member34@example.test, member35@example.test, member36@example.test, member37@example.test, member38@example.test, member39@example.test, member40@example.test, member41@example.test, member42@example.test, member43@example.test, member44@example.test, member45@example.test, member46@example.test, member47@example.test, member48@example.test, member49@example.test, member50@example.test"
-           },
-           "id": "prt_18",
-           "name": "reply-to",
-           "parent": null,
-           "position": 1,
-           "role": "HEADER",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_12",
-            "text": "Copying the whole team."
-           },
-           "id": "prt_19",
-           "name": "",
-           "parent": null,
-           "position": 2,
-           "role": "BODY",
-           "type": "text/plain"
-          }
-         ],
-         "preview": "Copying the whole team.",
-         "reaction_groups": [],
          "scheduled_at": null,
          "sender": {
           "avatar": null,
@@ -8386,7 +8387,56 @@
          "id": "msg_unaddressed",
          "is_locally_written": false,
          "message_type": "EMAIL",
-         "parent": {
+         "parts": [
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_4",
+            "text": "Access request"
+           },
+           "id": "prt_20",
+           "name": "",
+           "parent_part": null,
+           "position": 0,
+           "role": "TITLE",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_13",
+            "text": "undisclosed-recipients:;"
+           },
+           "id": "prt_21",
+           "name": "reply-to",
+           "parent_part": null,
+           "position": 1,
+           "role": "HEADER",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_14",
+            "text": "Who can see this?"
+           },
+           "id": "prt_22",
+           "name": "",
+           "parent_part": null,
+           "position": 2,
+           "role": "BODY",
+           "type": "text/plain"
+          }
+         ],
+         "preview": "Who can see this?",
+         "reaction_groups": [],
+         "reply_to": {
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
@@ -8404,55 +8454,6 @@
            "modality": "EMAIL_THREAD"
           }
          },
-         "parts": [
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_4",
-            "text": "Access request"
-           },
-           "id": "prt_20",
-           "name": "",
-           "parent": null,
-           "position": 0,
-           "role": "TITLE",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_13",
-            "text": "undisclosed-recipients:;"
-           },
-           "id": "prt_21",
-           "name": "reply-to",
-           "parent": null,
-           "position": 1,
-           "role": "HEADER",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_14",
-            "text": "Who can see this?"
-           },
-           "id": "prt_22",
-           "name": "",
-           "parent": null,
-           "position": 2,
-           "role": "BODY",
-           "type": "text/plain"
-          }
-         ],
-         "preview": "Who can see this?",
-         "reaction_groups": [],
          "scheduled_at": null,
          "sender": {
           "avatar": null,
@@ -8478,7 +8479,6 @@
          "id": "msg_request",
          "is_locally_written": false,
          "message_type": "EMAIL",
-         "parent": null,
          "parts": [
           {
            "cid": "",
@@ -8490,7 +8490,7 @@
            },
            "id": "prt_23",
            "name": "",
-           "parent": null,
+           "parent_part": null,
            "position": 0,
            "role": "TITLE",
            "type": "text/plain"
@@ -8505,7 +8505,7 @@
            },
            "id": "prt_24",
            "name": "",
-           "parent": null,
+           "parent_part": null,
            "position": 1,
            "role": "BODY",
            "type": "text/plain"
@@ -8513,6 +8513,7 @@
          ],
          "preview": "Please add me.",
          "reaction_groups": [],
+         "reply_to": null,
          "scheduled_at": null,
          "sender": {
           "avatar": null,
@@ -8591,7 +8592,6 @@
          "id": "msg_sales_request",
          "is_locally_written": false,
          "message_type": "EMAIL",
-         "parent": null,
          "parts": [
           {
            "cid": "",
@@ -8603,7 +8603,7 @@
            },
            "id": "prt_5",
            "name": "",
-           "parent": null,
+           "parent_part": null,
            "position": 0,
            "role": "TITLE",
            "type": "text/plain"
@@ -8618,7 +8618,7 @@
            },
            "id": "prt_6",
            "name": "",
-           "parent": null,
+           "parent_part": null,
            "position": 1,
            "role": "BODY",
            "type": "text/plain"
@@ -8626,6 +8626,7 @@
          ],
          "preview": "A quote, please.",
          "reaction_groups": [],
+         "reply_to": null,
          "scheduled_at": null,
          "sender": {
           "avatar": null,
@@ -8667,7 +8668,41 @@
          "id": "msg_synced",
          "is_locally_written": false,
          "message_type": "EMAIL",
-         "parent": {
+         "parts": [
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_4",
+            "text": "Access request"
+           },
+           "id": "prt_7",
+           "name": "",
+           "parent_part": null,
+           "position": 0,
+           "role": "TITLE",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_6",
+            "text": "Sent from the desk's own mail client."
+           },
+           "id": "prt_8",
+           "name": "",
+           "parent_part": null,
+           "position": 1,
+           "role": "BODY",
+           "type": "text/plain"
+          }
+         ],
+         "preview": "Sent from the desk's own mail client.",
+         "reaction_groups": [],
+         "reply_to": {
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
@@ -8685,40 +8720,6 @@
            "modality": "EMAIL_THREAD"
           }
          },
-         "parts": [
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_4",
-            "text": "Access request"
-           },
-           "id": "prt_7",
-           "name": "",
-           "parent": null,
-           "position": 0,
-           "role": "TITLE",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_6",
-            "text": "Sent from the desk's own mail client."
-           },
-           "id": "prt_8",
-           "name": "",
-           "parent": null,
-           "position": 1,
-           "role": "BODY",
-           "type": "text/plain"
-          }
-         ],
-         "preview": "Sent from the desk's own mail client.",
-         "reaction_groups": [],
          "scheduled_at": null,
          "sender": {
           "avatar": null,
@@ -8744,7 +8745,41 @@
          "id": "msg_sent",
          "is_locally_written": true,
          "message_type": "EMAIL",
-         "parent": {
+         "parts": [
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_1",
+            "text": "Re: Access request"
+           },
+           "id": "prt_9",
+           "name": "",
+           "parent_part": null,
+           "position": 0,
+           "role": "TITLE",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_7",
+            "text": "Done: you are in."
+           },
+           "id": "prt_10",
+           "name": "",
+           "parent_part": null,
+           "position": 1,
+           "role": "BODY",
+           "type": "text/plain"
+          }
+         ],
+         "preview": "Done: you are in.",
+         "reaction_groups": [],
+         "reply_to": {
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
@@ -8762,40 +8797,6 @@
            "modality": "EMAIL_THREAD"
           }
          },
-         "parts": [
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_1",
-            "text": "Re: Access request"
-           },
-           "id": "prt_9",
-           "name": "",
-           "parent": null,
-           "position": 0,
-           "role": "TITLE",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_7",
-            "text": "Done: you are in."
-           },
-           "id": "prt_10",
-           "name": "",
-           "parent": null,
-           "position": 1,
-           "role": "BODY",
-           "type": "text/plain"
-          }
-         ],
-         "preview": "Done: you are in.",
-         "reaction_groups": [],
          "scheduled_at": null,
          "sender": {
           "avatar": null,
@@ -8821,7 +8822,41 @@
          "id": "msg_scheduled",
          "is_locally_written": true,
          "message_type": "EMAIL",
-         "parent": {
+         "parts": [
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_1",
+            "text": "Re: Access request"
+           },
+           "id": "prt_11",
+           "name": "",
+           "parent_part": null,
+           "position": 0,
+           "role": "TITLE",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_8",
+            "text": "Reminder."
+           },
+           "id": "prt_12",
+           "name": "",
+           "parent_part": null,
+           "position": 1,
+           "role": "BODY",
+           "type": "text/plain"
+          }
+         ],
+         "preview": "Reminder.",
+         "reaction_groups": [],
+         "reply_to": {
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
@@ -8839,40 +8874,6 @@
            "modality": "EMAIL_THREAD"
           }
          },
-         "parts": [
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_1",
-            "text": "Re: Access request"
-           },
-           "id": "prt_11",
-           "name": "",
-           "parent": null,
-           "position": 0,
-           "role": "TITLE",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_8",
-            "text": "Reminder."
-           },
-           "id": "prt_12",
-           "name": "",
-           "parent": null,
-           "position": 1,
-           "role": "BODY",
-           "type": "text/plain"
-          }
-         ],
-         "preview": "Reminder.",
-         "reaction_groups": [],
          "scheduled_at": "2026-11-24T09:15:00+00:00",
          "sender": {
           "avatar": null,
@@ -8898,7 +8899,41 @@
          "id": "msg_uncertain",
          "is_locally_written": true,
          "message_type": "EMAIL",
-         "parent": {
+         "parts": [
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_1",
+            "text": "Re: Access request"
+           },
+           "id": "prt_3",
+           "name": "",
+           "parent_part": null,
+           "position": 0,
+           "role": "TITLE",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_3",
+            "text": "One more thing."
+           },
+           "id": "prt_4",
+           "name": "",
+           "parent_part": null,
+           "position": 1,
+           "role": "BODY",
+           "type": "text/plain"
+          }
+         ],
+         "preview": "One more thing.",
+         "reaction_groups": [],
+         "reply_to": {
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
@@ -8916,40 +8951,6 @@
            "modality": "EMAIL_THREAD"
           }
          },
-         "parts": [
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_1",
-            "text": "Re: Access request"
-           },
-           "id": "prt_3",
-           "name": "",
-           "parent": null,
-           "position": 0,
-           "role": "TITLE",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_3",
-            "text": "One more thing."
-           },
-           "id": "prt_4",
-           "name": "",
-           "parent": null,
-           "position": 1,
-           "role": "BODY",
-           "type": "text/plain"
-          }
-         ],
-         "preview": "One more thing.",
-         "reaction_groups": [],
          "scheduled_at": null,
          "sender": {
           "avatar": null,
@@ -8975,7 +8976,41 @@
          "id": "msg_retrying",
          "is_locally_written": true,
          "message_type": "EMAIL",
-         "parent": {
+         "parts": [
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_1",
+            "text": "Re: Access request"
+           },
+           "id": "prt_13",
+           "name": "",
+           "parent_part": null,
+           "position": 0,
+           "role": "TITLE",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_9",
+            "text": "Checking with the team."
+           },
+           "id": "prt_14",
+           "name": "",
+           "parent_part": null,
+           "position": 1,
+           "role": "BODY",
+           "type": "text/plain"
+          }
+         ],
+         "preview": "Checking with the team.",
+         "reaction_groups": [],
+         "reply_to": {
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
@@ -8993,40 +9028,6 @@
            "modality": "EMAIL_THREAD"
           }
          },
-         "parts": [
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_1",
-            "text": "Re: Access request"
-           },
-           "id": "prt_13",
-           "name": "",
-           "parent": null,
-           "position": 0,
-           "role": "TITLE",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_9",
-            "text": "Checking with the team."
-           },
-           "id": "prt_14",
-           "name": "",
-           "parent": null,
-           "position": 1,
-           "role": "BODY",
-           "type": "text/plain"
-          }
-         ],
-         "preview": "Checking with the team.",
-         "reaction_groups": [],
          "scheduled_at": "2026-11-24T09:14:00+00:00",
          "sender": {
           "avatar": null,
@@ -9052,7 +9053,41 @@
          "id": "msg_failed",
          "is_locally_written": true,
          "message_type": "EMAIL",
-         "parent": {
+         "parts": [
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_1",
+            "text": "Re: Access request"
+           },
+           "id": "prt_1",
+           "name": "",
+           "parent_part": null,
+           "position": 0,
+           "role": "TITLE",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_2",
+            "text": "Your access is ready."
+           },
+           "id": "prt_2",
+           "name": "",
+           "parent_part": null,
+           "position": 1,
+           "role": "BODY",
+           "type": "text/plain"
+          }
+         ],
+         "preview": "Your access is ready.",
+         "reaction_groups": [],
+         "reply_to": {
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
@@ -9070,40 +9105,6 @@
            "modality": "EMAIL_THREAD"
           }
          },
-         "parts": [
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_1",
-            "text": "Re: Access request"
-           },
-           "id": "prt_1",
-           "name": "",
-           "parent": null,
-           "position": 0,
-           "role": "TITLE",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_2",
-            "text": "Your access is ready."
-           },
-           "id": "prt_2",
-           "name": "",
-           "parent": null,
-           "position": 1,
-           "role": "BODY",
-           "type": "text/plain"
-          }
-         ],
-         "preview": "Your access is ready.",
-         "reaction_groups": [],
          "scheduled_at": null,
          "sender": {
           "avatar": null,
@@ -9129,7 +9130,41 @@
          "id": "msg_queued",
          "is_locally_written": true,
          "message_type": "EMAIL",
-         "parent": {
+         "parts": [
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_1",
+            "text": "Re: Access request"
+           },
+           "id": "prt_15",
+           "name": "",
+           "parent_part": null,
+           "position": 0,
+           "role": "TITLE",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_10",
+            "text": "We are on it."
+           },
+           "id": "prt_16",
+           "name": "",
+           "parent_part": null,
+           "position": 1,
+           "role": "BODY",
+           "type": "text/plain"
+          }
+         ],
+         "preview": "We are on it.",
+         "reaction_groups": [],
+         "reply_to": {
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
@@ -9147,40 +9182,6 @@
            "modality": "EMAIL_THREAD"
           }
          },
-         "parts": [
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_1",
-            "text": "Re: Access request"
-           },
-           "id": "prt_15",
-           "name": "",
-           "parent": null,
-           "position": 0,
-           "role": "TITLE",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_10",
-            "text": "We are on it."
-           },
-           "id": "prt_16",
-           "name": "",
-           "parent": null,
-           "position": 1,
-           "role": "BODY",
-           "type": "text/plain"
-          }
-         ],
-         "preview": "We are on it.",
-         "reaction_groups": [],
          "scheduled_at": null,
          "sender": {
           "avatar": null,
@@ -9206,7 +9207,56 @@
          "id": "msg_crowded",
          "is_locally_written": false,
          "message_type": "EMAIL",
-         "parent": {
+         "parts": [
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_4",
+            "text": "Access request"
+           },
+           "id": "prt_17",
+           "name": "",
+           "parent_part": null,
+           "position": 0,
+           "role": "TITLE",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_11",
+            "text": "member0@example.test, member1@example.test, member2@example.test, member3@example.test, member4@example.test, member5@example.test, member6@example.test, member7@example.test, member8@example.test, member9@example.test, member10@example.test, member11@example.test, member12@example.test, member13@example.test, member14@example.test, member15@example.test, member16@example.test, member17@example.test, member18@example.test, member19@example.test, member20@example.test, member21@example.test, member22@example.test, member23@example.test, member24@example.test, member25@example.test, member26@example.test, member27@example.test, member28@example.test, member29@example.test, member30@example.test, member31@example.test, member32@example.test, member33@example.test, member34@example.test, member35@example.test, member36@example.test, member37@example.test, member38@example.test, member39@example.test, member40@example.test, member41@example.test, member42@example.test, member43@example.test, member44@example.test, member45@example.test, member46@example.test, member47@example.test, member48@example.test, member49@example.test, member50@example.test"
+           },
+           "id": "prt_18",
+           "name": "reply-to",
+           "parent_part": null,
+           "position": 1,
+           "role": "HEADER",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_12",
+            "text": "Copying the whole team."
+           },
+           "id": "prt_19",
+           "name": "",
+           "parent_part": null,
+           "position": 2,
+           "role": "BODY",
+           "type": "text/plain"
+          }
+         ],
+         "preview": "Copying the whole team.",
+         "reaction_groups": [],
+         "reply_to": {
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
@@ -9224,55 +9274,6 @@
            "modality": "EMAIL_THREAD"
           }
          },
-         "parts": [
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_4",
-            "text": "Access request"
-           },
-           "id": "prt_17",
-           "name": "",
-           "parent": null,
-           "position": 0,
-           "role": "TITLE",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_11",
-            "text": "member0@example.test, member1@example.test, member2@example.test, member3@example.test, member4@example.test, member5@example.test, member6@example.test, member7@example.test, member8@example.test, member9@example.test, member10@example.test, member11@example.test, member12@example.test, member13@example.test, member14@example.test, member15@example.test, member16@example.test, member17@example.test, member18@example.test, member19@example.test, member20@example.test, member21@example.test, member22@example.test, member23@example.test, member24@example.test, member25@example.test, member26@example.test, member27@example.test, member28@example.test, member29@example.test, member30@example.test, member31@example.test, member32@example.test, member33@example.test, member34@example.test, member35@example.test, member36@example.test, member37@example.test, member38@example.test, member39@example.test, member40@example.test, member41@example.test, member42@example.test, member43@example.test, member44@example.test, member45@example.test, member46@example.test, member47@example.test, member48@example.test, member49@example.test, member50@example.test"
-           },
-           "id": "prt_18",
-           "name": "reply-to",
-           "parent": null,
-           "position": 1,
-           "role": "HEADER",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_12",
-            "text": "Copying the whole team."
-           },
-           "id": "prt_19",
-           "name": "",
-           "parent": null,
-           "position": 2,
-           "role": "BODY",
-           "type": "text/plain"
-          }
-         ],
-         "preview": "Copying the whole team.",
-         "reaction_groups": [],
          "scheduled_at": null,
          "sender": {
           "avatar": null,
@@ -9298,7 +9299,56 @@
          "id": "msg_unaddressed",
          "is_locally_written": false,
          "message_type": "EMAIL",
-         "parent": {
+         "parts": [
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_4",
+            "text": "Access request"
+           },
+           "id": "prt_20",
+           "name": "",
+           "parent_part": null,
+           "position": 0,
+           "role": "TITLE",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_13",
+            "text": "undisclosed-recipients:;"
+           },
+           "id": "prt_21",
+           "name": "reply-to",
+           "parent_part": null,
+           "position": 1,
+           "role": "HEADER",
+           "type": "text/plain"
+          },
+          {
+           "cid": "",
+           "disposition": "INLINE",
+           "file": null,
+           "fragment": {
+            "id": "frg_14",
+            "text": "Who can see this?"
+           },
+           "id": "prt_22",
+           "name": "",
+           "parent_part": null,
+           "position": 2,
+           "role": "BODY",
+           "type": "text/plain"
+          }
+         ],
+         "preview": "Who can see this?",
+         "reaction_groups": [],
+         "reply_to": {
           "id": "msg_request",
           "message_type": "EMAIL",
           "preview": "Please add me.",
@@ -9316,55 +9366,6 @@
            "modality": "EMAIL_THREAD"
           }
          },
-         "parts": [
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_4",
-            "text": "Access request"
-           },
-           "id": "prt_20",
-           "name": "",
-           "parent": null,
-           "position": 0,
-           "role": "TITLE",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_13",
-            "text": "undisclosed-recipients:;"
-           },
-           "id": "prt_21",
-           "name": "reply-to",
-           "parent": null,
-           "position": 1,
-           "role": "HEADER",
-           "type": "text/plain"
-          },
-          {
-           "cid": "",
-           "disposition": "INLINE",
-           "file": null,
-           "fragment": {
-            "id": "frg_14",
-            "text": "Who can see this?"
-           },
-           "id": "prt_22",
-           "name": "",
-           "parent": null,
-           "position": 2,
-           "role": "BODY",
-           "type": "text/plain"
-          }
-         ],
-         "preview": "Who can see this?",
-         "reaction_groups": [],
          "scheduled_at": null,
          "sender": {
           "avatar": null,
@@ -9390,7 +9391,6 @@
          "id": "msg_request",
          "is_locally_written": false,
          "message_type": "EMAIL",
-         "parent": null,
          "parts": [
           {
            "cid": "",
@@ -9402,7 +9402,7 @@
            },
            "id": "prt_23",
            "name": "",
-           "parent": null,
+           "parent_part": null,
            "position": 0,
            "role": "TITLE",
            "type": "text/plain"
@@ -9417,7 +9417,7 @@
            },
            "id": "prt_24",
            "name": "",
-           "parent": null,
+           "parent_part": null,
            "position": 1,
            "role": "BODY",
            "type": "text/plain"
@@ -9425,6 +9425,7 @@
          ],
          "preview": "Please add me.",
          "reaction_groups": [],
+         "reply_to": null,
          "scheduled_at": null,
          "sender": {
           "avatar": null,
@@ -9709,7 +9710,41 @@
         "id": "msg_ana_reply",
         "is_locally_written": true,
         "message_type": "EMAIL",
-        "parent": {
+        "parts": [
+         {
+          "cid": "",
+          "disposition": "INLINE",
+          "file": null,
+          "fragment": {
+           "id": "frg_1",
+           "text": "Re: Access request"
+          },
+          "id": "prt_25",
+          "name": "",
+          "parent_part": null,
+          "position": 0,
+          "role": "TITLE",
+          "type": "text/plain"
+         },
+         {
+          "cid": "",
+          "disposition": "INLINE",
+          "file": null,
+          "fragment": {
+           "id": "frg_16",
+           "text": "Thanks, adding you now."
+          },
+          "id": "prt_26",
+          "name": "",
+          "parent_part": null,
+          "position": 1,
+          "role": "BODY",
+          "type": "text/plain"
+         }
+        ],
+        "preview": "Thanks, adding you now.",
+        "reaction_groups": [],
+        "reply_to": {
          "id": "msg_request",
          "message_type": "EMAIL",
          "preview": "Please add me.",
@@ -9727,40 +9762,6 @@
           "modality": "EMAIL_THREAD"
          }
         },
-        "parts": [
-         {
-          "cid": "",
-          "disposition": "INLINE",
-          "file": null,
-          "fragment": {
-           "id": "frg_1",
-           "text": "Re: Access request"
-          },
-          "id": "prt_25",
-          "name": "",
-          "parent": null,
-          "position": 0,
-          "role": "TITLE",
-          "type": "text/plain"
-         },
-         {
-          "cid": "",
-          "disposition": "INLINE",
-          "file": null,
-          "fragment": {
-           "id": "frg_16",
-           "text": "Thanks, adding you now."
-          },
-          "id": "prt_26",
-          "name": "",
-          "parent": null,
-          "position": 1,
-          "role": "BODY",
-          "type": "text/plain"
-         }
-        ],
-        "preview": "Thanks, adding you now.",
-        "reaction_groups": [],
         "scheduled_at": null,
         "sender": {
          "avatar": null,
@@ -9786,7 +9787,41 @@
         "id": "msg_synced",
         "is_locally_written": false,
         "message_type": "EMAIL",
-        "parent": {
+        "parts": [
+         {
+          "cid": "",
+          "disposition": "INLINE",
+          "file": null,
+          "fragment": {
+           "id": "frg_4",
+           "text": "Access request"
+          },
+          "id": "prt_7",
+          "name": "",
+          "parent_part": null,
+          "position": 0,
+          "role": "TITLE",
+          "type": "text/plain"
+         },
+         {
+          "cid": "",
+          "disposition": "INLINE",
+          "file": null,
+          "fragment": {
+           "id": "frg_6",
+           "text": "Sent from the desk's own mail client."
+          },
+          "id": "prt_8",
+          "name": "",
+          "parent_part": null,
+          "position": 1,
+          "role": "BODY",
+          "type": "text/plain"
+         }
+        ],
+        "preview": "Sent from the desk's own mail client.",
+        "reaction_groups": [],
+        "reply_to": {
          "id": "msg_request",
          "message_type": "EMAIL",
          "preview": "Please add me.",
@@ -9804,40 +9839,6 @@
           "modality": "EMAIL_THREAD"
          }
         },
-        "parts": [
-         {
-          "cid": "",
-          "disposition": "INLINE",
-          "file": null,
-          "fragment": {
-           "id": "frg_4",
-           "text": "Access request"
-          },
-          "id": "prt_7",
-          "name": "",
-          "parent": null,
-          "position": 0,
-          "role": "TITLE",
-          "type": "text/plain"
-         },
-         {
-          "cid": "",
-          "disposition": "INLINE",
-          "file": null,
-          "fragment": {
-           "id": "frg_6",
-           "text": "Sent from the desk's own mail client."
-          },
-          "id": "prt_8",
-          "name": "",
-          "parent": null,
-          "position": 1,
-          "role": "BODY",
-          "type": "text/plain"
-         }
-        ],
-        "preview": "Sent from the desk's own mail client.",
-        "reaction_groups": [],
         "scheduled_at": null,
         "sender": {
          "avatar": null,
@@ -9863,7 +9864,41 @@
         "id": "msg_sent",
         "is_locally_written": true,
         "message_type": "EMAIL",
-        "parent": {
+        "parts": [
+         {
+          "cid": "",
+          "disposition": "INLINE",
+          "file": null,
+          "fragment": {
+           "id": "frg_1",
+           "text": "Re: Access request"
+          },
+          "id": "prt_9",
+          "name": "",
+          "parent_part": null,
+          "position": 0,
+          "role": "TITLE",
+          "type": "text/plain"
+         },
+         {
+          "cid": "",
+          "disposition": "INLINE",
+          "file": null,
+          "fragment": {
+           "id": "frg_7",
+           "text": "Done: you are in."
+          },
+          "id": "prt_10",
+          "name": "",
+          "parent_part": null,
+          "position": 1,
+          "role": "BODY",
+          "type": "text/plain"
+         }
+        ],
+        "preview": "Done: you are in.",
+        "reaction_groups": [],
+        "reply_to": {
          "id": "msg_request",
          "message_type": "EMAIL",
          "preview": "Please add me.",
@@ -9881,40 +9916,6 @@
           "modality": "EMAIL_THREAD"
          }
         },
-        "parts": [
-         {
-          "cid": "",
-          "disposition": "INLINE",
-          "file": null,
-          "fragment": {
-           "id": "frg_1",
-           "text": "Re: Access request"
-          },
-          "id": "prt_9",
-          "name": "",
-          "parent": null,
-          "position": 0,
-          "role": "TITLE",
-          "type": "text/plain"
-         },
-         {
-          "cid": "",
-          "disposition": "INLINE",
-          "file": null,
-          "fragment": {
-           "id": "frg_7",
-           "text": "Done: you are in."
-          },
-          "id": "prt_10",
-          "name": "",
-          "parent": null,
-          "position": 1,
-          "role": "BODY",
-          "type": "text/plain"
-         }
-        ],
-        "preview": "Done: you are in.",
-        "reaction_groups": [],
         "scheduled_at": null,
         "sender": {
          "avatar": null,
@@ -9940,7 +9941,41 @@
         "id": "msg_scheduled",
         "is_locally_written": true,
         "message_type": "EMAIL",
-        "parent": {
+        "parts": [
+         {
+          "cid": "",
+          "disposition": "INLINE",
+          "file": null,
+          "fragment": {
+           "id": "frg_1",
+           "text": "Re: Access request"
+          },
+          "id": "prt_11",
+          "name": "",
+          "parent_part": null,
+          "position": 0,
+          "role": "TITLE",
+          "type": "text/plain"
+         },
+         {
+          "cid": "",
+          "disposition": "INLINE",
+          "file": null,
+          "fragment": {
+           "id": "frg_8",
+           "text": "Reminder."
+          },
+          "id": "prt_12",
+          "name": "",
+          "parent_part": null,
+          "position": 1,
+          "role": "BODY",
+          "type": "text/plain"
+         }
+        ],
+        "preview": "Reminder.",
+        "reaction_groups": [],
+        "reply_to": {
          "id": "msg_request",
          "message_type": "EMAIL",
          "preview": "Please add me.",
@@ -9958,40 +9993,6 @@
           "modality": "EMAIL_THREAD"
          }
         },
-        "parts": [
-         {
-          "cid": "",
-          "disposition": "INLINE",
-          "file": null,
-          "fragment": {
-           "id": "frg_1",
-           "text": "Re: Access request"
-          },
-          "id": "prt_11",
-          "name": "",
-          "parent": null,
-          "position": 0,
-          "role": "TITLE",
-          "type": "text/plain"
-         },
-         {
-          "cid": "",
-          "disposition": "INLINE",
-          "file": null,
-          "fragment": {
-           "id": "frg_8",
-           "text": "Reminder."
-          },
-          "id": "prt_12",
-          "name": "",
-          "parent": null,
-          "position": 1,
-          "role": "BODY",
-          "type": "text/plain"
-         }
-        ],
-        "preview": "Reminder.",
-        "reaction_groups": [],
         "scheduled_at": "2026-11-24T09:15:00+00:00",
         "sender": {
          "avatar": null,
@@ -10017,7 +10018,41 @@
         "id": "msg_uncertain",
         "is_locally_written": true,
         "message_type": "EMAIL",
-        "parent": {
+        "parts": [
+         {
+          "cid": "",
+          "disposition": "INLINE",
+          "file": null,
+          "fragment": {
+           "id": "frg_1",
+           "text": "Re: Access request"
+          },
+          "id": "prt_3",
+          "name": "",
+          "parent_part": null,
+          "position": 0,
+          "role": "TITLE",
+          "type": "text/plain"
+         },
+         {
+          "cid": "",
+          "disposition": "INLINE",
+          "file": null,
+          "fragment": {
+           "id": "frg_3",
+           "text": "One more thing."
+          },
+          "id": "prt_4",
+          "name": "",
+          "parent_part": null,
+          "position": 1,
+          "role": "BODY",
+          "type": "text/plain"
+         }
+        ],
+        "preview": "One more thing.",
+        "reaction_groups": [],
+        "reply_to": {
          "id": "msg_request",
          "message_type": "EMAIL",
          "preview": "Please add me.",
@@ -10035,40 +10070,6 @@
           "modality": "EMAIL_THREAD"
          }
         },
-        "parts": [
-         {
-          "cid": "",
-          "disposition": "INLINE",
-          "file": null,
-          "fragment": {
-           "id": "frg_1",
-           "text": "Re: Access request"
-          },
-          "id": "prt_3",
-          "name": "",
-          "parent": null,
-          "position": 0,
-          "role": "TITLE",
-          "type": "text/plain"
-         },
-         {
-          "cid": "",
-          "disposition": "INLINE",
-          "file": null,
-          "fragment": {
-           "id": "frg_3",
-           "text": "One more thing."
-          },
-          "id": "prt_4",
-          "name": "",
-          "parent": null,
-          "position": 1,
-          "role": "BODY",
-          "type": "text/plain"
-         }
-        ],
-        "preview": "One more thing.",
-        "reaction_groups": [],
         "scheduled_at": null,
         "sender": {
          "avatar": null,
@@ -10094,7 +10095,41 @@
         "id": "msg_retrying",
         "is_locally_written": true,
         "message_type": "EMAIL",
-        "parent": {
+        "parts": [
+         {
+          "cid": "",
+          "disposition": "INLINE",
+          "file": null,
+          "fragment": {
+           "id": "frg_1",
+           "text": "Re: Access request"
+          },
+          "id": "prt_13",
+          "name": "",
+          "parent_part": null,
+          "position": 0,
+          "role": "TITLE",
+          "type": "text/plain"
+         },
+         {
+          "cid": "",
+          "disposition": "INLINE",
+          "file": null,
+          "fragment": {
+           "id": "frg_9",
+           "text": "Checking with the team."
+          },
+          "id": "prt_14",
+          "name": "",
+          "parent_part": null,
+          "position": 1,
+          "role": "BODY",
+          "type": "text/plain"
+         }
+        ],
+        "preview": "Checking with the team.",
+        "reaction_groups": [],
+        "reply_to": {
          "id": "msg_request",
          "message_type": "EMAIL",
          "preview": "Please add me.",
@@ -10112,40 +10147,6 @@
           "modality": "EMAIL_THREAD"
          }
         },
-        "parts": [
-         {
-          "cid": "",
-          "disposition": "INLINE",
-          "file": null,
-          "fragment": {
-           "id": "frg_1",
-           "text": "Re: Access request"
-          },
-          "id": "prt_13",
-          "name": "",
-          "parent": null,
-          "position": 0,
-          "role": "TITLE",
-          "type": "text/plain"
-         },
-         {
-          "cid": "",
-          "disposition": "INLINE",
-          "file": null,
-          "fragment": {
-           "id": "frg_9",
-           "text": "Checking with the team."
-          },
-          "id": "prt_14",
-          "name": "",
-          "parent": null,
-          "position": 1,
-          "role": "BODY",
-          "type": "text/plain"
-         }
-        ],
-        "preview": "Checking with the team.",
-        "reaction_groups": [],
         "scheduled_at": "2026-11-24T09:14:00+00:00",
         "sender": {
          "avatar": null,
@@ -10171,7 +10172,41 @@
         "id": "msg_failed",
         "is_locally_written": true,
         "message_type": "EMAIL",
-        "parent": {
+        "parts": [
+         {
+          "cid": "",
+          "disposition": "INLINE",
+          "file": null,
+          "fragment": {
+           "id": "frg_1",
+           "text": "Re: Access request"
+          },
+          "id": "prt_1",
+          "name": "",
+          "parent_part": null,
+          "position": 0,
+          "role": "TITLE",
+          "type": "text/plain"
+         },
+         {
+          "cid": "",
+          "disposition": "INLINE",
+          "file": null,
+          "fragment": {
+           "id": "frg_2",
+           "text": "Your access is ready."
+          },
+          "id": "prt_2",
+          "name": "",
+          "parent_part": null,
+          "position": 1,
+          "role": "BODY",
+          "type": "text/plain"
+         }
+        ],
+        "preview": "Your access is ready.",
+        "reaction_groups": [],
+        "reply_to": {
          "id": "msg_request",
          "message_type": "EMAIL",
          "preview": "Please add me.",
@@ -10189,40 +10224,6 @@
           "modality": "EMAIL_THREAD"
          }
         },
-        "parts": [
-         {
-          "cid": "",
-          "disposition": "INLINE",
-          "file": null,
-          "fragment": {
-           "id": "frg_1",
-           "text": "Re: Access request"
-          },
-          "id": "prt_1",
-          "name": "",
-          "parent": null,
-          "position": 0,
-          "role": "TITLE",
-          "type": "text/plain"
-         },
-         {
-          "cid": "",
-          "disposition": "INLINE",
-          "file": null,
-          "fragment": {
-           "id": "frg_2",
-           "text": "Your access is ready."
-          },
-          "id": "prt_2",
-          "name": "",
-          "parent": null,
-          "position": 1,
-          "role": "BODY",
-          "type": "text/plain"
-         }
-        ],
-        "preview": "Your access is ready.",
-        "reaction_groups": [],
         "scheduled_at": null,
         "sender": {
          "avatar": null,
@@ -10248,7 +10249,41 @@
         "id": "msg_queued",
         "is_locally_written": true,
         "message_type": "EMAIL",
-        "parent": {
+        "parts": [
+         {
+          "cid": "",
+          "disposition": "INLINE",
+          "file": null,
+          "fragment": {
+           "id": "frg_1",
+           "text": "Re: Access request"
+          },
+          "id": "prt_15",
+          "name": "",
+          "parent_part": null,
+          "position": 0,
+          "role": "TITLE",
+          "type": "text/plain"
+         },
+         {
+          "cid": "",
+          "disposition": "INLINE",
+          "file": null,
+          "fragment": {
+           "id": "frg_10",
+           "text": "We are on it."
+          },
+          "id": "prt_16",
+          "name": "",
+          "parent_part": null,
+          "position": 1,
+          "role": "BODY",
+          "type": "text/plain"
+         }
+        ],
+        "preview": "We are on it.",
+        "reaction_groups": [],
+        "reply_to": {
          "id": "msg_request",
          "message_type": "EMAIL",
          "preview": "Please add me.",
@@ -10266,40 +10301,6 @@
           "modality": "EMAIL_THREAD"
          }
         },
-        "parts": [
-         {
-          "cid": "",
-          "disposition": "INLINE",
-          "file": null,
-          "fragment": {
-           "id": "frg_1",
-           "text": "Re: Access request"
-          },
-          "id": "prt_15",
-          "name": "",
-          "parent": null,
-          "position": 0,
-          "role": "TITLE",
-          "type": "text/plain"
-         },
-         {
-          "cid": "",
-          "disposition": "INLINE",
-          "file": null,
-          "fragment": {
-           "id": "frg_10",
-           "text": "We are on it."
-          },
-          "id": "prt_16",
-          "name": "",
-          "parent": null,
-          "position": 1,
-          "role": "BODY",
-          "type": "text/plain"
-         }
-        ],
-        "preview": "We are on it.",
-        "reaction_groups": [],
         "scheduled_at": null,
         "sender": {
          "avatar": null,
@@ -10325,7 +10326,56 @@
         "id": "msg_crowded",
         "is_locally_written": false,
         "message_type": "EMAIL",
-        "parent": {
+        "parts": [
+         {
+          "cid": "",
+          "disposition": "INLINE",
+          "file": null,
+          "fragment": {
+           "id": "frg_4",
+           "text": "Access request"
+          },
+          "id": "prt_17",
+          "name": "",
+          "parent_part": null,
+          "position": 0,
+          "role": "TITLE",
+          "type": "text/plain"
+         },
+         {
+          "cid": "",
+          "disposition": "INLINE",
+          "file": null,
+          "fragment": {
+           "id": "frg_11",
+           "text": "member0@example.test, member1@example.test, member2@example.test, member3@example.test, member4@example.test, member5@example.test, member6@example.test, member7@example.test, member8@example.test, member9@example.test, member10@example.test, member11@example.test, member12@example.test, member13@example.test, member14@example.test, member15@example.test, member16@example.test, member17@example.test, member18@example.test, member19@example.test, member20@example.test, member21@example.test, member22@example.test, member23@example.test, member24@example.test, member25@example.test, member26@example.test, member27@example.test, member28@example.test, member29@example.test, member30@example.test, member31@example.test, member32@example.test, member33@example.test, member34@example.test, member35@example.test, member36@example.test, member37@example.test, member38@example.test, member39@example.test, member40@example.test, member41@example.test, member42@example.test, member43@example.test, member44@example.test, member45@example.test, member46@example.test, member47@example.test, member48@example.test, member49@example.test, member50@example.test"
+          },
+          "id": "prt_18",
+          "name": "reply-to",
+          "parent_part": null,
+          "position": 1,
+          "role": "HEADER",
+          "type": "text/plain"
+         },
+         {
+          "cid": "",
+          "disposition": "INLINE",
+          "file": null,
+          "fragment": {
+           "id": "frg_12",
+           "text": "Copying the whole team."
+          },
+          "id": "prt_19",
+          "name": "",
+          "parent_part": null,
+          "position": 2,
+          "role": "BODY",
+          "type": "text/plain"
+         }
+        ],
+        "preview": "Copying the whole team.",
+        "reaction_groups": [],
+        "reply_to": {
          "id": "msg_request",
          "message_type": "EMAIL",
          "preview": "Please add me.",
@@ -10343,55 +10393,6 @@
           "modality": "EMAIL_THREAD"
          }
         },
-        "parts": [
-         {
-          "cid": "",
-          "disposition": "INLINE",
-          "file": null,
-          "fragment": {
-           "id": "frg_4",
-           "text": "Access request"
-          },
-          "id": "prt_17",
-          "name": "",
-          "parent": null,
-          "position": 0,
-          "role": "TITLE",
-          "type": "text/plain"
-         },
-         {
-          "cid": "",
-          "disposition": "INLINE",
-          "file": null,
-          "fragment": {
-           "id": "frg_11",
-           "text": "member0@example.test, member1@example.test, member2@example.test, member3@example.test, member4@example.test, member5@example.test, member6@example.test, member7@example.test, member8@example.test, member9@example.test, member10@example.test, member11@example.test, member12@example.test, member13@example.test, member14@example.test, member15@example.test, member16@example.test, member17@example.test, member18@example.test, member19@example.test, member20@example.test, member21@example.test, member22@example.test, member23@example.test, member24@example.test, member25@example.test, member26@example.test, member27@example.test, member28@example.test, member29@example.test, member30@example.test, member31@example.test, member32@example.test, member33@example.test, member34@example.test, member35@example.test, member36@example.test, member37@example.test, member38@example.test, member39@example.test, member40@example.test, member41@example.test, member42@example.test, member43@example.test, member44@example.test, member45@example.test, member46@example.test, member47@example.test, member48@example.test, member49@example.test, member50@example.test"
-          },
-          "id": "prt_18",
-          "name": "reply-to",
-          "parent": null,
-          "position": 1,
-          "role": "HEADER",
-          "type": "text/plain"
-         },
-         {
-          "cid": "",
-          "disposition": "INLINE",
-          "file": null,
-          "fragment": {
-           "id": "frg_12",
-           "text": "Copying the whole team."
-          },
-          "id": "prt_19",
-          "name": "",
-          "parent": null,
-          "position": 2,
-          "role": "BODY",
-          "type": "text/plain"
-         }
-        ],
-        "preview": "Copying the whole team.",
-        "reaction_groups": [],
         "scheduled_at": null,
         "sender": {
          "avatar": null,
@@ -10417,7 +10418,56 @@
         "id": "msg_unaddressed",
         "is_locally_written": false,
         "message_type": "EMAIL",
-        "parent": {
+        "parts": [
+         {
+          "cid": "",
+          "disposition": "INLINE",
+          "file": null,
+          "fragment": {
+           "id": "frg_4",
+           "text": "Access request"
+          },
+          "id": "prt_20",
+          "name": "",
+          "parent_part": null,
+          "position": 0,
+          "role": "TITLE",
+          "type": "text/plain"
+         },
+         {
+          "cid": "",
+          "disposition": "INLINE",
+          "file": null,
+          "fragment": {
+           "id": "frg_13",
+           "text": "undisclosed-recipients:;"
+          },
+          "id": "prt_21",
+          "name": "reply-to",
+          "parent_part": null,
+          "position": 1,
+          "role": "HEADER",
+          "type": "text/plain"
+         },
+         {
+          "cid": "",
+          "disposition": "INLINE",
+          "file": null,
+          "fragment": {
+           "id": "frg_14",
+           "text": "Who can see this?"
+          },
+          "id": "prt_22",
+          "name": "",
+          "parent_part": null,
+          "position": 2,
+          "role": "BODY",
+          "type": "text/plain"
+         }
+        ],
+        "preview": "Who can see this?",
+        "reaction_groups": [],
+        "reply_to": {
          "id": "msg_request",
          "message_type": "EMAIL",
          "preview": "Please add me.",
@@ -10435,55 +10485,6 @@
           "modality": "EMAIL_THREAD"
          }
         },
-        "parts": [
-         {
-          "cid": "",
-          "disposition": "INLINE",
-          "file": null,
-          "fragment": {
-           "id": "frg_4",
-           "text": "Access request"
-          },
-          "id": "prt_20",
-          "name": "",
-          "parent": null,
-          "position": 0,
-          "role": "TITLE",
-          "type": "text/plain"
-         },
-         {
-          "cid": "",
-          "disposition": "INLINE",
-          "file": null,
-          "fragment": {
-           "id": "frg_13",
-           "text": "undisclosed-recipients:;"
-          },
-          "id": "prt_21",
-          "name": "reply-to",
-          "parent": null,
-          "position": 1,
-          "role": "HEADER",
-          "type": "text/plain"
-         },
-         {
-          "cid": "",
-          "disposition": "INLINE",
-          "file": null,
-          "fragment": {
-           "id": "frg_14",
-           "text": "Who can see this?"
-          },
-          "id": "prt_22",
-          "name": "",
-          "parent": null,
-          "position": 2,
-          "role": "BODY",
-          "type": "text/plain"
-         }
-        ],
-        "preview": "Who can see this?",
-        "reaction_groups": [],
         "scheduled_at": null,
         "sender": {
          "avatar": null,
@@ -10509,7 +10510,6 @@
         "id": "msg_request",
         "is_locally_written": false,
         "message_type": "EMAIL",
-        "parent": null,
         "parts": [
          {
           "cid": "",
@@ -10521,7 +10521,7 @@
           },
           "id": "prt_23",
           "name": "",
-          "parent": null,
+          "parent_part": null,
           "position": 0,
           "role": "TITLE",
           "type": "text/plain"
@@ -10536,7 +10536,7 @@
           },
           "id": "prt_24",
           "name": "",
-          "parent": null,
+          "parent_part": null,
           "position": 1,
           "role": "BODY",
           "type": "text/plain"
@@ -10544,6 +10544,7 @@
         ],
         "preview": "Please add me.",
         "reaction_groups": [],
+        "reply_to": null,
         "scheduled_at": null,
         "sender": {
          "avatar": null,
@@ -10564,8 +10565,8 @@
     }
    },
    "variables": {
-    "parent": "msg_request",
     "queued": true,
+    "reply_to": "msg_request",
     "text": "Thanks, adding you now."
    }
   },
@@ -10605,7 +10606,41 @@
         "id": "msg_dana_reply_sales",
         "is_locally_written": true,
         "message_type": "EMAIL",
-        "parent": {
+        "parts": [
+         {
+          "cid": "",
+          "disposition": "INLINE",
+          "file": null,
+          "fragment": {
+           "id": "frg_1",
+           "text": "Re: Access request"
+          },
+          "id": "prt_25",
+          "name": "",
+          "parent_part": null,
+          "position": 0,
+          "role": "TITLE",
+          "type": "text/plain"
+         },
+         {
+          "cid": "",
+          "disposition": "INLINE",
+          "file": null,
+          "fragment": {
+           "id": "frg_16",
+           "text": "Quote attached soon."
+          },
+          "id": "prt_26",
+          "name": "",
+          "parent_part": null,
+          "position": 1,
+          "role": "BODY",
+          "type": "text/plain"
+         }
+        ],
+        "preview": "Quote attached soon.",
+        "reaction_groups": [],
+        "reply_to": {
          "id": "msg_sales_request",
          "message_type": "EMAIL",
          "preview": "A quote, please.",
@@ -10623,40 +10658,6 @@
           "modality": "EMAIL_THREAD"
          }
         },
-        "parts": [
-         {
-          "cid": "",
-          "disposition": "INLINE",
-          "file": null,
-          "fragment": {
-           "id": "frg_1",
-           "text": "Re: Access request"
-          },
-          "id": "prt_25",
-          "name": "",
-          "parent": null,
-          "position": 0,
-          "role": "TITLE",
-          "type": "text/plain"
-         },
-         {
-          "cid": "",
-          "disposition": "INLINE",
-          "file": null,
-          "fragment": {
-           "id": "frg_16",
-           "text": "Quote attached soon."
-          },
-          "id": "prt_26",
-          "name": "",
-          "parent": null,
-          "position": 1,
-          "role": "BODY",
-          "type": "text/plain"
-         }
-        ],
-        "preview": "Quote attached soon.",
-        "reaction_groups": [],
         "scheduled_at": null,
         "sender": {
          "avatar": null,
@@ -10682,7 +10683,6 @@
         "id": "msg_sales_request",
         "is_locally_written": false,
         "message_type": "EMAIL",
-        "parent": null,
         "parts": [
          {
           "cid": "",
@@ -10694,7 +10694,7 @@
           },
           "id": "prt_5",
           "name": "",
-          "parent": null,
+          "parent_part": null,
           "position": 0,
           "role": "TITLE",
           "type": "text/plain"
@@ -10709,7 +10709,7 @@
           },
           "id": "prt_6",
           "name": "",
-          "parent": null,
+          "parent_part": null,
           "position": 1,
           "role": "BODY",
           "type": "text/plain"
@@ -10717,6 +10717,7 @@
         ],
         "preview": "A quote, please.",
         "reaction_groups": [],
+        "reply_to": null,
         "scheduled_at": null,
         "sender": {
          "avatar": null,
@@ -10737,8 +10738,8 @@
     }
    },
    "variables": {
-    "parent": "msg_sales_request",
     "queued": true,
+    "reply_to": "msg_sales_request",
     "text": "Quote attached soon."
    }
   },
@@ -10760,8 +10761,8 @@
    },
    "seat": "ana",
    "variables": {
-    "parent": "msg_unaddressed",
     "queued": true,
+    "reply_to": "msg_unaddressed",
     "text": "Only you."
    }
   },
@@ -10783,8 +10784,8 @@
    },
    "seat": "ana",
    "variables": {
-    "parent": "msg_crowded",
     "queued": true,
+    "reply_to": "msg_crowded",
     "text": "Hello, all."
    }
   },
@@ -10802,8 +10803,8 @@
    },
    "seat": "anaRevoked",
    "variables": {
-    "parent": "msg_request",
     "queued": true,
+    "reply_to": "msg_request",
     "text": "Thanks, adding you now."
    }
   },

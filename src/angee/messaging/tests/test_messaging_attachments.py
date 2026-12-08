@@ -32,43 +32,56 @@ def test_attached_files_select_one_forward_level_and_count_each_skipped_part(
             name=name, content=name.encode(), **{"type": "text/plain", "disposition": "attachment", **fields},
         )
 
-    body = ParsedPart(type="multipart/mixed", children=(
-        ParsedPart(text="Body only"),
-        attached("direct.txt"),
-        attached("direct.txt"),
-        attached("image.png", type="image/png"),
-        attached("opaque.bin", type="application/octet-stream"),
-        attached("inline.txt", disposition="inline"),
-        # A forwarded bill: a mailer presents the document inline, with its filename and no Content-ID.
-        attached("inline-bill.pdf", type="application/pdf", disposition="inline"),
-        attached("inline-bill.xml", type="application/xml", disposition="inline"),
-        # Decoration stays out: a referenced image, and an inline image with no filename.
-        attached("logo.png", type="image/png", disposition="inline", cid="logo@example.com"),
-        ParsedPart(type="image/png", disposition="inline", content=b"png"),
-        # Content-ID identifies a part; it does not override an explicit attachment.
-        attached("cid.txt", cid="file@example.com"),
-        attached("cid-bill.pdf", type="application/pdf", cid="bill@example.com"),
-        attached("inline-cid-bill.pdf", type="application/pdf", disposition="inline", cid="inline@example.com"),
-        ParsedPart(cid="parent@example.com", children=(attached("cid-child.txt"),)),
-        attached("inline-parent.txt", disposition="inline", children=(attached("inline-child.txt"),)),
-        ParsedPart(role="signature", children=(attached("signature-child.txt"),)),
-        attached("signature.txt", role="signature", disposition="inline"),
-        attached("signature.asc", type=" Application/PGP-Signature ; name=signature.asc"),
-        attached("signature.p7s", type="application/pkcs7-signature"),
-        ParsedPart(type="application/x-pkcs7-signature", children=(attached("signed-child.txt"),)),
-        attached("delivery.txt", type="message/delivery-status", disposition="inline"),
-        attached("disposition.txt", type="message/disposition-notification"),
-        ParsedPart(type="multipart/report", children=(attached("report-child.txt"),)),
-        attached("forward.eml", type="message/rfc822", cid="forward@example.com", children=(
-            ParsedPart(type="multipart/mixed", children=(
-                attached("forwarded.txt", cid="forwarded@example.com"),
-                attached("nested.eml", type=" MESSAGE/RFC822 ; name=nested.eml", children=(
-                    attached("too-deep.txt"),
-                )),
-            )),
-        )),
-        ParsedPart(type="text/plain", disposition="attachment", name="empty.txt", content=b""),
-    ))
+    body = ParsedPart(
+        type="multipart/mixed",
+        children=(
+            ParsedPart(text="Body only"),
+            attached("direct.txt"),
+            attached("direct.txt"),
+            attached("image.png", type="image/png"),
+            attached("opaque.bin", type="application/octet-stream"),
+            attached("inline.txt", disposition="inline"),
+            # A forwarded bill: a mailer presents the document inline, with its filename and no Content-ID.
+            attached("inline-bill.pdf", type="application/pdf", disposition="inline"),
+            attached("inline-bill.xml", type="application/xml", disposition="inline"),
+            # Decoration stays out: a referenced image, and an inline image with no filename.
+            attached("logo.png", type="image/png", disposition="inline", cid="logo@example.com"),
+            ParsedPart(type="image/png", disposition="inline", content=b"png"),
+            # Content-ID identifies a part; it does not override an explicit attachment.
+            attached("cid.txt", cid="file@example.com"),
+            attached("cid-bill.pdf", type="application/pdf", cid="bill@example.com"),
+            attached("inline-cid-bill.pdf", type="application/pdf", disposition="inline", cid="inline@example.com"),
+            ParsedPart(cid="parent_part@example.com", children=(attached("cid-child.txt"),)),
+            attached("inline-parent_part.txt", disposition="inline", children=(attached("inline-child.txt"),)),
+            ParsedPart(role="signature", children=(attached("signature-child.txt"),)),
+            attached("signature.txt", role="signature", disposition="inline"),
+            attached("signature.asc", type=" Application/PGP-Signature ; name=signature.asc"),
+            attached("signature.p7s", type="application/pkcs7-signature"),
+            ParsedPart(type="application/x-pkcs7-signature", children=(attached("signed-child.txt"),)),
+            attached("delivery.txt", type="message/delivery-status", disposition="inline"),
+            attached("disposition.txt", type="message/disposition-notification"),
+            ParsedPart(type="multipart/report", children=(attached("report-child.txt"),)),
+            attached(
+                "forward.eml",
+                type="message/rfc822",
+                cid="forward@example.com",
+                children=(
+                    ParsedPart(
+                        type="multipart/mixed",
+                        children=(
+                            attached("forwarded.txt", cid="forwarded@example.com"),
+                            attached(
+                                "nested.eml",
+                                type=" MESSAGE/RFC822 ; name=nested.eml",
+                                children=(attached("too-deep.txt"),),
+                            ),
+                        ),
+                    ),
+                ),
+            ),
+            ParsedPart(type="text/plain", disposition="attachment", name="empty.txt", content=b""),
+        ),
+    )
     with system_context(reason="test messaging attachment storage"):
         _storage_drive(tmp_path, owner=channel.owner)
     assert _ingest([replace(_parsed("attachment-selection"), body=body)], channel=channel) == 1
@@ -182,8 +195,8 @@ def test_attached_files_never_follow_foreign_parents_or_repeat_cycles(channel: A
         message = Message._base_manager.get(external_id="attachment-local")
         files = list(Part._base_manager.filter(message=message, file__isnull=False))
         foreign = Part._base_manager.get(message__external_id="attachment-foreign", type="multipart/report")
-        Part.objects.filter(pk=files[0].pk).update(parent_id=foreign.pk)
-        Part.objects.filter(pk=files[1].pk).update(parent_id=files[1].pk)
+        Part.objects.filter(pk=files[0].pk).update(parent_part_id=foreign.pk)
+        Part.objects.filter(pk=files[1].pk).update(parent_part_id=files[1].pk)
     scope = message.parts.with_actor(channel.owner)
     assert set(scope.attached_files().values_list("pk", flat=True)) == {part.pk for part in files}
     assert scope.attached_file_skip_counts() == {}

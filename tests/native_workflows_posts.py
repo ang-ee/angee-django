@@ -288,7 +288,7 @@ class CommentReplyTests(TransactionTestCase):
         return run_until(run)
 
     def replies(self):
-        return Message.system_queryset().filter(parent=self.comment, direction="outbound")
+        return Message.system_queryset().filter(reply_to=self.comment, direction="outbound")
 
     def grounded_run(self, key):
         workflow = self.make_workflow(key, grounding=GROUNDING)

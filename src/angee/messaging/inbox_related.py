@@ -115,15 +115,13 @@ class InboxRelated:
             )
             .values("_key", "_src", "_dst", "_kind", "_confidence", "_at")
         )
-        replies = self.inbox.messages.filter(parent_id__in=Subquery(self.inbox.messages.order_by().values("pk")))
-        replies = replies.filter(Q(parent=message) | Q(pk=message.pk)).filter(
-            Q(parent_id__in=ids) | Q(pk__in=ids)
-        )
+        replies = self.inbox.messages.filter(reply_to_id__in=Subquery(self.inbox.messages.order_by().values("pk")))
+        replies = replies.filter(Q(reply_to=message) | Q(pk=message.pk)).filter(Q(reply_to_id__in=ids) | Q(pk__in=ids))
         replies = (
             replies.order_by()
             .annotate(
                 _key=-F("pk"),
-                _src=F("parent_id"),
+                _src=F("reply_to_id"),
                 _dst=F("pk"),
                 _kind=Value("reply", output_field=models.TextField()),
                 _confidence=Value(None, output_field=models.FloatField()),
@@ -187,7 +185,7 @@ class InboxRelated:
             parts = (
                 self.parts.filter(message_id__in=[message.pk for message in uses.rows])
                 .prefetch_related(
-                    Prefetch("parent", queryset=relation_read_queryset(self.parts.model, self.parts)),
+                    Prefetch("parent_part", queryset=relation_read_queryset(self.parts.model, self.parts)),
                     Prefetch(
                         "fragment",
                         queryset=relation_read_queryset(fields.get_field("fragment").related_model, self.parts),

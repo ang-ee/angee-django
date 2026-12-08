@@ -187,10 +187,10 @@ class DuplicateLinkTests(WorkCase):
         canonical = self.task(visibility="restricted")
         self.share(canonical, self.reader)
         with actor_context(self.outsider):
-            moved = self.Link.objects.create(target=source, url="https://example.test/source")
-            collision = self.Link.objects.create(target=source, url="https://example.test/shared")
+            moved = self.Link.objects.create(parent=source, url="https://example.test/source")
+            collision = self.Link.objects.create(parent=source, url="https://example.test/shared")
         with actor_context(self.owner):
-            retained = self.Link.objects.create(target=canonical, url=collision.url)
+            retained = self.Link.objects.create(parent=canonical, url=collision.url)
         self.assertTrue(self.scoped(moved, self.outsider))
         self.assertFalse(self.scoped(moved, self.reader))
         # The merge's own changeset records its actor (provenance attribution, not a grant).

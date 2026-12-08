@@ -1,4 +1,4 @@
-"""Disclosure, canonical homes and independent occurrences over shared bytes."""
+"""Disclosure, canonical parents and independent occurrences over shared bytes."""
 
 import hashlib
 from io import BytesIO
@@ -58,14 +58,17 @@ def test_drive_writer_cannot_disclose_a_drive(drive: Any, stable_user_factory: A
     assert Drive.system_queryset().get(pk=drive.pk).visibility == "workspace"
 
 
-def test_place_home_and_record_occurrences_share_only_bytes(drive: Any) -> None:
+def test_place_parent_and_record_occurrences_share_only_bytes(drive: Any) -> None:
     with system_context(reason="tests.files.records"):
         first = Task.objects.create(title="First record", owner=drive.alice)
         second = Task.objects.create(title="Second record", owner=drive.alice)
     source, _created = File.objects.ingest_bytes(
-        PNG_BYTES, filename="proof.png", owner_id=drive.alice.pk, drive_id=str(drive.sqid),
+        PNG_BYTES,
+        filename="proof.png",
+        owner_id=drive.alice.pk,
+        drive_id=str(drive.sqid),
     )
-    assert source.home == drive
+    assert source.parent == drive
     assert source.owner_id == drive.alice.pk
     with actor_context(drive.alice):
         a = source.with_actor(drive.alice).occurrence(first)
@@ -73,8 +76,9 @@ def test_place_home_and_record_occurrences_share_only_bytes(drive: Any) -> None:
     assert len({source.pk, a.pk, b.pk}) == 3
     assert source.blob_id == a.blob_id == b.blob_id
     assert a.owner_id is b.owner_id is None
-    assert (a.home_content_type_id, a.home_object_id) == (
-        generic_target(first).content_type.pk, first.pk,
+    assert (a.parent_content_type_id, a.parent_object_id) == (
+        generic_target(first).content_type.pk,
+        first.pk,
     )
     with system_context(reason="tests.files.replay"):
         assert source.occurrence(first).pk == a.pk
@@ -82,10 +86,10 @@ def test_place_home_and_record_occurrences_share_only_bytes(drive: Any) -> None:
 
 
 @pytest.mark.parametrize("path", ["save", "save_base", "update", "bulk_create"])
-def test_record_owner_and_home_are_persistence_invariants(drive: Any, path: str) -> None:
+def test_record_owner_and_parent_are_persistence_invariants(drive: Any, path: str) -> None:
     with system_context(reason="tests.files.invariants"):
         record = Task.objects.create(title="Private record", owner=drive.alice)
-        values = generic_target(record).lookups(File, "home")
+        values = generic_target(record).lookups(File, "parent")
         row = File(drive=drive, filename="record.txt", content_hash="a" * 64, **values)
         if path == "bulk_create":
             row.owner = drive.alice
@@ -101,14 +105,14 @@ def test_record_owner_and_home_are_persistence_invariants(drive: Any, path: str)
                 getattr(row, path)(update_fields=["owner"])
         row.owner = None
         with pytest.raises(ValidationError, match="binding"):
-            File._base_manager.filter(pk=row.pk).update(**generic_target(drive).lookups(File, "home"))
+            File._base_manager.filter(pk=row.pk).update(**generic_target(drive).lookups(File, "parent"))
 
 
-def test_folder_home_is_canonical_and_keeps_personal_owner(drive: Any) -> None:
+def test_folder_parent_is_canonical_and_keeps_personal_owner(drive: Any) -> None:
     with actor_context(drive.alice):
         folder = Folder.objects.create_in_drive(drive_id=str(drive.sqid), name="Proofs")
         file = File.objects.draft(filename="proof.txt", folder_id=str(folder.sqid))
-    assert file.home == folder
+    assert file.parent == folder
     assert file.owner_id == drive.alice.pk
 
 
@@ -116,8 +120,12 @@ def test_folder_home_is_canonical_and_keeps_personal_owner(drive: Any) -> None:
 def test_disclosed_drive_insert_requires_candidate_manage(drive: Any, stable_user_factory: Any, path: str) -> None:
     writer, owner = stable_user_factory("writer"), stable_user_factory("other-owner")
     candidate = Drive(
-        backend=drive.backend, slug=f"disclosed-{path}", name="Disclosed", prefix=f"disclosed/{path}",
-        owner=owner, visibility="signed_in",
+        backend=drive.backend,
+        slug=f"disclosed-{path}",
+        name="Disclosed",
+        prefix=f"disclosed/{path}",
+        owner=owner,
+        visibility="signed_in",
     )
     with actor_context(writer), pytest.raises(PermissionDenied, match="disclosure"):
         if path == "save":
@@ -151,14 +159,19 @@ def test_external_refresh_and_rename_keep_occurrences_on_one_blob(drive: Any) ->
         record = Task.objects.create(title="Record", owner=drive.alice)
         copy = original.occurrence(record)
     updated = File.objects.index_external(
-        **values, existing_pk=original.pk, content_hash=hashlib.sha256(b"second").hexdigest(), size_bytes=6,
+        **values,
+        existing_pk=original.pk,
+        content_hash=hashlib.sha256(b"second").hexdigest(),
+        size_bytes=6,
     )
     with system_context(reason="tests.files.external.inspect"):
         copy.refresh_from_db()
     assert (copy.blob_id, copy.content_hash, copy.size_bytes) == (updated.blob_id, updated.content_hash, 6)
     renamed = File.objects.index_external(
-        **{**values, "storage_path": "renamed.txt"}, existing_pk=original.pk,
-        content_hash=updated.content_hash, size_bytes=6,
+        **{**values, "storage_path": "renamed.txt"},
+        existing_pk=original.pk,
+        content_hash=updated.content_hash,
+        size_bytes=6,
     )
     with system_context(reason="tests.files.external.inspect"):
         copy.refresh_from_db()
@@ -166,7 +179,7 @@ def test_external_refresh_and_rename_keep_occurrences_on_one_blob(drive: Any) ->
     assert copy.storage_path == renamed.storage_path == "renamed.txt"
 
 
-def test_place_move_authorizes_disclosure_and_rebinds_home(drive: Any, stable_user_factory: Any) -> None:
+def test_place_move_authorizes_disclosure_and_rebinds_parent(drive: Any, stable_user_factory: Any) -> None:
     writer = stable_user_factory("writer")
     with system_context(reason="fixtures.load"):
         drive.system_grant_record_access("editor", writer)
@@ -176,13 +189,13 @@ def test_place_move_authorizes_disclosure_and_rebinds_home(drive: Any, stable_us
     with actor_context(writer), pytest.raises(PermissionDenied):
         row.with_actor(writer).move(folder)
     row.with_actor(drive.alice).move(folder)
-    assert row.home == folder
+    assert row.parent == folder
     with system_context(reason="tests.files.move.verify"):
         row.refresh_from_db()
-    assert row.home == folder and row.folder_id == folder.pk
+    assert row.parent == folder and row.folder_id == folder.pk
 
 
-def test_message_attachment_uses_its_root_occurrence(drive: Any) -> None:
+def test_message_attachment_uses_its_parent_occurrence(drive: Any) -> None:
     Part = apps.get_model("messaging", "Part")
     with system_context(reason="fixtures.load"):
         first, second = (Task.objects.create(title=name, owner=drive.alice) for name in ("First", "Second"))
@@ -194,7 +207,7 @@ def test_message_attachment_uses_its_root_occurrence(drive: Any) -> None:
         parts = [Part.objects.attach_file(message, original) for message in messages]
         assert parts[0].file_id != parts[1].file_id
         assert parts[0].file.blob_id == parts[1].file.blob_id == original.blob_id
-        assert parts[0].file.home == first and parts[1].file.home == second
+        assert parts[0].file.parent == first and parts[1].file.parent == second
         assert all(part.file.owner_id is None for part in parts)
         assert Part.objects.attach_file(messages[0], original).pk == parts[0].pk
 
@@ -209,7 +222,7 @@ def test_message_parts_cannot_reuse_another_records_occurrence(drive: Any, path:
         foreign = source.occurrence(first)
         message = second.message_system_post(body="File reference", message_type=None, subtype_key="note")
         part = Part.objects.attach_file(message, source)
-        with pytest.raises(ValidationError, match="message's root"):
+        with pytest.raises(ValidationError, match="message's parent"):
             if path == "bulk_create":
                 Part.objects.bulk_create([Part(message=message, file=foreign, type="image/png")])
             elif path == "update":
@@ -222,68 +235,90 @@ def test_message_parts_cannot_reuse_another_records_occurrence(drive: Any, path:
                     getattr(part, path)(update_fields=["file"])
 
 
-def test_home_reads_equal_full_policy_and_keep_reader_authority(drive, stable_user_factory):
+def test_parent_reads_equal_full_policy_and_keep_reader_authority(drive, stable_user_factory):
     from rebac import backend, to_subject_ref
 
-    outsider = stable_user_factory("home-nobody", audience="guest")
+    outsider = stable_user_factory("parent-nobody", audience="guest")
     viewer = stable_user_factory("file-viewer", audience="guest")
     with system_context(reason="fixtures.load"):
-        record = Task.objects.create(title="Record home", owner=drive.alice)
-    place, _ = File.objects.ingest_bytes(PNG_BYTES, filename="place.png", owner_id=drive.alice.pk,
-                                        drive_id=str(drive.sqid))
+        record = Task.objects.create(title="Record parent", owner=drive.alice)
+    place, _ = File.objects.ingest_bytes(
+        PNG_BYTES, filename="place.png", owner_id=drive.alice.pk, drive_id=str(drive.sqid)
+    )
     with actor_context(drive.alice):
-        occurrence, _ = File.objects.ingest_bytes(PNG_BYTES, filename="record.png", record=record,
-                                                 drive_id=str(drive.sqid))
+        occurrence, _ = File.objects.ingest_bytes(
+            PNG_BYTES, filename="record.png", record=record, drive_id=str(drive.sqid)
+        )
     with system_context(reason="fixtures.load"):
         occurrence.system_grant_record_access("viewer", viewer)
-    assert occurrence.home == record and occurrence.owner_id is None
+    assert occurrence.parent == record and occurrence.owner_id is None
     assert occurrence.blob_id == place.blob_id
     for actor in (drive.alice, viewer, outsider):
-        expected = set(File._base_manager.filter(backend().queryset_filter(
-            model=File, subject=to_subject_ref(actor), action="read", using="default",
-        )).values_list("pk", flat=True))
-        rows = File.objects.through_home(actor=actor)
+        expected = set(
+            File._base_manager.filter(
+                backend().queryset_filter(
+                    model=File,
+                    subject=to_subject_ref(actor),
+                    action="read",
+                    using="default",
+                )
+            ).values_list("pk", flat=True)
+        )
+        rows = File.objects.through_parent(actor=actor)
         assert set(rows.values_list("pk", flat=True)) == expected
         assert {row.pk for row in rows} == expected
         for row in rows:
             assert row.actor() == to_subject_ref(actor)
             assert not row.is_sudo()
             assert row.has_access("read")
-    read = File.objects.through_home(actor=viewer).get(pk=occurrence.pk)
+    read = File.objects.through_parent(actor=viewer).get(pk=occurrence.pk)
     with pytest.raises(PermissionDenied):
         read.require_access("write")
-    with pytest.raises(PermissionDenied, match="Home read admission"):
-        File.objects.through_home(actor=viewer).update(filename="stolen")
-    assert list(File.objects.for_home(record, actor=drive.alice)) == [occurrence]
+    with pytest.raises(PermissionDenied, match="Parent read admission"):
+        File.objects.through_parent(actor=viewer).update(filename="stolen")
+    assert list(File.objects.for_parent(record, actor=drive.alice)) == [occurrence]
     with actor_context(drive.alice):
         assert set(File.objects.with_same_content(File.objects.filter(pk=place.pk)).values_list("pk", flat=True)) == {
-            place.pk, occurrence.pk,
+            place.pk,
+            occurrence.pk,
         }
 
 
-def test_record_ingestion_and_draft_check_home_and_match_content_across_drives(drive, stable_user_factory):
-    outsider = stable_user_factory("other-home", audience="member")
+def test_record_ingestion_and_draft_check_parent_and_match_content_across_drives(drive, stable_user_factory):
+    outsider = stable_user_factory("other-parent", audience="member")
     with system_context(reason="fixtures.load"):
         record = Task.objects.create(title="Owned evidence", owner=drive.alice)
         other_record = Task.objects.create(title="Other owned evidence", owner=drive.alice)
         foreign = Task.objects.create(title="Foreign evidence", owner=outsider)
         other_drive = Drive.objects.create(
-            backend=drive.backend, slug="other", name="Other", prefix="other", owner=drive.alice,
+            backend=drive.backend,
+            slug="other",
+            name="Other",
+            prefix="other",
+            owner=drive.alice,
         )
     with actor_context(drive.alice):
         first, _ = File.objects.ingest_bytes(
-            PNG_BYTES, filename="first.png", record=record, drive_id=str(drive.sqid),
+            PNG_BYTES,
+            filename="first.png",
+            record=record,
+            drive_id=str(drive.sqid),
         )
         second, _ = File.objects.ingest_stream(
-            BytesIO(PNG_BYTES), filename="second.png", record=other_record, drive_id=str(other_drive.sqid),
-            content_hash=hashlib.sha256(PNG_BYTES).hexdigest(), size_bytes=len(PNG_BYTES),
+            BytesIO(PNG_BYTES),
+            filename="second.png",
+            record=other_record,
+            drive_id=str(other_drive.sqid),
+            content_hash=hashlib.sha256(PNG_BYTES).hexdigest(),
+            size_bytes=len(PNG_BYTES),
         )
         draft = File.objects.draft(filename="draft.png", record=record, drive_id=str(drive.sqid))
-        assert first.home == draft.home == record
-        assert second.home == other_record
+        assert first.parent == draft.parent == record
+        assert second.parent == other_record
         assert first.blob_id != second.blob_id  # A blob's physical identity belongs to its drive.
         assert set(File.objects.with_same_content(File.objects.filter(pk=first.pk)).values_list("pk", flat=True)) == {
-            first.pk, second.pk,
+            first.pk,
+            second.pk,
         }
         with pytest.raises(PermissionDenied):
             File.objects.ingest_bytes(PNG_BYTES, filename="denied.png", record=foreign, drive_id=str(drive.sqid))

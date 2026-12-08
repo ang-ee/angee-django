@@ -1,47 +1,47 @@
 // @rebac_package: extraction_knowledge
-// @rebac_schema_revision: 1
+// @rebac_schema_revision: 2
 use typechecking
 
 definition extraction/extraction {
-    relation root__knowledge_page: knowledge/page // rebac:field=root
+    relation parent__knowledge_page: knowledge/page // rebac:field=parent
 
-    permission comment = root__knowledge_page->comment
-    permission create = root__knowledge_page->manage
-    permission delete = root__knowledge_page->manage
-    permission manage = root__knowledge_page->manage
-    permission read = root__knowledge_page->read
-    permission write = root__knowledge_page->write
+    permission comment = parent__knowledge_page->comment
+    permission create = parent__knowledge_page->manage
+    permission delete = parent__knowledge_page->manage
+    permission manage = parent__knowledge_page->manage
+    permission read = parent__knowledge_page->read
+    permission write = parent__knowledge_page->write
 }
 
 definition extraction/extraction_page {
-    relation root__knowledge_page: knowledge/page // rebac:field=root
+    relation parent__knowledge_page: knowledge/page // rebac:field=parent
 
-    permission comment = root__knowledge_page->comment
-    permission create = root__knowledge_page->manage
-    permission delete = root__knowledge_page->manage
-    permission manage = root__knowledge_page->manage
-    permission read = root__knowledge_page->read
-    permission write = root__knowledge_page->write
+    permission comment = parent__knowledge_page->comment
+    permission create = parent__knowledge_page->manage
+    permission delete = parent__knowledge_page->manage
+    permission manage = parent__knowledge_page->manage
+    permission read = parent__knowledge_page->read
+    permission write = parent__knowledge_page->write
 }
 
 definition extraction/extraction_part {
-    relation root__knowledge_page: knowledge/page // rebac:field=root
+    relation parent__knowledge_page: knowledge/page // rebac:field=parent
 
-    permission comment = root__knowledge_page->comment
-    permission create = root__knowledge_page->manage
-    permission delete = root__knowledge_page->manage
-    permission manage = root__knowledge_page->manage
-    permission read = root__knowledge_page->read
-    permission write = root__knowledge_page->write
+    permission comment = parent__knowledge_page->comment
+    permission create = parent__knowledge_page->manage
+    permission delete = parent__knowledge_page->manage
+    permission manage = parent__knowledge_page->manage
+    permission read = parent__knowledge_page->read
+    permission write = parent__knowledge_page->write
 }
 
 definition extraction/extraction_source {
-    relation root__knowledge_page: knowledge/page // rebac:field=root
+    relation parent__knowledge_page: knowledge/page // rebac:field=parent
 
-    permission comment = root__knowledge_page->comment
-    permission create = root__knowledge_page->manage
-    permission delete = root__knowledge_page->manage
-    permission manage = root__knowledge_page->manage
-    permission read = root__knowledge_page->read
-    permission write = root__knowledge_page->write
+    permission comment = parent__knowledge_page->comment
+    permission create = parent__knowledge_page->manage
+    permission delete = parent__knowledge_page->manage
+    permission manage = parent__knowledge_page->manage
+    permission read = parent__knowledge_page->read
+    permission write = parent__knowledge_page->write
 }

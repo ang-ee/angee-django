@@ -43,8 +43,8 @@ def histories(evidence, drive):
             backend_id=drive.backend_id, slug="private", name="Private", prefix="private", owner=outsider,
         )
 
-    def history(index, *, private_source=False, home=0):
-        source_drive = private if private_source else public_drives[home]
+    def history(index, *, private_source=False, parent=0):
+        source_drive = private if private_source else public_drives[parent]
         actor = outsider if private_source else values["actor"]
         content = f"Note\nFirst line\nSecond line\nSource {index}".encode()
         with actor_context(actor):
@@ -156,7 +156,7 @@ def test_current_for_attempts_rejects_unreadable_or_invalid_evidence(histories, 
         if fault.startswith("unreadable_"):
             row = {"head": head, "anchor": history.first, "authority": authority}[fault.split("_")[1]]
             Extraction.objects.filter(pk=row.pk).owner_update(
-                **generic_target(histories.private).lookups(Extraction, "root"),
+                **generic_target(histories.private).lookups(Extraction, "parent"),
             )
         if fault in {"head_contract", "unreadable_head_contract"}:
             Extraction.objects.filter(pk=head.pk).owner_update(schema_digest="0" * 64)
@@ -209,7 +209,7 @@ def test_current_for_attempts_requires_integer_primary_keys(histories):
     assert views == {row.pk: CurrentExtraction(row, row, row.document_refs, row)}
 
 
-@pytest.mark.parametrize("page_kind", ["single_home", "several_homes", "partially_readable"])
+@pytest.mark.parametrize("page_kind", ["single_parent", "several_parents", "partially_readable"])
 def test_current_for_attempts_page_queries_are_flat(histories, record_property, page_kind):
     """Measure the shipped list root and its page-level batch consumer together."""
     page_ids = []
@@ -221,7 +221,7 @@ def test_current_for_attempts_page_queries_are_flat(histories, record_property, 
             if page_kind == "partially_readable":
                 # The production root must filter these before pagination.
                 histories.make(f"hidden-{index}", private_source=True)
-            history = histories.make(index, home=0 if page_kind == "single_home" else index % 3)
+            history = histories.make(index, parent=0 if page_kind == "single_parent" else index % 3)
             authority = history.append(base=history.first, request_key="authority")
             head = history.append(
                 request_key="held", error_code="source_hold", result=replace(history.result, value={}, claims={}),
@@ -233,7 +233,7 @@ def test_current_for_attempts_page_queries_are_flat(histories, record_property, 
                 # Its view must be absent, without substituting an older map.
                 with system_context(reason="retain authorized extraction snapshot"):
                     Extraction.objects.filter(pk=authority.pk).owner_update(
-                        **generic_target(histories.private).lookups(Extraction, "root"),
+                        **generic_target(histories.private).lookups(Extraction, "parent"),
                     )
             else:
                 expected[history.first.pk] = CurrentExtraction(history.first, head, (), authority)

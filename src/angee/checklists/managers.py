@@ -127,7 +127,7 @@ class _ReadScope:
             else require_rebac_queryset(_result_model(), actor=self.actor)
         )
         if self.model is not None and self.record_ids is not None:
-            return rows.for_homes(self.model, self.record_ids).scoped_for_aggregate()
+            return rows.for_parents(self.model, self.record_ids).scoped_for_aggregate()
         return cast(Any, rows.with_action("read")).scoped_for_aggregate()
 
     @classmethod
@@ -193,11 +193,11 @@ class _LatestReadable(models.Expression):
     def as_sql(self, compiler: SQLCompiler, connection: BaseDatabaseWrapper) -> _AsSqlType:
         model = _result_model()
         app_label, model_name = self.record_type
-        record = {"content_type__app_label": app_label, "content_type__model": model_name}
+        record = {"parent_content_type__app_label": app_label, "parent_content_type__model": model_name}
         # Each row's own record's structurally latest result per key, before the reader's scope applies.
-        latest = model._base_manager.filter(**record, object_id=models.OuterRef("object_id")).first_per_group(
-            "key", order_by=LATEST_ORDER, limit=1
-        )
+        latest = model._base_manager.filter(
+            **record, parent_object_id=models.OuterRef("parent_object_id")
+        ).first_per_group("key", order_by=LATEST_ORDER, limit=1)
         scope = _ReadScope.compiling(
             self.actor, model=apps.get_model(app_label, model_name), record_ids=self.record_ids,
         ).results
@@ -210,7 +210,7 @@ class _LatestReadable(models.Expression):
         )
         columns = {field.attname: models.F(field.attname) for field in model._meta.concrete_fields}
         rows = (
-            readable.filter(**record, object_id=models.OuterRef("pk"), pk__in=latest.values("pk"))
+            readable.filter(**record, parent_object_id=models.OuterRef("pk"), pk__in=latest.values("pk"))
             .order_by("pk")
             .values(_item=JSONObject(**columns, evidence=JSONArraySubquery(links)))
         )
@@ -330,9 +330,9 @@ class ChecklistStatuses(models.Func):
 
         app_label, model_name = self.record_type
         return _result_model()._base_manager.filter(
-            content_type__app_label=app_label,
-            content_type__model=model_name,
-            object_id=models.OuterRef(record),
+            parent_content_type__app_label=app_label,
+            parent_content_type__model=model_name,
+            parent_object_id=models.OuterRef(record),
         )
 
     def _shown(self) -> models.Q:
@@ -391,7 +391,7 @@ class ChecklistStatuses(models.Func):
         """The strongest attention status among the readable latest results of retired keys."""
 
         latest = (
-            self._results("object_id")
+            self._results("parent_object_id")
             .exclude(key__in=self.checklist.keys)
             .first_per_group("key", order_by=LATEST_ORDER, limit=1)
         )
@@ -408,7 +408,9 @@ class ChecklistStatuses(models.Func):
         )
         for key, replacements in sorted(self.checklist.supersessions.items()):
             if replacements:
-                complete = reduce(and_, (models.Q(self._current(item, record="object_id")) for item in replacements))
+                complete = reduce(
+                    and_, (models.Q(self._current(item, record="parent_object_id")) for item in replacements)
+                )
                 alerting = alerting.exclude(models.Q(key=key) & complete)
         return models.Subquery(alerting.values("status")[:1], output_field=models.CharField(null=True))
 
@@ -746,7 +748,7 @@ class ChecklistResultQuerySet[ResultT: ChecklistResult](AppendOnlyQuerySet[Resul
     def for_record(self, record: models.Model) -> Self:
         """Return the results on one record, keyed by its canonical generic target."""
 
-        return self.filter(**generic_target(record).lookups(self.model, "record"))
+        return self.filter(**generic_target(record).lookups(self.model, "parent"))
 
 
 _ChecklistResultManagerBase = AngeeManager.from_queryset(ChecklistResultQuerySet)
@@ -834,7 +836,8 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
 
         checklist = self._checklist(record)
         latest = self.model._base_manager.filter(
-            **generic_target(record).lookups(self.model, "record"), key__in=checklist.keys,
+            **generic_target(record).lookups(self.model, "parent"),
+            key__in=checklist.keys,
         ).first_per_group("key", order_by=LATEST_ORDER, limit=1)
         return {result.key: result for result in latest}
 
@@ -884,7 +887,7 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         actor = current_actor()
         if actor is None:
             return False
-        target = generic_target(record).lookups(self.model, "record")
+        target = generic_target(record).lookups(self.model, "parent")
         for finding in findings or (None,):
             fields = {} if finding is None else {
                 "key": finding.key, "status": finding.status, "detail": finding.detail,
@@ -972,8 +975,11 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
 
         evidence_model = _evidence_model()
         result = self.model(
-            key=finding.key, status=finding.status, detail=finding.detail, revision=token,
-            **generic_target(record).lookups(self.model, "record"),
+            key=finding.key,
+            status=finding.status,
+            detail=finding.detail,
+            revision=token,
+            **generic_target(record).lookups(self.model, "parent"),
         )
         if not is_sudo():
             result.require_access("create")
@@ -1060,7 +1066,7 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
             ),
         ).values_list("pk", "_statuses", "_latest")
         # Both projections compile during this one fetch, inside its pinned
-        # policy snapshot. The bounded home admission is shared only here.
+        # policy snapshot. The bounded parent admission is shared only here.
         token = _compiling.set(_ReadScope(relation_actor(rows), model=target, record_ids=tuple(record_ids)))
         try:
             assessments = {

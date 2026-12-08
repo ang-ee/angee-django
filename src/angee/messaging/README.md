@@ -10,27 +10,27 @@ permissions its model declares on `ThreadedModelMixin`: `thread_read_access`
 other people's comments names a narrower `thread_moderate_access`. A record's
 chatter thread has no owner, so the record's creator keeps nothing of it, its
 messages, parts or files after losing the record; the record lends its readers the
-thread through its canonical `Thread.home`. Messaging contributes comments,
+thread through its canonical `Thread.parent`. Messaging contributes comments,
 its existing composer, and linked source conversations to the framework Activity
 stream; provenance contributes record history independently through the same owner.
 
-`Thread.home` is fixed at insertion, including an explicit homeless choice. A
+`Thread.parent` is fixed at insertion, including an explicit parentless choice. A
 channel-backed conversation defaults to the channel's canonical Integration;
 record chatter supplies its record when creating the thread. Chatter hosts must
 declare a REBAC resource type so the engine can resolve their canonical identity.
-A bridge creates a private source thread with `home=None`, even when it retains a source channel.
-The bridge owns that classification. `Thread.family_root` chooses the record
-home for chatter and the thread itself for homeless or channel conversations,
-preserving direct conversation readers. `ThreadRootMixin` applies that binding
+A bridge creates a private source thread with `parent=None`, even when it retains a source channel.
+The bridge owns that classification. `Thread.access_parent` chooses the record
+parent for chatter and the thread itself for parentless or channel conversations,
+preserving direct conversation readers. `ThreadParentMixin` applies that binding
 to messages, parts, reactions, recipients, edges, followers and attachments under
 the shared persistence lock. Source-thread corrections move the message and its
-owned roots together; standalone provider events retain a channel root.
-Folding record chatter moves those roots to the survivor without changing the
-retained threads' homes or physical message identities.
+owned parents together; standalone provider events retain a channel parent.
+Folding record chatter moves those parents to the survivor without changing the
+retained threads' parents or physical message identities.
 
 The notification inbox is `ThreadNotificationQuerySet.inbox()`: the recipient's
-own rows filtered by the returned message's current root in the same SQL query.
-Revocation and root moves remove unreadable rows immediately. Notification
+own rows filtered by the returned message's current parent in the same SQL query.
+Revocation and parent moves remove unreadable rows immediately. Notification
 recipient, message and thread identities are immutable. An attachment changes
 only when a retired record is deleted, within the same merged thread group;
 every write validates the message and attachment bindings. Rendering uses that
@@ -576,7 +576,7 @@ under its role), so a mail that could never leave is never recorded as sent. A b
 `fail_silently`, it logs a refusal and reports none sent.
 
 The interim policy authorizes a channel through its Integration and messages
-through their stored root. Threads use their home and direct viewer/commenter/
+through their stored parent. Threads use their parent and direct viewer/commenter/
 editor/manager grants. `messaging.E003` seals thread `share` and `delete`; it no
 longer asserts a separate system-channel or inbox permission model.
 

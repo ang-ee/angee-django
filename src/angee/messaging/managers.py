@@ -894,7 +894,7 @@ ThreadBindingHistoryUnscopedManager = AngeeUnscopedManager.from_queryset(ThreadB
 
 
 class ThreadUnscopedQuerySet(MergeableQuerySet, ThreadBindingHistoryUnscopedQuerySet):
-    """Retained threads also lock thread-valued homes before batch inserts."""
+    """Retained threads also lock thread-valued parents before batch inserts."""
 
 
 ThreadUnscopedManager = AngeeUnscopedManager.from_queryset(ThreadUnscopedQuerySet)
@@ -1024,7 +1024,7 @@ class ThreadQuerySet[ThreadT: Thread](
         of threads; each call costs a fixed number of queries.
         """
 
-        rows = list(self.through_home().order_by().select_related("title").only("pk", "modality", "title__text"))
+        rows = list(self.through_parent().order_by().select_related("title").only("pk", "modality", "title__text"))
         labels = {thread.pk: thread.display_title for thread in rows}
         untitled = {thread.pk: thread.modality for thread in rows if not labels[thread.pk]}
         actor = self.actor() or current_actor()
@@ -1103,11 +1103,17 @@ class ThreadManager[ThreadT: Thread](_ThreadManagerBase[ThreadT]):
 
         message_model = apps.get_model("messaging", "Message")
         if in_reply_to:
-            parent = message_model.objects.with_external_ids([in_reply_to]).filter(
-                platform=platform, channel=channel,
-            ).select_related("thread").first()
-            if parent is not None and parent.thread_id:
-                return parent.thread
+            reply_to = (
+                message_model.objects.with_external_ids([in_reply_to])
+                .filter(
+                    platform=platform,
+                    channel=channel,
+                )
+                .select_related("thread")
+                .first()
+            )
+            if reply_to is not None and reply_to.thread_id:
+                return reply_to.thread
         if references:
             ref_map = {
                 row.external_id: row
@@ -1367,8 +1373,8 @@ class ThreadAttachmentManager[ThreadAttachmentT: ThreadAttachment](ThreadBinding
     """Owns the polymorphic edge from a model row to its chatter thread.
 
     The edge names its record by :func:`angee.base.refs.generic_pointer_target`.
-    Chatter also requires the record's REBAC canonical identity as ``Thread.home``;
-    a record and its typed MTI ancestors share that home. Ungated targets cannot
+    Chatter also requires the record's REBAC canonical identity as ``Thread.parent``;
+    a record and its typed MTI ancestors share that parent. Ungated targets cannot
     own chatter. ``permissions.zed``
     backs one relation per attachable record type with ``target``, so a source
     edge is created and deleted under the actor with write on its record; the
@@ -1529,7 +1535,7 @@ class ThreadAttachmentManager[ThreadAttachmentT: ThreadAttachment](ThreadBinding
         exist yet, so a lock-then-create cannot serialise the first insert. The
         record's label is interned as the thread's title fragment. A chatter thread
         is the record's bookkeeping and has no owner: the record lends its access
-        through its canonical home, so nobody keeps it after losing the record. Its creator
+        through its canonical parent, so nobody keeps it after losing the record. Its creator
         remains its attribution.
         """
 
@@ -1560,7 +1566,7 @@ class ThreadAttachmentManager[ThreadAttachmentT: ThreadAttachment](ThreadBinding
                 external_id=external_id,
                 ownerless=chatter,
                 defaults={
-                    **(generic_target(record).lookups(thread_model, "home") if chatter else {}),
+                    **(generic_target(record).lookups(thread_model, "parent") if chatter else {}),
                     "title_id": title_fragment.pk if title_fragment is not None else None,
                     "modality": thread_model.Modality.GROUP,
                     "visibility": thread_model.Visibility.PRIVATE,
@@ -2223,7 +2229,7 @@ class MessagePointers(InstancePrefetch):
     """A notification list's narrow message context, read once for the hint's reader.
 
     Hint it through ``ThreadNotification.message_pointers_prefetch``: each listed
-    notification gets its message only while its current root remains readable.
+    notification gets its message only while its current parent remains readable.
     """
 
     def related(
@@ -2244,7 +2250,7 @@ class ThreadNotificationQuerySet[ThreadNotificationT: ThreadNotification](
     """Chainable read scopes for per-recipient delivery rows."""
 
     def inbox(self) -> Self:
-        """The recipient's receipts whose returned message's current root is readable.
+        """The recipient's receipts whose returned message's current parent is readable.
 
         Root-type discovery supplies only query branches. Every authorization
         remains an actor-scoped IN subquery in the statement returning the rows;
@@ -2259,7 +2265,7 @@ class ThreadNotificationQuerySet[ThreadNotificationT: ThreadNotification](
             TrashQuerySet.untrashed_q("message__"),
             user_id=user_id, thread_id=models.F("message__thread_id"),
         )
-        type_ids = rows.order_by().values_list("message__root_content_type_id", flat=True).distinct()
+        type_ids = rows.order_by().values_list("message__parent_content_type_id", flat=True).distinct()
         types = ContentType.objects.db_manager(self.db).in_bulk(type_ids)
         predicate = models.Q(pk__in=[])
         thread_model = apps.get_model("messaging", "Thread")
@@ -2274,12 +2280,12 @@ class ThreadNotificationQuerySet[ThreadNotificationT: ThreadNotification](
                 )
                 channels = apps.get_model("messaging", "Channel")._base_manager.using(self.db).values("pk")
                 readable = readable.filter(
-                    models.Q(home_content_type__isnull=True, home_object_id__isnull=True)
-                    | models.Q(home_content_type=integration_type, home_object_id__in=channels)
+                    models.Q(parent_content_type__isnull=True, parent_object_id__isnull=True)
+                    | models.Q(parent_content_type=integration_type, parent_object_id__in=channels)
                 )
             predicate |= models.Q(
-                message__root_content_type_id=content_type_id,
-                message__root_object_id__in=readable.order_by().values("pk"),
+                message__parent_content_type_id=content_type_id,
+                message__parent_object_id__in=readable.order_by().values("pk"),
             )
         return rows.filter(predicate)
 
@@ -2300,7 +2306,7 @@ class ThreadNotificationManager[ThreadNotificationT: ThreadNotification](
     """Owns per-item delivery and acknowledgement, independently of follower cursors."""
 
     def message_pointers(self, rows: Sequence[Any], actor: Any) -> dict[Any, Any]:
-        """Render only the notification owner's live message-root-authorized rows."""
+        """Render only the notification owner's live message-parent-authorized rows."""
 
         if not rows or actor is None:
             return {}
@@ -2312,9 +2318,10 @@ class ThreadNotificationManager[ThreadNotificationT: ThreadNotification](
         for row in visible:
             message = row.message
             attachment = row.attachment
-            if attachment is not None and (
-                attachment.content_type_id, attachment.object_id
-            ) == (message.root_content_type_id, message.root_object_id):
+            if attachment is not None and (attachment.content_type_id, attachment.object_id) == (
+                message.parent_content_type_id,
+                message.parent_object_id,
+            ):
                 message._inbox_attachment = attachment
             pointers[row.pk] = message
         senders = {
@@ -2331,7 +2338,7 @@ class ThreadNotificationManager[ThreadNotificationT: ThreadNotification](
     def mark_read(self, notification: Any, actor: Any) -> Any:
         """Acknowledge an actor's inbox item once, without changing any follow.
 
-        Re-resolve the row through the root-filtered inbox so a caller's cached instance or
+        Re-resolve the row through the parent-filtered inbox so a caller's cached instance or
         broader record/admin access cannot authorize the acknowledgement. Locking
         preserves the first timestamp when concurrent requests acknowledge it.
         """
@@ -2801,7 +2808,7 @@ class MessageQuerySet[MessageT: Message](
     def for_thread(self, thread: Any) -> Self:
         """Return messages belonging to one thread."""
 
-        return self.filter(thread_id__in=thread.member_threads().values("pk")).through_home()
+        return self.filter(thread_id__in=thread.member_threads().values("pk")).through_parent()
 
     def for_channel(self, channel: Any) -> Self:
         """Return the messages that belong to ``channel`` — the purge-scope predicate.
@@ -3162,7 +3169,7 @@ class MessageQuerySet[MessageT: Message](
         queryset = (
             self.sudo(reason="messaging.message.for_record")
             .filter(self.record_filter(record, role=role, trashed=trashed, attachment=attachment))
-            .select_related("thread", "subtype", "sender", "channel", "parent", "parent__subtype")
+            .select_related("thread", "subtype", "sender", "channel", "reply_to", "reply_to__subtype")
             .prefetch_related(
                 models.Prefetch("parts", queryset=apps.get_model("messaging", "Part").objects.all()),
                 models.Prefetch(
@@ -3287,7 +3294,7 @@ class _Outgoing:
     """An outgoing message whose arguments were checked (``MessageManager._validate_outgoing``), ready to write.
 
     What present state decides of it (an answer's envelope, a new email's sender)
-    is read when it is written, after an idempotent replay. ``parent`` places an
+    is read when it is written, after an idempotent replay. ``reply_to`` places an
     answer on its parent's thread and ``record`` a new message on the record's
     chatter; with neither, the message starts a thread of its own. ``recipients``
     and ``subject`` are a new message's; ``sender`` is an explicit handle (an
@@ -3299,7 +3306,7 @@ class _Outgoing:
     platform: str
     body: ParsedPart
     metadata: Mapping[str, Any]
-    parent: Any = None
+    reply_to: Any = None
     record: Any = None
     sender: Any = None
     recipients: tuple[_Addressee, ...] = ()
@@ -3362,7 +3369,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
         *,
         actor: Any,
         authored_user: Any = None,
-        parent: Message | None = None,
+        reply_to: Message | None = None,
         channel: Channel | None = None,
         record: ThreadedModelMixin | None = None,
         sender: Handle | None = None,
@@ -3381,7 +3388,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
     ) -> MessageT:
         """Write one outgoing message, returned bound to ``actor``: the one writer of its rows.
 
-        ``parent`` answers that message on its thread and channel. Otherwise
+        ``reply_to`` answers that message on its thread and channel. Otherwise
         ``channel`` sends a new email, on ``record``'s chatter when given and else
         on a thread of its own (:meth:`ThreadManager.open_thread`).
 
@@ -3415,23 +3422,38 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
         author_id = (
             authenticated_author_id(authored_user, actor=actor) if authored_user is not None else None
         )
-        if parent is not None and (channel is not None or record is not None):
-            raise ValidationError({"channel" if channel is not None else "record": ValidationError(
-                "An answer is sent on its parent's channel and thread.", code="reply_anchored",
-            )})
-        if parent is None and channel is None:
+        if reply_to is not None and (channel is not None or record is not None):
+            raise ValidationError(
+                {
+                    "channel" if channel is not None else "record": ValidationError(
+                        "An answer is sent on its reply_to's channel and thread.",
+                        code="reply_anchored",
+                    )
+                }
+            )
+        if reply_to is None and channel is None:
             raise ValidationError({"channel": ValidationError("Choose the channel to send from.", code="required")})
         _require_at_most(self.recipient_limit(), "recipients", (("to", to), ("cc", cc), ("bcc", bcc)))
         _require_at_most(settings.ANGEE_MESSAGING_MAX_ATTACHMENTS, "attachments", (("attachments", attachments),))
         values = dict(local or {})
+        # Persisted fingerprint keys survive model/API renames so retries keep their identity.
         intent = {
-            "channel": channel, "parent": parent, "record": record, "sender": sender,
-            "to": list(to), "cc": list(cc), "bcc": list(bcc), "subject": subject, "text": text, "html": html,
-            "attachments": list(attachments), "local": values,
+            "channel": channel,
+            "parent": reply_to,
+            "record": record,
+            "sender": sender,
+            "to": list(to),
+            "cc": list(cc),
+            "bcc": list(bcc),
+            "subject": subject,
+            "text": text,
+            "html": html,
+            "attachments": list(attachments),
+            "local": values,
         }
         with actor_context(actor):
-            if parent is not None:
-                channel = parent.require_reply(actor)
+            if reply_to is not None:
+                channel = reply_to.require_reply(actor)
             else:
                 assert channel is not None
                 channel = apps.get_model("messaging", "Channel").objects.with_actor(actor).filter(pk=channel.pk).first()
@@ -3441,15 +3463,33 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                 if record is not None:
                     record.require_post(actor=actor)
             files = tuple(attachments)
-            readable = set(
-                apps.get_model("storage", "File").objects.with_actor(actor)
-                .filter(pk__in=[file.pk for file in files]).through_home().values_list("pk", flat=True)
-            ) if files else set()
+            readable = (
+                set(
+                    apps.get_model("storage", "File")
+                    .objects.with_actor(actor)
+                    .filter(pk__in=[file.pk for file in files])
+                    .through_parent()
+                    .values_list("pk", flat=True)
+                )
+                if files
+                else set()
+            )
             if any(file.pk not in readable for file in files):
                 raise PermissionDenied("Sending an attachment requires reading its file.")
             outgoing = self._validate_outgoing(
-                channel=channel, parent=parent, record=record, sender=sender, to=to, cc=cc, bcc=bcc,
-                subject=subject, text=text, html=html, attachments=files, local=values, queued=queued,
+                channel=channel,
+                reply_to=reply_to,
+                record=record,
+                sender=sender,
+                to=to,
+                cc=cc,
+                bcc=bcc,
+                subject=subject,
+                text=text,
+                html=html,
+                attachments=files,
+                local=values,
+                queued=queued,
                 scheduled_at=scheduled_at,
             )
             return self._write_outgoing(
@@ -3511,8 +3551,20 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                 settings.ANGEE_MESSAGING_MAX_RECIPIENTS, "recipients", (("to", to), ("cc", cc), ("bcc", bcc)),
             )
             outgoing = self._validate_outgoing(
-                channel=None, parent=None, record=None, sender=None, to=to, cc=cc, bcc=bcc, subject=subject,
-                text=text, html=html, attachments=(), local={}, queued=True, scheduled_at=None,
+                channel=None,
+                reply_to=None,
+                record=None,
+                sender=None,
+                to=to,
+                cc=cc,
+                bcc=bcc,
+                subject=subject,
+                text=text,
+                html=html,
+                attachments=(),
+                local={},
+                queued=True,
+                scheduled_at=None,
             )
             if delivery_admission is not None:
                 self.model.delivery_admission_kind.field.resolve_class(delivery_admission.key)
@@ -3643,7 +3695,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
         self,
         *,
         channel: Any,
-        parent: Any,
+        reply_to: Any,
         record: Any,
         sender: Any,
         to: Sequence[str],
@@ -3689,8 +3741,8 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
             raise ValidationError({"subject": ValidationError("A subject is one line.", code="invalid")})
         subject = header_text(subject)
         recipients: tuple[_Addressee, ...] = ()
-        if parent is not None:
-            kind, platform = parent.message_type, parent.platform
+        if reply_to is not None:
+            kind, platform = reply_to.message_type, reply_to.platform
             if subject:
                 raise ValidationError({"subject": ValidationError(
                     "An answer is titled after its conversation.", code="reply_titled",
@@ -3731,14 +3783,20 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
             kind=kind,
             platform=platform,
             body=(
-                ParsedPart(type="multipart/alternative", children=(
-                    ParsedPart(text=text), ParsedPart(type="text/html", text=html),
-                ))
+                ParsedPart(
+                    type="multipart/alternative",
+                    children=(
+                        ParsedPart(text=text),
+                        ParsedPart(type="text/html", text=html),
+                    ),
+                )
                 if text and html
-                else ParsedPart(type="text/html", text=html) if html else ParsedPart(text=text)
+                else ParsedPart(type="text/html", text=html)
+                if html
+                else ParsedPart(text=text)
             ),
             metadata=metadata,
-            parent=parent,
+            reply_to=reply_to,
             record=record,
             sender=sender if kind != email_kind else None,
             recipients=recipients,
@@ -3800,8 +3858,8 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                 if original is not None:
                     return self.replay_claimed(original).with_actor(actor)
             recipients, subject, sender_address = outgoing.recipients, outgoing.subject, None
-            if outgoing.parent is not None:
-                envelope = outgoing.parent.reply_envelope(actor=actor, channel=outgoing.channel)
+            if outgoing.reply_to is not None:
+                envelope = outgoing.reply_to.reply_envelope(actor=actor, channel=outgoing.channel)
                 recipients = tuple(_Addressee("to", address, name) for address, name in envelope.addresses) or (
                     (_Addressee("to", handle_id=envelope.handle_id),) if envelope.handle_id is not None else ()
                 )
@@ -3816,8 +3874,8 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                 admit()
             with system_context(reason=reason), system_context(reason="messaging.message.compose"):
                 external_id = make_msgid(domain=DNS_NAME).strip("<>") if email else str(uuid4())
-                if outgoing.parent is not None:
-                    thread_id = outgoing.parent.thread_id
+                if outgoing.reply_to is not None:
+                    thread_id = outgoing.reply_to.thread_id
                 elif outgoing.record is not None:
                     thread_id = outgoing.record.message_thread().pk
                 else:
@@ -3836,18 +3894,30 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                         )
                 admission = outgoing.delivery_admission
                 message = self.create(
-                    parent=outgoing.parent, thread_id=thread_id, channel_id=outgoing.channel.pk, sender=sender,
-                    platform=outgoing.platform, direction=self.model.Direction.OUTBOUND,
+                    reply_to=outgoing.reply_to,
+                    thread_id=thread_id,
+                    channel_id=outgoing.channel.pk,
+                    sender=sender,
+                    platform=outgoing.platform,
+                    direction=self.model.Direction.OUTBOUND,
                     status=self.model.MessageStatus.QUEUED if outgoing.queued else self.model.MessageStatus.DRAFT,
-                    scheduled_at=outgoing.scheduled_at, message_type=outgoing.kind, external_id=external_id,
-                    preview=_preview(outgoing.body), metadata=outgoing.metadata, created_by_id=created_by_id,
+                    scheduled_at=outgoing.scheduled_at,
+                    message_type=outgoing.kind,
+                    external_id=external_id,
+                    preview=_preview(outgoing.body),
+                    metadata=outgoing.metadata,
+                    created_by_id=created_by_id,
                     delivery_admission_kind=admission.key if admission else DeliveryAdmission.key,
                     delivery_admission=admission.stored() if admission else {},
                 )
                 with _assemble_new_content(message.pk):
                     position = self._write_envelope_parts(message, subject=subject, created_by_id=created_by_id)
                     self._build_parts(
-                        message, outgoing.body, parent=None, position=position, created_by_id=created_by_id,
+                        message,
+                        outgoing.body,
+                        parent_part=None,
+                        position=position,
+                        created_by_id=created_by_id,
                     )
                 if outgoing.attachments:
                     apps.get_model("messaging", "Part").objects.attach_files(
@@ -4503,7 +4573,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
         message_type: Message.MessageKind | None = None,
         subtype_key: str = "comment",
         subtype_model_label: str = "",
-        parent: Any | None = None,
+        reply_to: Any | None = None,
         recipient_user_ids: tuple[Any, ...] = (),
         autofollow_author: bool = False,
         autofollow_recipients: bool = False,
@@ -4512,11 +4582,21 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
     ) -> Any:
         """Create a thread message with attribution only."""
         return self._post_to_thread(
-            thread, body=body, created_by_id=created_by_id, attachment=attachment, record=record,
-            attachments=attachments, message_type=message_type, subtype_key=subtype_key,
-            subtype_model_label=subtype_model_label, parent=parent, recipient_user_ids=recipient_user_ids,
-            autofollow_author=autofollow_author, autofollow_recipients=autofollow_recipients,
-            idempotency_key=idempotency_key, idempotency_actor=idempotency_actor,
+            thread,
+            body=body,
+            created_by_id=created_by_id,
+            attachment=attachment,
+            record=record,
+            attachments=attachments,
+            message_type=message_type,
+            subtype_key=subtype_key,
+            subtype_model_label=subtype_model_label,
+            reply_to=reply_to,
+            recipient_user_ids=recipient_user_ids,
+            autofollow_author=autofollow_author,
+            autofollow_recipients=autofollow_recipients,
+            idempotency_key=idempotency_key,
+            idempotency_actor=idempotency_actor,
         )
 
     def _post_to_thread(
@@ -4532,7 +4612,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
         message_type: Message.MessageKind | None = None,
         subtype_key: str = "comment",
         subtype_model_label: str = "",
-        parent: Any | None = None,
+        reply_to: Any | None = None,
         recipient_user_ids: tuple[Any, ...] = (),
         autofollow_author: bool = False,
         autofollow_recipients: bool = False,
@@ -4569,13 +4649,13 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                 "attachments": [str(file.pk) for file in attachments],
                 "message_type": kind,
                 "subtype_key": strip_null_bytes(subtype_key or "").strip(),
-                "parent": str(parent.pk) if parent is not None else None,
+                "parent": str(reply_to.pk) if reply_to is not None else None,
                 "recipient_user_ids": sorted({str(user_id) for user_id in recipient_user_ids}),
                 "autofollow_recipients": autofollow_recipients,
             }
         if not body and not attachments:
             raise ValueError("Message body or attachment is required.")
-        if parent is not None and not thread.member_threads().filter(pk=parent.thread_id).exists():
+        if reply_to is not None and not thread.member_threads().filter(pk=reply_to.thread_id).exists():
             raise ValueError("Parent message does not belong to this thread.")
         if (autofollow_author or autofollow_recipients) and (record is None or attachment is None):
             raise ValueError("Autofollow requires the record and its thread attachment.")
@@ -4617,7 +4697,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                 status=self.model.MessageStatus.SENT,
                 message_type=kind,
                 subtype_id=subtype.pk if subtype is not None else None,
-                parent_id=parent.pk if parent is not None else None,
+                reply_to_id=reply_to.pk if reply_to is not None else None,
                 preview=_preview(ParsedPart(text=body)),
                 sent_at=sent_at,
                 created_by_id=created_by_id,
@@ -4958,16 +5038,16 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
             expected_thread.require_access("share")
             thread.require_access("write")
             self._bind_source_thread(message, thread)
-            parent = message.parent
-            if parent is not None and parent.thread_id != thread.pk:
-                message.parent = None
-            message.save(update_fields=("parent", "updated_at"))
+            reply_to = message.reply_to
+            if reply_to is not None and reply_to.thread_id != thread.pk:
+                message.reply_to = None
+            message.save(update_fields=("reply_to", "updated_at"))
             self._recount_thread(expected_thread)
             self._recount_thread(thread)
             return message
 
     def _bind_source_thread(self, message: MessageT, thread: Any) -> None:
-        """Move an admitted source envelope and its owned roots in one transaction."""
+        """Move an admitted source envelope and its owned parents in one transaction."""
 
         if system_write_reason(self.get_queryset()) is None:
             raise PermissionDenied("Source thread binding requires an audited source writer.")
@@ -4976,17 +5056,21 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
         if message.thread_id == (thread.pk if thread is not None else None):
             return
         with lock_binding_targets([thread_model(pk=pk) for pk in keys], using=message._state.db) as locked:
-            target = next(row for row in locked if row.pk == thread.pk).family_root() if thread else generic_target(
-                message.channel,
+            target = (
+                next(row for row in locked if row.pk == thread.pk).access_parent()
+                if thread
+                else generic_target(
+                    message.channel,
+                )
             )
             with system_context(reason="messaging.message.correct_source_thread"):
                 message.thread = thread
-                message.root_content_type, message.root_object_id = target.content_type, target.object_id
-                message.save(update_fields=("thread", "root_content_type", "root_object_id", "updated_at"))
+                message.parent_content_type, message.parent_object_id = target.content_type, target.object_id
+                message.save(update_fields=("thread", "parent_content_type", "parent_object_id", "updated_at"))
                 for name, relation in (("Part", "message"), ("Reaction", "message"), ("Recipient", "message"),
                                        ("MessageEdge", "src")):
                     child = apps.get_model("messaging", name)
-                    values = target.lookups(child, "root")
+                    values = target.lookups(child, "parent")
                     if name == "Recipient":
                         values["thread"] = thread
                     child._base_manager.filter(**{relation: message}).order_by("pk").update(**values)
@@ -5017,7 +5101,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
         counters incremented with F() deltas on insertion and recounted on loss. ``in_reply_to`` lands twice,
         each through its owner: thread membership via :meth:`ThreadManager.resolve` and the
         single-parent reply pointer via :meth:`_resolve_reply_parent` onto
-        ``Message.parent``. ``modality``/``visibility`` land each resolved
+        ``Message.reply_to``. ``modality``/``visibility`` land each resolved
         thread under a non-email :class:`~angee.messaging.models.Thread.Modality` /
         :class:`~angee.messaging.models.Thread.Visibility` (a public feed passes
         ``PUBLIC_THREAD``/``PUBLIC``); each defaults to the private email-thread shape.
@@ -5174,9 +5258,15 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                 platform=parsed.platform, channel=channel, in_reply_to=parsed.in_reply_to, references=parsed.references,
             )
             unchanged = referenced is None or referenced.pk == prior.thread_id
-        if expected_thread is None and unchanged and (
-            prior.is_locally_written or not parsed.in_reply_to or prior.parent_id is not None
-            or self._resolve_reply_parent(parsed, channel=channel, explicit_thread=explicit_thread) is None
+        if (
+            expected_thread is None
+            and unchanged
+            and (
+                prior.is_locally_written
+                or not parsed.in_reply_to
+                or prior.reply_to_id is not None
+                or self._resolve_reply_parent(parsed, channel=channel, explicit_thread=explicit_thread) is None
+            )
         ):
             if after_landing is not None:
                 after_landing(prior)
@@ -5251,26 +5341,26 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
             # Idempotent re-sync into the same thread with identical content: nothing
             # to rebuild — skipping the part rebuild avoids churning Part primary keys,
             # re-upserting Fragments, and minting a spurious edit-history entry. One
-            # precise exception: a reply that landed before its parent keeps NULL, so
-            # the re-sync backfills the pointer once its parent exists (this is how a
+            # precise exception: a reply that landed before its reply_to keeps NULL, so
+            # the re-sync backfills the pointer once its reply_to exists (this is how a
             # resumed backup import heals reply order across batches).
             message = authored_message or self.model._base_manager.select_related("thread").get(pk=prior.pk)
             if expected_thread is not None:
                 message = self.correct_source_thread(message, channel=channel, expected_thread=expected_thread,
                                                      thread=explicit_thread)
-            if authored_message is None and parsed.in_reply_to and prior.parent_id is None:
-                parent = self._resolve_reply_parent(parsed, channel=channel, explicit_thread=explicit_thread)
-                if parent is not None:
+            if authored_message is None and parsed.in_reply_to and prior.reply_to_id is None:
+                reply_to = self._resolve_reply_parent(parsed, channel=channel, explicit_thread=explicit_thread)
+                if reply_to is not None:
                     message = self.model._base_manager.select_for_update().get(pk=prior.pk)
-                    message.parent = message.parent or parent
-                    message.save(update_fields=("parent", "updated_at"))
+                    message.reply_to = message.reply_to or reply_to
+                    message.save(update_fields=("reply_to", "updated_at"))
             if after_landing is not None:
                 after_landing(message)
             if source_thread_changed and not historical and not message.is_trashed:
                 message_ingested.send(sender=self.model, instance=message)
             return message, ()
         metadata = {**envelope_metadata, _SYNC_HASH_KEY: content_hash}
-        parent = self._resolve_reply_parent(parsed, channel=channel, explicit_thread=explicit_thread)
+        reply_to = self._resolve_reply_parent(parsed, channel=channel, explicit_thread=explicit_thread)
         # An email whose own threading headers placed it: an answer to a mail sent
         # from a record's chatter is still an email, which is answered by email.
         threaded_email = (
@@ -5280,7 +5370,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
             "thread_id": prior.thread_id if expected_thread is not None else thread.pk if thread is not None else None,
             "channel_id": channel.pk if channel is not None else None,
             "sender_id": sender.pk if sender is not None else None,
-            "parent_id": parent.pk if parent is not None else None,
+            "reply_to_id": reply_to.pk if reply_to is not None else None,
             "platform": parsed.platform,
             "direction": parsed.direction,
             "status": self.model.MessageStatus.SYNCED,
@@ -5288,7 +5378,8 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
             # headers placed on a record's chatter; the kind is decided here once (a re-sync keeps it).
             "message_type": (
                 self.model.MessageKind.COMMENT
-                if thread is not None and (
+                if thread is not None
+                and (
                     thread.modality == thread_model.Modality.PUBLIC_THREAD
                     or (thread.is_record_attached() and not threaded_email)
                 )
@@ -5324,7 +5415,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                 defaults["direction"] = message.direction
                 defaults["sender_id"] = message.sender_id
                 defaults["status"] = message.status
-                for field in ("thread_id", "parent_id", "platform", "preview", "sent_at"):
+                for field in ("thread_id", "reply_to_id", "platform", "preview", "sent_at"):
                     defaults[field] = getattr(message, field)
                 thread = message.thread
                 retain_authored_parts = True
@@ -5352,7 +5443,9 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                 message, subject=parsed.subject, headers=parsed.headers, created_by_id=created_by_id
             )
             if parsed.body is not None:
-                self._build_parts(message, parsed.body, parent=None, position=position, created_by_id=created_by_id)
+                self._build_parts(
+                    message, parsed.body, parent_part=None, position=position, created_by_id=created_by_id
+                )
             if not created:
                 new_hashes = self._content_fragment_hashes(part_model, message)
                 if new_hashes != prior_hashes:
@@ -5390,12 +5483,12 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                                                  thread=explicit_thread)
         # Reconcile the denormalised thread counters. The winning thread gains the
         # message whenever it is a fresh row or a re-sync re-resolved an existing message
-        # onto a *different* thread (e.g. a References parent that only just landed). The
+        # onto a *different* thread (e.g. a References reply_to that only just landed). The
         # losing thread is recounted from its survivors — but only when there was one:
         # the prior thread may be NULL (a standalone provider event), in which case
         # the winner still gains the message and there is no
         # loser to recount. Gating the winner's bump on ``created`` alone dropped exactly
-        # that NULL-prior re-home; an idempotent re-sync into the same thread is a no-op.
+        # that NULL-prior re-parent; an idempotent re-sync into the same thread is a no-op.
         thread_changed = expected_thread is None and prior is not None and prior.thread_id != message.thread_id
         if thread_changed and prior.thread_id is not None:
             losing_thread = thread_model._base_manager.select_for_update().get(pk=prior.thread_id)
@@ -5496,7 +5589,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
         message: Any,
         parsed: ParsedPart,
         *,
-        parent: Any,
+        parent_part: Any,
         position: int,
         created_by_id: Any,
         nameless: list[int] | None = None,
@@ -5524,7 +5617,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                     index=nameless[0],
                 )
                 nameless[0] += 1
-            file_ref = self._ingest_file(parsed, filename=part_name, home=message.root)
+            file_ref = self._ingest_file(parsed, filename=part_name, parent=message.parent)
         elif parsed.text and not parsed.children:
             part_role = part_model.PartRole
             fragment_kind = fragment_model.FragmentKind
@@ -5541,7 +5634,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
             )
         part = part_model.objects.create(
             message_id=message.pk,
-            parent_id=parent.pk if parent is not None else None,
+            parent_part_id=parent_part.pk if parent_part is not None else None,
             position=position,
             type=parsed.type,
             disposition=parsed.disposition,
@@ -5556,19 +5649,19 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
             self._build_parts(
                 message,
                 child,
-                parent=part,
+                parent_part=part,
                 position=index,
                 created_by_id=created_by_id,
                 nameless=nameless,
             )
 
-    def _ingest_file(self, parsed: ParsedPart, *, filename: str, home: Any) -> Any:
+    def _ingest_file(self, parsed: ParsedPart, *, filename: str, parent: Any) -> Any:
         """Persist attachment bytes through the storage File owner; returns the File or None.
 
         Delegates to ``File.objects.ingest_bytes`` — the storage owner's
         server-side byte intake (draft → write → finalize) — so the attachment
         lands content-addressed and ``Part.file`` resolves. Message files are
-        ownerless occurrences in the message's canonical root; ``created_by``
+        ownerless occurrences in the message's canonical parent; ``created_by``
         remains actor attribution.
         ``filename`` is the resolved part name (the caller derives one when the
         source gave none); on a content-addressed dedup hit the existing File keeps
@@ -5578,14 +5671,14 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
         if parsed.content is None:
             return None
         file_model = apps.get_model("storage", "File")
-        if home is None:
-            raise ValidationError("Message attachments require an initialized message root.")
+        if parent is None:
+            raise ValidationError("Message attachments require an initialized message parent.")
         file, created = file_model.objects.ingest_bytes(
             parsed.content,
             filename=filename or fallback_attachment_name(parsed.type),
             owner_id=None,
         )
-        occurrence = file.occurrence(home)
+        occurrence = file.occurrence(parent)
         if created and occurrence.pk != file.pk:
             file.purge_if_unretained()
         return occurrence
@@ -5634,7 +5727,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
 class _PartContentWrites[RowT: Part](models.QuerySet[RowT]):
     """Serialize Part collection mutations with native Message authorship."""
 
-    BODY_FIELDS = frozenset({"message", "parent", "position", "role", "type", "fragment"})
+    BODY_FIELDS = frozenset({"message", "parent_part", "position", "role", "type", "fragment"})
 
     def update(self, **kwargs: Any) -> int:
         if self.query.is_sliced or self.query.combinator or PART_CONTENT_FIELDS.isdisjoint(kwargs):
@@ -5648,9 +5741,10 @@ class _PartContentWrites[RowT: Part](models.QuerySet[RowT]):
                 value, output_field=self.model._meta.pk,
             )
 
-        columns = ("pk", "message_id", "parent_id", "file_id")
+        columns = ("pk", "message_id", "parent_part_id", "file_id")
         requested = {
-            f"proof_{name}": related_key(name) for name in ("message", "parent", "file")
+            f"proof_{name}": related_key(name)
+            for name in ("message", "parent_part", "file")
             if name in kwargs or f"{name}_id" in kwargs
         }
         projection = self.order_by("pk").values(*columns)
@@ -5666,11 +5760,13 @@ class _PartContentWrites[RowT: Part](models.QuerySet[RowT]):
 
             while selected:
                 with transaction.atomic(using=self.db):
-                    parent_ids = {
-                        key for row in selected.values() for key in (row["parent_id"], proposed_id(row, "parent"))
+                    parent_part_ids = {
+                        key
+                        for row in selected.values()
+                        for key in (row["parent_part_id"], proposed_id(row, "parent_part"))
                         if key is not None
                     }
-                    parents = part_parent_messages(using=self.db, parent_ids=parent_ids)
+                    parents = part_parent_messages(using=self.db, parent_part_ids=parent_part_ids)
                     if "proof_file" in requested:
                         lock_content_files(
                             using=self.db,
@@ -5684,12 +5780,15 @@ class _PartContentWrites[RowT: Part](models.QuerySet[RowT]):
                         key for row in selected.values() for key in (row["message_id"], proposed_id(row, "message"))
                     )
                     proved = lock_content_messages(using=self.db, message_ids=message_ids)
-                    for batch in by_key(locks, sorted(selected.keys() | parent_ids)):
+                    for batch in by_key(locks, sorted(selected.keys() | parent_part_ids)):
                         list(batch.values_list("pk", flat=True))
                     current = {
                         row["pk"]: row for batch in by_key(projection, list(selected)) for row in batch
                     }
-                    if current != selected or part_parent_messages(using=self.db, parent_ids=parent_ids) != parents:
+                    if (
+                        current != selected
+                        or part_parent_messages(using=self.db, parent_part_ids=parent_part_ids) != parents
+                    ):
                         # Release stale locks before retrying with the refreshed owner set.
                         transaction.set_rollback(True, using=self.db)
                         selected = current
@@ -5704,7 +5803,7 @@ class _PartContentWrites[RowT: Part](models.QuerySet[RowT]):
         """Apply verified relation values and publish the affected message bodies once."""
 
         relations = {}
-        for name in ("message", "parent", "file"):
+        for name in ("message", "parent_part", "file"):
             for argument in (name, f"{name}_id"):
                 if hasattr(fields.get(argument), "resolve_expression"):
                     relation = self.model._meta.get_field(name)
@@ -5760,7 +5859,7 @@ class _PartContentWrites[RowT: Part](models.QuerySet[RowT]):
             invalidate_author_proof(
                 using=self.db,
                 message_ids=(part.message_id for part in parts),
-                parent_ids=(part.parent_id for part in parts),
+                parent_part_ids=(part.parent_part_id for part in parts),
             )
             return super().bulk_create(
                 parts, batch_size, ignore_conflicts, update_conflicts, update_fields, unique_fields,
@@ -5834,21 +5933,35 @@ class PartQuerySet[PartT: Part](_PartContentWrites[PartT], ThreadBindingWrites, 
         Each Part use is retained even when several uses share a File.
         """
 
-        return self.through_home().attachments().alias(
-            _attachment_skip=self._attached_file_reason(),
-        ).filter(_attachment_skip="")
+        return (
+            self.through_parent()
+            .attachments()
+            .alias(
+                _attachment_skip=self._attached_file_reason(),
+            )
+            .filter(_attachment_skip="")
+        )
 
     def attached_file_skip_counts(self) -> dict[str, int]:
         """Count each skipped file use by the same first matching reason as selection."""
 
-        rows = self.through_home().attachments().annotate(_attachment_skip=self._attached_file_reason()).exclude(
-            _attachment_skip="",
-        ).order_by().values("_attachment_skip").annotate(count=models.Count("pk")).filter(count__gt=0)
+        rows = (
+            self.through_parent()
+            .attachments()
+            .annotate(_attachment_skip=self._attached_file_reason())
+            .exclude(
+                _attachment_skip="",
+            )
+            .order_by()
+            .values("_attachment_skip")
+            .annotate(count=models.Count("pk"))
+            .filter(count__gt=0)
+        )
         return {row["_attachment_skip"]: row["count"] for row in rows}
 
     def _attached_file_reason(self) -> AttachedFileSkipReason:
         actor, bypass = self.effective_actor(strict=True)
-        tree = self.model.objects.filter(message_id__in=self.through_home().order_by().values("message_id"))
+        tree = self.model.objects.filter(message_id__in=self.through_parent().order_by().values("message_id"))
         readable = (tree.system_context(reason="messaging attached-file lineage for an elevated queryset")
                     if bypass else tree.with_actor(actor)).scoped_for_aggregate()
         return AttachedFileSkipReason(readable)
@@ -5896,16 +6009,17 @@ class _PlainMessageBody(models.Func):
             if connection.vendor == "postgresql"
             else f"SELECT GROUP_CONCAT(text, %s) FROM ({content} ORDER BY p.path) body"
         )
-        return f"""(
+        return (
+            f"""(
             WITH RECURSIVE siblings AS (
-                SELECT id, parent_id, fragment_id, role, type,
-                    ROW_NUMBER() OVER (ORDER BY COALESCE(parent_id, -1), position, id) AS rank
+                SELECT id, parent_part_id, fragment_id, role, type,
+                    ROW_NUMBER() OVER (ORDER BY COALESCE(parent_part_id, -1), position, id) AS rank
                 FROM {parts} WHERE message_id = {message}
             ), rooted(id, path) AS (
-                SELECT s.id, {rank} FROM siblings s WHERE s.parent_id IS NULL
+                SELECT s.id, {rank} FROM siblings s WHERE s.parent_part_id IS NULL
                 UNION ALL
                 SELECT s.id, t.path || '/' || {rank}
-                FROM siblings s JOIN rooted t ON t.id = s.parent_id
+                FROM siblings s JOIN rooted t ON t.id = s.parent_part_id
             ), remaining AS (
                 SELECT s.* FROM siblings s
                 WHERE NOT EXISTS (SELECT 1 FROM rooted WHERE rooted.id = s.id)
@@ -5913,7 +6027,7 @@ class _PlainMessageBody(models.Func):
                 SELECT s.id, {rank}, '/' || CAST(s.id AS text) || '/' FROM remaining s
                 UNION ALL
                 SELECT s.id, t.path || '/' || {rank}, t.visited || CAST(s.id AS text) || '/'
-                FROM remaining s JOIN unrooted t ON t.id = s.parent_id
+                FROM remaining s JOIN unrooted t ON t.id = s.parent_part_id
                 WHERE {unseen}
             ), evidence AS (
                 SELECT id, path FROM rooted
@@ -5921,7 +6035,9 @@ class _PlainMessageBody(models.Func):
                 SELECT id, MIN(path) FROM unrooted GROUP BY id
             )
             SELECT COALESCE(({aggregate}), '')
-        )""", [*params, PartManager.BODY_SEPARATOR, "body", PartManager.PLAIN_BODY_TYPE]
+        )""",
+            [*params, PartManager.BODY_SEPARATOR, "body", PartManager.PLAIN_BODY_TYPE],
+        )
 
 
 class PartManager[PartT: Part](_PartManagerBase[PartT]):
@@ -5984,9 +6100,9 @@ class PartManager[PartT: Part](_PartManagerBase[PartT]):
     ) -> PartT:
         """Append ``file`` to a message whose row the caller holds locked, once."""
 
-        if message.root is None:
-            raise ValidationError("Message attachments require an initialized message root.")
-        file = file.occurrence(message.root)
+        if message.parent is None:
+            raise ValidationError("Message attachments require an initialized message parent.")
+        file = file.occurrence(message.parent)
         existing = self.model._base_manager.filter(message=message, file=file).first()
         if existing is not None:
             return existing
@@ -6082,7 +6198,7 @@ class PartManager[PartT: Part](_PartManagerBase[PartT]):
         """Return ``message`` parts flattened in depth-first reading order.
 
         Roots and siblings sort by ``(position, pk)``. Unreachable
-        orphan/cycle components follow in ``(parent_id, position, pk)``
+        orphan/cycle components follow in ``(parent_part_id, position, pk)``
         order, visiting each row once. See the manager's read/cache contract.
         """
 
@@ -6090,24 +6206,24 @@ class PartManager[PartT: Part](_PartManagerBase[PartT]):
         roots = sorted(
             by_id.values(),
             key=lambda part: (
-                -1 if part.parent_id is None else part.parent_id,
+                -1 if part.parent_part_id is None else part.parent_part_id,
                 part.position,
                 part.pk,
             ),
         )
         return self._walk_parts(roots, siblings, seen=set())
 
-    def children_for_message(self, message: Message, parent_id: Any | None) -> list[Part]:
-        """Return direct children in sibling order; ``parent_id=None`` selects roots.
+    def children_for_message(self, message: Message, parent_part_id: Any | None) -> list[Part]:
+        """Return direct children in sibling order; ``parent_part_id=None`` selects roots.
 
         IDs are Part primary keys within ``message``; an unknown or foreign
         parent returns an empty list. See the manager's read/cache contract.
         """
 
         by_id, siblings = self._parts_for_message(message)
-        if parent_id is not None and parent_id not in by_id:
+        if parent_part_id is not None and parent_part_id not in by_id:
             return []
-        return siblings.get(parent_id, [])
+        return siblings.get(parent_part_id, [])
 
     def ancestors_for_message(
         self,
@@ -6130,7 +6246,7 @@ class PartManager[PartT: Part](_PartManagerBase[PartT]):
         ancestors: list[Part] = []
         seen = {part_id}
         while part is not None:
-            part = by_id.get(part.parent_id)
+            part = by_id.get(part.parent_part_id)
             if part is None or part.pk in seen:
                 break
             seen.add(part.pk)
@@ -6197,18 +6313,18 @@ class PartManager[PartT: Part](_PartManagerBase[PartT]):
             parts = list(
                 rows.filter(message=message)
                 .select_related("fragment", "file", "file__mime_type")
-                .order_by("parent_id", "position", "sqid")
+                .order_by("parent_part_id", "position", "sqid")
             )
         by_id: dict[Any, Part] = {}
         siblings: dict[Any | None, list[Part]] = {}
         for part in parts:
             by_id[part.pk] = part
-            siblings.setdefault(part.parent_id, []).append(part)
-        parent_field = self.model.parent.field
+            siblings.setdefault(part.parent_part_id, []).append(part)
+        parent_field = self.model.parent_part.field
         for part in parts:
-            parent = by_id.get(part.parent_id)
-            if parent is not None:
-                parent_field.set_cached_value(part, parent)
+            parent_part = by_id.get(part.parent_part_id)
+            if parent_part is not None:
+                parent_field.set_cached_value(part, parent_part)
         for sibling_parts in siblings.values():
             sibling_parts.sort(key=lambda part: (part.position, part.pk))
         return by_id, siblings

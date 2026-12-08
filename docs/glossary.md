@@ -391,7 +391,7 @@ its attempts (`delivery_attempts`) and, for whoever may act on it, why it last
 failed (`delivery_error`). See [the delivery owner](../src/angee/messaging/delivery.py).
 
 **Chatter** — a record's own conversation: the thread a `ThreadAttachment` with
-the `chatter` role binds to one record, authorized by the thread's stored home. A `source` attachment instead retains an
+the `chatter` role binds to one record, authorized by the thread's stored parent. A `source` attachment instead retains an
 existing conversation as evidence for a record and changes nothing about who
 reads it. See [the thread attachment owner](../src/angee/messaging/managers.py).
 
@@ -400,6 +400,11 @@ messages, outside every record's chatter, read under `read`
 (`ThreadQuerySet.inbox`, `MessageQuerySet.inbox`); `MessageInbox` owns its
 search, groups and pages. Distinct from the decisions **Inbox**. See
 [the inbox owner](../src/angee/messaging/inbox.py).
+
+**Parent (access)** — the one record whose access a row follows. Generic links
+use `parent`; typed policy links use `parent` or, on tree types, the container's
+type name. Tree ancestry and lineage remain distinct. The interface label is
+"Related to". See [parent access](backend/guidelines.md#rebac).
 
 **Sender** — the one handle a message is from, `Message.sender`, the only place
 a sender is read; the message's source keeps its `From` header. See

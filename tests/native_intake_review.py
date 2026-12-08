@@ -299,7 +299,7 @@ class ClarifyTests(IntakeAccessCase):
 
         # The worker's delivery of the question, as messaging queued it.
         question = apps.get_model("messaging", "Message")._base_manager.get(direction="outbound")
-        self.assertEqual((question.parent_id, question.thread_id), (request.pk, request.thread_id))
+        self.assertEqual((question.reply_to_id, question.thread_id), (request.pk, request.thread_id))
         self.assertTrue(deliver_message(question._meta.label_lower, question.pk, question.external_id)["delivered"])
         (sent,) = mail.outbox
         wire = sent.message()
@@ -311,7 +311,7 @@ class ClarifyTests(IntakeAccessCase):
         # The requester answers the question they received, under a subject of their own.
         with woken() as events:
             answer = email(channel, "answer@example.test", subject="Dates", in_reply_to=question.external_id)
-        self.assertEqual((answer.thread_id, answer.parent_id), (request.thread_id, question.pk))
+        self.assertEqual((answer.thread_id, answer.reply_to_id), (request.thread_id, question.pk))
         self.assertEqual(events, [(task.pk, "reply", answer.pk)])
         self.assertEqual(self.Need._base_manager.count(), 1)
 
@@ -595,8 +595,8 @@ class ClarifyTests(IntakeAccessCase):
                         [SimpleNamespace(source_message=source)], actor=user,
                     )
                     try:
-                        message_model.objects.compose(parent=source, text="Which dates?", actor=user)
-                    except (PermissionDenied, ValidationError):
+                        message_model.objects.compose(reply_to=source, text="Which dates?", actor=user)
+                    except PermissionDenied, ValidationError:
                         composed = False
                     else:
                         composed = True

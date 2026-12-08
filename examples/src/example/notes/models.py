@@ -57,7 +57,9 @@ class Note(RecordChangedOptIn, OwnerMixin, AuditMixin, ThreadedModelMixin, Histo
         settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
     )
     files = GenericRelation(
-        "storage.File", content_type_field="home_content_type", object_id_field="home_object_id",
+        "storage.File",
+        content_type_field="parent_content_type",
+        object_id_field="parent_object_id",
         related_query_name="note",
     )
 

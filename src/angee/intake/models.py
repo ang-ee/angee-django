@@ -246,7 +246,7 @@ class NeedManager[NeedT: Need](_NeedManagerBase[NeedT]):
         review ended. Returns whether ``message`` was such a reply.
         """
 
-        if message.pk is None or message.thread_id is None or message.sender_id is None or message.parent_id is None:
+        if message.pk is None or message.thread_id is None or message.sender_id is None or message.reply_to_id is None:
             return False
         if message.direction != type(message).Direction.INBOUND:
             return False
@@ -1183,7 +1183,7 @@ class TaskIntake(Composable, extends="projects.Task"):
         self.message_post(question, recipient_user_ids=(account.pk,) if posts else ())
         if source is not None:
             message_model = apps.get_model("messaging", "Message")
-            message_model.objects.compose(parent=source, text=question, actor=actor, queued=True)
+            message_model.objects.compose(reply_to=source, text=question, actor=actor, queued=True)
         return self
 
     def _requests_to_ask(self, to: Need | None) -> list[Need]:

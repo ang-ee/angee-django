@@ -224,8 +224,8 @@ def test_preparation_runs_once_and_retains_native_evidence(step_evidence):
     with actor_context(actor):
         assert row.sources.count() == row.pages.count() == row.parts.count() == 1
         retained = (row, *row.sources.all(), *row.pages.all(), *row.parts.all())
-        assert row.lineage.root == file.home
-        assert all(record.root == file.home for record in retained)
+        assert row.lineage.parent == file.parent
+        assert all(record.parent == file.parent for record in retained)
         reader = get_user_model().objects.create_user(username="file-only-reader")
         file.with_actor(actor).grant_record_access("viewer", reader)
     assert file.with_actor(reader).has_access("read")

@@ -10,6 +10,43 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **Access links are named `parent`.** Generic links on threads, files, message
+  family rows, post metrics, activities, tag assignments, extraction rows
+  (including the private lineage carrier), checklist results/evidence, portfolio
+  updates and project links now use `parent_content_type` / `parent_object_id`.
+  Message replies use `reply_to`; MIME ancestry uses `parent_part`. Related names
+  `replies` and `children` stay intact. `ParentAccessMixin` and its parent APIs
+  replace the old access API without aliases. Update downstream Python, GraphQL
+  documents and web consumers in lockstep. Typed policy relations keep their
+  Django backing fields; tree container relations are type-named and lineage
+  remains unchanged.
+  **GraphQL upgrade:** project links and portfolio updates rename `target_model`
+  / `target_id` to `parent_model` / `parent_id`;
+  `attach_link(target: ProjectLinkTargetInput!)` becomes
+  `attach_link(parent: ProjectLinkParentInput!)`; `compose_message(parent:)`
+  becomes `compose_message(reply_to:)`. `RecordMessageParentType` becomes
+  `RecordMessageSummaryType`, shared by reply previews and notification messages.
+  **Upgrade:** before automatic `makemigrations` or provision, copy every
+  applicable `src/angee/<addon>/compose_migrations/<app_label>/parent_link.py`
+  into the host's `runtime/<app_label>/migrations/<next>_parent_link.py` for
+  messaging, storage, posts, projects, tags, extraction, checklists and portfolio.
+  Replace each `0000_<app_label>_leaf` placeholder with that host's explicit
+  previous migration; where the host still needs an earlier template that uses the
+  same placeholder (messaging `r1_schema`, `participants_to_recipients`), place
+  `parent_link` after it. The host's history must be clean on the pre-parent
+  release first: `RenameIndex` needs the old index names to exist. The migration
+  package is the host's `MIGRATION_MODULES` entry (`runtime/<app_label>/migrations`
+  by default). Python renames include `HomedModelMixin` → `ParentAccessMixin`
+  and `ThreadRootMixin` → `ThreadParentMixin`. Keep these histories, run `makemigrations --check`, migrate,
+  rebuild SDL and synchronize the renamed policy. Never replace these renames
+  with remove/add field operations or bypass the populated-column drop guard.
+  Fresh hosts generate their initial history directly. Retain the templates
+  until every host with the pre-parent field names has crossed this upgrade.
+
+- **Notes activity policy:** an activity's assignee may write it when they can
+  read its parent note. The `example.notes` contribution now matches the other
+  activity parent types and satisfies the composed parent-permission check.
+
 - IAM adds `User.audience` (`member` / `guest`, default `guest`) without changing
   permission declarations. R1 keeps audience out of public output. **Upgrade:**
   IAM's native `makemigrations` extension automatically includes the existing-account

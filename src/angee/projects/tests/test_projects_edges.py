@@ -40,17 +40,17 @@ def task_project(db: None) -> tuple[Any, Any, Any, Any]:
 def test_link_upsert_requires_write_on_its_target_and_lists_in_one_scoped_statement(task_project: Any) -> None:
     owner, reader, outsider, task = task_project
     with actor_context(owner):
-        link = Link.objects.upsert(target=task, url="https://example.test/spec", title="Spec")
+        link = Link.objects.upsert(parent=task, url="https://example.test/spec", title="Spec")
         assert link.actor() is not None
-        assert Link.objects.upsert(target=task, url="https://example.test/spec", title="Spec v2").pk == link.pk
-        assert Link.objects.create(target=task.project, url="https://example.test/home").url.endswith("/home")
+        assert Link.objects.upsert(parent=task, url="https://example.test/spec", title="Spec v2").pk == link.pk
+        assert Link.objects.create(parent=task.project, url="https://example.test/home").url.endswith("/home")
     for actor, visible in ((reader, True), (outsider, False)):
         with actor_context(actor), CaptureQueriesContext(connection) as queries:
-            rows = list(Link.objects.filter(**generic_target(task).lookups(Link, "target")))
+            rows = list(Link.objects.filter(**generic_target(task).lookups(Link, "parent")))
         assert [row.pk for row in rows] == ([link.pk] if visible else [])
         assert sum(Link._meta.db_table in query["sql"] for query in queries.captured_queries) == 1
         with actor_context(actor), pytest.raises(PermissionDenied):
-            Link.objects.upsert(target=task, url="https://example.test/denied")
+            Link.objects.upsert(parent=task, url="https://example.test/denied")
     with actor_context(reader), pytest.raises(PermissionDenied):
         readable = Link.objects.get(pk=link.pk)
         readable.title = "Renamed by a reader"
@@ -64,16 +64,16 @@ def test_link_refuses_undeclared_and_untyped_targets(task_project: Any) -> None:
     vault = vault_for(owner, name="Not linkable")
     with actor_context(owner):
         with pytest.raises(ValidationError, match="may target only"):
-            Link.objects.upsert(target=vault, url="https://example.test/vault")
+            Link.objects.upsert(parent=vault, url="https://example.test/vault")
         with pytest.raises(ValidationError, match="may target only"):
             Link.declared_target_model("knowledge.Vault")
         # The schema itself refuses a type no relation names, before any model validation.
         with pytest.raises(PermissionDenied):
-            Link.objects.insert(Link(url="https://example.test/raw", **generic_target(vault).lookups(Link, "target")))
+            Link.objects.insert(Link(url="https://example.test/raw", **generic_target(vault).lookups(Link, "parent")))
         with pytest.raises(ValueError, match="no primary key"):
-            Link.objects.upsert(target=Task(project=task.project, title="Unsaved"), url="https://example.test/x")
+            Link.objects.upsert(parent=Task(project=task.project, title="Unsaved"), url="https://example.test/x")
     with system_context(reason="test.links.system"):
-        assert Link.objects.upsert(target=task, url="https://example.test/system").pk
+        assert Link.objects.upsert(parent=task, url="https://example.test/system").pk
         assert Link.objects.count() == 1
 
 

@@ -165,7 +165,7 @@ Use these owners instead of maintaining another contract in an addon:
   reconcile/load flows, and writes that begin from a model class. QuerySets own
   chainable read predicates and reusable scoping. If a resolver, view, or command
   repeats a filter predicate, promote it to a QuerySet; if it mutates row state,
-  promote it to a model or manager method. A read predicate's second home is a
+  promote it to a model or manager method. A read predicate's second parent is a
   model classmethod returning a `Q` that its callers compose, for a predicate
   several managers or a relation path must share (the base manager, an unaudited
   read, a join from another model); for example
@@ -736,7 +736,7 @@ data through REBAC, never a queryset bypass.
   remote backend viable.
 - **Permission fragments follow the owning dependency closure.** The interim
   policy exposes `read`, `comment`, `write`, `manage`, `create`, `delete` and
-  `share`, plus declared field gates. Fragments add typed `home` or `root` arms
+  `share`, plus declared field gates. Fragments add typed `parent` arms
   to these permissions; they belong to an addon whose dependency closure contains
   both ends. Use an existing bridge where possible. The resource owner retains
   its sealed permissions: messaging seals thread `delete` and `share`, and IAM seals account management and
@@ -744,8 +744,8 @@ data through REBAC, never a queryset bypass.
   [sealed-permission checks](../../src/angee/base/checks.py) enforce those
   declarations. Grants use the relations actually declared by that resource;
   grantable roots ordinarily expose `viewer`, `commenter`, `editor`, `manager`.
-  Child resources follow their stored root, and delegation targets that owner.
-  Storage files inherit access from their canonical `home`; changing a drive's
+  Child resources follow their stored parent, and delegation targets that owner.
+  Storage files inherit access from their canonical `parent`; changing a drive's
   `visibility` requires `manage`. See [storage](../../src/angee/storage/README.md).
 
 - **One user identity for authorization and attribution.** An
@@ -929,40 +929,51 @@ data through REBAC, never a queryset bypass.
 - **Visibility and access are REBAC-native, always.** Put relations and
   permission arms on the model's zed and compose the store's permission checks.
   Scope roles live on the scope definition, and scoped models derive
-  arms from them (`root->read` for read, `root->write` for write).
+  arms from them (`parent->read` for read, `parent->write` for write).
 - **A child listing checks the child's declared read.** Scope parents and children
   through native `with_action("read")`. The interim policy has no separate inbox
   read permission or contextual-read shortcut. Record references remain redacted
   unless their target is independently readable.
-- **Polymorphic children read through their canonical home.**
-  [`HomedModelMixin`](../../src/angee/base/models/homed.py) decomposes the full
-  declared rule into actual home types and native direct arms. `with_actor(...)`
-  and ambient queryset evaluation use this owner automatically; `for_home(home)`
-  checks one home once. SQL subqueries use the shared `scoped()` boundary.
-  `through_home()` makes that admission explicit before embedding a query.
-  Home-type discovery is eager, while returned rows remain lazy. The named
-  `base.homed.read` scope cannot persist changes; delivered instances retain their
-  reader. Owner write verbs use `home_write` with an allow-listed persistence
-  reason, after binding a candidate's canonical home. Keep the full `.zed` rule
-  as the equivalence oracle. More than six `home__*` / `root__*` arrow arms require
+- **Polymorphic children read through their canonical parent.**
+  A parent is the one record whose access a row follows. A generic access link
+  is `parent`, backed by `parent_content_type` and `parent_object_id`; its Zed
+  relations are `parent__<app>_<type>`, each with `rebac:field=parent`.
+  Typed links retain their Django field and name their policy relation `parent`.
+  Tree types name their container link by type (`vault`, `page`, `drive`,
+  `project`, `integration`, `group`), preserving their tree `parent` and
+  `lineage` declarations. Two-FK declarations keep their backing fields.
+  Messaging copies the thread's access parent under its insertion lock; a
+  channel conversation or a thread without a parent uses the thread itself.
+  `Message.reply_to` and `Part.parent_part` are separate structural links.
+  Interfaces label the access parent "Related to".
+  [`ParentAccessMixin`](../../src/angee/base/models/parent_access.py) decomposes the full
+  declared rule into actual parent types and native direct arms. `with_actor(...)`
+  and ambient queryset evaluation use this owner automatically; `for_parent(parent)`
+  checks one parent once. SQL subqueries use the shared `scoped()` boundary.
+  `through_parent()` makes that admission explicit before embedding a query.
+  Parent-type discovery is eager, while returned rows remain lazy. The named
+  `base.parent.read` scope cannot persist changes; delivered instances retain their
+  reader. Owner write verbs use `parent_write` with an allow-listed persistence
+  reason, after binding a candidate's canonical parent. Keep the full `.zed` rule
+  as the equivalence oracle. More than six `parent__*` arrow arms require
   this owner (`angee.E054`); qualified permission names use `<closed verb>__<qualifier>`.
   Extend a verb and its mapped direct permission together when adding a native
   arm. The composed-schema check [`angee.E056`](../../src/angee/base/checks.py)
-  requires every verb mapped by `homed_permissions`, `homed_direct` or
-  `homed_conditional` to be declared in the effective composed policy. It expands
+  requires every verb mapped by `parent_permissions`, `direct_permissions` or
+  `conditional_permissions` to be declared in the effective composed policy. It expands
   aliases and unions and proves coverage in both directions between each mapped
-  verb and its direct, home and conditional arms, for every home relation.
-  It proves home-arrow inclusion against each target's declared permissions,
+  verb and its direct, parent and conditional arms, for every parent relation.
+  It proves parent-arrow inclusion against each target's declared permissions,
   accepts matching native direct compounds and bounded intersections, and refuses
-  filtered home bindings and unproved coverage. Bounded-only models cannot use
-  `homed_direct` or `homed_conditional`. Their declared home-only mappings skip
-  static coverage only with the unchanged `uses_home_permission` and
-  `bounded_home_permission_matches` guards; bounded reads fall back to native
-  admission when the effective policy changes or home equivalence is unproved.
+  filtered parent bindings and unproved coverage. Bounded-only models cannot use
+  `direct_permissions` or `conditional_permissions`. Their declared parent-only mappings skip
+  static coverage only with the unchanged `uses_parent_permission` and
+  `bounded_parent_permission_matches` guards; bounded reads fall back to native
+  admission when the effective policy changes or parent equivalence is unproved.
   `SchemaOverride` rows are not visible to this database-free system check.
-  Unbounded homed models also do not consult those rows for the child's verb at
+  Unbounded parent access models also do not consult those rows for the child's verb at
   runtime, so an override narrowing, for example, `messaging/thread#read` is
-  bypassed by the home arm.
+  bypassed by the parent arm.
 
 - A `read__<field>`-gated field is never filterable, sortable, groupable, or aggregatable.
   Filter or order on its gate's terms instead: a named filter expression or
@@ -1504,7 +1515,7 @@ those models ([shared test graph](../../tests/models.py)).
   and import writes require an allow-listed loader scope and still obey
   structural invariants. Native deserialization retains its row locks through
   the loader's outer transaction, as Django's `loaddata` does. Conflict updates
-  of protected fields must use checked instance saves. Initialize-once homes and root admission must both hold
+  of protected fields must use checked instance saves. Initialize-once parents and root admission must both hold
   `lock_binding_targets` on the same target through their check and write.
   Hierarchy paths are derived by the hierarchy owner under its parent and
   scope locks; callers never supply an independent path. Bound folder/page

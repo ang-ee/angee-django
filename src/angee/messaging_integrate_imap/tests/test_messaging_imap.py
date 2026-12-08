@@ -117,7 +117,7 @@ def test_mbox_attachment_import_by_channel_owner_without_drive_manage(
     assert result["entries"] == 1
     message = Message._base_manager.get(channel=channel)
     part = Part._base_manager.select_related("file").get(message=message, file__isnull=False)
-    assert part.file.home == message.root
+    assert part.file.parent == message.parent
     assert part.file.filename == "report.pdf"
     assert list(files._base_manager.filter(blob_id=part.file.blob_id).values_list("pk", flat=True)) == [part.file_id]
 

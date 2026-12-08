@@ -954,7 +954,7 @@ class Handle(
     company's accounts-payable address).
     """
 
-    tag_root_field = "party"
+    tag_parent_field = "party"
 
     @classmethod
     def after_resource_load(cls, instances: Iterable[Any], *, tier: str, source: str) -> None:

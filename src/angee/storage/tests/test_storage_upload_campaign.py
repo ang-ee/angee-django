@@ -70,12 +70,19 @@ def test_failed_upload_never_overwrites_or_deletes_unreadable_legacy_bytes(
     key = drive.object_key(PNG_SHA256, "same.png")
     with system_context(reason="test.storage.legacy.seed"):
         assert drive.storage.save(key, ContentFile(PNG_BYTES)) == key
-        home = apps.get_model("projects", "Task").objects.create(
-            title="Private record", owner=hidden_owner, visibility="restricted",
+        parent = apps.get_model("projects", "Task").objects.create(
+            title="Private record",
+            owner=hidden_owner,
+            visibility="restricted",
         )
         original = File.objects.create(
-            drive=drive, home=home, filename="same.png", content_hash=PNG_SHA256,
-            storage_path=key, size_bytes=len(PNG_BYTES), upload_state=UploadState.READY,
+            drive=drive,
+            parent=parent,
+            filename="same.png",
+            content_hash=PNG_SHA256,
+            storage_path=key,
+            size_bytes=len(PNG_BYTES),
+            upload_state=UploadState.READY,
         )
     assert not original.with_actor(drive.alice).has_access("read")
     with actor_context(drive.alice):
@@ -281,8 +288,8 @@ def test_draft_locks_canonical_mti_target_before_inserting_file(drive: Any) -> N
         row = File.objects.draft(filename="unlocked.png", drive_id=str(drive.sqid), record=child)
     with system_context(reason="test.storage.lock.inspect"):
         row.refresh_from_db()
-    assert row.home_content_type.model_class() is MtiParent
-    assert row.home_object_id == child.pk
+    assert row.parent_content_type.model_class() is MtiParent
+    assert row.parent_object_id == child.pk
 
 
 @pytest.mark.django_db(transaction=True)

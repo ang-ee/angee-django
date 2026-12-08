@@ -138,14 +138,14 @@ class PortfolioUpdateType(AuthoredRefMixin, AngeeNode):
     updated_at: auto
 
     @strawberry.field
-    def target_model(self) -> str:
-        """Return the target's Django model label."""
+    def parent_model(self) -> str:
+        """Return the parent's Django model label."""
 
         return cast(Any, self).record_model_label
 
     @strawberry.field
-    def target_id(self) -> strawberry.ID:
-        """Return the target's stable public id."""
+    def parent_id(self) -> strawberry.ID:
+        """Return the parent's stable public id."""
 
         return cast(strawberry.ID, cast(Any, self).record_public_id)
 
@@ -235,7 +235,7 @@ class PortfolioActionMutation:
         """Create one required-health report on a writable Project."""
 
         target_record = authorized_action_target(info, Project, id, "write")
-        report = Update.objects.report(target=target_record, health=health, body=body)
+        report = Update.objects.report(parent=target_record, health=health, body=body)
         return ActionResult(ok=True, message="Project update reported.", id=report.sqid)
 
     @strawberry.mutation
@@ -250,7 +250,7 @@ class PortfolioActionMutation:
         """Create one required-health report on a writable Initiative."""
 
         target_record = authorized_action_target(info, Initiative, id, "write")
-        report = Update.objects.report(target=target_record, health=health, body=body)
+        report = Update.objects.report(parent=target_record, health=health, body=body)
         return ActionResult(ok=True, message="Initiative update reported.", id=report.sqid)
 
 

@@ -1,47 +1,47 @@
 // @rebac_package: extraction_calendar
-// @rebac_schema_revision: 1
+// @rebac_schema_revision: 2
 use typechecking
 
 definition extraction/extraction {
-    relation root__calendar_event: calendar/event // rebac:field=root
+    relation parent__calendar_event: calendar/event // rebac:field=parent
 
-    permission comment = root__calendar_event->comment
-    permission create = root__calendar_event->manage
-    permission delete = root__calendar_event->manage
-    permission manage = root__calendar_event->manage
-    permission read = root__calendar_event->read
-    permission write = root__calendar_event->write
+    permission comment = parent__calendar_event->comment
+    permission create = parent__calendar_event->manage
+    permission delete = parent__calendar_event->manage
+    permission manage = parent__calendar_event->manage
+    permission read = parent__calendar_event->read
+    permission write = parent__calendar_event->write
 }
 
 definition extraction/extraction_page {
-    relation root__calendar_event: calendar/event // rebac:field=root
+    relation parent__calendar_event: calendar/event // rebac:field=parent
 
-    permission comment = root__calendar_event->comment
-    permission create = root__calendar_event->manage
-    permission delete = root__calendar_event->manage
-    permission manage = root__calendar_event->manage
-    permission read = root__calendar_event->read
-    permission write = root__calendar_event->write
+    permission comment = parent__calendar_event->comment
+    permission create = parent__calendar_event->manage
+    permission delete = parent__calendar_event->manage
+    permission manage = parent__calendar_event->manage
+    permission read = parent__calendar_event->read
+    permission write = parent__calendar_event->write
 }
 
 definition extraction/extraction_part {
-    relation root__calendar_event: calendar/event // rebac:field=root
+    relation parent__calendar_event: calendar/event // rebac:field=parent
 
-    permission comment = root__calendar_event->comment
-    permission create = root__calendar_event->manage
-    permission delete = root__calendar_event->manage
-    permission manage = root__calendar_event->manage
-    permission read = root__calendar_event->read
-    permission write = root__calendar_event->write
+    permission comment = parent__calendar_event->comment
+    permission create = parent__calendar_event->manage
+    permission delete = parent__calendar_event->manage
+    permission manage = parent__calendar_event->manage
+    permission read = parent__calendar_event->read
+    permission write = parent__calendar_event->write
 }
 
 definition extraction/extraction_source {
-    relation root__calendar_event: calendar/event // rebac:field=root
+    relation parent__calendar_event: calendar/event // rebac:field=parent
 
-    permission comment = root__calendar_event->comment
-    permission create = root__calendar_event->manage
-    permission delete = root__calendar_event->manage
-    permission manage = root__calendar_event->manage
-    permission read = root__calendar_event->read
-    permission write = root__calendar_event->write
+    permission comment = parent__calendar_event->comment
+    permission create = parent__calendar_event->manage
+    permission delete = parent__calendar_event->manage
+    permission manage = parent__calendar_event->manage
+    permission read = parent__calendar_event->read
+    permission write = parent__calendar_event->write
 }

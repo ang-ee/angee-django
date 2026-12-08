@@ -394,6 +394,6 @@ def test_the_console_states_the_recipient_bound_that_composing_enforces(
     assert _compose(console, desk.owner, **_new(desk, to=two), idempotency_key="at")["ok"]
     request = _receive(desk, "bound", reply_to="one@example.test, two@example.test, three@example.test")
     with pytest.raises(_Refusal) as refused:
-        _compose(console, desk.owner, parent=request.public_id, text="Hello.", idempotency_key="answer-over")
+        _compose(console, desk.owner, reply_to=request.public_id, text="Hello.", idempotency_key="answer-over")
     assert refused.value.payload is not None
     assert refused.value.payload["message"] == "A message takes at most 2 recipients."

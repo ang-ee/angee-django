@@ -19,7 +19,7 @@ from angee.base.models.append_only import AppendOnlyModel
 from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeDataModel, AngeeModel
 from angee.base.models.derived import DerivedFrom
-from angee.base.models.homed import HomedModelMixin
+from angee.base.models.parent_access import ParentAccessMixin
 from angee.base.refs import RecordRef
 from angee.base.serialization import canonical_json
 from angee.extraction.contracts import (
@@ -62,14 +62,24 @@ class RetainedEvidence(AppendOnlyModel):
 class ExtractionLineage(RetainedEvidence, AngeeModel, concrete=True):
     """Private row locked while allocating a revision and advancing its head."""
 
-    root_content_type = models.ForeignKey(
-        ContentType, null=True, blank=True, default=None, db_default=None,
-        on_delete=models.PROTECT, related_name="+", editable=False,
+    parent_content_type = models.ForeignKey(
+        ContentType,
+        null=True,
+        blank=True,
+        default=None,
+        db_default=None,
+        on_delete=models.PROTECT,
+        related_name="+",
+        editable=False,
     )
-    root_object_id = models.PositiveBigIntegerField(
-        null=True, blank=True, default=None, db_default=None, editable=False,
+    parent_object_id = models.PositiveBigIntegerField(
+        null=True,
+        blank=True,
+        default=None,
+        db_default=None,
+        editable=False,
     )
-    root = GenericForeignKey("root_content_type", "root_object_id")
+    parent = GenericForeignKey("parent_content_type", "parent_object_id")
     """Canonical authority copied by the retention owner from the extraction target."""
 
     identity = models.CharField(max_length=64, unique=True, editable=False)
@@ -78,7 +88,7 @@ class ExtractionLineage(RetainedEvidence, AngeeModel, concrete=True):
 
     class Meta:
         abstract = True
-        indexes = (models.Index(fields=("root_content_type", "root_object_id")),)
+        indexes = (models.Index(fields=("parent_content_type", "parent_object_id")),)
 
     def advance_head(self, extraction: Any) -> None:
         """Advance under the retention transaction after checking the lineage."""
@@ -88,17 +98,27 @@ class ExtractionLineage(RetainedEvidence, AngeeModel, concrete=True):
         self.head = extraction
 
 
-class Extraction(HomedModelMixin, RetainedEvidence, AuditMixin, AngeeDataModel, concrete=True):
+class Extraction(ParentAccessMixin, RetainedEvidence, AuditMixin, AngeeDataModel, concrete=True):
     """One immutable schema candidate and the evidence supporting its facts."""
 
-    root_content_type = models.ForeignKey(
-        ContentType, null=True, blank=True, default=None, db_default=None,
-        on_delete=models.PROTECT, related_name="+", editable=False,
+    parent_content_type = models.ForeignKey(
+        ContentType,
+        null=True,
+        blank=True,
+        default=None,
+        db_default=None,
+        on_delete=models.PROTECT,
+        related_name="+",
+        editable=False,
     )
-    root_object_id = models.PositiveBigIntegerField(
-        null=True, blank=True, default=None, db_default=None, editable=False,
+    parent_object_id = models.PositiveBigIntegerField(
+        null=True,
+        blank=True,
+        default=None,
+        db_default=None,
+        editable=False,
     )
-    root = GenericForeignKey("root_content_type", "root_object_id")
+    parent = GenericForeignKey("parent_content_type", "parent_object_id")
     """Canonical authority copied by the retention owner from the extraction target."""
 
     system_written = ('create', 'update', 'delete')
@@ -152,21 +172,18 @@ class Extraction(HomedModelMixin, RetainedEvidence, AuditMixin, AngeeDataModel, 
                 name="extraction_one_target",
             ),
         )
-        indexes = (models.Index(fields=("root_content_type", "root_object_id")),)
+        indexes = (models.Index(fields=("parent_content_type", "parent_object_id")),)
 
     @staticmethod
-    def target_root(target: models.Model) -> GenericTarget:
-        """Use the source owner's canonical home/root; extraction never invents one."""
+    def target_parent(target: models.Model) -> GenericTarget:
+        """Use the source owner's canonical parent; extraction never invents one."""
 
-        if target._meta.label == "storage.File":
-            root = target.home
-        elif target._meta.label == "messaging.Message":
-            root = target.root
-        else:
+        if target._meta.label not in {"storage.File", "messaging.Message"}:
             raise ValidationError("Extraction targets must be a file or message.")
-        if root is None:
-            raise ValidationError("The extraction target has no canonical authority root.")
-        return generic_target(root, using=target._state.db)
+        parent = target.parent
+        if parent is None:
+            raise ValidationError("The extraction target has no canonical access parent.")
+        return generic_target(parent, using=target._state.db)
 
     @property
     def target(self) -> Any:
@@ -409,7 +426,7 @@ class Extraction(HomedModelMixin, RetainedEvidence, AuditMixin, AngeeDataModel, 
         """Return retained raw carriers without rereading or preparing source bytes."""
         return tuple(
             row.document_part()
-            for row in self.parts.through_home().select_related("source", "carrier_file").order_by("position")
+            for row in self.parts.through_parent().select_related("source", "carrier_file").order_by("position")
         )
 
     def authority_carrier_positions(self, current_parts: Iterable[Any]) -> dict[int, int]:
@@ -425,7 +442,7 @@ class Extraction(HomedModelMixin, RetainedEvidence, AuditMixin, AngeeDataModel, 
         related = self.parts.model.carrier_identity_related
         return {
             part.position: matches[0]
-            for part in self.parts.through_home().select_related(*related).order_by("position")
+            for part in self.parts.through_parent().select_related(*related).order_by("position")
             if len(matches := positions.get(part.carrier_identity, [])) == 1
         }
 
@@ -440,7 +457,7 @@ class Extraction(HomedModelMixin, RetainedEvidence, AuditMixin, AngeeDataModel, 
                 file=row.file,
                 message_part=row.message_part,
             )
-            for row in self.sources.through_home().order_by("position")
+            for row in self.sources.through_parent().order_by("position")
         )
 
     def require_target(self, target: Any) -> None:
@@ -525,17 +542,27 @@ class Extraction(HomedModelMixin, RetainedEvidence, AuditMixin, AngeeDataModel, 
         return FactAuthority.SOURCE if self.claims.get(pointer) else FactAuthority.UNVERIFIED
 
 
-class ExtractionSource(HomedModelMixin, DerivedFrom, concrete=True):
+class ExtractionSource(ParentAccessMixin, DerivedFrom, concrete=True):
     """One derived-from source with retained position, digest and REBAC links."""
 
-    root_content_type = models.ForeignKey(
-        ContentType, null=True, blank=True, default=None, db_default=None,
-        on_delete=models.PROTECT, related_name="+", editable=False,
+    parent_content_type = models.ForeignKey(
+        ContentType,
+        null=True,
+        blank=True,
+        default=None,
+        db_default=None,
+        on_delete=models.PROTECT,
+        related_name="+",
+        editable=False,
     )
-    root_object_id = models.PositiveBigIntegerField(
-        null=True, blank=True, default=None, db_default=None, editable=False,
+    parent_object_id = models.PositiveBigIntegerField(
+        null=True,
+        blank=True,
+        default=None,
+        db_default=None,
+        editable=False,
     )
-    root = GenericForeignKey("root_content_type", "root_object_id")
+    parent = GenericForeignKey("parent_content_type", "parent_object_id")
     """Canonical authority copied by the retention owner from the extraction target."""
 
     record_ref_name = "record"
@@ -572,7 +599,7 @@ class ExtractionSource(HomedModelMixin, DerivedFrom, concrete=True):
                 name="uniq_extraction_source_record",
             ),
         )
-        indexes = (models.Index(fields=("root_content_type", "root_object_id")),)
+        indexes = (models.Index(fields=("parent_content_type", "parent_object_id")),)
 
     @property
     def reference(self) -> SourceRef:
@@ -587,17 +614,27 @@ class ExtractionSource(HomedModelMixin, DerivedFrom, concrete=True):
         )
 
 
-class ExtractionPage(HomedModelMixin, RetainedEvidence, AngeeDataModel, concrete=True):
+class ExtractionPage(ParentAccessMixin, RetainedEvidence, AngeeDataModel, concrete=True):
     """One ordered page's recognized content and safe provider metadata."""
 
-    root_content_type = models.ForeignKey(
-        ContentType, null=True, blank=True, default=None, db_default=None,
-        on_delete=models.PROTECT, related_name="+", editable=False,
+    parent_content_type = models.ForeignKey(
+        ContentType,
+        null=True,
+        blank=True,
+        default=None,
+        db_default=None,
+        on_delete=models.PROTECT,
+        related_name="+",
+        editable=False,
     )
-    root_object_id = models.PositiveBigIntegerField(
-        null=True, blank=True, default=None, db_default=None, editable=False,
+    parent_object_id = models.PositiveBigIntegerField(
+        null=True,
+        blank=True,
+        default=None,
+        db_default=None,
+        editable=False,
     )
-    root = GenericForeignKey("root_content_type", "root_object_id")
+    parent = GenericForeignKey("parent_content_type", "parent_object_id")
     """Canonical authority copied by the retention owner from the extraction target."""
 
     system_written = ('create', 'update', 'delete')
@@ -626,20 +663,30 @@ class ExtractionPage(HomedModelMixin, RetainedEvidence, AngeeDataModel, concrete
             models.UniqueConstraint(fields=("extraction", "position"), name="uniq_extraction_page_position"),
             models.UniqueConstraint(fields=("source", "source_page"), name="uniq_extraction_source_page"),
         )
-        indexes = (models.Index(fields=("root_content_type", "root_object_id")),)
+        indexes = (models.Index(fields=("parent_content_type", "parent_object_id")),)
 
 
-class ExtractionPart(HomedModelMixin, RetainedEvidence, AngeeDataModel, concrete=True):
+class ExtractionPart(ParentAccessMixin, RetainedEvidence, AngeeDataModel, concrete=True):
     """One immutable text or structured carrier supporting a candidate."""
 
-    root_content_type = models.ForeignKey(
-        ContentType, null=True, blank=True, default=None, db_default=None,
-        on_delete=models.PROTECT, related_name="+", editable=False,
+    parent_content_type = models.ForeignKey(
+        ContentType,
+        null=True,
+        blank=True,
+        default=None,
+        db_default=None,
+        on_delete=models.PROTECT,
+        related_name="+",
+        editable=False,
     )
-    root_object_id = models.PositiveBigIntegerField(
-        null=True, blank=True, default=None, db_default=None, editable=False,
+    parent_object_id = models.PositiveBigIntegerField(
+        null=True,
+        blank=True,
+        default=None,
+        db_default=None,
+        editable=False,
     )
-    root = GenericForeignKey("root_content_type", "root_object_id")
+    parent = GenericForeignKey("parent_content_type", "parent_object_id")
     """Canonical authority copied by the retention owner from the extraction target."""
 
     system_written = ('create', 'update', 'delete')
@@ -712,5 +759,4 @@ class ExtractionPart(HomedModelMixin, RetainedEvidence, AngeeDataModel, concrete
         constraints = (
             models.UniqueConstraint(fields=("extraction", "position"), name="uniq_extraction_part_position"),
         )
-        indexes = (models.Index(fields=("root_content_type", "root_object_id")),)
-
+        indexes = (models.Index(fields=("parent_content_type", "parent_object_id")),)

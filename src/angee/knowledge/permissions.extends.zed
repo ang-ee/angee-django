@@ -1,112 +1,112 @@
 // @rebac_package: knowledge
-// @rebac_schema_revision: 10
+// @rebac_schema_revision: 11
 use typechecking
 
 definition messaging/message {
-    relation root__knowledge_page: knowledge/page // rebac:field=root
+    relation parent__knowledge_page: knowledge/page // rebac:field=parent
 
-    permission comment = root__knowledge_page->comment
-    permission create = root__knowledge_page->comment
-    permission delete = root__knowledge_page->write
-    permission manage = root__knowledge_page->manage
-    permission read = root__knowledge_page->read
-    permission write = root__knowledge_page->write
+    permission comment = parent__knowledge_page->comment
+    permission create = parent__knowledge_page->comment
+    permission delete = parent__knowledge_page->write
+    permission manage = parent__knowledge_page->manage
+    permission read = parent__knowledge_page->read
+    permission write = parent__knowledge_page->write
 }
 
 definition messaging/message_edge {
-    relation root__knowledge_page: knowledge/page // rebac:field=root
+    relation parent__knowledge_page: knowledge/page // rebac:field=parent
 
-    permission comment = root__knowledge_page->comment
-    permission create = root__knowledge_page->manage
-    permission delete = root__knowledge_page->manage
-    permission manage = root__knowledge_page->manage
-    permission read = root__knowledge_page->read
-    permission write = root__knowledge_page->write
+    permission comment = parent__knowledge_page->comment
+    permission create = parent__knowledge_page->manage
+    permission delete = parent__knowledge_page->manage
+    permission manage = parent__knowledge_page->manage
+    permission read = parent__knowledge_page->read
+    permission write = parent__knowledge_page->write
 }
 
 definition messaging/part {
-    relation root__knowledge_page: knowledge/page // rebac:field=root
+    relation parent__knowledge_page: knowledge/page // rebac:field=parent
 
-    permission comment = root__knowledge_page->comment
-    permission create = root__knowledge_page->manage
-    permission delete = root__knowledge_page->manage
-    permission manage = root__knowledge_page->manage
-    permission read = root__knowledge_page->read
-    permission write = root__knowledge_page->write
+    permission comment = parent__knowledge_page->comment
+    permission create = parent__knowledge_page->manage
+    permission delete = parent__knowledge_page->manage
+    permission manage = parent__knowledge_page->manage
+    permission read = parent__knowledge_page->read
+    permission write = parent__knowledge_page->write
 }
 
 definition messaging/reaction {
-    relation root__knowledge_page: knowledge/page // rebac:field=root
+    relation parent__knowledge_page: knowledge/page // rebac:field=parent
 
-    permission comment = root__knowledge_page->comment
-    permission create = root__knowledge_page->comment
-    permission delete = root__knowledge_page->write
-    permission manage = root__knowledge_page->manage
-    permission read = root__knowledge_page->read
-    permission write = root__knowledge_page->write
+    permission comment = parent__knowledge_page->comment
+    permission create = parent__knowledge_page->comment
+    permission delete = parent__knowledge_page->write
+    permission manage = parent__knowledge_page->manage
+    permission read = parent__knowledge_page->read
+    permission write = parent__knowledge_page->write
 }
 
 definition messaging/recipient {
-    relation root__knowledge_page: knowledge/page // rebac:field=root
+    relation parent__knowledge_page: knowledge/page // rebac:field=parent
 
-    permission comment = root__knowledge_page->comment
-    permission create = root__knowledge_page->manage
-    permission delete = root__knowledge_page->manage
-    permission manage = root__knowledge_page->manage
-    permission read = root__knowledge_page->read
-    permission write = root__knowledge_page->write
+    permission comment = parent__knowledge_page->comment
+    permission create = parent__knowledge_page->manage
+    permission delete = parent__knowledge_page->manage
+    permission manage = parent__knowledge_page->manage
+    permission read = parent__knowledge_page->read
+    permission write = parent__knowledge_page->write
 }
 
 definition messaging/thread {
-    relation home__knowledge_page: knowledge/page // rebac:field=home
+    relation parent__knowledge_page: knowledge/page // rebac:field=parent
 
-    permission comment = home__knowledge_page->comment
-    permission create = home__knowledge_page->comment
-    permission manage = home__knowledge_page->manage
-    permission read = home__knowledge_page->read
-    permission write = home__knowledge_page->write
+    permission comment = parent__knowledge_page->comment
+    permission create = parent__knowledge_page->comment
+    permission manage = parent__knowledge_page->manage
+    permission read = parent__knowledge_page->read
+    permission write = parent__knowledge_page->write
 }
 
 definition messaging/thread_attachment {
-    relation root__knowledge_page: knowledge/page // rebac:field=root
+    relation parent__knowledge_page: knowledge/page // rebac:field=parent
 
-    permission comment = root__knowledge_page->comment
-    permission create = root__knowledge_page->write
-    permission delete = root__knowledge_page->write
-    permission manage = root__knowledge_page->manage
-    permission read = root__knowledge_page->read
-    permission write = root__knowledge_page->write
+    permission comment = parent__knowledge_page->comment
+    permission create = parent__knowledge_page->write
+    permission delete = parent__knowledge_page->write
+    permission manage = parent__knowledge_page->manage
+    permission read = parent__knowledge_page->read
+    permission write = parent__knowledge_page->write
 }
 
 definition messaging/thread_follower {
-    relation root__knowledge_page: knowledge/page // rebac:field=root
+    relation parent__knowledge_page: knowledge/page // rebac:field=parent
 
-    permission comment = root__knowledge_page->comment
-    permission create = root__knowledge_page->comment
-    permission delete = root__knowledge_page->write
-    permission manage = root__knowledge_page->manage
-    permission read = root__knowledge_page->read
-    permission write = root__knowledge_page->write
+    permission comment = parent__knowledge_page->comment
+    permission create = parent__knowledge_page->comment
+    permission delete = parent__knowledge_page->write
+    permission manage = parent__knowledge_page->manage
+    permission read = parent__knowledge_page->read
+    permission write = parent__knowledge_page->write
 }
 
 definition storage/file {
-    relation home__knowledge_page: knowledge/page // rebac:field=home
+    relation parent__knowledge_page: knowledge/page // rebac:field=parent
 
-    permission comment = home__knowledge_page->comment
-    permission create = home__knowledge_page->write
-    permission manage = home__knowledge_page->manage
-    permission read = home__knowledge_page->read
-    permission write = home__knowledge_page->write
+    permission comment = parent__knowledge_page->comment
+    permission create = parent__knowledge_page->write
+    permission manage = parent__knowledge_page->manage
+    permission read = parent__knowledge_page->read
+    permission write = parent__knowledge_page->write
 }
 
 definition tags/tag_assignment {
-    relation root__knowledge_page: knowledge/page // rebac:field=root
-    relation root__knowledge_vault: knowledge/vault // rebac:field=root
+    relation parent__knowledge_page: knowledge/page // rebac:field=parent
+    relation parent__knowledge_vault: knowledge/vault // rebac:field=parent
 
-    permission comment = (root__knowledge_page->comment + root__knowledge_vault->comment)
-    permission create = (root__knowledge_page->write + root__knowledge_vault->write)
-    permission delete = (root__knowledge_page->write + root__knowledge_vault->write)
-    permission manage = (root__knowledge_page->manage + root__knowledge_vault->manage)
-    permission read = (root__knowledge_page->read + root__knowledge_vault->read)
-    permission write = (root__knowledge_page->write + root__knowledge_vault->write)
+    permission comment = (parent__knowledge_page->comment + parent__knowledge_vault->comment)
+    permission create = (parent__knowledge_page->write + parent__knowledge_vault->write)
+    permission delete = (parent__knowledge_page->write + parent__knowledge_vault->write)
+    permission manage = (parent__knowledge_page->manage + parent__knowledge_vault->manage)
+    permission read = (parent__knowledge_page->read + parent__knowledge_vault->read)
+    permission write = (parent__knowledge_page->write + parent__knowledge_vault->write)
 }

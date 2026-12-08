@@ -365,12 +365,12 @@ class InitiativeProject(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=
             )
             for target, health, body in targets:
                 if update_model._base_manager.filter(
-                    **generic_target(target).lookups(update_model, "target"),
+                    **generic_target(target).lookups(update_model, "parent"),
                     body=body,
                 ).exists():
                     continue
                 report = update_model(
-                    target=target,
+                    parent=target,
                     health=health,
                     body=body,
                     created_by_id=placement.created_by_id,
@@ -380,24 +380,31 @@ class InitiativeProject(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=
 
 
 class UpdateQuerySet[UpdateT: Update](AngeeHistoryQuerySet[UpdateT]):
-    """Reports in projection order; bulk writes that would bypass the target projection are refused."""
+    """Reports in projection order; bulk writes that would bypass the parent projection are refused."""
 
-    def for_target(self, target: models.Model) -> Self:
-        """Select ``target``'s reports, latest first, in the order the health projection reads."""
+    def for_parent(self, parent: models.Model) -> Self:
+        """Select ``parent``'s reports, latest first, in the order the health projection reads."""
 
-        return self.filter(**generic_target(target).lookups(self.model, "target")).order_by(
+        return self.filter(**generic_target(parent).lookups(self.model, "parent")).order_by(
             "-updated_at", "-created_at", "-pk"
         )
 
     def update(self, **kwargs: Any) -> int:
-        """Require an instance save for writes that change projected health, order or target."""
+        """Require an instance save for writes that change projected health, order or parent."""
 
-        if {"health", "created_at", "updated_at", "content_type", "content_type_id", "object_id"} & kwargs.keys():
-            raise ValidationError("Report health and target changes require an instance save.")
+        if {
+            "health",
+            "created_at",
+            "updated_at",
+            "parent_content_type",
+            "parent_content_type_id",
+            "parent_object_id",
+        } & kwargs.keys():
+            raise ValidationError("Report health and parent changes require an instance save.")
         return super().update(**kwargs)
 
     def bulk_create(self, objs: Iterable[UpdateT], *args: Any, **kwargs: Any) -> list[UpdateT]:
-        """Reports require row validation and the serialized target projection of an instance save."""
+        """Reports require row validation and the serialized parent projection of an instance save."""
 
         if rows := tuple(objs):
             raise ValidationError("Report creation requires an instance save.")
@@ -408,28 +415,28 @@ _UpdateManagerBase = AngeeHistoryManager.from_queryset(UpdateQuerySet)
 
 
 class UpdateManager[UpdateT: Update](_UpdateManagerBase[UpdateT]):
-    """Own target validation and health-report creation.
+    """Own parent validation and health-report creation.
 
-    ``permissions.zed`` backs the update's ``project`` and ``initiative``
+    ``permissions.zed`` backs the update's typed ``parent__*``
     relations with its ``GenericForeignKey``, so a report is created with write
-    on its target; reports are stored at :func:`rebac.generic_target` and
+    on its parent; reports are stored at :func:`rebac.generic_target` and
     written under the actor.
     """
 
     def report(
         self,
         *,
-        target: Project | Initiative,
+        parent: Project | Initiative,
         health: str | Health,
         body: str = "",
     ) -> UpdateT:
-        """Create one report on a Project or Initiative; its ``create`` requires write on the target."""
+        """Create one report on a Project or Initiative; its ``create`` requires write on the parent."""
 
-        if target.pk is None:
-            raise ValidationError({"target": "A saved project or initiative is required."})
-        self.model.validate_target(target)
-        report = self.model(health=health, body=body, **generic_target(target).lookups(self.model, "target"))
-        # Decided first: a caller who may not write the target runs none of its field validators.
+        if parent.pk is None:
+            raise ValidationError({"parent": "A saved project or initiative is required."})
+        self.model.validate_target(parent)
+        report = self.model(health=health, body=body, **generic_target(parent).lookups(self.model, "parent"))
+        # Decided first: a caller who may not write the parent runs none of its field validators.
         require_save_allowed(report)
         report.full_clean(validate_unique=False, validate_constraints=False)
         return self.insert(report)
@@ -438,86 +445,86 @@ class UpdateManager[UpdateT: Update](_UpdateManagerBase[UpdateT]):
 class Update(ImmutableFieldsMixin, HistoryMixin, AuditMixin, RecordRefMixin, AngeeDataModel, concrete=True):
     """A required-health report on a Project or Initiative, never a Product.
 
-    Its target is write-once, so merging the target refuses rather than moving the report.
+    Its parent is write-once, so merging the parent refuses rather than moving the report.
     """
 
     merge_policy = MergePolicy.BLOCK
     sqid_prefix = "upd_"
-    immutable_fields = ("content_type_id", "object_id")
+    immutable_fields = ("parent_content_type_id", "parent_object_id")
 
-    content_type = models.ForeignKey(ContentType, on_delete=models.CASCADE, related_name="+")
-    object_id = models.PositiveBigIntegerField()
-    target = GenericForeignKey("content_type", "object_id")
+    parent_content_type = models.ForeignKey(ContentType, on_delete=models.CASCADE, related_name="+")
+    parent_object_id = models.PositiveBigIntegerField()
+    parent = GenericForeignKey("parent_content_type", "parent_object_id")
     health = StateField(choices_enum=Health)
     body = models.TextField(blank=True, default="")
 
     objects = UpdateManager()
 
     class Meta:
-        """Django options for target-addressed health reports."""
+        """Django options for parent-addressed health reports."""
 
         abstract = True
         ordering = ("-updated_at", "-created_at", "sqid")
         rebac_resource_type = "portfolio/update"
-        indexes = (models.Index(fields=("content_type", "object_id", "updated_at")),)
+        indexes = (models.Index(fields=("parent_content_type", "parent_object_id", "updated_at")),)
 
     def clean(self) -> None:
-        """Require health and a teleological target."""
+        """Require health and a teleological parent."""
 
         super().clean()
         if self.health in (None, ""):
             raise ValidationError({"health": "A portfolio update must assert health."})
-        if self.target is None:
-            raise ValidationError({"target": "A project or initiative target is required."})
-        self.validate_target(self.target)
+        if self.parent is None:
+            raise ValidationError({"parent": "A project or initiative parent is required."})
+        self.validate_target(self.parent)
 
     def save(self, *args: Any, **kwargs: Any) -> None:
-        """Persist the report under its target's row lock, then project the target's latest committed health.
+        """Persist the report under its parent's row lock, then project the parent's latest committed health.
 
-        The target is stored at :func:`rebac.generic_target` and is write-once. The
+        The parent is stored at :func:`rebac.generic_target` and is write-once. The
         projection reads persisted reports, so a partial save never carries an
-        unsaved value onto the target.
+        unsaved value onto the parent.
         """
 
         if kwargs.get("update_fields") is not None and not kwargs["update_fields"]:
             return
         if self.health in (None, ""):
             raise ValidationError({"health": "A portfolio update must assert health."})
-        target = self.target
-        if target is None:
-            raise ValidationError({"target": "A project or initiative target is required."})
-        self.validate_target(target)
-        canonical = generic_target(target)
-        self.content_type = canonical.content_type
-        self.object_id = canonical.object_id
+        parent = self.parent
+        if parent is None:
+            raise ValidationError({"parent": "A project or initiative parent is required."})
+        self.validate_target(parent)
+        canonical = generic_target(parent)
+        self.parent_content_type = canonical.content_type
+        self.parent_object_id = canonical.object_id
         with transaction.atomic():
-            # Target before report: saves and deletes on one target serialize in the same order.
-            type(target).system_queryset(lock=("self",)).get(pk=target.pk)
+            # Target before report: saves and deletes on one parent serialize in the same order.
+            type(parent).system_queryset(lock=("self",)).get(pk=parent.pk)
             super().save(*args, **kwargs)
-            type(self).refresh_target_health(target)
+            type(self).refresh_target_health(parent)
 
     def lock_for_delete(self, *, queryset: models.QuerySet[models.Model] | None = None) -> Self | None:
-        """Lock the report's target before the report, the order its saves take."""
+        """Lock the report's parent before the report, the order its saves take."""
 
-        if (target := self.target) is not None:
-            type(target).system_queryset(lock=("self",)).filter(pk=target.pk).first()
+        if (parent := self.parent) is not None:
+            type(parent).system_queryset(lock=("self",)).filter(pk=parent.pk).first()
         return super().lock_for_delete(queryset=queryset)
 
     @classmethod
-    def refresh_target_health(cls, target: Project | Initiative) -> None:
-        """Project the target's latest persisted report onto it, or clear the projection when none survives."""
+    def refresh_target_health(cls, parent: Project | Initiative) -> None:
+        """Project the parent's latest persisted report onto it, or clear the projection when none survives."""
 
-        latest = cls.system_queryset().for_target(target).values("health", "updated_at").first()
-        target.health = latest["health"] if latest is not None else None
-        target.health_updated_at = latest["updated_at"] if latest is not None else None
-        # A projection write, not an edit of the target: it bypasses the target's save path.
-        type(target)._base_manager.filter(pk=target.pk).update(
-            health=target.health,
-            health_updated_at=target.health_updated_at,
+        latest = cls.system_queryset().for_parent(parent).values("health", "updated_at").first()
+        parent.health = latest["health"] if latest is not None else None
+        parent.health_updated_at = latest["updated_at"] if latest is not None else None
+        # A projection write, not an edit of the parent: it bypasses the parent's save path.
+        type(parent)._base_manager.filter(pk=parent.pk).update(
+            health=parent.health,
+            health_updated_at=parent.health_updated_at,
         )
 
     def __str__(self) -> str:
-        """Return a readable target-qualified health assertion."""
+        """Return a readable parent-qualified health assertion."""
 
         return f"{self.record_model_label}:{self.record_public_id} {self.health}"
 

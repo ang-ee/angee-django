@@ -41,7 +41,7 @@ from angee.messaging.constants import SYSTEM_CHANNEL_BACKEND, TRANSPORT_MAILER_A
 
 logger = logging.getLogger(__name__)
 
-# Rendered from the message's own facts (sender, recipients, TITLE, external id, parent),
+# Rendered from the message's own facts (sender, recipients, TITLE, external id, reply_to),
 # so a retained header part never adds a second copy of one.
 _ENVELOPE_HEADERS = frozenset({"bcc", "cc", "from", "in-reply-to", "message-id", "references", "subject", "to"})
 _HEADER_NAME_RE = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z]+\Z")
@@ -266,10 +266,10 @@ class AnymailEmailChannelBackend(ChannelBackend):
         if message.external_id:
             extra_headers["Message-ID"] = _message_id(str(message.external_id))
             extra_headers["X-Angee-External-ID"] = str(message.external_id)
-        if message.parent_id is not None and (parent_id := _rfc_message_id(str(message.parent.external_id))):
-            # ``parent`` is the reply's In-Reply-To; References carries it too, so an
+        if message.reply_to_id is not None and (reply_to_id := _rfc_message_id(str(message.reply_to.external_id))):
+            # ``reply_to`` is the reply's In-Reply-To; References carries it too, so an
             # answer still threads when a provider rewrites this message's Message-ID.
-            extra_headers["In-Reply-To"] = extra_headers["References"] = parent_id
+            extra_headers["In-Reply-To"] = extra_headers["References"] = reply_to_id
         email = AnymailMessage(
             subject=subject,
             body=plain,

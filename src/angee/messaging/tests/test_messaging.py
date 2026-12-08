@@ -193,14 +193,14 @@ def test_synced_own_message_edits_and_late_parent_land_and_emit(channel: Any) ->
         seen.append(instance.external_id)
 
     original = replace(
-        _parsed("own-reply", sent_at=_AT, text="Original", in_reply_to="late-parent"), direction="outbound"
+        _parsed("own-reply", sent_at=_AT, text="Original", in_reply_to="late-reply_to"), direction="outbound"
     )
     message_ingested.connect(observe)
     try:
         _ingest([original], channel=channel)
         row = Message._base_manager.get(external_id="own-reply")
         assert row.status == "synced"
-        assert row.parent_id is None
+        assert row.reply_to_id is None
         assert seen == ["own-reply"]
         original_hashes = list(
             Part._base_manager.filter(message=row, role="body").values_list(
@@ -208,7 +208,7 @@ def test_synced_own_message_edits_and_late_parent_land_and_emit(channel: Any) ->
                 flat=True,
             )
         )
-        _ingest([_parsed("late-parent", sent_at=_AT)], channel=channel)
+        _ingest([_parsed("late-reply_to", sent_at=_AT)], channel=channel)
         edited = replace(
             original,
             body=ParsedPart(text="Provider edit"),
@@ -219,10 +219,10 @@ def test_synced_own_message_edits_and_late_parent_land_and_emit(channel: Any) ->
         with system_context(reason="test own-message projection"):
             assert row.body_text() == "Provider edit"
         assert row.edit_history[0]["prev_fragment_hashes"] == original_hashes
-        parent = Message._base_manager.get(external_id="late-parent")
-        assert row.parent_id == parent.pk
+        reply_to = Message._base_manager.get(external_id="late-reply_to")
+        assert row.reply_to_id == reply_to.pk
         assert row.sender_id == Handle._base_manager.get(value="new@example.com").pk
-        assert row.thread_id == parent.thread_id
+        assert row.thread_id == reply_to.thread_id
         # The identical follow-up remains idempotent after the provider edit.
         _ingest([edited], channel=channel)
         row.refresh_from_db()
@@ -237,7 +237,7 @@ def test_identical_synced_own_reply_repairs_a_late_parent(channel: Any) -> None:
     _ingest([_parsed("own-root", sent_at=_AT)], channel=channel)
     _ingest([own], channel=channel)
     row = Message._base_manager.get(external_id="own-late")
-    assert row.parent_id == Message._base_manager.get(external_id="own-root").pk
+    assert row.reply_to_id == Message._base_manager.get(external_id="own-root").pk
 
 
 def test_ingest_bounds_neutral_part_fields_without_truncating_subject(channel: Any) -> None:
@@ -376,29 +376,29 @@ def test_historical_ingest_binds_explicit_thread_and_heals_reply_order(channel: 
             thread = ticket.message_thread()
             other = ThreadedTicket.objects.create(title="Different source record").message_thread()
             events.clear()
-            parent = _parsed("source-parent", sent_at=_AT)
-            reply = _parsed("source-reply", sent_at=_AT + timedelta(days=1), in_reply_to="source-parent")
+            reply_to = _parsed("source-reply_to", sent_at=_AT)
+            reply = _parsed("source-reply", sent_at=_AT + timedelta(days=1), in_reply_to="source-reply_to")
             first = Message.objects.ingest(
                 [reply], channel=channel, explicit_thread=thread, historical=True, quote_edges=False
             )[0]
-            assert first.parent_id is None
-            # An unrelated record with the same source ID cannot become its parent.
+            assert first.reply_to_id is None
+            # An unrelated record with the same source ID cannot become its reply_to.
             other_channel = make_integration("other-source", model=Channel, backend_class="manual")
             Message.objects.ingest(
-                [parent], channel=other_channel, explicit_thread=other, historical=True, quote_edges=False
+                [reply_to], channel=other_channel, explicit_thread=other, historical=True, quote_edges=False
             )
             Message.objects.ingest([reply], channel=channel, explicit_thread=thread, historical=True, quote_edges=False)
             first.refresh_from_db()
-            assert first.parent_id is None
+            assert first.reply_to_id is None
             landed = Message.objects.ingest(
-                [parent, reply],
+                [reply_to, reply],
                 channel=channel,
                 explicit_thread=thread,
                 historical=True,
                 quote_edges=False,
             )
             assert landed[1].pk == first.pk
-            assert landed[1].parent_id == landed[0].pk
+            assert landed[1].reply_to_id == landed[0].pk
             assert landed[1].thread_id == thread.pk
             assert landed[0].sent_at == _AT
             assert landed[0].message_type == Message.MessageKind.COMMENT
@@ -554,14 +554,14 @@ def test_record_chatter_dedups_across_mti_levels(db: None) -> None:
     del db
     with system_context(reason="chatter mti dedup"):
         child = Person.objects.create(display_name="Acme")
-        parent = Party.objects.get(pk=child.pk)
+        reply_to = Party.objects.get(pk=child.pk)
         via_child = ThreadAttachment.objects.ensure_for_record(child)
-        via_parent = ThreadAttachment.objects.ensure_for_record(parent)
+        via_parent = ThreadAttachment.objects.ensure_for_record(reply_to)
 
-        # One attachment, one thread — the parent address converges on the child's edge.
+        # One attachment, one thread — the reply_to address converges on the child's edge.
         assert via_child.pk == via_parent.pk
         assert via_child.thread_id == via_parent.thread_id
-        assert ThreadAttachment.objects.for_record(parent).pk == via_child.pk
+        assert ThreadAttachment.objects.for_record(reply_to).pk == via_child.pk
         assert ThreadAttachment.objects.for_record(child).pk == via_child.pk
 
     attachment = ThreadAttachment._base_manager.get()
@@ -621,16 +621,16 @@ def test_threaded_model_posts_reply(db: None) -> None:
     del db
     with system_context(reason="test threaded model reply"):
         ticket = ThreadedTicket.objects.create(title="Reply case")
-        parent = ticket.message_post("Original message.")
-        reply = ticket.message_post("Reply body.", parent=parent)
+        reply_to = ticket.message_post("Original message.")
+        reply = ticket.message_post("Reply body.", reply_to=reply_to)
         other = ThreadedTicket.objects.create(title="Other case")
         other_parent = other.message_post("Different thread.")
 
-    assert reply.parent_id == parent.pk
-    assert list(Message._base_manager.filter(parent=parent).values_list("pk", flat=True)) == [reply.pk]
+    assert reply.reply_to_id == reply_to.pk
+    assert list(Message._base_manager.filter(reply_to=reply_to).values_list("pk", flat=True)) == [reply.pk]
     with system_context(reason="test threaded model reply guard"):
         with pytest.raises(ValueError, match="Parent message does not belong to this thread."):
-            ticket.message_post("Wrong parent.", parent=other_parent)
+            ticket.message_post("Wrong reply_to.", reply_to=other_parent)
 
 
 def test_threaded_model_toggles_message_reaction(db: None) -> None:
@@ -1486,7 +1486,7 @@ def test_threaded_model_post_accepts_storage_attachments(db: None, tmp_path: Pat
     assert attachment_part.name == "brief.txt"
     assert attachment_part.file_id != file.pk
     assert attachment_part.file.blob_id == file.blob_id
-    assert attachment_part.file.home == ticket
+    assert attachment_part.file.parent == ticket
     assert attachment_part.file.size_bytes == len(b"Attachment body")
 
 
@@ -1691,7 +1691,7 @@ def test_threaded_model_schedules_and_completes_an_activity() -> None:
 
     activity.refresh_from_db()
     assert activity.assignee_id == user.pk
-    assert activity.root == ticket
+    assert activity.parent == ticket
     assert (activity.title, activity.note, activity.due_date) == ("Call customer", "Ask about the rollout.", _AT.date())
     assert activity.activity_type_id == "call"
     assert activity.state == "open"
@@ -2325,14 +2325,14 @@ def test_resync_rethreads_and_reconciles_both_thread_counters(channel: Any) -> N
 
 
 def test_resync_rehomes_null_thread_message_and_bumps_winner(channel: Any) -> None:
-    """A thread-less message re-homed on re-sync still bumps the winning thread (H1).
+    """A thread-less message re-parented by re-sync still bumps the winning thread (H1).
 
     A provider event may be retained before it has a thread.
     A later re-sync that resolves that message onto thread B must bump B's ``message_count``
     even though the prior thread was NULL — the winner gains the message whenever the
     resolved thread differs from the prior one, and there is simply no losing thread to
     recount. Gating the bump on ``created`` alone (or on a non-null prior) dropped this
-    re-home, leaving B's count stuck.
+    re-parent, leaving B's count stuck.
     """
 
     b_sent = _AT + timedelta(days=1)
@@ -3059,7 +3059,7 @@ def test_ingest_derives_message_kind_from_structure(channel: Any) -> None:
 def test_ingest_resolves_reply_parent(channel: Any) -> None:
     """``in_reply_to`` lands the single-parent pointer, for email and named chats.
 
-    The pointer is the ``Message.parent`` contract the model docstring promises:
+    The pointer is the ``Message.reply_to`` contract the model docstring promises:
     thread membership and the parent pointer both resolve from the same hint,
     each through its owner.
     """
@@ -3068,7 +3068,7 @@ def test_ingest_resolves_reply_parent(channel: Any) -> None:
     assert _ingest([_parsed("reply@x", subject="Re: Plans", in_reply_to="root@x")], channel=channel) == 1
     root = Message._base_manager.get(external_id="root@x")
     reply = Message._base_manager.get(external_id="reply@x")
-    assert reply.parent_id == root.pk
+    assert reply.reply_to_id == root.pk
     assert reply.thread_id == root.thread_id
 
     chat = ParsedThread(external_id="room-1", modality="group")
@@ -3076,7 +3076,7 @@ def test_ingest_resolves_reply_parent(channel: Any) -> None:
     second = replace(_parsed("chat-b", subject="", in_reply_to="chat-a"), thread=chat)
     assert _ingest([first, second], channel=channel) == 2
     chat_reply = Message._base_manager.get(external_id="chat-b")
-    assert chat_reply.parent_id == Message._base_manager.get(external_id="chat-a").pk
+    assert chat_reply.reply_to_id == Message._base_manager.get(external_id="chat-a").pk
 
 
 def test_ingest_reply_before_parent_heals_on_resync(channel: Any) -> None:
@@ -3090,12 +3090,12 @@ def test_ingest_reply_before_parent_heals_on_resync(channel: Any) -> None:
     reply = _parsed("late-reply@x", subject="Re: Plans", in_reply_to="late-root@x")
     assert _ingest([reply], channel=channel) == 1
     row = Message._base_manager.get(external_id="late-reply@x")
-    assert row.parent_id is None
+    assert row.reply_to_id is None
 
     assert _ingest([_parsed("late-root@x", subject="Plans")], channel=channel) == 1
     assert _ingest([reply], channel=channel) == 1
     row.refresh_from_db()
-    assert row.parent_id == Message._base_manager.get(external_id="late-root@x").pk
+    assert row.reply_to_id == Message._base_manager.get(external_id="late-root@x").pk
     assert row.edit_history == []
 
 

@@ -65,7 +65,7 @@ class TrackedRecordParent(SqidMixin, AuditMixin, HistoryMixin, ThreadedModelMixi
     ``StateTransitions`` graph whose transition persists through ``save_state`` — so
     a transition creates a native version without a chatter callback. Its fixture policy admits authenticated actors,
     keeping the history scenario
-    free of grant setup while retaining a canonical home.
+    free of grant setup while retaining a canonical parent.
     """
 
     class Status(models.TextChoices):

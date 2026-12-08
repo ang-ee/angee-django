@@ -208,4 +208,4 @@ class PostgreSQLJoins(DeliveryFixtures):
             replies = list(pool.map(prepare, ("run-one", "run-two")))
         self.assertEqual(sum(reply is not None for reply in replies), 1)
         with system_context(reason="reply race result"):
-            self.assertEqual(Message.objects.filter(parent=comment, direction="outbound").count(), 1)
+            self.assertEqual(Message.objects.filter(reply_to=comment, direction="outbound").count(), 1)

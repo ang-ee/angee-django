@@ -3,8 +3,8 @@
 The vocabulary is an admin-curated surface, so tag rows are created under
 ``system_context``; the scope reads run under ``actor_context`` after
 ``rebac sync`` loads the schema. A tag assignment is authorized by its tagged
-record's root, whose owner contributes the backing on ``tags/tag_assignment``.
-``TaggedModel`` declares the supported targets independently of the policy root.
+record's parent, whose owner contributes the backing on ``tags/tag_assignment``.
+``TaggedModel`` declares the supported targets independently of the access parent.
 """
 
 from __future__ import annotations
@@ -634,12 +634,12 @@ def test_the_check_reports_tagged_model_placement(monkeypatch: pytest.MonkeyPatc
 
 
 @pytest.mark.parametrize("writer", ["save", "save_base", "bulk_create"])
-def test_assignment_refuses_a_root_other_than_its_targets(party_edge: SimpleNamespace, writer: str) -> None:
+def test_assignment_refuses_a_parent_other_than_its_targets(party_edge: SimpleNamespace, writer: str) -> None:
     """Neither an ordinary writer nor a bulk/raw model path may supply another authority."""
 
     with actor_context(party_edge.owner):
         other = Party.objects.create(display_name="Another authority")
-        row = TagAssignment(tag=party_edge.tag, target=party_edge.party, root=other)
+        row = TagAssignment(tag=party_edge.tag, target=party_edge.party, parent=other)
         with pytest.raises(ValidationError, match="target's authority"), transaction.atomic():
             if writer == "bulk_create":
                 TagAssignment.objects.bulk_create([row])

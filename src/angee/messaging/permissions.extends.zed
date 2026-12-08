@@ -1,26 +1,26 @@
 // @rebac_package: messaging
-// @rebac_schema_revision: 8
+// @rebac_schema_revision: 9
 use typechecking
 
 definition storage/file {
-    relation home__integrate_integration: integrate/integration // rebac:field=home
-    relation home__messaging_thread: messaging/thread // rebac:field=home
+    relation parent__integrate_integration: integrate/integration // rebac:field=parent
+    relation parent__messaging_thread: messaging/thread // rebac:field=parent
 
-    permission comment = (home__integrate_integration->comment + home__messaging_thread->comment)
-    permission create = (home__integrate_integration->write + home__messaging_thread->write)
-    permission manage = (home__integrate_integration->manage + home__messaging_thread->manage)
-    permission read = (home__integrate_integration->read + home__messaging_thread->read)
-    permission write = (home__integrate_integration->write + home__messaging_thread->write)
+    permission comment = (parent__integrate_integration->comment + parent__messaging_thread->comment)
+    permission create = (parent__integrate_integration->write + parent__messaging_thread->write)
+    permission manage = (parent__integrate_integration->manage + parent__messaging_thread->manage)
+    permission read = (parent__integrate_integration->read + parent__messaging_thread->read)
+    permission write = (parent__integrate_integration->write + parent__messaging_thread->write)
 }
 
 definition tags/tag_assignment {
-    relation root__integrate_integration: integrate/integration // rebac:field=root
-    relation root__messaging_thread: messaging/thread // rebac:field=root
+    relation parent__integrate_integration: integrate/integration // rebac:field=parent
+    relation parent__messaging_thread: messaging/thread // rebac:field=parent
 
-    permission comment = (root__integrate_integration->comment + root__messaging_thread->comment)
-    permission create = (root__integrate_integration->write + root__messaging_thread->write)
-    permission delete = (root__integrate_integration->write + root__messaging_thread->write)
-    permission manage = (root__integrate_integration->manage + root__messaging_thread->manage)
-    permission read = (root__integrate_integration->read + root__messaging_thread->read)
-    permission write = (root__integrate_integration->write + root__messaging_thread->write)
+    permission comment = (parent__integrate_integration->comment + parent__messaging_thread->comment)
+    permission create = (parent__integrate_integration->write + parent__messaging_thread->write)
+    permission delete = (parent__integrate_integration->write + parent__messaging_thread->write)
+    permission manage = (parent__integrate_integration->manage + parent__messaging_thread->manage)
+    permission read = (parent__integrate_integration->read + parent__messaging_thread->read)
+    permission write = (parent__integrate_integration->write + parent__messaging_thread->write)
 }

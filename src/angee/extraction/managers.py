@@ -289,7 +289,7 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
             ]
         page_values = []
         file_model = self.model._meta.apps.get_model("storage.File")
-        readable_files = file_model.objects.through_home(actor=actor)
+        readable_files = file_model.objects.through_parent(actor=actor)
         for page in pages:
             carrier = None
             if page.image_file_id:
@@ -332,7 +332,7 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
         outcome["request_digest"] = request_digest
         reuse_key = canonical_json_sha256({"lineage": lineage_identity, "request": request_key})
         values = dict(
-            **self.model.target_root(target).lookups(self.model, "root"),
+            **self.model.target_parent(target).lookups(self.model, "parent"),
             lineage_identity=lineage_identity,
             reuse_key=reuse_key,
             outcome=outcome,
@@ -474,15 +474,16 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
             lock_binding_targets([target]) as locked,
             system_context(reason="retain authorized extraction snapshot"),
         ):
-            root = self.model.target_root(locked[0])
-            if any(values[name] != value for name, value in root.lookups(self.model, "root").items()):
+            parent = self.model.target_parent(locked[0])
+            if any(values[name] != value for name, value in parent.lookups(self.model, "parent").items()):
                 raise StaleExtraction("The extraction target changed authority during carrier preparation.")
             lineage = lineage_model.objects.filter(identity=values["lineage_identity"]).first()
             if lineage is None:
                 try:
                     with transaction.atomic():
                         lineage = lineage_model(
-                            identity=values["lineage_identity"], **root.lookups(lineage_model, "root"),
+                            identity=values["lineage_identity"],
+                            **parent.lookups(lineage_model, "parent"),
                         )
                         lineage.retain()
                 except IntegrityError:
@@ -660,9 +661,12 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
     ) -> None:
         registry = self.model._meta.apps
         source_model = registry.get_model("extraction.ExtractionSource")
-        root = generic_target(extraction.root)
+        parent = generic_target(extraction.parent)
         retained = source_model._base_manager.owner_bulk_create(
-            [source_model(extraction=extraction, **root.lookups(source_model, "root"), **value) for value in sources]
+            [
+                source_model(extraction=extraction, **parent.lookups(source_model, "parent"), **value)
+                for value in sources
+            ]
         )
         by_position = {row.position: row for row in retained}
         if base is not None:
@@ -693,8 +697,11 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
                     values.pop("value")
                 children.append(
                     child_model(
-                        extraction=extraction, source=by_position[source_position], position=position,
-                        **root.lookups(child_model, "root"), **values,
+                        extraction=extraction,
+                        source=by_position[source_position],
+                        position=position,
+                        **parent.lookups(child_model, "parent"),
+                        **values,
                     )
                 )
             child_model._base_manager.owner_bulk_create(children)

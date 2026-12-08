@@ -11,16 +11,16 @@ uncategorised tag stays valid.
 
 **Scope.** Tags and categories are reference vocabulary readable by workspace
 members; platform administrators curate them. A tag assignment takes read and
-write authority from the tagged owner's canonical ``root``. Its tag and target
+write authority from the tagged owner's canonical ``parent``. Its tag and target
 are references whose fields retain their own read gates.
 
 **A taggable type is declared by its owner.** The owning addon depends on
-``angee.tags``, composes :class:`TaggedModel` onto the model, declares the root's
+``angee.tags``, composes :class:`TaggedModel` onto the model, declares the parent's
 policy backing on ``tags/tag_assignment``, and composes
 :class:`angee.tags.schema.TaggedNode` and
 :func:`angee.tags.schema.tags_input_extensions` onto its console types and inputs.
-``TaggedModel.tag_root`` defaults to the record itself; a child declares
-``tag_root_field`` or overrides that method to use its existing authority owner.
+``TaggedModel.tag_parent`` defaults to the record itself; a child declares
+``tag_parent_field`` or overrides that method to use its existing authority owner.
 The reverse accessor owns deletion and the input consumer saves tags with the
 record. :meth:`TagAssignment.check` verifies the canonical target placement.
 The tags addon never names another addon's model.
@@ -51,11 +51,11 @@ from angee.base.fields.ordering import FractionalRankField
 from angee.base.fields.text import ColorField
 from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeDataModel
-from angee.base.models.homed import HomedModelMixin
 from angee.base.models.identity import instance_from_public_id
 from angee.base.models.inputs import InputExtensionsMixin
 from angee.base.models.merge import MergeableMixin
 from angee.base.models.merge_references import MergePolicy
+from angee.base.models.parent_access import ParentAccessMixin
 from angee.base.models.refs import RecordRefMixin
 from angee.base.models.trash import ArchiveMixin, ArchiveQuerySet
 from angee.base.querysets import AngeeQuerySetMixin, MergeableQuerySet
@@ -242,11 +242,11 @@ class TagAssignmentQuerySet[AssignmentT: TagAssignment](AngeeHistoryQuerySet[Ass
     def for_record(self, record: models.Model) -> Self:
         """Return the edges on one row, keyed by its canonical generic target."""
 
-        target = record.tag_root()
-        home = target.content_type.get_object_for_this_type(pk=target.object_id)
+        target = record.tag_parent()
+        parent = target.content_type.get_object_for_this_type(pk=target.object_id)
         rows = self.filter(**generic_target(record).lookups(self.model, "target"))
         try:
-            return rows.for_home(home)
+            return rows.for_parent(parent)
         except PermissionDenied:
             return rows.none()
 
@@ -297,14 +297,14 @@ class TagAssignmentManager[AssignmentT: TagAssignment](_TagAssignmentManagerBase
         target = self.resolve_target(target_type, target_id)
         if target is None:
             return self.none()
-        return self.filter(**target.lookups(self.model, "target")).through_home()
+        return self.filter(**target.lookups(self.model, "target")).through_parent()
 
     def attach(self, target_type: str, target_id: str, tag_ids: list[str]) -> list[Any]:
         """Attach each tag to the target row, idempotently per edge.
 
         Fails fast with :class:`ValueError` on an unresolvable target or tag (an
         unreadable row is indistinguishable from a missing one, by design); the
-        home is admitted once for the batch. Each new edge retains the structural
+        parent is admitted once for the batch. Each new edge retains the structural
         checks in :meth:`TagAssignment.save`; a refusal attaches nothing.
         """
 
@@ -322,7 +322,7 @@ class TagAssignmentManager[AssignmentT: TagAssignment](_TagAssignmentManagerBase
     def detach(self, target_type: str, target_id: str, tag_ids: list[str]) -> int:
         """Detach each tag from the target row; return the number of edges removed.
 
-        Target and tags resolve as in :meth:`attach`; the same home write gate
+        Target and tags resolve as in :meth:`attach`; the same parent write gate
         admits removing the selected edges.
         """
 
@@ -338,22 +338,22 @@ class TagAssignmentManager[AssignmentT: TagAssignment](_TagAssignmentManagerBase
 
     @contextmanager
     def editing(self, record: models.Model) -> Iterator[Any]:
-        """Admit one locked tagged home for this owner's batch persistence."""
+        """Admit one locked tagged parent for this owner's batch persistence."""
 
         candidate = self.model(**generic_target(record).lookups(self.model, "target"))
-        candidate.bind_tag_root(record)
+        candidate.bind_tag_parent(record)
         actor, bypass = self.get_queryset().effective_actor(strict=True)
         if bypass:
             yield self.get_queryset()
             return
-        with candidate.with_actor(actor).home_write("create", reason="tags.assignment.write"):
+        with candidate.with_actor(actor).parent_write("create", reason="tags.assignment.write"):
             yield self.system_context(reason="tags.assignment.write")
 
     def set_for(self, record: models.Model, tag_ids: Iterable[str]) -> None:
         """Make ``record``'s tags exactly ``tag_ids``: attach the missing ones, detach the rest.
 
         Runs in the save of an owner's insert or update carrying the ``tags``
-        input, under the same actor: the home gate admits the batch once.
+        input, under the same actor: the parent gate admits the batch once.
         Removals run before additions, and each new edge is structurally judged
         as it is saved (:meth:`TagAssignment.save`), so a swap within
         a category's maximum succeeds and a result over it leaves the record's tags
@@ -506,8 +506,14 @@ class TagAssignmentManager[AssignmentT: TagAssignment](_TagAssignmentManagerBase
             for row in rows:
                 wanted |= models.Q(content_type_id=row.content_type.pk, object_id=row.object_id)
             found: dict[tuple[Any, Any], set[Any]] = {}
-            for content_type_id, object_id, tag_id in self.filter(wanted).through_home().values_list(
-                "content_type_id", "object_id", "tag_id",
+            for content_type_id, object_id, tag_id in (
+                self.filter(wanted)
+                .through_parent()
+                .values_list(
+                    "content_type_id",
+                    "object_id",
+                    "tag_id",
+                )
             ):
                 found.setdefault((content_type_id, object_id), set()).add(tag_id)
             return found
@@ -531,7 +537,7 @@ class TagAssignmentManager[AssignmentT: TagAssignment](_TagAssignmentManagerBase
         return tag_row.canonical()
 
 
-class TagAssignment(HomedModelMixin, HistoryMixin, AuditMixin, RecordRefMixin, AngeeDataModel, concrete=True):
+class TagAssignment(ParentAccessMixin, HistoryMixin, AuditMixin, RecordRefMixin, AngeeDataModel, concrete=True):
     """Polymorphic edge attaching one :class:`Tag` to a record of a taggable type.
 
     The ``target`` generic foreign key stores :func:`rebac.generic_target`. Each
@@ -540,25 +546,35 @@ class TagAssignment(HomedModelMixin, HistoryMixin, AuditMixin, RecordRefMixin, A
     relations and the models composing :class:`TaggedModel` to match.
     """
 
-    homed_permissions = {**HomedModelMixin.homed_permissions, "create": "write", "delete": "write"}
+    parent_permissions = {**ParentAccessMixin.parent_permissions, "create": "write", "delete": "write"}
     system_write_reasons = ("tags.assignment.create", "tags.assignment.write")
 
     history_revert_permission = "delete"
     merge_policy = MergePolicy.MOVE
     merge_identity = (("tag", "content_type", "object_id"),)
-    merge_policies = {"root": MergePolicy.MOVE}
-    root_content_type = models.ForeignKey(
-        ContentType, null=True, blank=True, default=None, db_default=None,
-        on_delete=models.PROTECT, related_name="+", editable=False,
+    merge_policies = {"parent": MergePolicy.MOVE}
+    parent_content_type = models.ForeignKey(
+        ContentType,
+        null=True,
+        blank=True,
+        default=None,
+        db_default=None,
+        on_delete=models.PROTECT,
+        related_name="+",
+        editable=False,
     )
-    root_object_id = models.PositiveBigIntegerField(
-        null=True, blank=True, default=None, db_default=None, editable=False,
+    parent_object_id = models.PositiveBigIntegerField(
+        null=True,
+        blank=True,
+        default=None,
+        db_default=None,
+        editable=False,
     )
-    root = GenericForeignKey("root_content_type", "root_object_id")
+    parent = GenericForeignKey("parent_content_type", "parent_object_id")
     """Canonical authority declared by the tagged record."""
 
     record_ref_name = "target"
-    binding_fields = ("content_type", "object_id", "root_content_type", "root_object_id")
+    binding_fields = ("content_type", "object_id", "parent_content_type", "parent_object_id")
     binding_move_reasons = ("merge",)
 
     sqid_prefix = "tga_"
@@ -581,7 +597,7 @@ class TagAssignment(HomedModelMixin, HistoryMixin, AuditMixin, RecordRefMixin, A
         ordering = ("-created_at", "sqid")
         rebac_resource_type = "tags/tag_assignment"
         indexes = (
-            models.Index(fields=("root_content_type", "root_object_id")),
+            models.Index(fields=("parent_content_type", "parent_object_id")),
             models.Index(fields=("content_type", "object_id")),
         )
         constraints = (
@@ -613,9 +629,9 @@ class TagAssignment(HomedModelMixin, HistoryMixin, AuditMixin, RecordRefMixin, A
         edges = type(self).objects
         with transaction.atomic(using=kwargs.get("using")):
             record = edges.lock_record(self.content_type_id, self.object_id)
-            self.bind_tag_root(record)
+            self.bind_tag_parent(record)
             category = edges.lock_tags([self.tag_id]).get(self.tag_id)
-            with self.home_write("create", reason="tags.assignment.create"):
+            with self.parent_write("create", reason="tags.assignment.create"):
                 super().save(*args, **kwargs)
             if category is not None:
                 edges.require_category_maximum(
@@ -623,14 +639,14 @@ class TagAssignment(HomedModelMixin, HistoryMixin, AuditMixin, RecordRefMixin, A
                     field="tags",
                 )
 
-    def bind_tag_root(self, record: TaggedModel) -> None:
-        """Bind the authority declared by the tagged owner, refusing a supplied different root."""
+    def bind_tag_parent(self, record: TaggedModel) -> None:
+        """Bind the authority declared by the tagged owner, refusing a supplied different parent."""
 
-        values = record.tag_root().lookups(type(self), "root")
+        values = record.tag_parent().lookups(type(self), "parent")
         for name, value in values.items():
             supplied = getattr(self, name)
             if supplied is not None and supplied != value:
-                raise ValidationError({"root": "A tag assignment must use its target's authority."})
+                raise ValidationError({"parent": "A tag assignment must use its target's authority."})
             setattr(self, name, value)
 
     def validate_persistence(
@@ -638,12 +654,12 @@ class TagAssignment(HomedModelMixin, HistoryMixin, AuditMixin, RecordRefMixin, A
     ) -> None:
         if previous is None:
             record = type(self).objects.lock_record(self.content_type_id, self.object_id)
-            self.bind_tag_root(record)
+            self.bind_tag_parent(record)
         super().validate_persistence(previous, fields=fields, reason=reason)
 
     @classmethod
     def accepted_target_models(cls, **kwargs: Any) -> dict[str, type[models.Model]]:
-        """The TaggedModel declaration owns targets; policy relations own roots."""
+        """The TaggedModel declaration owns targets; policy relations own parents."""
 
         return {
             model._meta.label_lower: model
@@ -657,8 +673,8 @@ class TagAssignment(HomedModelMixin, HistoryMixin, AuditMixin, RecordRefMixin, A
 
         A taggable model composes :class:`TaggedModel` on its canonical model,
         the topmost REBAC-typed MTI ancestor its edges key on. Authorization follows
-        the stored ``root`` independently of the tagged
-        target. Native REBAC checks validate those root backings; the target
+        the stored ``parent`` independently of the tagged
+        target. Native REBAC checks validate those parent backings; the target
         retains its ``tags`` field and delete cascade.
         """
 
@@ -690,20 +706,20 @@ class TaggedModel(InputExtensionsMixin):
     :func:`angee.tags.schema.tags_input_extensions` adds to its insert and set
     inputs: the row's write hands it here after the row is saved, in the same
     transaction. Compose it before the model base, on the topmost REBAC-typed
-    MTI ancestor, and declare its authority through ``tag_root`` and the matching
-    ``tags/tag_assignment`` root backing (:meth:`TagAssignment.check`).
+    MTI ancestor, and declare its authority through ``tag_parent`` and the matching
+    ``tags/tag_assignment`` parent backing (:meth:`TagAssignment.check`).
     """
 
-    tag_root_field: ClassVar[str | None] = None
+    tag_parent_field: ClassVar[str | None] = None
     tag_assignments = GenericRelation("tags.TagAssignment")
 
-    def tag_root(self) -> GenericTarget:
+    def tag_parent(self) -> GenericTarget:
         """Return the canonical authority this owner declares for its tag assignments."""
 
-        root = getattr(self, self.tag_root_field) if self.tag_root_field else self
-        if root is None:
-            raise ValidationError({"root": "The tagged record has no authority root."})
-        return generic_target(root, using=self._state.db)
+        parent = getattr(self, self.tag_parent_field) if self.tag_parent_field else self
+        if parent is None:
+            raise ValidationError({"parent": "The tagged record has no authority parent."})
+        return generic_target(parent, using=self._state.db)
 
     class Meta:
         """Abstract taggable composition."""

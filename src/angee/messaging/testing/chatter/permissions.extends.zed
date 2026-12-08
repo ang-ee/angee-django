@@ -1,131 +1,131 @@
 // @rebac_package: chatterdemo
-// @rebac_schema_revision: 5
+// @rebac_schema_revision: 6
 use typechecking
 
 definition messaging/thread {
-    relation home__chatterdemo_doc: chatterdemo/doc // rebac:field=home
-    relation home__chatterdemo_ticket: chatterdemo/ticket // rebac:field=home
-    relation home__chatterdemo_broadcast_room: chatterdemo/broadcast_room // rebac:field=home
-    relation home__chatterdemo_tracked_parent: chatterdemo/tracked_parent // rebac:field=home
+    relation parent__chatterdemo_doc: chatterdemo/doc // rebac:field=parent
+    relation parent__chatterdemo_ticket: chatterdemo/ticket // rebac:field=parent
+    relation parent__chatterdemo_broadcast_room: chatterdemo/broadcast_room // rebac:field=parent
+    relation parent__chatterdemo_tracked_parent: chatterdemo/tracked_parent // rebac:field=parent
 
-    // The child inherits write into comment even when its home does not.
-    permission comment__direct = home__chatterdemo_doc->write
-    permission comment = (home__chatterdemo_doc->comment + home__chatterdemo_ticket->comment + home__chatterdemo_broadcast_room->comment + home__chatterdemo_tracked_parent->comment)
-    permission create = (home__chatterdemo_doc->comment + home__chatterdemo_ticket->comment + home__chatterdemo_broadcast_room->comment + home__chatterdemo_tracked_parent->comment)
-    permission manage = (home__chatterdemo_doc->manage + home__chatterdemo_ticket->manage + home__chatterdemo_broadcast_room->manage + home__chatterdemo_tracked_parent->manage)
-    permission read = (home__chatterdemo_doc->read + home__chatterdemo_ticket->read + home__chatterdemo_broadcast_room->read + home__chatterdemo_tracked_parent->read)
-    permission write = (home__chatterdemo_doc->write + home__chatterdemo_ticket->write + home__chatterdemo_broadcast_room->write + home__chatterdemo_tracked_parent->write)
+    // The child inherits write into comment even when its parent does not.
+    permission comment__direct = parent__chatterdemo_doc->write
+    permission comment = (parent__chatterdemo_doc->comment + parent__chatterdemo_ticket->comment + parent__chatterdemo_broadcast_room->comment + parent__chatterdemo_tracked_parent->comment)
+    permission create = (parent__chatterdemo_doc->comment + parent__chatterdemo_ticket->comment + parent__chatterdemo_broadcast_room->comment + parent__chatterdemo_tracked_parent->comment)
+    permission manage = (parent__chatterdemo_doc->manage + parent__chatterdemo_ticket->manage + parent__chatterdemo_broadcast_room->manage + parent__chatterdemo_tracked_parent->manage)
+    permission read = (parent__chatterdemo_doc->read + parent__chatterdemo_ticket->read + parent__chatterdemo_broadcast_room->read + parent__chatterdemo_tracked_parent->read)
+    permission write = (parent__chatterdemo_doc->write + parent__chatterdemo_ticket->write + parent__chatterdemo_broadcast_room->write + parent__chatterdemo_tracked_parent->write)
 }
 
 definition messaging/message {
-    relation root__chatterdemo_doc: chatterdemo/doc // rebac:field=root
-    relation root__chatterdemo_ticket: chatterdemo/ticket // rebac:field=root
-    relation root__chatterdemo_broadcast_room: chatterdemo/broadcast_room // rebac:field=root
-    relation root__chatterdemo_tracked_parent: chatterdemo/tracked_parent // rebac:field=root
+    relation parent__chatterdemo_doc: chatterdemo/doc // rebac:field=parent
+    relation parent__chatterdemo_ticket: chatterdemo/ticket // rebac:field=parent
+    relation parent__chatterdemo_broadcast_room: chatterdemo/broadcast_room // rebac:field=parent
+    relation parent__chatterdemo_tracked_parent: chatterdemo/tracked_parent // rebac:field=parent
 
-    permission comment = (root__chatterdemo_doc->comment + root__chatterdemo_ticket->comment + root__chatterdemo_broadcast_room->comment + root__chatterdemo_tracked_parent->comment)
-    permission create = (root__chatterdemo_doc->comment + root__chatterdemo_ticket->comment + root__chatterdemo_broadcast_room->comment + root__chatterdemo_tracked_parent->comment)
-    permission delete = (root__chatterdemo_doc->write + root__chatterdemo_ticket->write + root__chatterdemo_broadcast_room->write + root__chatterdemo_tracked_parent->write)
-    permission manage = (root__chatterdemo_doc->manage + root__chatterdemo_ticket->manage + root__chatterdemo_broadcast_room->manage + root__chatterdemo_tracked_parent->manage)
-    permission read = (root__chatterdemo_doc->read + root__chatterdemo_ticket->read + root__chatterdemo_broadcast_room->read + root__chatterdemo_tracked_parent->read)
-    permission write = (root__chatterdemo_doc->write + root__chatterdemo_ticket->write + root__chatterdemo_broadcast_room->write + root__chatterdemo_tracked_parent->write)
+    permission comment = (parent__chatterdemo_doc->comment + parent__chatterdemo_ticket->comment + parent__chatterdemo_broadcast_room->comment + parent__chatterdemo_tracked_parent->comment)
+    permission create = (parent__chatterdemo_doc->comment + parent__chatterdemo_ticket->comment + parent__chatterdemo_broadcast_room->comment + parent__chatterdemo_tracked_parent->comment)
+    permission delete = (parent__chatterdemo_doc->write + parent__chatterdemo_ticket->write + parent__chatterdemo_broadcast_room->write + parent__chatterdemo_tracked_parent->write)
+    permission manage = (parent__chatterdemo_doc->manage + parent__chatterdemo_ticket->manage + parent__chatterdemo_broadcast_room->manage + parent__chatterdemo_tracked_parent->manage)
+    permission read = (parent__chatterdemo_doc->read + parent__chatterdemo_ticket->read + parent__chatterdemo_broadcast_room->read + parent__chatterdemo_tracked_parent->read)
+    permission write = (parent__chatterdemo_doc->write + parent__chatterdemo_ticket->write + parent__chatterdemo_broadcast_room->write + parent__chatterdemo_tracked_parent->write)
 }
 
 definition messaging/part {
-    relation root__chatterdemo_doc: chatterdemo/doc // rebac:field=root
-    relation root__chatterdemo_ticket: chatterdemo/ticket // rebac:field=root
-    relation root__chatterdemo_broadcast_room: chatterdemo/broadcast_room // rebac:field=root
-    relation root__chatterdemo_tracked_parent: chatterdemo/tracked_parent // rebac:field=root
+    relation parent__chatterdemo_doc: chatterdemo/doc // rebac:field=parent
+    relation parent__chatterdemo_ticket: chatterdemo/ticket // rebac:field=parent
+    relation parent__chatterdemo_broadcast_room: chatterdemo/broadcast_room // rebac:field=parent
+    relation parent__chatterdemo_tracked_parent: chatterdemo/tracked_parent // rebac:field=parent
 
-    permission comment = (root__chatterdemo_doc->comment + root__chatterdemo_ticket->comment + root__chatterdemo_broadcast_room->comment + root__chatterdemo_tracked_parent->comment)
-    permission create = (root__chatterdemo_doc->manage + root__chatterdemo_ticket->manage + root__chatterdemo_broadcast_room->manage + root__chatterdemo_tracked_parent->manage)
-    permission delete = (root__chatterdemo_doc->manage + root__chatterdemo_ticket->manage + root__chatterdemo_broadcast_room->manage + root__chatterdemo_tracked_parent->manage)
-    permission manage = (root__chatterdemo_doc->manage + root__chatterdemo_ticket->manage + root__chatterdemo_broadcast_room->manage + root__chatterdemo_tracked_parent->manage)
-    permission read = (root__chatterdemo_doc->read + root__chatterdemo_ticket->read + root__chatterdemo_broadcast_room->read + root__chatterdemo_tracked_parent->read)
-    permission write = (root__chatterdemo_doc->write + root__chatterdemo_ticket->write + root__chatterdemo_broadcast_room->write + root__chatterdemo_tracked_parent->write)
+    permission comment = (parent__chatterdemo_doc->comment + parent__chatterdemo_ticket->comment + parent__chatterdemo_broadcast_room->comment + parent__chatterdemo_tracked_parent->comment)
+    permission create = (parent__chatterdemo_doc->manage + parent__chatterdemo_ticket->manage + parent__chatterdemo_broadcast_room->manage + parent__chatterdemo_tracked_parent->manage)
+    permission delete = (parent__chatterdemo_doc->manage + parent__chatterdemo_ticket->manage + parent__chatterdemo_broadcast_room->manage + parent__chatterdemo_tracked_parent->manage)
+    permission manage = (parent__chatterdemo_doc->manage + parent__chatterdemo_ticket->manage + parent__chatterdemo_broadcast_room->manage + parent__chatterdemo_tracked_parent->manage)
+    permission read = (parent__chatterdemo_doc->read + parent__chatterdemo_ticket->read + parent__chatterdemo_broadcast_room->read + parent__chatterdemo_tracked_parent->read)
+    permission write = (parent__chatterdemo_doc->write + parent__chatterdemo_ticket->write + parent__chatterdemo_broadcast_room->write + parent__chatterdemo_tracked_parent->write)
 }
 
 definition messaging/recipient {
-    relation root__chatterdemo_doc: chatterdemo/doc // rebac:field=root
-    relation root__chatterdemo_ticket: chatterdemo/ticket // rebac:field=root
-    relation root__chatterdemo_broadcast_room: chatterdemo/broadcast_room // rebac:field=root
-    relation root__chatterdemo_tracked_parent: chatterdemo/tracked_parent // rebac:field=root
+    relation parent__chatterdemo_doc: chatterdemo/doc // rebac:field=parent
+    relation parent__chatterdemo_ticket: chatterdemo/ticket // rebac:field=parent
+    relation parent__chatterdemo_broadcast_room: chatterdemo/broadcast_room // rebac:field=parent
+    relation parent__chatterdemo_tracked_parent: chatterdemo/tracked_parent // rebac:field=parent
 
-    permission comment = (root__chatterdemo_doc->comment + root__chatterdemo_ticket->comment + root__chatterdemo_broadcast_room->comment + root__chatterdemo_tracked_parent->comment)
-    permission create = (root__chatterdemo_doc->manage + root__chatterdemo_ticket->manage + root__chatterdemo_broadcast_room->manage + root__chatterdemo_tracked_parent->manage)
-    permission delete = (root__chatterdemo_doc->manage + root__chatterdemo_ticket->manage + root__chatterdemo_broadcast_room->manage + root__chatterdemo_tracked_parent->manage)
-    permission manage = (root__chatterdemo_doc->manage + root__chatterdemo_ticket->manage + root__chatterdemo_broadcast_room->manage + root__chatterdemo_tracked_parent->manage)
-    permission read = (root__chatterdemo_doc->read + root__chatterdemo_ticket->read + root__chatterdemo_broadcast_room->read + root__chatterdemo_tracked_parent->read)
-    permission write = (root__chatterdemo_doc->write + root__chatterdemo_ticket->write + root__chatterdemo_broadcast_room->write + root__chatterdemo_tracked_parent->write)
+    permission comment = (parent__chatterdemo_doc->comment + parent__chatterdemo_ticket->comment + parent__chatterdemo_broadcast_room->comment + parent__chatterdemo_tracked_parent->comment)
+    permission create = (parent__chatterdemo_doc->manage + parent__chatterdemo_ticket->manage + parent__chatterdemo_broadcast_room->manage + parent__chatterdemo_tracked_parent->manage)
+    permission delete = (parent__chatterdemo_doc->manage + parent__chatterdemo_ticket->manage + parent__chatterdemo_broadcast_room->manage + parent__chatterdemo_tracked_parent->manage)
+    permission manage = (parent__chatterdemo_doc->manage + parent__chatterdemo_ticket->manage + parent__chatterdemo_broadcast_room->manage + parent__chatterdemo_tracked_parent->manage)
+    permission read = (parent__chatterdemo_doc->read + parent__chatterdemo_ticket->read + parent__chatterdemo_broadcast_room->read + parent__chatterdemo_tracked_parent->read)
+    permission write = (parent__chatterdemo_doc->write + parent__chatterdemo_ticket->write + parent__chatterdemo_broadcast_room->write + parent__chatterdemo_tracked_parent->write)
 }
 
 definition messaging/reaction {
-    relation root__chatterdemo_doc: chatterdemo/doc // rebac:field=root
-    relation root__chatterdemo_ticket: chatterdemo/ticket // rebac:field=root
-    relation root__chatterdemo_broadcast_room: chatterdemo/broadcast_room // rebac:field=root
-    relation root__chatterdemo_tracked_parent: chatterdemo/tracked_parent // rebac:field=root
+    relation parent__chatterdemo_doc: chatterdemo/doc // rebac:field=parent
+    relation parent__chatterdemo_ticket: chatterdemo/ticket // rebac:field=parent
+    relation parent__chatterdemo_broadcast_room: chatterdemo/broadcast_room // rebac:field=parent
+    relation parent__chatterdemo_tracked_parent: chatterdemo/tracked_parent // rebac:field=parent
 
-    permission comment = (root__chatterdemo_doc->comment + root__chatterdemo_ticket->comment + root__chatterdemo_broadcast_room->comment + root__chatterdemo_tracked_parent->comment)
-    permission create = (root__chatterdemo_doc->comment + root__chatterdemo_ticket->comment + root__chatterdemo_broadcast_room->comment + root__chatterdemo_tracked_parent->comment)
-    permission delete = (root__chatterdemo_doc->write + root__chatterdemo_ticket->write + root__chatterdemo_broadcast_room->write + root__chatterdemo_tracked_parent->write)
-    permission manage = (root__chatterdemo_doc->manage + root__chatterdemo_ticket->manage + root__chatterdemo_broadcast_room->manage + root__chatterdemo_tracked_parent->manage)
-    permission read = (root__chatterdemo_doc->read + root__chatterdemo_ticket->read + root__chatterdemo_broadcast_room->read + root__chatterdemo_tracked_parent->read)
-    permission write = (root__chatterdemo_doc->write + root__chatterdemo_ticket->write + root__chatterdemo_broadcast_room->write + root__chatterdemo_tracked_parent->write)
+    permission comment = (parent__chatterdemo_doc->comment + parent__chatterdemo_ticket->comment + parent__chatterdemo_broadcast_room->comment + parent__chatterdemo_tracked_parent->comment)
+    permission create = (parent__chatterdemo_doc->comment + parent__chatterdemo_ticket->comment + parent__chatterdemo_broadcast_room->comment + parent__chatterdemo_tracked_parent->comment)
+    permission delete = (parent__chatterdemo_doc->write + parent__chatterdemo_ticket->write + parent__chatterdemo_broadcast_room->write + parent__chatterdemo_tracked_parent->write)
+    permission manage = (parent__chatterdemo_doc->manage + parent__chatterdemo_ticket->manage + parent__chatterdemo_broadcast_room->manage + parent__chatterdemo_tracked_parent->manage)
+    permission read = (parent__chatterdemo_doc->read + parent__chatterdemo_ticket->read + parent__chatterdemo_broadcast_room->read + parent__chatterdemo_tracked_parent->read)
+    permission write = (parent__chatterdemo_doc->write + parent__chatterdemo_ticket->write + parent__chatterdemo_broadcast_room->write + parent__chatterdemo_tracked_parent->write)
 }
 
 definition messaging/message_edge {
-    relation root__chatterdemo_doc: chatterdemo/doc // rebac:field=root
-    relation root__chatterdemo_ticket: chatterdemo/ticket // rebac:field=root
-    relation root__chatterdemo_broadcast_room: chatterdemo/broadcast_room // rebac:field=root
-    relation root__chatterdemo_tracked_parent: chatterdemo/tracked_parent // rebac:field=root
+    relation parent__chatterdemo_doc: chatterdemo/doc // rebac:field=parent
+    relation parent__chatterdemo_ticket: chatterdemo/ticket // rebac:field=parent
+    relation parent__chatterdemo_broadcast_room: chatterdemo/broadcast_room // rebac:field=parent
+    relation parent__chatterdemo_tracked_parent: chatterdemo/tracked_parent // rebac:field=parent
 
-    permission comment = (root__chatterdemo_doc->comment + root__chatterdemo_ticket->comment + root__chatterdemo_broadcast_room->comment + root__chatterdemo_tracked_parent->comment)
-    permission create = (root__chatterdemo_doc->manage + root__chatterdemo_ticket->manage + root__chatterdemo_broadcast_room->manage + root__chatterdemo_tracked_parent->manage)
-    permission delete = (root__chatterdemo_doc->manage + root__chatterdemo_ticket->manage + root__chatterdemo_broadcast_room->manage + root__chatterdemo_tracked_parent->manage)
-    permission manage = (root__chatterdemo_doc->manage + root__chatterdemo_ticket->manage + root__chatterdemo_broadcast_room->manage + root__chatterdemo_tracked_parent->manage)
-    permission read = (root__chatterdemo_doc->read + root__chatterdemo_ticket->read + root__chatterdemo_broadcast_room->read + root__chatterdemo_tracked_parent->read)
-    permission write = (root__chatterdemo_doc->write + root__chatterdemo_ticket->write + root__chatterdemo_broadcast_room->write + root__chatterdemo_tracked_parent->write)
+    permission comment = (parent__chatterdemo_doc->comment + parent__chatterdemo_ticket->comment + parent__chatterdemo_broadcast_room->comment + parent__chatterdemo_tracked_parent->comment)
+    permission create = (parent__chatterdemo_doc->manage + parent__chatterdemo_ticket->manage + parent__chatterdemo_broadcast_room->manage + parent__chatterdemo_tracked_parent->manage)
+    permission delete = (parent__chatterdemo_doc->manage + parent__chatterdemo_ticket->manage + parent__chatterdemo_broadcast_room->manage + parent__chatterdemo_tracked_parent->manage)
+    permission manage = (parent__chatterdemo_doc->manage + parent__chatterdemo_ticket->manage + parent__chatterdemo_broadcast_room->manage + parent__chatterdemo_tracked_parent->manage)
+    permission read = (parent__chatterdemo_doc->read + parent__chatterdemo_ticket->read + parent__chatterdemo_broadcast_room->read + parent__chatterdemo_tracked_parent->read)
+    permission write = (parent__chatterdemo_doc->write + parent__chatterdemo_ticket->write + parent__chatterdemo_broadcast_room->write + parent__chatterdemo_tracked_parent->write)
 }
 
 definition messaging/thread_follower {
-    relation root__chatterdemo_doc: chatterdemo/doc // rebac:field=root
-    relation root__chatterdemo_ticket: chatterdemo/ticket // rebac:field=root
-    relation root__chatterdemo_broadcast_room: chatterdemo/broadcast_room // rebac:field=root
-    relation root__chatterdemo_tracked_parent: chatterdemo/tracked_parent // rebac:field=root
+    relation parent__chatterdemo_doc: chatterdemo/doc // rebac:field=parent
+    relation parent__chatterdemo_ticket: chatterdemo/ticket // rebac:field=parent
+    relation parent__chatterdemo_broadcast_room: chatterdemo/broadcast_room // rebac:field=parent
+    relation parent__chatterdemo_tracked_parent: chatterdemo/tracked_parent // rebac:field=parent
 
-    permission comment = (root__chatterdemo_doc->comment + root__chatterdemo_ticket->comment + root__chatterdemo_broadcast_room->comment + root__chatterdemo_tracked_parent->comment)
-    permission create = (root__chatterdemo_doc->comment + root__chatterdemo_ticket->comment + root__chatterdemo_broadcast_room->comment + root__chatterdemo_tracked_parent->comment)
-    permission delete = (root__chatterdemo_doc->write + root__chatterdemo_ticket->write + root__chatterdemo_broadcast_room->write + root__chatterdemo_tracked_parent->write)
-    permission manage = (root__chatterdemo_doc->manage + root__chatterdemo_ticket->manage + root__chatterdemo_broadcast_room->manage + root__chatterdemo_tracked_parent->manage)
-    permission read = (root__chatterdemo_doc->read + root__chatterdemo_ticket->read + root__chatterdemo_broadcast_room->read + root__chatterdemo_tracked_parent->read)
-    permission write = (root__chatterdemo_doc->write + root__chatterdemo_ticket->write + root__chatterdemo_broadcast_room->write + root__chatterdemo_tracked_parent->write)
+    permission comment = (parent__chatterdemo_doc->comment + parent__chatterdemo_ticket->comment + parent__chatterdemo_broadcast_room->comment + parent__chatterdemo_tracked_parent->comment)
+    permission create = (parent__chatterdemo_doc->comment + parent__chatterdemo_ticket->comment + parent__chatterdemo_broadcast_room->comment + parent__chatterdemo_tracked_parent->comment)
+    permission delete = (parent__chatterdemo_doc->write + parent__chatterdemo_ticket->write + parent__chatterdemo_broadcast_room->write + parent__chatterdemo_tracked_parent->write)
+    permission manage = (parent__chatterdemo_doc->manage + parent__chatterdemo_ticket->manage + parent__chatterdemo_broadcast_room->manage + parent__chatterdemo_tracked_parent->manage)
+    permission read = (parent__chatterdemo_doc->read + parent__chatterdemo_ticket->read + parent__chatterdemo_broadcast_room->read + parent__chatterdemo_tracked_parent->read)
+    permission write = (parent__chatterdemo_doc->write + parent__chatterdemo_ticket->write + parent__chatterdemo_broadcast_room->write + parent__chatterdemo_tracked_parent->write)
 }
 
 definition messaging/thread_attachment {
-    relation root__chatterdemo_doc: chatterdemo/doc // rebac:field=root
-    relation root__chatterdemo_ticket: chatterdemo/ticket // rebac:field=root
-    relation root__chatterdemo_broadcast_room: chatterdemo/broadcast_room // rebac:field=root
-    relation root__chatterdemo_tracked_parent: chatterdemo/tracked_parent // rebac:field=root
+    relation parent__chatterdemo_doc: chatterdemo/doc // rebac:field=parent
+    relation parent__chatterdemo_ticket: chatterdemo/ticket // rebac:field=parent
+    relation parent__chatterdemo_broadcast_room: chatterdemo/broadcast_room // rebac:field=parent
+    relation parent__chatterdemo_tracked_parent: chatterdemo/tracked_parent // rebac:field=parent
 
-    permission comment = (root__chatterdemo_doc->comment + root__chatterdemo_ticket->comment + root__chatterdemo_broadcast_room->comment + root__chatterdemo_tracked_parent->comment)
-    permission create = (root__chatterdemo_doc->write + root__chatterdemo_ticket->write + root__chatterdemo_broadcast_room->write + root__chatterdemo_tracked_parent->write)
-    permission delete = (root__chatterdemo_doc->write + root__chatterdemo_ticket->write + root__chatterdemo_broadcast_room->write + root__chatterdemo_tracked_parent->write)
-    permission manage = (root__chatterdemo_doc->manage + root__chatterdemo_ticket->manage + root__chatterdemo_broadcast_room->manage + root__chatterdemo_tracked_parent->manage)
-    permission read = (root__chatterdemo_doc->read + root__chatterdemo_ticket->read + root__chatterdemo_broadcast_room->read + root__chatterdemo_tracked_parent->read)
-    permission write = (root__chatterdemo_doc->write + root__chatterdemo_ticket->write + root__chatterdemo_broadcast_room->write + root__chatterdemo_tracked_parent->write)
+    permission comment = (parent__chatterdemo_doc->comment + parent__chatterdemo_ticket->comment + parent__chatterdemo_broadcast_room->comment + parent__chatterdemo_tracked_parent->comment)
+    permission create = (parent__chatterdemo_doc->write + parent__chatterdemo_ticket->write + parent__chatterdemo_broadcast_room->write + parent__chatterdemo_tracked_parent->write)
+    permission delete = (parent__chatterdemo_doc->write + parent__chatterdemo_ticket->write + parent__chatterdemo_broadcast_room->write + parent__chatterdemo_tracked_parent->write)
+    permission manage = (parent__chatterdemo_doc->manage + parent__chatterdemo_ticket->manage + parent__chatterdemo_broadcast_room->manage + parent__chatterdemo_tracked_parent->manage)
+    permission read = (parent__chatterdemo_doc->read + parent__chatterdemo_ticket->read + parent__chatterdemo_broadcast_room->read + parent__chatterdemo_tracked_parent->read)
+    permission write = (parent__chatterdemo_doc->write + parent__chatterdemo_ticket->write + parent__chatterdemo_broadcast_room->write + parent__chatterdemo_tracked_parent->write)
 }
 
 
 definition storage/file {
-    relation home__chatterdemo_doc: chatterdemo/doc // rebac:field=home
-    relation home__chatterdemo_ticket: chatterdemo/ticket // rebac:field=home
-    relation home__chatterdemo_broadcast_room: chatterdemo/broadcast_room // rebac:field=home
-    relation home__chatterdemo_tracked_parent: chatterdemo/tracked_parent // rebac:field=home
+    relation parent__chatterdemo_doc: chatterdemo/doc // rebac:field=parent
+    relation parent__chatterdemo_ticket: chatterdemo/ticket // rebac:field=parent
+    relation parent__chatterdemo_broadcast_room: chatterdemo/broadcast_room // rebac:field=parent
+    relation parent__chatterdemo_tracked_parent: chatterdemo/tracked_parent // rebac:field=parent
 
-    permission comment__direct = home__chatterdemo_doc->write
-    permission comment = (home__chatterdemo_doc->comment + home__chatterdemo_ticket->comment + home__chatterdemo_broadcast_room->comment + home__chatterdemo_tracked_parent->comment)
-    permission create = (home__chatterdemo_doc->write + home__chatterdemo_ticket->write + home__chatterdemo_broadcast_room->write + home__chatterdemo_tracked_parent->write)
-    permission manage = (home__chatterdemo_doc->manage + home__chatterdemo_ticket->manage + home__chatterdemo_broadcast_room->manage + home__chatterdemo_tracked_parent->manage)
-    permission read = (home__chatterdemo_doc->read + home__chatterdemo_ticket->read + home__chatterdemo_broadcast_room->read + home__chatterdemo_tracked_parent->read)
-    permission write = (home__chatterdemo_doc->write + home__chatterdemo_ticket->write + home__chatterdemo_broadcast_room->write + home__chatterdemo_tracked_parent->write)
+    permission comment__direct = parent__chatterdemo_doc->write
+    permission comment = (parent__chatterdemo_doc->comment + parent__chatterdemo_ticket->comment + parent__chatterdemo_broadcast_room->comment + parent__chatterdemo_tracked_parent->comment)
+    permission create = (parent__chatterdemo_doc->write + parent__chatterdemo_ticket->write + parent__chatterdemo_broadcast_room->write + parent__chatterdemo_tracked_parent->write)
+    permission manage = (parent__chatterdemo_doc->manage + parent__chatterdemo_ticket->manage + parent__chatterdemo_broadcast_room->manage + parent__chatterdemo_tracked_parent->manage)
+    permission read = (parent__chatterdemo_doc->read + parent__chatterdemo_ticket->read + parent__chatterdemo_broadcast_room->read + parent__chatterdemo_tracked_parent->read)
+    permission write = (parent__chatterdemo_doc->write + parent__chatterdemo_ticket->write + parent__chatterdemo_broadcast_room->write + parent__chatterdemo_tracked_parent->write)
 }

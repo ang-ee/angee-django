@@ -349,8 +349,8 @@ class MessageInbox:
             predicate = Q(pk__in=Subquery(edges.values("src_id"))) | Q(pk__in=Subquery(edges.values("dst_id")))
             if "reply" in search.relations:
                 readable = Subquery(self.messages.order_by().values("pk"))
-                predicate |= Q(parent_id__in=readable) | Q(
-                    pk__in=Subquery(self.messages.order_by().values("parent_id"))
+                predicate |= Q(reply_to_id__in=readable) | Q(
+                    pk__in=Subquery(self.messages.order_by().values("reply_to_id"))
                 )
             rows = rows.filter(predicate)
         return rows
@@ -368,7 +368,7 @@ class MessageInbox:
         # Availability needs one match per declared kind, not a distinct scan of
         # the entire quote graph and both authorized endpoint populations.
         kinds = {kind for kind in edges.model.EdgeKind.values if edges.filter(kind=kind).exists()}
-        if self.messages.filter(parent_id__in=Subquery(self.messages.order_by().values("pk"))).exists():
+        if self.messages.filter(reply_to_id__in=Subquery(self.messages.order_by().values("pk"))).exists():
             kinds.add("reply")
         return sorted(kinds)
 

@@ -312,7 +312,7 @@ def test_drive_storage_fetches_only_an_uncached_backend(
         assert current_sudo_reason() == ("test storage resolution" if system else None)
 
 
-def test_file_home_scopes_chain_on_a_narrowed_selection(drive: Any) -> None:
+def test_file_parent_scopes_chain_on_a_narrowed_selection(drive: Any) -> None:
     """Record scopes preserve a filtered selection and exclude trashed occurrences."""
 
     with system_context(reason="test storage attachment scopes"):
@@ -366,12 +366,13 @@ def test_file_occurrence_serializes_on_canonical_target(
             blocked = pool.submit(attach_while_locked).result(timeout=5)
         assert "lock timeout" in blocked.lower()
         assert not File._base_manager.filter(
-            home_object_id=child.pk, home_content_type=generic_target(child).content_type,
+            parent_object_id=child.pk,
+            parent_content_type=generic_target(child).content_type,
         ).exists()
 
     with actor_context(reviewer):
         attachment = file.occurrence(child)
-    assert attachment.home_object_id == child.pk
+    assert attachment.parent_object_id == child.pk
 
 
 def test_proxy_upload_flow_verifies_bytes_and_dedups(tmp_path: Path, drive: Any) -> None:
@@ -1042,7 +1043,7 @@ def test_the_image_drive_is_provisioned_on_the_default_backend_at_first_use(driv
         assert Drive.objects.image_drive().pk == images.pk
         assert images.visibility == Drive.DriveVisibility.SIGNED_IN
         assert images.direct_record_access() == ()
-        assert image.home == images
+        assert image.parent == images
         settings.ANGEE_STORAGE_DEFAULT_DRIVE = "missing"
         settings.ANGEE_STORAGE_IMAGE_DRIVE = "unprovisioned-images"
         assert Drive.objects.image_drive() is None
@@ -2247,7 +2248,7 @@ def test_folder_tree_validation_saves_valid_parent(drive: Any) -> None:
     assert Folder._base_manager.get(pk=child.pk).parent_id == parent.pk
 
 
-def test_attachment_copies_bytes_to_the_canonical_record_home(drive: Any) -> None:
+def test_attachment_copies_bytes_to_the_canonical_record_parent(drive: Any) -> None:
     """A polymorphic record owns one independent occurrence of the source bytes."""
 
     row = _proxy_upload(drive, PNG_BYTES)
@@ -2259,10 +2260,10 @@ def test_attachment_copies_bytes_to_the_canonical_record_home(drive: Any) -> Non
     stored = File._base_manager.get(pk=attachment.pk)
     assert stored.pk != row.pk
     assert stored.blob_id == row.blob_id
-    assert stored.home_content_type_id == canonical.content_type.pk
-    assert stored.home_object_id == canonical.object_id
-    assert stored.home_object_id == target.pk
-    assert stored.home_content_type_id == canonical.content_type.pk
+    assert stored.parent_content_type_id == canonical.content_type.pk
+    assert stored.parent_object_id == canonical.object_id
+    assert stored.parent_object_id == target.pk
+    assert stored.parent_content_type_id == canonical.content_type.pk
 
 
 def test_storage_preview_does_not_mint_download_urls(
@@ -2368,10 +2369,12 @@ def test_scoped_files_cannot_acquire_an_owner_on_any_write_path(drive, kind, pat
     """Even an audited writer cannot give scoped content a personal grant root."""
     with system_context(reason="fixtures.load"):
         row = File(drive=drive, filename="scoped.txt", content_hash="d" * 64, storage_path="scoped")
-        root = Task.objects.create(title="Record home", owner=drive.alice) if kind == "record" else (
-            apps.get_model("messaging", "Thread").objects.create()
+        root = (
+            Task.objects.create(title="Record parent", owner=drive.alice)
+            if kind == "record"
+            else (apps.get_model("messaging", "Thread").objects.create())
         )
-        row.home = root
+        row.parent = root
         row.save(ownerless=True)
         row.owner_id = drive.alice.pk
         with pytest.raises(ValidationError):
@@ -2395,9 +2398,15 @@ def test_scoped_files_cannot_acquire_an_owner_on_any_write_path(drive, kind, pat
 @pytest.mark.parametrize("path", ["save", "save_base", "async", "bulk_create", "conflict_update"])
 def test_owned_record_file_inserts_are_refused(drive, path):
     with system_context(reason="tests.storage.file_root"):
-        record = Task.objects.create(title="Record home", owner=drive.alice)
-    row = File(drive=drive, owner=drive.alice, home=record,
-               filename="forged.txt", content_hash="e" * 64, storage_path="forged")
+        record = Task.objects.create(title="Record parent", owner=drive.alice)
+    row = File(
+        drive=drive,
+        owner=drive.alice,
+        parent=record,
+        filename="forged.txt",
+        content_hash="e" * 64,
+        storage_path="forged",
+    )
     with system_context(reason="fixtures.load"), pytest.raises(ValidationError):
         if path == "save":
             row.save()
@@ -2406,11 +2415,18 @@ def test_owned_record_file_inserts_are_refused(drive, path):
         elif path == "async":
             async_to_sync(row.asave)()
         else:
-            File.objects.bulk_create([row], **(
-                {"update_conflicts": True, "update_fields": ["owner"],
-                 "unique_fields": ["home_content_type", "home_object_id", "content_hash"]}
-                if path == "conflict_update" else {}
-            ))
+            File.objects.bulk_create(
+                [row],
+                **(
+                    {
+                        "update_conflicts": True,
+                        "update_fields": ["owner"],
+                        "unique_fields": ["parent_content_type", "parent_object_id", "content_hash"],
+                    }
+                    if path == "conflict_update"
+                    else {}
+                ),
+            )
     assert not File._base_manager.filter(content_hash="e" * 64).exists()
 
 

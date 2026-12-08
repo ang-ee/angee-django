@@ -37,5 +37,5 @@ def refresh_report_target(sender: Any, instance: Update, **kwargs: Any) -> None:
     """Project the surviving latest report onto the deleted report's target."""
 
     with system_context(reason="portfolio.update.delete.latest"):
-        if (target := instance.target) is not None:
+        if (target := instance.parent) is not None:
             type(instance).refresh_target_health(target)

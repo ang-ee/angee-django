@@ -25,8 +25,8 @@ The owning addon composes `TaggedModel` on its topmost REBAC-typed model,
 inputs ([schema](schema.py)). `TagAssignment.check` (`tags.E001`) verifies that
 edges and the deletion collector use that canonical target.
 
-`TaggedModel.tag_root()` names the record's authority: the record itself by
-default, or the existing owner selected by `tag_root_field`. The addon declares
+`TaggedModel.tag_parent()` names the record's authority: the record itself by
+default, or the existing owner selected by `tag_parent_field`. The addon declares
 that root's backing in `permissions.extends.zed`. Assignments take read and write
 from the root; references to the tag and target retain their own field gates.
 The input consumer writes tags in the record's transaction.

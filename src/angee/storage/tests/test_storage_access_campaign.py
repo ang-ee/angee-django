@@ -406,7 +406,7 @@ def test_attach_converges_on_canonical_parent_and_proxy_with_actor_scoped_result
         assert second.actor() == third.actor()
         assert second.actor() is not None
     assert first.pk == second.pk == third.pk
-    assert first.home_content_type.model_class() is MtiParent
+    assert first.parent_content_type.model_class() is MtiParent
 
 
 def test_holder_refusal_blocks_every_storage_share_path_without_a_tuple(

@@ -1,6 +1,6 @@
 // @rebac_package: scopedemo
 // @rebac_package_version: 0.1.0
-// @rebac_schema_revision: 10
+// @rebac_schema_revision: 11
 use typechecking
 
 definition scopedemo/doc {
@@ -16,10 +16,10 @@ definition scopedemo/doc {
 }
 
 definition scopedemo/doc_child {
-    relation root: scopedemo/doc // rebac:field=scopeddoc_ptr
+    relation parent: scopedemo/doc // rebac:field=scopeddoc_ptr
 
-    permission read = root->read
-    permission write = root->write
+    permission read = parent->read
+    permission write = parent->write
 }
 
 definition scopedemo/factory_doc {

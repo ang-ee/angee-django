@@ -1,45 +1,45 @@
 // @rebac_package: notes
-// @rebac_schema_revision: 5
+// @rebac_schema_revision: 6
 use typechecking
 
 definition messaging/thread {
-    relation home__notes_note: notes/note // rebac:field=home
+    relation parent__notes_note: notes/note // rebac:field=parent
 
-    permission comment = home__notes_note->comment
-    permission create = home__notes_note->comment
-    permission manage = home__notes_note->manage
-    permission read = home__notes_note->read
-    permission write = home__notes_note->write
+    permission comment = parent__notes_note->comment
+    permission create = parent__notes_note->comment
+    permission manage = parent__notes_note->manage
+    permission read = parent__notes_note->read
+    permission write = parent__notes_note->write
 }
 
 definition messaging/thread_attachment {
-    relation root__notes_note: notes/note // rebac:field=root
+    relation parent__notes_note: notes/note // rebac:field=parent
 
-    permission comment = root__notes_note->comment
-    permission create = root__notes_note->write
-    permission delete = root__notes_note->write
-    permission manage = root__notes_note->manage
-    permission read = root__notes_note->read
-    permission write = root__notes_note->write
+    permission comment = parent__notes_note->comment
+    permission create = parent__notes_note->write
+    permission delete = parent__notes_note->write
+    permission manage = parent__notes_note->manage
+    permission read = parent__notes_note->read
+    permission write = parent__notes_note->write
 }
 
 definition projects/activity {
-    relation root__notes_note: notes/note // rebac:field=root
+    relation parent__notes_note: notes/note // rebac:field=parent
 
-    permission comment = root__notes_note->comment
-    permission create = root__notes_note->comment
-    permission delete = root__notes_note->write
-    permission manage = root__notes_note->manage
-    permission read = root__notes_note->read
-    permission write = root__notes_note->write
+    permission comment = parent__notes_note->comment
+    permission create = parent__notes_note->comment
+    permission delete = parent__notes_note->write
+    permission manage = parent__notes_note->manage
+    permission read = parent__notes_note->read
+    permission write = parent__notes_note->write + (assignee & parent__notes_note->read)
 }
 
 definition storage/file {
-    relation home__notes_note: notes/note // rebac:field=home
+    relation parent__notes_note: notes/note // rebac:field=parent
 
-    permission comment = home__notes_note->comment
-    permission create = home__notes_note->write
-    permission manage = home__notes_note->manage
-    permission read = home__notes_note->read
-    permission write = home__notes_note->write
+    permission comment = parent__notes_note->comment
+    permission create = parent__notes_note->write
+    permission manage = parent__notes_note->manage
+    permission read = parent__notes_note->read
+    permission write = parent__notes_note->write
 }

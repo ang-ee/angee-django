@@ -111,7 +111,7 @@ def test_record_file_follows_task_and_download_rechecks_after_narrowing(project_
             filename="record.txt",
             content_hash="b" * 64,
             storage_path="record.txt",
-            home=task,
+            parent=task,
             owner=None,
             upload_state="ready",
         )

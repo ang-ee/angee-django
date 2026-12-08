@@ -1,24 +1,24 @@
 // @rebac_package: parties
-// @rebac_schema_revision: 6
+// @rebac_schema_revision: 7
 use typechecking
 
 definition storage/file {
-    relation home__parties_party: parties/party // rebac:field=home
+    relation parent__parties_party: parties/party // rebac:field=parent
 
-    permission comment = home__parties_party->comment
-    permission create = home__parties_party->write
-    permission manage = home__parties_party->manage
-    permission read = home__parties_party->read
-    permission write = home__parties_party->write
+    permission comment = parent__parties_party->comment
+    permission create = parent__parties_party->write
+    permission manage = parent__parties_party->manage
+    permission read = parent__parties_party->read
+    permission write = parent__parties_party->write
 }
 
 definition tags/tag_assignment {
-    relation root__parties_party: parties/party // rebac:field=root
+    relation parent__parties_party: parties/party // rebac:field=parent
 
-    permission comment = root__parties_party->comment
-    permission create = root__parties_party->write
-    permission delete = root__parties_party->write
-    permission manage = root__parties_party->manage
-    permission read = root__parties_party->read
-    permission write = root__parties_party->write
+    permission comment = parent__parties_party->comment
+    permission create = parent__parties_party->write
+    permission delete = parent__parties_party->write
+    permission manage = parent__parties_party->manage
+    permission read = parent__parties_party->read
+    permission write = parent__parties_party->write
 }

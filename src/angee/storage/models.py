@@ -4,7 +4,7 @@ The file domain in six models: :class:`Backend` (credentialed backend
 instance), :class:`Drive` (addressable volume with its own key prefix),
 :class:`Folder` (tree node or per-user smart folder), :class:`MimeType`
 (reference taxonomy), :class:`Blob` (verified byte identity), :class:`File`
-(one occurrence per canonical home, soft-deleted to Trash).
+(one occurrence per canonical parent, soft-deleted to Trash).
 
 A File is created as a DRAFT targeting a backend key, then bytes arrive from
 some source and :meth:`File.finalize` verifies and publishes them. Two byte
@@ -73,8 +73,8 @@ from angee.base.identity import canonical_subject_ref, public_subject_ref
 from angee.base.models.audit import AuditMixin, retained_set_null
 from angee.base.models.base import AngeeDataModel, AngeeModel
 from angee.base.models.hierarchy import HierarchyMixin, HierarchyQuerySet
-from angee.base.models.homed import HomedModelMixin
 from angee.base.models.ownership import ItemOwnershipMixin, OwnerMixin, OwnerQuerySet
+from angee.base.models.parent_access import ParentAccessMixin
 from angee.base.models.refs import RecordRefMixin
 from angee.base.models.rules import lock_binding_targets
 from angee.base.models.trash import ArchiveMixin, ArchiveQuerySet, TrashMixin, TrashQuerySet
@@ -420,8 +420,11 @@ class Drive(OwnerMixin, ItemOwnershipMixin, ArchiveMixin, AngeeDataModel, concre
         Object-store files and missing local bytes have no on-disk location.
         """
         actor = self.require_access("read")
-        rows = (self.files.through_home(actor=actor) if actor is not None else
-                self.files.system_context(reason="storage.drive.local_file_path"))
+        rows = (
+            self.files.through_parent(actor=actor)
+            if actor is not None
+            else self.files.system_context(reason="storage.drive.local_file_path")
+        )
         file = rows.filter(filename=filename, is_trashed=False).order_by("storage_path", "pk").first()
         path = file.local_path() if file is not None else None
         return path if path is not None and path.is_file() else None
@@ -771,19 +774,19 @@ class FileQuerySet[FileT: File](
     """REBAC-scoped reads for file rows; ``trashed()`` backs the Trash smart folder."""
 
     def for_record(self, record: models.Model) -> Self:
-        """Readable live occurrences whose canonical home is this record."""
+        """Readable live occurrences whose canonical parent is this record."""
 
-        return self.for_home(record).untrashed()
+        return self.for_parent(record).untrashed()
 
     def with_same_content(self, files: models.QuerySet[Any]) -> Self:
         """Select occurrences of the verified content carried by readable files.
 
         Blob hashes identify the bytes across drives; filenames and occurrence
-        homes never participate in content matching. Drafts have no blob.
+        parents never participate in content matching. Drafts have no blob.
         """
 
-        hashes = files.through_home().exclude(blob=None).order_by().values("blob__content_hash")
-        return self.filter(blob__content_hash__in=hashes).through_home()
+        hashes = files.through_parent().exclude(blob=None).order_by().values("blob__content_hash")
+        return self.filter(blob__content_hash__in=hashes).through_parent()
 
     def trash_missing_external(self, drive: Any, present_paths: Collection[str]) -> int:
         """Soft-trash this selection's live rows in ``drive`` whose backend key the external source no longer lists."""
@@ -884,7 +887,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
     ) -> FileT:
         """Reserve a DRAFT File targeting a backend key, or return the dedup hit.
 
-        Verified bytes deduplicate within this home. Another home's occurrence
+        Verified bytes deduplicate within this parent. Another parent's occurrence
         remains a separate row, sharing its Blob after finalization. New drafts
         reserve unique backend keys. The actor needs drive write and, for a
         record upload, write on the canonical record. The record upload and its
@@ -913,23 +916,25 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
         with transaction.atomic():
             if target is not None:
                 try:
-                    record_home = row_lock_queryset(target.content_type.model_class()).get(pk=target.object_id)
+                    record_parent = row_lock_queryset(target.content_type.model_class()).get(pk=target.object_id)
                 except ObjectDoesNotExist as error:
                     raise exceptions.UploadRecordDenied() from error
                 actor, elevated = self.effective_actor(strict=True)
-                if not elevated and not record_home.with_actor(actor).has_access("write"):
+                if not elevated and not record_parent.with_actor(actor).has_access("write"):
                     raise exceptions.UploadRecordDenied()
-            home = target or generic_target(folder if folder is not None else drive)
+            parent = target or generic_target(folder if folder is not None else drive)
             if digest:
                 existing = (
-                    self.including_trashed().select_for_update()
+                    self.including_trashed()
+                    .select_for_update()
                     .filter(
                         drive_id=drive.pk,
                         content_hash=digest,
                         upload_state=UploadState.READY,
-                        **home.lookups(self.model, "home"),
+                        **parent.lookups(self.model, "parent"),
                     )
-                    .through_home().first()
+                    .through_parent()
+                    .first()
                 )
                 if existing is not None:
                     if ownerless and existing.owner_id is not None:
@@ -942,7 +947,8 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
             row = self.model(
                 drive=drive,
                 owner_id=(owner_id or (actor_user_id(actor) if not drive.owns_items else None))
-                if target is None and not ownerless else None,
+                if target is None and not ownerless
+                else None,
                 folder_id=folder.pk if folder is not None else None,
                 filename=filename,
                 mime_type_id=mime.pk if mime is not None else None,
@@ -950,7 +956,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
                 content_hash=placeholder,
                 storage_path=drive.object_key(placeholder, filename),
                 upload_state=UploadState.DRAFT,
-                **home.lookups(self.model, "home"),
+                **parent.lookups(self.model, "parent"),
             )
             row.sudo(reason="storage.file.draft")
             try:
@@ -960,7 +966,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
             try:
                 row.save(ownerless=ownerless)
             except ValidationError as error:
-                if target is not None and "home" in getattr(error, "message_dict", {}):
+                if target is not None and "parent" in getattr(error, "message_dict", {}):
                     raise exceptions.UploadRecordDenied() from error
                 raise
         return row.with_actor(actor) if actor is not None else row.unsudo()
@@ -981,7 +987,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
         The server-side sibling of the proxy upload: the bytes are trusted (a
         sync fetched them), so this writes them to a unique reserved key and
         finalizes in one call instead of minting an upload token. Existing READY
-        bytes in this place return their row with ``created`` false. Other homes
+        bytes in this place return their row with ``created`` false. Other parents
         keep their own file rows and share only the verified blob. ``created`` names
         the call whose insert became the READY row,
         not exclusive use: an identical concurrent ingest resolves to the same
@@ -1046,7 +1052,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
         """Ingest a pre-hashed stream without materializing it in memory; return ``(file, created)``.
 
         ``created`` is as in :meth:`ingest_bytes`. The caller hashes outside this
-        write path. A READY hit in this home returns
+        write path. A READY hit in this parent returns
         before the reader is consumed; otherwise the bytes stream through the
         selected Django storage backend and the normal finalize contract
         verifies the declared digest and size. Source filenames are display text,
@@ -1099,8 +1105,8 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
                     drive_id=row.drive_id,
                     content_hash=digest,
                     upload_state=UploadState.READY,
-                    home_content_type_id=row.home_content_type_id,
-                    home_object_id=row.home_object_id,
+                    parent_content_type_id=row.parent_content_type_id,
+                    parent_object_id=row.parent_object_id,
                 ).first()
                 if winner is not None:
                     if owner_id is None and winner.owner_id is not None:
@@ -1142,11 +1148,13 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
         digest = _normalized_hash(content_hash)
         with system_context(reason=_EXTERNAL_FILE_CONTENT_WRITE), transaction.atomic():
             mime = self._cached_mime_row(mime_type, cache=mime_cache)
-            home = generic_target(folder if folder is not None else drive)
-            places = self.including_trashed().filter(home_content_type_id__in=(
-                ContentType.objects.get_for_model(type(drive)).pk,
-                ContentType.objects.get_for_model(self.model.folder.field.related_model).pk,
-            ))
+            parent = generic_target(folder if folder is not None else drive)
+            places = self.including_trashed().filter(
+                parent_content_type_id__in=(
+                    ContentType.objects.get_for_model(type(drive)).pk,
+                    ContentType.objects.get_for_model(self.model.folder.field.related_model).pk,
+                )
+            )
             row = None
             if existing_pk is not None:
                 row = places.filter(drive=drive, pk=existing_pk).first()
@@ -1178,7 +1186,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
                     metadata=self.model.merged_metadata({}, metadata_patch),
                     upload_state=UploadState.READY,
                     owner_id=owner_id,
-                    **home.lookups(self.model, "home"),
+                    **parent.lookups(self.model, "parent"),
                 )
                 try:
                     row.full_clean()
@@ -1218,7 +1226,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
             updates: list[str] = []
             values = {
                 "folder": folder,
-                **home.lookups(self.model, "home"),
+                **parent.lookups(self.model, "parent"),
                 "filename": filename,
                 "content_hash": digest,
                 "size_bytes": max(int(size_bytes), 0),
@@ -1444,29 +1452,41 @@ class Blob(AngeeModel, concrete=True):
 
 
 class File(
-    HomedModelMixin, TaggedModel, RecordRefMixin, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, concrete=True,
+    ParentAccessMixin,
+    TaggedModel,
+    RecordRefMixin,
+    TrashMixin,
+    OwnerMixin,
+    HistoryMixin,
+    AngeeDataModel,
+    concrete=True,
 ):
-    """One occurrence of stored bytes, bound to one canonical home.
+    """One occurrence of stored bytes, bound to one canonical parent.
 
-    Place files keep personal ownership. Record and message-root occurrences
-    are ownerless and take their audience from their home. ``created_by`` is
+    Place files keep personal ownership. Record and message-parent occurrences
+    are ownerless and take their audience from their parent. ``created_by`` is
     attribution only.
     ``delete()`` moves the file to the trash; :meth:`purge` is the real delete.
     """
 
-    homed_field = "home"
-    homed_permissions = {
-        **HomedModelMixin.homed_permissions, "create": "write", "share": "manage", "write__owner": "manage",
+    parent_permissions = {
+        **ParentAccessMixin.parent_permissions,
+        "create": "write",
+        "share": "manage",
+        "write__owner": "manage",
     }
-    homed_direct = {name: f"{name}__direct" for name in ("read", "comment", "write", "manage")}
-    homed_direct = {
-        **homed_direct, "share": "manage__direct", "delete": "manage__direct", "write__owner": "manage__direct",
+    direct_permissions = {name: f"{name}__direct" for name in ("read", "comment", "write", "manage")}
+    direct_permissions = {
+        **direct_permissions,
+        "share": "manage__direct",
+        "delete": "manage__direct",
+        "write__owner": "manage__direct",
     }
 
-    tag_root_field = "home"
+    tag_parent_field = "parent"
 
     _upload_nonce: str | None = None
-    binding_fields = ("drive_id", "folder_id", "owner_id", "home_content_type_id", "home_object_id")
+    binding_fields = ("drive_id", "folder_id", "owner_id", "parent_content_type_id", "parent_object_id")
     binding_move_reasons = (
         "storage.file.move", "ownership.transfer", "ownership.release", _EXTERNAL_FILE_CONTENT_WRITE,
     )
@@ -1474,13 +1494,16 @@ class File(
     rebac_grantable = {name: "share" for name in ("viewer", "commenter", "editor", "manager")}
     owner_container = "drive"
 
-    home_content_type = models.ForeignKey(
-        ContentType, blank=True,
-        on_delete=models.PROTECT, related_name="+", editable=False,
+    parent_content_type = models.ForeignKey(
+        ContentType,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="+",
+        editable=False,
     )
-    home_object_id = models.PositiveBigIntegerField(blank=True, editable=False)
-    home = GenericForeignKey("home_content_type", "home_object_id")
-    """Canonical folder, drive, record or message root; changed only by an authorized move."""
+    parent_object_id = models.PositiveBigIntegerField(blank=True, editable=False)
+    parent = GenericForeignKey("parent_content_type", "parent_object_id")
+    """Canonical folder, drive, record or message parent; changed only by an authorized move."""
 
     blob = models.ForeignKey(
         "storage.Blob", null=True, blank=True, default=None, db_default=None,
@@ -1538,12 +1561,12 @@ class File(
         rebac_resource_type = "storage/file"
         constraints = (
             models.UniqueConstraint(
-                fields=("home_content_type", "home_object_id", "content_hash"),
-                name="uniq_storage_file_home_content_hash",
+                fields=("parent_content_type", "parent_object_id", "content_hash"),
+                name="uniq_storage_file_parent_content_hash",
             ),
         )
         indexes = (
-            models.Index(fields=("home_content_type", "home_object_id")),
+            models.Index(fields=("parent_content_type", "parent_object_id")),
             models.Index(fields=("drive", "storage_path")),
         )
 
@@ -1555,25 +1578,25 @@ class File(
     def insert_owner_default(self) -> Any:
         """Record files retain attribution, but never acquire personal ownership."""
 
-        self.initialize_home()
-        if not self.has_place_home() or self.container_owns_items():
+        self.initialize_parent()
+        if not self.has_place_parent() or self.container_owns_items():
             return None
         actor, elevated = self.effective_actor()
         return None if elevated else actor_user_id(actor)
 
-    def initialize_home(self) -> None:
+    def initialize_parent(self) -> None:
         """Default a new unbound file to its folder, otherwise its drive."""
 
-        if self.home_content_type_id is None and self.home_object_id is None:
+        if self.parent_content_type_id is None and self.parent_object_id is None:
             model = type(self).folder.field.related_model if self.folder_id else type(self).drive.field.related_model
             target = generic_target(model(pk=self.folder_id or self.drive_id))
-            self.home_content_type_id = target.content_type.pk
-            self.home_object_id = target.object_id
+            self.parent_content_type_id = target.content_type.pk
+            self.parent_object_id = target.object_id
 
-    def has_place_home(self) -> bool:
-        """Only a folder or drive home admits a personal file owner."""
+    def has_place_parent(self) -> bool:
+        """Only a folder or drive parent admits a personal file owner."""
 
-        return self.home_content_type_id in {
+        return self.parent_content_type_id in {
             ContentType.objects.get_for_model(type(self).drive.field.related_model).pk,
             ContentType.objects.get_for_model(type(self).folder.field.related_model).pk,
         }
@@ -1582,30 +1605,30 @@ class File(
         self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
     ) -> None:
         if previous is None:
-            self.initialize_home()
+            self.initialize_parent()
         super().validate_persistence(previous, fields=fields, reason=reason)
-        if self.home_content_type_id is None or self.home_object_id is None:
-            raise ValidationError({"home": "A file requires a canonical home."})
-        home_model = self.home_content_type.model_class()
-        if home_model is None:
-            raise ValidationError({"home": "The file home is unavailable."})
-        home = home_model(pk=self.home_object_id)
-        self.validate_target(home)
-        target = generic_target(home)
-        with lock_binding_targets([home], using=self._state.db):
+        if self.parent_content_type_id is None or self.parent_object_id is None:
+            raise ValidationError({"parent": "A file requires a canonical parent."})
+        parent_model = self.parent_content_type.model_class()
+        if parent_model is None:
+            raise ValidationError({"parent": "The file parent is unavailable."})
+        parent = parent_model(pk=self.parent_object_id)
+        self.validate_target(parent)
+        target = generic_target(parent)
+        with lock_binding_targets([parent], using=self._state.db):
             pass
-        if target.content_type.pk != self.home_content_type_id or target.object_id != self.home_object_id:
-            raise ValidationError({"home": "Use the home's canonical identity."})
+        if target.content_type.pk != self.parent_content_type_id or target.object_id != self.parent_object_id:
+            raise ValidationError({"parent": "Use the parent's canonical identity."})
         if self.folder_id:
             with system_context(reason="storage.file.placement"):
                 self.validate_placement(self.folder, self.drive_id)
-        if self.has_place_home():
+        if self.has_place_parent():
             place_field = type(self).folder if self.folder_id else type(self).drive
             place_model = place_field.field.related_model
             place = generic_target(place_model(pk=self.folder_id or self.drive_id))
-            if (place.content_type.pk, place.object_id) != (self.home_content_type_id, self.home_object_id):
-                raise ValidationError({"home": "The place home must match the file's folder or drive."})
-        if not self.has_place_home() and self.owner_id is not None:
+            if (place.content_type.pk, place.object_id) != (self.parent_content_type_id, self.parent_object_id):
+                raise ValidationError({"parent": "The place parent must match the file's folder or drive."})
+        if not self.has_place_parent() and self.owner_id is not None:
             raise ValidationError({"owner": "Record files must be ownerless."})
         if self.upload_state == UploadState.READY:
             if self.blob_id is None:
@@ -1631,45 +1654,54 @@ class File(
             raise ValidationError({"blob": "The verified size disagrees with the shared byte object."})
         self.storage_path = self.blob.storage_path
 
-    def occurrence(self, home: models.Model) -> Self:
-        """Copy readable bytes to a writable home without extending this row's audience."""
+    def occurrence(self, parent: models.Model) -> Self:
+        """Copy readable bytes to a writable parent without extending this row's audience."""
 
-        self.validate_target(home)
-        target = generic_target(home)
+        self.validate_target(parent)
+        target = generic_target(parent)
         actor, elevated = self.effective_actor(strict=True)
         with transaction.atomic(), system_context(reason="storage.file.occurrence"):
             self.refresh_from_db(from_queryset=type(self).system_queryset(lock=("self",)))
-            with lock_binding_targets([home], using=self._state.db) as locked:
+            with lock_binding_targets([parent], using=self._state.db) as locked:
                 destination = locked[0]
                 if not elevated:
                     self.require_access("read", actor)
                     destination.with_actor(actor).require_access("write")
-                if (self.home_content_type_id, self.home_object_id) == (target.content_type.pk, target.object_id):
+                if (self.parent_content_type_id, self.parent_object_id) == (target.content_type.pk, target.object_id):
                     if self.is_trashed:
                         if not elevated:
                             self.require_access("delete", actor)
                         self.restore()
                     return self
                 if self.upload_state != UploadState.READY or self.blob_id is None:
-                    raise ValidationError("Only verified bytes can be attached to another home.")
+                    raise ValidationError("Only verified bytes can be attached to another parent.")
                 folder_model = type(self).folder.field.related_model
                 drive_model = type(self).drive.field.related_model
                 place = isinstance(destination, (folder_model, drive_model))
                 if isinstance(destination, folder_model):
                     self.validate_placement(destination, self.drive_id)
                 elif isinstance(destination, drive_model) and destination.pk != self.drive_id:
-                    raise ValidationError({"home": "A shared blob stays on its storage drive."})
-                row, _created = type(self).objects.including_trashed().get_or_create(
-                    **target.lookups(type(self), "home"),
-                    content_hash=self.content_hash,
-                    defaults={
-                        "drive_id": self.drive_id, "blob_id": self.blob_id,
-                        "folder": destination if isinstance(destination, folder_model) else None,
-                        "owner_id": self.owner_id if place else None,
-                        "filename": self.filename, "title": self.title, "size_bytes": self.size_bytes,
-                        "storage_path": self.storage_path, "mime_type_id": self.mime_type_id,
-                        "metadata": self.metadata, "upload_state": UploadState.READY,
-                    },
+                    raise ValidationError({"parent": "A shared blob stays on its storage drive."})
+                row, _created = (
+                    type(self)
+                    .objects.including_trashed()
+                    .get_or_create(
+                        **target.lookups(type(self), "parent"),
+                        content_hash=self.content_hash,
+                        defaults={
+                            "drive_id": self.drive_id,
+                            "blob_id": self.blob_id,
+                            "folder": destination if isinstance(destination, folder_model) else None,
+                            "owner_id": self.owner_id if place else None,
+                            "filename": self.filename,
+                            "title": self.title,
+                            "size_bytes": self.size_bytes,
+                            "storage_path": self.storage_path,
+                            "mime_type_id": self.mime_type_id,
+                            "metadata": self.metadata,
+                            "upload_state": UploadState.READY,
+                        },
+                    )
                 )
                 if row.is_trashed:
                     if not elevated:
@@ -1685,8 +1717,8 @@ class File(
             self.require_access("manage", actor)
         with transaction.atomic():
             locked = type(self).system_queryset(lock=("self",)).get(pk=self.pk)
-            if not locked.has_place_home():
-                raise ValidationError({"home": "Record files stay bound to their record."})
+            if not locked.has_place_parent():
+                raise ValidationError({"parent": "Record files stay bound to their record."})
             destination = folder if folder is not None else locked.drive
             if folder is not None:
                 self.validate_placement(folder, locked.drive_id)
@@ -1695,19 +1727,19 @@ class File(
             target = generic_target(destination)
             with lock_binding_targets([destination], using=self._state.db):
                 locked.folder = folder
-                locked.home_content_type_id = target.content_type.pk
-                locked.home_object_id = target.object_id
+                locked.parent_content_type_id = target.content_type.pk
+                locked.parent_object_id = target.object_id
                 locked.sudo(reason="storage.file.move").save(
-                    update_fields=("folder", "home_content_type", "home_object_id", "updated_at"),
+                    update_fields=("folder", "parent_content_type", "parent_object_id", "updated_at"),
                 )
         self.folder = locked.folder
-        self.home_content_type_id = locked.home_content_type_id
-        self.home_object_id = locked.home_object_id
+        self.parent_content_type_id = locked.parent_content_type_id
+        self.parent_object_id = locked.parent_object_id
         return self
 
     def save(self, *args: Any, **kwargs: Any) -> None:
         if self._state.adding:
-            self.initialize_home()
+            self.initialize_parent()
         submitted = kwargs.get("update_fields")
         fields = sorted({_READY_CONTENT_FIELDS[key] for key in (
             _READY_CONTENT_FIELDS if submitted is None else submitted
@@ -1805,12 +1837,12 @@ class File(
         """Give an ingest owner read reach to the existing row its bytes deduplicated onto.
 
         Ingest deduplicates within one place. A record or message occurrence
-        never gains a second home through this grant.
+        never gains a second parent through this grant.
         """
 
         with transaction.atomic():
             locked = type(self).system_queryset(lock=("self",)).get(pk=self.pk)
-            if not locked.has_place_home():
+            if not locked.has_place_parent():
                 raise exceptions.UploadConflict("identical bytes already exist")
             if owner_id is None or str(locked.owner_id or "") == str(owner_id):
                 return
@@ -1995,7 +2027,7 @@ class File(
         """Verify the bytes at this row's key and publish it READY.
 
         Computes the SHA-256, size, and MIME from the actual stored bytes,
-        deduplicates within the home, shares a blob per drive, and flips to READY. ``expected_hash`` /
+        deduplicates within the parent, shares a blob per drive, and flips to READY. ``expected_hash`` /
         ``expected_size`` are asserted against the computed values when a
         source supplies them (the upload path does); a mismatch fails the row
         and raises :class:`exceptions.UploadConflict`. Idempotent on an already
@@ -2033,8 +2065,10 @@ class File(
         duplicate = (
             type(self)
             ._base_manager.filter(
-                home_content_type_id=self.home_content_type_id, home_object_id=self.home_object_id,
-                content_hash=actual_hash, upload_state=UploadState.READY,
+                parent_content_type_id=self.parent_content_type_id,
+                parent_object_id=self.parent_object_id,
+                content_hash=actual_hash,
+                upload_state=UploadState.READY,
             )
             .exclude(pk=self.pk)
             .first()
@@ -2071,7 +2105,8 @@ class File(
             winner = (
                 type(self)
                 ._base_manager.filter(
-                    home_content_type_id=self.home_content_type_id, home_object_id=self.home_object_id,
+                    parent_content_type_id=self.parent_content_type_id,
+                    parent_object_id=self.parent_object_id,
                     content_hash=actual_hash,
                 )
                 .exclude(pk=self.pk)
@@ -2213,7 +2248,7 @@ class File(
                 locked = type(self).system_queryset(lock=("self",)).filter(pk=self.pk).first()
                 if (
                     locked is None
-                    or not locked.has_place_home()
+                    or not locked.has_place_parent()
                     or (locked.updated_at, locked.owner_id) != (self.updated_at, self.owner_id)
                     or any(
                         relation.related_model._base_manager.filter(**{relation.field.name: locked}).exists()
