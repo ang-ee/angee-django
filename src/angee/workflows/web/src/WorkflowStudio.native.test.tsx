@@ -540,3 +540,15 @@ test("Next reroutes, removes and inserts on a route from the inspector", async (
   await waitFor(() => expect(hasLink("echo", "done", "second")).toBe(true));
   expect(hasLink("entry", "done", "second")).toBe(false);
 });
+
+test("the steps panel marks steps in use, counts each group and says where a step from a route goes", async () => {
+  render(<StudioStory linked />);
+  await waitFor(() => expect(hasLink("entry", "done", "second")).toBe(true));
+  await selectEntry();
+  fireEvent.click(screen.getByRole("button", { name: "More for Done" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Insert a step here" }));
+  const dialog = await screen.findByRole("dialog");
+  expect(within(dialog).getByText("Adds after Entry › Done")).toBeTruthy();
+  expect(within(dialog).getByText("Other steps (1)")).toBeTruthy();
+  expect(within(dialog).getByText("in use")).toBeTruthy();
+});

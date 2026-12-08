@@ -244,9 +244,18 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
     const occupied = Object.values(layout).map((position) => ({ ...position, ...NODE_SIZE }));
     return placeGraphNodeBeside({ ...anchor, ...NODE_SIZE }, NODE_SIZE, occupied, "right", { rankdir: "LR" });
   }, []);
+  const usedSteps = React.useMemo(() => new Set((JSON.parse(topology) as { step: string }[]).map((entry) => entry.step)), [topology]);
+  // Where a step added now lands: after the node and outcome the intent came from.
+  const where = React.useMemo(() => {
+    if (!intent?.from || !intent.port) return undefined;
+    const node = form.getValues().entries.find((entry) => entry.clientId === intent.from);
+    if (!node) return undefined;
+    const step = initial.workflow_step_choices.find((choice) => choice.key === node.value.step)?.label ?? node.value.step;
+    return `${node.value.label || step} › ${offered.get(node.clientId)?.[intent.port] ?? intent.port}`;
+  }, [intent, form, offered, initial.workflow_step_choices]);
   const palette = React.useMemo(() => <RailPanel title={t("studio.palette")}>
-    <StepPalette choices={initial.workflow_step_choices} disabled={disabled} add={add} />
-  </RailPanel>, [initial.workflow_step_choices, disabled, add, t]);
+    <StepPalette choices={initial.workflow_step_choices} used={usedSteps} where={where} disabled={disabled} add={add} />
+  </RailPanel>, [initial.workflow_step_choices, usedSteps, where, disabled, add, t]);
   const commit = React.useCallback((group: string) => { history.commit(group); commitConfigurations(); }, [history.commit, commitConfigurations]);
   const problems = React.useMemo(() => studioProblems(issues, (outcomes.data?.workflow_step_outcomes ?? [])
     .flatMap((node) => node.issues.map((issue) => ({ node: node.node, message: issue.message })))), [issues, outcomes.data]);
@@ -334,8 +343,8 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
 }
 
 /** Step types grouped by their category, searched by name, key and summary. */
-function StepPalette({ choices, disabled, add }: {
-  choices: readonly Choice[]; disabled: boolean; add: (choice: Choice) => void;
+function StepPalette({ choices, used, where, disabled, add }: {
+  choices: readonly Choice[]; used: ReadonlySet<string>; where?: string; disabled: boolean; add: (choice: Choice) => void;
 }): React.ReactElement {
   const t = useWorkflowsT();
   const groups = React.useMemo(() => {
@@ -348,15 +357,18 @@ function StepPalette({ choices, disabled, add }: {
     return [...grouped].sort(([a], [b]) => a.localeCompare(b));
   }, [choices, t]);
   return <Command label={t("studio.palette")}>
+    {where ? <p className="px-3 py-2 text-13 text-fg-muted">{t("studio.addsAfter", { where })}</p> : null}
     <CommandInput placeholder={t("studio.searchSteps")} />
     <CommandList>
       <CommandEmpty>{t("studio.noStepsFound")}</CommandEmpty>
-      {groups.map(([heading, members]) => <CommandGroup key={heading} heading={heading}>
+      {groups.map(([heading, members]) => <CommandGroup key={heading} heading={t("studio.stepGroup", { heading, count: members.length })}>
         {members.map((choice) => <CommandItem key={choice.key} value={choice.key} keywords={[choice.label, choice.summary]}
           disabled={disabled} onSelect={() => add(choice)}>
-          <span className="grid gap-0.5">
-            <span>{choice.label}</span>
-            {choice.summary ? <span className="text-12 text-fg-muted">{choice.summary}</span> : null}
+          {/* Names only; the highlighted step shows its summary. */}
+          <span className="grid min-w-0 flex-1 gap-0.5">
+            <span className="flex items-center gap-2">{choice.label}
+              {used.has(choice.key) ? <Chip tone="muted">{t("studio.inUse")}</Chip> : null}</span>
+            {choice.summary ? <span className="hidden text-12 text-fg-muted [[data-selected=true]_&]:block">{choice.summary}</span> : null}
           </span>
         </CommandItem>)}
       </CommandGroup>)}
