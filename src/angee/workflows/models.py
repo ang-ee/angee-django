@@ -6,7 +6,7 @@ import logging
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, cast
+from typing import Any, ClassVar, cast
 
 from django.apps import apps
 from django.conf import settings
@@ -38,7 +38,7 @@ from angee.base.permissions import require_rebac_queryset
 from angee.base.prefetch import InstancePrefetch, ReaderBatch, ReaderMemo
 from angee.base.querysets import row_lock_paths
 from angee.base.refs import RecordRef
-from angee.base.serialization import strip_null_bytes
+from angee.base.serialization import canonical_json, strip_null_bytes
 from angee.base.signals import publish_change
 from angee.graphql.mixins import ImplementationChoicesMixin
 from angee.graphql.schema import GraphQLSchemas
@@ -660,8 +660,9 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
                                 content_type_id=record.content_type_id, object_id=record.object_id,
                                 operation=record.operation, defaults={"label": record.label},
                             )
-                        if notes:
-                            step_runs.filter(pk=step_run.pk).update(notes=[*step_run.notes, *notes])
+                    if notes:
+                        # A failed attempt's notes stay too: they explain what a retry changed.
+                        step_runs.filter(pk=step_run.pk).update(notes=StepRun.keep_notes(step_run.notes, notes))
             if terminal:
                 self._publish_update()
                 return
@@ -1110,6 +1111,34 @@ class StepRun(AngeeDataModel, concrete=True):
     notes = models.JSONField(default=list)
 
     objects = StepRunManager()
+
+    MAX_NOTES: ClassVar[int] = 50
+    MAX_NOTE_MESSAGE: ClassVar[int] = 500
+    MAX_NOTE_DATA: ClassVar[int] = 4096
+
+    @classmethod
+    def keep_notes(cls, kept: list[dict[str, Any]], added: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Append notes within the per-step cap; the last kept slot says how many were dropped.
+
+        A long message is shortened, and ``data`` over its size bound is dropped, so
+        one chatty step cannot grow its row without bound.
+        """
+        notes = list(kept)
+        dropped = 0
+        for note in added:
+            if len(notes) >= cls.MAX_NOTES - 1:
+                dropped += 1
+                continue
+            note = dict(note)
+            if len(note["message"]) > cls.MAX_NOTE_MESSAGE:
+                note["message"] = note["message"][: cls.MAX_NOTE_MESSAGE - 1] + "…"
+            if "data" in note and len(canonical_json(note["data"])) > cls.MAX_NOTE_DATA:
+                note.pop("data")
+            notes.append(note)
+        if dropped and len(notes) < cls.MAX_NOTES:
+            attempt = added[-1].get("attempt")
+            notes.append({"tone": "warning", "message": f"{dropped} more notes were not kept.", "attempt": attempt})
+        return notes
 
     @classmethod
     def validate_persistence_operation(cls, operation: str, reason: str | None) -> None:

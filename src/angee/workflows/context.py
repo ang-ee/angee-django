@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 from django.apps import apps
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import models
+from pydantic import JsonValue
 from rebac.resources import model_resource_type
 
 from angee.base.models.identity import instance_from_public_id, public_id_for
@@ -40,7 +41,7 @@ class StepContext:
     runner: WorkflowExecutor = field(repr=False)
     _io_deadline_cap: datetime | None = field(default=None, repr=False, kw_only=True)
     pending_records: list[models.Model] = field(default_factory=list, init=False, repr=False)
-    pending_notes: list[dict[str, str]] = field(default_factory=list, init=False, repr=False)
+    pending_notes: list[dict[str, Any]] = field(default_factory=list, init=False, repr=False)
 
     @property
     def state(self) -> Any:
@@ -181,11 +182,21 @@ class StepContext:
         self.pending_records.append(link)
         return link
 
-    def note(self, message: str, *, tone: str = "info") -> None:
-        """Retain a reader-facing note with this attempt's successful outcome."""
+    def note(self, message: str, *, tone: str = "info", kind: str = "", data: JsonValue = None) -> None:
+        """Retain a reader-facing note with this attempt, whether it succeeds or fails.
+
+        ``kind`` names a typed note (such as ``tool_call``) that readers may render
+        from ``data``; the message stays the plain reading. ``StepRun.keep_notes``
+        owns the per-step cap.
+        """
         if tone not in NoteTone.values or not message.strip():
             raise ValidationError("A note needs a message and a supported tone.")
-        self.pending_notes.append({"tone": tone, "message": message})
+        note: dict[str, Any] = {"tone": tone, "message": message, "attempt": self.attempt.number}
+        if kind:
+            note["kind"] = kind
+        if data is not None:
+            note["data"] = data
+        self.pending_notes.append(note)
 
     def start_run(self, workflow: Any, *, subject: Any = None, input: Any = None,
                   request_key: str | None = None, relation: str = str(RunRelation.OWNED), version: Any = None) -> Any:

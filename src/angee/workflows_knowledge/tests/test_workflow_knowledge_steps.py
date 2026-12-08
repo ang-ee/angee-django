@@ -426,6 +426,7 @@ def test_human_starter_requires_the_agent_comment_permission(
     assert plan.notes == [{
         "tone": "warning",
         "message": "Agent is not running — provision it first. The fallback was used.",
+        "attempt": 1,
     }]
     assert not Page.system_queryset().filter(vault=source_vault, title__startswith="Question:").exists()
 
@@ -693,6 +694,7 @@ def test_contribution_grants_source_read_then_the_editor_accepts_and_owns_the_co
             "Current writers of 'Shared handbook' received viewer shares on "
             '"Contributor\'s vault".'
         ),
+        "attempt": 1,
     }]
 
 
