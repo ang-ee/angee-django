@@ -6,7 +6,7 @@ from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.db import models
 from django_compose.models import Composable
-from rebac import ObjectRef, to_object_ref
+from rebac import to_object_ref
 
 from angee.base.models.base import AngeeDataModel
 from angee.workflows.subjects import RunSubject
@@ -59,11 +59,12 @@ class _KnowledgeObservation(RecordChangedOptIn):
     def record_changed_grant_targets(cls, trigger):
         return (
             TriggerGrantTarget(
-                ObjectRef("knowledge/role", "vault_viewer"),
-                "member",
+                to_object_ref(vault),
+                "viewer",
                 "write",
                 to_object_ref(trigger.workflow),
-            ),
+            )
+            for vault in apps.get_model("knowledge", "Vault").system_queryset().order_by("pk")
         )
 
 

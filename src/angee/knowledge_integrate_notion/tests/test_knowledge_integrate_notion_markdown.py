@@ -1,5 +1,7 @@
 """Provider syntax becomes readable Markdown without corrupting literal examples."""
 
+from uuid import UUID
+
 import pytest
 from markdown_it import MarkdownIt
 
@@ -215,3 +217,24 @@ def test_a_leading_inline_code_span_does_not_open_a_fence():
 def test_inline_markup_inside_a_link_is_its_text_not_an_empty_label(inner):
     body = NotionMarkdownConverter().convert(f'<page url="https://example.com/p">{inner}</page>')
     assert "page]" not in body
+
+
+def test_splicing_keeps_real_placeholder_order_and_nested_list_indentation():
+    block = UUID(int=3)
+    marker = f'<unknown url="{PAGE_URL}#{block.hex}" alt="Notion block"/>'
+    raw = f"Heading\n\t- {marker}\n\nLater\n"
+    assembled, placed = NotionMarkdownConverter().splice_unknowns(raw, {block: "First\nSecond"})
+    assert placed == {block}
+    assert assembled == "Heading\n\t- First\n\t  Second\n\nLater\n"
+    assert "<li>First\nSecond</li>" in MarkdownIt().render(NotionMarkdownConverter().convert(assembled))
+
+
+def test_splicing_ignores_code_and_does_not_guess_duplicate_or_mixed_block_placement():
+    block = UUID(int=3)
+    marker = f'<unknown url="{PAGE_URL}#{block.hex}" alt="Notion block"/>'
+    source = f"`{marker}`\n\n```html\n{marker}\n```\n\n{marker}\n"
+    assembled, placed = NotionMarkdownConverter().splice_unknowns(source, {block: "Recovered"})
+    assert placed == {block}
+    assert assembled == source.rsplit(marker, 1)[0] + "Recovered\n"
+    for ambiguous in (f"{marker}\n\n{marker}", f"before {marker} after"):
+        assert NotionMarkdownConverter().splice_unknowns(ambiguous, {block: "First\nSecond"}) == (ambiguous, set())

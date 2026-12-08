@@ -255,6 +255,16 @@ describe("dashboard table columns", () => {
   });
 });
 
+test("a standalone widget kind does not need a binding, while an authored panel requires one", () => {
+  const sourceFree: WidgetSpec = { ...spec, kind: "example.independent", data: { shape: "none" } };
+  const snapshot = { schemaVersion: 1, columns: 12, widgets: [sourceFree] };
+  expect(parseDashboardSnapshot(snapshot).widgets[0]?.data).toEqual({ shape: "none" });
+  expect(() => parseDashboardSnapshot({ ...snapshot, widgets: [{ ...sourceFree, kind: "authored" }] }))
+    .toThrow("Authored widgets require a binding and no data source.");
+  expect(() => parseDashboardSnapshot({ ...snapshot, widgets: [{ ...spec, kind: "authored" }] }))
+    .toThrow("Authored widgets require a binding and no data source.");
+});
+
 test("hosts a shipped list preset with reduced chrome and reports the server total", async () => {
   const onCountChange = vi.fn();
   const rowVerb = vi.fn();

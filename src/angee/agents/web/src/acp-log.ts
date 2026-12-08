@@ -2,28 +2,28 @@
 // immutable message log the chat runtime hands to assistant-ui. The conversion boundary
 // lives here too so both ACP transports share one exhaustive ChatPart mapping.
 
-import type { ThreadMessageLike } from "@assistant-ui/react";
-import type { JsonObject } from "@angee/ui";
+import { ExportedMessageRepository, type ThreadMessageLike } from "@assistant-ui/react";
+import { jsonObjectFromUnknown, jsonValueFromUnknown, type JsonObject, type JsonValue } from "@angee/ui";
 import type { SessionNotification } from "@agentclientprotocol/sdk";
-import { ContentBlock, SessionUpdate, StateUpdate, type ContentBlock as Content, type ToolCallContent, type UpdateSessionNotification } from "@agentclientprotocol/sdk/experimental/v2";
-import type { AcpNotification } from "./acp-client";
+import { ContentBlock, SessionUpdate, StateUpdate, type ContentBlock as Content, type ToolCallContent, type ToolCallUpdate, type UpdateSessionNotification } from "@agentclientprotocol/sdk/experimental/v2";
+import { ACP_TURN_FAILED, type AcpNotification } from "./acp-client";
 
-/** One rendered part of a message, in arrival order: streamed assistant text, the agent's
- *  reasoning/thinking, a tool call with its input and result, or an inline image the user
- *  attached. v2 message replay includes authoritative user text and images. */
+export const ACP_SOURCES_META_KEY = "angee/sources";
+
+/** Viewer-authorized message parts in arrival order. */
 export type ChatPart = (
-  | { kind: "text"; text: string }
-  | { kind: "reasoning"; text: string }
+  | { kind: "text" | "reasoning"; text: string }
   | { kind: "image"; image: string; filename?: string }
   | {
       kind: "tool";
       id: string;
-      toolName: string;
+      title?: string;
+      name?: string;
       status: string;
-      input?: unknown;
-      result?: unknown;
-      content?: ToolCallContent[] | null;
-      isError?: boolean;
+      input?: JsonValue;
+      output?: unknown;
+      content?: ToolCallContent[];
+      sources?: JsonObject;
     }) & { messageId?: string };
 
 /** A chat message held in the external store: a role and its ordered parts. */
@@ -56,7 +56,7 @@ export function foldIntoLog(log: ChatMessage[], notification: AcpNotification, f
     const last = log.at(-1);
     if (last?.optimistic) return log;
     const user: ChatMessage = last?.role === "user" ? last : { id: `user-${log.length}`, role: "user", parts: [] };
-    const parts = appendContent(user.parts, content, false);
+    const parts = appendContent(user.parts, content);
     if (parts === user.parts) return log;
     const next = { ...user, parts };
     return last === user ? [...log.slice(0, -1), next] : [...log, next];
@@ -84,27 +84,26 @@ function assistantMessageId(log: ChatMessage[], note: SessionNotification): stri
 
 /** Convert one chat message into assistant-ui's thread shape. */
 export function convertMessage(message: ChatMessage): ThreadMessageLike {
-  const content = message.parts.map((part) => {
+  const content: ThreadMessageLike["content"] = message.parts.map((part) => {
     switch (part.kind) {
       case "text":
-        return { type: "text" as const, text: part.text };
       case "reasoning":
-        return { type: "reasoning" as const, text: part.text };
+        return { type: part.kind, text: part.text };
       case "image":
         return { type: "image" as const, image: part.image, filename: part.filename };
-      case "tool":
+      case "tool": {
+        const output = part.output ?? undefined;
+        const blocks = part.content?.length ? part.content : undefined;
         return {
           type: "tool-call" as const,
           toolCallId: part.id,
-          toolName: part.toolName,
-          args: {
-            status: part.status,
-            input: part.input ?? null,
-            result: part.result ?? part.content ?? null,
-            isError: part.isError ?? false,
-          },
+          toolName: part.title || part.name || "",
+          args: { status: part.status, sources: part.sources ?? null, input: part.input ?? null },
           argsText: "",
+          result: output === undefined ? blocks : blocks ? { output, content: blocks } : output,
+          isError: part.status === "failed",
         };
+      }
       default: {
         const exhaustive: never = part;
         return exhaustive;
@@ -113,35 +112,43 @@ export function convertMessage(message: ChatMessage): ThreadMessageLike {
   });
   return { id: message.id, role: message.role, status: message.status,
     metadata: { custom: { acpDeliveryFailed: message.deliveryFailed === true, acpTurnFailed: message.failed === true } },
-    content: content as ThreadMessageLike["content"] };
+    content };
+}
+
+/** Build a native snapshot so messages absent from the ACP log are removed from all branches. */
+export function convertLog(log: ChatMessage[], running: boolean): ExportedMessageRepository {
+  return ExportedMessageRepository.fromBranchableArray(log.map((entry, index) => {
+    const message = convertMessage(entry);
+    // V1 relies on the runtime's running state; v2 supplies per-turn status.
+    const active = running && index === log.length - 1 && entry.role === "assistant" && !entry.status;
+    return { parentId: log[index - 1]?.id ?? null, message: active ? { ...message, status: { type: "running" } } : message };
+  }));
 }
 
 /**
- * Apply one session update to `assistant`, returning a new message — text/reasoning chunks
+ * Apply one session update to `assistant`, returning a new message — text chunks
  * coalesce into the trailing part, tool calls upsert by id, all immutably — or the same
  * reference when the update is not rendered.
  */
 function applyUpdate(assistant: ChatMessage, update: SessionNotification["update"]): ChatMessage {
   switch (update.sessionUpdate) {
     case "agent_message_chunk":
-      return update.content.type === "text"
-        ? { ...assistant, parts: appendText(assistant.parts, "text", update.content.text) }
-        : assistant;
     case "agent_thought_chunk":
       return update.content.type === "text"
-        ? { ...assistant, parts: appendText(assistant.parts, "reasoning", update.content.text) }
+        ? { ...assistant, parts: appendText(assistant.parts, update.content.text, undefined,
+          update.sessionUpdate === "agent_thought_chunk" ? "reasoning" : "text") }
         : assistant;
-    // ACP agents (e.g. Claude Code) emit `tool_call` more than once for the same id as
-    // the tool input streams in, then `tool_call_update`s for status/result. Both upsert
+    // ACP agents (e.g. Claude Code) may emit `tool_call` more than once for the same id,
+    // then `tool_call_update`s for status. Both upsert
     // by id so a re-sent call refreshes its part instead of appending a duplicate — which
     // assistant-ui rejects as a duplicate `toolCallId` key. `tool_call` creates the part
     // when new; `tool_call_update` only touches one that already exists.
     case "tool_call":
       return { ...assistant, parts: upsertToolPart(assistant.parts, update, true) };
-    case "tool_call_update":
-      return assistant.parts.some((part) => part.kind === "tool" && part.id === update.toolCallId)
-        ? { ...assistant, parts: upsertToolPart(assistant.parts, update, false) }
-        : assistant;
+    case "tool_call_update": {
+      const parts = upsertToolPart(assistant.parts, update, false);
+      return parts === assistant.parts ? assistant : { ...assistant, parts };
+    }
     default:
       return assistant;
   }
@@ -164,7 +171,7 @@ export function settleLog(log: ChatMessage[], stopReason: string, failedMessage:
   if (base.status?.type === "incomplete" || base.status?.type === "complete") return log;
   const status: ThreadMessageLike["status"] = stopReason === "end_turn" ? { type: "complete", reason: "stop" }
     : { type: "incomplete", reason: stopReason === "cancelled" ? "cancelled" : "error" };
-  const failed = stopReason === "_angee/failed";
+  const failed = stopReason === ACP_TURN_FAILED;
   const text = failed ? base.hasReadableMessage ? "" : failedMessage : stopReason !== "end_turn" && stopReason !== "cancelled" ? stoppedMessage : "";
   const next = { ...base, status, failed, parts: text ? [...base.parts, { kind: "text" as const, text }] : base.parts };
   if (index >= 0) return log.map((message, position) => position === index ? next : message);
@@ -197,17 +204,19 @@ function foldV2(log: ChatMessage[], note: UpdateSessionNotification, failedMessa
     const next = { ...base, hasReadableMessage: false, status: { type: "running" as const } };
     return log.some((message) => message.id === base.id) ? log.map((message) => message.id === base.id ? next : message) : insertAssistant(log, next);
   }
-  const thought = SessionUpdate.isAgentThought(update) || SessionUpdate.isAgentThoughtChunk(update);
   const user = SessionUpdate.isUserMessage(update) || SessionUpdate.isUserMessageChunk(update);
-  if (SessionUpdate.isUserMessage(update) || SessionUpdate.isUserMessageChunk(update) || SessionUpdate.isAgentThought(update) || SessionUpdate.isAgentThoughtChunk(update) || SessionUpdate.isAgentMessage(update) || SessionUpdate.isAgentMessageChunk(update)) {
+  const thought = SessionUpdate.isAgentThought(update) || SessionUpdate.isAgentThoughtChunk(update);
+  if (user || thought || SessionUpdate.isAgentMessage(update) || SessionUpdate.isAgentMessageChunk(update)) {
     const base = user ? log.find((message) => message.id === update.messageId) ?? { id: update.messageId, role: "user" as const, parts: [] }
       : foreground ?? log.find((message) => message.role === "assistant" && message.parts.some((part) => part.messageId === update.messageId));
     if (!base) return log;
     let parts = base.optimistic ? [] : base.parts;
+    const messageId = user ? undefined : update.messageId;
+    const kind = thought ? "reasoning" : "text";
     if (SessionUpdate.isUserMessageChunk(update) || SessionUpdate.isAgentMessageChunk(update) || SessionUpdate.isAgentThoughtChunk(update)) {
-      parts = appendContent(parts, update.content, thought, user ? undefined : update.messageId);
+      parts = appendContent(parts, update.content, messageId, kind);
     } else if (update.content !== undefined) {
-      const replacement = (update.content ?? []).reduce<ChatPart[]>((acc, block) => appendContent(acc, block, thought, user ? undefined : update.messageId), []);
+      const replacement = (update.content ?? []).reduce<ChatPart[]>((acc, block) => appendContent(acc, block, messageId, kind), []);
       const position = parts.findIndex((part) => part.messageId === update.messageId);
       const retained = user ? [] : parts.filter((part) => part.messageId !== update.messageId);
       const at = position < 0 ? retained.length : position;
@@ -225,29 +234,32 @@ function foldV2(log: ChatMessage[], note: UpdateSessionNotification, failedMessa
     const assistant = log.findIndex((message) => message.turnId === update.messageId);
     return assistant < 0 ? [...log, next] : [...log.slice(0, assistant), next, ...log.slice(assistant)];
   }
-  if (SessionUpdate.isToolCallUpdate(update) || SessionUpdate.isToolCallContentChunk(update)) {
-    const base = foreground ?? log.find((message) => message.role === "assistant" && message.parts.some((part) => part.kind === "tool" && part.id === update.toolCallId));
+  const chunk = SessionUpdate.isToolCallContentChunk(update);
+  if (chunk || SessionUpdate.isToolCallUpdate(update)) {
+    const existing = log.find((message) => message.role === "assistant" && message.parts.some((part) => part.kind === "tool" && part.id === update.toolCallId));
+    const base = existing ?? foreground;
     if (!base) return log;
-    const tool = base.parts.find((part): part is ToolPart => part.kind === "tool" && part.id === update.toolCallId);
-    const parts = SessionUpdate.isToolCallContentChunk(update)
-      ? upsertToolPart(base.parts, { toolCallId: update.toolCallId, content: [...(tool?.content ?? []), update.content] }, true)
+    const parts = chunk
+      ? upsertToolPart(base.parts, { toolCallId: update.toolCallId }, false, update.content)
       : upsertToolPart(base.parts, update, true);
+    if (parts === base.parts) return log;
     const next = { ...base, parts, hasReadableMessage: false };
-    return log.some((message) => message.id === base.id) ? log.map((message) => message.id === base.id ? next : message) : insertAssistant(log, next);
+    return log.map((message) => message.id === base.id ? next : message);
   }
   return log;
 }
 
-function appendContent(parts: ChatPart[], block: Content, thought: boolean, messageId?: string): ChatPart[] {
-  if (ContentBlock.isText(block)) return appendText(parts, thought ? "reasoning" : "text", block.text, messageId);
-  if (ContentBlock.isImage(block)) return [...parts, { kind: "image", image: `data:${block.mimeType};base64,${block.data}`, ...(messageId ? { messageId } : {}) }];
+function appendContent(parts: ChatPart[], block: Content, messageId?: string, kind: "text" | "reasoning" = "text"): ChatPart[] {
+  if (ContentBlock.isText(block)) return appendText(parts, block.text, messageId, kind);
+  if (kind === "text" && ContentBlock.isImage(block)) return [...parts, { kind: "image", image: `data:${block.mimeType};base64,${block.data}`, ...(messageId ? { messageId } : {}) }];
   return parts;
 }
 
-/** Append `text` to the trailing `kind` part (coalescing a run of chunks) or start one. */
-function appendText(parts: ChatPart[], kind: "text" | "reasoning", text: string, messageId?: string): ChatPart[] {
+/** Coalesce adjacent text of the same kind and message id. */
+function appendText(parts: ChatPart[], text: string, messageId?: string, kind: "text" | "reasoning" = "text"): ChatPart[] {
+  if (!text) return parts;
   const last = parts[parts.length - 1];
-  if (last !== undefined && last.kind === kind && last.messageId === messageId) {
+  if (last?.kind === kind && last.messageId === messageId) {
     return [...parts.slice(0, -1), { ...last, text: last.text + text }];
   }
   return [...parts, { kind, text, ...(messageId ? { messageId } : {}) }];
@@ -255,39 +267,30 @@ function appendText(parts: ChatPart[], kind: "text" | "reasoning", text: string,
 
 type ToolPart = Extract<ChatPart, { kind: "tool" }>;
 
-/** The fields read off an ACP `tool_call` / `tool_call_update` to build or refresh a part. */
-interface ToolUpdateFields {
-  toolCallId: string;
-  title?: string | null;
-  status?: string | null;
-  rawInput?: unknown;
-  rawOutput?: unknown;
-  content?: ToolCallContent[] | null;
+/** Shared ACP tool patch fields. The optional programmatic name is native to v2. */
+type ToolUpdateFields = Pick<ToolCallUpdate, "toolCallId" | "title" | "name" | "status" | "rawInput" | "rawOutput" | "content" | "_meta">;
+
+/** Keep the first part position for each tool id and apply native patch or append semantics. */
+function upsertToolPart(parts: ChatPart[], update: ToolUpdateFields, create: boolean, chunk?: ToolCallContent): ChatPart[] {
+  const position = parts.findIndex((part) => part.kind === "tool" && part.id === update.toolCallId);
+  const existing = parts[position];
+  if (existing?.kind !== "tool") return create ? [...parts, mergeToolPart(undefined, update)] : parts;
+  const next = chunk === undefined ? mergeToolPart(existing, update) : { ...existing, content: [...existing.content ?? [], chunk] };
+  return [...parts.slice(0, position), next, ...parts.slice(position + 1)];
 }
 
-/** Upsert the tool part carrying `update.toolCallId` into `parts`, immutably. When no such
- *  part exists it is appended only if `create` (a `tool_call`); a `tool_call_update` for an
- *  unknown id leaves `parts` untouched. */
-function upsertToolPart(parts: ChatPart[], update: ToolUpdateFields, create: boolean): ChatPart[] {
-  if (!parts.some((part) => part.kind === "tool" && part.id === update.toolCallId)) {
-    return create ? [...parts, mergeToolPart(undefined, update)] : parts;
-  }
-  return parts.map((part) =>
-    part.kind === "tool" && part.id === update.toolCallId ? mergeToolPart(part, update) : part,
-  );
-}
-
-/** Merge an ACP tool update onto an existing tool part (or build a fresh one), keeping the
- *  prior value for every field the update omits. */
+/** Omitted ACP fields keep their previous value. Null clears the corresponding field. */
 function mergeToolPart(existing: ToolPart | undefined, update: ToolUpdateFields): ToolPart {
+  const sources = update._meta?.[ACP_SOURCES_META_KEY];
   return {
     kind: "tool",
     id: update.toolCallId,
-    toolName: update.title === undefined ? existing?.toolName ?? "" : update.title ?? "",
+    title: update.title === undefined ? existing?.title : update.title ?? undefined,
+    name: update.name === undefined ? existing?.name : update.name ?? undefined,
     status: update.status === undefined ? existing?.status ?? "pending" : update.status ?? "pending",
-    input: update.rawInput === undefined ? existing?.input : update.rawInput,
-    result: update.rawOutput === undefined ? existing?.result : update.rawOutput,
-    content: update.content === undefined ? existing?.content : update.content,
-    isError: update.status === undefined ? existing?.isError : update.status === "failed",
+    input: update.rawInput === undefined ? existing?.input : jsonValueFromUnknown(update.rawInput),
+    output: update.rawOutput === undefined ? existing?.output : update.rawOutput,
+    content: update.content === undefined ? existing?.content : update.content ?? undefined,
+    sources: update._meta === null ? undefined : sources === undefined ? existing?.sources : jsonObjectFromUnknown(sources),
   };
 }

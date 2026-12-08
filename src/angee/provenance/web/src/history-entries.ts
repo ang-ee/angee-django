@@ -1,19 +1,5 @@
 // Pure projections of history entries for rendering; no React, no transport.
 
-/** How a stored history value renders: nothing, a line of text, or a JSON block. */
-export type HistoryValue =
-  | { kind: "empty" }
-  | { kind: "text"; text: string }
-  | { kind: "json"; text: string };
-
-/** Scalars render as text; structured values keep their JSON shape for a code block. */
-export function historyValue(value: unknown): HistoryValue {
-  if (value === null || value === undefined || value === "") return { kind: "empty" };
-  if (typeof value === "string") return { kind: "text", text: value };
-  if (typeof value === "number" || typeof value === "boolean") return { kind: "text", text: String(value) };
-  return { kind: "json", text: JSON.stringify(value, null, 2) };
-}
-
 export type StatementVerb = "asserted" | "applied" | "withdrawn" | "quarantined" | "deprecated";
 
 /**

@@ -11,44 +11,38 @@ from __future__ import annotations
 import asyncio
 from collections import defaultdict
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 from asgiref.sync import sync_to_async
 from django.apps import apps
+from django.core.exceptions import PermissionDenied as DjangoPermissionDenied
 from fastmcp.client.transports import StreamableHttpTransport
 from fastmcp.exceptions import ToolError, ValidationError
-from fastmcp.tools import Tool as FastMCPTool
 from fastmcp.tools import ToolResult
 from mcp.types import TextContent
+from pydantic_ai import RunContext
 from pydantic_ai.exceptions import ModelRetry
 from pydantic_ai.mcp import MCPToolset
+from pydantic_ai.messages import ToolReturn
 from pydantic_ai.tools import ToolDefinition
-from pydantic_ai.toolsets import (
-    AbstractToolset,
-    ApprovalRequiredToolset,
-    FilteredToolset,
-    ToolsetTool,
-)
+from pydantic_ai.toolsets import AbstractToolset, FilteredToolset, ToolsetTool
 from pydantic_ai.toolsets.wrapper import WrapperToolset
 from pydantic_core import SchemaValidator, core_schema
 from rebac import PermissionDenied, SubjectRef, actor_context
-from rebac.backends import backend
 
 from angee.agents.constants import BUILTIN_MCP_ANGEE
-from angee.agents.grants import TOOL_GRANT_RESOURCE_TYPE, tool_grant_ref
+from angee.agents.grants import accessible_tool_grant_ids, allowed_tools
+from angee.agents.models import SessionStatus
+from angee.agents.protocol import PUBLIC_SOURCES_META
 from angee.base.serialization import canonical_json, json_safe
-from angee.mcp.graphql import require_actor_tool
-from angee.mcp.server import mcp_server
+from angee.mcp.tool_tags import ALWAYS_LOADED_TOOL_TAG
 
 MAX_TOOL_RESULT_CHARS = 32_000
 """Maximum inline characters returned from one in-process tool call."""
 
 TOOL_RESULT_TRUNCATED = "\n[Tool result truncated. Narrow your query and try again.]"
 """Marker appended when an in-process tool result exceeds the inline ceiling."""
-
-ALWAYS_LOADED_TOOLS = frozenset({"list_resources"})
-"""Small native core kept visible beside pydantic-ai's own ``search_tools``."""
 
 _TOOL_ARGS_VALIDATOR = SchemaValidator(
     schema=core_schema.dict_schema(core_schema.str_schema(), core_schema.any_schema())
@@ -60,6 +54,8 @@ class ToolGrantAccess:
     """Share one advertisement lookup and fresh per-call checks across toolsets."""
 
     agent: SubjectRef
+    selected_only: bool = False
+    session: Any = None
     _granted_task: asyncio.Task[frozenset[str]] | None = field(default=None, init=False, repr=False)
 
     async def granted_ids(self) -> frozenset[str]:
@@ -67,36 +63,48 @@ class ToolGrantAccess:
 
         if self._granted_task is None:
             self._granted_task = asyncio.create_task(
-                sync_to_async(_accessible_tool_grant_ids, thread_sensitive=True)(self.agent)
+                sync_to_async(accessible_tool_grant_ids, thread_sensitive=True)(self.agent)
             )
         return await self._granted_task
 
-    async def check(self, server_sqid: str, tool_name: str) -> None:
-        """Re-gate one invocation so revocation beats stale advertisement."""
+    async def advertised_tools(self, server_sqid: str, names: tuple[str, ...]) -> dict[str, bool]:
+        """Select advertised tools and their approval requirements from one grant snapshot."""
 
-        allowed = await sync_to_async(_tool_access_allowed, thread_sensitive=True)(
-            self.agent,
-            server_sqid,
-            tool_name,
+        granted = await self.granted_ids()
+        return await sync_to_async(allowed_tools, thread_sensitive=True)(
+            self.agent, server_sqid, names, advertised_ids=granted,
+            selected_only=self.selected_only, session=self.session,
+            allows_approval=not self.selected_only,
         )
-        if not allowed:
-            raise PermissionDenied(f"Agent may not use tool {tool_name!r}.")
 
+    async def check(self, server_sqid: str, tool_name: str, *, approved: bool) -> bool:
+        """Re-gate one invocation and return its current native read-only posture."""
 
-@dataclass(kw_only=True)
-class _AngeeToolsetTool(ToolsetTool[Any]):
-    """pydantic-ai definition paired with its registered FastMCP implementation."""
+        def permitted() -> bool:
+            session = self.session
+            restricted = self.selected_only
+            if session is not None:
+                session = type(session).system_queryset().select_related("agent").filter(pk=session.pk).first()
+                if session is None or session.status == SessionStatus.CLOSED or session.agent.chat_runtime_blocker():
+                    raise PermissionDenied("The conversation is unavailable.")
+                restricted = restricted or session.agent.runtime_backend.native_read_tools_only
+            allowed = allowed_tools(
+                self.agent, server_sqid, (tool_name,), selected_only=restricted,
+                allows_approval=approved and not restricted, session=session,
+            )
+            if not allowed:
+                raise PermissionDenied(f"Agent may not use tool {tool_name!r}.")
+            return restricted
 
-    registered_tool: FastMCPTool
+        return await sync_to_async(permitted, thread_sensitive=True)()
 
 
 @dataclass
 class AngeeToolset(AbstractToolset[Any]):
     """Execute granted built-in FastMCP tools natively for one persisted session."""
 
-    session: Any
     access: ToolGrantAccess
-    server_sqid: str | None = None
+    server_sqid: str
 
     @property
     def id(self) -> str:
@@ -107,41 +115,33 @@ class AngeeToolset(AbstractToolset[Any]):
     async def get_tools(self, ctx: Any) -> dict[str, ToolsetTool[Any]]:
         """Advertise the one accessible grant set intersected with the live registry."""
 
-        granted = await self.access.granted_ids()
-        server_sqid = self.server_sqid
-        if server_sqid is None:
-            server_sqid = await sync_to_async(_builtin_server_sqid, thread_sensitive=True)()
-        server = await sync_to_async(mcp_server, thread_sensitive=True)()
+        catalogue = apps.get_model("agents", "MCPTool").objects
         tools: dict[str, ToolsetTool[Any]] = {}
-        registered_tools = sorted(await server.list_tools(), key=lambda item: item.name)
-        authorization_ids = apps.get_model("agents", "MCPTool").objects.authorization_ids
-        grant_ids = await sync_to_async(authorization_ids, thread_sensitive=True)(
-            server_sqid,
-            tuple(tool.name for tool in registered_tools),
-        )
+        registered_tools = await catalogue.registered_native_tools(restricted=self.access.selected_only)
+        advertised = await self.access.advertised_tools(self.server_sqid, tuple(tool.name for tool in registered_tools))
         for registered in registered_tools:
             name = registered.name
-            grant_id = grant_ids.get(name)
-            if grant_id not in granted:
+            if name not in advertised:
                 continue
-            require_actor_tool(registered)
             annotations = registered.annotations
             assert annotations is not None
-            tools[name] = _AngeeToolsetTool(
+            tools[name] = ToolsetTool(
                 toolset=self,
                 tool_def=ToolDefinition(
                     name=name,
                     description=registered.description,
                     parameters_json_schema=registered.parameters,
                     return_schema=registered.output_schema,
-                    defer_loading=name not in ALWAYS_LOADED_TOOLS,
+                    kind="unapproved" if advertised[name] else "function",
+                    defer_loading=(
+                        not self.access.selected_only and ALWAYS_LOADED_TOOL_TAG not in registered.tags
+                    ),
                     metadata={
                         "annotations": annotations.model_dump(mode="json", by_alias=True, exclude_none=True),
                     },
                 ),
                 max_retries=ctx.max_retries,
                 args_validator=_TOOL_ARGS_VALIDATOR,
-                registered_tool=registered,
             )
         return tools
 
@@ -149,26 +149,27 @@ class AngeeToolset(AbstractToolset[Any]):
         self,
         name: str,
         tool_args: dict[str, Any],
-        ctx: Any,
+        ctx: RunContext[Any],
         tool: ToolsetTool[Any],
     ) -> Any:
-        """Re-gate, run as the agent's service user, and bound the result."""
+        """Re-gate, run under the session's execution actor, and bound the result."""
 
-        del ctx
-        if not isinstance(tool, _AngeeToolsetTool):
+        if tool.toolset is not self or tool.tool_def.name != name:
             raise TypeError("AngeeToolset received a tool it did not advertise.")
         try:
-            if self.server_sqid is None:
-                self.server_sqid = await sync_to_async(_builtin_server_sqid, thread_sensitive=True)()
-            await self.access.check(self.server_sqid, name)
-        except PermissionDenied as error:
+            restricted = await self.access.check(self.server_sqid, name, approved=ctx.tool_call_approved)
+            catalogue = apps.get_model("agents", "MCPTool").objects
+            registered = await catalogue.registered_native_tool(name, restricted=restricted)
+            if registered is None:
+                raise PermissionDenied("The native tool is unavailable.")
+        except (DjangoPermissionDenied, PermissionDenied) as error:
             raise ModelRetry("You no longer have permission to use this tool.") from error
 
         call_error: ModelRetry | None = None
         result: ToolResult | None = None
         try:
             with actor_context(self.access.agent):
-                result = await tool.registered_tool.run(tool_args)
+                result = await registered.run(tool_args)
         except ValidationError as error:
             call_error = ModelRetry("Invalid tool arguments. Check the tool schema and try again.")
             call_error.__cause__ = error
@@ -181,7 +182,17 @@ class AngeeToolset(AbstractToolset[Any]):
         if call_error is not None:
             raise call_error
         assert result is not None
-        return _bounded_tool_result(_tool_result_value(result))
+        value = _bounded_tool_result(_tool_result_value(result))
+        if restricted and isinstance(value, str) and value.endswith(TOOL_RESULT_TRUNCATED):
+            raise ModelRetry("The tool result was too large. Narrow the query and try again.")
+        sources = (result.meta or {}).get(PUBLIC_SOURCES_META)
+        if isinstance(sources, dict):
+            if len(canonical_json(json_safe(sources))) > MAX_TOOL_RESULT_CHARS:
+                if restricted:
+                    raise ModelRetry("The tool source metadata was too large. Narrow the query and try again.")
+                return ToolReturn(value, content="Source metadata was omitted because it exceeded the size limit.")
+            return ToolReturn(value, metadata={PUBLIC_SOURCES_META: sources})
+        return value
 
 
 @dataclass
@@ -194,18 +205,16 @@ class ToolGrantToolset(WrapperToolset[Any]):
     async def get_tools(self, ctx: Any) -> dict[str, ToolsetTool[Any]]:
         """Filter remote advertisement through the shared ``use`` grant set."""
 
-        granted = await self.access.granted_ids()
         tools = await self.wrapped.get_tools(ctx)
-        authorization_ids = apps.get_model("agents", "MCPTool").objects.authorization_ids
-        grant_ids = await sync_to_async(authorization_ids, thread_sensitive=True)(
-            self.server_sqid,
-            tools,
-        )
-        return {
-            name: tool
-            for name, tool in tools.items()
-            if grant_ids.get(name) in granted
-        }
+        advertised = await self.access.advertised_tools(self.server_sqid, tuple(tools))
+        allowed: dict[str, ToolsetTool[Any]] = {}
+        for name, tool in tools.items():
+            if name not in advertised:
+                continue
+            if advertised[name]:
+                tool = replace(tool, tool_def=replace(tool.tool_def, kind="unapproved"))
+            allowed[name] = tool
+        return allowed
 
     async def call_tool(
         self,
@@ -217,7 +226,7 @@ class ToolGrantToolset(WrapperToolset[Any]):
         """Re-gate immediately before delegating to the remote MCP transport."""
 
         try:
-            await self.access.check(self.server_sqid, name)
+            await self.access.check(self.server_sqid, name, approved=ctx.tool_call_approved)
         except PermissionDenied as error:
             raise ModelRetry("You no longer have permission to use this tool.") from error
         return await self.wrapped.call_tool(name, tool_args, ctx, tool)
@@ -227,74 +236,34 @@ def toolsets_for_session(session: Any) -> list[Any]:
     """Return native plus remote toolsets authorized for ``session``."""
 
     agent = session.agent
-    selected: dict[Any, dict[str, bool]] = defaultdict(dict)
-    for tool in agent.mcp_tools.select_related("server"):
-        if tool.enabled:
-            selected[tool.server_id][tool.name] = bool(tool.requires_approval)
-
-    access = ToolGrantAccess(agent.principal_subject())
+    restricted = agent.runtime_backend.native_read_tools_only
+    access = ToolGrantAccess(agent.principal_subject(), selected_only=restricted, session=session)
     builtin = apps.get_model("agents", "MCPServer").objects.builtin()
-    native: Any = AngeeToolset(session, access, str(builtin.sqid))
-    native_approvals = frozenset(
-        name for name, required in selected.get(builtin.pk, {}).items() if required
-    )
-    if native_approvals:
-        native = ApprovalRequiredToolset(
-            native,
-            approval_required_func=_approval_filter(native_approvals),
-        )
+    native = AngeeToolset(access, str(builtin.sqid))
+    if restricted:
+        return [native]
+
+    selected: dict[Any, set[str]] = defaultdict(set)
+    external = agent.mcp_tools.system_context(reason="agents.runtime.tool_catalogue").filter(enabled=True).exclude(
+        server_id=builtin.pk,
+    ).exclude(pk__in=session.disabled_tool_ids())
+    for server_id, name in external.values_list("server_id", "name"):
+        selected[server_id].add(name)
 
     toolsets: list[Any] = [native]
-    for server in agent.mcp_servers.select_related("credential").order_by("name"):
+    for server in agent.mcp_servers.system_context(reason="agents.runtime.server_catalogue").select_related(
+        "credential",
+    ).order_by("name"):
         if server.builtin == BUILTIN_MCP_ANGEE:
             continue
-        tools = selected.get(server.pk, {})
-        if not tools:
+        names = selected.get(server.pk)
+        if not names:
             continue
         transport = _transport_for(server, agent)
-        toolset: Any = MCPToolset(transport, id=str(server.sqid))
-        toolset = FilteredToolset(toolset, filter_func=_tool_filter(frozenset(tools)))
-        toolset = ToolGrantToolset(toolset, access, str(server.sqid))
-        approvals = frozenset(name for name, required in tools.items() if required)
-        if approvals:
-            toolset = ApprovalRequiredToolset(
-                toolset,
-                approval_required_func=_approval_filter(approvals),
-            )
-        toolsets.append(toolset)
+        toolset: AbstractToolset[Any] = MCPToolset(transport, id=str(server.sqid)).defer_loading()
+        filtered = FilteredToolset(toolset, filter_func=_tool_filter(frozenset(names)))
+        toolsets.append(ToolGrantToolset(filtered, access, str(server.sqid)))
     return toolsets
-
-
-def _builtin_server_sqid() -> str:
-    """Return the public key of the one built-in MCP server row."""
-
-    return str(apps.get_model("agents", "MCPServer").objects.builtin().sqid)
-
-
-def _accessible_tool_grant_ids(agent: SubjectRef) -> frozenset[str]:
-    """Return accessible ids from the canonical MCP tool catalogue."""
-
-    return frozenset(
-        backend().accessible(
-            subject=agent,
-            action="use",
-            resource_type=TOOL_GRANT_RESOURCE_TYPE,
-        )
-    )
-
-
-def _tool_access_allowed(agent: SubjectRef, server_sqid: str, tool_name: str) -> bool:
-    """Return the fresh per-call ``use`` decision for one canonical grant ref."""
-
-    return (
-        backend()
-        .check_access(
-            subject=agent,
-            action="use",
-            resource=tool_grant_ref(server_sqid, tool_name),
-        )
-        .allowed
-    )
 
 
 def _tool_result_value(result: ToolResult) -> Any:
@@ -348,12 +317,3 @@ def _tool_filter(names: frozenset[str]) -> Callable[[Any, Any], bool]:
         return bool(definition.name in names)
 
     return includes
-
-
-def _approval_filter(names: frozenset[str]) -> Callable[[Any, Any, Any], bool]:
-    """Return a typed approval predicate for selected tool names."""
-
-    def requires_approval(_context: Any, definition: Any, _args: Any) -> bool:
-        return bool(definition.name in names)
-
-    return requires_approval

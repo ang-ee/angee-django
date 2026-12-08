@@ -1,17 +1,29 @@
-// The checklist type's results and the evidence it records, as a consumer declares them.
 // @rebac_package: checklistdemo
-// @rebac_schema_revision: 2
-
-definition checklists/result {
-    relation inspection: checklistdemo/inspection // rebac:field=record
-    relation notice: checklistdemo/notice // rebac:field=record
-
-    permission target_read  = inspection->read + notice->read
-    permission target_write = inspection->write + notice->write
-}
+// @rebac_schema_revision: 7
+use typechecking
 
 definition checklists/evidence {
-    relation report: checklistdemo/report // rebac:field=record
+    relation parent__checklistdemo_inspection: checklistdemo/inspection // rebac:field=parent
+    relation parent__checklistdemo_notice: checklistdemo/notice // rebac:field=parent
+    relation parent__checklistdemo_shipment: checklistdemo/shipment // rebac:field=parent
 
-    permission record_read = report->read
+    permission comment = ((parent__checklistdemo_inspection->comment + parent__checklistdemo_notice->comment) + parent__checklistdemo_shipment->comment)
+    permission create = ((parent__checklistdemo_inspection->write + parent__checklistdemo_notice->write) + parent__checklistdemo_shipment->write)
+    permission delete = ((parent__checklistdemo_inspection->manage + parent__checklistdemo_notice->manage) + parent__checklistdemo_shipment->manage)
+    permission manage = ((parent__checklistdemo_inspection->manage + parent__checklistdemo_notice->manage) + parent__checklistdemo_shipment->manage)
+    permission read = ((parent__checklistdemo_inspection->read + parent__checklistdemo_notice->read) + parent__checklistdemo_shipment->read)
+    permission write = ((parent__checklistdemo_inspection->write + parent__checklistdemo_notice->write) + parent__checklistdemo_shipment->write)
+}
+
+definition checklists/result {
+    relation parent__checklistdemo_inspection: checklistdemo/inspection // rebac:field=parent
+    relation parent__checklistdemo_notice: checklistdemo/notice // rebac:field=parent
+    relation parent__checklistdemo_shipment: checklistdemo/shipment // rebac:field=parent
+
+    permission comment = ((parent__checklistdemo_inspection->comment + parent__checklistdemo_notice->comment) + parent__checklistdemo_shipment->comment)
+    permission create = ((parent__checklistdemo_inspection->write + parent__checklistdemo_notice->write) + parent__checklistdemo_shipment->write)
+    permission delete = ((parent__checklistdemo_inspection->manage + parent__checklistdemo_notice->manage) + parent__checklistdemo_shipment->manage)
+    permission manage = ((parent__checklistdemo_inspection->manage + parent__checklistdemo_notice->manage) + parent__checklistdemo_shipment->manage)
+    permission read = ((parent__checklistdemo_inspection->read + parent__checklistdemo_notice->read) + parent__checklistdemo_shipment->read)
+    permission write = ((parent__checklistdemo_inspection->write + parent__checklistdemo_notice->write) + parent__checklistdemo_shipment->write)
 }

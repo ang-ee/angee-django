@@ -48,13 +48,17 @@ remains a native execution record of the asking step's `created` operation,
 accessible through `ctx.decision(id)` in that run. Reading another run's question
 as evidence does not make it this run's question. An open question cannot be
 replaced. The built-in `ask_decision` resolves the symbolic `subject` key in
-configured actions to the run's subject public identity. Answering enqueues
-`workflows.wake_decisions` on commit; the worker wakes the waiting step, and the
-tick recovers a failed or skipped wake.
+configured actions to the run's subject public identity. When a scheduler is
+selected, it delivers the decision wake after the answer commits. The executor
+makes waiting steps ready and recovers failed or skipped wakes during its sweep.
 
 [`apply_proposals`](decision_steps.py) is the shared application path: as the run actor
 it sets fields through normal validated model saves, resolves relation sets through
 public identities, and invokes methods the model declares through `DecisionTargetMixin.decision_methods`.
+Before it writes anything it asks a called method's declared guard (`decision_guards`) as that actor.
+On a record that keeps [statements](../provenance/README.md), the fields a chosen
+action sets are the applying person's statement, whether or not a value changed,
+and cite the decision; an applying actor who is no person states nothing.
 It returns the sole selected outcome, or `done` for several distinct outcomes.
 Application and continuation share the worker's body transaction;
 failure rolls back record actions and retains final answers for operator retry.
@@ -71,7 +75,8 @@ actor and creates no grants. An unavailable answerer fails application.
 
 The default continuation emits the decision public identity and chosen keys.
 `ctx.decision(id)` loads a retained decision from this run with normal read scope.
-Run operators inherit decision read through the step link, without answer grants.
+A step link grants no decision access. Participants and explicit decision grants
+own decision reads and answers.
 Pruning releases the step link and retains the question and verdict.
 
 `ctx.record(record, operation="read", label="")` stages one `StepRecord` for a
@@ -125,6 +130,23 @@ optional `fields` select saves through the same
 locks and tests its actor-readable predicate, calls `ctx.watch(record)`, then
 returns `ctx.wait(until=deadline, state=...)`.
 
+A reader meets a run in words, and the engine owns them. A step row's name is
+`StepRun.label`: what its step calls it from its input (`Step.row_label`, which a
+step run once per map item implements, so each item reads as what it is), else its
+node's label, and never its key. A step whose row should say what it did, a count
+of what it was handed say, implements `row_label` too. On the run's Progress a
+mapping step whose items are listed is no row of its own: its items stand in its
+place, and it keeps a row only while it has none yet or holds something itself
+(an error, a note, a record). A run's one line is `run_summary` in
+[`timeline.py`](timeline.py), served as `summary`: its outcome, why it failed, or
+how far a mapped step is and what it waits on, naming the people asked when the
+reader may see the question. On a record's timeline a finished run folds under
+the newest run of its workflow on the same subject about that record, so a
+workflow that runs again per revision shows its current run and a count of
+earlier ones, and one that reads two sources of the record (a mail's text and its
+attachment) shows a line for each; a run still open keeps its own line. The run type's `permissions` carries `write`, the gate for
+raw input, output, attempts and traces on a client.
+
 `record_timeline(records: [{model, id}])` is the single authorized GraphQL read.
 It returns per-record graphs, open readable decisions and all-open attention
 counts, plus a deduplicated selection count. Run graph plans classify done,
@@ -138,16 +160,13 @@ record a run only read, including one its input names, stops nothing.
 `stopped_at` closes an error hold and its future plan while preserving the
 run's terminal failure audit; its steps cannot be retried after stopping.
 
-The [`permission schema`](permissions.zed) lets starters discover and read the
-workflows they may start, without editing them. Run readers see the pinned topology
-and actor-readable execution summaries without requiring workflow or version read access.
-Run actors can cancel and
-reprocess their own runs, from the start or from a step. Monitoring other runs and reading unpublished drafts
-requires workflow monitoring access, including read-only Studio inspection. Draft edits and
-publication require workflow write access. Execution rows and record links are engine-owned;
-the console exposes execution reads, monitor-readable draft authoring metadata,
-and writer-only save and publish operations, alongside explicit operator actions through the
-shared GraphQL resource and action owners.
+The [`permission schema`](permissions.zed) admits starts at workflow `comment`.
+Runs, versions and execution rows inherit their workflow's read and write
+permissions. Cancel, retry and reprocess require workflow `write`; starting a
+run grants no additional authority. Unpublished drafts, draft revisions and
+layout also require `write`. Execution rows and record links remain system
+written even when their workflow grants an actor `write`; the console dispatches
+operations through the engine's authorized action owners.
 
 Record verbs include **Run workflow**, which offers published, startable workflows
 for the record's model or canonical MTI ancestor, collects required definition
@@ -155,18 +174,29 @@ inputs, and calls `start_workflow_run` with a client-generated UUID request key.
 The workflow resource's `subject_model`, `can_start` and `is_published` filters
 own discovery; run admission owns authorization, validation and replay.
 
-[`Runner`](runner.py) owns the tick, dispatch and failure classification. The run
-row owns its state: [`WorkflowRun`](models.py) settles, plans and writes its status
+[`WorkflowGraph`](graph.py) owns deterministic graph policy. [`Definition`](definition.py)
+adds registered step contracts, publication validation and reader projections.
+[`WorkflowExecutor`](execution.py) invokes bodies under the declared transaction
+mode, classifies failures and coordinates lifecycle recovery. The run row owns
+its state: [`WorkflowRun`](models.py) settles, plans and writes its status
 in `advance`, and its verbs `admit_subject`, `reopen`, `interrupt` and
 `cancel_owned_work` admit, retry, settle after a restart and cancel a locked run. The
 run and step managers and querysets in [`managers.py`](managers.py) own the run lock
 (`lock_run`, `lock_owned_runs`), admission, row-set transitions and retention, and act on a locked run only
 through those verbs. A database step holds its run lock for its
 whole transaction. The domain writes, fenced result and successor planning
-commit together. After commit, every ready row of an active run is sent to the job
-queue, including parallel branches whose earlier message encountered a busy run.
+commit together. The outermost run lock publishes only new or changed READY stamps
+after commit. A worker delivery that encounters a busy run hands its copy back
+under a bounded step-row lock and rechecks once. A workflow lock scope can send
+the returned stamp at commit. When the holder is a transport-only sweep, a
+later age sweep can recover that stamp.
 Run admission stores its origin and exactly one protected cause in the same
 insert: a parent step, a prior run, or a trigger event. Manual runs have no cause.
+A run's generic `subject` reference names the canonical row, which for a model
+that extends another model's table is the parent. `run.declared_subject()`
+returns the record as the workflow's declared `subject_model`, read as the
+system, for a caller that acts on it from outside a step; a step reads it as
+its own actor through `ctx.subject`.
 A subject model may implement [`RunSubject`](subjects.py) to own admission and
 settlement of root runs about its records. The engine locks the run, then the
 declared subject through its existing `PersistenceMixin.lock_subject()` owner.
@@ -219,27 +249,32 @@ label only while the reader retains access to that target.
 Retention prunes a cited run only after its continuations and reprocesses are
 pruned. An admitted record event survives pruning of its run, and retained events
 protect their trigger; the purge preview blocks deleting that trigger.
-IO bodies run after their claim commits, without a transaction. Their result is
-fenced by the attempt counter and deadline. IO timeouts leave a settlement window
-below the worker's soft and hard limits; [`Step`](steps.py) owns those bounds.
-Heartbeats retain that reserve against the current attempt's absolute lifetime.
-The shared-worker tick wakes due waits, reaps
-expired claims and redispatches undelivered ready rows. A ready row whose copy is
-older than the 60 s recovery interval gets a replacement, which consumes one of
-`ANGEE_WORKFLOW_MAX_DISPATCHES`; exhaustion parks the step for an operator. Every
-copy keeps its queue position: Celery expiry is the stored database dispatch time
-plus the whole allowance and one more recovery interval, so a saturated queue
-still runs the step from its oldest copy and the claim fences the rest. Expiry
-only sweeps copies a parked or settled step no longer needs; deferred publication
-never extends it. The worker compares that database-clock instant with its own
-clock: workers are assumed to run at most 45 s ahead of the database (one
-recovery interval less the 15 s tick). Larger skew shortens every copy's life by
-the excess. Message expiry is separate from a claimed attempt's execution deadline.
+A step that fails for good keeps its reader-facing error on its row. When
+the failure was one the step may retry (a `Retryable`, a timeout, a lock it
+could not take, a deadlock) and its attempts ran out, the row also says so
+(`StepRun.failed_transiently`), and a map hands that on to its consumer as
+`MapItem.transient`: the same work run again later may succeed, where any
+other failure says something about the work.
+
+IO bodies run outside a transaction after their claim commits. The attempt
+number and deadline fence the result, and heartbeats honor the absolute IO
+budget selected for that attempt. Publication and claims check the step's
+declared IO timeout against the scheduler's budget.
+
+`ANGEE_WORKFLOW_SCHEDULER` selects a [scheduler](scheduling.py) for the
+deployment. Workflow core can be installed and composed on its own. To execute
+work, either author a dotted scheduler class in host settings or enable the
+[optional Celery addon](../workflows_celery/README.md) to supply the default.
+The executor's recovery wakes due waits, reaps expired claims, admits and
+drains trigger occurrences, and prunes retained runs and occurrences.
+
+The first valid claim of a READY row wins. Duplicate deliveries create no
+attempt and consume no body retries. A canceled transaction discards pending
+deliveries. Cancellation requested for delivery after commit is best effort.
 An uncertain external
 effect requires operator acknowledgement unless the step declares
 `effect_idempotent`. A recorded effect takes precedence over `Retryable`;
 retries and time waits retain every attempt's effect marker for the current page.
-Dispatch exhaustion waits for operator recovery, preserving the body's checkpoint.
 Context operations stage readable record links until a successful
 settlement; failed and superseded attempts retain no staged record links.
 The first claim stores a random idempotency token. Each page uses
@@ -251,7 +286,7 @@ already-running IO siblings may record their results without planning.
 Retry refuses while other unrouted failures remain and names those nodes.
 Cancel also cancels open rows of a terminal run while preserving that run's
 terminal status, outcome, output and error.
-Delivery is at least once; step implementations must tolerate repeated execution.
+Delivery may repeat. Step implementations must tolerate repeated body attempts under the declared retry and effect policies.
 
 `WorkflowRun.objects.reprocess(run, from_node=key)` starts the replacement at a node
 instead of the entry, on the retained run's version, as
@@ -294,7 +329,48 @@ the trigger's rule (`Trigger.rule_fields`) keeps its state: enabled or disabled,
 reason, its grant, its schedule cursor and its pending occurrences. A rule change
 disables it, with its reason.
 
-**Named gap: a draft staff hold across a release.** A changed workflow row installs
-its declared `draft` over any draft staff saved, whatever `publish` says: `publish:
-false` only leaves the served version as it was. No owner keeps staff's draft across a
-release.
+**An operator's step configuration survives a re-applied declaration.** A declaration
+leaves a deployment's own choices out of a step's `config`: which model reads, which
+agent answers. An operator sets them in the editor, and they are that deployment's
+state, as a trigger's activation is. `install_definition` remembers the draft a
+declaration installed last (`Workflow.declared_draft`) and merges three ways when a
+changed row is installed
+([`keep_operator_config`](definition.py)):
+
+- A configuration key whose stored value differs from what the declaration last set,
+  or that the operator removed, is the operator's. It is kept on a step the new
+  declaration still has under the same key with the same step, map bodies included.
+- The declaration wins a key only where it now gives it another value than it gave
+  before. A key the declaration stops setting goes.
+- A step that is gone, or is now another, loses what the operator set on it. So does
+  a kept value the document no longer validates with: the declaration is then
+  installed as written.
+- Whatever was replaced is logged and kept as `Workflow.declaration_notice`, by step
+  label, key and reason, until a draft is next saved.
+- A workflow installed before the declaration was remembered has none to compare
+  with. Its stored keys the declaration does not set are kept once, and from then on
+  the declaration is remembered.
+
+**Named gap: staff's changes to the graph across a release.** Only configuration is
+kept. A changed workflow row installs its declared nodes, routes, labels and bindings
+over any staff saved, whatever `publish` says: `publish: false` only leaves the served
+version as it was. A node staff added to a declared workflow goes with the next
+changed row, and nothing reports it.
+
+## Scoped publication holds
+
+A trusted operator can use `Workflow.objects.acquire_publication_hold` with a map
+of workflow primary keys to their exact published version primary keys, a UUID
+token and an explicit workflow writer. The owner locks the selected rows in
+primary-key order and rejects stale publications and competing tokens before it
+writes anything. Reacquiring the same selection and token is safe after an
+operator interruption. Use `verify_publication_hold` before admitting held
+work, and `release_publication_hold` with the same selection and token once all
+work is reconciled. Holds have no expiry and do not themselves halt workflows.
+
+Draft edits, an unchanged publish and publication of unrelated workflows can
+continue. A changed publication, held workflow identity edit or history restore
+to another version is refused atomically. Keep the token in the operator's
+private checkpoint. It is absent from authored resources and history snapshots.
+A hold preserves the live publication. Reconcile previously retained runs and
+model/deployment inputs separately.

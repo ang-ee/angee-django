@@ -27,4 +27,6 @@ def session(db: None, capture_tasks: list[Any]) -> Iterator[AgentSession]:
             runtime_status=RuntimeStatus.RUNNING,
         )
     with actor_context(owner):
-        yield AgentSession.objects.start(agent, user=owner, context={"label": "Session context"})
+        yield AgentSession.objects.start(
+            agent, user=owner, context={"kind": "record", "type": "agents/agent", "sqid": str(agent.sqid)},
+        )

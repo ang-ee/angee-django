@@ -59,7 +59,7 @@ AFTER_WORK = DueRule(
 
 def _user(name: str) -> Any:
     with system_context(reason="tests.projects.due_rules.user"):
-        return User.objects.create_user(username=name, email=f"{name}@example.test")
+        return User.objects.create_user(username=name, email=f"{name}@example.test", audience="member")
 
 
 def _grant(resource: Any, relation: str, user: Any) -> None:
@@ -266,7 +266,7 @@ def test_a_rule_over_counters_is_refused_and_one_failing_row_never_blocks_the_an
 def test_set_due_anchor_refuses_built_in_names_templates_and_readers() -> None:
     owner, reader = _user("anchor-owner"), _user("anchor-reader")
     project = _project(owner)
-    _grant(project, "reader", reader)
+    _grant(project, "viewer", reader)
     with actor_context(owner):
         for name in ("created", "set", "", "x" * 65):
             with pytest.raises(ValidationError):

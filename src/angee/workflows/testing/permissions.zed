@@ -1,10 +1,12 @@
-// Permissions for the optional workflow test subject.
+use typechecking
 
 definition workflows_testing/subject {
     relation admin: angee/role // rebac:const=admin
 
+    permission comment = read
     permission create = admin->member
+    permission delete = admin->member
+    permission manage = write
     permission read = admin->member
     permission write = admin->member
-    permission delete = admin->member
 }

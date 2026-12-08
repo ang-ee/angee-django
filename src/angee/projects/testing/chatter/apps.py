@@ -1,10 +1,10 @@
-"""Django identity for the record-task authorization fixture."""
+"""Django identity for the record-activity authorization fixture."""
 
 from django.apps import AppConfig
 
 
-class ChatterTaskConfig(AppConfig):
-    """Contribute chatter record access to project tasks."""
+class ChatterActivityConfig(AppConfig):
+    """Contribute chatter record access to project activities."""
 
     name = "angee.projects.testing.chatter"
     label = "projects_test_chatter"

@@ -2,7 +2,7 @@
 
 import pytest
 from django.apps import apps
-from rebac import RelationshipTuple, to_object_ref, to_subject_ref, write_relationships
+from rebac import RelationshipTuple, system_context, to_object_ref, to_subject_ref, write_relationships
 
 from angee.decisions.contracts import DecisionProposal, DecisionRequest
 from angee.graphql.testing.documents import execute_schema, result_data
@@ -23,7 +23,7 @@ def linked_decision(execution, register_step):
 
     admin, _sent = execution
     owner, operator, stranger, assignee = (
-        create_user(name) for name in ("run-owner", "run-operator", "other-starter", "seat-assignee")
+        create_user(name, audience="member") for name in ("run-owner", "run-operator", "other-starter", "seat-assignee")
     )
 
     reference = vault_for(owner)
@@ -62,9 +62,10 @@ def linked_decision(execution, register_step):
         actor=admin,
     )
     for person in (owner, stranger):
-        workflow.with_actor(admin).grant_record_access("starter", person)
+        workflow.with_actor(admin).grant_record_access("commenter", person)
     run = start_run(workflow, actor=owner)
-    run.with_actor(owner).grant_record_access("operator", operator)
+    with system_context(reason="fixtures.load"):
+        run.version.workflow.system_grant_record_access("editor", operator)
     run_until(run)
     step = StepRun.system_queryset().get(run=run)
     assert (step.status, step.waiting_kind) == ("waiting", "decision")
@@ -72,20 +73,20 @@ def linked_decision(execution, register_step):
     return workflow, run, step, decision, owner, operator, stranger, assignee
 
 
-def test_participants_and_step_operators_read_the_decision(schema, linked_decision):
-    workflow, run, step, decision, owner, operator, stranger, assignee = linked_decision
+def test_step_operators_do_not_gain_decision_read(schema, linked_decision):
+    _, _, step, decision, owner, operator, stranger, assignee = linked_decision
     query = "{ steprun { id decision { id is_open permissions } } decisions { id } }"
-    for viewer in (owner, operator):
-        data = result_data(execute_schema(schema, query, user=viewer))
-        assert data["steprun"][0]["decision"]["id"] == decision.sqid
-        assert data["steprun"][0]["decision"]["is_open"]
-        assert "act" not in data["steprun"][0]["decision"]["permissions"]
-        assert data["decisions"] == [{"id": decision.sqid}]
-    assert result_data(execute_schema(schema, query, user=stranger)) == {"steprun": [], "decisions": []}
-    run.with_actor(owner).grant_record_access("reader", stranger)
-    assert result_data(execute_schema(schema, query, user=stranger)) == {
-        "steprun": [{"id": step.sqid, "decision": None}], "decisions": [],
-    }
+    data = result_data(execute_schema(schema, query, user=owner))
+    assert data["steprun"][0]["decision"]["id"] == decision.sqid
+    assert data["steprun"][0]["decision"]["is_open"]
+    assert "write" in data["steprun"][0]["decision"]["permissions"]
+    assert data["decisions"] == [{"id": decision.sqid}]
+    for viewer in (operator, stranger):
+        assert result_data(execute_schema(schema, query, user=viewer)) == {
+            "steprun": [{"id": step.sqid, "decision": {
+                "id": decision.sqid, "is_open": None, "permissions": None,
+            }}], "decisions": [],
+        }
     data = result_data(execute_schema(schema, query, user=assignee))
     assert data["steprun"] == [] and data["decisions"] == [{"id": decision.sqid}]
 
@@ -110,14 +111,15 @@ def test_decision_waiting_runs_compose_node_labels_and_nested_run_selection(sche
     query = """query DecisionSteps($decision: String!) {
       steprun(where: {decision: {_eq: $decision}}, order_by: [{rank: asc}, {map_index: asc}]) {
     """ + " ".join(fields) + "} }"
-    run.with_actor(owner).grant_record_access("reader", assignee)
+    with system_context(reason="fixtures.load"):
+        run.version.workflow.system_grant_record_access('viewer', assignee)
     for viewer in (owner, assignee):
         data = result_data(execute_schema(schema, query, {"decision": decision.sqid}, user=viewer))
         assert data["steprun"] == [{
             "id": step.sqid, "node_label": step.node_label, "map_index": step.map_index,
             "is_mapped": False, "status": "WAITING",
             "run": {"id": run.sqid, "display_name": str(run), "version": (
-                {"workflow": {"display_name": workflow.name}} if viewer == owner else None
+                {"workflow": {"display_name": workflow.name}}
             )},
         }]
     assert result_data(execute_schema(schema, query, {"decision": decision.sqid}, user=stranger)) == {"steprun": []}
@@ -164,6 +166,12 @@ def test_record_timeline_reads_the_asking_run_and_its_question(schema, linked_de
     entry = data["record_timeline"]["records"][0]
     assert data["record_timeline"]["open_decision_count"] == 1
     assert entry["runs"][0]["id"] == run.sqid
+    # A run's workflow name is the run's own fact, read with the run, as its name carries it.
+    named = """query($records: [TimelineRecordInput!]!) {
+      record_timeline(records: $records) { records { runs { id display_name workflow_name } } }
+    }"""
+    [listed] = result_data(execute_schema(schema, named, inputs, user=owner))["record_timeline"]["records"][0]["runs"]
+    assert listed["workflow_name"] == run.workflow_name and listed["display_name"].startswith(run.workflow_name)
     node = graph_nodes(entry["runs"][0])[0]
     assert node["plan"] == "current"
     assert node["step_run"]["hold"] == "decision"

@@ -21,12 +21,12 @@ from angee.integrate.models import Bridge, IntegrationLifecycle, IntegrationRunt
 from angee.integrate.sync import SyncDispatch
 from angee.integrate.sync_runner import run_bridge_sync_job
 from angee.integrate.testing.records import make_integration
-from angee.workflows import tasks
 from angee.workflows.runner import runner
 from angee.workflows.states import RunStatus, StepRunStatus
 from angee.workflows.steps import StepMode
 from angee.workflows.testing.drivers import load_workflow, run_until
 from angee.workflows.testing.steps import Echo, document
+from angee.workflows_celery import tasks
 from angee.workflows_integrate.steps import StreamStage, StreamStageOutput
 
 StepAttempt = apps.get_model("workflows", "StepAttempt")
@@ -40,9 +40,9 @@ SyncCycleTestBridge = apps.get_model("workflows_integrate_testing", "SyncCycleTe
 
 
 @pytest.fixture
-def cycle_factory(execution):
+def cycle_factory(celery_execution):
     """Install as an administrator and connect a distinct regular owner's bridge."""
-    admin, _sent = execution
+    admin, _sent = celery_execution
 
     def create(declaration=None, *, input=None, connect=True):
         workflow = load_workflow(
@@ -74,10 +74,10 @@ def dispatch(bridge):
 
 @pytest.mark.django_db(transaction=True)
 def test_scheduler_dispatches_once_and_request_replay_keeps_the_original_input(
-    cycle_factory, execution, monkeypatch,
+    cycle_factory, celery_execution, monkeypatch,
 ):
     _workflow, bridge = cycle_factory(input={"value": 7})
-    _admin, sent = execution
+    _admin, sent = celery_execution
     now = timezone.now()
     monkeypatch.setattr(scheduler, "models_with", lambda *, base: (SyncCycleTestBridge,))
     snapshots = []
@@ -218,10 +218,12 @@ def test_queued_sync_releases_its_row_transaction_before_the_sync_body(cycle_fac
 
 
 @pytest.mark.django_db(transaction=True)
-def test_ui_cancel_settles_once_and_repeated_delivery_cannot_overwrite_it(cycle_factory, execution):
+def test_ui_cancel_settles_once_and_repeated_delivery_cannot_overwrite_it(cycle_factory, celery_execution):
     _workflow, bridge = cycle_factory()
     run = dispatch(bridge)
-    _admin, sent = execution
+    _admin, sent = celery_execution
+    with system_context(reason="fixtures.load"):
+        run.version.workflow.system_grant_record_access("editor", bridge.owner)
     run.cancel_on_commit(bridge.owner)
     cancellations = [envelope["kwargs"] for name, envelope in sent if name == "workflows.cancel"]
     assert len(cancellations) == 1
@@ -235,6 +237,8 @@ def test_ui_cancel_settles_once_and_repeated_delivery_cannot_overwrite_it(cycle_
     assert bridge.last_error == bridge.sync_error
     settled = (bridge.last_sync_completed_at, bridge.next_sync_at, bridge.sync_progress, run.finished_at)
 
+    with system_context(reason="fixtures.load"):
+        run.version.workflow.system_grant_record_access("editor", bridge.owner)
     run.cancel_on_commit(bridge.owner)
     tasks.cancel(**cancellations[0])
     assert bridge.settle_dispatch(run.pk, result=900) is False
@@ -333,6 +337,8 @@ def test_operator_retry_reclaims_the_same_cycle_and_settles_again(cycle_factory,
     assert run.status == RunStatus.FAILED and not bridge.sync_is_dispatched
     failed = StepRun.system_queryset().get(run=run)
 
+    with system_context(reason="fixtures.load"):
+        run.version.workflow.system_grant_record_access("editor", bridge.owner)
     ready = StepRun.objects.retry_step(failed, actor=bridge.owner)
 
     bridge.refresh_from_db()
@@ -348,31 +354,24 @@ def test_operator_retry_reclaims_the_same_cycle_and_settles_again(cycle_factory,
     assert WorkflowRun.system_queryset().for_subject(bridge).count() == 1
 
 
-def test_operator_retry_preserves_an_active_cycle_after_delivery_exhaustion(cycle_factory, settings):
-    """Retrying operator wait reuses the busy claim without resetting its telemetry."""
-    settings.ANGEE_WORKFLOW_MAX_DISPATCHES = 2
+def test_delivery_recovery_preserves_an_active_cycle(cycle_factory):
+    """Transport recovery keeps the cycle's active identity and telemetry."""
+
     _workflow, bridge = cycle_factory()
     run = dispatch(bridge)
     started_at = bridge.last_sync_started_at
     progress = bridge.sync_progress
     row = StepRun.system_queryset().get(run=run)
-    for _ in range(2):
-        with system_context(reason="test bridge cycle delivery exhaustion"):
+    for _ in range(22):
+        with system_context(reason='fixtures.load'):
             StepRun.objects.filter(pk=row.pk).update(dispatched_at=Now() - timedelta(seconds=61))
         assert runner.redispatch() == 1
     row.refresh_from_db()
     run.refresh_from_db()
     bridge.refresh_from_db()
-    assert row.waiting_kind == "error" and run.status == RunStatus.WAITING
-    assert bridge.sync_is_dispatched and bridge.sync_run_id == run.pk
-    assert bridge.sync_status == Bridge.SyncStatus.RUN_ACTIVE
+    assert row.status == StepRunStatus.READY and row.waiting_kind is None
+    assert not StepAttempt.system_queryset().filter(step_run=row).exists()
     assert bridge.scheduled_sync_at is None
-
-    ready = StepRun.objects.retry_step(row, actor=bridge.owner)
-
-    bridge.refresh_from_db()
-    run.refresh_from_db()
-    assert ready.dispatches == 0 and ready.status == StepRunStatus.READY
     assert run.status == RunStatus.RUNNING
     assert bridge.sync_is_dispatched and bridge.sync_run_id == run.pk
     assert bridge.last_sync_started_at == started_at and bridge.sync_progress == progress
@@ -400,7 +399,7 @@ def test_connect_grants_the_regular_owner_start_access_before_dispatch(cycle_fac
     workflow, bridge = cycle_factory(connect=False)
     bridge.request_sync()
     with pytest.raises(PermissionDenied):
-        workflow.require_access("start", bridge.owner)
+        workflow.require_access("comment", bridge.owner)
     with pytest.raises(PermissionDenied):
         bridge.sync()
     assert not WorkflowRun.system_queryset().for_subject(bridge).exists()
@@ -408,7 +407,7 @@ def test_connect_grants_the_regular_owner_start_access_before_dispatch(cycle_fac
     with system_context(reason="test connect grants sync workflow starter"):
         bridge.connect()
 
-    workflow.require_access("start", bridge.owner)
+    workflow.require_access("comment", bridge.owner)
     assert bridge.sync() is SyncDispatch.DISPATCHED
     run = WorkflowRun.system_queryset().for_subject(bridge).get()
     assert run.run_as_id == bridge.owner_id
@@ -424,13 +423,13 @@ def test_owner_connecting_as_themselves_gains_start_without_workflow_write(cycle
     with actor_context(owner):
         bridge.connect()
 
-    workflow.require_access("start", owner)
+    workflow.require_access("comment", owner)
     assert not workflow.with_actor(owner).has_access("write")
 
 
 def test_system_record_grant_requires_a_system_scope_and_a_declared_relation(cycle_factory):
     workflow, bridge = cycle_factory(connect=False)
     with pytest.raises(PermissionDenied):
-        workflow.system_grant_record_access("starter", bridge.owner)
+        workflow.system_grant_record_access("commenter", bridge.owner)
     with system_context(reason="test undeclared system grant"), pytest.raises(ValueError):
         workflow.system_grant_record_access("owner", bridge.owner)

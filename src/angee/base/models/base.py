@@ -15,12 +15,11 @@ from rebac import (
     RebacMixin,
     RelationshipTuple,
     SubjectRef,
-    delete_relationship,
     system_context,
     to_object_ref,
-    write_relationships,
 )
-from rebac.actors import is_sudo, to_subject_ref
+from rebac.actors import current_sudo_reason, is_sudo, to_subject_ref
+from rebac.display import is_display_row
 from rebac.errors import NoActorResolvedError, PermissionDenied
 from rebac.field_visibility import redacted_fields
 from rebac.managers import RebacManager
@@ -28,6 +27,7 @@ from rebac.models import active_relationship_model
 from rebac.resources import model_resource_type, resource_id_attr
 
 from angee.base.fields.ordering import FractionalRankField
+from angee.base.grants import write_grants
 from angee.base.managers import AngeeManager, AngeeUnscopedManager
 from angee.base.models.identity import PublicIdentity, SqidMixin, public_id_of
 from angee.base.models.inputs import InputExtensionsMixin
@@ -46,15 +46,14 @@ from angee.base.permissions import (
     RecordGrant,
     declared_grants,
     declared_rebac_definition,
-    instance_actor,
 )
 from angee.base.querysets import row_lock_paths
-from angee.base.signals import record_access_revoked
+from angee.base.refs import RecordRef, render_reference
+from angee.base.signals import record_access_granted, record_access_revoked
 
 if TYPE_CHECKING:
     from rebac import ObjectRef
 
-    from angee.base.refs import RecordRef
 
 _ModelT = TypeVar("_ModelT", bound=models.Model)
 
@@ -363,37 +362,47 @@ class AngeeModel(
         except KeyError as error:
             raise ValueError(f"{cls._meta.label} does not declare grantable relation {relation!r}.") from error
 
-    def grant_record_access(self, relation: str, subject: models.Model | SubjectRef) -> None:
+    def grant_record_access(
+        self, relation: str, subject: models.Model | SubjectRef, *, origin: str = "base.record_access.grant",
+        mark: str | None = None,
+    ) -> None:
         """Idempotently grant ``subject`` one declared direct relation."""
 
         self.validate_record_access_target()
-        self._grant_declared_record_access(type(self).record_access_permission, relation, subject)
+        self._grant_declared_record_access(
+            type(self).record_access_permission, relation, subject, origin=origin, mark=mark,
+        )
 
     def _grant_declared_record_access(
         self,
         permission_for: Callable[[str], str],
         relation: str,
         subject: models.Model | SubjectRef,
+        *, origin: str = "base.record_access.grant",
+        mark: str | None = None,
     ) -> None:
         """Grant through one model class's own record-share declaration."""
 
         permission = permission_for(relation)
         self.require_access(permission)
-        self._write_declared_record_access(relation, subject)
+        self._write_declared_record_access(relation, subject, origin=origin, mark=mark)
 
     def system_grant_record_access(self, relation: str, subject: models.Model | SubjectRef) -> None:
         """Grant one declared direct relation for a framework flow its owner already authorized.
 
         Requires an explicit system scope. The ambient actor is not consulted, because the
         flow's own owner check (for example a bridge's ``write``) is the authorization;
-        the relation must still be declared and the subject valid for it.
+        the relation must still be declared and the subject valid for it. The
+        caller's system reason is the grant's audit origin.
         """
 
         if not is_sudo():
             raise PermissionDenied("A system record grant requires an explicit system scope.")
         self.validate_record_access_target()
         type(self).record_access_permission(relation)
-        self._write_declared_record_access(relation, subject)
+        self._write_declared_record_access(
+            relation, subject, origin=current_sudo_reason() or "base.record_access.system_grant",
+        )
 
     def lock_for_record_access(self) -> Self:
         """Lock and reload this grant target in its owning domain's lock order.
@@ -405,9 +414,13 @@ class AngeeModel(
 
         return type(self).system_queryset(lock=("self",)).get(pk=self.pk)
 
-    def _write_declared_record_access(self, relation: str, subject: models.Model | SubjectRef) -> None:
+    def _write_declared_record_access(
+        self, relation: str, subject: models.Model | SubjectRef, *, origin: str = "base.record_access.grant",
+        mark: str | None = None,
+    ) -> None:
         """Keep fresh subject admission and the native relationship write under owner locks."""
 
+        subject_ref = _relationship_subject(subject)
         with transaction.atomic():
             actor, elevated = self.effective_actor()
             target = self.lock_for_record_access()
@@ -418,33 +431,45 @@ class AngeeModel(
             else:
                 target.unsudo()
             target.validate_record_access_subject(relation, subject)
-            write_relationships(
-                [
+            write_grants(
+                origin=origin,
+                mark=mark,
+                grants=[
                     RelationshipTuple(
                         resource=to_object_ref(target),
                         relation=relation,
-                        subject=_relationship_subject(subject),
+                        subject=subject_ref,
                     )
-                ]
+                ],
+            )
+            record_access_granted.send(
+                sender=type(target),
+                instance=target,
+                origin=origin,
+                relation=relation,
+                subject=subject_ref,
             )
 
-    def revoke_record_access(self, relation: str, subject: models.Model | SubjectRef) -> None:
+    def revoke_record_access(
+        self, relation: str, subject: models.Model | SubjectRef, *, origin: str = "base.record_access.revoke",
+    ) -> None:
         """Idempotently revoke ``subject`` from one declared direct relation."""
 
         self.validate_record_access_target()
-        self._revoke_declared_record_access(type(self).record_access_permission, relation, subject)
+        self._revoke_declared_record_access(type(self).record_access_permission, relation, subject, origin=origin)
 
     def _revoke_declared_record_access(
         self,
         permission_for: Callable[[str], str],
         relation: str,
         subject: models.Model | SubjectRef,
+        *, origin: str = "base.record_access.revoke",
     ) -> None:
         """Revoke through one model class's own record-share declaration."""
 
         permission = permission_for(relation)
         self.require_access(permission)
-        self._delete_declared_record_access(relation, subject)
+        self._delete_declared_record_access(relation, subject, origin=origin)
 
     def system_revoke_record_access(self, relation: str, subject: models.Model | SubjectRef) -> None:
         """Revoke a declared relation inside a framework flow's admitted system scope."""
@@ -453,23 +478,29 @@ class AngeeModel(
             raise PermissionDenied("A system record revoke requires an explicit system scope.")
         self.validate_record_access_target()
         type(self).record_access_permission(relation)
-        self._delete_declared_record_access(relation, subject)
+        self._delete_declared_record_access(
+            relation, subject, origin=current_sudo_reason() or "base.record_access.system_revoke",
+        )
 
-    def _delete_declared_record_access(self, relation: str, subject: models.Model | SubjectRef) -> None:
+    def _delete_declared_record_access(
+        self, relation: str, subject: models.Model | SubjectRef, *, origin: str = "base.record_access.revoke",
+    ) -> None:
         """Delete the tuple and notify its lifecycle owners in the same transaction."""
 
         subject_ref = _relationship_subject(subject)
         with transaction.atomic():
-            delete_relationship(
-                RelationshipTuple(
+            write_grants(
+                origin=origin,
+                revocations=[RelationshipTuple(
                     resource=to_object_ref(self),
                     relation=relation,
                     subject=subject_ref,
-                )
+                )],
             )
             record_access_revoked.send(
                 sender=type(self),
                 instance=self,
+                origin=origin,
                 relation=relation,
                 subject=subject_ref,
             )
@@ -567,10 +598,11 @@ class AngeeModel(
         A concrete requester always clears instance sudo and scopes the check.
         """
 
-        actor = actor or instance_actor(self)
         if actor is None:
-            if self.is_sudo() or is_sudo():
-                return None
+            actor, unscoped = self.effective_actor(strict=True)
+            if unscoped:
+                return actor
+        if actor is None:
             raise PermissionDenied(f"Denied: {permission!r} requires an actor.")
         self.with_actor(actor)
         if not self.has_access(permission):
@@ -671,6 +703,9 @@ class AngeeDataModel(SqidMixin, AngeeModel):
 def record_display_label(record: models.Model) -> str:
     """Ask an Angee record for its label, preserving Django's string fallback."""
 
+    if is_display_row(record):
+        reference = RecordRef.from_instance(record)
+        return render_reference(reference.model_label, reference.public_id)
     return record.record_display_label if isinstance(record, AngeeModel) else str(record)
 
 

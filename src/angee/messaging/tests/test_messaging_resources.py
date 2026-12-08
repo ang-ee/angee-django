@@ -38,13 +38,13 @@ def _load(addon):
 
 
 CHATTER = {
-    USERS: "- _xref: author\n  username: chatter-author\n  email: chatter-author@example.com\n  password: \"!\"\n",
+    USERS: '- _xref: author\n  username: chatter-author\n  email: chatter-author@example.com\n  password: "!"\n',
     "020_messaging.threadedticket.yaml": "- _xref: ticket\n  title: Seeded ticket\n",
     "030_messaging.message.yaml": (
         "- _xref: question\n  record: chatter_seed.ticket\n  author: chatter_seed.author\n"
         "  body: Which day does it break?\n  idempotency_key: seed-question\n"
         "- _xref: reply\n  record: chatter_seed.ticket\n  author: chatter_seed.author\n"
-        "  body: Mondays, after the export.\n  parent: chatter_seed.question\n  edited: true\n"
+        "  body: Mondays, after the export.\n  reply_to: chatter_seed.question\n  edited: true\n"
         "- _xref: note\n  record: chatter_seed.ticket\n  author: chatter_seed.author\n"
         "  body: Called the requester.\n  kind: note\n"
     ),
@@ -66,7 +66,7 @@ def test_rows_post_comments_replies_and_notes_as_their_author(
         thread = ticket.message_thread(create=False)
         question = Resource.objects.get(xref="question").target_instance()
         assert isinstance(question, Message)
-        reply = Message.objects.get(parent=question)
+        reply = Message.objects.get(reply_to=question)
         note = Message.objects.get(thread=thread, subtype__key="note")
     assert {question.thread_id, reply.thread_id, note.thread_id} == {thread.pk}
     assert {question.created_by_id, reply.created_by_id, note.created_by_id} == {author.pk}
@@ -114,7 +114,7 @@ def test_the_record_owner_refuses_an_author_without_post_access(db: None, tmp_pa
         ),
     })
 
-    with pytest.raises(ResourceLoadError, match="requires 'post' access"):
+    with pytest.raises(ResourceLoadError, match="requires 'comment' access"):
         _load(addon)
 
     with system_context(reason="test.chatter_resources.refused"):

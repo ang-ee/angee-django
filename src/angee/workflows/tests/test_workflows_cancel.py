@@ -4,15 +4,13 @@ import pytest
 from django.apps import apps
 from django.core.exceptions import PermissionDenied
 from django.db import IntegrityError, connection, transaction
-from rebac import to_subject_ref
+from rebac import system_context, to_subject_ref
 
 from angee.iam.testing import create_user
-from angee.jobs.enqueue import celery_app
-from angee.workflows import tasks
 from angee.workflows.managers import WorkflowRunManager
 from angee.workflows.runner import runner
 from angee.workflows.signals import isolated_run_cleanup, run_stopping
-from angee.workflows.testing.drivers import load_workflow
+from angee.workflows.testing.drivers import load_workflow, replay_cancel
 from angee.workflows.testing.steps import Echo, document
 
 StepRun = apps.get_model("workflows", "StepRun")
@@ -33,7 +31,7 @@ def target(execution):
 
 def cancellations(sent):
     """Select task payloads without simulating the transport or transition owner."""
-    return [envelope["kwargs"] for name, envelope in sent if name == "workflows.cancel"]
+    return [ids for name, ids in sent if name == "cancel"]
 
 
 @pytest.mark.django_db(transaction=True)
@@ -56,8 +54,8 @@ def test_deferred_cancellation_cleans_up_once_when_the_task_transitions(target, 
             target.cancel_on_commit(actor)
             assert observed == [] and cancellations(sent) == []
         assert observed == []
-        tasks.cancel(**cancellations(sent)[0])
-        tasks.cancel(**cancellations(sent)[0])
+        replay_cancel(*cancellations(sent)[0])
+        replay_cancel(*cancellations(sent)[0])
         assert observed == [target.pk]
         target.refresh_from_db()
         assert target.status == "canceled"
@@ -126,15 +124,38 @@ def test_cancellation_waits_for_commit_and_duplicate_delivery_changes_nothing(ta
         assert cancellations(sent) == []
         target.refresh_from_db()
         assert target.status == "running"
-    assert cancellations(sent) == [{"run_id": target.pk, "actor": str(to_subject_ref(actor))}]
-    tasks.cancel(**cancellations(sent)[0])
+    assert cancellations(sent) == [(target.pk, str(to_subject_ref(actor)))]
+    replay_cancel(*cancellations(sent)[0])
     target.refresh_from_db()
     assert target.status == "canceled"
     assert StepRun.system_queryset().get(run=target).status == "canceled"
     finished_at = target.finished_at
-    tasks.cancel(**cancellations(sent)[0])
+    replay_cancel(*cancellations(sent)[0])
     target.refresh_from_db()
     assert target.finished_at == finished_at
+
+
+@pytest.mark.django_db(transaction=True)
+def test_system_cancellation_remains_deferred_without_lending_actor_write(target, execution):
+    _actor, sent = execution
+    with transaction.atomic(), system_context(reason="workflows.deleted_record"):
+        retained = WorkflowRun.objects.get(pk=target.pk)
+        retained.cancel_on_commit(None)
+        assert cancellations(sent) == []
+    assert cancellations(sent) == [(target.pk, None)]
+    target.refresh_from_db()
+    assert target.status == "running"
+    replay_cancel(*cancellations(sent)[0])
+    target.refresh_from_db()
+    assert target.status == "canceled"
+
+
+def test_actorless_cancellation_without_system_authority_is_denied(target, execution):
+    _actor, sent = execution
+    unbound = WorkflowRun(pk=target.pk)
+    with pytest.raises(PermissionDenied, match="requires an actor"):
+        unbound.cancel_on_commit(None)
+    assert cancellations(sent) == []
 
 
 def test_cleanup_receiver_keeps_native_sender_duplicate_and_disconnect_behavior(target):
@@ -203,41 +224,29 @@ def test_outer_rollback_discards_cancellation(target, execution):
 @pytest.mark.django_db(transaction=True)
 def test_cancellation_rechecks_the_original_requesters_permission(target, execution):
     actor, sent = execution
-    viewer = create_user("cancel-viewer")
-    target.with_actor(actor).grant_record_access("reader", viewer)
+    viewer = create_user("cancel-viewer", audience="member")
+    with system_context(reason="fixtures.load"):
+        target.version.workflow.system_grant_record_access('viewer', viewer)
     with pytest.raises(PermissionDenied):
         target.cancel_on_commit(viewer)
     assert cancellations(sent) == []
 
-    target.with_actor(actor).grant_record_access("operator", viewer)
+    with system_context(reason="fixtures.load"):
+
+        target.version.workflow.system_grant_record_access("editor", viewer)
     target.cancel_on_commit(viewer)
-    assert cancellations(sent)[0]["actor"] == str(to_subject_ref(viewer))
-    target.with_actor(actor).revoke_record_access("operator", viewer)
+    assert cancellations(sent)[0][1] == str(to_subject_ref(viewer))
+    with system_context(reason="fixtures.load"):
+        target.version.workflow.system_revoke_record_access("editor", viewer)
     with pytest.raises(PermissionDenied):
-        tasks.cancel(**cancellations(sent)[0])
+        replay_cancel(*cancellations(sent)[0])
     target.refresh_from_db()
     assert target.status == "running"
 
 
-@pytest.mark.django_db(transaction=True)
-def test_robust_delivery_failure_keeps_commit_and_later_callbacks(target, execution, monkeypatch, caplog):
-    actor, _sent = execution
-    observed = []
-
-    def unavailable(*args, **kwargs):
-        raise RuntimeError("Task transport unavailable")
-
-    monkeypatch.setattr(celery_app, "send_task", unavailable)
-    with transaction.atomic():
-        target.cancel_on_commit(actor)
-        transaction.on_commit(lambda: observed.append("committed"))
-    assert observed == ["committed"]
-    assert "Task transport unavailable" in caplog.text
-
-
 def test_missing_cancellation_target_is_an_idempotent_delivery(target, execution):
     actor, _sent = execution
-    tasks.cancel(run_id=target.pk + 1, actor=str(to_subject_ref(actor)))
+    replay_cancel(run_id=target.pk + 1, actor=str(to_subject_ref(actor)))
 
 
 def test_worker_cancellation_waits_beyond_the_request_lock_budget(target, execution, monkeypatch):
@@ -251,7 +260,7 @@ def test_worker_cancellation_waits_beyond_the_request_lock_budget(target, execut
         return cancel(self, run, **kwargs)
 
     monkeypatch.setattr(WorkflowRunManager, "cancel", observe)
-    tasks.cancel(run_id=target.pk, actor=str(to_subject_ref(actor)))
+    replay_cancel(run_id=target.pk, actor=str(to_subject_ref(actor)))
     assert timeouts == [None]
     target.refresh_from_db()
     assert target.status == "canceled"

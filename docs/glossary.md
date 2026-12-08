@@ -260,7 +260,14 @@ user eligible to enable the trigger may see it.
 
 **Agent** — an autonomous capability represented by an `agents.Agent` and its
 linked service-account user row. The agent acts as that ordinary `auth/user`
-subject, and its reach is exactly the grants assigned to the service user.
+subject, with the grants assigned to the service user. A template declares
+defaults for creating independently owned agent instances. An agent session
+has its own reader, contributor and inspector grants. Each turn retains the
+requester's attribution.
+
+**Agent call** — one request to an agent's own model for a JSON object, with
+no session, history or tools: the `agent_call` workflow step, through
+`Agent.infer`. Not a turn, which belongs to a session.
 
 **Inference role** — the purpose an inference model serves, such as mapping or
 classification: an approval-policy name that carries the catalogue uses able to
@@ -302,7 +309,7 @@ a GraphQL schema contribution for the frontend data-view layer. It is a UI/API
 surface, not an import file.
 
 **Record edge** — a polymorphic edge model (`RecordRefMixin`, such as
-`storage.FileAttachment`) whose schema relations declare the record types it
+`storage.File`) whose schema relations declare the record types it
 may target. A data resource's `recordEdges` lists the edges its records can
 carry; record surfaces for one edge apply only there.
 
@@ -384,16 +391,20 @@ its attempts (`delivery_attempts`) and, for whoever may act on it, why it last
 failed (`delivery_error`). See [the delivery owner](../src/angee/messaging/delivery.py).
 
 **Chatter** — a record's own conversation: the thread a `ThreadAttachment` with
-the `chatter` role binds to one record, read through that record's read
-(`messaging/thread#chatter_read`). A `source` attachment instead retains an
+the `chatter` role binds to one record, authorized by the thread's stored parent. A `source` attachment instead retains an
 existing conversation as evidence for a record and changes nothing about who
 reads it. See [the thread attachment owner](../src/angee/messaging/managers.py).
 
 **Messaging inbox** — a person's channel and direct conversations and their
-messages, outside every record's chatter, read under `read_inbox`
+messages, outside every record's chatter, read under `read`
 (`ThreadQuerySet.inbox`, `MessageQuerySet.inbox`); `MessageInbox` owns its
 search, groups and pages. Distinct from the decisions **Inbox**. See
 [the inbox owner](../src/angee/messaging/inbox.py).
+
+**Parent (access)** — the one record whose access a row follows. Generic links
+use `parent`; typed policy links use `parent` or, on tree types, the container's
+type name. Tree ancestry and lineage remain distinct. The interface label is
+"Related to". See [parent access](backend/guidelines.md#rebac).
 
 **Sender** — the one handle a message is from, `Message.sender`, the only place
 a sender is read; the message's source keeps its `From` header. See
@@ -476,15 +487,16 @@ settlement. A retry creates another attempt for the same step run.
 
 **Settlement** — what a step returns: `Done`, `Wait`, `NextPage`, `Ask` or `Fail`. It describes the
 attempt's completion or continuation, and the transition owner persists it.
-Runner-only retry and diagnostic facts belong to the attempt record. The abstract
+The executor records retry and diagnostic facts on the attempt. The abstract
 `Settlement` base is framework-internal to extend; addons return these public variants.
 
 **Result** — what a workflow run reports, selected and projected from its
-declared producer bindings by `Definition`.
+declared producer bindings by `WorkflowGraph`.
 
 **Decision step** — one node that asks one question, holds for its verdict,
-and applies the chosen alternatives as the run actor. `StepRun.decision` owns
-the link. An application error holds the step for retry.
+and applies the chosen alternatives as the run actor, unless the step applies
+them as the person who answered. `StepRun.decision` owns the link. An
+application error holds the step for retry.
 
 **Step record** — one `StepRecord` link retaining the record and the operation
 read, created, changed, deleted or called. Admission inputs use the same relation
@@ -528,6 +540,33 @@ evidence record deletes the results it supports.
 **Content token** — the opaque string a checklist type declares through
 `checklist_revision_expression()`. A passed result recorded against another
 token reads unresolved.
+
+**Item rule** — `checklist_finding(key, actor=)`, the method a model implements
+to return the finding for one declared item from its stored facts. It only
+reads; its caller records the finding, so the checklist stays recorded.
+
+**Checklist completion** — every declared item's latest result is stamped with
+the record's current content token. The checklist owner tests it at each
+recording and sends `checklist_completed` after commit, at least once, with the
+record's model label, id and token.
+
+**Checklist run subject** — a record whose declared items run together in one
+workflow run per content token, through `ChecklistRunSubject`. It names its
+check workflow, may resolve an item or ask a person about it, and asks for a
+run with `refresh_checklist()`. The run is a map over the items that have no
+current result; a run still open at another token is cancelled first.
+
+**Checklist sweep** — one pass over a subject model's records that refreshes
+only those whose checklist is out of date: a run open at another token, or no
+run open and an item without a result at the current one. A caller that
+changed something a token may cover asks for it with the class-level
+`refresh_checklists()`; requests made before a sweep begins share it.
+
+**Item outcome** — how one item ended in its run: `done` (its last act recorded
+a result at its own token), `advanced` (the token moved while it resolved or
+applied an answer) or `stale` (the token had already moved, or its question no
+longer stood). Only `done` finished the item. The run reports every item's
+outcome as its own output.
 
 ## Extraction
 

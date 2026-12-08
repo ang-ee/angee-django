@@ -14,7 +14,7 @@ from django.db import models, transaction
 from django.utils import timezone
 
 from angee.base.managers import AngeeManager
-from angee.messaging.managers import MessageManager
+from angee.messaging.managers import MessageManager, ThreadBindingManager
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager
 from angee.provenance.contrib.angee.querysets import AngeeHistoryQuerySet
 
@@ -210,7 +210,7 @@ class FeedFollowManager[FollowT: FeedFollow](_FeedFollowManagerBase[FollowT]):
         )
 
 
-class PostMetricsManager[MetricsT: PostMetrics](AngeeManager[MetricsT]):
+class PostMetricsManager[MetricsT: PostMetrics](ThreadBindingManager[MetricsT]):
     """Owns the one-to-one engagement-counter upsert for a message."""
 
     def reply_counts(self, *, channel: Any, platform: str, external_ids: Sequence[str]) -> dict[str, int]:

@@ -36,13 +36,11 @@ class RoundTemplate(BaseModel):
     name: str
     opening_policy: str = "facilitator_only"
     roster_visibility: str = "hidden"
-    clarification_askers: str = "hidden"
     last_call_at: datetime
     submission_deadline: datetime
     topics: tuple[TopicTemplate, ...] = ()
     tracks: bool = False
     opens_after: str | None = None
-    clarifications_shared_until: str | None = None
 
     @model_validator(mode="after")
     def unique_topics(self) -> RoundTemplate:
@@ -55,14 +53,14 @@ class RoundTemplate(BaseModel):
     def round_values(self, project: Any) -> dict[str, Any]:
         """Resolve milestone names once and validate choices through model fields."""
 
-        values = self.model_dump(exclude={"topics", "tracks", "opens_after", "clarifications_shared_until"})
+        values = self.model_dump(exclude={"topics", "tracks", "opens_after"})
         round_model = apps.get_model("proposals", "Round")
         candidate = round_model(**values)
         for name, value in values.items():
             field = round_model._meta.get_field(name)
             assert isinstance(field, Field), "Round template values must name forward model fields."
             field.clean(value, candidate)
-        for name in ("opens_after", "clarifications_shared_until"):
+        for name in ("opens_after",):
             milestone_name = getattr(self, name)
             milestone = None
             if milestone_name is not None:

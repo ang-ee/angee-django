@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 import strawberry_django
 from django.db import models
-from rebac import RelationshipTuple, SubjectRef, system_context, to_object_ref, write_relationships
+from rebac import RelationshipTuple, system_context, to_object_ref, to_subject_ref, write_relationships
 from rebac.backends import LocalBackend, backend, reset_backend
 from rebac.schema import parse_zed
 from rebac.testing import install_schema
@@ -20,6 +20,7 @@ from angee.graphql.node import AngeeNode
 from angee.graphql.schema import GraphQLSchemas
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import schema_addon as SchemaAddon
+from angee.iam.testing import create_user
 
 
 class ScopedAggregateRecord(AngeeDataModel):
@@ -47,6 +48,8 @@ def test_native_aggregates_scope_each_logical_row_once() -> None:
     reset_backend()
     active = backend()
     assert isinstance(active, LocalBackend)
+    alice = to_subject_ref(create_user("aggregate-alice"))
+    bob = to_subject_ref(create_user("aggregate-bob"))
     with model_tables((ScopedAggregateRecord,)):
         install_schema(
             parse_zed(
@@ -81,8 +84,6 @@ def test_native_aggregates_scope_each_logical_row_once() -> None:
                     )
                 ]
             ).build("public")
-            alice = SubjectRef.of("auth/user", "alice")
-            bob = SubjectRef.of("auth/user", "bob")
             with system_context(reason="test.aggregate.scope.seed"):
                 first = ScopedAggregateRecord.objects.create(name="first", amount=5, bucket="a")
                 second = ScopedAggregateRecord.objects.create(name="second", amount=10, bucket="b")

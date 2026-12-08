@@ -15,11 +15,11 @@ from channels.db import database_sync_to_async
 from channels.generic.websocket import AsyncWebsocketConsumer
 from django.apps import apps
 from django.conf import settings
+from django.core.exceptions import PermissionDenied
 from rebac import evaluator_scope
 from rebac.graphql.strawberry import RebacChannelsConsumerMixin
 
 from angee.agents.acp_server import SessionAgent, V1SessionAgent, V2SessionAgent
-from angee.base.models.identity import instance_from_public_id
 from angee.base.serialization import decode_json
 from angee.iam.permissions import is_authenticated
 
@@ -36,6 +36,7 @@ class WebsocketTransport:
     def __init__(self, consumer: _AgentACPConsumer) -> None:
         self.consumer = consumer
         self.messages: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+        self.authentication_lost = False
 
     def feed(self, data: bytes) -> None:
         for record in data.splitlines():
@@ -51,13 +52,21 @@ class WebsocketTransport:
 
     async def receive(self) -> dict[str, Any] | None:
         message = await self.messages.get()
-        if message is not None and not await self.consumer.validate_session():
-            await self.consumer.close(code=4401)
-            return None
-        return message
+        return message if message is not None and await self._authenticated() else None
 
     async def send(self, message: dict[str, Any]) -> None:
-        await self.consumer.send(text_data=json.dumps(message, separators=(",", ":")) + "\n")
+        if await self._authenticated():
+            await self.consumer.send(text_data=json.dumps(message, separators=(",", ":")) + "\n")
+
+    async def _authenticated(self) -> bool:
+        if self.authentication_lost:
+            return False
+        valid = await self.consumer.validate_session()
+        if not valid and not self.authentication_lost:
+            self.authentication_lost = True
+            await self.close()
+            await self.consumer.close(code=4401)
+        return valid and not self.authentication_lost
 
     async def close(self) -> None:
         self.messages.put_nowait(None)
@@ -75,12 +84,13 @@ class _AgentACPConsumer(AsyncWebsocketConsumer):
             if not is_authenticated(user) or not user.is_active:
                 return None
             model = apps.get_model("agents", "Agent")
-            agent = instance_from_public_id(
-                model,
-                self.scope["url_route"]["kwargs"]["agent"],
-                queryset=model.objects.with_actor(user).with_action("call"),
-            )
-            return agent if agent is not None and agent.chat_blocker() is None else None
+            try:
+                agent = model.objects.for_chat_connection(user, self.scope["url_route"]["kwargs"]["agent"])
+            except PermissionDenied:
+                return None
+            if not agent.runs_in_process:
+                return None
+            return agent if agent.supports_chat_for(user, reconnecting=True) else None
 
     async def validate_session(self) -> bool:
         # Refresh the store itself: Channels' connection-scoped session has cached

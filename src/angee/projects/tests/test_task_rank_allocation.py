@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 from django.apps import apps
+from django.core.exceptions import ValidationError
 from django.db import connection
 from rebac import system_context
 
@@ -50,13 +51,17 @@ def test_task_ordering_allocation_retains_explicit_ranks() -> None:
 
 
 @pytest.mark.django_db
-def test_nullable_ordering_context_update_keeps_fk_types() -> None:
-    """A NULL destination writes native NULLs for both ordering foreign keys."""
+def test_nullable_ordering_context_save_keeps_fk_types() -> None:
+    """The saved-row owner moves scope; collection writes cannot bypass it."""
 
     with system_context(reason="test.task_rank.null_contexts"):
         project = Project.objects.create(title="Project")
         task = Task.objects.create(title="Project task", project=project)
-        assert Task._base_manager.filter(pk=task.pk).update(project=None, parent=None) == 1
+        with pytest.raises(ValidationError, match="saved-row owner"):
+            Task._base_manager.filter(pk=task.pk).update(project=None, parent=None)
+        task.project = None
+        task.parent = None
+        task.save(update_fields=("project", "parent"))
     task.refresh_from_db()
     assert task.project_id is None
     assert task.parent_id is None

@@ -43,7 +43,10 @@ def _fact(label, value, *evidence, **extra):
 
 @pytest.fixture
 def asked(db):
-    issuer, reviewer = create_user("disclosure-issuer"), create_user("disclosure-reviewer")
+    issuer, reviewer = (
+        create_user("disclosure-issuer", audience="member"),
+        create_user("disclosure-reviewer", audience="member"),
+    )
     shared = vault_for(issuer, name="Shared order")
     ledger, statement = vault_for(issuer, name=LEDGER_LABEL), vault_for(issuer, name=STATEMENT_LABEL)
     write_relationships([
@@ -112,7 +115,7 @@ def test_a_reader_of_the_question_alone_is_shown_only_its_own_statements(asked):
     """The reason and the facts with no evidence; no reference and no fact drawn from a record they may not read."""
 
     *_rest, question = asked
-    outsider = create_user("disclosure-outsider")
+    outsider = create_user("disclosure-outsider", audience="member")
     stored = DecisionContext.model_validate(question.context)
     assert question.context_for(outsider) == DecisionContext(
         reason=stored.reason, facts=tuple(fact for fact in stored.facts if not fact.evidence),

@@ -15,15 +15,20 @@ from rebac import system_context
 from rebac.roles import grant as grant_role
 
 
-def create_user(username: str) -> Any:
+def create_user(username: str, *args: Any, **fields: Any) -> Any:
     """Create one plain test user whose password is its username."""
 
-    return get_user_model().objects.create_user(username=username, password=username)
+    fields.setdefault("audience", "member")
+    if len(args) < 2:
+        fields.setdefault("password", username)
+    with system_context(reason="tests.member_account"):
+        return get_user_model().objects.create_user(username, *args, **fields)
 
 
 def create_platform_admin(username: str, **fields: Any) -> Any:
     """Create a regular user with an explicit platform-admin membership grant."""
 
+    fields.setdefault("audience", "member")
     fields.setdefault("email", f"{username}@example.com")
     fields.setdefault("password", "admin")
     with system_context(reason="test.platform_admin"):
@@ -38,6 +43,7 @@ def stable_user_factory(request: pytest.FixtureRequest) -> Callable[..., Any]:
     prefix = sha256(request.node.nodeid.encode()).hexdigest()[:12]
 
     def create(role: str, **fields: Any) -> Any:
+        fields.setdefault("audience", "member")
         with system_context(reason="test role account"):
             return get_user_model().objects.create_user(
                 username=f"test-{prefix}-{role}",

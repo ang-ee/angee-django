@@ -22,7 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field, model_validator
 from rebac import current_actor
 
 from angee.base.pagination import valid_page_size
-from angee.base.permissions import actor_user_id, contextual_action_holds
+from angee.base.permissions import actor_user_id
 from angee.messaging.managers import MessageQuerySet
 
 
@@ -190,25 +190,13 @@ class MessageInbox:
         return rows.with_actor(self.actor).scoped_for_aggregate() if self.actor is not None else rows.none()
 
     def parts_for(self, messages: Any = None) -> Any:
-        """Readable parts of eligible messages, or of a narrower authorized ``messages`` population.
+        """Read parts only through the actor's current message population."""
 
-        ``Part.read_inbox`` derives from the message action the inbox reads, so the
-        part's own actor-scoped read authorizes its live message once and eligibility
-        joins the message without scoping it again. A narrower population (a result
-        set whose canonical-copy and sender rules read the actor's own messages)
-        still carries its own message scope. While the effective policy leaves that
-        implication unproved (an exclusion or override on the part's read, or one on
-        the message or thread reads its arrow reaches), parts keep their generic read
-        inside the separately scoped eligible messages.
-        """
-
-        contextual = contextual_action_holds(apps.get_model("messaging", "Part"), "read_inbox")
-        parts = self.collection("messaging", "Part", action="read_inbox" if contextual else None)
         if messages is None:
-            if contextual:
-                return parts.filter(self.eligible("message__"))
             messages = self.messages
-        return parts.filter(message_id__in=Subquery(messages.order_by().values("pk")))
+        return self.collection("messaging", "Part", action="read").filter(
+            message_id__in=Subquery(messages.order_by().values("pk")),
+        )
 
     def accounts(self) -> Any:
         """Readable accounts projected from eligible messages without full-row deduplication."""
@@ -361,8 +349,8 @@ class MessageInbox:
             predicate = Q(pk__in=Subquery(edges.values("src_id"))) | Q(pk__in=Subquery(edges.values("dst_id")))
             if "reply" in search.relations:
                 readable = Subquery(self.messages.order_by().values("pk"))
-                predicate |= Q(parent_id__in=readable) | Q(
-                    pk__in=Subquery(self.messages.order_by().values("parent_id"))
+                predicate |= Q(reply_to_id__in=readable) | Q(
+                    pk__in=Subquery(self.messages.order_by().values("reply_to_id"))
                 )
             rows = rows.filter(predicate)
         return rows
@@ -380,7 +368,7 @@ class MessageInbox:
         # Availability needs one match per declared kind, not a distinct scan of
         # the entire quote graph and both authorized endpoint populations.
         kinds = {kind for kind in edges.model.EdgeKind.values if edges.filter(kind=kind).exists()}
-        if self.messages.filter(parent_id__in=Subquery(self.messages.order_by().values("pk"))).exists():
+        if self.messages.filter(reply_to_id__in=Subquery(self.messages.order_by().values("pk"))).exists():
             kinds.add("reply")
         return sorted(kinds)
 

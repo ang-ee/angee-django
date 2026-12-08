@@ -209,6 +209,7 @@ export {
   type RelationFieldWidgetProps,
 } from "./relation/RelationFieldWidget";
 export { RecordReference, RecordReferencePreview, useRecordReference, REFERENCE_CONTAINERS, RecordReferenceRow, type RecordReferenceProps, type RecordReferenceRowProps } from "./relation/RecordReference";
+export { FieldValue, type FieldValueProps } from "./relation/FieldValue";
 export {
   RelationMultiFieldWidget,
   type RelationMultiFieldWidgetProps,
@@ -345,6 +346,7 @@ export {
   useRouteParam,
   useRouteRecordId,
   useRouteSearch,
+  useRoutedRecordTab,
 } from "./resource/resource-routing";
 export {
   AggregatePanel,
@@ -426,6 +428,7 @@ export {
   type RelationOptionsResult,
 } from "./relation/relation-options";
 export * from "./resource/resource-view-model";
+export { useResourceViewHref } from "./resource/resource-view-href";
 export {
   ResourceViewProvider,
   useResourceView,

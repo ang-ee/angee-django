@@ -1,5 +1,6 @@
 """Native query shape and visibility contracts for the generic thread inbox."""
 
+import json
 import re
 from datetime import UTC, datetime, timedelta
 
@@ -11,6 +12,8 @@ from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from rebac import actor_context, system_context
 
+from angee.integrate.testing.records import make_integration
+from angee.messaging.managers import ThreadQuerySet
 from angee.messaging.testing.chatter.models import ChatterDoc
 
 Fragment = apps.get_model("messaging", "Fragment")
@@ -23,7 +26,7 @@ pytestmark = pytest.mark.django_db
 
 
 def test_inbox_antijoin_preserves_title_projection_and_null_timestamp_ties() -> None:
-    """Attachment absence must not force a left join across every inbox row."""
+    """Chatter exclusion preserves title projection and nullable timestamp ordering."""
 
     at = datetime(2026, 9, 1, tzinfo=UTC)
     with system_context(reason="test.thread.inbox.order"):
@@ -57,15 +60,15 @@ def test_inbox_antijoin_preserves_title_projection_and_null_timestamp_ties() -> 
         assert inbox.count() == 5
         assert not Thread.objects.inbox().filter(pk=attached.pk).exists()
         assert len(captured) == 1
-        # This SQL property is the measured performance regression: a null-filtered
-        # left join badly underestimates surviving rows on a populated inbox.
-        assert re.search(r"\bNOT\s*\(*\s*EXISTS\s*\(", captured[0]["sql"])
+        # Uncorrelated membership lets PostgreSQL hash the exclusion within its
+        # memory budget instead of probing the chatter group for every inbox row.
+        assert re.search(r'\bNOT\s*\(*\s*"messaging_thread"\."id"\s+IN\s*\(', captured[0]["sql"])
 
 
 def test_inbox_excludes_owned_thread_when_its_record_is_inaccessible() -> None:
     """Generic thread ownership cannot substitute for the parent record's read."""
 
-    owner = get_user_model().objects.create_user(username="inbox-structural-owner")
+    owner = get_user_model().objects.create_user(audience="member", username="inbox-structural-owner")
     with system_context(reason="test.thread.inbox.record.seed"):
         record = ChatterDoc.objects.create(title="Inaccessible record")
         # A record's creation is a history line, not a message: the chatter thread exists from its first use.
@@ -85,22 +88,29 @@ def test_inbox_excludes_owned_thread_when_its_record_is_inaccessible() -> None:
         assert not Thread.objects.inbox().filter(pk=attached.pk).exists()
 
 
-def test_inbox_excludes_the_whole_redirect_group_of_record_chatter() -> None:
-    """Chatter merged into a plain survivor makes the survivor, its messages and their parts record chatter."""
+@pytest.mark.parametrize("chatter_on", ["merged", "survivor", "sibling"])
+def test_inbox_excludes_the_whole_redirect_group_of_record_chatter(chatter_on: str) -> None:
+    """Chatter excludes every group member, including siblings, but not threadless messages."""
 
-    with system_context(reason="test.thread.inbox.redirect_group"):
+    with system_context(reason="fixtures.load"):
         record = ChatterDoc.objects.create(title="Merged record")
         # A record's creation is a history line, not a message: the chatter thread exists from its first use.
         chatter = record.message_thread()
         survivor = Thread.objects.create()
+        if chatter_on == "survivor":
+            chatter, survivor = survivor, chatter
         ordinary = Thread.objects.create()
+        channel = make_integration("threadless-inbox-event", model=apps.get_model("messaging", "Channel"))
         Thread._base_manager.filter(pk=chatter.pk).update(merged_into=survivor)
+        group = [chatter, survivor]
+        if chatter_on == "sibling":
+            group.append(Thread.objects.create(merged_into=survivor))
         in_group = [
             Message._base_manager.create(thread=thread, platform="email", external_id=f"group-{thread.pk}")
-            for thread in (chatter, survivor)
+            for thread in group
         ]
         kept = [
-            Message._base_manager.create(thread=thread, platform="email", external_id=f"kept-{index}")
+            Message._base_manager.create(thread=thread, channel=channel, platform="email", external_id=f"kept-{index}")
             for index, thread in enumerate((ordinary, None))
         ]
 
@@ -110,4 +120,66 @@ def test_inbox_excludes_the_whole_redirect_group_of_record_chatter() -> None:
         inbox = set(Message.objects.inbox().values_list("pk", flat=True))
         assert inbox == {message.pk for message in kept}
         assert not inbox & {message.pk for message in in_group}
-        assert set(Part.objects.inbox().values_list("pk", flat=True)) == {parts[message.pk] for message in kept}
+        nested = Part.objects.filter(message_id__in=Message.objects.inbox().values("pk"))
+        assert set(nested.values_list("pk", flat=True)) == {parts[message.pk] for message in kept}
+        through = Part.objects.filter(ThreadQuerySet.inbox_q("message__thread__"))
+        assert set(through.values_list("pk", flat=True)) == {parts[message.pk] for message in kept}
+
+
+@pytest.mark.skipif(connection.vendor != "postgresql", reason="PostgreSQL EXPLAIN ANALYZE plan contract")
+def test_message_inbox_does_not_rescan_chatter_exclusion(record_property) -> None:
+    """An exclusion fitting hash memory must not rescan its subtree for every message."""
+
+    channel = make_integration("inbox-plan", model=apps.get_model("messaging", "Channel"))
+    owner = channel.owner
+    with system_context(reason="test.inbox.plan.seed"):
+        records = ChatterDoc._base_manager.bulk_create([ChatterDoc(title=f"Record {index}") for index in range(500)])
+        chatter = Thread._base_manager.bulk_create([Thread() for _ in records])
+        content_type = ContentType.objects.get_for_model(ChatterDoc)
+        ThreadAttachment._base_manager.bulk_create(
+            [
+                ThreadAttachment(thread=thread, content_type=content_type, object_id=record.pk, role="chatter")
+                for record, thread in zip(records, chatter, strict=True)
+            ]
+        )
+        ordinary = Thread._base_manager.bulk_create([Thread(channel=channel, created_by=owner) for _ in range(100)])
+        messages = Message._base_manager.bulk_create(
+            [Message(thread=thread, channel=channel, status="synced", created_by=owner) for thread in [*ordinary, None]]
+        )
+
+    with connection.cursor() as cursor:
+        for model in (ChatterDoc, Thread, ThreadAttachment, Message):
+            cursor.execute(f"ANALYZE {connection.ops.quote_name(model._meta.db_table)}")
+
+    with actor_context(owner):
+        inbox = Message.objects.inbox().order_by("pk")
+        plan = json.loads(inbox.explain(analyze=True, format="json"))[0]
+        assert set(inbox.values_list("pk", flat=True)) == {message.pk for message in messages}
+
+    nodes = [plan["Plan"]]
+    exclusions = []
+    while nodes:
+        node = nodes.pop()
+        nodes.extend(node.get("Plans", ()))
+        if node.get("Alias") != Message._meta.db_table:
+            continue
+        # PostgreSQL 17 prints NOT (hashed SubPlan N); newer versions also show
+        # the membership operand: NOT (ANY (thread_id = (hashed SubPlan N).col1)).
+        for reference in re.findall(
+            r"\bNOT\s+\((?:ANY\s+\([^()]*\()?((?:hashed )?SubPlan \d+)\b", node.get("Filter", "")
+        ):
+            exclusion = next(
+                child for child in node["Plans"] if child.get("Subplan Name") == reference.removeprefix("hashed ")
+            )
+            exclusions.append((reference.startswith("hashed "), exclusion))
+    record_property("inbox_exclusion_subplans", len(exclusions))
+    assert len(exclusions) == 1
+    hashed, exclusion = exclusions[0]
+    loops = exclusion["Actual Loops"]
+    rows = exclusion["Actual Rows"]
+    record_property("inbox_exclusion_hashed", int(hashed))
+    record_property("inbox_exclusion_loops", loops)
+    record_property("inbox_excluded_rows", rows)
+    print(f"Inbox exclusion: hashed={hashed}; loops={loops}; excluded rows={rows}")
+    assert hashed or loops == 1
+    assert rows == len(chatter)

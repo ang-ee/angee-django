@@ -14,7 +14,7 @@ from angee.graphql.testing.documents import execute_schema, graphql_request, res
 from angee.graphql.view_as import ViewAs
 from angee.iam.auth import ONE_ATTEMPT_MESSAGE
 from angee.iam.autoconfig import SETTINGS as IAM_SETTINGS
-from angee.iam.testing import create_platform_admin
+from angee.iam.testing import create_platform_admin, create_user
 from angee.iam.testing.roster.fixtures import roster_manager as _manager
 from angee.iam.tests.test_iam_account_actions import _actions
 from angee.iam_integrate_oidc.testing import account_schema as _schema
@@ -78,7 +78,7 @@ def password_user(db, settings):
         {"NAME": "django.contrib.auth.password_validation.CommonPasswordValidator"},
         {"NAME": "django.contrib.auth.password_validation.NumericPasswordValidator"},
     ]
-    return User.objects.create_user("password-user", password=CURRENT)
+    return create_user("password-user", password=CURRENT)
 
 
 @pytest.mark.parametrize(("current", "new", "field"), [
@@ -107,7 +107,7 @@ def test_change_password_keeps_only_the_current_session(password_user, schema_na
             login(signed_in, password_user, backend="angee.iam.auth.ModelBackend")
             signed_in.session.save()
     old_key, old_hash = request.session.session_key, request.session[HASH_SESSION_KEY]
-    another = User.objects.create_user("another-password-user", password=CURRENT)
+    another = create_user("another-password-user", password=CURRENT)
     another_hash = another.password
     revision = User._base_manager.get(pk=password_user.pk).account_revision
 
@@ -128,7 +128,7 @@ def test_change_password_keeps_only_the_current_session(password_user, schema_na
 
 
 def test_change_password_cannot_address_another_account(password_user):
-    other = User.objects.create_user("other-account", password=CURRENT)
+    other = create_user("other-account", password=CURRENT)
     with actor_context(password_user), pytest.raises(PermissionDenied, match="only your own"):
         other.with_actor(password_user).change_password(
             graphql_request(password_user), current_password=CURRENT, new_password=NEW,
@@ -149,7 +149,7 @@ def test_change_password_requires_sign_in_and_a_usable_password(password_user):
         _schema("public"), CHANGE, {"current": CURRENT, "new": NEW}, user=AnonymousUser(), session=True,
     )
     assert anonymous.errors and anonymous.errors[0].extensions["code"] == "PERMISSION_DENIED"
-    passwordless = User.objects.create_user("link-only")
+    passwordless = create_user("link-only", password=None)
     refused = result_data(execute_schema(
         _schema("public"), CHANGE, {"current": CURRENT, "new": NEW}, user=passwordless, session=True,
     ))["change_password"]
@@ -164,11 +164,11 @@ def test_set_password_admits_other_people_including_protected_accounts(password_
     peer = create_platform_admin("peer-admin", password=CURRENT)
     allowed_targets = (
         password_user, manager, peer,
-        User.objects.create_user("staff-password", password=CURRENT, is_staff=True),
-        User.objects.create_user("super-password", password=CURRENT, is_superuser=True),
-        User.objects.create_user("inactive-password", password=CURRENT, is_active=False),
+        create_user("staff-password", password=CURRENT, is_staff=True),
+        create_user("super-password", password=CURRENT, is_superuser=True),
+        create_user("inactive-password", password=CURRENT, is_active=False),
     )
-    service = User.objects.create_user("service-password", kind="service")
+    service = create_user("service-password", kind="service", password=None)
     schema = _schema("console")
 
     def variables(target, revision):
@@ -227,7 +227,7 @@ def test_set_password_refuses_non_user_subjects_in_both_permission_and_eligibili
     for target in (password_user, protected):
         before = User._base_manager.get(pk=target.pk)
         assert "concrete user" in target.account_action_error("set_password", subject)
-        with pytest.raises(PermissionDenied, match="set_password"):
+        with pytest.raises(PermissionDenied, match="manage"):
             target.with_actor(subject).set_account_password(NEW, expected_revision=before.account_revision)
         stored = User._base_manager.get(pk=target.pk)
         assert (stored.password, stored.account_revision) == (before.password, before.account_revision)
@@ -241,7 +241,7 @@ def test_set_password_refuses_non_user_subjects_in_both_permission_and_eligibili
 @pytest.mark.parametrize("actor_flags", [{"is_staff": True}, {"is_superuser": True}])
 def test_set_password_graphql_refuses_staff_and_superusers_without_admin_role(password_user, actor_flags,
                                                                            password_checks):
-    actor = User.objects.create_user("flag-only-password-actor", password=CURRENT, **actor_flags)
+    actor = create_user("flag-only-password-actor", password=CURRENT, **actor_flags)
     target = create_platform_admin("flag-only-password-target", password=CURRENT)
     schema = _schema("console")
     hasher, validator = password_checks
@@ -306,7 +306,7 @@ def test_set_password_ends_target_sessions(password_user, caplog):
 @pytest.mark.parametrize("protected", [False, True])
 def test_raw_user_update_no_longer_accepts_password(password_user, protected, caplog):
     admin = create_platform_admin("raw-update-admin", password=None)
-    target = User.objects.create_user("raw-update-target", password=CURRENT, is_staff=protected)
+    target = create_user("raw-update-target", password=CURRENT, is_staff=protected)
     before = User._base_manager.get(pk=target.pk)
     # The removed input field is rejected during document validation, before any
     # variables or metadata updates are evaluated.
@@ -352,9 +352,14 @@ def test_creation_validates_only_actor_typed_passwords(password_user, password_c
     }, user=admin))["insert_users_one"]
     assert User._base_manager.get(username=created["username"]).check_password(NEW)
     # Install/fixture paths deliberately keep Django's trusted factory semantics.
-    assert User.objects.create_user("seeded", password="weak").check_password("weak")
+    assert create_user("seeded", password="weak").check_password("weak")
     assert User.objects.create_superuser("seeded-admin", password="weak").check_password("weak")
-    ingress = User.objects.create_person_as_system("ingress", "ingress@example.com", reason="test.ingress")
+    ingress = User.objects.create_person_as_system(
+        "ingress",
+        "ingress@example.com",
+        reason="test.ingress",
+        audience="guest",
+    )
     assert not ingress.has_usable_password()
 
     assert validator.calls == 1 and hasher.encode_calls > 0
@@ -426,7 +431,7 @@ def test_one_password_attempt_per_request_including_aliases_and_login(password_u
 
 
 def test_authentication_must_return_the_actor_and_match_the_locked_hash(password_user, monkeypatch):
-    another = User.objects.create_user("wrong-authenticated-user", password=CURRENT)
+    another = create_user("wrong-authenticated-user", password=CURRENT)
     monkeypatch.setattr("angee.iam.auth.authenticate_once", lambda *args, **kwargs: another)
     refused = result_data(execute_schema(_schema("public"), CHANGE, {"current": CURRENT, "new": NEW},
                                          user=password_user, session=True))["change_password"]
@@ -442,7 +447,7 @@ def test_authentication_must_return_the_actor_and_match_the_locked_hash(password
 
 
 def test_session_user_projects_only_the_usable_password_fact(password_user):
-    passwordless = User.objects.create_user("oidc-only")
+    passwordless = create_user("oidc-only", password=None)
     for user, usable in ((password_user, True), (passwordless, False)):
         row = result_data(execute_schema(_schema("public"), "{ current_user { id has_usable_password } }", user=user))
         assert row["current_user"]["has_usable_password"] is usable

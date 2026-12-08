@@ -79,6 +79,8 @@ class HistoryQuerySet(models.QuerySet[_ModelT]):
         A write to columns the history excludes (a counter), with at most its
         timestamp stamps, changes no tracked state and records no version. A key
         with no history yet gets its baseline first (:meth:`ModelHistory.record_baselines`).
+        Ordinary updates batch with snapshot reads. An owner-expanded save
+        UPDATE stays one statement and leaves only its saved row to post_save.
         """
 
         history_model = self.model._meta.concrete_model or self.model
@@ -87,15 +89,20 @@ class HistoryQuerySet(models.QuerySet[_ModelT]):
             return super().update(**kwargs)
         self._for_write = True
         selection = self.capture_queryset()
-        with transaction.atomic(using=self.db):
+        with transaction.atomic(using=self.db), write_group() as group:
             keys, unrecorded = selection.capture_unrecorded(history, history_model)
             if not keys:
                 return 0
+            captured = [key for key in keys if (history_model._meta.label_lower, key) not in group.saving]
+            unrecorded_keys = set(unrecorded)
             current_changeset(required=True, record=True)
-            history.record_baselines(history_model, unrecorded)
-            with transaction.atomic(using=self.db, savepoint=False), write_group():
-                count = sum(super(HistoryQuerySet, rows).update(**kwargs) for rows in self.capture_batches(keys))
-                history.bulk_history_create(history_model, keys, "~")
+            history.record_baselines(history_model, [key for key in captured if key in unrecorded_keys])
+            with transaction.atomic(using=self.db, savepoint=False):
+                # A hierarchy owner's save_update changes parents and descendants
+                # together. Every other update retains the adapter's batch budget.
+                batches = (self.filter(pk__in=keys),) if len(captured) != len(keys) else self.capture_batches(keys)
+                count = sum(super(HistoryQuerySet, rows).update(**kwargs) for rows in batches)
+                history.bulk_history_create(history_model, captured, "~")
                 self._result_cache = None
                 return count
 

@@ -4,27 +4,22 @@ import pytest
 from django.apps import apps
 from django.contrib.auth.models import AnonymousUser
 from django.contrib.contenttypes.models import ContentType
+from django.core.exceptions import ValidationError
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from rebac import (
-    ObjectRef,
     PermissionDenied,
-    RelationshipTuple,
     actor_context,
     system_context,
-    to_subject_ref,
-    write_relationships,
 )
 from rebac.testing import assert_decisions
 
 from angee.base.testing.permissions import grant_test_relation as _grant
 from angee.base.testing.permissions import seat_cells
-from angee.base.testing.queries import statement_startswith
-from angee.graphql.access import ChangeReadGate
-from angee.graphql.events import ChangePayload
+from angee.base.testing.queries import statement_body
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema
-from angee.iam.testing import create_platform_admin, create_user
+from angee.iam.testing import create_user
 from angee.knowledge.schema import schemas
 from angee.knowledge.testing import vault_for
 from angee.provenance.context import changeset, changeset_model
@@ -51,106 +46,35 @@ mutation Clone($template: ID!, $name: String!, $owned: Boolean!, $key: String) {
 
 
 def test_the_policy_decides_every_knowledge_permission(db):
-    """One world, every knowledge permission and extension arm with an allow and a deny, and its read scopes."""
-
     seats = {name: create_user(f"knowledge-policy-{name}") for name in (
-        "owner", "editor", "viewer", "page-viewer", "role-viewer", "role-editor", "vault-admin",
-        "knowledge-admin", "task-reader", "both", "outsider",
+        "owner", "manager", "editor", "commenter", "viewer", "page-viewer", "outsider",
     )}
-    seats.update(admin=create_platform_admin("knowledge-policy-admin"), anonymous=AnonymousUser())
-    owner = seats["owner"]
-    vault, trashed_vault = vault_for(owner, name="Policy"), vault_for(owner, name="Trashed")
-    with actor_context(owner):
+    seats["anonymous"] = AnonymousUser()
+    vault = vault_for(seats["owner"])
+    with actor_context(seats["owner"]):
         page = Page.objects.create_in(vault, title="Folder", kind=Page.PageKind.FOLDER)
         child = Page.objects.create_in(vault, title="Child", parent=page)
-        Page.objects.create_in(vault, title="Target")
-        MarkdownPage.objects.write_body(child, "see [[Target]]")
-        trashed_page = Page.objects.create_in(vault, title="Withdrawn")
-    with system_context(reason="test.knowledge.policy.world"):
-        markdown = MarkdownPage._base_manager.get(page_ptr=child)
-        link = Link._base_manager.get(source_page=child)
-        trashed_page.trash(reason="Withdrawn")
-        trashed_vault.trash(reason="Withdrawn")
-        project = Project.objects.create(title="Bound record")
-        task = Task.objects.create(project=project, title="Bound task", assignee=seats["both"])
-        binding = RecordBinding.objects.upsert(page=page, target=task)
-        chatter = ThreadAttachment.objects.ensure_for_record(page)
-        tag = TagAssignment.objects.create(
-            tag=Tag.objects.create(name="Policy"), content_type=ContentType.objects.get_for_model(Page),
-            object_id=page.pk,
-        )
-        for role in ("vault_viewer", "vault_editor", "vault_admin", "knowledge_admin"):
-            seat = {"vault_viewer": "role-viewer", "vault_editor": "role-editor"}.get(role, role.replace("_", "-"))
-            write_relationships([RelationshipTuple(ObjectRef("knowledge/role", role), "member",
-                                                   to_subject_ref(seats[seat]))])
-    for row, relation, seat in (
-        (vault, "editor", "editor"), (vault, "viewer", "viewer"), (trashed_vault, "viewer", "viewer"),
-        (trashed_vault, "editor", "editor"), (page, "viewer", "page-viewer"), (project, "reader", "task-reader"),
-        (vault, "viewer", "both"),
-    ):
-        _grant(row, relation, seats[seat])
-
-    roles = "role-viewer role-editor vault-admin knowledge-admin"
-    cells = seat_cells(
-        seats.__getitem__,
-        # knowledge/vault, live and trashed
+    for relation in ("manager", "editor", "commenter", "viewer"):
+        _grant(vault, relation, seats[relation])
+    _grant(page, "viewer", seats["page-viewer"])
+    cells = []
+    for row in (vault, page, child):
+        readers = "owner manager editor commenter viewer" + (" page-viewer" if row != vault else "")
+        cells.extend(seat_cells(seats.__getitem__,
+            (row, "read", readers, "outsider anonymous"),
+            (row, "comment", "owner manager editor commenter", "viewer page-viewer outsider anonymous"),
+            (row, "write", "owner manager editor", "commenter viewer page-viewer outsider anonymous"),
+            (row, "manage", "owner manager", "editor commenter viewer page-viewer outsider anonymous"),
+            (row, "delete", "owner manager", "editor commenter viewer page-viewer outsider anonymous"),
+        ))
+    cells.extend(seat_cells(seats.__getitem__,
         (vault, "create", "outsider", "anonymous"),
-        (vault, "read_granted", f"owner editor viewer {roles} admin", "outsider anonymous"),
-        (vault, "write_granted", "owner editor role-editor vault-admin knowledge-admin admin", "viewer role-viewer"),
-        (vault, "delete", "owner vault-admin knowledge-admin admin", "editor role-editor"),
-        (vault, "read", "viewer", "outsider"),
-        (vault, "write", "editor", "viewer"),
-        (trashed_vault, "conceal", "outsider", "anonymous"),
-        (trashed_vault, "withheld", "outsider", "anonymous"),
-        (vault, "withheld", "", "outsider"),
-        (trashed_vault, "read", "owner", "viewer"),
-        (trashed_vault, "write", "owner", "editor"),
-        (vault, "read_as_subject", "viewer role-viewer", "outsider"),
-        (vault, "write_as_subject", "editor role-editor", "viewer"),
-        (vault, "transfer", "owner admin", "editor"),
-        (vault, "share", "owner admin", "editor"),
-        (vault, "write__owner", "owner", "editor"),
-        # knowledge/page: vault and parent grants, trash
-        (page, "read_granted", "viewer page-viewer", "outsider"),
-        (child, "read_granted", "page-viewer", "outsider"),
-        (page, "write_granted", "editor", "viewer page-viewer"),
-        (page, "create", "editor", "viewer"),
-        (page, "read", "viewer page-viewer", "outsider anonymous"),
-        (page, "write", "editor", "viewer"),
-        (trashed_page, "conceal", "outsider", "anonymous"),
-        (trashed_page, "withheld", "outsider", "anonymous"),
-        (page, "withheld", "", "outsider"),
-        (trashed_page, "read", "owner", "viewer"),
-        (trashed_page, "write", "owner", "editor"),
-        (page, "read_as_subject", "page-viewer", "outsider"),
-        (page, "write_as_subject", "editor", "viewer"),
-        (page, "delete", "owner", "editor"),
-        # knowledge/markdown_page and knowledge/link follow their page
-        (markdown, "read", "page-viewer", "outsider"),
-        *((markdown, action, "editor", "viewer") for action in ("create", "write", "delete")),
-        (link, "read", "page-viewer", "outsider"),
-        *((link, action, "editor", "viewer") for action in ("write", "delete")),
-        # knowledge/record_binding needs both ends
-        (binding, "target_read", "task-reader", "outsider"),
-        (binding, "target_write", "both", "task-reader"),
-        (binding, "read", "both", "task-reader viewer"),
-        (binding, "create", "admin", "both editor"),
-        (binding, "write", "", "admin"),
-        (binding, "delete", "admin", "both"),
-        # extension arms: page tags and page chatter
-        (tag, "target_read", "viewer", "outsider"),
-        (tag, "target_write", "editor", "viewer"),
-        (chatter, "target_write", "editor", "viewer"),
-        (chatter.thread, "chatter_read", "viewer", "outsider"),
-    )
-    assert_decisions(
-        checks=cells,
-        accessible=(
-            (seats["page-viewer"], "read", Page, (page, child)),
-            (seats["viewer"], "read", Vault, (vault,)),
-            (seats["outsider"], "read", Vault, ()),
-        ),
-    )
+        (page, "create", "owner manager editor", "commenter viewer outsider anonymous"),
+        (vault, "share", "owner manager", "editor commenter viewer outsider anonymous"),
+    ))
+    assert_decisions(checks=cells)
+    assert set(Page.objects.with_actor(seats["page-viewer"]).values_list("pk", flat=True)) == {page.pk, child.pk}
+    assert not Vault.objects.with_actor(seats["page-viewer"]).exists()
 
 
 def test_record_note_is_atomic_and_replays_the_original_binding(db, monkeypatch):
@@ -175,7 +99,7 @@ def test_record_note_is_atomic_and_replays_the_original_binding(db, monkeypatch)
         assert MarkdownPage.objects.get(pk=binding.page_id).body == "A note\nDetails"
 
 
-@pytest.mark.parametrize("missing_end", ["vault", "target"])
+@pytest.mark.parametrize("missing_end", ["vault"])
 def test_record_note_denial_leaves_no_page_or_receipt(db, missing_end):
     owner, writer = create_user("note-owner"), create_user("note-writer")
     vault = vault_for(owner, name="Notes")
@@ -188,7 +112,7 @@ def test_record_note_denial_leaves_no_page_or_receipt(db, missing_end):
         assert not changeset_model().objects.filter(key="denied-note").exists()
 
 
-def test_record_pages_projection_respects_role_and_both_write_ends(db):
+def test_record_pages_projection_respects_role_and_knowledge_write(db):
     owner, reader = create_user("page-owner"), create_user("page-reader")
     vault = vault_for(owner, name="Pages")
     record = vault_for(owner, name="Record")
@@ -199,8 +123,7 @@ def test_record_pages_projection_respects_role_and_both_write_ends(db):
         RecordBinding.objects.upsert(page=page, target=record, role="related")
     _grant(record, "viewer", reader)
     _grant(vault, "viewer", reader)
-    # The test consumer declares vaults bindable; the no-arm regression below proves
-    # binding reads fail closed for a record type no fragment declares (chatterdemo.ChatterDoc).
+    # Bindings take authority from their knowledge root; the target is a reference.
     schema = addon_schema(schemas, "console")
     query = """query ($id: ID!, $role: String) {
       record_knowledge_bindings(model_label: "knowledge.Vault", record_id: $id, role: $role) {
@@ -229,65 +152,9 @@ def test_record_pages_projection_respects_role_and_both_write_ends(db):
     assert owner_view["record_knowledge_bindings"][0]["page_can_write"] is True
 
 
-@pytest.mark.parametrize("seat", ["both", "administrator"])
-def test_binding_without_record_owner_arm_is_absent_in_every_read_direction_and_event(db, seat):
-    """Even an actor who reads both ends, or an administrator, sees no binding to an unarmed record type."""
-    # No record_binding fragment names this type; a fragment that does breaks the premise here.
-    assert not RecordBinding.declares_target(ChatterDoc)
-    author = create_user("binding-author")
-    viewer = create_platform_admin("binding-admin") if seat == "administrator" else create_user("binding-reader")
-    knowledge = vault_for(author, name="Knowledge end")
-    with system_context(reason="test.binding.undeclared_record"):
-        record = ChatterDoc.objects.create(title="Record end without a contributed binding arm")
-    _grant(record, "writer", author)
-    with actor_context(author):
-        page = Page.objects.create_in(knowledge, title="Bound page")
-        # Writable on both ends, but no relation names the record's type.
-        with pytest.raises(PermissionDenied):
-            RecordBinding.objects.upsert(page=page, target=record)
-    with system_context(reason="test.binding.undeclared_seed"):
-        page_binding = RecordBinding.objects.upsert(page=page, target=record)
-        vault_binding = RecordBinding.objects.upsert(vault=knowledge, target=record)
-    if seat in {"record", "both"}:
-        _grant(record, "reader", viewer)
-    if seat in {"knowledge", "both"}:
-        _grant(knowledge, "viewer", viewer)
-
-    with actor_context(viewer):
-        assert record.as_user(viewer).has_access("read") == (seat in {"record", "both", "administrator"})
-        assert page.as_user(viewer).has_access("read") == (seat in {"knowledge", "both", "administrator"})
-        assert list(RecordBinding.objects.for_record(record)) == []
-        assert list(RecordBinding.objects.pages_for_record(record)) == []
-        assert list(RecordBinding.objects.for_knowledge(page)) == []
-        assert list(RecordBinding.objects.for_knowledge(knowledge)) == []
-        assert not RecordBinding.objects.exists()
-    for binding in (page_binding, vault_binding):
-        for action in ("create", "update", "delete"):
-            event = ChangePayload.from_instance(binding, action=action, update_fields={"role"})
-            assert ChangeReadGate(RecordBinding, to_subject_ref(viewer)).filter(event) is None
-
-    schema = addon_schema(schemas, "public")
-    record_result = result_data(execute_schema(
-        schema,
-        """query ($id: ID!) {
-          record_knowledge_bindings(model_label: "chatterdemo.ChatterDoc", record_id: $id) { id page vault }
-        }""",
-        {"id": str(record.sqid)}, user=viewer,
-    ))
-    assert record_result["record_knowledge_bindings"] == []
-    if seat in {"knowledge", "both", "administrator"}:
-        reverse = result_data(execute_schema(
-            schema,
-            """query ($page: ID!, $vault: ID!) {
-              page_record_bindings(page: $page) { id record_id }
-              vault_record_bindings(vault: $vault) { id record_id }
-            }""",
-            {"page": str(page.sqid), "vault": str(knowledge.sqid)}, user=viewer,
-        ))
-        assert reverse == {"page_record_bindings": [], "vault_record_bindings": []}
 
 
-def test_binding_writes_require_both_ends_and_are_role_keyed(db):
+def test_binding_writes_require_the_knowledge_owner_and_are_role_keyed(db):
     author, writer = create_user("binding-owner"), create_user("binding-writer")
     record_writer, reader = create_user("binding-record-writer"), create_user("binding-reader")
     knowledge = vault_for(author, name="Knowledge")
@@ -296,7 +163,7 @@ def test_binding_writes_require_both_ends_and_are_role_keyed(db):
         page = Page.objects.create_in(knowledge, title="Guide")
     _grant(knowledge, "editor", writer)
     _grant(record, "editor", record_writer)
-    for actor in (writer, record_writer):
+    for actor in (record_writer,):
         with actor_context(actor), pytest.raises(PermissionDenied):
             RecordBinding.objects.upsert(page=page, target=record)
     _grant(record, "editor", writer)
@@ -313,7 +180,7 @@ def test_binding_writes_require_both_ends_and_are_role_keyed(db):
             listed = set(RecordBinding.objects.for_record(record).values_list("pk", flat=True))
         assert listed == {first.pk, other_role.pk}
         table = connection.ops.quote_name(RecordBinding._meta.db_table)
-        assert sum(statement_startswith(query["sql"], f"SELECT {table}.") for query in queries) == 1
+        assert sum(f"FROM {table}" in statement_body(query["sql"]) for query in queries) == 1
         with pytest.raises(PermissionDenied):
             RecordBinding.objects.unbind(page=page, target=record)
     with actor_context(writer):
@@ -339,22 +206,21 @@ def test_binding_selections_chain_on_a_selected_population_and_keep_its_actor(db
     assert not RecordBinding.objects.with_actor(stranger).filter(role="reference").for_record(record).exists()
 
 
-def test_binding_refuses_undeclared_and_untyped_targets(db):
+def test_binding_accepts_typed_targets_and_refuses_untyped_targets(db):
     author = create_user("binding-target-owner")
     knowledge = vault_for(author, name="Knowledge")
     with actor_context(author):
         page = Page.objects.create_in(knowledge, title="Writable but not bindable")
-        assert page.has_access("write") and not RecordBinding.declares_target(Page)
-        with pytest.raises(PermissionDenied):
-            RecordBinding.objects.upsert(vault=knowledge, target=page)
-        with pytest.raises(ValueError, match="no resource type"):
+        assert page.has_access("write") and RecordBinding.declares_target(Page)
+        RecordBinding.objects.upsert(vault=knowledge, target=page)
+        with pytest.raises(ValidationError):
             RecordBinding.objects.upsert(vault=knowledge, target=ContentType.objects.get_for_model(Vault))
     with system_context(reason="test.binding.refused"):
-        assert not RecordBinding.objects.exists()
-    # The writer is not offered a bind its type cannot carry; a declared type still is.
+        assert RecordBinding.objects.count() == 1
+    # Both canonical typed targets can carry a reference.
     query = """query ($model: String!, $id: ID!) { record_knowledge_can_bind(model_label: $model, record_id: $id) }"""
     schema = addon_schema(schemas, "console")
-    for model, record, expected in (("knowledge.Page", page, False), ("knowledge.Vault", knowledge, True)):
+    for model, record, expected in (("knowledge.Page", page, True), ("knowledge.Vault", knowledge, True)):
         result = result_data(execute_schema(schema, query, {"model": model, "id": str(record.sqid)}, user=author))
         assert result["record_knowledge_can_bind"] is expected, model
 

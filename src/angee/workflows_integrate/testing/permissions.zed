@@ -1,23 +1,27 @@
-// Bridge reads and writes follow the native integration parent.
-
-definition workflows_integrate_testing/sync_cycle_test_bridge {
-    relation integration: integrate/integration // rebac:field=integration_ptr
-    relation admin: angee/role // rebac:const=admin
-
-    permission create = admin->member
-    permission read = integration->read + admin->member
-    permission write = integration->write + admin->member
-    permission delete = integration->write + admin->member
-    permission write__owner = integration->transfer
-}
+use typechecking
 
 definition workflows_integrate_testing/connection_bridge {
-    relation integration: integrate/integration // rebac:field=integration_ptr
     relation admin: angee/role // rebac:const=admin
+    relation integration: integrate/integration // rebac:field=integration_ptr
 
+    permission comment = read
     permission create = admin->member
-    permission read = integration->read + admin->member
-    permission write = integration->write + admin->member
-    permission delete = integration->write + admin->member
-    permission write__owner = integration->transfer
+    permission delete = (integration->write + admin->member)
+    permission manage = write
+    permission read = (integration->read + admin->member)
+    permission write = (integration->write + admin->member)
+    permission write__owner = integration->manage
+}
+
+definition workflows_integrate_testing/sync_cycle_test_bridge {
+    relation admin: angee/role // rebac:const=admin
+    relation integration: integrate/integration // rebac:field=integration_ptr
+
+    permission comment = read
+    permission create = admin->member
+    permission delete = (integration->write + admin->member)
+    permission manage = write
+    permission read = (integration->read + admin->member)
+    permission write = (integration->write + admin->member)
+    permission write__owner = integration->manage
 }

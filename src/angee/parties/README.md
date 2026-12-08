@@ -647,107 +647,22 @@ gates. Once asserted, subjects leave active use only through trash;
 retained statements protect their subjects and Handle evidence from deletion.
 Circle and spaces memberships keep plain acceptance/rejection decisions.
 
-Writers can share a Party's basic identity through `identity_reader` on the
-canonical Party. Its Person or Organization row reads that grant through its
-`party` link, while private fields, related subject records, handles and banking
-keep their own gates. A person's private fields are the notes, the first-met note,
-the handle count, the birthday and the anniversary (`read_private`); the name
-parts and the nickname are identity, read by whoever reads the person, as are
-the languages and the occupation. The existing `reader` relation includes private Party reads; use it only
-when that wider access is intended. Both use the native record-access owner.
+The interim policy shares a canonical Party through `viewer`, `commenter`,
+`editor` and `manager`, gated by `share`. Person and Organization rows follow
+that Party's closed permissions. Handle, address and relationship rows retain
+their authored roots and field gates. Merge admission uses `delete` on the party
+being retired; operational actions keep their existing domain validation.
 
-Parties' roles (`parties/role`, anchored by `PartiesRole`) say once, for every
-party, what a per-record grant says for one: a **contact reader**
-(`contact_reader`) reads every party, and the handles, addresses, relationships
-and circle memberships that party holds (through the party, so a handle no party
-holds yet, a mailbox's sender or a calendar's attendee, is no role's), and every
-address-book folder and circle (they hold no party: their arms are constants), as
-a `reader` does, private fields included; a **contact
-manager** (`contact_manager`) also writes them as an `editor` does (correcting
-and confirming addresses, adopting where adoption applies (through the role's
-own members: a platform admin's reach of every role lends no adoption, as
-`parties/person#adopt` has no admin arm; but a role's member may be a set, and
-granting the platform admins' set, `angee/role:admin#member`, onto the contact
-manager or admin role makes every platform admin a member, and so every
-directory, whose owner is a platform admin, adopts the people it names), keeping two people
-separate), but merges none: a merge retires the party merged away to the
-trash, so `Party.MERGED_PERMISSION` is `merge_away`, which is that party's
-write with `role_merge_away` (the contact admin) in place of `role_manage`
-(`role_manage` there would let a manager merge, and so trash, without
-restoring); a
-**contact admin** (`contact_admin`) also deletes and transfers as an owner
-does, which is where trashing a party sits (its `delete`), grants per-record
-reads on a party or handle (their `share`, which backs `rebac_grantable`: a
-grant outlives its granter's role, so `role_share` is the contact admin;
-`role_manage` there would let a manager grant), reads every directory
-and shares who reads its contacts (`parties/directory#share`). Connecting,
-changing and removing a directory stay with its integration's writers and
-platform admins. Each choice a deployment's architect may flip is one line in
-`parties/party`: `role_private` (whether a contact reader reads private fields)
-and `role_delete` (whether a contact manager trashes, and with it deletes, a
-party, person or organization; the dependent rows, folders and circles stay with
-the contact admin through `role_admin` and their own constants), and the four
-decided here, `role_write_as_subject`, `role_merge_away`, `role_share` and
-`role_withheld`. A role holder also reads the record tasks about every party
-(`read_as_subject`) and sees people with an account in pickers, but writes,
-shares, deletes and transfers none of those tasks: `role_write_as_subject` is
-empty (`role_manage` there would lend a contact manager and admin the tasks'
-write). Parties grants
-the roles to nobody: a deployment grants membership in the Permissions Hub, which
-lists them as Contact Reader, Contact Manager and Contact Admin, or with a
-`kind = "grants"` resource row (`{resource: "parties/role:contact_manager",
-relation: member, subject: <a user's xref>}`). Of an account's own person (a
-colleague's, `Person.user` set) the roles read the identity and no more:
-`parties/party#role_withheld` subtracts that person from every role arm beyond
-`role_identity`, so no role reads their private fields, handles, addresses,
-relationships, circle memberships or record tasks, or writes, merges, shares,
-deletes, transfers or adopts them; pickers still show them. The person is the
-user's own, which adoption lends no directory either; `nil` there gives an
-account's person the same reach as any other. A
-directory's contact readers keep exactly what they read without the roles.
+Directories follow their Integration's permissions. Connecting a directory
+creates no contact-reader grant, and provisioning performs no grant repair.
+Directory links and statement evidence do not lend access to parties. The
+retired contact-role and identity-only sharing behavior is deferred to area
+packages. Imported records must receive the ownership/root facts required by
+the new policy; no compatibility grant or backfill supplies them here.
 
-A person's and an organization's record form follows what the reader may do on
-that record: their types project `permissions` (`delete`, `merge_away`, `share`
-and `write`), so the form is read-only without `write`, offers Trash and Restore
-with `delete`, Share (and who reads the record) with `share`, and "Merge into…"
-with `merge_away`. A person's or organization's `share` is its party's, delegated
-whole: sharing it writes the grant on the party, the grantable. A list's selection
-of one still opens "Merge into…"; its rows carry no projection, so the compare
-page refuses whoever may not merge.
-
-Adding an address or relationship to a party takes write on that party
-(`create` on `parties/address` and `parties/relationship` in [permissions.zed](permissions.zed)):
-the row changes the party's projection, which a two-way directory writes to its
-card, so no read grant attaches anything.
-
-Sharing a directory shares its contacts: `contact_reader`, granted on the
-directory row through its share surface, reads the people and organizations its
-live links name and the handles, addresses and relationships those links state
-(`contact_read` in [permissions.zed](permissions.zed)). Connecting a directory
-grants its owner `contact_reader` (`Directory.grant_owner_contact_read`, the one
-writer), and every provision grants it to an existing directory's owner where
-missing (`grant_directory_owner_contact_reads`). A transfer does not move it: a
-person grants a later owner, and the previous owner keeps the grant until
-someone removes it. The read is a stored grant alone, so a party's read plans
-the directory chain only for an actor who holds one.
-Each statement arm walks from the row to the statements naming it by the
-statement model's name (`addressstatement`, `relationshipstatement`, and
-`partystatement`, which the handle member declares as its reverse name). A
-tombstoned or unbound link, a withdrawn or superseded claim, or a claim for review
-lends nothing; a
-handle only another source asserted keeps its own gates; private fields keep
-`read_private`; and the grant reads nothing of the directory, its integration,
-streams, links or credential. Beyond the party's identity, a contact read
-currently also reveals: the tags on the party and on its readable handles
-(`tags/tag_assignment` reads through the record; whether a contact read should
-show them is open with the architect); the person in people pickers when they
-have an account (`auth/user#colleague`); the title, notes and dates of an
-employment edge the directory states; and every source's statements on a
-readable handle (the party's `statements` field).
-
-Source admission follows RecordLinks and seeded Rule/Seed role membership.
-Sources gain no private reads. Imports supply their
-Integration and observed links; parties binds targets in the application transaction.
+Source admission follows the declared roots in `permissions.zed`. Install
+resources create statement Rule principals but add no retired provenance-role
+grants.
 
 Identity matching (`PartyManager.reconcile_same_as`) writes normal RULE same_as
 statements on the ordered Party pair for every two live parties of one kind linked
@@ -885,3 +800,12 @@ A configured `company_relation` resolves the tracked employer from the exact
 Organization when present and the mapped company name as a fallback. The source
 retains unresolved keys, and a later reference pass can resolve the same
 contact's employer.
+
+A Party mapping can supply `notes` directly, or compose its explicit
+`location`, `website`, `working_hours`, `work_preferences`, and
+`active_provider` inputs into the existing Notes field.
+On Organizations, `organization_description` and `company` contribute labeled
+source text to Notes. On People, `company` supplies the employment relationship.
+Location and website remain source text, and a false active-provider flag
+is recorded explicitly. An unbound contact aspect withdraws only that
+link's assertion. Local contact statements retain their native precedence.

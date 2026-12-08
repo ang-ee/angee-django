@@ -86,7 +86,7 @@ How the ontology maps to this addon.
   `ctx.note(message, tone="info")` retains a note on the step outcome.
 - **Long-lived runs:** pruning keeps a run tree's audit while any linked decision
   is open. Deleting a run's subject or a record it created or changed stops that
-  active run through the robust cancel task after deletion commits and withdraws
+  active run through the selected scheduler after deletion commits and withdraws
   open questions. Read-only links and ancestors do not cause cancellation. No decision timer
   or retention service is added.
 
@@ -119,3 +119,17 @@ attribution follows the step actor; a handled failure marks that boundary failed
 Database bodies retain their savepoint rollback, while IO bodies preserve their
 existing transaction boundary. StepWatch pointer moves are historized for merge
 reversal.
+
+
+## Execution and delivery
+
+[`WorkflowGraph`](../graph.py) computes readiness and reprocessing from the
+definition and retained step facts. [`WorkflowExecutor`](../execution.py) claims
+and runs bodies with an immutable budget. Django run and step owners persist
+transitions under the run lock and attempt fence.
+
+The [scheduler](../scheduling.py) delivers committed identifiers.
+The [optional Celery addon](../../workflows_celery/README.md) contributes a
+periodic task and recovers overdue READY rows by delivery age. New or rearmed
+rows retain their READY stamp when the lock's commit callback offers them to
+the scheduler. Delivery stays separate from attempt history.

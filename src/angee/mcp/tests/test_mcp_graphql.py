@@ -9,6 +9,9 @@ Native scoped documents also exercise the synthetic-request MCP execution bounda
 
 from __future__ import annotations
 
+from dataclasses import replace
+from datetime import date
+from decimal import Decimal
 from types import SimpleNamespace
 from typing import Any
 
@@ -21,6 +24,7 @@ from django.core.exceptions import ImproperlyConfigured
 from django.db import connection
 from fastmcp import FastMCP
 from fastmcp.exceptions import ToolError
+from fastmcp.tools import Tool
 from graphql import (
     GraphQLArgument,
     GraphQLField,
@@ -45,6 +49,7 @@ from rebac import (
 from rebac.backends import LocalBackend, backend, reset_backend
 from rebac.schema import parse_zed
 from rebac.testing import install_schema
+from strawberry.schema.config import StrawberryConfig
 from tests.scopedemo.models import Scope, ScopedDoc
 
 from angee.graphql.actions import ActionResult, action_guard, session_user
@@ -55,7 +60,17 @@ from angee.graphql.schema import GraphQLSchemas
 from angee.graphql.testing.schemas import schema_addon as SchemaAddon
 from angee.iam.testing import create_user
 from angee.mcp import graphql as mcp_graphql
-from angee.mcp.graphql import ACTION_RESULT, GraphQLTool, _compile, execute_under_actor, register_graphql_tools
+from angee.mcp.checks import check_actor_tool_contracts
+from angee.mcp.graphql import (
+    ACTION_RESULT,
+    ACTOR_EXECUTION_META,
+    GraphQLTool,
+    _compile,
+    execute_under_actor,
+    register_graphql_tools,
+)
+from angee.mcp.protocol import PUBLIC_SOURCES_META
+from mcp.types import ToolAnnotations
 
 
 @pytest.mark.parametrize("custom_default", [False, True])
@@ -96,6 +111,38 @@ def test_domain_arguments_and_non_null_defaults_execute_without_breaking_registr
 
 
 @strawberry.type
+class ReportValue:
+    amount: Decimal
+
+
+@strawberry.type
+class ScalarQuery:
+    @strawberry.field
+    def scalar_value(self, report_date: date, minimum: Decimal) -> ReportValue:
+        assert report_date == date(2026, 11, 1)
+        return ReportValue(amount=minimum)
+
+
+def test_date_and_decimal_use_native_string_arguments(monkeypatch: pytest.MonkeyPatch) -> None:
+    schema = strawberry.Schema(query=ScalarQuery, config=StrawberryConfig(auto_camel_case=False))
+    monkeypatch.setattr(GraphQLSchemas, "from_discovery", classmethod(
+        lambda cls: SimpleNamespace(graphql_schema=lambda name: schema._schema),
+    ))
+    tool = _compile(GraphQLTool(
+        operation="scalar_value",
+        name="scalar_value",
+        fields=("amount",),
+        args=("report_date", "minimum"),
+        description="Read the invented exact amount as of the given date.",
+    ))
+    assert tool.parameters["properties"] == {"report_date": {"type": "string"}, "minimum": {"type": "string"}}
+    variables = tool._variables({"report_date": "2026-11-01", "minimum": "123.45"})
+    result = graphql_sync(schema._schema, tool.document, variable_values=variables)
+    assert result.errors is None
+    assert result.data == {"scalar_value": {"amount": "123.45"}}
+
+
+@strawberry.type
 class AnchorT:
     """A third object level — only reachable by an (illegal) depth-3 projection."""
 
@@ -114,7 +161,7 @@ class OutlineEntryT:
 class MarkdownT:
     body: str
     body_hash: str
-    outline: list[OutlineEntryT]
+    outline: list[OutlineEntryT] = strawberry.field(description="Headings in document order.")
 
 
 @strawberry.type
@@ -126,10 +173,10 @@ class BacklinkT:
 
 @strawberry.type
 class PageT:
-    id: strawberry.ID
-    title: str
+    id: strawberry.ID = strawberry.field(description="Public identity of the page.")
+    title: str = strawberry.field(description="Title as stored in the source.")
     kind: str
-    markdown: MarkdownT | None
+    markdown: MarkdownT | None = strawberry.field(description="Markdown source and its revision.")
     backlinks: list[BacklinkT]
 
 
@@ -187,13 +234,16 @@ def test_list_queries_require_a_bound(operation: str, limit_arg: str | None) -> 
 
 @pytest.mark.usefixtures("collection_schema")
 def test_bulk_mutation_does_not_require_a_query_bound() -> None:
-    tool = _compile(GraphQLTool(
+    spec = GraphQLTool(
         operation="bulk_action", name="bulk_action", fields=ACTION_RESULT, description="Act on selected rows.",
-    ))
+    )
+    tool = _compile(spec)
     assert tool.op_type == "mutation"
     assert tool.is_list
     assert tool._variables({}) == {}
     assert set(tool.output_schema["properties"]["result"]["items"]["properties"]) == set(ACTION_RESULT)
+    with pytest.raises(ImproperlyConfigured, match="source_label requires a query"):
+        _compile(replace(spec, source_label="message"))
 
 
 @pytest.fixture
@@ -286,6 +336,21 @@ def _read_page(fields: tuple[Any, ...] = _NESTED_FIELDS) -> GraphQLTool:
 
 
 @pytest.mark.usefixtures("tiny_schema")
+@pytest.mark.parametrize(
+    ("fields", "label", "metadata", "message"),
+    [
+        (("title",), "title", {}, "projected sqid"),
+        (_NESTED_FIELDS, "backlinks", {}, "a string label"),
+        (_NESTED_FIELDS, "title", {PUBLIC_SOURCES_META: ("title",)}, "without explicit source metadata"),
+        (_NESTED_FIELDS, "title", {}, "Django-backed query result"),
+    ],
+)
+def test_record_source_declaration_validation(fields, label, metadata, message) -> None:
+    with pytest.raises(ImproperlyConfigured, match=message):
+        _compile(replace(_read_page(fields), source_label=label, result_metadata=metadata))
+
+
+@pytest.mark.usefixtures("tiny_schema")
 def test_flat_spec_still_compiles() -> None:
     """A scalar-only spec keeps the flat behavior: a flat selection and flat projection."""
 
@@ -298,7 +363,40 @@ def test_flat_spec_still_compiles() -> None:
         "kind": "note",
     }
     assert compiled.output_schema is not None
-    assert compiled.output_schema["properties"]["sqid"] == {"type": "string"}
+    assert compiled.output_schema["properties"]["sqid"] == {
+        "type": "string", "description": "Public identity of the page.",
+    }
+    assert compiled.annotations.openWorldHint is False
+
+
+@pytest.mark.usefixtures("tiny_schema")
+def test_graphql_spec_can_explicitly_declare_open_world() -> None:
+    """The compiler owns both protocol posture hints and permits an explicit external query."""
+
+    compiled = _compile(replace(_read_page(), open_world=True))
+
+    assert compiled.annotations.readOnlyHint is True
+    assert compiled.annotations.openWorldHint is True
+
+
+def test_actor_tool_system_check_names_a_missing_posture_hint(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A malformed third-party registrar fails manage.py check before a turn lists tools."""
+
+    server = FastMCP(name="invalid-actor-tool")
+    server.add_tool(Tool.from_function(
+        lambda: "ok",
+        name="missing_open_world_posture",
+        annotations=ToolAnnotations(readOnlyHint=True),
+        meta=ACTOR_EXECUTION_META,
+    ))
+    monkeypatch.setattr("angee.mcp.checks.mcp_server", lambda: server)
+
+    errors = check_actor_tool_contracts()
+
+    assert len(errors) == 1
+    assert errors[0].id == "angee.mcp.E002"
+    assert "missing_open_world_posture" in errors[0].msg
+    assert "openWorldHint" in errors[0].msg
 
 
 @pytest.mark.usefixtures("tiny_schema")
@@ -319,20 +417,25 @@ def test_nested_spec_compiles_to_a_nested_document() -> None:
 
 
 @pytest.mark.usefixtures("tiny_schema")
-def test_nested_output_schema_describes_objects_and_arrays() -> None:
-    """The advertised output schema mirrors the nested object/array shape."""
+def test_nested_output_schema_describes_projected_graphql_fields() -> None:
+    """FastMCP advertises GraphQL field descriptions with the projected shape."""
 
-    schema = _compile(_read_page()).output_schema
+    schema = _compile(_read_page()).to_mcp_tool().outputSchema
     assert schema is not None
     properties = schema["properties"]
 
+    assert properties["sqid"] == {"type": "string", "description": "Public identity of the page."}
+    assert properties["title"] == {"type": "string", "description": "Title as stored in the source."}
+    assert properties["kind"] == {"type": "string"}
     assert properties["markdown"] == {
         "type": "object",
+        "description": "Markdown source and its revision.",
         "properties": {
             "body": {"type": "string"},
             "body_hash": {"type": "string"},
             "outline": {
                 "type": "array",
+                "description": "Headings in document order.",
                 "items": {
                     "type": "object",
                     "properties": {
@@ -443,6 +546,7 @@ class McpScopeType(AngeeNode):
 @strawberry_django.type(ScopedDoc)
 class McpDocType(AngeeNode):
     title: str | None
+    label: str | None = strawberry_django.field(field_name="title")
     scope: McpScopeType | None = actor_scoped_to_one("scope")
 
 
@@ -461,7 +565,7 @@ def test_mcp_reads_conceal_gated_fields_rows_totals_and_group_keys(
     reset_backend()
     active = backend()
     assert isinstance(active, LocalBackend)
-    install_schema(parse_zed("""
+    policy = parse_zed("""
         definition auth/user {}
         definition scopedemo/scope {
             relation reader: auth/user
@@ -473,7 +577,8 @@ def test_mcp_reads_conceal_gated_fields_rows_totals_and_group_keys(
             permission read = reader + secret_reader
             permission read__title = secret_reader
         }
-    """))
+    """)
+    install_schema(policy)
     try:
         resource = hasura_model_resource(
             McpDocType, model=ScopedDoc, name="mcp_docs",
@@ -510,26 +615,53 @@ def test_mcp_reads_conceal_gated_fields_rows_totals_and_group_keys(
               }
             }
         """
+        declaration = policy.get_definition("scopedemo/doc")
+        monkeypatch.setattr(mcp_graphql, "declared_rebac_definition", lambda model: declaration)
+        spec = GraphQLTool(
+            operation="mcp_docs", name="mcp_docs", fields=("sqid", "title", "label", "display_name"),
+            limit_arg="limit", description="Read scoped documents.",
+        )
+        for label in ("title", "label"):
+            with pytest.raises(ImproperlyConfigured, match=r"source_label \['title'\] are field-gated reads"):
+                _compile(replace(spec, source_label=label))
+        with pytest.raises(ImproperlyConfigured, match="must directly read a Django text field"):
+            _compile(replace(spec, source_label="display_name"))
+
+        tool = _compile(replace(spec, fields=("sqid", "title")))
         with actor_context(viewer):
             data = async_to_sync(execute_under_actor)("public", document, {"id": hidden.sqid})
+            redacted = async_to_sync(tool.run)({})
         assert data["detail"] is None
         assert {row["id"]: row for row in data["rows"]} == {
             visible.sqid: {
                 "id": visible.sqid, "title": None,
                 "scope": {"id": visible_scope.sqid, "name": "Visible scope"},
             },
-            redacted_parent.sqid: {"id": redacted_parent.sqid, "title": None, "scope": None},
+            redacted_parent.sqid: {
+                "id": redacted_parent.sqid, "title": None,
+                "scope": {"id": hidden_scope.sqid, "name": None},
+            },
         }
         assert data["totals"] == {"aggregate": {"count": 2}}
         assert {row["key"]["scope_id"]: row["aggregate"]["count"] for row in data["groups"]} == {
-            visible_scope.sqid: 1, None: 1,
+            visible_scope.sqid: 1, hidden_scope.sqid: 1,
+        }
+        assert redacted.meta is None
+        assert redacted.structured_content is not None
+        assert {row["sqid"]: row["title"] for row in redacted.structured_content["result"]} == {
+            visible.sqid: None, redacted_parent.sqid: None,
         }
         # Positive control: the same entry point exposes the data when its actor holds the grants.
         with actor_context(owner):
             readable = async_to_sync(execute_under_actor)("public", document, {"id": hidden.sqid})
+            private = async_to_sync(tool.run)({"limit": 1})
         assert readable["detail"] == {"id": hidden.sqid, "title": "Hidden row title"}
         assert all(row["title"] is not None and row["scope"] is not None for row in readable["rows"])
         assert readable["totals"] == {"aggregate": {"count": 3}}
+        assert private.structured_content is not None
+        [private_row] = private.structured_content["result"]
+        assert private_row["title"] in {visible.title, redacted_parent.title, hidden.title}
+        assert private.meta is None
         assert {row["key"]["scope_id"] for row in readable["groups"]} == {
             visible_scope.sqid, hidden_scope.sqid, hidden_row_scope.sqid,
         }
@@ -540,14 +672,42 @@ def test_mcp_reads_conceal_gated_fields_rows_totals_and_group_keys(
 
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("mutation", [False, True])
-def test_mcp_only_mutations_hold_an_outer_transaction(mutation):
-    seen = []
+def test_mcp_cold_schema_can_use_orm_and_only_mutations_hold_an_outer_transaction(
+    mutation: bool, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: list[tuple[str, bool]] = []
 
     def execute(document, **kwargs):
-        seen.append(connection.in_atomic_block)
+        seen.append(("execute", connection.in_atomic_block))
         return SimpleNamespace(data={"operation": True}, errors=None)
 
+    def build(bucket: str) -> SimpleNamespace:
+        assert bucket == "public"
+        # Simulate a cold schema import that touches Django's synchronous database API.
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT 1")
+        seen.append(("build", connection.in_atomic_block))
+        return SimpleNamespace(execute_sync=execute)
+
+    schemas = SimpleNamespace(build=build)
+    monkeypatch.setattr(GraphQLSchemas, "from_discovery", classmethod(lambda cls: schemas))
     document = "mutation { operation }" if mutation else "query { operation }"
-    result = mcp_graphql._execute_sync(SimpleNamespace(execute_sync=execute), document, {})
-    assert result.data == {"operation": True}
-    assert seen == [mutation]
+    result = async_to_sync(execute_under_actor)("public", document)
+    assert result == {"operation": True}
+    assert seen == [("build", False), ("execute", mutation)]
+
+
+def test_mcp_cold_schema_error_recycles_connections(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: list[str] = []
+
+    def build(bucket: str) -> None:
+        seen.append("build")
+        raise ValueError("Broken schema.")
+
+    schemas = SimpleNamespace(build=build)
+    monkeypatch.setattr(GraphQLSchemas, "from_discovery", classmethod(lambda cls: schemas))
+    monkeypatch.setattr(mcp_graphql, "close_old_connections", lambda: seen.append("recycle"))
+
+    with pytest.raises(ValueError, match="Broken schema"):
+        async_to_sync(execute_under_actor)("public", "query { operation }")
+    assert seen == ["recycle", "build", "recycle"]

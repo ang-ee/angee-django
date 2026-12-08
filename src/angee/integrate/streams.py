@@ -1186,13 +1186,19 @@ def begin_stream_cycle(
     adapter: BridgeImpl | None = None,
     *,
     page_bound: int = 100,
+    due_by: datetime | None = None,
+    selected_failure_ids: set[str] | None = None,
     force_apply: frozenset[str] = frozenset(),
 ) -> Any:
     """Re-read due replica identities, or request a logged baseline fallback.
 
-    Call once per cycle before advance_stream, outside any transaction. Adapters
-    declaring supports_identity_reads return RecordChange observations through
-    read_keys without moving the stream cursor. The reads happen outside the
+    Call before advance_stream, outside any transaction. Each call bounds due
+    failures by page_bound and due_by (now). When supplied, selected_failure_ids
+    excludes previous selections and collects this call's IDs before applying or
+    deferring them. Checkpointed callers retain it across pages and waits: a retry
+    need not rewrite the failure it selected. Adapters declaring
+    supports_identity_reads return RecordChange observations through read_keys
+    without moving the stream cursor. The reads happen outside the
     stream lock, so a due identity is applied only while its link is still as it
     was selected; one that another attempt or page moved first keeps that result.
     Conflicts require explicit resolution. Event feeds have no replica rescan.
@@ -1213,7 +1219,11 @@ def begin_stream_cycle(
             stream = manager.lock_current(stream)
             if not stream.accepts_rescan():
                 return stream
-            due = links_manager.filter(stream=stream).rescan(limit=page_bound)
+            due = links_manager.filter(stream=stream).rescan(
+                limit=page_bound, due_by=due_by, exclude_ids=selected_failure_ids or (),
+            )
+            if selected_failure_ids is not None:
+                selected_failure_ids.update(row.id for row in due)
             retention = stream.tombstone_retention
             retry = False
             if retention and (stream.last_advanced_at is None or stream.last_advanced_at + retention < timezone.now()):
@@ -1240,8 +1250,7 @@ def begin_stream_cycle(
             )
             keys, reapply = set(force_apply), {}
             for link in links:
-                parent = link.parent
-                owner = parent if parent is not None else link
+                owner = link.root_link
                 keys.add(owner.external_key)
                 reapply[owner.external_key] = owner.sync_precondition
             if not keys:

@@ -6,12 +6,15 @@ import { ResourceQuery, type DataResourceFieldMetadata } from "@angee/metadata";
 import { testDataResource } from "@angee/metadata/testing";
 import { OperationDocumentsProvider } from "@angee/refine";
 import type { RefineTestDataProvider } from "@angee/refine/testing";
-import { ActionSelectionLimit, AppRuntimeProvider, ModalsHost, ToastProvider, ResourceViewProvider } from "@angee/ui";
+import {
+  ActionSelectionLimit, AppRuntimeProvider, FORM_CONTAINERS, ModalsHost, ToastProvider, ResourceViewProvider,
+  containersFromChildren,
+} from "@angee/ui";
 import { createUiTestProviders } from "@angee/ui/testing";
 import type { ReactElement } from "react";
 import { afterEach, expect, test, vi } from "vitest";
 
-import { messageForm } from "./MessageForm";
+import { messageForm, messageSections } from "./MessageForm";
 import { HeldDraftActions, MessagesPage, type MessageListRow } from "./MessagesPage";
 
 const query = ResourceQuery.forRows({ fields: {
@@ -35,10 +38,11 @@ const resource = testDataResource("messaging.Message", {
   resourceType: "messaging/message",
   roots: { groups: "messages_groups", aggregate: "messages_aggregate", deletePreview: "preview_delete_message", update: undefined, create: undefined },
   capabilities: ["list", "detail", "delete"], fields, query, recordRepresentation: "title",
+  recordSearchFields: ["title", "preview"],
   typeNames: { filter: "MessageBoolExp", order: "MessageOrderBy" },
 });
 const { Provider, clearClients } = createUiTestProviders({
-  resources: [resource, testDataResource("messaging.Thread"), testDataResource("messaging.Part")], apiUrl: "test://messages",
+  resources: [resource, testDataResource("messaging.Thread")], apiUrl: "test://messages",
   queryClientConfig: { defaultOptions: { queries: { retry: false, staleTime: Infinity } } },
 });
 afterEach(() => { cleanup(); clearClients(); });
@@ -93,13 +97,16 @@ function dataProvider({ count = 2, limit = 100, fail = false, transportFailure =
   return { rows, custom, getList, groupReads, mutations: () => custom.mock.calls.filter(([request]) => request.meta?.gqlMutation) };
 }
 
+/** The messaging fragment's own Message sections, composed as the app composes them. */
+const RUNTIME = { containers: containersFromChildren(FORM_CONTAINERS, { "messaging.Message#sections": messageSections }) };
+
 /** Mount a component as the /messages route renders it: no ambient view above it. */
 function mount(component: () => ReactElement, provider: RefineTestDataProvider) {
   const root = createRootRoute();
   const route = createRoute({ getParentRoute: () => root, path: "/messages", validateSearch: (search) => search, component });
   const record = createRoute({ getParentRoute: () => route, path: "$id", component: () => null });
   const router = createRouter({ routeTree: root.addChildren([route.addChildren([record])]), history: createMemoryHistory({ initialEntries: ["/messages"] }) });
-  render(<Provider dataProvider={provider}><AppRuntimeProvider runtime={{}}>
+  render(<Provider dataProvider={provider}><AppRuntimeProvider runtime={RUNTIME}>
     <OperationDocumentsProvider documents={{ console: { groups: { "messaging.Message":
       "query MessageGroups { messages_groups { key { channel_id channel_name } aggregate { count } } totalCount }",
     } } }}><ModalsHost><ToastProvider><RouterProvider router={router} /></ToastProvider></ModalsHost></OperationDocumentsProvider>
@@ -133,6 +140,15 @@ test("each message row reads like an email: sender, subject, preview and channel
   await fixture();
   const row = within(screen.getByText("Message 1").closest("tr")!);
   for (const text of ["Billing Desk", "A held reply", "Discussion"]) expect(row.getByText(text)).toBeTruthy();
+});
+
+test("a chosen text field reaches grouped reads without widening into other search fields", async () => {
+  const f = await fixture();
+  const before = f.groupReads();
+  await f.showFilter({ title: { iContains: "Message" } });
+  await waitFor(() => expect(f.groupReads()).toBeGreaterThan(before));
+  const request = f.custom.mock.calls.filter(([request]) => request.meta?.gqlQuery !== ActionSelectionLimit).at(-1)?.[0];
+  expect(request?.meta?.gqlVariables).toHaveProperty("where", { title: { _ilike: "%Message%" } });
 });
 
 test("route edits and browser back clear selection while preserving grouping", async () => {
@@ -268,7 +284,7 @@ test("while the action limit loads both verbs are busy, with no reason copy", as
 
 test.each([false, true])("a Message record reads like an email, offers shared moderation unless readOnly=%s, and stars for its reader", async (readOnly) => {
   const message = {
-    id: "msg-1", platform: null, thread: null, parent: null, channel: { id: "channel", display_name: "AP mailbox" },
+    id: "msg-1", platform: null, thread: null, reply_to: null, channel: { id: "channel", display_name: "AP mailbox" },
     title: "Invoice 42", preview: "Please find the invoice attached.", starred: false, sender: SENDER,
     sent_at: "2026-10-01T09:00:00Z", created_at: "2026-10-01T09:00:01Z",
     recipients: [{ id: "rcp-2", role: "TO", handle: { display_name: "Accounts", value: "ap@example.test" } }],

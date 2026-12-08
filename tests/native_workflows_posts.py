@@ -52,7 +52,6 @@ from angee.resources.loader import build_resource
 from angee.resources.tiers import ResourceTier
 from angee.resources.widgets import resolve_ledger_xref
 from angee.workflows.runner import runner
-from angee.workflows.tasks import cancel as cancel_workflow
 from angee.workflows.testing.drivers import load_workflow, run_until, start_run
 from angee.workflows.triggers import TriggerSource
 from angee.workflows_agents.steps import (
@@ -61,6 +60,7 @@ from angee.workflows_agents.steps import (
     StartConversation,
     render_prompt,
 )
+from angee.workflows_celery.tasks import cancel as cancel_workflow
 from tests.lock_waits import submit, wait_for_lock
 
 Agent = apps.get_model("agents", "Agent")
@@ -110,36 +110,23 @@ class GroundingPolicyTests(SimpleTestCase):
     policy = GroundingPolicy(search=("web_search", "site_search"), fetch=("fetch_url",))
 
     def test_one_completed_call_per_requirement_meets_it_beside_failed_calls(self):
-        turn = AgentTurn(
-            updates=[
-                *tool_call_updates("web_search", "call-1", failed=True),
-                *tool_call_updates("site_search", "call-2", output="Two results."),
-                *tool_call_updates("fetch_url", "call-3", output="Page text."),
-            ]
-        )
-        self.assertIsNone(self.policy.unmet(turn))
+        calls = (("web_search", "failed"), ("site_search", "completed"), ("fetch_url", "completed"))
+        self.assertIsNone(self.policy.unmet(calls))
 
     def test_unmet_requirements_name_their_tools_and_the_calls_the_turn_made(self):
-        turn = AgentTurn(
-            updates=[
-                *tool_call_updates("web_search", "call-1", failed=True),
-                *tool_call_updates("site_search", "call-2")[:2],
-                *tool_call_updates("summarize", "call-3", output="Summary."),
-            ]
-        )
+        calls = (("web_search", "failed"), ("site_search", "in_progress"), ("summarize", "completed"))
         self.assertEqual(
-            self.policy.unmet(turn),
+            self.policy.unmet(calls),
             "The agent answer is ungrounded: search needs a completed web_search or site_search call; "
             "fetch needs a completed fetch_url call. "
             "The turn called web_search (failed), site_search (in_progress), summarize (completed).",
         )
 
     def test_a_requirement_naming_no_tool_asks_nothing(self):
-        fetched = AgentTurn(updates=tool_call_updates("fetch_url", "call-1", output="Page text."))
-        self.assertIsNone(GroundingPolicy().unmet(AgentTurn(updates=[])))
-        self.assertIsNone(GroundingPolicy(fetch=("fetch_url",)).unmet(fetched))
+        self.assertIsNone(GroundingPolicy().unmet(()))
+        self.assertIsNone(GroundingPolicy(fetch=("fetch_url",)).unmet((("fetch_url", "completed"),)))
         self.assertEqual(
-            GroundingPolicy(search=("web_search",)).unmet(AgentTurn(updates=[])),
+            GroundingPolicy(search=("web_search",)).unmet(()),
             "The agent answer is ungrounded: search needs a completed web_search call. The turn called no tools.",
         )
 
@@ -156,11 +143,11 @@ class CommentReplyTests(TransactionTestCase):
         self.fake = FakeRunner()
         self.fake.outcome = TurnOutcome(kind="completed", text="A useful answer.")
         self.enterContext(patch.object(PydanticAIRuntime, "session_runner", return_value=self.fake))
-        with system_context(reason="comment reply participants"):
-            self.admin = get_user_model().objects.create_user(username="reply-admin")
+        with system_context(reason="fixtures.load"):
+            self.admin = get_user_model().objects.create_user(username="reply-admin", audience="member")
             grant_role(actor=self.admin, role="angee/role:admin")
-            self.owner = get_user_model().objects.create_user(username="reply-owner")
-            self.other = get_user_model().objects.create_user(username="reply-other")
+            self.owner = get_user_model().objects.create_user(username="reply-owner", audience="member")
+            self.other = get_user_model().objects.create_user(username="reply-other", audience="member")
             self.agent = Agent.objects.create(
                 name="Comment assistant",
                 owner=self.owner,
@@ -168,7 +155,10 @@ class CommentReplyTests(TransactionTestCase):
                 runtime_status="running",
             )
             vendor = apps.get_model("integrate", "Vendor").objects.create(slug="reply-feed", display_name="Feed")
-            handle = apps.get_model("parties", "Handle").objects.create(platform="youtube", value="publisher")
+            handle = apps.get_model("parties", "Handle").objects.create(
+                platform="youtube", value="publisher",
+                party=apps.get_model("parties", "Party").objects.create(display_name="Publisher", owner=self.owner),
+            )
             self.feed = Feed.objects.create(
                 vendor=vendor,
                 owner=self.owner,
@@ -194,8 +184,8 @@ class CommentReplyTests(TransactionTestCase):
             self.agent.mcp_servers.add(self.server)
             for name in sorted(READ_TOOLS):
                 self.agent.mcp_tools.add(MCPTool.objects.get(server=self.server, name=name))
-            self.channel.grant_record_access("reader", self.agent.user)
-            self.feed.handle.grant_record_access("reader", self.agent.user)
+            self.channel.integration_ptr.grant_record_access("viewer", self.agent.user)
+            self.feed.handle.party.grant_record_access("viewer", self.agent.user)
         with actor_context(self.owner):
             self.vault = apps.get_model("knowledge", "Vault").objects.create_for(self.owner, name="Reply references")
             self.vault.grant_record_access("viewer", self.agent.user)
@@ -208,7 +198,7 @@ class CommentReplyTests(TransactionTestCase):
                 condition={"direction": {"_eq": "inbound"}, "is_original_post": {"_eq": False}},
             )
             Trigger.objects.enable(trigger, actor=self.admin)
-        with system_context(reason="public comment ingest"):
+        with system_context(reason="fixtures.load"):
             self.comment = Message.posts.land(
                 self.feed,
                 [
@@ -257,10 +247,10 @@ class CommentReplyTests(TransactionTestCase):
             self.document(grounding=grounding), actor=self.admin, key=key, subject_model="messaging.Message"
         )
         with actor_context(self.owner):
-            self.agent.with_actor(self.owner).grant_record_access("caller", workflow.user)
-            self.channel.grant_record_access("reader", workflow.user)
+            self.agent.with_actor(self.owner).grant_record_access("commenter", workflow.user)
+            self.channel.integration_ptr.grant_record_access("viewer", workflow.user)
             if can_reply:
-                self.channel.grant_record_access("replier", workflow.user)
+                self.channel.integration_ptr.grant_record_access("commenter", workflow.user)
         return workflow
 
     def step(self, run, node="converse"):
@@ -290,7 +280,7 @@ class CommentReplyTests(TransactionTestCase):
     def expire(self, run):
         step = self.step(run)
         past = timezone.now() - timedelta(seconds=1)
-        StepRun.system_queryset().filter(pk=step.pk).update(
+        StepRun.objects.system_context(reason="fixtures.load").filter(pk=step.pk).update(
             state={**step.state, "deadline": past.isoformat()},
             wake_at=past,
         )
@@ -298,7 +288,7 @@ class CommentReplyTests(TransactionTestCase):
         return run_until(run)
 
     def replies(self):
-        return Message.system_queryset().filter(parent=self.comment, direction="outbound")
+        return Message.system_queryset().filter(reply_to=self.comment, direction="outbound")
 
     def grounded_run(self, key):
         workflow = self.make_workflow(key, grounding=GROUNDING)
@@ -343,7 +333,7 @@ class CommentReplyTests(TransactionTestCase):
     def test_resource_loader_installs_a_publisherless_comment_reply_workflow(self):
         ledger = apps.get_model("resources", "Resource")
         agents = apps.get_app_config("agents")
-        with system_context(reason="installed reply reference"):
+        with system_context(reason="fixtures.load"):
             ledger.objects.bind_instance(
                 addon=agents,
                 xref="installed_reply_agent",
@@ -384,13 +374,13 @@ class CommentReplyTests(TransactionTestCase):
             module.__file__ = str(root / "__init__.py")
             addon = AppConfig(module.__name__, module)
             ledger.objects.load_addons((agents, addon), tiers=["install"])
-        with system_context(reason="installed publication"):
+        with system_context(reason="fixtures.load"):
             workflow = Workflow.objects.get(key="installed-comment-reply")
             self.assertIsNone(workflow.published.published_by_id)
         with actor_context(self.owner):
-            self.agent.with_actor(self.owner).grant_record_access("caller", workflow.user)
-            self.channel.grant_record_access("reader", workflow.user)
-            self.channel.grant_record_access("replier", workflow.user)
+            self.agent.with_actor(self.owner).grant_record_access("commenter", workflow.user)
+            self.channel.integration_ptr.grant_record_access("viewer", workflow.user)
+            self.channel.integration_ptr.grant_record_access("commenter", workflow.user)
         run = start_run(workflow, actor=workflow.user, subject=self.comment)
         run_until(run)
         self.assertEqual(self.step(run).status, "waiting", self.step(run).failure_reason)
@@ -400,8 +390,8 @@ class CommentReplyTests(TransactionTestCase):
         self.assertEqual((run.status, run.outcome), ("succeeded", "scheduled"))
 
     def test_agent_editor_cannot_grant_caller_to_themselves_or_anyone_else(self):
-        with system_context(reason="agent call delegation fixture"):
-            editor = get_user_model().objects.create_user(username="reply-editor")
+        with system_context(reason="fixtures.load"):
+            editor = get_user_model().objects.create_user(username="reply-editor", audience="member")
             write_relationships(
                 [
                     RelationshipTuple(
@@ -413,21 +403,21 @@ class CommentReplyTests(TransactionTestCase):
             )
         agent = self.agent.with_actor(editor)
         self.assertTrue(agent.has_access("write"))
-        self.assertTrue(agent.has_access("share"))
-        self.assertFalse(agent.has_access("call"))
+        self.assertFalse(agent.has_access("share"))
+        self.assertTrue(agent.has_access("comment"))
         for recipient in (editor, self.other):
             with self.subTest(recipient=recipient.username):
                 with self.assertRaises(PermissionDenied):
-                    agent.with_actor(editor).grant_record_access("caller", recipient)
-                self.assertFalse(agent.with_actor(recipient).has_access("call"))
+                    agent.with_actor(editor).grant_record_access("commenter", recipient)
+                self.assertEqual(agent.with_actor(recipient).has_access("comment"), recipient == editor)
 
     def test_agent_owner_and_admin_can_grant_caller(self):
         for actor in (self.owner, self.admin):
             with self.subTest(actor=actor.username):
-                self.assertFalse(self.agent.with_actor(self.other).has_access("call"))
-                self.agent.with_actor(actor).grant_record_access("caller", self.other)
-                self.assertTrue(self.agent.with_actor(self.other).has_access("call"))
-                self.agent.with_actor(actor).revoke_record_access("caller", self.other)
+                self.assertFalse(self.agent.with_actor(self.other).has_access("comment"))
+                self.agent.with_actor(actor).grant_record_access("commenter", self.other)
+                self.assertTrue(self.agent.with_actor(self.other).has_access("comment"))
+                self.agent.with_actor(actor).revoke_record_access("commenter", self.other)
 
     def test_cancelled_run_closes_created_session_and_stops_pending_inference(self):
         run, session = self.waiting_run()
@@ -458,12 +448,19 @@ class CommentReplyTests(TransactionTestCase):
         self.assertFalse(StepWatch.system_queryset().filter(step_run__run=run).exists())
 
     def test_cancellation_of_a_continued_session_stops_only_the_runs_turn(self):
+        context = record_view_context(self.comment)
         session = AgentSession.objects.start(
             self.agent,
             user=self.workflow.user,
-            context=record_view_context(self.comment),
+            context=context,
             actor=self.workflow.user,
         )
+        self.assertTrue(session.matches_context(
+            agent=self.agent, context=dict(reversed(context.items())), actor=self.workflow.user,
+        ))
+        self.assertFalse(session.matches_context(
+            agent=self.agent, context=record_view_context(self.post), actor=self.workflow.user,
+        ))
         run = start_run(self.workflow, actor=self.workflow.user, subject=self.comment, input={"session": session.sqid})
         run_until(run)
         self.assertEqual(self.step(run).status, "waiting", self.step(run).failure_reason)
@@ -475,12 +472,26 @@ class CommentReplyTests(TransactionTestCase):
         other.refresh_from_db()
         self.assertEqual((session.status, turn.status, other.status), ("idle", "canceled", "pending"))
 
+    def test_turn_author_reads_context_while_invited_reader_cannot_verify_it(self):
+        run, session = self.waiting_run()
+        author = run.run_as
+        session.with_actor(author).grant_record_access("viewer", self.other)
+        turn = session.turns.with_actor(author).get()
+        context = record_view_context(self.comment)
+
+        self.assertEqual(turn.context, context)
+        self.assertTrue(turn.matches_context(context, actor=author))
+        self.assertFalse(turn.matches_context(record_view_context(self.post), actor=author))
+        invited_turn = session.turns.with_actor(self.other).get()
+        with self.assertRaises(PermissionDenied):
+            invited_turn.matches_context(context, actor=self.other)
+
     def test_deleting_running_conversations_and_turns_still_requires_stop_first(self):
         run, session = self.waiting_run()
         turn = session.claim_turn()
         self.tasks.reset_mock()
         for model, record in ((AgentSession, session), (AgentTurn, turn)):
-            with self.subTest(model=model), system_context(reason="active workflow record deletion guard"):
+            with self.subTest(model=model), system_context(reason="fixtures.load"):
                 with self.assertRaisesMessage(ValidationError, "stop it first"):
                     model.system_queryset().filter(pk=record.pk).delete()
                 session.refresh_from_db()
@@ -492,7 +503,7 @@ class CommentReplyTests(TransactionTestCase):
     def test_deleted_subject_closes_session_when_deferred_cancellation_is_delivered(self):
         run, session = self.waiting_run()
         self.tasks.reset_mock()
-        with system_context(reason="deleted reply subject"):
+        with system_context(reason="fixtures.load"):
             Message.system_queryset().filter(pk=self.comment.pk).delete()
         self.assertEqual(AgentSession.system_queryset().get(pk=session.pk).status, "idle")
         self.assertEqual(AgentTurn.system_queryset().get(session=session).status, "pending")
@@ -530,7 +541,7 @@ class CommentReplyTests(TransactionTestCase):
         self.assertEqual(AgentTurn.system_queryset().count(), 1)
 
     def native_answer(self):
-        with system_context(reason="native channel answer"):
+        with actor_context(self.owner), system_context(reason="fixtures.load"):
             Message.posts.land(
                 self.feed,
                 [
@@ -552,7 +563,14 @@ class CommentReplyTests(TransactionTestCase):
         run, session = self.waiting_run()
         self.fake.during_turn = lambda *args: self.native_answer()
         self.complete(run, session)
-        self.assertEqual((run.status, run.outcome, run.output), ("succeeded", "replied", {}))
+        self.assertEqual(
+            (run.status, run.outcome, run.output), ("succeeded", "replied", {}),
+            list(apps.get_model("workflows", "StepAttempt").system_queryset().filter(
+                step_run__run=run,
+            ).values_list("error", "stacktrace")) + list(
+                AgentTurn.system_queryset().filter(session=session).values_list("status", "error")
+            ),
+        )
         self.assertEqual(self.step(run, "schedule").output, {})
         self.assertFalse(self.replies().exists())
         self.assertEqual(AgentSession.system_queryset().get(pk=session.pk).status, "closed")
@@ -794,7 +812,7 @@ class CommentReplyTests(TransactionTestCase):
     def test_first_observed_claim_on_approval_starts_a_fresh_execution_deadline(self):
         run, session = self.waiting_run()
         turn = session.claim_turn()
-        with system_context(reason="coalesced running and approval wakes"), transaction.atomic():
+        with system_context(reason="fixtures.load"), transaction.atomic():
             AgentSession.system_queryset(lock=("self",)).get(pk=session.pk)
             turn.mark_awaiting_approval()
             session.mark_awaiting_approval()
@@ -823,7 +841,7 @@ class CommentReplyTests(TransactionTestCase):
 
         for _ in range(MAX_PENDING_REDISPATCHES):
             self.tasks.reset_mock()
-            with system_context(reason="repeat pending turn observation"):
+            with system_context(reason="fixtures.load"):
                 turn = AgentTurn.system_queryset().get(session=session)
                 turn.save(update_fields=["status"])
             self.assertEqual(runner.wake_records(), 1)
@@ -837,7 +855,7 @@ class CommentReplyTests(TransactionTestCase):
             self.assertEqual(expiry, datetime.fromisoformat(self.step(run).state["deadline"]))
             # Repeated observations inside the same lease do not enqueue another copy.
             self.tasks.reset_mock()
-            with system_context(reason="repeat unexpired pending delivery"):
+            with system_context(reason="fixtures.load"):
                 turn.save(update_fields=["status"])
             self.assertEqual(runner.wake_records(), 1)
             with patch.object(StartConversation, "run", after_delivery_expiry):
@@ -849,7 +867,7 @@ class CommentReplyTests(TransactionTestCase):
     def test_catalogue_sync_errors_leave_provisioning_state_unchanged(self):
         ledger = apps.get_model("resources", "Resource")
         for failure in ("external_server", "stale_ledger"):
-            with self.subTest(failure=failure), system_context(reason="catalogue sync failure fixture"):
+            with self.subTest(failure=failure), system_context(reason="fixtures.load"):
                 before = Agent.system_queryset().get(pk=self.agent.pk)
                 if failure == "external_server":
                     self.server.config = {}
@@ -871,7 +889,7 @@ class CommentReplyTests(TransactionTestCase):
     def test_agent_has_only_read_tools_and_cannot_reply_or_edit_the_feed(self):
         channel = self.channel.with_actor(self.agent.user)
         self.assertTrue(channel.has_access("read"))
-        for permission in ("reply", "write"):
+        for permission in ("comment", "write"):
             self.assertFalse(channel.has_access(permission))
         self.assertFalse(self.feed.with_actor(self.agent.user).has_access("write"))
         self.assertFalse(self.vault.with_actor(self.agent.user).has_access("write"))
@@ -880,10 +898,10 @@ class CommentReplyTests(TransactionTestCase):
         run, session = self.waiting_run()
 
         def inspect_tools(current, turn, emit):
-            toolset = AngeeToolset(current, ToolGrantAccess(self.agent.principal_subject()), str(self.server.sqid))
+            toolset = AngeeToolset(ToolGrantAccess(self.agent.principal_subject()), str(self.server.sqid))
             tools = async_to_sync(toolset.get_tools)(SimpleNamespace(max_retries=0))
             self.assertEqual(set(tools), READ_TOOLS)
-            self.assertTrue(all(tool.registered_tool.annotations.readOnlyHint for tool in tools.values()))
+            self.assertTrue(all(tool.tool_def.metadata["annotations"]["readOnlyHint"] for tool in tools.values()))
 
         self.fake.during_turn = inspect_tools
         self.complete(run, session)
@@ -901,18 +919,19 @@ class CommentReplyTests(TransactionTestCase):
 
     def test_publisher_losing_call_authority_fails_readably(self):
         run, session = self.waiting_run()
-        with system_context(reason="revoke publisher delegation"):
+        with system_context(reason="fixtures.load"):
             revoke_role(actor=self.admin, role="angee/role:admin")
         self.complete(run, session)
         self.assertEqual(run.status, "failed")
         self.assertIn("publisher cannot delegate", self.step(run).failure_reason)
 
-    def test_caller_grants_only_agent_call_authority(self):
+    def test_commenter_grants_agent_chat_and_read_authority(self):
         with actor_context(self.owner):
-            self.agent.with_actor(self.owner).grant_record_access("caller", self.other)
+            self.agent.with_actor(self.owner).grant_record_access("commenter", self.other)
         called = self.agent.with_actor(self.other)
-        self.assertTrue(called.has_access("call"))
-        for permission in ("read", "write", "share", "delete"):
+        self.assertTrue(called.has_access("comment"))
+        self.assertTrue(called.has_access("read"))
+        for permission in ("write", "share", "delete"):
             self.assertFalse(called.has_access(permission))
 
     def test_turn_watch_does_not_contribute_a_trigger_choice(self):
@@ -957,7 +976,7 @@ class CommentReplyTests(TransactionTestCase):
 
     def test_session_admission_allows_unrelated_agent_foreign_key_inserts(self):
         self.waiting_run()
-        with system_context(reason="additional server fixture"):
+        with system_context(reason="fixtures.load"):
             server = MCPServer.objects.create(name="Another server")
 
         def select_server():
@@ -982,7 +1001,7 @@ class CommentReplyTests(TransactionTestCase):
             with transaction.atomic(), actor_context(self.admin):
                 AgentSession.objects.start(self.agent, user=self.workflow.user, context={}, actor=self.workflow.user)
                 self.agent.with_actor(self.admin).mcp_servers.add(server)
-        with system_context(reason="agent server selection assertion"):
+        with system_context(reason="fixtures.load"):
             self.assertTrue(self.agent.mcp_servers.filter(pk=server.pk).exists())
 
     def test_catalogue_sync_provisions_and_adopts_without_demo_rows(self):
@@ -1018,7 +1037,7 @@ class CommentReplyTests(TransactionTestCase):
 
     def test_config_xrefs_use_the_explicit_publisher_without_ambient_authority(self):
         ledger = apps.get_model("resources", "Resource")
-        with system_context(reason="publishing reference identities"):
+        with system_context(reason="fixtures.load"):
             ledger.objects.bind_instance(
                 addon=apps.get_app_config("agents"),
                 xref="publisher_agent",
@@ -1052,7 +1071,7 @@ class CommentReplyTests(TransactionTestCase):
 
     def test_map_body_config_references_resolve_through_the_definition_walk(self):
         ledger = apps.get_model("resources", "Resource")
-        with system_context(reason="map body reference identity"):
+        with system_context(reason="fixtures.load"):
             ledger.objects.bind_instance(
                 addon=apps.get_app_config("agents"),
                 xref="map_agent",
@@ -1081,8 +1100,8 @@ class CommentReplyTests(TransactionTestCase):
             self.agent.save(update_fields=("resource_reader", "updated_at"))
             self.assertEqual(provision_agent(self.agent), "Provisioned in process.")
             MCPTool.objects.sync_builtin()
-        run, session = self.waiting_run()
-        toolset = AngeeToolset(session, ToolGrantAccess(self.agent.principal_subject()), str(self.server.sqid))
+        self.waiting_run()
+        toolset = AngeeToolset(ToolGrantAccess(self.agent.principal_subject()), str(self.server.sqid))
         tools = async_to_sync(toolset.get_tools)(SimpleNamespace(max_retries=0))
         self.assertEqual(set(tools), READ_TOOLS)
 
@@ -1097,7 +1116,7 @@ class CommentReplyTests(TransactionTestCase):
         )
         rows = tablib.Dataset(headers=["_xref", "resource_reader", "mcp_tools"])
         rows.append(["narrow_assistant", False, [f"agents.tool_{name}" for name in sorted(READ_TOOLS)]])
-        with system_context(reason="agent reader import policy"):
+        with system_context(reason="fixtures.load"):
             ledger.objects.bind_instance(
                 addon=addon,
                 xref="narrow_assistant",
@@ -1131,7 +1150,7 @@ class CommentReplyTests(TransactionTestCase):
                 [f"agents.tool_{name}" for name in sorted(READ_TOOLS)],
             ]
         )
-        with system_context(reason="installed agent resource"):
+        with system_context(reason="fixtures.load"):
             ledger.objects.bind_instance(addon=addon, xref="reply_owner", instance=self.owner, source="participants")
             result = resource.import_data(
                 rows,

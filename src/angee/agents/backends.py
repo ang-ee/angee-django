@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from dataclasses import dataclass, field
+from enum import StrEnum
 from math import isfinite
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
@@ -21,8 +22,10 @@ from pydantic_ai.embeddings import EmbeddingModel, EmbeddingResult, EmbedInputTy
 from pydantic_ai.exceptions import (
     ModelAPIError,
     ModelConnectionError,
+    ModelContextWindowExceededError,
     ModelHTTPError,
     ModelRateLimitError,
+    ModelRequestRejectedError,
     ModelServerError,
     ModelUnavailableError,
     UnexpectedModelBehavior,
@@ -80,8 +83,40 @@ class InferenceModelSpec:
         return defaults
 
 
+class InferenceDiagnostic(StrEnum):
+    """Reader-safe reasons for a failed model request. Values contain no provider data."""
+
+    REQUEST_FAILED = "request_failed"
+    REQUEST_REJECTED = "request_rejected"
+    CONTEXT_LIMIT = "context_limit"
+    OUTPUT_LIMIT = "output_limit"
+    REPETITION_LIMIT = "repetition_limit"
+    TEMPORARY_FAILURE = "temporary_failure"
+    INVALID_RESPONSE = "invalid_response"
+
+    @property
+    def code(self) -> str:
+        return self.value
+
+    @property
+    def message(self) -> str:
+        return {
+            self.REQUEST_FAILED: "Inference request failed.",
+            self.REQUEST_REJECTED: "The model rejected the inference request.",
+            self.CONTEXT_LIMIT: "The model could not fit this request in its context window.",
+            self.OUTPUT_LIMIT: "The model stopped at its output limit.",
+            self.REPETITION_LIMIT: "The model stopped at its repetition limit.",
+            self.TEMPORARY_FAILURE: "The inference service was temporarily unavailable.",
+            self.INVALID_RESPONSE: "The model did not return a usable response.",
+        }[self]
+
+
 class TransientInferenceError(Exception):
     """A provider-classified inference failure that a bounded retry may outlive."""
+
+    def __init__(self, message: str = "", *, diagnostic: InferenceDiagnostic | None = None) -> None:
+        super().__init__(message)
+        self.diagnostic = diagnostic
 
 
 class InferenceBackend(OAuthConnectIntent, ImplBase):
@@ -101,6 +136,8 @@ class InferenceBackend(OAuthConnectIntent, ImplBase):
     # runtime composes into the container env (see ``angee.agents.runtimes``). An
     # empty tuple means the backend declares no static-key runtime env.
     api_key_env: ClassVar[tuple[str, ...]] = ()
+    supports_native_chat: ClassVar[bool] = False
+    """Whether this backend provides the in-process model binding."""
     default_base_url: ClassVar[str] = ""
     transient_error_paths: ClassVar[tuple[str, ...]] = ()
     """Dotted vendor SDK transport failures in addition to the shared network types.
@@ -130,6 +167,11 @@ class InferenceBackend(OAuthConnectIntent, ImplBase):
 
         return normalize_endpoint(str(self.provider.base_url or self.default_base_url))
 
+    def native_model_handle(self, handle: str) -> str:
+        """Return the handle used by this backend's actual inference binding."""
+
+        return handle
+
     TRANSIENT_MODEL_ERRORS: ClassVar[tuple[type[ModelAPIError], ...]] = (
         ModelConnectionError,
         ModelRateLimitError,
@@ -151,6 +193,43 @@ class InferenceBackend(OAuthConnectIntent, ImplBase):
         return isinstance(
             cause, (TimeoutError, ConnectionError, TimeoutException, NetworkError, *self.transient_error_types())
         )
+
+    @staticmethod
+    def failure_diagnostic(error: BaseException, *, transient: bool = False) -> InferenceDiagnostic:
+        """Recognize provider limits without copying provider text into the result."""
+        if isinstance(error, TransientInferenceError) and error.diagnostic is not None:
+            return error.diagnostic
+        if isinstance(error, ModelContextWindowExceededError):
+            return InferenceDiagnostic.CONTEXT_LIMIT
+        if isinstance(error, ModelAPIError):
+            detail = error.body
+            if isinstance(detail, Mapping):
+                detail = detail.get("error", detail)
+            body_code = detail.get("code") if isinstance(detail, Mapping) else None
+            code = error.provider_error_code or (body_code if isinstance(body_code, str) else "")
+            raw_message = detail.get("message", "") if isinstance(detail, Mapping) else detail
+            message = raw_message[:512].casefold() if isinstance(raw_message, str) else ""
+            if code.casefold() in {"context_length_exceeded", "context_window_exceeded"} or (
+                "longer than the context length" in message or "maximum context length" in message
+            ):
+                return InferenceDiagnostic.CONTEXT_LIMIT
+            if code.casefold() in {"repetition_limit", "token_repeat_limit"} or "token repeat limit" in message:
+                return InferenceDiagnostic.REPETITION_LIMIT
+            if not transient and (
+                isinstance(error, ModelRequestRejectedError)
+                or isinstance(error, ModelHTTPError) and 400 <= error.status_code < 500
+            ):
+                return InferenceDiagnostic.REQUEST_REJECTED
+        if transient:
+            return InferenceDiagnostic.TEMPORARY_FAILURE
+        if isinstance(error, UnexpectedModelBehavior):
+            # Pydantic AI uses this generic exception for a length finish with no actionable output.
+            if error.message.startswith("Model token limit (") and (
+                ") exceeded before any response was generated." in error.message
+            ):
+                return InferenceDiagnostic.OUTPUT_LIMIT
+            return InferenceDiagnostic.INVALID_RESPONSE
+        return InferenceDiagnostic.REQUEST_FAILED
 
     def request_error_types(self) -> tuple[type[BaseException], ...]:
         """Expose the typed API and transport failures callers may classify."""
@@ -232,6 +311,11 @@ class InferenceBackend(OAuthConnectIntent, ImplBase):
             for value in values
         ):
             raise ValueError("Inference timeout must be positive and finite, or None.")
+
+    def embedding_task_prefixes(self, handle: str) -> dict[EmbedInputType, str]:
+        """Declare the wire text prefixes this embedding deployment applies by task."""
+
+        return {}
 
     def embed(
         self, handle: str, texts: Sequence[str], *, input_type: EmbedInputType, credential: Any | None = None,

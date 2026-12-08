@@ -177,21 +177,26 @@ def canonical_dashboard_snapshot(value: Any) -> dict[str, Any]:
         data = raw.get("data")
         if not isinstance(data, dict) or data.get("shape") not in {"value", "series", "rows", "none", "resourceView"}:
             raise ValidationError({"snapshot": f"{path}.data has an invalid shape."})
-        if data["shape"] == "resourceView":
-            if set(data) != {"shape", "preset"} or not isinstance(data.get("preset"), str) or not data["preset"]:
-                raise ValidationError({"snapshot": f"{path}.data requires a resource-view preset."})
-            route = raw["options"].get("fullViewRoute")
-            if not isinstance(route, str) or not route.strip():
-                raise ValidationError({"snapshot": f"{path}.options.fullViewRoute is required."})
-        elif data["shape"] == "none":
+        shape = data["shape"]
+        if raw["kind"] == "authored" or (shape == "none" and "binding" in data):
             binding = data.get("binding")
             if (
-                set(data) != {"shape", "binding"}
+                shape != "none"
+                or set(data) != {"shape", "binding"}
                 or not isinstance(binding, dict)
                 or set(binding) != {"dashboardKey", "widgetId"}
                 or not all(isinstance(binding.get(key), str) and binding[key] for key in ("dashboardKey", "widgetId"))
             ):
                 raise ValidationError({"snapshot": f"{path}.data requires a binding and no source."})
+        elif shape == "none":
+            if set(data) != {"shape"}:
+                raise ValidationError({"snapshot": f"{path}.data accepts only shape for source-free widgets."})
+        elif shape == "resourceView":
+            if set(data) != {"shape", "preset"} or not isinstance(data.get("preset"), str) or not data["preset"]:
+                raise ValidationError({"snapshot": f"{path}.data requires a resource-view preset."})
+            route = raw["options"].get("fullViewRoute")
+            if not isinstance(route, str) or not route.strip():
+                raise ValidationError({"snapshot": f"{path}.options.fullViewRoute is required."})
         elif (
             set(data) != {"shape", "source"}
             or not isinstance(data.get("source"), dict)
@@ -491,8 +496,8 @@ class DashboardManager[DashboardT: Dashboard](_DashboardManagerBase[DashboardT])
     def may_create(self, owner: Any, actor: Any = None) -> Any:
         """Authorize the actor to create an ordinary (non-baseline) dashboard owned by ``owner``.
 
-        The create gate excludes installed baselines through the row's own flag, so
-        the check runs on the candidate row rather than on its relationships alone.
+        Persistence validation protects installed baselines. Check ordinary creation
+        on the candidate row so the policy sees its owner.
         """
 
         return self.model(owner=owner, is_baseline=False).require_access("create", actor or current_actor())
@@ -717,7 +722,7 @@ class Dashboard(
     resource_class = BaselineResource
     immutable_fields = ("is_baseline",)
     sqid_prefix = "dsh_"
-    rebac_grantable = {"viewer": "share", "editor": "share"}
+    rebac_grantable = {'viewer': 'share', 'commenter': 'share', 'editor': 'share', 'manager': 'share'}
     owned_relations = ("widgets",)
 
     class DashboardScope(models.TextChoices):
@@ -781,6 +786,15 @@ class Dashboard(
 
     def __str__(self) -> str:
         return self.name
+
+    def validate_persistence(
+        self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
+    ) -> None:
+        """Keep installed baselines writable only by audited system writers."""
+
+        super().validate_persistence(previous, fields=fields, reason=reason)
+        if self.is_baseline and not self.accepts_system_reason(reason):
+            raise PermissionDenied("Dashboard baselines require an audited resource writer.")
 
     def insert_owner_default(self) -> Any:
         """Keep installed scoped baselines ownerless; authored snapshots name their owner."""

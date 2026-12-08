@@ -27,8 +27,10 @@ package name):
   name already present on the base — or contributed by two fragments — is a
   hard collision (fail fast).
 - Contributed **permission arms** are unioned (``+``) into the base permission
-  of the same name, contributors in sorted order. A fragment may introduce a
-  new capability permission; exactly one contributing package owns that name.
+  of the same name, contributors in sorted order. A bare ``nil`` is the empty
+  union operand; an unextended ``nil`` permission still denies everyone.
+  A fragment may introduce a new capability permission; exactly one contributing
+  package owns that name.
   New field gates additionally require a concrete column contributed by that
   same package's donor, using canonical Django field names rather than attnames
   or many-to-many fields. A second package cannot extend a contributed
@@ -67,6 +69,7 @@ from django_compose.serving import GENERATED_SENTINEL
 from rebac.resources import model_resource_type
 from rebac.schema import Definition, Permission, Schema, parse_zed, validate_schema
 from rebac.schema import render_zed as render_schema
+from rebac.schema.ast import PermBinOp, PermNil
 
 from angee.base.permissions import RecordGrant, declared_grants, declared_schema_path, merged_schema_relpath
 
@@ -221,7 +224,9 @@ def merged_schemas(
         ]
 
     for owner, schema in merged.items():
-        errors = validate_schema(schema)
+        # A package's merged fragment may name types another installed app
+        # declares; the composed whole is validated strictly at sync (E029).
+        errors = validate_schema(schema, allow_undefined_types=True)
         if errors:
             raise SchemaExtensionError(f"{owner}: merged schema invalid: {'; '.join(errors)}")
     return merged
@@ -272,6 +277,18 @@ def _merge_definition(
             )
         except ValueError as error:
             raise SchemaExtensionError(f"{package}: {error}") from error
+        # Native extend preserves the empty operand. Drop it at this merge
+        # boundary before the next contributor adds another union around it.
+        permissions = []
+        for permission in merged.permissions:
+            expression = permission.expression
+            if isinstance(expression, PermBinOp) and expression.op == "+":
+                if isinstance(expression.left, PermNil):
+                    permission = Permission(permission.name, expression.right)
+                elif isinstance(expression.right, PermNil):
+                    permission = Permission(permission.name, expression.left)
+            permissions.append(permission)
+        merged = replace(merged, permissions=tuple(permissions))
     collisions = declarations.keys() & {relation.name for relation in merged.relations}
     if collisions:
         raise SchemaExtensionError(

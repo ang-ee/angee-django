@@ -20,11 +20,11 @@ from angee.jobs.testing import capture_task_sends
 from angee.workflows.context import StepContext
 from angee.workflows.testing.drivers import (
     decide,
-    deliver_decision_wakes,
     load_workflow,
     run_until,
     start_run,
 )
+from angee.workflows_celery.testing import deliver_decision_wakes
 from angee.workflows_integrate.archive_steps import (
     ArchiveExecute,
     ArchiveExtractor,
@@ -96,8 +96,8 @@ class ArchiveWorkflowTests(TransactionTestCase):
             "test_drive": f"{__name__}.TestDriveExtractor",
         }))
         root = self.enterContext(TemporaryDirectory(prefix="archive-workflow-"))
-        with system_context(reason="archive graph fixtures"):
-            self.actor = get_user_model().objects.create_user(username="archive-runner")
+        with system_context(reason="fixtures.load"):
+            self.actor = get_user_model().objects.create_user(username="archive-runner", audience="member")
             grant_role(actor=self.actor, role="angee/role:admin")
             backend = apps.get_model("storage.Backend").objects.create(
                 slug="local", label="Local", backend_class="local",
@@ -116,8 +116,8 @@ class ArchiveWorkflowTests(TransactionTestCase):
 
     def test_execute_requires_target_write_before_effect_and_uses_authorized_id(self):
         """A read-only reviewer cannot import; the extractor receives the resolved target id."""
-        with system_context(reason="archive target reader"):
-            reader = get_user_model().objects.create_user(username="archive-reader")
+        with system_context(reason="fixtures.load"):
+            reader = get_user_model().objects.create_user(username="archive-reader", audience="member")
         self.target.with_actor(self.actor).grant_record_access("viewer", reader)
         canonical = str(self.target.sqid)
         padded = SqidField(prefix=self.target.sqid_prefix, min_length=24).public_id_from_value(self.target.pk)
@@ -156,8 +156,8 @@ class ArchiveWorkflowTests(TransactionTestCase):
             context.begin_effect.assert_called_once()
 
     def test_gate_does_not_offer_a_read_only_target(self):
-        with system_context(reason="archive review reader"):
-            reader = get_user_model().objects.create_user(username="archive-review-reader")
+        with system_context(reason="fixtures.load"):
+            reader = get_user_model().objects.create_user(username="archive-review-reader", audience="member")
         self.target.with_actor(self.actor).grant_record_access("viewer", reader)
         self.assertTrue(self.target.with_actor(reader).has_access("read"))
         self.assertFalse(self.target.with_actor(reader).has_access("write"))
@@ -187,7 +187,7 @@ class ArchiveWorkflowTests(TransactionTestCase):
                 self.assertEqual(set(workflow.published.definition.nodes), {"probe", "gate", "import_units", "summary"})
                 run = start_run(workflow, actor=self.actor, subject=subject)
                 run_until(run)
-                with system_context(reason="archive review assertion"):
+                with system_context(reason="fixtures.load"):
                     gate = run.step_runs.get(node_key="gate")
                     self.assertEqual(gate.waiting_kind, "decision")
                     decision = apps.get_model("decisions.Decision").objects.get(pk=gate.decision_id)
@@ -195,7 +195,7 @@ class ArchiveWorkflowTests(TransactionTestCase):
                 decide(decision, actor=self.actor, chosen=[str(self.target.sqid)])
                 self.assertEqual(deliver_decision_wakes(self.sent, decision.pk), [1])
                 run_until(run)
-                with system_context(reason="archive result assertion"):
+                with system_context(reason="fixtures.load"):
                     run.refresh_from_db()
                     self.assertEqual(run.status, "succeeded")
                     self.assertEqual(run.outcome, "complete")
@@ -217,7 +217,7 @@ class ArchiveWorkflowTests(TransactionTestCase):
         )
         run = start_run(workflow, actor=self.actor, subject=file)
         run_until(run)
-        with system_context(reason="unrecognized archive assertion"):
+        with system_context(reason="fixtures.load"):
             run.refresh_from_db()
             self.assertEqual((run.status, run.outcome), ("succeeded", "unrecognized"))
             self.assertEqual(run.step_runs.get(node_key="gate").status, "skipped")
@@ -232,13 +232,13 @@ class ArchiveWorkflowTests(TransactionTestCase):
         )
         run = start_run(workflow, actor=self.actor, subject=file)
         run_until(run)
-        with system_context(reason="skip archive review"):
+        with system_context(reason="fixtures.load"):
             gate = run.step_runs.get(node_key="gate")
             decision = apps.get_model("decisions.Decision").objects.get(pk=gate.decision_id)
         decide(decision, actor=self.actor, chosen=["skip"])
         self.assertEqual(deliver_decision_wakes(self.sent, decision.pk), [1])
         run_until(run)
-        with system_context(reason="skip archive result"):
+        with system_context(reason="fixtures.load"):
             run.refresh_from_db()
             self.assertEqual((run.status, run.outcome), ("succeeded", "skipped"))
             self.assertEqual(run.step_runs.get(node_key="import_units").status, "skipped")
@@ -256,13 +256,13 @@ class ArchiveWorkflowTests(TransactionTestCase):
             )
             run = start_run(workflow, actor=self.actor, subject=file)
             run_until(run)
-            with system_context(reason="partial archive review"):
+            with system_context(reason="fixtures.load"):
                 gate = run.step_runs.get(node_key="gate")
                 decision = apps.get_model("decisions.Decision").objects.get(pk=gate.decision_id)
             decide(decision, actor=self.actor, chosen=[str(self.target.sqid)])
             self.assertEqual(deliver_decision_wakes(self.sent, decision.pk), [1])
             run_until(run)
-            with system_context(reason="partial archive results"):
+            with system_context(reason="fixtures.load"):
                 run.refresh_from_db()
                 self.assertEqual((run.status, run.outcome), ("succeeded", "partial"))
                 mapped = run.step_runs.get(node_key="import_units")
@@ -283,7 +283,7 @@ class ArchiveWorkflowTests(TransactionTestCase):
             )
             run = start_run(workflow, actor=self.actor, subject=file)
             run_until(run)
-            with system_context(reason="mixed archive target assertion"):
+            with system_context(reason="fixtures.load"):
                 run.refresh_from_db()
                 self.assertEqual((run.status, run.outcome), ("succeeded", "unsupported"))
                 gate = run.step_runs.get(node_key="gate")

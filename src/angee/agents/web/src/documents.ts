@@ -19,6 +19,8 @@ export const AgentChatEndpointMutation = graphql(`
       mcp_servers
       model_handle
       protocol_version
+      can_start
+      session_bootstrap { session_id }
     }
   }
 `);
@@ -44,9 +46,32 @@ export const AgentChatEndpointSchema = v.object({
   mcp_servers: v.record(v.string(), McpServerConfigSchema),
   model_handle: v.string(),
   protocol_version: v.union([v.literal(1), v.literal(2)]),
+  can_start: v.boolean(),
+  session_bootstrap: v.nullable(v.object({ session_id: v.nullable(v.string()) })),
 });
 
 export type AgentChatEndpoint = v.InferOutput<typeof AgentChatEndpointSchema>;
+
+// The server defaults the instance name to the template's name. The schema's
+// optional name alongside two required arguments makes this an authored action.
+export const CreateAgentFromTemplate = graphql(`
+  mutation CreateAgentFromTemplate($id: ID!, $idempotency_key: String!) {
+    create_agent_from_template(id: $id, idempotency_key: $idempotency_key) {
+      ok
+      message
+      id
+      code
+      validation_errors
+    }
+  }
+`);
+
+/** Type-level permissions for raw catalogue creation through the standard resource form. */
+export const AgentCataloguePermissions = graphql(`
+  query AgentCataloguePermissions($refs: [String!]!) {
+    current_user { permitted(refs: $refs) }
+  }
+`);
 
 // V1 renders view context fresh per prompt as a separate content block; v2 sends
 // the view envelope on session/new and on prompts with Current view attached.
@@ -97,48 +122,67 @@ export function agentChatViewInput(view: AgentChatView): JsonObject {
   };
 }
 
-// Resolve which agent serves the user's current view (the side chatter). Returns the
-// agent identity only — the client then mints its chat endpoint with `agent_chat_endpoint`;
-// `null` means the user has no running agent (the chatter shows a call-to-action).
+/** Changes to these records can alter whether a caller can open a chat. */
+export const CHAT_AVAILABILITY_MODELS = ["agents.Agent", "agents.InferenceModel", "agents.InferenceProvider"] as const;
+export const AGENT_SESSION_MODEL = "agents.AgentSession";
+
+/** Fresh authorization evidence for the active, exact native session. */
+export const AgentSessionAccessDocument = graphql(`
+  query AgentSessionAccess($sessionId: ID!, $view: AgentViewAccessInput, $includeGrants: Boolean! = false, $grantOffset: Int! = 0) {
+    agent_session_access(session_id: $sessionId, view: $view, include_grants: $includeGrants, grant_offset: $grantOffset) {
+      subject
+      subject_type
+      subject_relation
+      current_view
+      grants @include(if: $includeGrants) {
+        id resource target_model target_id relation source_label direct caveat_name
+      }
+      next_grant_offset @include(if: $includeGrants)
+    }
+  }
+`);
+
+export type AgentSessionAccess = NonNullable<DocumentType<typeof AgentSessionAccessDocument>["agent_session_access"]>;
+
+/** Resolve the identity needed to open a readable session in the Sessions view. */
+export const AgentSessionRecordDocument = graphql(`
+  query AgentSessionRecord($id: String!) {
+    agent_sessions_by_pk(id: $id) { id agent_id }
+  }
+`);
+
+export const HomeAgent = graphql(`
+  query HomeAgent {
+    home_agent {
+      agent_id
+      agent_name
+      can_chat
+      can_configure
+      can_configure_tools
+    }
+  }
+`);
+
+/** The actor's preferred agent for the drawer. */
 export const ResolveSessionForView = graphql(`
   query ResolveSessionForView($view: JSON!) {
     resolve_session_for_view(view: $view) {
       agent_id
-      agent_name
-      status
-      model_handle
-      session_id
     }
   }
 `);
 
-/** The resolved running-agent identity for a view; `null` when none runs. */
-export type AgentSession = NonNullable<
-  DocumentType<typeof ResolveSessionForView>["resolve_session_for_view"]
->;
-
-// The full agent roster the chat surfaces switch between: EVERY agent ordered by recent
-// activity (templates and stopped/errored agents included), filtered client-side to the
-// running ones by `useRunningAgents`. ACP session/list supplies each agent's sessions.
-// `runtime_status`
-// types as the `RuntimeStatus` enum union (UPPERCASE — RUNNING/STOPPED/…) and `model` is
-// nullable on `AgentType`, so consumers read `agent.model?.name`.
+/** Agents the current actor can call or reach through a shared session. */
 export const AgentRoster = graphql(`
   query AgentRoster {
-    agents(order_by: [{ updated_at: desc }]) {
-      id
-      name
-      runtime_status
-      is_template
-      updated_at
-      model {
-        name
-      }
+    chat_agents {
+      agent_id
+      agent_name
+      owner_name
+      status
+      model_handle
     }
   }
 `);
 
-/** One roster row from `AgentRoster` (the chooser + sessions rail item, after filtering). */
-export type AgentRosterItem = NonNullable<
-  DocumentType<typeof AgentRoster>["agents"]
->[number];
+export type AgentRosterItem = DocumentType<typeof AgentRoster>["chat_agents"][number];

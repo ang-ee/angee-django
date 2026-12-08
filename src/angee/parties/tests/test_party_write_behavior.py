@@ -35,7 +35,7 @@ def test_handle_upsert_collision_refreshes_existing_row(db: None, monkeypatch: p
 def test_stale_owner_repair_unowns_a_handle_a_suggestion_decided(db: None) -> None:
     """The explicit command re-resolves a stale owner once."""
     del db
-    owner = get_user_model().objects.create_user(username="stale-owner-repair-owner")
+    owner = get_user_model().objects.create_user(audience="member", username="stale-owner-repair-owner")
     with system_context(reason="stale owner fixture"):
         party = Party._base_manager.create(display_name="Ada Lovelace", created_by=owner)
         handle = Handle._base_manager.create(platform="phone", value="+14155552671", created_by=owner)

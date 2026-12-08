@@ -26,6 +26,7 @@ import base64
 import json
 from typing import TYPE_CHECKING, Any, ClassVar
 
+from django.apps import apps
 from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.utils.module_loading import import_string
@@ -34,10 +35,13 @@ from rebac import MissingActorError, current_actor, system_context
 from angee.agents.protocol import ACP_PATH
 from angee.agents.runners import SessionRunner
 from angee.base.implementations import ImplBase
+from angee.iam.permissions import is_authenticated, is_platform_admin
 from angee.integrate.credentials import CredentialKind
 from angee.operator.daemon import OperatorDaemon
 
 if TYPE_CHECKING:
+    from pydantic_ai.settings import ModelSettings
+
     from angee.agents.backends import InferenceBackend
     from angee.agents.models import InferenceModel
     from angee.integrate.models import Credential
@@ -94,6 +98,8 @@ class AgentRuntime(ImplBase):
     service_template_name: ClassVar[str] = ""
     service_template_kind: ClassVar[str] = "service"
     session_runner_class: ClassVar[str] = ""
+    inference_approval_role: ClassVar[str | None] = None
+    native_read_tools_only: ClassVar[bool] = False
     # Credential kinds this runtime can consume for inference. The generic runtime
     # accepts only a static API key; OAuth support is runtime-specific. Typed as a bare
     # ClassVar because (without django-stubs) mypy reads a TextChoices member as its
@@ -126,19 +132,29 @@ class AgentRuntime(ImplBase):
     def chat_requires_admin(self) -> bool:
         return self.chat_transport == "operator"
 
+    def allows_chat_for(self, user: Any) -> bool:
+        """Apply runtime admission separately from the agent's call permission and readiness."""
+
+        return bool(
+            is_authenticated(user) and user.is_active
+            and (not self.chat_requires_admin or is_platform_admin(user))
+        )
+
     def chat_endpoint(self, agent: Any, request: Any) -> dict[str, Any]:
-        """Resolve this runtime's browser transport facts, with authorization at the caller."""
+        """Resolve browser transport and startup facts for an authorized caller."""
 
         if self.chat_transport == "cookie":
-            blocker = agent.chat_blocker()
+            blocker = agent.chat_runtime_blocker()
             if blocker:
                 raise ValidationError(blocker)
             url = request.build_absolute_uri(f"{ACP_PATH}{agent.sqid}/")
+            session_id = apps.get_model("agents", "AgentSession").objects.current_id_for_agent(agent)
             endpoint = {
                 "url": url.replace("https://", "wss://", 1).replace("http://", "ws://", 1),
                 "token": "",
                 "expires_at": "",
                 "mcp_servers": {},
+                "session_bootstrap": {"session_id": session_id},
             }
         else:
             actor = current_actor()
@@ -176,6 +192,16 @@ class AgentRuntime(ImplBase):
         if not isinstance(resolved, type) or not issubclass(resolved, SessionRunner):
             raise TypeError(f"{type(self).__name__}.session_runner_class must resolve to a SessionRunner subclass.")
         return resolved()
+
+    def model_settings(self, model: InferenceModel) -> ModelSettings | None:
+        """Return the request settings this runtime sends ``model``: the provider's own here.
+
+        A runtime with a tighter request policy (thinking, output cap) overrides this;
+        session turns and ``Agent.infer`` both send what it returns.
+        """
+
+        provider: Any = model.provider
+        return provider.backend.request_settings({})
 
     def supports_credential(self, credential: Any) -> bool:
         """Whether this runtime can authenticate inference with ``credential``.

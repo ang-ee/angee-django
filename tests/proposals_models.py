@@ -1,13 +1,23 @@
 """Concrete proposal models for the bare-Django authorization harness."""
 
 from angee.proposals.models import Answer as AbstractAnswer
+from angee.proposals.models import Call as AbstractCall
+from angee.proposals.models import Note as AbstractNote
 from angee.proposals.models import Proposal as AbstractProposal
-from angee.proposals.models import ProposalsRole as AbstractProposalsRole
 from angee.proposals.models import Review as AbstractReview
 from angee.proposals.models import Round as AbstractRound
 from angee.proposals.models import Topic as AbstractTopic
 from angee.spaces.testing import models as spaces_models  # noqa: F401 -- register Round.team's concrete target
 from tests import money_models  # noqa: F401 -- register Proposal.currency's concrete target
+
+
+class Call(AbstractCall):
+    """Concrete request root backing topics in the shared source harness."""
+
+    class Meta(AbstractCall.Meta):
+        abstract = False
+        app_label = "proposals"
+        db_table = "test_proposals_call"
 
 
 class Round(AbstractRound):
@@ -66,11 +76,10 @@ class Review(AbstractReview):
         rebac_resource_type = "proposals/review"
 
 
-class ProposalsRole(AbstractProposalsRole):  # type: ignore[misc, valid-type]
-    """Concrete tableless anchor for the proposals role namespace."""
+class Note(AbstractNote):
+    """Concrete manager-only round note."""
 
-    class Meta:
+    class Meta(AbstractNote.Meta):
         abstract = False
-        managed = False
         app_label = "proposals"
-        rebac_resource_type = "proposals/role"
+        db_table = "test_proposals_note"

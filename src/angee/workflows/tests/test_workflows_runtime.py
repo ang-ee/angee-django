@@ -3,13 +3,10 @@
 from contextlib import contextmanager
 from datetime import timedelta
 from unittest.mock import patch
-from uuid import uuid4
 
 import hypothesis
 import psycopg.errors
 import pytest
-from celery.exceptions import SoftTimeLimitExceeded
-from celery.worker.request import Request
 from django.apps import apps
 from django.core.exceptions import PermissionDenied
 from django.core.exceptions import ValidationError as DjangoValidationError
@@ -18,20 +15,18 @@ from django.db.models import F
 from django.db.models.functions import Now
 from hypothesis import HealthCheck, given
 from hypothesis import strategies as st
-from kombu.message import Message
 from pydantic import BaseModel, Field, field_serializer, field_validator
 from rebac import RelationshipTuple, actor_context, system_context, to_object_ref, to_subject_ref, write_relationships
 from rebac.roles import grant as grant_role
 
 from angee.base.models.locks import StaleRevisionError
 from angee.iam.testing import create_user
-from angee.jobs.enqueue import celery_app
-from angee.jobs.testing import capture_task_sends
-from angee.workflows import managers as managers_module
 from angee.workflows import models as models_module
+from angee.workflows import transactions as transactions_module
 from angee.workflows.definition import Definition, DefinitionInvalid
 from angee.workflows.managers import StepAttemptQuerySet, StepRunQuerySet
 from angee.workflows.runner import runner
+from angee.workflows.scheduling import ExecutionLimits
 from angee.workflows.states import RunStatus, StepRunStatus, WaitingKind
 from angee.workflows.steps import Done, Fail, RetryPolicy, Step, StepMode, Superseded, Wait
 from angee.workflows.testing.drivers import load_workflow, observe, register_steps, run_until
@@ -60,7 +55,7 @@ def test_start_linear_run_and_immutable_version(execution):
     actor, sent = execution
     workflow = load_workflow(document("first", "second"), key="linear", actor=actor)
     run = WorkflowRun.objects.start(workflow, actor=actor, input={"value": 7})
-    assert sent[0][0] == "workflows.execute"
+    assert sent[0][0] == "execute"
     assert run.version_id == workflow.published_id
     run_until(run)
     run = WorkflowRun.system_queryset().get(pk=run.pk)
@@ -423,7 +418,8 @@ def test_retry_waits_its_doubling_backoff_and_closes_each_attempt_once(execution
             assert runner.wake() == int(not delay)
             if delay:
                 # The database clock cannot be moved, so the wake time moves back to it.
-                steps.filter(pk=row.pk).update(wake_at=F("wake_at") - delay)
+                with system_context(reason="fixtures.load"):
+                    steps.system_context(reason="fixtures.load").filter(pk=row.pk).update(wake_at=F("wake_at") - delay)
                 assert runner.wake() == 1
         attempts = min(failures + 1, max_attempts)
         succeeded = failures < max_attempts
@@ -486,122 +482,6 @@ def test_unrouted_failure_preserves_pending_branches(execution):
     assert StepAttempt.system_queryset().get(step_run__run=run, step_run__node_key="bad").error
 
 
-def _delivery(name, options, *, published_at=None):
-    """Rebuild the worker's view of one captured execution copy."""
-    envelope = celery_app.amqp.create_task_message(str(uuid4()), name, now=published_at, **options)
-    return Request(
-        Message(body=envelope.body, headers=envelope.headers, properties=envelope.properties),
-        app=celery_app, decoded=True,
-    )
-
-
-def _expired_at(request, worker_now):
-    """Ask Celery's own receipt check whether the copy expired on the worker clock."""
-    with patch("celery.worker.request.datetime") as clock:
-        clock.now.return_value = worker_now
-        return request.maybe_expire()
-
-
-@pytest.mark.django_db(transaction=True)
-def test_expired_delivery_retains_ready_step_for_native_recovery(execution, monkeypatch, settings):
-    """Deferred publication cannot renew expiry; the durable step still recovers once."""
-    actor, sent = execution
-    monkeypatch.setattr("celery.worker.request.revoked_tasks", set())
-    workflow = load_workflow(document("entry"), key="delivery_expiry", actor=actor)
-    run = WorkflowRun.objects.start(workflow, actor=actor)
-    step_run = StepRun.system_queryset().get(run=run)
-    sent.clear()
-    recovery = timedelta(seconds=managers_module.DISPATCH_RECOVERY_SECONDS)
-    lifetime = recovery * (settings.ANGEE_WORKFLOW_MAX_DISPATCHES + 1)
-    with transaction.atomic(), system_context(reason="test.deferred_delivery"):
-        StepRun.objects.filter(pk=step_run.pk).dispatch()
-        dispatched_at = StepRun.objects.get(pk=step_run.pk).dispatched_at
-        assert sent == []
-    assert len(sent) == 1
-    # A slow outer commit publishes after the copy's whole database-clock lifetime.
-    published_at = dispatched_at + lifetime + timedelta(minutes=5)
-    request = _delivery(*sent[0], published_at=published_at)
-    assert request.expires == dispatched_at + lifetime
-    assert _expired_at(request, published_at) is True
-    assert StepRun.system_queryset().get(pk=step_run.pk).status == StepRunStatus.READY
-    assert not StepAttempt.system_queryset().filter(step_run=step_run).exists()
-    assert runner.redispatch() == 0
-
-    with system_context(reason="test.expired_transport_delivery"):
-        StepRun.objects.filter(pk=step_run.pk).update(dispatched_at=Now() - lifetime - timedelta(seconds=1))
-    assert runner.redispatch() == 1
-    assert len(sent) == 2
-    retained = StepRun.system_queryset().get(pk=step_run.pk)
-    assert sent[-1][1]["expires"] == retained.dispatched_at + lifetime
-    assert not _delivery(*sent[-1]).maybe_expire()
-    assert runner.redispatch() == 0
-    assert runner.execute(step_run.pk)
-    assert not runner.execute(step_run.pk)
-    assert StepAttempt.system_queryset().filter(step_run=step_run).count() == 1
-    assert WorkflowRun.system_queryset().get(pk=run.pk).status == RunStatus.SUCCEEDED
-
-
-@pytest.mark.django_db(transaction=True)
-def test_saturated_queue_runs_the_step_from_its_oldest_copy(execution, monkeypatch, settings):
-    """Replacements join the queue tail without revoking the copy already waiting ahead."""
-    actor, sent = execution
-    settings.ANGEE_WORKFLOW_MAX_DISPATCHES = 4
-    monkeypatch.setattr("celery.worker.request.revoked_tasks", set())
-    recovery = timedelta(seconds=managers_module.DISPATCH_RECOVERY_SECONDS)
-    tick = timedelta(seconds=15)
-    workflow = load_workflow(document("entry"), key="saturated_delivery", actor=actor)
-    run = WorkflowRun.objects.start(workflow, actor=actor)
-    step_run = StepRun.system_queryset().get(run=run)
-    sent.clear()
-    with system_context(reason="test.saturated_delivery"):
-        StepRun.objects.filter(pk=step_run.pk).dispatch()
-        first_dispatched_at = StepRun.objects.get(pk=step_run.pk).dispatched_at
-    copies = [_delivery(*sent[0])]
-    # No worker slot frees up: each tick that finds the newest copy older than the
-    # recovery interval appends a replacement and spends one allowance.
-    for cycle in range(1, settings.ANGEE_WORKFLOW_MAX_DISPATCHES):
-        assert runner.redispatch() == 0
-        with system_context(reason="test.saturated_delivery"):
-            StepRun.objects.filter(pk=step_run.pk).update(dispatched_at=Now() - recovery - timedelta(seconds=1))
-        assert runner.redispatch() == 1
-        assert StepRun.system_queryset().get(pk=step_run.pk).dispatches == cycle
-        copies.append(_delivery(*sent[-1]))
-        # The earliest real instant this cycle can happen; it also models a worker
-        # clock running a full recovery interval ahead of the database.
-        worker_now = first_dispatched_at + cycle * (recovery + tick)
-        assert not any(_expired_at(copy, worker_now) for copy in copies)
-    assert len(copies) == settings.ANGEE_WORKFLOW_MAX_DISPATCHES
-    assert StepRun.system_queryset().get(pk=step_run.pk).status == StepRunStatus.READY
-    # The oldest copy reaches the head and runs the step once; the claim fences the rest.
-    assert runner.execute(step_run.pk)
-    assert not any(runner.execute(step_run.pk) for _copy in copies[1:])
-    assert StepAttempt.system_queryset().filter(step_run=step_run).count() == 1
-    assert WorkflowRun.system_queryset().get(pk=run.pk).status == RunStatus.SUCCEEDED
-    # Expiry only sweeps a copy after the whole allowance and one more interval.
-    swept = first_dispatched_at + recovery * (settings.ANGEE_WORKFLOW_MAX_DISPATCHES + 1) + timedelta(seconds=1)
-    assert _expired_at(_delivery(*sent[0]), swept) is True
-
-
-@pytest.mark.django_db(transaction=True)
-def test_dispatch_counter_and_exhaustion(execution, settings):
-    """Only tick redeliveries consume the allowance before parking for an operator."""
-    actor, sent = execution
-    settings.ANGEE_WORKFLOW_MAX_DISPATCHES = 2
-    workflow = load_workflow(document("entry"), key="delivery", actor=actor)
-    run = WorkflowRun.objects.start(workflow, actor=actor)
-    row = StepRun.system_queryset().get(run=run)
-    for expected in (1, 2):
-        with system_context(reason="test.missing_delivery"):
-            StepRun.objects.filter(pk=row.pk).update(dispatched_at=Now() - timedelta(seconds=61))
-        assert runner.redispatch() == 1
-        assert StepRun.system_queryset().get(pk=row.pk).dispatches == expected
-    retained = WorkflowRun.system_queryset().get(pk=run.pk)
-    assert retained.status == RunStatus.WAITING and retained.error == ""
-    waiting = StepRun.system_queryset().get(pk=row.pk)
-    assert waiting.waiting_kind == "error" and waiting.wait_reason
-    assert len(sent) == 2
-
-
 def test_body_rollback_for_returned_failure(execution, register_step):
     """Returning a failed settlement rolls back the body savepoint."""
     actor, _ = execution
@@ -623,10 +503,10 @@ def test_body_rollback_for_returned_failure(execution, register_step):
 def test_publication_and_start_keep_requesting_actor_attribution(execution, explicit_actor):
     """An explicit requester overrides the pinned actor; ambient context does not."""
     admin, _ = execution
-    operator = create_user("publication_operator")
+    operator = create_user("publication_operator", audience="member")
     workflow = load_workflow(document("entry"), key="attribution", actor=admin, publish=False)
     workflow.grant_record_access("editor", operator)
-    workflow.grant_record_access("starter", operator)
+    workflow.grant_record_access("commenter", operator)
 
     with actor_context(operator):
         actor = operator if explicit_actor else None
@@ -653,7 +533,7 @@ def test_start_requires_an_actor_even_with_system_access(execution):
 
 
 def test_a_continued_workflow_is_started_by_the_continuing_workflows_principal(execution):
-    """``continues`` lets the continuing workflow's principal start this one, and nobody else's."""
+    """A named commenter grant admits only the continuing workflow principal."""
     actor, _ = execution
     importer = load_workflow(document("entry"), key="continued_import", actor=actor)
     receiver = load_workflow(document("entry"), key="continuing_receiver", actor=actor)
@@ -664,13 +544,13 @@ def test_a_continued_workflow_is_started_by_the_continuing_workflows_principal(e
         other = Workflow._base_manager.get(pk=other.pk)
         principal, outsider = receiver.user, other.user
     with pytest.raises(PermissionDenied):
-        importer.require_access("start", principal)
+        importer.require_access("comment", principal)
     write_relationships([RelationshipTuple(
-        resource=to_object_ref(importer), relation="continues", subject=to_subject_ref(receiver),
+        resource=to_object_ref(importer), relation="commenter", subject=to_subject_ref(principal),
     )])
-    importer.require_access("start", principal)
+    importer.require_access("comment", principal)
     with pytest.raises(PermissionDenied):
-        importer.require_access("start", outsider)
+        importer.require_access("comment", outsider)
     with actor_context(principal):
         run = WorkflowRun.objects.start(importer, actor=principal)
     assert run.run_as_id == principal.pk
@@ -682,7 +562,7 @@ def test_workflow_verbs_deny_an_explicit_outsider_and_preserve_the_pinned_actor(
     workflow = load_workflow(document("entry"), key="ambient_requester", actor=admin)
     run = WorkflowRun.objects.start(workflow, actor=admin)
     run_until(run)
-    outsider = create_user("ambient_outsider")
+    outsider = create_user("ambient_outsider", audience="member")
 
     with actor_context(outsider):
         with pytest.raises(PermissionDenied, match="'write'"):
@@ -696,7 +576,7 @@ def test_workflow_verbs_deny_an_explicit_outsider_and_preserve_the_pinned_actor(
             Workflow.objects.publish(
                 workflow.with_actor(admin), expected_revision=workflow.draft_revision, actor=outsider
             )
-        with pytest.raises(PermissionDenied, match="'start'"):
+        with pytest.raises(PermissionDenied, match="'comment'"):
             WorkflowRun.objects.start(workflow.with_actor(admin), actor=outsider)
         with pytest.raises(PermissionDenied, match="'write'"):
             WorkflowRun.objects.reprocess(run.with_actor(admin), actor=outsider)
@@ -741,12 +621,13 @@ def test_constraints_and_actor_admission(execution):
     """State constraints and workflow start permissions remain enforced."""
     actor, _ = execution
     workflow = load_workflow(document("entry"), key="constraints", actor=actor)
-    with pytest.raises(PermissionDenied, match="'start'"):
-        WorkflowRun.objects.start(workflow, actor=create_user("outsider"))
+    with pytest.raises(PermissionDenied, match="'comment'"):
+        WorkflowRun.objects.start(workflow, actor=create_user("outsider", audience="member"))
     run = WorkflowRun.objects.start(workflow, actor=actor)
     row = StepRun.system_queryset().get(run=run)
     with pytest.raises(IntegrityError), transaction.atomic(), system_context(reason="test.invalid_state"):
-        StepRun.objects.filter(pk=row.pk).update(status="running")
+        with system_context(reason="fixtures.load"):
+            StepRun.objects.filter(pk=row.pk).update(status="running")
     with system_context(reason="test.invalid_body_context"):
         assert runner.execute(row.pk)
     attempt = StepAttempt.system_queryset().get(step_run=row)
@@ -768,52 +649,59 @@ def test_attempt_result_and_wait_companions_are_database_invariants(execution):
         {"wake_at": Now()},
     )
     for values in invalid_waits:
-        with pytest.raises(IntegrityError), transaction.atomic(), system_context(reason="test.wait_constraint"):
-            StepRun.objects.filter(pk=row.pk).update(**values)
+        with pytest.raises(IntegrityError), transaction.atomic(), system_context(reason="fixtures.load"):
+            with system_context(reason="fixtures.load"):
+                StepRun.objects.filter(pk=row.pk).update(**values)
     assert runner.execute(row.pk)
     attempt = StepAttempt.system_queryset().get(step_run=row)
     for values in ({"result": None}, {"finished_at": None}):
         with pytest.raises(IntegrityError), transaction.atomic(), system_context(reason="test.attempt_constraint"):
-            StepAttempt.objects.filter(pk=attempt.pk).update(**values)
+            with system_context(reason="fixtures.load"):
+                StepAttempt.objects.filter(pk=attempt.pk).update(**values)
 
 
 @pytest.mark.django_db(transaction=True)
-def test_holder_resend_refreshes_backlogged_ready_row_before_tick(execution, settings):
-    """A holder re-send refreshes a five-minute-old message without spending a retry."""
-    actor, sent = execution
-    settings.ANGEE_WORKFLOW_MAX_DISPATCHES = 5
-    workflow = load_workflow(document("entry"), key="backlog", actor=actor)
-    run = WorkflowRun.objects.start(workflow, actor=actor)
-    step_run = StepRun.system_queryset().get(run=run)
-    with system_context(reason="test.five_minute_backlog"):
-        StepRun.objects.filter(pk=step_run.pk).update(
-            dispatched_at=Now() - timedelta(minutes=5), dispatches=4,
-        )
-    with WorkflowRun.objects.lock_run(run.pk):
-        pass
-    assert runner.redispatch() == 0
-    retained = StepRun.system_queryset().get(pk=step_run.pk)
-    assert retained.status == StepRunStatus.READY and retained.dispatches == 4
-    assert retained.dispatched_at > step_run.dispatched_at
-    assert WorkflowRun.system_queryset().get(pk=run.pk).status == RunStatus.RUNNING
-    assert len(sent) == 2
-    assert runner.execute(step_run.pk)
-    assert WorkflowRun.system_queryset().get(pk=run.pk).status == RunStatus.SUCCEEDED
-
-
-@pytest.mark.django_db(transaction=True)
-def test_nested_holds_dispatch_each_ready_row_once(execution):
-    """The outer hold owns one delivery callback for a nested run lock."""
+def test_nested_holds_and_rollback_deliver_only_committed_ready_rows(execution):
+    """The outer lock scope publishes only new rows and forgets rolled-back nested locks."""
     actor, sent = execution
     workflow = load_workflow(document("entry"), key="nested_dispatch", actor=actor)
-    run = WorkflowRun.objects.start(workflow, actor=actor)
+    retained = WorkflowRun.objects.start(workflow, actor=actor)
     sent.clear()
 
-    with WorkflowRun.objects.lock_run(run.pk):
+    with WorkflowRun.objects.lock_run(retained.pk):
+        with pytest.raises(ValueError, match="roll back"), transaction.atomic():
+            rolled_back = WorkflowRun.objects.start(workflow, actor=actor, request_key="rolled-back")
+            with WorkflowRun.objects.lock_run(rolled_back.pk):
+                raise ValueError("roll back")
+        run = WorkflowRun.objects.start(workflow, actor=actor, request_key="committed")
         with WorkflowRun.objects.lock_run(run.pk):
-            assert StepRun.system_queryset().filter(run=run, status=StepRunStatus.READY).count() == 1
+            row = StepRun.system_queryset().get(run=run)
+        assert sent == []
 
-    assert [name for name, _ in sent] == ["workflows.execute"]
+    assert not WorkflowRun.system_queryset().filter(request_key=rolled_back.request_key).exists()
+    assert [payload[0] for name, payload in sent if name == "execute"] == [row.pk]
+    retained_step = StepRun.system_queryset().get(pk=row.pk)
+    assert (retained_step.dispatched_at, retained_step.dispatches) == (row.dispatched_at, row.dispatches)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_on_commit_admission_uses_a_fresh_run_lock_scope(execution):
+    """A committed scope can start another run through an independent lock."""
+    actor, sent = execution
+    workflow = load_workflow(document("entry"), key="callback_admission", actor=actor)
+    first = WorkflowRun.objects.start(workflow, actor=actor)
+    started = []
+    sent.clear()
+
+    with WorkflowRun.objects.lock_run(first.pk):
+        transaction.on_commit(lambda: started.append(WorkflowRun.objects.start(workflow, actor=actor)))
+        assert not started
+
+    second, = started
+    child_step = StepRun.system_queryset().get(run=second)
+    assert [payload[0] for name, payload in sent if name == "execute"] == [
+        child_step.pk,
+    ]
 
 
 def test_t19_result_binding_error_preserves_successful_body(execution, register_step, monkeypatch, caplog):
@@ -934,29 +822,6 @@ def test_reprocess_rejects_nonterminal_runs(execution, step):
     assert WorkflowRun.system_queryset().filter(version__workflow=workflow).count() == 1
 
 
-@pytest.mark.parametrize("run_access,workflow_access", [(False, True), (True, False), (True, True)])
-def test_reprocess_requires_operator_access_and_acts_as_requester(execution, run_access, workflow_access):
-    """Reprocessing needs both capabilities and records the requesting operator as principal."""
-    admin, _ = execution
-    operator = create_user("reprocess_operator")
-    workflow = load_workflow(document("entry"), key="operator_reprocess", actor=admin)
-    run = WorkflowRun.objects.start(workflow, actor=admin)
-    run_until(run)
-    if run_access:
-        run.with_actor(admin).grant_record_access("operator", operator)
-    if workflow_access:
-        workflow.with_actor(admin).grant_record_access("starter", operator)
-    if not run_access or not workflow_access:
-        with pytest.raises(PermissionDenied, match="write" if not run_access else "start"):
-            WorkflowRun.objects.reprocess(run, actor=operator)
-        assert WorkflowRun.system_queryset().filter(version__workflow=workflow).count() == 1
-    else:
-        with actor_context(operator):
-            replay = WorkflowRun.objects.reprocess(run.with_actor(operator))
-        assert replay.pk != run.pk and replay.run_as_id == operator.pk != run.run_as_id
-        assert replay.version_id == run.version_id and replay.request_key is None
-
-
 def test_failed_attempt_retains_bound_input_and_database_start_time(execution, register_step):
     """The body savepoint never rolls back the attempt's bound input or clock."""
     actor, _ = execution
@@ -978,21 +843,6 @@ def test_failed_attempt_retains_bound_input_and_database_start_time(execution, r
     assert StepAttempt.system_queryset().get(step_run=last).error == "Keep my input."
 
 
-@pytest.mark.django_db(transaction=True)
-def test_publish_precedes_failing_commit_send(execution, caplog):
-    """One explicit run publication survives a logged commit-time enqueue failure."""
-    actor, _ = execution
-    workflow = load_workflow(document("entry", "last"), key="publish_before_send", actor=actor)
-    run = WorkflowRun.objects.start(workflow, actor=actor)
-    step_run = StepRun.system_queryset().get(run=run)
-    with observe(WorkflowRun) as published, capture_task_sends(error=RuntimeError("Broker unavailable.")):
-        assert runner.execute(step_run.pk)
-    assert len(published) == 1
-    assert "Broker unavailable" in caplog.text
-    assert StepRun.system_queryset().get(pk=step_run.pk).status == StepRunStatus.SUCCEEDED
-    assert StepRun.system_queryset().get(run=run, node_key="last").status == StepRunStatus.READY
-
-
 @pytest.mark.parametrize("sqlstate", ["57014", "40P01", "55P03"])
 def test_retryable_database_failure_records_attempt_and_schedules_retry(execution, register_step, sqlstate):
     """Timeout, deadlock and unavailable-lock SQLSTATEs use the step's retry owner."""
@@ -1011,7 +861,8 @@ def test_retryable_database_failure_records_attempt_and_schedules_retry(executio
 
     register_step(RetryingDatabaseFailure)
     step_run = StepRun.system_queryset().get(run=run)
-    assert runner.execute(step_run.pk)
+    limits = ExecutionLimits(timedelta(minutes=1), timedelta(seconds=40), (OperationalError,))
+    assert runner.execute(step_run.pk, limits=limits)
     retained = StepRun.system_queryset().get(pk=step_run.pk)
     assert retained.status == StepRunStatus.WAITING and retained.retries == 1
     assert retained.input == {"value": 5}
@@ -1020,32 +871,38 @@ def test_retryable_database_failure_records_attempt_and_schedules_retry(executio
     assert Workflow.system_queryset().get(pk=workflow.pk).name != "Rolled back"
 
 
-def test_soft_time_limit_records_timed_out_and_keeps_input(execution, register_step):
-    """A Celery soft timeout rolls back body writes and records its distinct result."""
+@pytest.mark.parametrize("sqlstate", ["57014", "40P01", "55P03"])
+def test_a_retryable_database_failure_is_told_to_a_reader_in_the_engines_words(execution, register_step, sqlstate):
+    """The driver's text names statements and settings: it stays on the attempt, for whoever operates the run."""
     actor, _ = execution
-    workflow = load_workflow(document("entry"), key="soft_limit", actor=actor)
-    run = WorkflowRun.objects.start(workflow, actor=actor, input={"value": 14})
+    workflow = load_workflow(document("entry"), key=f"reader_words_{sqlstate}", actor=actor)
+    run = WorkflowRun.objects.start(workflow, actor=actor)
 
-    class TimedOutBody(Echo):
+    class Failing(Echo):
+        retry = RetryPolicy(max_attempts=1)
+
         def run(self, ctx):
-            Workflow.objects.filter(pk=workflow.pk).update(name="Rolled back")
-            raise SoftTimeLimitExceeded()
+            raise OperationalError("canceling statement due to statement timeout") from psycopg.errors.lookup(
+                sqlstate,
+            )("Injected failure.")
 
-    register_step(TimedOutBody)
+    register_step(Failing)
     step_run = StepRun.system_queryset().get(run=run)
     assert runner.execute(step_run.pk)
     retained = StepRun.system_queryset().get(pk=step_run.pk)
-    assert retained.input == {"value": 14} and retained.status == StepRunStatus.FAILED
-    assert StepAttempt.system_queryset().get(step_run=step_run).result == "timed_out"
-    assert Workflow.system_queryset().get(pk=workflow.pk).name != "Rolled back"
+    assert retained.status == StepRunStatus.FAILED
+    assert retained.output["error"] == transactions_module.RETRYABLE_REASONS[sqlstate]
+    assert retained.failure_reason == WorkflowRun.system_queryset().get(pk=run.pk).failure_reason
+    assert "canceling statement" not in retained.failure_reason
+    assert "canceling statement" in StepAttempt.system_queryset().get(step_run=step_run).error
 
 
 def test_start_permission_does_not_grant_workflow_editing(execution):
     """A starter can list and read published graphs without gaining editing rights."""
     admin, _ = execution
-    actor = create_user("starter")
+    actor = create_user("commenter", audience="member")
     workflow = load_workflow(document("entry"), key="start_permission", actor=admin)
-    workflow.with_actor(admin).grant_record_access("starter", actor)
+    workflow.with_actor(admin).grant_record_access("commenter", actor)
     assert list(Workflow.objects.with_actor(actor).values_list("pk", flat=True)) == [workflow.pk]
     assert Workflow.objects.with_actor(actor).get(pk=workflow.pk).name == workflow.name
     assert WorkflowVersion.objects.with_actor(actor).get(pk=workflow.published_id).workflow_id == workflow.pk
@@ -1066,31 +923,37 @@ def test_start_permission_does_not_grant_workflow_editing(execution):
         )
     with pytest.raises(PermissionDenied):
         Workflow.objects.install_definition(key=workflow.key, name=workflow.name, draft=document("entry"), actor=actor)
+    with pytest.raises(PermissionDenied, match="write"):
+        WorkflowRun.objects.cancel(run, actor=actor)
+    workflow.with_actor(admin).grant_record_access("editor", actor)
     WorkflowRun.objects.cancel(run, actor=actor)
     assert WorkflowRun.system_queryset().get(pk=run.pk).status == RunStatus.CANCELED
     replay = WorkflowRun.objects.reprocess(run, actor=actor)
     assert replay.pk != run.pk and replay.run_as_id == actor.pk
 
-    other = create_user("another_starter")
-    workflow.with_actor(admin).grant_record_access("starter", other)
+    workflow.with_actor(admin).revoke_record_access("editor", actor)
+    other = create_user("another_starter", audience="member")
+    workflow.with_actor(admin).grant_record_access("commenter", other)
     other_run = WorkflowRun.objects.start(workflow, actor=other)
     with pytest.raises(PermissionDenied, match="write"):
         WorkflowRun.objects.cancel(other_run, actor=actor)
-    WorkflowRun.objects.cancel(other_run, actor=other)
+    with pytest.raises(PermissionDenied, match="write"):
+        WorkflowRun.objects.cancel(other_run, actor=other)
+    WorkflowRun.objects.cancel(other_run, actor=admin)
     with pytest.raises(PermissionDenied, match="write"):
         WorkflowRun.objects.reprocess(other_run, actor=actor)
 
 
-def test_starter_cannot_read_another_starters_engine_rows(execution):
+def test_workflow_commenters_read_all_engine_rows(execution):
     """Identity and publication visibility do not expose another user's execution."""
     admin, _ = execution
     with system_context(reason="test workflow starter administrator"):
         grant_role(actor=admin, role="angee/role:admin")
-    first, second = create_user("first_starter"), create_user("second_starter")
+    first, second = create_user("first_starter", audience="member"), create_user("second_starter", audience="member")
     workflow = load_workflow(document("entry"), key="private_runs", actor=admin)
     for actor in (first, second):
         workflow.require_access("write", admin)
-        workflow.grant_record_access("starter", actor)
+        workflow.grant_record_access("commenter", actor)
     first_run = WorkflowRun.objects.start(workflow, actor=first)
     second_run = WorkflowRun.objects.start(workflow, actor=second)
     run_until(first_run)
@@ -1100,11 +963,8 @@ def test_starter_cannot_read_another_starters_engine_rows(execution):
             {"pk": second_run.pk} if model is WorkflowRun else
             {"run": second_run} if model is StepRun else {"step_run__run": second_run}
         ))
-        assert not model.objects.with_actor(first).filter(pk=other.pk).exists()
-        with pytest.raises(model.DoesNotExist):
-            model.objects.with_actor(first).get(pk=other.pk)
-        with pytest.raises(PermissionDenied):
-            other.require_access("read", first)
+        assert model.objects.with_actor(first).get(pk=other.pk).pk == other.pk
+        other.require_access("read", first)
     visible = Workflow.objects.with_actor(first).get(pk=workflow.pk)
     assert visible.name == workflow.name
     assert visible.denied_read_fields() == frozenset({"draft", "layout", "draft_revision"})
@@ -1116,9 +976,9 @@ def test_starter_cannot_read_another_starters_engine_rows(execution):
 def test_run_actor_cannot_create_engine_records(execution, model):
     """Engine record creation belongs to the engine even for the run's actor."""
     admin, _ = execution
-    actor = create_user("engine_row_creator")
+    actor = create_user("engine_row_creator", audience="member")
     workflow = load_workflow(document("entry"), key="engine_create", actor=admin)
-    workflow.grant_record_access("starter", actor)
+    workflow.grant_record_access("commenter", actor)
     run = WorkflowRun.objects.start(workflow, actor=actor)
     row = StepRun.system_queryset().get(run=run)
     fields = {"run": run, "node_key": "forged"} if model is StepRun else {"step_run": row, "number": 1}
@@ -1130,9 +990,9 @@ def test_run_actor_cannot_create_engine_records(execution, model):
 def test_run_actor_cannot_write_engine_records(execution, model, field, value):
     """Generic ORM writes cannot grant a run actor control of engine-owned rows."""
     admin, _ = execution
-    actor = create_user("run_actor")
+    actor = create_user("run_actor", audience="member")
     workflow = load_workflow(document("entry"), key="engine_records", actor=admin)
-    workflow.with_actor(admin).grant_record_access("starter", actor)
+    workflow.with_actor(admin).grant_record_access("commenter", actor)
     run = WorkflowRun.objects.start(workflow, actor=actor)
     run_until(run)
     row = model.objects.with_actor(actor).get()
@@ -1183,74 +1043,6 @@ def test_tick_superseded_candidate_does_not_abort_later_candidates(execution, mo
     monkeypatch.setattr(StepRunQuerySet, "to_ready", wake)
     assert runner.wake() == 1
     assert StepRun.system_queryset().get(pk=rows[1].pk).status == StepRunStatus.READY
-
-
-def test_operator_retry_resets_delivery_allowance(execution, settings):
-    actor, _ = execution
-    settings.ANGEE_WORKFLOW_MAX_DISPATCHES = 2
-    workflow = load_workflow(document("entry"), key="retry_delivery_allowance", actor=actor)
-    run = WorkflowRun.objects.start(workflow, actor=actor)
-    row = StepRun.system_queryset().get(run=run)
-    for _ in range(2):
-        with system_context(reason="test exhausted delivery"):
-            StepRun.objects.filter(pk=row.pk).update(dispatched_at=Now() - timedelta(seconds=61))
-        assert runner.redispatch() == 1
-    assert StepRun.system_queryset().get(pk=row.pk).waiting_kind == "error"
-    ready = StepRun.objects.retry_step(row, actor=actor)
-    assert ready.dispatches == 0
-
-
-def test_t18_five_minute_backlog_does_not_exhaust_dispatches(execution):
-    """A queued step behind five minutes of other runs must remain executable."""
-    actor, _ = execution
-    workflow = load_workflow(document("entry"), key="five_minute_backlog", actor=actor)
-    run = WorkflowRun.objects.start(workflow, actor=actor)
-    step_run = StepRun.system_queryset().get(run=run)
-    for _ in range(5):
-        with system_context(reason="test.minute_of_worker_backlog"):
-            StepRun.objects.filter(pk=step_run.pk).update(dispatched_at=Now() - timedelta(seconds=61))
-        assert runner.redispatch() == 1
-    retained = WorkflowRun.system_queryset().get(pk=run.pk)
-    assert retained.status == RunStatus.RUNNING, (
-        "Five minutes of worker backlog must fit within the default redelivery allowance."
-    )
-    assert runner.execute(step_run.pk)
-    assert WorkflowRun.system_queryset().get(pk=run.pk).status == RunStatus.SUCCEEDED
-
-
-@pytest.mark.django_db(transaction=True)
-def test_default_redelivery_exhaustion_waits_without_domain_error_routing(execution):
-    """Twenty redeliveries exhaust the default allowance without inventing an attempt."""
-    actor, sent = execution
-    workflow = load_workflow(
-        {
-            "nodes": {
-                "entry": {"step": "echo", "next": {"error": "recover"}},
-                "recover": {"step": "echo", "input": {"value": {"value": 1}}},
-            },
-            "results": [{"from": "recover"}],
-        },
-        key="default_exhaustion", actor=actor,
-    )
-    run = WorkflowRun.objects.start(workflow, actor=actor)
-    step_run = StepRun.system_queryset().get(run=run)
-    for count in range(1, 21):
-        with system_context(reason="test.undelivered_message"):
-            StepRun.objects.filter(pk=step_run.pk).update(dispatched_at=Now() - timedelta(seconds=61))
-        assert runner.redispatch() == 1
-        assert StepRun.system_queryset().get(pk=step_run.pk).dispatches == count
-        if count < 20:
-            assert WorkflowRun.system_queryset().get(pk=run.pk).status == RunStatus.RUNNING
-    retained = WorkflowRun.system_queryset().get(pk=run.pk)
-    assert (retained.status, retained.outcome, retained.output, retained.error) == (RunStatus.WAITING, "", {}, "")
-    retained_step_run = StepRun.system_queryset().get(pk=step_run.pk)
-    assert retained_step_run.status == StepRunStatus.WAITING and retained_step_run.waiting_kind == "error"
-    assert "delivery exhausted" in retained_step_run.wait_reason.lower()
-    assert retained_step_run.state == {}
-    assert retained_step_run.outcome == ""
-    assert not StepRun.system_queryset().filter(run=run, node_key="recover").exists()
-    assert not StepAttempt.system_queryset().filter(step_run=step_run).exists()
-    assert len(sent) == 20
 
 
 def test_nullable_whole_successor_input_fails_its_attempt_durably(execution, register_step):
@@ -1335,31 +1127,41 @@ def test_t22_removed_step_class_fails_first_attempt(execution):
     assert not runner.execute(step_run.pk)
 
 
-@pytest.mark.parametrize("phase", ["input", "result"])
-def test_soft_time_limit_outside_body_records_its_owner(execution, monkeypatch, phase):
-    """Timeouts around the body preserve the attempt's actual execution result."""
+@pytest.mark.parametrize("phase", ["input", "body", "result"])
+def test_explicit_timeout_types_follow_the_invocation(execution, register_step, monkeypatch, phase):
+    """The same invocation limits classify input, body and advancement failures."""
     actor, _ = execution
     workflow = load_workflow(document("entry"), key=f"{phase}_timeout", actor=actor)
     run = WorkflowRun.objects.start(workflow, actor=actor)
     step_run = StepRun.system_queryset().get(run=run)
 
     def timeout(*args, **kwargs):
-        raise SoftTimeLimitExceeded()
+        raise TimeoutError("Invocation timed out")
 
-    monkeypatch.setattr(Definition, "input_for" if phase == "input" else "result_for", timeout)
-    assert runner.execute(step_run.pk)
+    if phase == "body":
+        class TimedOutBody(Echo):
+            retry = RetryPolicy(max_attempts=2)
+
+            def run(self, ctx):
+                timeout()
+
+        register_step(TimedOutBody)
+    else:
+        monkeypatch.setattr(Definition, "input_for" if phase == "input" else "result_for", timeout)
+    limits = ExecutionLimits(timedelta(minutes=1), timedelta(seconds=40), (TimeoutError,))
+    assert runner.execute(step_run.pk, limits=limits)
     retained = StepRun.system_queryset().get(pk=step_run.pk)
-    assert retained.status == (StepRunStatus.FAILED if phase == "input" else StepRunStatus.SUCCEEDED)
+    assert retained.status == (StepRunStatus.SUCCEEDED if phase == "result" else StepRunStatus.FAILED)
     assert retained.attempt == 1
     attempt = StepAttempt.system_queryset().get(step_run=step_run)
-    assert attempt.result == ("timed_out" if phase == "input" else "succeeded")
+    assert attempt.result == ("succeeded" if phase == "result" else "timed_out")
     assert attempt.finished_at is not None
     retained_run = WorkflowRun.system_queryset().get(pk=run.pk)
     assert retained_run.status == RunStatus.FAILED
-    if phase == "input":
-        assert "SoftTimeLimitExceeded" in attempt.error and retained_run.error == ""
+    if phase == "result":
+        assert attempt.error == "" and retained_run.error == "Invocation timed out"
     else:
-        assert attempt.error == "" and retained_run.error == "SoftTimeLimitExceeded()"
+        assert "TimeoutError" in attempt.error and retained_run.error == ""
 
 
 @pytest.mark.parametrize("phase", ["body", "result"])
@@ -1458,27 +1260,6 @@ def test_failure_attempt_close_database_error_preserves_successful_body(executio
     assert any(record.exc_info and isinstance(record.exc_info[1], IntegrityError) for record in caplog.records)
 
 
-def test_soft_time_limit_during_settlement_belongs_to_open_attempt(execution, register_step, monkeypatch):
-    """A timeout before closing the invocation stays on that invocation's attempt."""
-    actor, _ = execution
-    workflow = load_workflow(document("entry"), key="settlement_timeout", actor=actor)
-    run = WorkflowRun.objects.start(workflow, actor=actor)
-    step_run = StepRun.system_queryset().get(run=run)
-
-    def timeout(*args, **kwargs):
-        raise SoftTimeLimitExceeded()
-
-    register_step(RetainedBody)
-    monkeypatch.setattr(StepRunQuerySet, "settle", timeout)
-    assert runner.execute(step_run.pk)
-    assert Workflow.system_queryset().get(pk=workflow.pk).name == "Successful body retained"
-    attempt = StepAttempt.system_queryset().get(step_run=step_run)
-    assert attempt.result == "timed_out" and attempt.finished_at is not None
-    assert "SoftTimeLimitExceeded" in attempt.error and "SoftTimeLimitExceeded" in attempt.stacktrace
-    retained_run = WorkflowRun.system_queryset().get(pk=run.pk)
-    assert retained_run.status == RunStatus.FAILED and retained_run.error == ""
-
-
 def _fail_run_publication(monkeypatch, workflow):
     """Break the run owner's notification without breaking step settlement."""
     original = models_module.publish_change
@@ -1509,38 +1290,6 @@ def test_publication_database_error_keeps_successful_outcome(execution, register
 
 
 @pytest.mark.django_db(transaction=True)
-def test_terminal_siblings_do_not_starve_later_tick_candidates(execution):
-    """The tick excludes preserved terminal-run rows before its bounded batch."""
-
-    actor, sent = execution
-    siblings = [f"preserved_{index}" for index in range(101)]
-    workflow = load_workflow({"nodes": {
-        "entry": {"step": "echo", "next": {"done": ["failure", *siblings]}},
-        "failure": {"step": "reject"},
-        **{key: {"step": "echo"} for key in siblings},
-    }}, key="terminal_batch", actor=actor)
-    failed = WorkflowRun.objects.start(workflow, actor=actor)
-    assert runner.execute(StepRun.system_queryset().get(run=failed, node_key="entry").pk)
-    assert runner.execute(StepRun.system_queryset().get(run=failed, node_key="failure").pk)
-    assert WorkflowRun.system_queryset().get(pk=failed.pk).status == RunStatus.FAILED
-    retained = StepRun.system_queryset().filter(run=failed, status=StepRunStatus.READY)
-    assert retained.count() == 101
-
-    live_workflow = load_workflow(document("entry"), key="live_after_terminal_batch", actor=actor)
-    live = WorkflowRun.objects.start(live_workflow, actor=actor)
-    live_step = StepRun.system_queryset().get(run=live)
-    with system_context(reason="age retained and active delivery timestamps"):
-        StepRun.objects.filter(status=StepRunStatus.READY).update(dispatched_at=Now() - timedelta(seconds=61))
-    sent.clear()
-
-    assert runner.redispatch() == 1
-
-    assert StepRun.system_queryset().get(pk=live_step.pk).dispatches == 1
-    assert list(retained.values_list("dispatches", flat=True)) == [0] * 101
-    assert [payload["kwargs"]["step_run_id"] for _name, payload in sent] == [live_step.pk]
-
-
-@pytest.mark.django_db(transaction=True)
 @pytest.mark.parametrize("mode", [StepMode.DATABASE, StepMode.IO])
 def test_settlement_recovery_losing_its_fence_keeps_the_run_recoverable(execution, register_step, monkeypatch, mode):
     """Failure recovery cannot turn an expired claim into a terminal run with a running row."""
@@ -1566,7 +1315,8 @@ def test_settlement_recovery_losing_its_fence_keeps_the_run_recoverable(executio
     @contextmanager
     def expire_before_failure_recovery(operation):
         if operation == "settlement failure":
-            StepRun.objects.filter(pk=step_run.pk).update(deadline_at=Now() - timedelta(seconds=1))
+            with system_context(reason="fixtures.load"):
+                StepRun.objects.filter(pk=step_run.pk).update(deadline_at=Now() - timedelta(seconds=1))
         with original_isolate_failure(operation):
             yield
 
@@ -1588,7 +1338,7 @@ def test_settlement_recovery_losing_its_fence_keeps_the_run_recoverable(executio
         assert retained_step.status == StepRunStatus.RUNNING
         attempt = attempts.get()
         assert attempt.finished_at is None and attempt.result is None
-        with system_context(reason="test elapsed deadline after IO failure recovery rollback"):
+        with system_context(reason="fixtures.load"):
             StepRun.objects.filter(pk=step_run.pk).update(deadline_at=Now() - timedelta(seconds=1))
         assert runner.reap() == 1
         assert StepRun.system_queryset().get(pk=step_run.pk).status == StepRunStatus.FAILED

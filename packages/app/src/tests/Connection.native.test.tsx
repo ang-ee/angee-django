@@ -137,10 +137,7 @@ test("mid-session outage has one wall, no repeated traffic or read toasts, refre
   expect(screen.queryByText("Something went wrong")).toBeNull();
   const reads = f.count("ConnectionRows");
   f.fail(healthy);
-  await act(async () => {
-    await f.client().cancelQueries({ queryKey: SERVER_CONNECTION_QUERY_KEY });
-    await f.client().refetchQueries({ queryKey: SERVER_CONNECTION_QUERY_KEY });
-  });
+  fireEvent.click(screen.getByRole("button", { name: "Reconnecting · Retry now" }));
   await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
   expect(screen.getByLabelText("Draft")).toBe(draft);
   expect((draft as HTMLInputElement).value).toBe("Keep my edits");

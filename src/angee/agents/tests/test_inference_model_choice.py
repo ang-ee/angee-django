@@ -42,7 +42,7 @@ class ClassifyingStepConfig(BaseModel):
 @pytest.fixture
 def catalogue(db: None) -> Any:
     provider = make_provider("choice-ollama", backend_class="ollama")
-    with system_context(reason="test.agents.choice.seed"):
+    with system_context(reason="fixtures.load"):
         rows = {
             "ordinary": InferenceModel.objects.create(provider=provider, name="ordinary"),
             "default": InferenceModel.objects.create(provider=provider, name="default", is_default=True),
@@ -164,7 +164,7 @@ def test_choose_reads_the_same_statements_whatever_the_catalogue_size(catalogue:
     small = statements()
     # Both paths read the schema revision, then one scoped read of the catalogue or of the given row.
     assert small == (2, 2)
-    with system_context(reason="test.agents.choice.large_catalogue"):
+    with system_context(reason="fixtures.load"):
         for index in range(12):
             InferenceModel.objects.create(provider=provider, name=f"extra-{index}")
     assert statements() == small

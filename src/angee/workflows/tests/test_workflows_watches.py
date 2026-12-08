@@ -7,19 +7,20 @@ from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models.functions import Now
-from rebac import actor_context
+from django.test import override_settings
+from rebac import actor_context, system_context
 
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema
 from angee.iam.testing import create_user
 from angee.knowledge.testing import vault_for
 from angee.workflows import schema as workflow_schema
-from angee.workflows import tasks
 from angee.workflows.runner import runner
 from angee.workflows.steps import StepMode
 from angee.workflows.testing.drivers import load_workflow, run_until, start_run
+from angee.workflows.testing.scheduling import FakeScheduler
 from angee.workflows.testing.steps import Echo, document
-from angee.workflows.testing.watches import Watch, record_deliveries, start_watcher
+from angee.workflows.testing.watches import Watch, record_wakes, start_watcher
 
 StepAttempt = apps.get_model("workflows", "StepAttempt")
 StepRun = apps.get_model("workflows", "StepRun")
@@ -38,12 +39,6 @@ def watched_source(execution):
     yield actor, sent, record
 
 
-
-
-
-
-
-
 @pytest.mark.django_db(transaction=True)
 def test_saved_record_wakes_once_rearms_and_then_settles(watched_source, register_step):
     actor, sent, record = watched_source
@@ -58,9 +53,12 @@ def test_saved_record_wakes_once_rearms_and_then_settles(watched_source, registe
     with transaction.atomic(), actor_context(actor):
         record.save(update_fields=("name",))
         record.save(update_fields=("name",))
-        assert not record_deliveries(sent)
-    assert len(record_deliveries(sent)) == 2
-    assert [tasks.wake_records(**payload) for payload in record_deliveries(sent)] == [1, 0]
+        assert not record_wakes(sent)
+    assert len(record_wakes(sent)) == 2
+    assert [
+        runner.wake_records(content_type_id=content_type_id, object_id=object_id)
+        for content_type_id, object_id in record_wakes(sent)
+    ] == [1, 0]
     assert not StepWatch.system_queryset().exists()
     run_until(run)
     assert StepWatch.system_queryset().filter(step_run=step, pending=False).count() == 1
@@ -84,14 +82,40 @@ def test_rolled_back_save_does_not_wake_and_tick_recovers_lost_delivery(watched_
     with transaction.atomic(), actor_context(actor):
         record.save()
         transaction.set_rollback(True)
-    assert not record_deliveries(sent)
+    assert not record_wakes(sent)
     assert not StepWatch.system_queryset().filter(pending=True).exists()
     with actor_context(actor):
         record.save()
     sent.clear()  # Simulate a lost broker message; the native pending fact remains.
     assert runner.tick()["records"] == 1
     assert runner.tick()["records"] == 0
-    assert sum(name == "workflows.execute" for name, _ in sent) == 1
+    assert sum(name == "execute" for name, _ in sent) == 1
+
+
+@pytest.mark.django_db(transaction=True)
+def test_record_change_is_recoverable_after_scheduler_selection_returns(watched_source, register_step, caplog):
+    actor, sent, record = watched_source
+    register_step(Watch)
+    run, step = start_watcher(Watch, record, actor)
+    run_until(run)
+    assert run.status == "waiting"
+    sent.clear()
+
+    with override_settings(ANGEE_WORKFLOW_SCHEDULER=None), actor_context(actor):
+        record.name = "Ready"
+        record.save(update_fields=["name"])
+
+    record.refresh_from_db()
+    assert record.name == "Ready"
+    assert StepWatch.system_queryset().filter(step_run=step, pending=True).exists()
+    assert record_wakes(sent) == []
+    assert "Workflow watch is pending without a scheduler." in caplog.text
+
+    assert runner.wake_records() == 1
+    assert runner.wake_records() == 0
+    run_until(run)
+    assert run.status == "succeeded"
+    assert not StepWatch.system_queryset().filter(step_run=step).exists()
 
 
 @pytest.mark.django_db(transaction=True)
@@ -105,17 +129,18 @@ def test_watch_capture_logs_enqueue_failure_without_rolling_back_the_source(
     run_until(run)
     sent.clear()
 
-    def fail_enqueue(*args, **kwargs):
+    def fail_wake_registration(self, content_type_id, object_id):
+        assert transaction.get_connection().in_atomic_block
         raise failure("Watch enqueue interrupted")
 
-    monkeypatch.setattr("angee.workflows.managers.enqueue_task", fail_enqueue)
+    monkeypatch.setattr(FakeScheduler, "wake_records", fail_wake_registration)
     with actor_context(actor):
         record.name = "Source write retained"
         record.save(update_fields=["name"])
     record.refresh_from_db()
     assert record.name == "Source write retained"
     assert not StepWatch.system_queryset().filter(step_run=step, pending=True).exists()
-    assert record_deliveries(sent) == []
+    assert record_wakes(sent) == []
     assert "Workflow watch capture failed" in caplog.text and "Watch enqueue interrupted" in caplog.text
 
 
@@ -204,7 +229,7 @@ def test_record_wait_admission_and_deadline_recovery(watched_source, register_st
 @pytest.mark.parametrize("access", ["readable", "private", "unsaved"])
 def test_registration_requires_the_run_actors_read_permission(watched_source, register_step, access):
     admin, _sent, private = watched_source
-    starter = create_user("watch-starter")
+    starter = create_user("watch-starter", audience="member")
     subject = vault_for(starter, name="First watched record")
     target = (vault_for(starter, name="Second watched record") if access == "readable"
               else private if access == "private" else Vault(name="Unsaved record"))
@@ -219,7 +244,7 @@ def test_registration_requires_the_run_actors_read_permission(watched_source, re
     register_step(Observe)
     workflow = load_workflow(document("entry", step=Observe.key), actor=admin,
                              subject_model=subject._meta.label_lower)
-    workflow.with_actor(admin).grant_record_access("starter", starter)
+    workflow.with_actor(admin).grant_record_access("commenter", starter)
     run = start_run(workflow, actor=starter, subject=subject, input={"value": 7})
     run_until(run)
     if access == "readable":
@@ -241,8 +266,9 @@ def test_watch_resources_follow_run_reads_and_record_reference_owner(
     register_step(Watch)
     run, step = start_watcher(Watch, record, actor)
     run_until(run)
-    reader, stranger = create_user("watch-reader"), create_user("watch-stranger")
-    run.with_actor(actor).grant_record_access("reader", reader)
+    reader, stranger = create_user("watch-reader", audience="member"), create_user("watch-stranger", audience="member")
+    with system_context(reason="fixtures.load"):
+        run.version.workflow.system_grant_record_access('viewer', reader)
     schema = addon_schema(workflow_schema.schemas, "console")
     query = """query($step: String!) {
       stepwatch(where: {step_run: {_eq: $step}}) { record_model record_id }

@@ -31,9 +31,11 @@ export {
   IAM_LOGIN_BACKGROUND_IMAGE_URLS,
   type IamLoginPageProps,
 } from "./IamLoginPage";
+export { ShareAccessTarget, ShareRecordButton } from "./ShareAccessTarget";
 export { userDisplayName, type UserDisplayNameInput } from "./identity-labels";
 export { USER_SUBJECT_PREFIX, subjectUserId, userSubject } from "./subjects";
 export { ShareAccessCompact, ShareAccessDialog, ShareAccessRailGroup, useAccessRole, useAccessVisibility,
+  type FixedAccessRecipient,
   useAccessPeople, type AccessRoleContribution, type AccessPeopleState, type AccessPerson, type AccessRoleOwnerProps, type AccessRoleState, type ShareAccessDialogProps } from "./ShareAccess";
 export {
   assignmentSubjectOptions,
@@ -44,6 +46,7 @@ export {
 } from "./assignment-subjects";
 export {
   PrincipalAccessTab,
+  PrincipalGrants,
   usePrincipalAccessRecordTab,
 } from "./PrincipalAccess";
 // The managed people list mounts lazily from `@angee/iam/users` (UsersPage); its columns and presets:
@@ -55,7 +58,7 @@ const identityMenu: MenuDeclarations = {
   "iam": { label: "IAM", icon: "auth" },
   "iam.overview": { label: "Overview", route: "iam.overview", icon: "home", parent: "iam" },
   "iam.users.group": { label: "Users", icon: "users", parent: "iam" },
-  "iam.users": { label: "Users", route: "iam.users", icon: "users", requires: "iam.User#list", parent: "iam.users.group" },
+  "iam.users": { label: "Users", route: "iam.users", icon: "users", requires: "iam.User#read", parent: "iam.users.group" },
   "iam.groups": { label: "Groups", route: "iam.groups", icon: "users", parent: "iam.users.group" },
   "iam.roles.group": { label: "Roles", icon: "auth", parent: "iam" },
   "iam.roles": { label: "Roles", route: "iam.roles", icon: "auth", parent: "iam.roles.group" },

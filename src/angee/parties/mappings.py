@@ -41,7 +41,7 @@ class PartyMappingConfig(BaseModel):
 
 _PARTY_TEXT_FIELDS = (
     "display_name", "given_name", "family_name", "legal_name", "domain",
-    "notes", "company", "position", "role", "birthday", "occupation", "source_users", "source_login",
+    "notes", "position", "role", "birthday", "occupation", "source_users", "source_login",
 )
 _CONTACT_SLOTS = {
     "email": ("", True),
@@ -52,17 +52,31 @@ _CONTACT_SLOTS = {
     "personal_phone": ("home", False),
 }
 _CHOICE_FIELDS = ("kind_options", "groups", "party_groups", "services", "role_type")
+_NOTE_FIELDS = (
+    ("location", "Location"),
+    ("website", "Website"),
+    ("working_hours", "Working hours"),
+    ("work_preferences", "Work preferences"),
+)
+_ORGANIZATION_NOTES = (
+    ("organization_description", "Service description"),
+    ("company", "Company"),
+)
 
 
 class PartyFieldMapping(FieldMapping):
     """Land one pull replica on a stable Person or Organization through Parties."""
 
     key = "party"
+    version = 3
     target_model = "parties.Party"
     config_model = PartyMappingConfig
     fields: ClassVar[dict[str, Field]] = {
         slot: Field(column_name=slot)
-        for slot in (*_PARTY_TEXT_FIELDS, *_CONTACT_SLOTS, *_CHOICE_FIELDS, "company_relation")
+        for slot in (
+            *_PARTY_TEXT_FIELDS, *_CONTACT_SLOTS, *_CHOICE_FIELDS, "company_relation",
+            *(name for name, _label in (*_NOTE_FIELDS, *_ORGANIZATION_NOTES)), "active_provider",
+        )
     }
     required_fields = frozenset({"display_name"})
 
@@ -76,6 +90,29 @@ class PartyFieldMapping(FieldMapping):
         if len(kinds) > 1:
             raise ValueError("The mapped source options specify conflicting Party kinds.")
         return next(iter(kinds), config.default_kind)
+
+    @staticmethod
+    def _notes(row: Mapping[str, Any], kind: PartyKind) -> str | None:
+        """Compose supplied contact text; an unbound aspect has no source stance."""
+        labels = (*_ORGANIZATION_NOTES, *_NOTE_FIELDS) if kind == "organization" else _NOTE_FIELDS
+        if not any(slot in row for slot in ("notes", "active_provider", *(name for name, _ in labels))):
+            return None
+        notes = row.get("notes")
+        if notes is not None and not isinstance(notes, str):
+            raise ValueError("A Party notes input must contain text.")
+        parts = [notes] if notes else []
+        for name, label in labels:
+            if (value := row.get(name)) is None:
+                continue
+            if not isinstance(value, str):
+                raise ValueError("A Party notes input must contain text.")
+            if value.strip():
+                parts.append(f"{label}: {value}")
+        if (active := row.get("active_provider")) is not None:
+            if not isinstance(active, bool):
+                raise ValueError("A Party active provider input must be a boolean.")
+            parts.append(f"Active provider: {'Yes' if active else 'No'}")
+        return "\n\n".join(parts)
 
     @override
     def project(
@@ -98,6 +135,8 @@ class PartyFieldMapping(FieldMapping):
             if x["id"] in config.option_tags
         )
         values = {**row, "kind": kind, "tags": sorted(tags)}
+        if (notes := self._notes(row, kind)) is not None:
+            values["notes"] = notes
         if "company_relation" not in row or kind != "person":
             return MappingProjection(values)
         keys = ReplicaPartition.relation_keys(row["company_relation"])
@@ -171,7 +210,9 @@ class PartyFieldMapping(FieldMapping):
             apps.get_model("parties", "Organization")._base_manager.get(pk=company_id)
             if company_id is not None else None
         )
-        party = manager.ingest_linked_party(parsed, link=link, created_by_id=owner.pk, employer=employer)
+        party = manager.ingest_linked_party(
+            parsed, link=link, created_by_id=owner.pk, employer=employer, contact_bound="notes" in values,
+        )
         target = link.target
         assert target is not None
         source = link.asserting_source()

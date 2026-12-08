@@ -9,6 +9,7 @@ from rebac.errors import PermissionDenied
 from rebac.models import PermissionAuditEvent, active_relationship_model
 
 from angee.base.exceptions import DomainError, RecordAccessSubjectRefused
+from angee.base.signals import record_access_granted, record_access_revoked
 from angee.base.testing.queries import statement_startswith
 from tests.conftest import create_user
 from tests.core_persistence import OwnedRow, ownership_tables  # noqa: F401
@@ -269,19 +270,26 @@ def test_system_revoke_requires_an_explicit_boundary_and_remains_idempotent(gran
     assert not _row_relationships().exists()
 
 
-def test_system_revoke_rolls_back_when_a_lifecycle_owner_fails(grant_case):
-    from angee.base.signals import record_access_revoked
-
+@pytest.mark.parametrize(("signal", "operation"), [
+    (record_access_granted, "grant"),
+    (record_access_revoked, "revoke"),
+])
+def test_system_access_write_rolls_back_when_a_lifecycle_owner_fails(grant_case, signal, operation):
     row, owner, recipient = grant_case
-    row.with_actor(owner).grant_record_access("reader", recipient)
+    if operation == "revoke":
+        row.with_actor(owner).grant_record_access("reader", recipient)
 
-    def fail_receiver(sender, **kwargs):
+    def fail_receiver(sender, instance, relation, subject, **kwargs):
+        assert sender is SubjectGuardedRow
+        assert instance.pk == row.pk
+        assert relation == "reader"
+        assert subject == to_subject_ref(recipient)
         raise RuntimeError("Lifecycle refused")
 
-    record_access_revoked.connect(fail_receiver, sender=SubjectGuardedRow, weak=False)
+    signal.connect(fail_receiver, sender=SubjectGuardedRow, weak=False)
     try:
         with pytest.raises(RuntimeError, match="Lifecycle refused"), system_context(reason="record_access.test"):
-            row.system_revoke_record_access("reader", recipient)
+            getattr(row, f"system_{operation}_record_access")("reader", recipient)
     finally:
-        record_access_revoked.disconnect(fail_receiver, sender=SubjectGuardedRow)
-    assert _row_relationships().count() == 1
+        signal.disconnect(fail_receiver, sender=SubjectGuardedRow)
+    assert _row_relationships().count() == (1 if operation == "revoke" else 0)

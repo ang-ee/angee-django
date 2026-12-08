@@ -18,6 +18,7 @@ from angee.integrate.credentials import CredentialKind
 class SDKInferenceBackend(InferenceBackend):
     """Base for inference backends that wrap a vendor's official Python SDK."""
 
+    supports_native_chat = True
     client_class: ClassVar[Any | None] = None
     client_class_path: ClassVar[str] = ""
     async_client_class: ClassVar[Any | None] = None
@@ -62,7 +63,7 @@ class SDKInferenceBackend(InferenceBackend):
 
         client_class = self._async_client_class()
         kwargs = self._async_client_kwargs(credential=credential)
-        handle = self._provider_model(handle)
+        handle = self.native_model_handle(handle)
 
         @asynccontextmanager
         async def binding() -> AsyncIterator[ModelT]:
@@ -133,10 +134,10 @@ class SDKInferenceBackend(InferenceBackend):
         value = self._config_value("broker_name", default=self.default_broker_name)
         return str(value or "").strip().strip("/")
 
-    def _provider_model(self, model: str) -> str:
+    def native_model_handle(self, handle: str) -> str:
         """Strip this provider's broker prefix before calling the vendor SDK."""
 
-        handle = model.strip()
+        handle = handle.strip()
         broker_name = self._broker_name()
         prefix = f"{broker_name}/" if broker_name else ""
         return handle.removeprefix(prefix) if prefix else handle

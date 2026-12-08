@@ -22,8 +22,18 @@ class AttachedFileSkipReason(models.Func):
     arity = 2
 
     def __init__(self, readable: models.QuerySet[Any]) -> None:
-        columns = ("pk", "parent_id", "message_id", "type", "role", "cid", "name",
-                   "file_id", "disposition", "file__size_bytes")
+        columns = (
+            "pk",
+            "parent_part_id",
+            "message_id",
+            "type",
+            "role",
+            "cid",
+            "name",
+            "file_id",
+            "disposition",
+            "file__size_bytes",
+        )
         super().__init__(
             models.F("pk"),
             models.Subquery(
@@ -46,12 +56,12 @@ class AttachedFileSkipReason(models.Func):
         mime = ("LOWER(TRIM(SUBSTR(type, 1, INSTR(type || ';', ';') - 1)))"
                 if connection.vendor == "sqlite" else "LOWER(TRIM(SPLIT_PART(type, ';', 1)))")
         sql = f"""(WITH RECURSIVE readable
-            (id, parent_id, message_id, type, role, cid, name, file_id, disposition, size_bytes)
+            (id, parent_part_id, message_id, type, role, cid, name, file_id, disposition, size_bytes)
             AS {readable}, lineage AS (
                 SELECT * FROM readable WHERE id = {identity}
                 UNION
                 SELECT p.* FROM readable p JOIN lineage child
-                    ON p.id = child.parent_id AND p.message_id = child.message_id
+                    ON p.id = child.parent_part_id AND p.message_id = child.message_id
             ), typed AS (SELECT *, {mime} AS mime FROM lineage)
             SELECT CASE
                 WHEN EXISTS (SELECT 1 FROM typed WHERE role = 'signature' OR mime IN

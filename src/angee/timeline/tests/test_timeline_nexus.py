@@ -30,7 +30,7 @@ AT = datetime(2026, 10, 19, 12, tzinfo=UTC)
 def correspondence(db):  # noqa: ANN001, ANN201 - fixture namespace
     with (
         override_settings(ANGEE_TIMELINE_KINDS=["angee.nexus.timeline.timeline_kinds"]),
-        system_context(reason="test nexus timeline"),
+        system_context(reason="fixtures.load"),
     ):
         party_model = apps.get_model("parties", "Party")
         handle_model = apps.get_model("parties", "Handle")

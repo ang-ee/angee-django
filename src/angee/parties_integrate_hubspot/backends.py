@@ -679,6 +679,17 @@ class HubSpotDirectoryBackend(DirectoryBackend):
             return super().enumerate_keys(stream, after=after)
         return self._live_ids(stream, self._object_mapping(stream).object_type, after=after)
 
+    def statement_target_keys(self, link: Any) -> set[tuple[int, str]]:
+        """An object receipt may state facts on the contacts it actually names."""
+
+        if link.stream.key != OBJECTS:
+            return set()
+        return {
+            (contact.target_content_type_id, contact.target_object_id)
+            for contact in _contact_links(self.bridge, link.source_payload.get("contacts", ())).values()
+            if contact.target_content_type_id is not None
+        }
+
     def apply_record(self, stream: Any, record: RecordChange) -> ApplyResult:
         """Land an object stream's record through its mapping; the base applies every other stream's.
 

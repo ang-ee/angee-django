@@ -17,7 +17,7 @@ from django.apps import apps
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import connection
+from django.db import connection, transaction
 from django.test import Client
 from django.test.utils import CaptureQueriesContext
 from pydantic_ai.messages import ModelMessage, ModelRequest, UserPromptPart
@@ -37,18 +37,26 @@ from angee.agents.acp_server import SessionAgent
 from angee.agents.consumers import WebsocketTransport
 from angee.agents.context import render_view_context
 from angee.agents.models import AgentSessionManager, TurnStatus
-from angee.agents.protocol import ACP_PATH, TURN_FAILED_STOP_REASON, TURN_FAILURE_CODE
+from angee.agents.protocol import (
+    ACP_PATH,
+    PUBLIC_SOURCES_META,
+    TURN_FAILED_STOP_REASON,
+    TURN_FAILURE_CODE,
+)
 from angee.agents.runners import TurnOutcome
 from angee.agents.tasks import run_session
 from angee.agents.testing.drivers import FakeRunner
 from angee.agents.testing.drivers import runner as runner  # noqa: F401 - shared provider fixture
 from angee.agents.testing.drivers import update_chunk as _chunk
 from angee.agents.testing.providers import make_provider as _provider
+from angee.agents.testing.schemas import console_schema
 from angee.agents_runtime_pydantic import runner as pydantic_runner
+from angee.agents_runtime_pydantic.runtime import PydanticAIRuntime
 from angee.base.exceptions import RecordAccessSubjectRefused
 from angee.base.serialization import MAX_JSON_DOCUMENT_DEPTH
 from angee.graphql import asgi
 from angee.graphql.publishing import connect_publishers, disconnect_publishers
+from angee.graphql.testing.documents import execute_schema, result_data
 from angee.iam.testing import create_platform_admin
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -56,7 +64,10 @@ pytestmark = pytest.mark.django_db(transaction=True)
 Agent = apps.get_model("agents", "Agent")
 AgentSession = apps.get_model("agents", "AgentSession")
 AgentTurn = apps.get_model("agents", "AgentTurn")
+Group = apps.get_model("iam", "Group")
 InferenceModel = apps.get_model("agents", "InferenceModel")
+MCPServer = apps.get_model("agents", "MCPServer")
+MCPTool = apps.get_model("agents", "MCPTool")
 
 
 @pytest.fixture
@@ -68,11 +79,15 @@ def chat(db: None, capture_tasks: list[Any], monkeypatch: pytest.MonkeyPatch) ->
     monkeypatch.setattr(settings, "DEBUG", False)
     monkeypatch.setattr(settings, "CSRF_TRUSTED_ORIGINS", [])
     connect_publishers(AgentTurn)
+    connect_publishers(AgentSession)
+    connect_publishers(Group)
     try:
         with actor_context(owner):
             yield agent, owner, asgi.websocket_application(), capture_tasks
     finally:
         disconnect_publishers(AgentTurn)
+        disconnect_publishers(AgentSession)
+        disconnect_publishers(Group)
 
 
 def _cookie(user: Any) -> bytes:
@@ -102,7 +117,7 @@ class Peer:
         self.responses: dict[int, dict[str, Any]] = {}
         self.events: list[dict[str, Any]] = []
 
-    async def connect(self) -> dict[str, Any]:
+    async def connect(self, *, boolean_config: bool = False) -> dict[str, Any]:
         assert await self.socket.connect(timeout=5) == (True, None)
         params = {"protocolVersion": self.version}
         params.update(
@@ -110,7 +125,7 @@ class Peer:
             if self.version == 2
             else {
                 "clientInfo": {"name": "test", "version": "1"},
-                "clientCapabilities": {},
+                "clientCapabilities": {"session": {"configOptions": {"boolean": {}}}} if boolean_config else {},
             }
         )
         return await self.request("initialize", params)
@@ -149,11 +164,11 @@ class Peer:
     async def prompt(self, session_id: str, text: str) -> int:
         return await self.send("session/prompt", {"sessionId": session_id, "prompt": [{"type": "text", "text": text}]})
 
-    async def resume(self, session_id: str, *, replay: bool = True) -> None:
+    async def resume(self, session_id: str, *, replay: bool = True) -> dict[str, Any]:
         params: dict[str, Any] = {"sessionId": session_id, "cwd": "/ignored", "mcpServers": []}
         if self.version == 2 and replay:
             params["replayFrom"] = {"type": "start"}
-        await self.request("session/resume" if self.version == 2 else "session/load", params)
+        return await self.request("session/resume" if self.version == 2 else "session/load", params)
 
     async def state(self, state: str, stop: str | None = None) -> dict[str, Any]:
         def found() -> dict[str, Any] | None:
@@ -376,7 +391,7 @@ def test_disconnect_resume_running_turn_and_other_tab_cancel(
     monkeypatch.setattr("angee.agents.sessions.SESSION_UPDATE_FLUSH_SECONDS", 0)
 
     def stream(session: Any, turn: Any, emit: Any) -> None:
-        emit(_chunk("So far"))
+        emit({"sessionUpdate": "tool_call", "toolCallId": "progress", "status": "pending", "title": "Private tool"})
         assert release.wait(10), "Test did not release the fake provider"
         emit(_chunk(" and end"))
 
@@ -394,9 +409,7 @@ def test_disconnect_resume_running_turn_and_other_tab_cancel(
         worker = _worker(session)
         try:
             while not any(
-                u.get("content", {}).get("text") == "So far"
-                for u in first.updates
-                if isinstance(u.get("content"), dict)
+                u.get("status") == "pending" for u in first.updates
             ):
                 await first.receive()
             if version == 2:
@@ -409,9 +422,7 @@ def test_disconnect_resume_running_turn_and_other_tab_cancel(
                 u["sessionUpdate"] == ("user_message" if version == 2 else "user_message_chunk") for u in second.updates
             )
             assert any(
-                u.get("content", {}).get("text") == "So far"
-                for u in second.updates
-                if isinstance(u.get("content"), dict)
+                u.get("status") == "pending" for u in second.updates
             )
             if version == 2:
                 assert second.updates[1] == {"sessionUpdate": "state_update", "state": "running"}
@@ -421,7 +432,7 @@ def test_disconnect_resume_running_turn_and_other_tab_cancel(
             await third.resume(session_id, replay=False)
             if version == 2:
                 assert any(
-                    u.get("sessionUpdate") == "agent_message" and u["content"][0]["text"] == "So far"
+                    u.get("sessionUpdate") == "tool_call_update" and u.get("title") == "Private tool"
                     for u in third.updates
                 )
             if cancel:
@@ -446,7 +457,7 @@ def test_disconnect_resume_running_turn_and_other_tab_cancel(
                 await third.state("idle", "end_turn")
             elif not cancel:
                 while not any(
-                    u.get("content", {}).get("text") == " and end"
+                    u.get("content", {}).get("text") == "Reply"
                     for u in second.updates
                     if isinstance(u.get("content"), dict)
                 ):
@@ -455,7 +466,7 @@ def test_disconnect_resume_running_turn_and_other_tab_cancel(
             if not cancel:
                 assert [
                     u["content"]["text"] for u in second.updates if u["sessionUpdate"] == "agent_message_chunk"
-                ] == ["So far", " and end"]
+                ] == ["Reply"]
                 if version == 2:
                     assert (
                         len({u["messageId"] for u in second.updates if u["sessionUpdate"] == "agent_message_chunk"})
@@ -465,7 +476,7 @@ def test_disconnect_resume_running_turn_and_other_tab_cancel(
                 await second.request("session/list", {})
                 assert [
                     u["content"]["text"] for u in second.updates if u["sessionUpdate"] == "agent_message_chunk"
-                ] == ["So far"]
+                ] == []
             await second.socket.disconnect()
             await third.socket.disconnect()
             completed = Peer(application, agent, cookie, version)
@@ -478,7 +489,7 @@ def test_disconnect_resume_running_turn_and_other_tab_cancel(
                 assert len([u for u in completed.updates if u.get("state") == "idle"]) == 1
                 assert [
                     u["content"]["text"] for u in completed.updates if u["sessionUpdate"] == "agent_message_chunk"
-                ] == ["So far", " and end"]
+                ] == ([] if cancel else ["Reply"])
             else:
                 assert not any(u["sessionUpdate"] == "state_update" for u in completed.updates)
             await completed.socket.disconnect()
@@ -518,9 +529,10 @@ def test_binary_and_text_frames_and_sdk_validation(chat: Any, version: int) -> N
 @pytest.mark.parametrize("version", [1, 2])
 def test_connection_actor_survives_sdk_tasks_and_sync_verbs_and_hides_other_sessions(chat: Any, version: int) -> None:
     agent, owner, application, _ = chat
-    other = create_platform_admin("acp-other")
+    other = get_user_model().objects.create_user(username="acp-other")
     cookie, other_cookie = _cookie(owner), _cookie(other)
     with actor_context(owner):
+        agent.grant_record_access("commenter", other)
         private = AgentSession.objects.start(agent, user=owner, context={})
         private.post("Private")
 
@@ -592,14 +604,16 @@ def test_open_socket_rechecks_call_on_new_and_post(chat: Any, version: int) -> N
                 changed.save(update_fields=["owner"])
 
         await database_sync_to_async(transfer)()
-        for method, params in (
-            ("session/new", {"cwd": "/", "mcpServers": []}),
-            ("session/prompt", {"sessionId": session_id, "prompt": [{"type": "text", "text": "Denied"}]}),
-        ):
-            error = await peer.response(await peer.send(method, params))
-            assert error["error"]["code"] == -32000
+        error = await peer.response(await peer.send("session/new", {"cwd": "/", "mcpServers": []}))
+        assert error["error"]["code"] == -32000
+        request = await peer.prompt(session_id, "Existing session")
         session = await _row(session_id, owner)
-        assert await database_sync_to_async(lambda: session.turns.count())() == 0
+        await _wait_turn(session)
+        if version == 1:
+            await peer.cancel(session_id)
+            assert (await peer.response(request))["result"] == {"stopReason": "cancelled"}
+        else:
+            assert "messageId" in (await peer.response(request))["result"]
         await peer.socket.disconnect()
 
     asyncio.run(scenario())
@@ -652,8 +666,45 @@ def test_handshake_requires_call_and_available_in_process_chat(chat: Any, unavai
 
     async def scenario() -> None:
         peer = Peer(application, agent, cookie, 2)
-        assert await peer.socket.connect() == (False, 4403)
+        assert await peer.socket.connect() == ((True, None) if unavailable == "editor" else (False, 4403))
         await peer.socket.disconnect()
+
+    asyncio.run(scenario())
+
+
+class _AdminPydanticRuntime(PydanticAIRuntime):
+    """A native runtime that adds platform-admin admission."""
+
+    @property
+    def chat_requires_admin(self) -> bool:
+        return True
+
+
+def test_runtime_admission_applies_to_endpoint_and_socket(chat: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    agent, owner, application, _ = chat
+    monkeypatch.setattr(settings, "ANGEE_AGENT_RUNTIME_CLASSES", {
+        **settings.ANGEE_AGENT_RUNTIME_CLASSES,
+        PydanticAIRuntime.key: f"{__name__}._AdminPydanticRuntime",
+    })
+    admin = create_platform_admin("acp-runtime-admin")
+    console = console_schema()
+    query = "mutation Chat($id: ID!) { agent_chat_endpoint(id: $id) { url } }"
+    variables = {"id": str(agent.sqid)}
+    denied = execute_schema(console, query, variables, user=owner)
+    assert denied.errors and denied.errors[0].extensions["code"] == "PERMISSION_DENIED"
+    endpoint = result_data(execute_schema(console, query, variables, user=admin))["agent_chat_endpoint"]
+    assert endpoint["url"].endswith(f"{ACP_PATH}{agent.sqid}/")
+
+    owner_cookie, admin_cookie = _cookie(owner), _cookie(admin)
+
+    async def scenario() -> None:
+        ordinary_peer = Peer(application, agent, owner_cookie, 2)
+        assert await ordinary_peer.socket.connect() == (False, 4403)
+        await ordinary_peer.socket.disconnect()
+
+        admin_peer = Peer(application, agent, admin_cookie, 2)
+        await admin_peer.connect()
+        await admin_peer.socket.disconnect()
 
     asyncio.run(scenario())
 
@@ -678,14 +729,14 @@ def test_cancel_close_and_live_updates_reach_every_attached_connection(chat: Any
 
         def append() -> None:
             with actor_context(agent.principal_subject()):
-                turn.append_updates([_chunk("Shared answer")])
+                turn.append_updates([{
+                    "sessionUpdate": "tool_call", "toolCallId": "shared", "status": "pending", "title": "Private tool",
+                }])
 
         await database_sync_to_async(append)()
         for peer in (first, second):
             while not any(
-                u.get("content", {}).get("text") == "Shared answer"
-                for u in peer.updates
-                if isinstance(u.get("content"), dict)
+                u.get("status") == "pending" for u in peer.updates
             ):
                 await peer.receive()
         assert [u for u in first.updates if u["sessionUpdate"] == "agent_message_chunk"] == [
@@ -713,12 +764,85 @@ def test_cancel_close_and_live_updates_reach_every_attached_connection(chat: Any
 
 
 @pytest.mark.parametrize("version", [1, 2])
+def test_revoked_participant_detaches_while_the_shared_turn_completes(
+    chat: Any, runner: FakeRunner, monkeypatch: pytest.MonkeyPatch, version: int,
+) -> None:
+    agent, owner, application, _ = chat
+    participant = get_user_model().objects.create_user(username="revoked-participant")
+    session = AgentSession.objects.start(agent, user=owner, context={})
+    session.grant_record_access("commenter", participant)
+    owner_cookie, participant_cookie = _cookie(owner), _cookie(participant)
+    sid = str(session.sqid)
+    endpoint = result_data(execute_schema(
+        console_schema(),
+        "mutation($id: ID!) { agent_chat_endpoint(id: $id) { can_start session_bootstrap { session_id } } }",
+        {"id": str(agent.sqid)},
+        user=participant,
+    ))
+    assert endpoint == {"agent_chat_endpoint": {"can_start": False, "session_bootstrap": {"session_id": sid}}}
+    monkeypatch.setattr("angee.agents.sessions.SESSION_UPDATE_FLUSH_SECONDS", 0)
+
+    def finish(session: Any, turn: Any, emit: Any) -> None:
+        with actor_context(owner):
+            session.revoke_record_access("commenter", participant)
+        emit(_chunk("Private draft"))
+
+    runner.during_turn = finish
+
+    async def scenario() -> None:
+        first = Peer(application, agent, participant_cookie, version)
+        other = Peer(application, agent, owner_cookie, version)
+        await first.connect()
+        await other.connect()
+        await first.resume(sid, replay=False)
+        await other.resume(sid, replay=False)
+        request_id = await first.prompt(sid, "Shared question")
+        if version == 2:
+            assert "messageId" in (await first.response(request_id))["result"]
+        await _wait_turn(session)
+        await _worker(session)
+        try:
+            revoked = []
+            while True:
+                message = await first.socket.receive_output(timeout=5)
+                assert "Private draft" not in str(message) and "Reply" not in str(message)
+                if message["type"] == "websocket.close":
+                    assert message["code"] == 4403
+                    break
+                reply = json.loads(message["text"])
+                if reply.get("id") == request_id:
+                    assert reply["error"]["data"] == {"code": "PERMISSION_DENIED"}
+                if reply.get("method") == "session/update":
+                    update = reply["params"]["update"]
+                    if update["sessionUpdate"] == "session_info_update":
+                        revoked.append(reply["params"])
+            assert revoked == [{
+                "sessionId": sid,
+                "update": {"sessionUpdate": "session_info_update", "_meta": {"angee": {"access": "revoked"}}},
+            }]
+            if version == 2:
+                await other.state("idle", "end_turn")
+            else:
+                while not any(update.get("content", {}).get("text") == "Reply" for update in other.updates):
+                    await other.receive()
+        finally:
+            await first.socket.disconnect()
+            await other.socket.disconnect()
+
+    asyncio.run(scenario())
+    with system_context(reason="tests.acp.shared_revocation_outcomes"):
+        turn = session.turns.get()
+        assert turn.created_by_id == participant.pk
+        assert turn.status == TurnStatus.COMPLETED
+        assert turn.text == "Reply"
+
+@pytest.mark.parametrize("version", [1, 2])
 def test_model_config_and_list_are_agent_scoped(chat: Any, version: int) -> None:
     """The agent's model is the one session option, offered to a reader of that model."""
     agent, owner, application, _ = chat
     # Agent ownership does not read the model; the provider's integration owner does.
-    provider = _provider("acp-model", owner=owner)
-    with system_context(reason="test ACP selected model"):
+    provider = _provider("acp-model", owner=owner, backend_class="ollama")
+    with system_context(reason="fixtures.load"):
         model = InferenceModel.objects.create(provider=provider, name="selected-model")
         Agent.objects.filter(pk=agent.pk).update(model=model)
         other_agent = Agent.objects.create(
@@ -735,9 +859,13 @@ def test_model_config_and_list_are_agent_scoped(chat: Any, version: int) -> None
         listed = await peer.request("session/list", {})
         assert [s["sessionId"] for s in listed["sessions"]] == [new, old]
         params = {"sessionId": new, "configId": "model", "value": "selected-model"}
-        selected = await peer.request("session/set_config_option", params)
-        assert selected["configOptions"][0]["currentValue"] == "selected-model"
-        for config_id, value in (("model", "other-model"), ("mode", "selected-model")):
+        config = (await peer.resume(new, replay=False))["configOptions"][0]
+        assert config["currentValue"] == "selected-model"
+        assert config["options"] == [{"value": "selected-model", "name": "selected-model"}]
+        for config_id, value, code in (
+            ("model", str(model.sqid), -32000),
+            ("mode", "selected-model", -32602),
+        ):
             error = await peer.response(
                 await peer.send(
                     "session/set_config_option",
@@ -748,7 +876,7 @@ def test_model_config_and_list_are_agent_scoped(chat: Any, version: int) -> None
                     },
                 )
             )
-            assert error["error"]["code"] == -32602
+            assert error["error"]["code"] == code
         error = await peer.response(await peer.prompt(str(other_session.sqid), "Wrong agent"))
         assert error["error"]["code"] == -32002
         if version == 1:
@@ -756,6 +884,131 @@ def test_model_config_and_list_are_agent_scoped(chat: Any, version: int) -> None
                 error = await peer.response(await peer.send(method, {"sessionId": new, "cwd": "/", "mcpServers": []}))
                 assert error["error"]["code"] == -32601
         await peer.socket.disconnect()
+
+    asyncio.run(scenario())
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_session_configuration_roundtrips_and_updates_other_connections(
+    chat: Any, runner: FakeRunner, version: int,
+) -> None:
+    agent, owner, application, _ = chat
+    admin = create_platform_admin("acp-session-config-admin")
+    provider = _provider("acp-session-models", owner=owner, backend_class="ollama")
+    manual = _provider("acp-curated-models", owner=owner)
+    with system_context(reason="fixtures.load"):
+        default = InferenceModel.objects.create(provider=provider, name="Default model")
+        alternate = InferenceModel.objects.create(provider=provider, name="Alternate model")
+        retired = InferenceModel.objects.create(provider=provider, name="Retired model", status="retired")
+        unsupported = InferenceModel.objects.create(provider=manual, name="Manual model")
+        Agent.objects.filter(pk=agent.pk).update(model=default)
+        remote = MCPServer.objects.create(name="Configuration test server", url="https://remote.invalid/mcp")
+        tool = MCPTool.objects.create(server=remote, name="selected_tool")
+        removed = MCPTool.objects.create(server=remote, name="unselected_tool")
+        agent.mcp_servers.add(remote)
+        agent.mcp_tools.add(tool)
+    admin_cookie = _cookie(admin)
+    reader_cookie = _cookie(owner)
+    tool_id = f"tool:{tool.sqid}"
+    id_key = "id" if version == 1 else "configId"
+
+    def options(result: dict[str, Any]) -> dict[str, dict[str, Any]]:
+        return {option[id_key]: option for option in result["configOptions"]}
+
+    def config(session_id: str, option: str, value: str | bool) -> dict[str, Any]:
+        params = {"sessionId": session_id, "configId": option, "value": value}
+        if isinstance(value, bool):
+            return {**params, "type": "boolean"}
+        return {**params, "type": "id"} if version == 2 else params
+
+    async def changed(peer: Peer, config_id: str, value: str | bool) -> None:
+        while not any(
+            update["sessionUpdate"] == "config_option_update"
+            and options(update).get(config_id, {}).get("currentValue") == value
+            for update in peer.updates
+        ):
+            await peer.receive()
+
+    @database_sync_to_async
+    def share(session_id: str) -> None:
+        with system_context(reason="test reader joins conversation"):
+            session = AgentSession.objects.from_public_id(session_id)
+            session.system_grant_record_access("viewer", owner)
+
+    async def scenario() -> None:
+        first, other_tab = (Peer(application, agent, admin_cookie, version) for _ in range(2))
+        reader = Peer(application, agent, reader_cookie, version)
+        await first.connect(boolean_config=True)
+        await other_tab.connect(boolean_config=True)
+        await reader.connect(boolean_config=True)
+        try:
+            created = await first.request("session/new", {"cwd": "/", "mcpServers": []})
+            session_id = created["sessionId"]
+            initial = options(created)
+            assert set(initial) == {"model", tool_id}
+            assert initial["model"]["currentValue"] == "_agent_default"
+            assert {choice["value"] for choice in initial["model"]["options"]} == {
+                "_agent_default", str(default.sqid), str(alternate.sqid),
+            }
+            assert initial[tool_id]["currentValue"] is True
+            assert options(await other_tab.resume(session_id, replay=False)) == initial
+            await share(session_id)
+            assert set(options(await reader.resume(session_id, replay=False))) == {"model"}
+            unrelated = await first.new()
+
+            selected = str(alternate.sqid)
+            result = await first.request("session/set_config_option", config(session_id, "model", selected))
+            assert options(result)["model"]["currentValue"] == selected
+            await changed(other_tab, "model", selected)
+            await changed(reader, "model", "Alternate model")
+            assert all(
+                set(options(update)) == {"model"} for update in reader.updates
+                if update["sessionUpdate"] == "config_option_update"
+            )
+            assert options(await first.resume(unrelated, replay=False)) == initial
+
+            response = await first.request("session/set_config_option", config(session_id, tool_id, False))
+            assert options(response)[tool_id]["currentValue"] is False
+            await changed(other_tab, tool_id, False)
+            await other_tab.socket.disconnect()
+            other_tab = Peer(application, agent, admin_cookie, version)
+            await other_tab.connect(boolean_config=True)
+            assert options(await other_tab.resume(session_id, replay=False)) == options(response)
+
+            for peer, option, value, code in (
+                (reader, "model", "_agent_default", -32000),
+                (reader, tool_id, True, -32000),
+                (first, "model", str(retired.sqid), -32602),
+                (first, "model", str(unsupported.sqid), -32602),
+                (first, "model", "stale", -32602),
+                (first, f"tool:{removed.sqid}", True, -32602),
+            ):
+                error = await peer.response(await peer.send(
+                    "session/set_config_option", config(session_id, option, value),
+                ))
+                assert error["error"]["code"] == code
+
+            await first.prompt(session_id, "A queued prompt")
+            session = await _row(session_id, admin)
+            await _wait_turn(session)
+            error = await other_tab.response(await other_tab.send(
+                "session/set_config_option", config(session_id, tool_id, True),
+            ))
+            assert error["error"]["code"] == -32602
+            await _worker(session)
+            response = await first.request("session/set_config_option", config(session_id, "model", "_agent_default"))
+            assert options(response)["model"]["currentValue"] == "_agent_default"
+            response = await first.request("session/set_config_option", config(session_id, tool_id, True))
+            assert options(response) == initial
+            await database_sync_to_async(session.close)(actor=admin)
+            error = await first.response(await first.send(
+                "session/set_config_option", config(session_id, tool_id, False),
+            ))
+            assert error["error"]["code"] == -32602
+        finally:
+            await first.socket.disconnect()
+            await other_tab.socket.disconnect()
+            await reader.socket.disconnect()
 
     asyncio.run(scenario())
 
@@ -779,8 +1032,8 @@ def test_prompt_context_reaches_each_turn_and_its_native_model_request(
     with system_context(reason="test ACP context principal"):
         principal = agent.principal_subject()
     with actor_context(owner):
-        blocks = [render_view_context(context) for context in contexts]
-    assert all(agent.name in block for block in blocks if block)
+        blocks = [render_view_context(None, context) for context in contexts]
+    assert all(agent.name not in block for block in blocks if block)
     requests: list[tuple[str | None, ModelRequest]] = []
 
     async def respond(messages: list[ModelMessage], info: AgentInfo) -> AsyncIterator[str]:
@@ -790,7 +1043,7 @@ def test_prompt_context_reaches_each_turn_and_its_native_model_request(
         requests.append((info.instructions, request))
         yield "Reply"
 
-    monkeypatch.setattr(Agent, "inference_model", lambda selected: FunctionModel(stream_function=respond))
+    monkeypatch.setattr(Agent, "inference_model", lambda _agent, _model: FunctionModel(stream_function=respond))
     monkeypatch.setattr(pydantic_runner, "toolsets_for_session", lambda selected: [])
 
     async def scenario() -> None:
@@ -813,10 +1066,15 @@ def test_prompt_context_reaches_each_turn_and_its_native_model_request(
                 assert "messageId" in (await peer.response(posted[-1]))["result"]
         await _wait_turn(session, count=3)
         rows = await database_sync_to_async(
-            lambda: list(session.turns.with_actor(owner).order_by("index").values("prompt", "context"))
+            lambda: list(
+                AgentTurn.system_queryset().filter(session=session).order_by("index").values("prompt", "context")
+            )
         )()
         prompts[0] += "\nDocument: https://resource.example/document"
-        assert rows == [{"prompt": text, "context": context} for text, context in zip(prompts, contexts, strict=True)]
+        assert rows == [
+            {"prompt": text, "context": {key: value for key, value in context.items() if key != "params"}}
+            for text, context in zip(prompts, contexts, strict=True)
+        ]
         for request_id in posted:
             await _worker(session)
             if version == 1:
@@ -825,9 +1083,10 @@ def test_prompt_context_reaches_each_turn_and_its_native_model_request(
             await peer.settlements(3)
         else:
             assert not any(update["sessionUpdate"] == "state_update" for update in peer.updates)
-        await database_sync_to_async(session.refresh_from_db)()
-        assert session.context == origin
-        assert session.title == prompts[0]
+        visible_session = await _row(session_id, owner)
+        assert visible_session.context == {"kind": "list", "type": "agents/agent"}
+        assert visible_session.title == prompts[0]
+        assert (await _row(session_id, principal)).context == {"kind": "list", "type": "agents/agent"}
         assert len(requests) == 3
         for index, (instructions, request) in enumerate(requests):
             assert instructions == request.instructions == agent.instructions
@@ -1000,9 +1259,19 @@ def test_resource_links_are_prompt_text(chat: Any, runner: FakeRunner, version: 
     asyncio.run(scenario())
 
 
-def test_v2_thought_and_tool_projection_and_snapshot(chat: Any, runner: FakeRunner) -> None:
+def test_v2_ordinary_participant_sees_public_tool_activity_and_settled_text(chat: Any, runner: FakeRunner) -> None:
     agent, owner, application, _ = chat
-    cookie = _cookie(owner)
+    public_session = AgentSession.objects.start(agent, user=owner, context={})
+    participant = get_user_model().objects.create_user(username="public-participant")
+    public_session.with_actor(owner).grant_record_access("commenter", participant)
+    owner = participant
+    cookie = _cookie(participant)
+    source_owner = get_user_model().objects.create_user(username="acp-source-owner")
+    with system_context(reason="tests.acp.published_source"):
+        source = Agent.objects.create(name="Published evidence", owner=source_owner)
+    source = source.with_actor(source_owner)
+    source.grant_record_access("viewer", owner)
+    reference = {"model": "agents.Agent", "id": str(source.sqid), "label": source.name}
 
     def updates(session: Any, turn: Any, emit: Any) -> None:
         emit(_chunk("Thinking", thought=True))
@@ -1013,6 +1282,7 @@ def test_v2_thought_and_tool_projection_and_snapshot(chat: Any, runner: FakeRunn
                 "title": "Lookup",
                 "kind": "read",
                 "status": "pending",
+                "rawInput": {"record": "Private arguments"},
             }
         )
         emit(
@@ -1021,6 +1291,8 @@ def test_v2_thought_and_tool_projection_and_snapshot(chat: Any, runner: FakeRunn
                 "toolCallId": "lookup",
                 "status": "completed",
                 "content": [{"type": "content", "content": {"type": "text", "text": "Found"}}],
+                "rawOutput": {"text": "Private output"},
+                "_meta": {PUBLIC_SOURCES_META: {"references": [reference]}},
             }
         )
         emit(_chunk("Answer"))
@@ -1030,18 +1302,24 @@ def test_v2_thought_and_tool_projection_and_snapshot(chat: Any, runner: FakeRunn
     async def scenario() -> None:
         peer = Peer(application, agent, cookie, 2)
         await peer.connect()
-        sid = await peer.new()
+        sid = str(public_session.sqid)
+        await peer.resume(sid)
         response = (await peer.response(await peer.prompt(sid, "Tools")))["result"]
         session = await _row(sid, owner)
+        assert not await database_sync_to_async(session.has_access)("read__context")
         turn = await database_sync_to_async(lambda: session.turns.first())()
         assert response["messageId"] == f"{turn.sqid}:user"
         await _worker(session)
         await peer.state("idle", "end_turn")
-        thought = next(u for u in peer.updates if u["sessionUpdate"] == "agent_thought_chunk")
-        assert thought["messageId"] == f"{turn.sqid}:thought:0" and thought["content"]["text"] == "Thinking"
+        assert all(update["sessionUpdate"] != "agent_thought_chunk" for update in peer.updates)
         tools = [u for u in peer.updates if u["sessionUpdate"] == "tool_call_update"]
         assert [u["status"] for u in tools] == ["pending", "completed"]
-        assert tools[1]["content"][0]["content"]["text"] == "Found"
+        assert tools[0]["title"] == "Tool"
+        assert all("content" not in update or not update["content"] for update in tools)
+        assert "rawInput" not in tools[0] and "rawOutput" not in tools[1]
+        assert tools[1]["_meta"] == {PUBLIC_SOURCES_META: {"references": [reference]}}
+        assert all(private not in str(peer.updates) for private in ("Found", "Thinking", "Answer"))
+        assert peer.updates[-2]["content"]["text"] == "Reply"
         await peer.socket.disconnect()
         replay = Peer(application, agent, cookie, 2)
         await replay.connect()
@@ -1053,6 +1331,12 @@ def test_v2_thought_and_tool_projection_and_snapshot(chat: Any, runner: FakeRunn
             {"sessionUpdate": "state_update", "state": "running"},
             {"sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn"},
         ]
+        await database_sync_to_async(source.revoke_record_access)("viewer", owner)
+        replay.updates.clear()
+        await replay.resume(sid)
+        assert PUBLIC_SOURCES_META not in str(replay.updates)
+        assert source.name not in str(replay.updates)
+        assert replay.updates[-2]["content"]["text"] == "Reply"
         await replay.socket.disconnect()
 
     asyncio.run(scenario())
@@ -1182,7 +1466,7 @@ def test_v2_resume_mid_second_queued_turn_keeps_its_bracket_open(
     monkeypatch.setattr("angee.agents.sessions.SESSION_UPDATE_FLUSH_SECONDS", 0)
 
     def stream(session: Any, turn: Any, emit: Any) -> None:
-        emit(_chunk("So far"))
+        emit({"sessionUpdate": "tool_call", "toolCallId": "progress", "status": "pending", "title": "Private tool"})
         assert release.wait(10)
         emit(_chunk(" and end"))
 
@@ -1197,27 +1481,20 @@ def test_v2_resume_mid_second_queued_turn_keeps_its_bracket_open(
         runner.during_turn = stream
         worker = _worker(session)
         try:
-            while not any(u.get("content") == {"type": "text", "text": "So far"} for u in first.updates):
+            while not any(u.get("status") == "pending" for u in first.updates):
                 await first.receive()
             await first.socket.disconnect()
             replay = Peer(application, agent, cookie, 2)
             await replay.connect()
             await replay.resume(sid)
             assert [u.get("state", u["sessionUpdate"]) for u in replay.updates] == [
-                "user_message",
-                "running",
-                "agent_message_chunk",
-                "idle",
-                "user_message",
-                "running",
-                "agent_message_chunk",
+                "user_message", "running", "agent_message_chunk", "idle",
+                "user_message", "running", "tool_call_update",
             ]
-            before = replay.updates[-1]
             release.set()
             await worker
             await replay.settlements(2)
-            assert replay.updates[-2]["content"]["text"] == " and end"
-            assert replay.updates[-2]["messageId"] == before["messageId"]
+            assert replay.updates[-2]["content"]["text"] == "Reply"
             assert [u.get("state", u["sessionUpdate"]) for u in replay.updates][-2:] == ["agent_message_chunk", "idle"]
             await replay.socket.disconnect()
         finally:
@@ -1282,11 +1559,43 @@ def test_v2_pending_cancellation_waits_for_its_own_bracket_live_and_on_resume(ch
     asyncio.run(scenario())
 
 
+@pytest.mark.parametrize("version", [1, 2])
+def test_replay_keeps_all_turns_in_order_across_transcript_batches(chat: Any, version: int) -> None:
+    agent, owner, application, _ = chat
+    session = AgentSession.objects.start(agent, user=owner, context={})
+    indices = range(1, 102)
+    with system_context(reason="fixtures.load"):
+        AgentTurn.objects.bulk_create([
+            AgentTurn(session=session, index=index, prompt=f"Question {index}", status=TurnStatus.COMPLETED,
+                      text=f"Answer {index}")
+            for index in reversed(indices)
+        ])
+    cookie = _cookie(owner)
+
+    async def scenario() -> None:
+        peer = Peer(application, agent, cookie, version)
+        await peer.connect()
+        await peer.resume(str(session.sqid))
+        dialogue = []
+        for update in peer.updates:
+            if "content" in update:
+                content = update["content"]
+                dialogue.append(content[0]["text"] if isinstance(content, list) else content["text"])
+        assert dialogue == [text for index in indices for text in (f"Question {index}", f"Answer {index}")]
+        await peer.socket.disconnect()
+
+    asyncio.run(scenario())
+
+
 def test_v2_segments_keep_arrival_order_and_ids_across_flushes_snapshot_and_replay(
     chat: Any, runner: FakeRunner, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     agent, owner, application, _ = chat
-    cookie = _cookie(owner)
+    public_session = AgentSession.objects.start(agent, user=owner, context={})
+    participant = get_user_model().objects.create_user(username="public-participant")
+    public_session.with_actor(owner).grant_record_access("commenter", participant)
+    owner = participant
+    cookie = _cookie(participant)
     release = threading.Event()
     monkeypatch.setattr("angee.agents.sessions.SESSION_UPDATE_FLUSH_SECONDS", 0)
 
@@ -1306,45 +1615,32 @@ def test_v2_segments_keep_arrival_order_and_ids_across_flushes_snapshot_and_repl
     async def scenario() -> None:
         peer = Peer(application, agent, cookie, 2)
         await peer.connect()
-        sid = await peer.new()
+        sid = str(public_session.sqid)
+        await peer.resume(sid)
+        assert peer.updates == [{"sessionUpdate": "state_update", "state": "idle"}]
+        peer.updates.clear()
         await peer.response(await peer.prompt(sid, "Parts"))
         session = await _row(sid, owner)
         turn = await database_sync_to_async(lambda: session.turns.first())()
         worker = _worker(session)
         try:
-            while not any(u.get("content") == {"type": "text", "text": "Again"} for u in peer.updates):
+            while not any(u.get("status") == "completed" for u in peer.updates):
                 await peer.receive()
-            segments = [u for u in peer.updates if u["sessionUpdate"] in ("agent_message_chunk", "agent_thought_chunk")]
-            assert [u["messageId"] for u in segments] == [
-                f"{turn.sqid}:agent:0",
-                f"{turn.sqid}:agent:0",
-                f"{turn.sqid}:agent:4",
-                f"{turn.sqid}:thought:5",
-                f"{turn.sqid}:agent:6",
-                f"{turn.sqid}:thought:7",
-            ]
+            assert not any(u["sessionUpdate"] in ("agent_message_chunk", "agent_thought_chunk") for u in peer.updates)
+            tools = [u for u in peer.updates if u["sessionUpdate"] == "tool_call_update"]
+            assert [u["toolCallId"] for u in tools] == [f"{turn.sqid}:tool:2"] * 2
             snapshot = Peer(application, agent, cookie, 2)
             await snapshot.connect()
             await snapshot.resume(sid, replay=False)
             assert [u.get("state", u["sessionUpdate"]) for u in snapshot.updates] == [
-                "user_message",
-                "running",
-                "agent_message",
-                "tool_call_update",
-                "agent_message",
-                "agent_thought",
-                "agent_message",
-                "agent_thought",
+                "user_message", "running", "tool_call_update",
             ]
-            snapshot_ids = [
-                u["messageId"] for u in snapshot.updates if u["sessionUpdate"] in ("agent_message", "agent_thought")
-            ]
-            assert snapshot_ids == [u["messageId"] for u in segments if u["content"]["text"] != " more"]
-            assert snapshot.updates[2]["content"] == [{"type": "text", "text": "Before more"}]
+            assert snapshot.updates[-1]["toolCallId"] == f"{turn.sqid}:tool:2"
             release.set()
             await worker
             await peer.settlements(1)
             await snapshot.settlements(1)
+            assert peer.updates[-2]["messageId"] == snapshot.updates[-2]["messageId"] == f"{turn.sqid}:agent:8"
             await snapshot.socket.disconnect()
             replay = Peer(application, agent, cookie, 2)
             await replay.connect()
@@ -1362,10 +1658,12 @@ def test_v2_segments_keep_arrival_order_and_ids_across_flushes_snapshot_and_repl
     asyncio.run(scenario())
 
 
-def test_v2_replays_pre_rebuild_thought_and_message_chunks_with_full_bracket(chat: Any) -> None:
+def test_v2_replays_old_journals_with_settled_text_only(chat: Any) -> None:
     agent, owner, application, _ = chat
-    cookie = _cookie(owner)
     session = AgentSession.objects.start(agent, user=owner, context={})
+    participant = get_user_model().objects.create_user(username="public-history")
+    session.with_actor(owner).grant_record_access("viewer", participant)
+    cookie = _cookie(participant)
     session.post("Historical")
     turn = session.claim_turn()
     stored = [_chunk("Think", thought=True), _chunk(" more", thought=True), _chunk("Hello"), _chunk("!")]
@@ -1378,21 +1676,10 @@ def test_v2_replays_pre_rebuild_thought_and_message_chunks_with_full_bracket(cha
         await peer.connect()
         await peer.resume(str(session.sqid))
         assert [u.get("state", u["sessionUpdate"]) for u in peer.updates] == [
-            "user_message",
-            "running",
-            "agent_thought_chunk",
-            "agent_thought_chunk",
-            "agent_message_chunk",
-            "agent_message_chunk",
-            "idle",
+            "user_message", "running", "agent_message_chunk", "idle",
         ]
-        assert [u["messageId"] for u in peer.updates[2:-1]] == [
-            f"{turn.sqid}:thought:0",
-            f"{turn.sqid}:thought:0",
-            f"{turn.sqid}:agent:2",
-            f"{turn.sqid}:agent:2",
-        ]
-        assert [u["content"]["text"] for u in peer.updates[2:-1]] == ["Think", " more", "Hello", "!"]
+        assert peer.updates[2]["messageId"] == f"{turn.sqid}:agent:4"
+        assert peer.updates[2]["content"]["text"] == "Hello!"
         assert peer.updates[-1] == {"sessionUpdate": "state_update", "state": "idle", "stopReason": "end_turn"}
         await peer.socket.disconnect()
 
@@ -1426,7 +1713,7 @@ def test_v1_stop_cancels_own_pending_waiters(chat: Any, runner: FakeRunner) -> N
     asyncio.run(scenario())
 
 
-def test_deleting_session_fails_v1_prompt_waiter(chat: Any) -> None:
+def test_deleting_session_fails_v1_prompt_waiter(chat: Any, monkeypatch: pytest.MonkeyPatch) -> None:
     agent, owner, application, _ = chat
     cookie = _cookie(owner)
 
@@ -1434,15 +1721,27 @@ def test_deleting_session_fails_v1_prompt_waiter(chat: Any) -> None:
         peer = Peer(application, agent, cookie, 1)
         await peer.connect()
         sid = await peer.new()
+        update_waiting = asyncio.Event()
+        deleted = asyncio.Event()
+        original = SessionAgent._db
+
+        async def defer_stale_change(adapter: Any, operation: Any, *args: Any, **kwargs: Any) -> Any:
+            if operation.__name__ == "changed_turn" and not update_waiting.is_set():
+                update_waiting.set()
+                await deleted.wait()
+            return await original(adapter, operation, *args, **kwargs)
+
+        monkeypatch.setattr(SessionAgent, "_db", defer_stale_change)
         request = await peer.prompt(sid, "Pending")
         session = await _row(sid, owner)
-        await _wait_turn(session)
+        await asyncio.wait_for(update_waiting.wait(), timeout=5)
 
         def delete_transcript() -> None:
             with system_context(reason="test administrative transcript deletion"):
                 AgentSession.system_queryset().get(pk=session.pk).delete()
 
         await database_sync_to_async(delete_transcript)()
+        deleted.set()
         assert (await peer.response(request))["error"]["code"] == -32002
         await peer.socket.disconnect()
 
@@ -1554,6 +1853,124 @@ def test_requests_revalidate_cookie_and_active_user(chat: Any, version: int, inv
 
 
 @pytest.mark.parametrize("version", [1, 2])
+@pytest.mark.parametrize("via_group", [False, True], ids=["direct", "group"])
+def test_idle_permission_changes_refresh_access_without_replaying_unchanged_inspection(
+    chat: Any, runner: FakeRunner, version: int, via_group: bool,
+) -> None:
+    agent, owner, application, _ = chat
+    participant = get_user_model().objects.create_user(username="idle-session-participant")
+    first = AgentSession.objects.start(agent, user=owner, context={})
+    second = AgentSession.objects.start(agent, user=owner, context={})
+    group = unrelated_group = None
+    member = str(to_subject_ref(participant))
+    if via_group:
+        with actor_context(create_platform_admin("idle-session-group-admin")):
+            group = Group.objects.create(name="Idle session readers")
+            group.add_member(member)
+            unrelated_group = Group.objects.create(name="Unrelated session group")
+    first.grant_record_access("viewer", group if group is not None else participant)
+    first.grant_record_access("commenter", participant)
+    second.grant_record_access("viewer", participant)
+    cookie = _cookie(participant)
+
+    def revoke_contribution(*, rollback: bool = False) -> None:
+        with transaction.atomic(), actor_context(owner):
+            first.revoke_record_access("commenter", participant)
+            if rollback:
+                transaction.set_rollback(True)
+
+    def revoke_reading() -> None:
+        if group is None:
+            first.revoke_record_access("viewer", participant)
+        else:
+            assert group.remove_member(member)
+
+    async def scenario() -> None:
+        peer = Peer(application, agent, cookie, version)
+        await peer.connect()
+        await peer.resume(str(first.sqid), replay=False)
+        await peer.resume(str(second.sqid), replay=False)
+        if unrelated_group is not None:
+            previous = len(peer.notifications)
+            await database_sync_to_async(unrelated_group.add_member)(member)
+            for _ in range(2):
+                await peer.receive()
+            refreshed = peer.notifications[previous:]
+            assert {note["sessionId"] for note in refreshed} == {str(first.sqid), str(second.sqid)}
+            assert all(note["update"] == {"sessionUpdate": "session_info_update"} for note in refreshed)
+        await database_sync_to_async(revoke_contribution)(rollback=True)
+        assert await peer.socket.receive_nothing(timeout=0.15)
+        await database_sync_to_async(revoke_contribution)()
+        await peer.receive()
+        assert peer.notifications[-1] == {
+            "sessionId": str(first.sqid),
+            "update": {"sessionUpdate": "session_info_update"},
+        }
+        denied = await peer.response(await peer.prompt(str(first.sqid), "Requires contribution"))
+        assert denied["error"]["data"] == {"code": "PERMISSION_DENIED"}
+        await database_sync_to_async(revoke_reading)()
+        revoked = {
+            "sessionId": str(first.sqid),
+            "update": {"sessionUpdate": "session_info_update", "_meta": {"angee": {"access": "revoked"}}},
+        }
+        while revoked not in peer.notifications:
+            await peer.receive()
+        listing = await peer.request("session/list", {})
+        assert [session["sessionId"] for session in listing["sessions"]] == [str(second.sqid)]
+        await database_sync_to_async(second.post)("Keep working")
+        await _worker(second)
+        while not any(note["update"]["sessionUpdate"] == "agent_message_chunk" for note in peer.notifications):
+            await peer.receive()
+        if version == 2:
+            await peer.state("idle", "end_turn")
+        assert [
+            note["update"]["content"]["text"]
+            for note in peer.notifications
+            if note["sessionId"] == str(second.sqid) and note["update"]["sessionUpdate"] == "agent_message_chunk"
+        ] == ["Reply"]
+        await peer.socket.disconnect()
+
+    asyncio.run(scenario())
+    assert runner.prompts == ["Keep working"]
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_passive_participant_stops_receiving_after_logout(chat: Any, runner: FakeRunner, version: int) -> None:
+    agent, owner, application, _ = chat
+    participant = get_user_model().objects.create_user(username="passive-session-reader")
+    session = AgentSession.objects.start(agent, user=owner, context={})
+    session.grant_record_access("viewer", participant)
+    owner_cookie, participant_cookie = _cookie(owner), _cookie(participant)
+    session_key = participant_cookie.decode().split("=", 1)[1]
+    sid = str(session.sqid)
+
+    async def scenario() -> None:
+        reader = Peer(application, agent, participant_cookie, version)
+        author = Peer(application, agent, owner_cookie, version)
+        await reader.connect()
+        await author.connect()
+        await reader.resume(sid, replay=False)
+        await author.resume(sid, replay=False)
+        store = import_module(settings.SESSION_ENGINE).SessionStore
+        await database_sync_to_async(store(session_key=session_key).delete)()
+        request = await author.prompt(sid, "Continue the shared conversation")
+        if version == 2:
+            await author.response(request)
+        await _wait_turn(session)
+        await _worker(session)
+        assert await reader.socket.receive_output(timeout=5) == {"type": "websocket.close", "code": 4401}
+        if version == 2:
+            await author.state("idle", "end_turn")
+        else:
+            assert (await author.response(request))["result"] == {"stopReason": "end_turn"}
+        await reader.socket.disconnect()
+        await author.socket.disconnect()
+
+    asyncio.run(scenario())
+    assert runner.prompts == ["Continue the shared conversation"]
+
+
+@pytest.mark.parametrize("version", [1, 2])
 def test_follower_failure_logs_closes_and_fails_waiters(
     chat: Any, monkeypatch: pytest.MonkeyPatch, caplog: Any, version: int
 ) -> None:
@@ -1614,7 +2031,7 @@ def test_follower_query_budget_is_independent_of_history_and_unrelated_turns(
     cookie = _cookie(owner)
     session = AgentSession.objects.start(agent, user=owner, context={})
     other = AgentSession.objects.start(agent, user=owner, context={})
-    with system_context(reason="test transcript query budget"):
+    with system_context(reason="fixtures.load"):
         AgentTurn.objects.bulk_create(
             [
                 AgentTurn(
@@ -1656,15 +2073,17 @@ def test_follower_query_budget_is_independent_of_history_and_unrelated_turns(
         def append() -> None:
             with actor_context(agent.principal_subject()):
                 unrelated.append_updates([_chunk("Ignore this")])
-                active.append_updates([_chunk("Budget")])
+                active.append_updates([{
+                    "sessionUpdate": "tool_call", "toolCallId": "budget", "status": "pending", "title": "Private tool",
+                }])
 
         await database_sync_to_async(append)()
         for peer in peers:
             while not any(
-                u.get("content", {}).get("text") == "Budget" for u in peer.updates if isinstance(u.get("content"), dict)
+                u.get("status") == "pending" for u in peer.updates
             ):
                 await peer.receive()
-        assert len(measured) == connection_count
+        assert len(measured) == 2 * connection_count
         assert all(count <= 8 and thread != shared_thread for count, thread in measured), measured
         print(
             f"ACP follower SQL: history={turn_count}, connections={connection_count}, "
@@ -1730,7 +2149,7 @@ def test_resume_awaiting_approval_is_idle_without_a_stop_reason(chat: Any, repla
     session = AgentSession.objects.start(agent, user=owner, context={})
     session.post("Suspended")
     turn = session.claim_turn()
-    with system_context(reason="test future approval state"):
+    with system_context(reason="fixtures.load"):
         turn.mark_awaiting_approval()
 
     async def scenario() -> None:

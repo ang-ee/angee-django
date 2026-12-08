@@ -5,9 +5,7 @@ import { createNamespaceT } from "@angee/ui/i18n";
 // `history.statement.*`, `history.sourceKind.*`) label the authored history
 // projection; field labels come from the subject resource metadata.
 export const enProvenanceMessages: Record<string, string> = {
-  "fieldProvenance.source": "Source",
-  "fieldProvenance.correction": "Correction",
-  "fieldProvenance.unverified": "Unverified",
+  "fieldProvenance.basedOn": "Based on: {label}",
   "history.loading": "Loading history",
   "history.unavailable": "History is unavailable",
   "history.noRecordTitle": "No record selected",
@@ -65,7 +63,8 @@ export const enProvenanceMessages: Record<string, string> = {
   "history.statement.quarantined": "quarantined",
   "history.statement.deprecated": "deprecated",
   "history.statement.other": "recorded",
-  "history.statement.confidence": "confidence {confidence}",
+  "history.statement.unsure": "not confirmed",
+  "history.statement.value": "{field}: {value}",
 };
 
 export const useProvenanceT = createNamespaceT("provenance", enProvenanceMessages);

@@ -3,6 +3,7 @@ import { createNamespaceT } from "@angee/ui/i18n";
 export const enDecisionsMessages = {
   "attention.title": "Attention",
   "attention.needs": "Needs attention",
+  "attention.mine": "Needs you",
   "decision.withdrawn": "Withdrawn: stopped by {name}",
   "decision.operator": "an operator",
   "decision.chose": "Chose: {labels}",
@@ -14,6 +15,8 @@ export const enDecisionsMessages = {
   "decision.alternatives": "Alternatives, choose one",
   "decision.editOnForm": "Edit on form",
   "decision.mayAnswer": "May answer: {names}",
+  "decision.waitingOn": "Waiting for {names}",
+  "decision.cannotAnswer": "You cannot answer this question.",
 
   "inbox.scope": "Decisions",
   "inbox.assigned": "Assigned to me",
@@ -24,8 +27,8 @@ export const enDecisionsMessages = {
   "inbox.answered": "Answered",
   "inbox.empty": "No decisions in this view.",
   "decision.invalidProposal": "This proposal is invalid.",
-  "decision.unconfirmed": "Unconfirmed",
-  "decision.submit": "Confirm",
+  "decision.unconfirmed": "Question open",
+  "decision.submit": "Answer",
   "decision.conflict": "This decision has changed. Reload the page to review the current question.",
   "decision.unavailable": "This decision is unavailable.",
   "decision.eyebrow": "Decision",
@@ -48,8 +51,8 @@ export const enDecisionsMessages = {
   "context.references": "References",
   "context.evidenceFor": "Evidence for {label}",
   "context.invalid": "Context is unavailable.",
-  "context.correction": "(correction)",
-  "context.unverified": "(unverified)",
+  "context.correction": "(set by a person)",
+  "context.unverified": "(not confirmed)",
 };
 
 export const useDecisionsT = createNamespaceT("decisions", enDecisionsMessages);

@@ -6,6 +6,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, NotRequired, TypedDict
 
+from angee.base.conf import sqlite_connection_options
 from angee.base.origins import public_origin
 from angee.base.paths import resolve_path
 
@@ -28,6 +29,7 @@ _Settings = TypedDict(
         "REBAC_STRICT_MODE": bool,
         "REBAC_LINT_BARE_PREFETCH": bool,
         "REBAC_FIELD_READ_MODE": str,
+        "REBAC_DISPLAY_FIELDS": str,
         "REBAC_ALLOW_SUDO": bool,
         "REBAC_SUPERUSER_BYPASS": bool,
         "ANGEE_PUBLIC_ORIGIN": str,
@@ -57,6 +59,7 @@ SETTINGS: _Settings = {
     "REBAC_STRICT_MODE": True,
     "REBAC_LINT_BARE_PREFETCH": False,
     "REBAC_FIELD_READ_MODE": "redact",
+    "REBAC_DISPLAY_FIELDS": "fallback",
     "REBAC_ALLOW_SUDO": True,
     # Administrator reach is expressed in schema relations, so every actor uses grants.
     "REBAC_SUPERUSER_BYPASS": False,
@@ -96,11 +99,7 @@ def settings(namespace: Mapping[str, Any]) -> _DerivedSettings:
         "default": {
             "ENGINE": "django.db.backends.sqlite3",
             "NAME": data / "db.sqlite3",
-            "OPTIONS": {
-                "init_command": "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;",
-                "transaction_mode": "IMMEDIATE",
-                "timeout": 20,
-            },
+            "OPTIONS": sqlite_connection_options(),
         },
     })
     engine = databases.get("default", {}).get("ENGINE")

@@ -32,6 +32,7 @@ from angee.graphql.testing.documents import result_data as _data
 from angee.graphql.testing.schemas import schema_addon as SchemaAddon
 from angee.iam.testing import create_platform_admin as _platform_admin
 from angee.integrate.testing.records import make_integration
+from angee.integrate_vcs.backend import RepoDescriptor
 from angee.platform_integrate_vcs.tests.wheel_fixtures import write_wheel
 
 Repository = apps.get_model("integrate_vcs", "Repository")
@@ -133,7 +134,7 @@ def test_scan_refuses_a_non_addon_source(
     bridge = _bridge(tmp_path)
     admin = _platform_admin("scan-wrong-kind-admin")
     with system_context(reason="test.marketplace.scan.template_seed"):
-        repository = Repository.objects.create(vcs_bridge=bridge, org="acme", name="acme/addons", remote="r")
+        repository = Repository.objects.add(bridge, RepoDescriptor(org="acme", name="acme/addons", remote="r"))
         source = Source.objects.create(repository=repository, kind="template", path="templates")
 
     result = _data(execute_schema(_schema(), _SCAN, {"id": _public_id(source)}, user=admin))["scan"]

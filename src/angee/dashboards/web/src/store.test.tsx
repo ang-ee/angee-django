@@ -5,31 +5,34 @@ import { createRoot, type Root } from "react-dom/client";
 import { failedWriteOutcome } from "@angee/refine";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
-const mocks = vi.hoisted(() => ({ mutate: vi.fn() }));
+import { dashboardStore } from "./store";
+
+const mocks = vi.hoisted(() => ({ mutate: vi.fn(), query: vi.fn() }));
 
 vi.mock("@angee/refine", async (importOriginal) => ({
   ...(await importOriginal<typeof import("@angee/refine")>()),
-  useAuthoredQuery: () => ({ data: undefined, error: null, isFetching: false, refetch: vi.fn() }),
+  useAuthoredQuery: mocks.query,
   useAuthoredMutation: () => [mocks.mutate],
 }));
-
-import { dashboardStore } from "./store";
 
 type Store = ReturnType<typeof dashboardStore.useDashboard>;
 
 let root: Root;
 let host: HTMLDivElement;
 let store!: Store;
+
+function Probe(): null {
+  store = dashboardStore.useDashboard({ scope: "personal", id: "dsh_1" });
+  return null;
+}
+
 beforeEach(async () => {
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
   mocks.mutate.mockReset();
+  mocks.query.mockReset().mockReturnValue({ data: undefined, error: null, isFetching: false, refetch: vi.fn() });
   host = document.createElement("div");
   document.body.append(host);
   root = createRoot(host);
-  function Probe(): null {
-    store = dashboardStore.useDashboard({ scope: "personal", id: "dsh_1" });
-    return null;
-  }
   await React.act(async () => root.render(<Probe />));
 });
 afterEach(async () => {
@@ -39,6 +42,45 @@ afterEach(async () => {
 });
 
 const snapshot: Parameters<Store["duplicate"]>[1]["snapshot"] = { schemaVersion: 1, columns: 12, widgets: [] };
+
+test.each([
+  { status: "absent", can_edit: true },
+  { status: "ready", id: "dsh_1", revision: 1, snapshot, name: "Saved", can_edit: true },
+])("retains a cached $status answer through a failed refetch", async (dashboard) => {
+  mocks.query.mockReturnValue({ data: { dashboard }, error: null, isFetching: false });
+  await React.act(async () => root.render(<Probe />));
+  const expected = store.state;
+  expect(expected.status).toBe(dashboard.status);
+  expect(expected.capabilities.canEdit).toBe(true);
+
+  mocks.query.mockReturnValue({ data: { dashboard }, error: new Error("Network failure"), isFetching: false });
+  await React.act(async () => root.render(<Probe />));
+  expect(store.state).toEqual(expected);
+});
+
+test("shows an initial read failure when no server answer is cached", async () => {
+  const error = new Error("Network failure");
+  mocks.query.mockReturnValue({ data: undefined, error, isFetching: false });
+  await React.act(async () => root.render(<Probe />));
+  expect(store.state).toMatchObject({ status: "error", error });
+});
+
+test("retains a settled widget visibility answer through a failed refetch", async () => {
+  const useVisibility = dashboardStore.useWidgetVisibility!;
+  let visibility: ReturnType<typeof useVisibility> | undefined;
+  function VisibilityProbe(): null {
+    visibility = useVisibility([{ resource: "projects.Task", key: "queue__slug", value: "incoming" }]);
+    return null;
+  }
+  const data = { dashboard_widget_visibility: [true] };
+  mocks.query.mockReturnValue({ data, error: null });
+  await React.act(async () => root.render(<VisibilityProbe />));
+  expect(visibility).toEqual({ allowed: [true], loading: false, error: null });
+
+  mocks.query.mockReturnValue({ data, error: new Error("Network failure") });
+  await React.act(async () => root.render(<VisibilityProbe />));
+  expect(visibility).toEqual({ allowed: [true], loading: false, error: null });
+});
 
 test.each([
   ["a keyed create's conflict without a current revision is its spent key", "create", { status: "conflict", message: "Key used.", current_revision: null }, "conflict"],

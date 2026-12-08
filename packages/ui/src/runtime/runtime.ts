@@ -1,4 +1,4 @@
-import { createElement, useCallback, useContext, useEffect, useMemo, useState } from "react";
+import { createContext, createElement, useCallback, useContext, useEffect, useMemo, useState } from "react";
 import { useMatches, useRouterState } from "@tanstack/react-router";
 import type {
   MessageResources,
@@ -25,6 +25,7 @@ import { createAngeeI18nInstance } from "./i18n";
 import {
   createRouteHref,
   recordMatchValues,
+  REFINE_CREATE_ID,
   type RouteHref,
   type RouteHrefSearch,
   type RuntimeResourceRoutes,
@@ -115,6 +116,8 @@ export interface AppRuntime {
   rail: readonly string[] | null;
   /** The selected app's desktop rail default; a saved expansion preference takes precedence. */
   railExpanded?: boolean;
+  /** Whether cross-origin images in rendered Markdown and mail load without reader action. */
+  remoteImages?: boolean;
   widgets: WidgetMap;
   statusTones: StatusToneMap;
   i18n: RuntimeI18n | null;
@@ -304,6 +307,7 @@ const EMPTY_RUNTIME: AppRuntime = {
 };
 
 const RuntimeContext = makeContext<AppRuntime>("AppRuntime");
+const RemoteImagesContext = createContext<boolean | undefined>(undefined);
 
 /** Provide the runtime, filling any unset registry with its empty default.
  * @kind null
@@ -341,10 +345,14 @@ export function AppRuntimeProvider(props: {
     i18n.on("languageChanged", onLanguageChanged);
     return () => { i18n.off?.("languageChanged", onLanguageChanged); };
   }, [value.i18n]);
-  return RuntimeContext.Provider({
-    value,
-    children: parentKeys ? props.children : createElement(IdempotencyKeyStoreContext.Provider, { value: keys }, props.children),
-  });
+  return createElement(
+    RemoteImagesContext.Provider,
+    { value: value.remoteImages },
+    RuntimeContext.Provider({
+      value,
+      children: parentKeys ? props.children : createElement(IdempotencyKeyStoreContext.Provider, { value: keys }, props.children),
+    }),
+  );
 }
 
 /** The merged runtime, or the empty runtime when unprovided.
@@ -353,6 +361,14 @@ export function AppRuntimeProvider(props: {
  */
 export function useAppRuntime(): AppRuntime {
   return RuntimeContext.useMaybe() ?? EMPTY_RUNTIME;
+}
+
+/** The deployment's remote-image choice without subscribing to the rest of the runtime.
+ * @kind null
+ * @reason Projected runtime policy consumed by rendered-content boundaries.
+ */
+export function useRuntimeRemoteImages(): boolean | undefined {
+  return useContext(RemoteImagesContext);
 }
 
 /** The selected app's identity, if any.
@@ -409,12 +425,12 @@ export function useFormOverride(resource: string): FormOverrideMap[string] | und
  * @owner RecordReference
  */
 export function useResourceRoute(resource: string, search?: RouteHrefSearch): string | undefined {
-  const route = useResourceRoutes(resource);
+  const collection = useResourceRoutes(resource)?.collection;
   const routeHref = useAppRuntime().routeHref;
-  return route ? routeHref.maybe(route.collection, undefined, search) : undefined;
+  return collection ? routeHref.maybe(collection, undefined, search) : undefined;
 }
 
-function useResourceRoutes(resource: string): RuntimeResourceRoutes | undefined {
+export function useResourceRoutes(resource: string): RuntimeResourceRoutes | undefined {
   const metadata = useSchemaFieldMetadata();
   const canonicalResource = useMemo(() => {
     if (!resource) return "";
@@ -438,14 +454,10 @@ export function useResourceRecordHref(
   const routeHref = useAppRuntime().routeHref;
   return useMemo(
     () =>
-      routes?.record === undefined
+      !routes?.record && !routes?.currentRecord
         ? undefined
-        : (id: string, row?: Readonly<Record<string, unknown>>) => {
-          const record = recordDestination(routes, row);
-          return record ? routeHref.maybe(record.name, {
-            [record.param]: id,
-          }) : undefined;
-        },
+        : (id: string, row?: Readonly<Record<string, unknown>>) =>
+          recordHrefForId(routeHref, routes, id, row),
     [routes, routeHref],
   );
 }
@@ -466,36 +478,54 @@ export function useResourceRecordHrefLookup(): ResourceRecordHrefLookup {
   const { routesByResource, routeHref } = useAppRuntime();
   return useCallback(
     (resource: string, id: string, row?: Readonly<Record<string, unknown>>) => {
-      if (!resource || !id) return undefined;
+      if (!resource) return undefined;
       const canonicalResource = canonicalModelLabelOrNull(
         metadata.resources ?? [],
         resource,
         "resource record route lookup",
       );
-      const record = canonicalResource
-        ? recordDestination(routesByResource?.[canonicalResource], row)
-        : undefined;
-      return record
-        ? routeHref.maybe(record.name, { [record.param]: id })
+      return canonicalResource
+        ? recordHrefForId(routeHref, routesByResource?.[canonicalResource], id, row)
         : undefined;
     },
     [metadata, routeHref, routesByResource],
   );
 }
 
+/** Evidence and relations link to existing records; the create route is explicit. */
+function recordHrefForId(
+  routeHref: RouteHref,
+  routes: RuntimeResourceRoutes | undefined,
+  id: string,
+  row?: Readonly<Record<string, unknown>>,
+): string | undefined {
+  if (!id || id.trim() !== id || id === "." || id === ".." || id === REFINE_CREATE_ID) return undefined;
+  const record = recordDestination(routes, id, row);
+  if (!record) return undefined;
+  try {
+    return routeHref.maybe(record.name, { [record.param]: id });
+  } catch (error) {
+    if (error instanceof URIError) return undefined;
+    throw error;
+  }
+}
+
 function recordDestination(
   routes: RuntimeResourceRoutes | undefined,
+  id: string,
   row?: Readonly<Record<string, unknown>>,
 ): RuntimeResourceRoutes["record"] {
   if (!routes) return undefined;
-  if (!routes.recordDestinations?.length) return routes.record;
+  const { currentRecord } = routes;
+  const contextual = currentRecord?.id === id ? currentRecord.record : undefined;
+  if (!routes.recordDestinations?.length) return contextual ?? routes.record;
   const matching = routes.recordDestinations.filter(({ match }) => {
     const value = match.field.split(".").reduce<unknown>((current, key) =>
       current && typeof current === "object" ? (current as Record<string, unknown>)[key] : undefined, row);
     return typeof value === "string" && recordMatchValues(match).includes(value);
   });
   if (matching.length > 1) throw new Error("Record matches more than one app route.");
-  return matching[0]?.record ?? routes.recordFallback;
+  return matching[0]?.record ?? contextual ?? routes.recordFallback;
 }
 
 /** The app-composed, fail-fast route href builder.

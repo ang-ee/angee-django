@@ -10,7 +10,15 @@ from django.apps import apps
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
-from rebac import RelationshipTuple, actor_context, system_context, to_object_ref, to_subject_ref, write_relationships
+from rebac import (
+    RelationshipTuple,
+    actor_context,
+    generic_target,
+    system_context,
+    to_object_ref,
+    to_subject_ref,
+    write_relationships,
+)
 from tests.mtidemo.models import MtiChild, MtiParent
 
 from angee.base.models.identity import public_id_of
@@ -23,13 +31,14 @@ from angee.timeline.reading import Timeline
 from angee.timeline.testing import read_timeline, timeline_entries
 from angee.workflows.decision_steps import DecisionStep
 from angee.workflows.states import RunStatus, WaitingKind
-from angee.workflows.testing.drivers import decide, deliver_decision_wakes, load_workflow, run_until
+from angee.workflows.testing.drivers import decide, load_workflow, replay_decision_wakes, run_until
 from angee.workflows.testing.review import review as review  # noqa: F401 -- shared real review driver
 from angee.workflows.testing.review import start_review
 from angee.workflows.testing.steps import document
 from angee.workflows.timeline import RunKind, TimelineSelection
 
 Decision = apps.get_model('decisions', 'Decision')
+StepRecord = apps.get_model('workflows', 'StepRecord')
 StepRun = apps.get_model('workflows', 'StepRun')
 WorkflowRun = apps.get_model('workflows', 'WorkflowRun')
 
@@ -57,7 +66,7 @@ def test_timeline_read_planner_memory(review, settings, viewer, record_property)
     admin, reviewers, _, question = review
     run, _step = start_review(review)
     member = reviewers[0]
-    write_relationships([RelationshipTuple(to_object_ref(run), "reader", to_subject_ref(member))])
+    write_relationships([RelationshipTuple(to_object_ref(run.version.workflow), "viewer", to_subject_ref(member))])
     standalone = Decision.objects.ask(DecisionRequest(
         kind="standalone", records=(question.review_subject,), assignees=(admin, member),
         proposal=DecisionProposal(alternatives=[{"key": "done", "label": "Done", "outcome": "done"}]),
@@ -110,8 +119,8 @@ def test_run_attention_exposes_only_the_boolean_on_readable_runs(review, setting
     run, step = start_review(review)
     actor = reviewers[0] if viewer == "reviewer" else create_user("attention-bystander")
     if readable:
-        write_relationships([RelationshipTuple(to_object_ref(run), "reader", to_subject_ref(actor))])
-    assert step.decision.with_actor(actor).has_access("act") is (viewer == "reviewer")
+        write_relationships([RelationshipTuple(to_object_ref(run.version.workflow), "viewer", to_subject_ref(actor))])
+    assert step.decision.with_actor(actor).has_access("write") is (viewer == "reviewer")
     # An unrelated ambient administrator must not lend the viewer read or act access.
     with actor_context(admin):
         timeline = Timeline(question.review_subject, actor)
@@ -151,17 +160,43 @@ def test_run_follows_execution_without_an_explicit_projection(execution) -> None
     run = WorkflowRun.objects.start(workflow, actor=actor, subject=subject)
     event, = timeline_entries(subject, actor, kind="workflows.run")
     assert (event.target_model, event.target_id) == ("workflows.WorkflowRun", public_id_of(run))
-    assert event.title == "Timeline run" and event.detail == "Running"
+    assert event.title == "Timeline run" and event.detail == "In progress"
     assert all(line.target_id != public_id_of(run) for line in timeline_entries(run, actor))
     run_until(run)
     run.refresh_from_db()
     assert run.status == RunStatus.SUCCEEDED
     current, = timeline_entries(subject, actor, kind="workflows.run")
-    assert current.key == event.key and current.detail == "Succeeded"
+    assert current.key == event.key and current.detail == run.outcome_label == "Done"
     # Reading the subject is insufficient to see a run acting on it.
     data = read_timeline(subject, subject, kinds=["workflows.run"])
     assert data["timeline"]["entries"] == []
     assert next(kind["count"] for kind in data["timeline"]["kinds"] if kind["id"] == "workflows.run") == 0
+
+
+def test_a_workflows_finished_runs_keep_a_line_per_subject(execution) -> None:
+    """Two sources read by one workflow keep a line each; a source read again folds its earlier run."""
+    actor, _sent = execution
+    record = create_user("timeline-fold-record")
+    text, attachment = create_user("timeline-fold-text"), create_user("timeline-fold-attachment")
+    workflow = load_workflow(
+        document("entry"), key="timeline-fold", actor=actor, subject_model=actor._meta.label, name="Read a source",
+    )
+    runs = []
+    for subject in (text, attachment, text):
+        run = WorkflowRun.objects.start(workflow, actor=actor, subject=subject)
+        run_until(run)
+        with system_context(reason="fixtures.load"):
+            StepRecord.objects.create(
+                run=run, step_run=StepRun.system_queryset().filter(run=run).first(), operation="read",
+                **generic_target(record).lookups(StepRecord, "record"),
+            )
+        runs.append(run)
+
+    lines = read_timeline(record, actor, kinds=["workflows.run"])["timeline"]["entries"]
+
+    assert [line["target_id"] for line in lines] == [public_id_of(runs[2]), public_id_of(runs[1])]
+    assert {"kind": "workflows.run", "count": 1} in lines[0]["children"]
+    assert all(child["kind"] != "workflows.run" for child in lines[1]["children"])
 
 
 @pytest.mark.django_db(transaction=True)
@@ -181,7 +216,9 @@ def test_waiting_run_folds_readable_children_and_computes_attention(review) -> N
     reviewer = reviewers[0]
     subject = question.review_subject
     with system_context(reason="test.timeline.run_reader"):
-        write_relationships([RelationshipTuple(to_object_ref(run), "reader", to_subject_ref(reviewer))])
+        write_relationships([
+            RelationshipTuple(to_object_ref(run.version.workflow), "viewer", to_subject_ref(reviewer)),
+        ])
     assert timeline_entries(run, reviewer, kind="decisions.decision")[0].target_id == public_id_of(step.decision)
     with system_context(reason="test.timeline.run_change"), changeset(fresh=True, origin=run):
         subject.name = "A run edit"
@@ -204,7 +241,7 @@ def test_waiting_run_folds_readable_children_and_computes_attention(review) -> N
     with system_context(reason="test.timeline.fold_reader"):
         write_relationships([
             RelationshipTuple(to_object_ref(subject), "viewer", to_subject_ref(bystander)),
-            RelationshipTuple(to_object_ref(run), "reader", to_subject_ref(bystander)),
+            RelationshipTuple(to_object_ref(run.version.workflow), "viewer", to_subject_ref(bystander)),
         ])
     hidden = read_timeline(subject, bystander, kinds=["workflows.run"])
     (readable_run,) = hidden["timeline"]["entries"]
@@ -213,9 +250,9 @@ def test_waiting_run_folds_readable_children_and_computes_attention(review) -> N
     assert hidden["timeline_attention"] == hidden["timeline"]["needs_me"] == 0
 
     decide(step.decision, actor=reviewer, chosen=["approve"])
-    assert deliver_decision_wakes(sent, step.decision_id) == [1]
+    assert replay_decision_wakes(sent, step.decision_id) == [1]
     run_until(run)
-    assert timeline_entries(subject, reviewer, kind="workflows.run")[0].detail == "Succeeded"
+    assert timeline_entries(subject, reviewer, kind="workflows.run")[0].detail == "Approved"
     assert read_timeline(subject, reviewer)["timeline_attention"] == 0
 
 
@@ -238,7 +275,7 @@ def test_unreadable_or_missing_run_never_hides_a_readable_question_or_change(rev
     assert data["timeline"]["needs_me"] == data["timeline_attention"] == 1
     assert next(kind["count"] for kind in data["timeline"]["kinds"] if kind["id"] == "decisions.decision") == 1
     decide(step.decision, actor=reviewer, chosen=["reject"])
-    assert deliver_decision_wakes(sent, step.decision_id) == [1]
+    assert replay_decision_wakes(sent, step.decision_id) == [1]
     run_until(run)
     data = read_timeline(subject, reviewer, kinds=["decisions.decision"])
     assert len(data["timeline"]["entries"]) == 1
@@ -269,7 +306,7 @@ def test_later_step_decision_link_folds_the_question_and_claims_are_silent(revie
     change_published.connect(observed)
     bulk_updated.connect(batch, sender=StepRun)
     try:
-        with system_context(reason="test.timeline.late_question"):
+        with system_context(reason="fixtures.load"):
             rows = StepRun.objects.filter(run=run)
             rows.to_running(timedelta(seconds=30), until=timezone.now() + timedelta(seconds=30))
             assert published == []
@@ -335,7 +372,7 @@ def test_each_committed_workflow_wait_refreshes_the_inherited_timeline(
             run_until(run)
             step = StepRun.system_queryset().get(run=run, node_key=node)
             event, = timeline_entries(subject, actor, kind="workflows.run")
-            assert event.detail == f"Waiting · {step.node_label}"
+            assert event.detail.startswith("Waiting for ") and event.detail.endswith(f": {step.label}")
             assert snapshots, "The child timeline must refresh after the source write commits."
             page = snapshots[-1]
             assert page["timeline_attention"] == page["timeline"]["needs_me"] == 1
@@ -343,7 +380,7 @@ def test_each_committed_workflow_wait_refreshes_the_inherited_timeline(
             assert line["detail"] == event.detail and line["needs_me"]
             assert {"kind": "decisions.decision", "count": 1 if node == "first" else 2} in line["children"]
             decide(step.decision, actor=actor, chosen=["done"])
-            assert deliver_decision_wakes(sent, step.decision_id) == [1]
+            assert replay_decision_wakes(sent, step.decision_id) == [1]
         run_until(run)
         assert snapshots[-1]["timeline_attention"] == 0
-        assert snapshots[-1]["timeline"]["entries"][0]["detail"] == "Succeeded"
+        assert snapshots[-1]["timeline"]["entries"][0]["detail"] == "Done"

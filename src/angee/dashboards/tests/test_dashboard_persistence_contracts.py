@@ -8,7 +8,7 @@ from rebac import PermissionDenied, actor_context, system_context
 
 from angee.base.models.locks import StaleRevisionError
 from angee.dashboards import models as dashboard_models
-from angee.dashboards.models import DashboardConflictError
+from angee.dashboards.models import DashboardConflictError, canonical_dashboard_snapshot
 from angee.dashboards.tests.test_dashboards import DashboardTarget
 from angee.graphql.schema import GraphQLSchemas
 from angee.iam.testing import create_user
@@ -79,7 +79,7 @@ def test_snapshot_update_bumps_once_and_missing_or_stale_expectation_keeps_conte
 
 def test_reset_rejects_stale_revision_before_deleting_the_scoped_dashboard():
     owner = create_user("owner")
-    with system_context(reason="test.dashboard.scoped"):
+    with system_context(reason="fixtures.load"):
         row = DashboardTarget.objects.create(owner=owner, scope="addon", scope_key="demo", name="Scoped")
         row.save()
     with actor_context(owner):
@@ -93,7 +93,7 @@ def test_reset_rejects_stale_revision_before_deleting_the_scoped_dashboard():
 
 def test_reset_refuses_a_personal_dashboard_and_another_owner():
     owner, other = create_user("owner"), create_user("other")
-    with system_context(reason="test.dashboard.scoped"):
+    with system_context(reason="fixtures.load"):
         scoped = DashboardTarget.objects.create(owner=owner, scope="addon", scope_key="demo", name="Scoped")
     with actor_context(owner):
         personal = DashboardTarget.objects.create_personal(owner, name="Mine", idempotency_key="mine")
@@ -115,21 +115,45 @@ def _widget(widget_id: str, **fields):
 def test_copy_keeps_the_displayed_widgets_and_replays_the_persisted_copy(monkeypatch):
     monkeypatch.setattr(GraphQLSchemas, "resources", lambda self, name: ())
     owner = create_user("copy-owner")
-    shown = _widget("declared", definitionRef="demo/newer")
-    displayed = {"schemaVersion": 1, "columns": 6, "widgets": [shown, _widget("removed", isArchived=True)]}
+    shown = [
+        _widget("declared", definitionRef="demo/newer", data={"shape": "none"}),
+        _widget("authored", kind="authored", x=3),
+        _widget("legacy-panel", y=2),
+    ]
+    displayed = {"schemaVersion": 1, "columns": 6, "widgets": [*shown, _widget("removed", isArchived=True)]}
     with actor_context(owner):
         source = DashboardTarget.objects.create_personal(owner, name="Source", idempotency_key="source")
         copied = DashboardTarget.objects.duplicate_personal(
             owner, source=source, name="Copy", idempotency_key="copy", snapshot=displayed
         )
         assert source.snapshot()["widgets"] == []
-        expected = {key: value for key, value in {**shown, "id": "copy-1"}.items() if key != "definitionRef"}
-        assert copied.snapshot()["widgets"] == [expected]
+        expected = [
+            {key: value for key, value in {**widget, "id": f"copy-{index}"}.items() if key != "definitionRef"}
+            for index, widget in enumerate(shown, start=1)
+        ]
+        assert copied.snapshot()["widgets"] == expected
         replay = DashboardTarget.objects.duplicate_personal(
             owner, source=source, name="Copy", idempotency_key="copy",
             snapshot={"schemaVersion": 1, "columns": 12, "widgets": []},
         )
         assert (replay.pk, replay.revision, replay.snapshot()) == (copied.pk, copied.revision, copied.snapshot())
+
+
+@pytest.mark.parametrize(
+    ("kind", "data", "message"),
+    [
+        ("authored", {"shape": "none"}, "requires a binding"),
+        ("authored", {"shape": "value", "source": {"resource": "iam.User"}}, "requires a binding"),
+        ("panel", {"shape": "none", "source": {"resource": "iam.User"}}, "accepts only shape"),
+        ("panel", {"shape": "none", "binding": {"dashboardKey": "demo", "widgetId": ""}}, "requires a binding"),
+    ],
+)
+def test_snapshot_rejects_malformed_source_free_widget(kind: str, data: dict[str, object], message: str) -> None:
+    snapshot = {
+        "schemaVersion": 1, "columns": 6, "widgets": [_widget("panel", kind=kind, data=data)],
+    }
+    with pytest.raises(ValidationError, match=message):
+        canonical_dashboard_snapshot(snapshot)
 
 
 def test_copy_requires_a_readable_source_and_rolls_back_an_invalid_snapshot(monkeypatch):
@@ -155,7 +179,7 @@ def test_copy_requires_a_readable_source_and_rolls_back_an_invalid_snapshot(monk
 
 def test_catalogue_lists_personal_owned_and_installed_dashboards():
     owner, other = create_user("catalogue-owner"), create_user("catalogue-other")
-    with system_context(reason="test.dashboard.catalogue"):
+    with system_context(reason="fixtures.load"):
         owned = DashboardTarget.objects.create(owner=owner, scope="addon", scope_key="owned", name="Owned")
         baseline = DashboardTarget.objects.create(
             owner=None, is_baseline=True, scope="addon", scope_key="base", name="Base"

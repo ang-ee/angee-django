@@ -51,11 +51,12 @@ class ExtractionWorkflowTests(TransactionTestCase):
         self.enterContext(patch("angee.workflows_extraction.steps.recognize_page", side_effect=self.recognize))
         call_command("rebac", "sync", verbosity=0)
         self.enterContext(override_settings(
+            ANGEE_WORKFLOW_SCHEDULER="angee.workflows.testing.scheduling.FakeScheduler",
             ANGEE_EXTRACTION_PROFILE_CLASSES={"plain_text": f"{__name__}.DeterministicProfile"},
         ))
         storage = self.enterContext(TemporaryDirectory(prefix="extraction-composed-"))
-        with system_context(reason="composed extraction fixtures"):
-            self.actor = get_user_model().objects.create_user(username="extraction-runner")
+        with system_context(reason="fixtures.load"):
+            self.actor = get_user_model().objects.create_user(username="extraction-runner", audience="member")
             grant_role(actor=self.actor, role="angee/role:admin")
             backend = apps.get_model("storage.Backend").objects.create(
                 slug="local", label="Local", backend_class="local",
@@ -93,7 +94,7 @@ class ExtractionWorkflowTests(TransactionTestCase):
         self.assertEqual(set(self.workflow.published.definition.nodes), {
             "prepare_pages", "map_pages", "process_evidence",
         })
-        with system_context(reason="composed extraction resource installation assertion"):
+        with system_context(reason="fixtures.load"):
             installed = apps.get_model("resources.Resource").objects.get(
                 source_addon="angee.workflows_extraction", xref="document_extraction",
             ).target_instance()
@@ -152,7 +153,7 @@ class ExtractionWorkflowTests(TransactionTestCase):
             },
         )
         run_until(run)
-        with system_context(reason="composed extraction execution assertions"):
+        with system_context(reason="fixtures.load"):
             attempts = apps.get_model("workflows.StepAttempt").objects.filter(step_run__run=run)
             self.assertEqual(run.status, "succeeded", list(attempts.values_list("error", flat=True)))
             prepare = run.step_runs.get(node_key="prepare_pages")

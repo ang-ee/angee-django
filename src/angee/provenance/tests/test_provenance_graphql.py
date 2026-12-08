@@ -32,7 +32,7 @@ from rebac.testing import install_schema
 from simple_history.utils import get_history_manager_for_model
 
 from angee.base.identity import public_subject_ref
-from angee.base.models.base import AngeeDataModel
+from angee.base.models.base import AngeeDataModel, record_display_label
 from angee.base.models.identity import public_id_of
 from angee.base.pagination import MAX_PAGE_SIZE
 from angee.graphql.testing.documents import execute_schema, result_data
@@ -90,7 +90,7 @@ mutation Revert($model: String!, $id: ID!, $changeset: ID!) {
 FIELD_PROVENANCE = """
 query FieldProvenance($model: String!, $id: ID!) {
   field_provenance(model: $model, id: $id) {
-    field authority origin statement_model statement_id changeset_id
+    field authority source_kind origin cited { model id label } statement_model statement_id changeset_id
   }
 }
 """
@@ -153,12 +153,12 @@ def test_history_keeps_foreign_keys_to_named_fields_as_stored_values() -> None:
     owner = create_user("history-named-reference")
     vault = vault_for(owner)
     with actor_context(owner), changeset(fresh=True, change_reason="Schedule"):
-        task = apps.get_model("projects", "Task").objects.schedule(vault.with_actor(owner), title="Follow up")
+        activity = apps.get_model("projects", "Activity").objects.schedule(vault.with_actor(owner), title="Follow up")
     with actor_context(owner), changeset(fresh=True, change_reason="Change activity"):
-        task.activity_type_id = "call"
-        task.save(update_fields=["activity_type"])
+        activity.activity_type_id = "call"
+        activity.save(update_fields=["activity_type"])
 
-    updated, created = _history(_schema(), owner, "projects.Task", task)["entries"]
+    updated, created = _history(_schema(), owner, "projects.Activity", activity)["entries"]
     assert _changes(updated)["activity_type"] == ("todo", "call")
     assert _changes(created)["activity_type"] == (None, "todo")
     assert _changes(created)["assignee"] == (None, public_id_of(owner))
@@ -518,13 +518,25 @@ def test_field_provenance_decorates_a_partys_stated_field_through_the_statement_
         {
             "field": "display_name",
             "authority": "CORRECTION",
-            "origin": str(public_subject_ref(to_subject_ref(person))),
+            "source_kind": "PERSON",
+            "origin": f"Set by {record_display_label(person)}",
+            "cited": None,
             "statement_model": "parties.PartyStatement",
             "statement_id": public_id_of(statement),
             "changeset_id": public_id_of(statement.changeset),
         }
     ]
     assert _field_provenance(schema, outsider, "parties.Party", party) is None
+
+    # A statement that cites a record its reader may read says so: the mark names what the value rests on.
+    with actor_context(person), changeset(fresh=True, change_reason="Create the cited party"):
+        cited = Party.objects.create(display_name="Charles Babbage")
+    with actor_context(person), changeset(fresh=True, change_reason="Restate with evidence"):
+        party.with_actor(person).statements.set(
+            aspect="identity", values={"display_name": "Ada Lovelace"}, evidence=(EvidenceReference.of(cited),),
+        )
+    [stated] = _field_provenance(schema, person, "parties.Party", party)
+    assert stated["cited"] == {"model": "parties.Party", "id": public_id_of(cited), "label": "Charles Babbage"}
 
 
 def test_field_provenance_is_empty_for_a_readable_record_without_statements() -> None:

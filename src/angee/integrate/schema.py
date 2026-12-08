@@ -27,7 +27,7 @@ from django.db.models import Count, Prefetch
 from django.utils.text import capfirst
 from django.utils.translation import gettext as _
 from django.views.decorators.debug import sensitive_variables
-from rebac import PermissionDenied, check_new, generic_target, system_context, to_subject_ref
+from rebac import PermissionDenied, check_new, current_actor, generic_target, system_context, to_subject_ref
 from rebac.resources import model_resource_type
 from strawberry import auto
 from strawberry.scalars import JSON
@@ -285,12 +285,12 @@ class CredentialType(AngeeNode):
 
         return cast(list[str], cast(Any, self).editable_fields)
 
-    @strawberry_django.field(only=["kind"], extensions=[PermissionsExtension(("replace_secret",))])
+    @strawberry_django.field(only=["kind"], extensions=[PermissionsExtension(('manage',))])
     def replacement_fields(self) -> list[str]:
         """Project replacement inputs only to an admitted actor, without reading material."""
 
-        allowed = held_permissions(cast(Any, self), ("replace_secret",))
-        return cast(list[str], cast(Any, self).replacement_fields) if "replace_secret" in allowed else []
+        allowed = held_permissions(cast(Any, self), ('manage',))
+        return cast(list[str], cast(Any, self).replacement_fields) if "manage" in allowed else []
 
     @strawberry_django.field(only=["oauth_client"])
     def oauth_client(self) -> CredentialOAuthClientType | None:
@@ -1088,7 +1088,7 @@ class IntegrateCredentialMutation:
     ) -> ActionResult:
         """Replace a non-OAuth credential's material without disclosing it or changing its bindings."""
 
-        credential = authorized_permission_target(info, Credential, id, "replace_secret")
+        credential = authorized_permission_target(info, Credential, id, 'manage')
         credential.replace_secret(_credential_material(data, kind=credential.kind), confirmed=confirmed)
         return ActionResult(ok=True, message="Credential secret replaced.")
 
@@ -1263,7 +1263,7 @@ class IntegrationConnectionMixin:
             "discovery_generation",
             "discovery_completed_at",
         ],
-        extensions=[PermissionsExtension(("resume",), model=Integration)],
+        extensions=[PermissionsExtension(('write',), model=Integration)],
         prefetch_related=[_connection_credential],
     )
     def can_resume(self) -> bool:
@@ -1280,7 +1280,7 @@ class IntegrationConnectionMixin:
             "discovery_generation",
             "discovery_completed_at",
         ],
-        extensions=[PermissionsExtension(("retry_discovery",), model=Integration)],
+        extensions=[PermissionsExtension(('write',), model=Integration)],
         prefetch_related=[_connection_credential],
     )
     def can_retry_discovery(self) -> bool:
@@ -1424,11 +1424,14 @@ class BridgeSyncStatusMixin:
 
         return cast(int, cast(Any, self).open_failure_count)
 
-    @strawberry_django.field(name="is_syncing", only=["id"])
-    def is_syncing(self) -> bool:
+    @strawberry_django.field(
+        name="is_syncing", only=["id"],
+        prefetch_related=lambda info: Bridge.sync_locks_prefetch(current_actor()),
+    )
+    def is_syncing(self, info: strawberry.Info) -> bool:
         """Return whether a worker currently holds this bridge's live sync lock."""
 
-        return bool(cast(Any, self).is_syncing)
+        return cast(Any, self).is_syncing_for(current_actor())
 
     @strawberry_django.field(name="sync_stage", only=["id", "sync_stage", "sync_run_id"])
     def sync_stage(self) -> Bridge.SyncStage:
@@ -1640,6 +1643,14 @@ class SyncStreamType(AngeeNode):
         return cast(int, cast(Any, self).link_count)
 
 
+def _source_integrations(info: strawberry.Info) -> Prefetch:
+    actor = current_actor()
+    return Prefetch(
+        "stream__integration",
+        queryset=Integration.objects.with_actor(actor).prefetch_related(Integration.capabilities_prefetch(actor)),
+    )
+
+
 @strawberry_django.type(RecordLink)
 class RecordLinkType(AngeeNode):
     """Read-only identity, comparison bases and deletion evidence."""
@@ -1663,14 +1674,21 @@ class RecordLinkType(AngeeNode):
     created_at: auto
     updated_at: auto
 
-    @strawberry_django.field(only=["stream_id", "external_key"], select_related=["stream__integration"])
+    @strawberry_django.field(
+        only=["stream_id", "external_key", "parent__external_key"], select_related=["parent"],
+        prefetch_related=[_source_integrations],
+    )
     def source_url(self) -> str | None:
         """Return the selected connector's provider URL for this remote identity."""
 
         return cast(str | None, cast(Any, self).source_url)
 
     @strawberry_django.field(
-        only=["stream_id", "external_key", "source_payload"], select_related=["stream__integration"],
+        only=[
+            "stream_id", "external_key", "source_payload", "metadata",
+            "parent__external_key", "parent__source_payload", "parent__metadata",
+        ],
+        select_related=["parent"], prefetch_related=[_source_integrations],
     )
     def source_label(self) -> str:
         """Connector-owned human label, shared by record sources and failures."""
@@ -1714,6 +1732,7 @@ _SYNC_STREAM_RESOURCE = hasura_model_resource(
         "last_advanced_at",
         "last_reconciled_at",
     ],
+    record_search_fields=("key", "partition"),
     sortable=[
         "key",
         "partition",
@@ -1758,6 +1777,7 @@ _RECORD_LINK_RESOURCE = hasura_model_resource(
         "remote_version",
         "last_seen_at",
     ],
+    record_search_fields=("external_key",),
     sortable=["external_key", "last_seen_at", "status", "origin", "remote_version", "updated_at"],
     aggregatable=["id"],
     groupable=["status", "origin"],
@@ -1966,6 +1986,7 @@ _WEBHOOK_SUBSCRIPTION_RESOURCE = hasura_model_resource(
         "last_delivery_status",
         "updated_at",
     ],
+    record_search_fields=("target_url",),
     sortable=[
         "target_url",
         "enabled",
@@ -2033,7 +2054,7 @@ class IntegrationActionMutation:
     def retry_discovery(self, info: strawberry.Info, id: PublicID) -> ActionResult:
         """Retry discovery through the integration's bounded handshake owner."""
 
-        integration = authorized_action_target(info, Integration, id, "retry_discovery")
+        integration = authorized_action_target(info, Integration, id, 'write')
         integration.retry_discovery()
         return ActionResult(ok=True, message="Connection discovery requested.")
 

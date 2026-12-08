@@ -14,12 +14,12 @@ from angee.jobs.testing import capture_task_sends
 from angee.workflows.runner import runner
 from angee.workflows.states import RunStatus, StepRunStatus, WaitingKind
 from angee.workflows.testing.drivers import (
-    deliver_decision_wakes,
     load_workflow,
     register_steps,
     run_until,
     start_run,
 )
+from angee.workflows_celery.testing import deliver_decision_wakes
 from example.notes.steps import NotePublicationOutput, PublishNote, ReviewNotePublication, ValidateNotePublication
 
 Note = apps.get_model("notes", "Note")
@@ -51,13 +51,13 @@ class NoteWorkflowStepTests(TransactionTestCase):
         self.addCleanup(capture.__exit__, None, None, None)
         call_command("rebac", "sync", verbosity=0)
         with system_context(reason="note workflow fixtures"):
-            self.owner = User.objects.create_user(username="note-owner")
-            self.other = User.objects.create_user(username="note-other")
-            self.reviewer = User.objects.create_user(username="note-reviewer")
-            self.admin = User.objects.create_user(username="note-admin")
+            self.owner = User.objects.create_user(audience="member", username="note-owner")
+            self.other = User.objects.create_user(audience="member", username="note-other")
+            self.reviewer = User.objects.create_user(audience="member", username="note-reviewer")
+            self.admin = User.objects.create_user(username="note-admin", audience="member")
             grant_role(actor=self.admin, role="angee/role:admin")
         self.workflow = load_workflow("example.notes.note_publish", actor=self.admin, allow_non_dev=True)
-        self.workflow.with_actor(self.admin).grant_record_access("starter", self.owner)
+        self.workflow.with_actor(self.admin).grant_record_access("commenter", self.owner)
 
     def note(self, **kwargs):
         """Create a subject owned by the non-administrator execution actor."""
@@ -84,7 +84,7 @@ class NoteWorkflowStepTests(TransactionTestCase):
     def test_watch_wait_resumes_after_note_save_and_rechecks_the_locked_predicate(self) -> None:
         """The shipped watcher re-arms for irrelevant saves and completes on review."""
         workflow = load_workflow("example.notes.note_await_review", actor=self.admin, allow_non_dev=True)
-        workflow.with_actor(self.admin).grant_record_access("starter", self.owner)
+        workflow.with_actor(self.admin).grant_record_access("commenter", self.owner)
         note = self.note(status=Note.Status.DRAFT)
         run = start_run(workflow, actor=self.owner, subject=note)
         run_until(run)
@@ -187,7 +187,8 @@ class NoteWorkflowStepTests(TransactionTestCase):
         """Load the shipped parent and reach a real wait on its owned child."""
 
         workflow = load_workflow("example.notes.note_publication_parent", actor=self.admin, allow_non_dev=True)
-        workflow.with_actor(self.admin).grant_record_access("starter", self.owner)
+        # Starting an owned child operates on its parent run and requires write there.
+        workflow.with_actor(self.admin).grant_record_access("editor", self.owner)
         parent = start_run(workflow, actor=self.owner, subject=note)
         run_until(parent)
         with system_context(reason="note parent child assertion"):
@@ -270,6 +271,9 @@ class NoteWorkflowStepTests(TransactionTestCase):
         """Canceling just the child settles the parent through its declared canceled edge."""
 
         parent, child = self.start_parent(self.note())
+        with self.assertRaises(PermissionDenied):
+            WorkflowRun.objects.cancel(child, actor=self.owner)
+        self.workflow.with_actor(self.admin).grant_record_access("editor", self.owner)
         WorkflowRun.objects.cancel(child, actor=self.owner)
         runner.tick()
         run_until(parent)
@@ -283,7 +287,7 @@ class NoteWorkflowStepTests(TransactionTestCase):
 
         note = self.note()
         run = start_run(self.workflow, actor=self.owner, subject=note)
-        self.answer_review(run)
+        decision = self.answer_review(run)
         run_until(run)
         with system_context(reason="note workflow result assertions"):
             note.refresh_from_db()
@@ -301,12 +305,25 @@ class NoteWorkflowStepTests(TransactionTestCase):
             self.assertEqual(note.updated_by_id, self.owner.pk)
             self.assertEqual(note.history.count(), 2)
             self.assertEqual(note.history.first().status, Note.Status.ACTIVE)
-        self.assertGreaterEqual(len(self.sent), 4)
+        validate, review, publish = step_runs
+        # Review is READY on admission and again after its decision is answered.
+        self.assertEqual(
+            [payload["kwargs"]["step_run_id"] for name, payload in self.sent if name == "workflows.execute"],
+            [validate.pk, review.pk, review.pk, publish.pk],
+        )
+        self.assertEqual(
+            [payload["kwargs"] for name, payload in self.sent if name == "workflows.wake_decisions"],
+            [{"decision_id": decision.pk}],
+        )
+        self.assertEqual(
+            [payload["kwargs"] for name, payload in self.sent if name == "workflows.wake_run"],
+            [{"run_id": run.pk}],
+        )
 
     def test_shipped_map_reviews_each_note_and_collects_independent_answers(self) -> None:
         """Two mapped bodies retain distinct seats and a typed successor counts both outcomes."""
         workflow = load_workflow("example.notes.note_review_batch", actor=self.admin, allow_non_dev=True)
-        workflow.with_actor(self.admin).grant_record_access("starter", self.owner)
+        workflow.with_actor(self.admin).grant_record_access("commenter", self.owner)
         notes = [self.note(title="First note"), self.note(title="Second note")]
         run = start_run(workflow, actor=self.owner, input={"items": [note.publication_summary() for note in notes]})
         run_until(run)

@@ -31,16 +31,13 @@ builds its schemas lazily on its first observable write.
 - **Registry isolation follows the verification policy.** Collection and
   registration changes can leak concrete models through file order and mask a
   missing registration.
-- **A public manager or queryset method is an inventory edit where its addon has
-  one.** [`test_workflows_surface.py`](../../../../src/angee/workflows_extraction/tests/test_workflows_surface.py)
-  is the one such inventory: its expected tables pin the public Python surface
-  of `workflows`, `decisions` and `extraction`, their manager and queryset verbs
-  included; the other `test_workflows_*_surface.py` modules test reads, not
-  names. A change that adds, renames or removes such a method runs it and
-  edits the expected table in the same commit as the method. When it fails, read
-  the differing items pytest names: its full diff compares the two dicts line by
-  line in their own key order, so an unchanged block listed in another order
-  prints as removed and again as added.
+- **Public Python inventories live in their owning addon suites.** When adding,
+  renaming or removing an inventoried manager or queryset method, update its
+  expected verbs in the same change and run the owning test. For a dictionary
+  mismatch, compare the differing keys pytest names before reading the full diff.
+  [Workflows](../../../../src/angee/workflows/tests/test_workflows_surface.py),
+  [Decisions](../../../../src/angee/decisions/tests/test_decisions_surface.py),
+  [Extraction](../../../../src/angee/extraction/tests/test_extraction_models.py).
 - **Temporary app registries can wire shared signals.** Django's `isolate_apps`
   runs app ready hooks. Tests including auth restore the sign-in stamp through
   [IAM's signal owner](../../../../src/angee/iam/signals.py), as the

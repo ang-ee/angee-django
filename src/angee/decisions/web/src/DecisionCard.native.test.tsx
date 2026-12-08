@@ -44,25 +44,25 @@ test("Decide closes the card before its run read refetch resolves", async () => 
   const client = createClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity }, mutations: { retry: false } } });
   render(<Provider queryClient={client} resources={[decisionResourceFixture, decisionRecordFixture]}
     dataProvider={{ custom }}><RunDecisionRead /></Provider>);
-  await screen.findByRole("button", { name: "Confirm" });
+  await screen.findByRole("button", { name: "Answer" });
   fireEvent.click(screen.getByRole("radio", { name: /^Accept/ }));
-  fireEvent.click(screen.getByRole("button", { name: "Confirm" }));
+  fireEvent.click(screen.getByRole("button", { name: "Answer" }));
   await waitFor(() => expect(pending).toHaveLength(1));
-  expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Answer" })).toBeNull();
   expect(screen.getByText("Reviewer")).toBeTruthy();
   expect(screen.getByText("Chose: Accept and archive").closest("p")?.querySelector("time")?.dateTime)
     .toBe("2026-11-03T10:00:00.000Z");
 
   // A read started before the answer can finish late without reopening the card.
   await act(async () => { pending.shift()!({ data: { decisions_by_pk: open } }); });
-  expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Answer" })).toBeNull();
   void client.invalidateQueries({ predicate: (query) => JSON.stringify(query.queryKey).includes('"view":"run"') });
   await waitFor(() => expect(pending).toHaveLength(1));
   await act(async () => { pending.shift()!({ data: { decisions_by_pk: authoritative } }); });
   expect(await screen.findByText("Final reviewer")).toBeTruthy();
   expect(screen.getByText("Chose: Accept and archive").closest("p")?.querySelector("time")?.dateTime)
     .toBe("2026-11-03T11:00:00.000Z");
-  expect(screen.queryByRole("button", { name: "Confirm" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Answer" })).toBeNull();
   expect(reads).toBe(3);
   expect(custom.mock.calls.filter(([input]) => input.meta?.gqlMutation)).toHaveLength(1);
 });

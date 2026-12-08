@@ -31,7 +31,7 @@ def _readable_target(field: str) -> Callable[[strawberry.Info], Prefetch]:
 
     def prefetch(info: strawberry.Info) -> Prefetch:
         model = apps.get_model("storage.File" if field == "file" else "messaging.Message")
-        readable = model.objects.with_actor(get_current_user(info)).with_action("read")
+        readable = model.objects.through_parent(actor=get_current_user(info))
         return Prefetch(field, queryset=readable, to_attr=f"_readable_{field}")
 
     return prefetch
@@ -142,6 +142,7 @@ _EXTRACTIONS = hasura_model_resource(
     ExtractionType,
     model=Extraction,
     filterable=["id", "schema_id", "revision"],
+    record_search_fields=("schema_id",),
     sortable=["created_at", "revision"],
     aggregatable=["id"],
     groupable=["schema_id"],

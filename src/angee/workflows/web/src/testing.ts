@@ -14,6 +14,7 @@ const origins = [
   { value: "MANUAL", description: "Manual" }, { value: "WORKFLOW", description: "Workflow" },
   { value: "REPROCESS", description: "Reprocess" },
   { value: "TRIGGER", description: "Trigger" },
+  { value: "RECORD", description: "Record" },
 ];
 const stepStates = [{ value: "READY", description: "Ready" }, ...runStates, { value: "SKIPPED", description: "Skipped" }];
 const waitKinds = ["TIME", "RECORD", "DECISION", "MAP", "RUN", "ERROR"]
@@ -33,7 +34,7 @@ export const runResourceFixture = testDataResource("workflows.WorkflowRun", {
   typeNames: { filter: "workflowrun_bool_exp", order: "workflowrun_order_by",
     groupBySpec: "workflowrunGroupBySpec", groupOrder: "workflowrunGroupOrder", having: "workflowrunHaving" },
   recordRepresentation: "display_name",
-  fields: [...["id", "display_name", "subject_id", "subject_model", "created_at", "finished_at", "outcome", "outcome_label", "hold"].map((name) => ({
+  fields: [...["id", "display_name", "subject_id", "subject_model", "created_at", "finished_at", "outcome", "outcome_label", "hold", "permissions"].map((name) => ({
     name, kind: "scalar" as const, scalar: "String", readable: true, aggregatable: false,
     creatable: false, updatable: false, requiredOnCreate: false,
   })), { name: "version", kind: "relation", relationObject: true, relationModelLabel: "workflows.WorkflowVersion",
@@ -54,7 +55,7 @@ export const runResourceFixture = testDataResource("workflows.WorkflowRun", {
   }))],
   query: testResourceQuery({ fields: {
     ...Object.fromEntries([
-      "id", "display_name", "origin", "outcome", "outcome_label", "subject_model", "subject_id", "error", "failure_reason", "input", "output", "can_cancel", "can_reprocess",
+      "id", "display_name", "origin", "outcome", "outcome_label", "subject_model", "subject_id", "error", "failure_reason", "input", "output", "can_cancel", "can_reprocess", "permissions",
       "run_as.id", "run_as.display_name", "reprocess_of.id",
       "version.id", "version.number", "version.workflow.id", "version.workflow.name",
       "version.workflow.key", "parent_step.id", "parent_step.run.id", "trigger_event.id",
@@ -194,7 +195,8 @@ export const workflowResourceFixture = testDataResource("workflows.Workflow", {
 export function runFixture(overrides: Partial<Run> = {}): Run {
   return {
     id: "wfr_review", display_name: "Record review run", status: "FAILED", origin: "MANUAL", subject_model: "notes.Note", subject_id: "nte_7",
-    can_cancel: false, can_reprocess: true,
+    // An operator's view: the fixture holds write, so the machinery tabs and fields show.
+    can_cancel: false, can_reprocess: true, permissions: ["write"],
     run_as: { id: "usr_operator", display_name: "Operator" }, input: { reference: "R-7" }, output: {}, outcome: "", outcome_label: "", error: "", failure_reason: null,
     created_at: "2026-09-29T09:00:00Z", finished_at: "2026-09-29T09:01:00Z", reprocess_of: null, parent_step: null, trigger_event: null,
     version: { id: "wfv_review", number: 2,

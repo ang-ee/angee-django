@@ -5,11 +5,13 @@ from __future__ import annotations
 import pytest
 from django.apps import apps
 from django.contrib.auth import get_user_model
+from django.core.exceptions import PermissionDenied
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
-from rebac import system_context, to_subject_ref
+from rebac import actor_context, system_context, to_subject_ref
 
 from angee.base.permissions import actor_user_id
+from angee.integrate_vcs.testing import REPOS, make_vcs_bridge
 
 Agent = apps.get_model("agents", "Agent")
 User = get_user_model()
@@ -193,3 +195,66 @@ def test_service_user_sync_adopts_and_relabels_its_stable_username(db: None) -> 
         f"agent-{agent.sqid}", "Adopting", "", "service",
     )
     assert not adopted.has_usable_password()
+
+
+def test_template_instantiation_is_idempotent_and_keeps_each_principal_independent(db: None) -> None:
+    first = User.objects.create_user(username="template-first-owner")
+    second = User.objects.create_user(username="template-second-owner")
+    outsider = User.objects.create_user(username="template-stranger")
+    credential = apps.get_model("integrate", "Credential")
+    bridge = make_vcs_bridge("template-private-selection", config={"stub_repos": REPOS})
+    bridge.discover_repositories()
+    with system_context(reason="fixtures.load"):
+        template = Agent.objects.create(
+            name="Template", instructions="Curated instructions", is_template=True, runtime_class="pydantic",
+            inference_credential=credential.objects.create_local_credential(
+                first, kind="static_token", name="Template override", material={"api_key": "invented"},
+            ),
+            workspace_inputs={"secret": "not a template default"},
+        )
+        repository = bridge.repositories.get(name="acme/widgets")
+        source = apps.get_model("integrate_vcs", "Source").objects.create(
+            repository=repository, kind="skill", path="skills",
+        )
+        skill = apps.get_model("agents", "Skill").objects.create(source=source, name="Curated")
+        server = apps.get_model("agents", "MCPServer").objects.create(
+            name="Private template MCP", url="https://tools.example.test/mcp",
+        )
+        tool = apps.get_model("agents", "MCPTool").objects.create(server=server, name="curated_lookup")
+        template.skills.add(skill)
+        template.mcp_servers.add(server)
+        template.mcp_tools.add(tool)
+        for user in (first, second):
+            template.system_grant_record_access("commenter", user)
+        template.system_grant_record_access("viewer", outsider)
+
+    for selected in (skill, server, tool):
+        assert not selected.with_actor(first).has_access("read")
+    assert not tool.has_access("use")
+
+    with pytest.raises(PermissionDenied):
+        Agent.objects.create_from_template(template, idempotency_key="first", actor=outsider)
+    one = Agent.objects.create_from_template(template, idempotency_key="first", actor=first)
+    repeated = Agent.objects.create_from_template(template, idempotency_key="first", actor=first)
+    two = Agent.objects.create_from_template(template, idempotency_key="first", actor=second)
+    assert repeated.pk == one.pk
+    assert one.pk != two.pk
+    assert len({template.user_id, one.user_id, two.user_id}) == 3
+    assert (one.owner_id, two.owner_id) == (first.pk, second.pk)
+    assert one.instructions == template.instructions
+    assert one.inference_credential_id is None
+    assert one.workspace_inputs == {}
+    assert not one.is_template
+    with system_context(reason="tests.agents.template_selections"):
+        instances = list(Agent.objects.filter(pk__in=[one.pk, two.pk]))
+        for instance in instances:
+            assert list(instance.skills.values_list("pk", flat=True)) == [skill.pk]
+            assert list(instance.mcp_servers.values_list("pk", flat=True)) == [server.pk]
+            assert list(instance.mcp_tools.values_list("pk", flat=True)) == [tool.pk]
+    for instance in instances:
+        assert tool.with_actor(instance.principal_subject()).has_access("use")
+    with actor_context(outsider):
+        assert not Agent.objects.with_action("comment").filter(pk=one.pk).exists()
+    with actor_context(first), pytest.raises(PermissionDenied):
+        one.runtime_class = "none"
+        one.save(update_fields=["runtime_class"])

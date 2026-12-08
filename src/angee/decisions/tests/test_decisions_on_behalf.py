@@ -27,7 +27,9 @@ Decision = apps.get_model("decisions", "Decision")
 @pytest.fixture
 def answering(db):
     """A question about a note, a represented record with no account, and one shared evidence record."""
-    requester, reviewer, outsider = (create_user(name) for name in ("ob-requester", "ob-reviewer", "ob-outsider"))
+    requester, reviewer, outsider = (
+        create_user(name, audience="member") for name in ("ob-requester", "ob-reviewer", "ob-outsider")
+    )
     subject = vault_for(requester, name="Delivery terms")
     represented = vault_for(requester, name="Harbour Lane Bakery")
     evidence = vault_for(requester, name="Call notes")

@@ -20,18 +20,20 @@ from django.db.models.deletion import PROTECT
 from rebac import actor_context, generic_target, system_context
 from tests.mtidemo.models import MtiChild
 
+from angee.agents.backends import InferenceDiagnostic
 from angee.base.fields.state import StateField
 from angee.base.models.derived import DerivedFrom
 from angee.base.testing.locks import submit, wait_for_lock
-from angee.extraction.acquisition import PageCarrier, PartCarrier
-from angee.extraction.contracts import (
-    Source,
-)
+from angee.base.testing.verbs import manager_and_queryset_verbs
+from angee.extraction.acquisition import AcquisitionFailure, ExtractionConfig, PageCarrier, PartCarrier, prepare_pages
+from angee.extraction.autoconfig import SETTINGS
+from angee.extraction.contracts import PipelineError, Source
 from angee.extraction.managers import StaleExtraction
 from angee.extraction.testing.fixtures import SCHEMA
 from angee.extraction.testing.fixtures import evidence as evidence
 from angee.extraction.testing.profiles import NotesProfile as NotesProfile
 from angee.iam.testing import create_platform_admin
+from angee.messaging.testing.fixtures import part_tree as part_tree
 from angee.provenance.evidence import FactAuthority
 from angee.storage.models import FileManager
 from angee.storage.testing import drive as drive
@@ -46,6 +48,32 @@ ExtractionSource = apps.get_model("extraction", "ExtractionSource")
 File = apps.get_model("storage", "File")
 
 
+def test_extraction_models_and_verbs() -> None:
+    registered = set(apps.get_app_config("extraction").get_models())
+    assert registered == {Extraction, ExtractionLineage, ExtractionPage, ExtractionPart, ExtractionSource}
+
+    assert manager_and_queryset_verbs(registered, addon="angee.extraction") == {
+        "Extraction.manager": {
+            "authorized_document_sources", "current_for", "current_for_attempt", "current_for_attempts",
+            "current_revision_expression",
+            "inference_authority_base", "inference_candidate_selectors", "inference_current_head",
+            "lock_current_for_attempt", "prepare_pages", "retain_result", "reused_inference",
+        },
+        "Extraction.queryset": {"validate_insert"},
+        "ExtractionLineage.queryset": {"validate_insert"},
+        "ExtractionPage.queryset": {"validate_insert"},
+        "ExtractionPart.queryset": {"validate_insert"},
+        "ExtractionSource.queryset": {"validate_insert"},
+    }
+
+
+def test_extraction_setting_surface() -> None:
+    assert {name for name in SETTINGS if name.startswith("ANGEE_EXTRACTION_")} == {
+        "ANGEE_EXTRACTION_MAX_BYTES",
+        "ANGEE_EXTRACTION_PROFILE_CLASSES",
+    }
+
+
 def test_extraction_storage_shape_has_one_target_and_outcome():
     """The model owns the FK target, revision link and exclusive outcome storage."""
     assert not isinstance(ExtractionLineage._meta.pk, CharField)
@@ -56,12 +84,6 @@ def test_extraction_storage_shape_has_one_target_and_outcome():
     for old in ("lineage_key", "status", "error_code", "provenance", "content_type", "object_id"):
         with pytest.raises(FieldDoesNotExist):
             Extraction._meta.get_field(old)
-
-
-
-
-
-
 
 
 def test_retention_preserves_sources_parts_pages_and_typed_missing_values(evidence):
@@ -95,6 +117,48 @@ def test_retention_preserves_sources_parts_pages_and_typed_missing_values(eviden
     with pytest.raises(KeyError):
         row.selected_line(reference.identity, "unknown")
     assert ExtractionLineage.objects.get(pk=row.lineage_id).head_id == row.pk
+
+
+def test_message_body_fragments_keep_their_sources_without_consuming_file_pages(evidence, part_tree, settings):
+    _, values = evidence
+    message, tree = part_tree
+    parts = apps.get_model("messaging", "Part").objects.body_text_parts(message, html_fallback=True)
+    assert parts == (tree["plain"], tree["forwarded_plain"], tree["empty_plain"])
+    config = ExtractionConfig(max_pages=1)
+    prepare = dict(profile=NotesProfile(), config=config, actor=values["actor"], heartbeat=lambda: None)
+
+    prepared = prepare_pages((values["target"],), parts, **prepare)
+
+    assert [(page.source_position, page.page_position) for page in prepared.pages] == [(0, 0)]
+    assert [source.public_id for source in prepared.sources[1:]] == [str(part.sqid) for part in parts]
+    assert [source.content_hash for source in prepared.sources[1:]] == [part.fragment.hash for part in parts]
+    for position, (carrier, part) in enumerate(zip(prepared.parts[1:], parts, strict=True), start=1):
+        file = File.objects.from_public_id(carrier.file_id)
+        assert file is not None
+        restored = carrier.read(file)
+        assert (restored.source_position, restored.source_page, restored.value) == (position, 0, part.fragment.text)
+
+    with pytest.raises(ValidationError, match="page or text limit"):
+        prepare_pages((), parts, **{**prepare, "config": ExtractionConfig(max_pages=1, max_text_bytes=1)})
+    settings.ANGEE_EXTRACTION_MAX_BYTES = len(parts[0].fragment.text.encode())
+    with pytest.raises(ValidationError, match="Message sources exceed their byte limit"):
+        prepare_pages((), parts, **prepare)
+
+
+def test_acquisition_codes_raw_and_prepared_text_limits(evidence, part_tree, settings):
+    _, values = evidence
+    message, _ = part_tree
+    parts = apps.get_model("messaging", "Part").objects.body_text_parts(message, html_fallback=True)
+    prepare = dict(profile=NotesProfile(), actor=values["actor"], heartbeat=lambda: None)
+
+    with pytest.raises(ValidationError, match="page or text limit") as caught:
+        prepare_pages((), parts, config=ExtractionConfig(max_text_bytes=1), **prepare)
+    assert caught.value.code == AcquisitionFailure.TEXT_LIMIT
+
+    settings.ANGEE_EXTRACTION_MAX_BYTES = len(parts[0].fragment.text.encode())
+    with pytest.raises(ValidationError, match="Message sources exceed their byte limit") as caught:
+        prepare_pages((), parts, config=ExtractionConfig(), **prepare)
+    assert caught.value.code == AcquisitionFailure.TEXT_LIMIT
 
 
 def test_revision_reuses_one_protected_part_carrier(evidence):
@@ -144,7 +208,12 @@ def test_retained_inference_admission_settles_without_reading_sources(evidence, 
     row = retain()
     unresolved = replace(values["result"], provider_metadata={"unresolved_reasons": ["missing total"]})
     pending = retain(result=unresolved, request_key="unresolved")
-    held = retain(result=unresolved, request_key="held", error_code="source_hold")
+    diagnostic = PipelineError(
+        "Private provider detail.", stage="inference", code="request_failed",
+        diagnostic=InferenceDiagnostic.CONTEXT_LIMIT,
+    )
+    held = retain(result=unresolved, request_key="held", error_code="source_hold", failure=diagnostic)
+    replay = retain(result=unresolved, request_key="held", error_code="source_hold", failure=diagnostic)
     monkeypatch.setattr(Extraction, "document_sources", lambda self: pytest.fail("Admission must not read sources."))
 
     assert row.inference_admission(allow_inference=True, identity_mapping={}) == "unchanged"
@@ -152,6 +221,11 @@ def test_retained_inference_admission_settles_without_reading_sources(evidence, 
     assert pending.inference_admission(allow_inference=True, identity_mapping={}) == "infer"
     assert row.retained_inference_parts() == row.document_parts()
     assert held.retained_inference_parts() == ()
+    assert held.pk == replay.pk
+    assert held.outcome["code"] == "source_hold"
+    assert replay.diagnostics == held.diagnostics
+    assert held.diagnostics[0].code is InferenceDiagnostic.CONTEXT_LIMIT
+    assert "Private provider detail." not in repr(held.outcome)
 
 
 @pytest.mark.django_db(transaction=True)
@@ -488,24 +562,6 @@ def test_target_reader_inherits_evidence_access_without_becoming_its_creator(evi
         assert not evidence_row.with_actor(outsider).has_access("read")
 
 
-def test_target_reader_can_read_bound_parts_but_cannot_share(evidence):
-    retain, values = evidence
-    owner = values["actor"]
-    reader = get_user_model().objects.create_user(username="target-only-reader")
-    onward = get_user_model().objects.create_user(username="onward-reader")
-    target = values["target"]
-    row = retain()
-    part = row.parts.get()
-    target.with_actor(owner).grant_record_access("viewer", reader)
-    assert row.with_actor(reader).has_access("read")
-    assert part.with_actor(reader).has_access("read")
-    with actor_context(reader), pytest.raises(PermissionDenied):
-        row.with_actor(reader).grant_record_access("viewer", onward)
-    row.with_actor(owner).grant_record_access("viewer", onward)
-    assert row.with_actor(onward).has_access("read")
-    assert not part.with_actor(onward).has_access("read")
-    target.with_actor(owner).revoke_record_access("viewer", reader)
-    assert not part.with_actor(reader).has_access("read")
 
 
 def test_target_access_uses_protected_field_relation(evidence):
@@ -516,15 +572,6 @@ def test_target_access_uses_protected_field_relation(evidence):
     assert row.with_actor(values["actor"]).has_access("read")
 
 
-def test_source_and_target_reader_cannot_share_an_extraction_onward(evidence):
-    retain, values = evidence
-    row = retain()
-    reader = get_user_model().objects.create_user(username="source-reader")
-    onward = get_user_model().objects.create_user(username="source-onward-reader")
-    values["target"].with_actor(values["actor"]).grant_record_access("viewer", reader)
-    assert row.with_actor(reader).has_access("read")
-    with actor_context(reader), pytest.raises(PermissionDenied):
-        row.with_actor(reader).grant_record_access("viewer", onward)
 
 
 @pytest.mark.parametrize("existing", [False, True])

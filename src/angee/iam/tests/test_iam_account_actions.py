@@ -1,6 +1,5 @@
 """Managed people: account actions, protected accounts, field gates and the actions' projection."""
 
-from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -17,17 +16,10 @@ from django.utils import timezone
 from graphql import get_named_type
 from rebac import (
     PermissionDenied,
-    RelationshipTuple,
     actor_context,
-    backend,
     system_context,
-    to_object_ref,
     to_subject_ref,
-    write_relationships,
 )
-from rebac.schema import Schema
-from rebac.schema.ast import PermBinOp, PermRef
-from rebac.testing import install_schema
 
 from angee.base.build import extension_source_map
 from angee.base.models.locks import StaleRevisionError
@@ -38,7 +30,7 @@ from angee.graphql.testing.documents import execute_schema, graphql_request, res
 from angee.iam.checks import check_account_actions, check_account_disclosures
 from angee.iam.models import PROTECTED_ACCOUNT_MESSAGE, UserAccountAction
 from angee.iam.signals import DJANGO_LAST_LOGIN_UID, stamp_last_login
-from angee.iam.testing import create_platform_admin
+from angee.iam.testing import create_platform_admin, create_user
 from angee.iam.testing.fixtures import iam_admin as iam_admin
 from angee.iam.testing.roster.fixtures import roster_manager as _manager
 from angee.iam_integrate_oidc.testing import account_schema as _schema
@@ -76,7 +68,7 @@ def _actions(schema: Any, viewer: Any) -> dict[str, list[str]]:
 def test_field_gates_keep_identity_and_authority_columns_with_administrators(db):
     admin = create_platform_admin("gate-admin", password=None)
     manager = _manager("gate-manager")
-    target = User.objects.create_user("gated", "gated@example.com", "a-password")
+    target = create_user("gated", "gated@example.com", "a-password", audience="member")
     schema = _schema("console")
     target_id = target.public_id
 
@@ -101,7 +93,7 @@ def test_field_gates_keep_identity_and_authority_columns_with_administrators(db)
 
 def test_writers_never_touch_preferences_or_audit_dates(db):
     manager = _manager("audit-manager")
-    target = User.objects.create_user("audited", "audited@example.com", "a-password")
+    target = create_user("audited", "audited@example.com", "a-password")
     changes = (
         {"preferences": {"homePath": "/elsewhere"}},
         {"date_joined": timezone.now()},
@@ -141,7 +133,7 @@ def test_writers_never_update_protected_accounts_but_administrators_do(db):
 
 
 def test_update_refuses_a_stale_expected_revision(iam_admin):
-    target = User.objects.create_user("stale-update")
+    target = create_user("stale-update", password=None)
     revision = _stored(target).account_revision
     schema = _schema("console")
     fresh = {"id": target.public_id, "set": {"first_name": "First"}, "revision": revision}
@@ -157,8 +149,8 @@ def test_account_actions_other_than_set_password_refuse_protected_accounts(db):
     admin = create_platform_admin("action-admin", password=None)
     targets = (
         admin,
-        User.objects.create_user("staff-target", is_staff=True),
-        User.objects.create_user("super-target", is_superuser=True),
+        create_user("staff-target", is_staff=True, password=None),
+        create_user("super-target", is_superuser=True, password=None),
         create_platform_admin("admin-target", password=None),
         _manager("manager-target"),
     )
@@ -194,7 +186,7 @@ def test_account_actions_other_than_set_password_refuse_protected_accounts(db):
 
 
 def test_set_user_active_round_trip_controls_sign_in(iam_admin):
-    target = User.objects.create_user("seasonal", "seasonal@example.com", "sign-in-secret")
+    target = create_user("seasonal", "seasonal@example.com", "sign-in-secret")
     schema = _schema("console")
     revision = _stored(target).account_revision
     variables = {"id": target.public_id, "active": False, "confirmed": False, "revision": revision}
@@ -218,7 +210,7 @@ def test_set_user_active_round_trip_controls_sign_in(iam_admin):
 
 
 def test_reset_user_password_returns_a_fresh_secret_with_the_username_once(iam_admin, caplog):
-    target = User.objects.create_user("forgetful", "forgetful@example.com", "old-secret")
+    target = create_user("forgetful", "forgetful@example.com", "old-secret")
     schema = _schema("console")
     revision = _stored(target).account_revision
     variables = {"id": target.public_id, "confirmed": True, "revision": revision}
@@ -241,8 +233,8 @@ def test_reset_user_password_returns_a_fresh_secret_with_the_username_once(iam_a
 
 
 def test_reset_needs_a_usable_password_and_issue_never_replaces_one(iam_admin):
-    passwordless = User.objects.create_user("passwordless")
-    with_password = User.objects.create_user("has-password", password="kept-secret")
+    passwordless = create_user("passwordless", password=None)
+    with_password = create_user("has-password", password="kept-secret")
     schema = _schema("console")
     revision = _stored(passwordless).account_revision
     reset = execute_schema(
@@ -259,7 +251,7 @@ def test_reset_needs_a_usable_password_and_issue_never_replaces_one(iam_admin):
 
 
 def test_rename_user_changes_only_name_fields(iam_admin):
-    target = User.objects.create_user("renamed", "renamed@example.com")
+    target = create_user("renamed", "renamed@example.com", password=None)
     schema = _schema("console")
     revision = _stored(target).account_revision
     variables = {"id": target.public_id, "first": "  Ada ", "last": "Lovelace", "revision": revision}
@@ -274,32 +266,29 @@ def test_rename_user_changes_only_name_fields(iam_admin):
     assert result_data(blank)["rename_user"]["ok"] is False
 
 
-def test_consumer_role_manages_ordinary_people_through_its_fragment(db):
+def test_consumer_writer_cannot_run_admin_account_actions(db):
     manager = _manager("roster-manager")
-    target = User.objects.create_user("managed", "managed@example.com", "managed-secret")
-    schema = _schema("console")
+    target = create_user("managed", "managed@example.com", "managed-secret")
     revision = _stored(target).account_revision
+    schema = _schema("console")
     renamed = execute_schema(schema, RENAME, {"id": target.public_id, "first": "Managed", "last": "Person",
                                               "revision": revision}, user=manager)
-    assert result_data(renamed)["rename_user"]["ok"] is True
-    reset = result_data(execute_schema(
-        schema, RESET, {"id": target.public_id, "confirmed": True, "revision": revision + 1}, user=manager,
-    ))["reset_user_password"]
-    assert _stored(target).check_password(reset["password"])
-    plain = User.objects.create_user("plain-viewer")
-    denied = execute_schema(schema, RESET, {"id": target.public_id, "confirmed": True, "revision": revision + 2},
-                            user=plain)
-    assert denied.errors and _stored(target).check_password(reset["password"])
+    assert result_data(renamed)["rename_user"]["ok"] is False
+    denied = execute_schema(schema, RESET, {"id": target.public_id, "confirmed": True, "revision": revision},
+                            user=manager)
+    assert denied.errors
+    assert _stored(target).first_name == ""
+    assert _stored(target).check_password("managed-secret")
 
 
 def test_account_actions_project_each_actions_permission_and_eligibility(db):
     admin = create_platform_admin("projection-admin", password=None)
     manager = _manager("projection-manager")
-    User.objects.create_user("with-password", password="secret")
-    User.objects.create_user("without-password")
-    User.objects.create_user("inactive-person", is_active=False)
-    User.objects.create_user("service-account", kind="service")
-    User.objects.create_user("staff-person", is_staff=True)
+    create_user("with-password", password="secret")
+    create_user("without-password", password=None)
+    create_user("inactive-person", is_active=False, password=None)
+    create_user("service-account", kind="service", password=None)
+    create_user("staff-person", is_staff=True, password=None)
     schema = _schema("console")
 
     seen_by_admin = _actions(schema, admin)
@@ -311,7 +300,7 @@ def test_account_actions_project_each_actions_permission_and_eligibility(db):
         assert seen_by_admin[protected] == ["set_password"]
     assert seen_by_admin["service-account"] == []
     seen_by_manager = _actions(schema, manager)
-    assert seen_by_manager["with-password"] == ["set_active", "rename", "reset_password"]
+    assert seen_by_manager["with-password"] == []
     assert seen_by_manager["projection-admin"] == []
     assert seen_by_manager["projection-manager"] == []
     assert _stored(manager).account_actions_for(to_subject_ref(manager)) == []
@@ -320,7 +309,7 @@ def test_account_actions_project_each_actions_permission_and_eligibility(db):
 
 def test_account_actions_projection_query_count_stays_flat(iam_admin):
     schema = _schema("console")
-    User.objects.create_user("first-row")
+    create_user("first-row", password=None)
 
     def count() -> int:
         with CaptureQueriesContext(connection) as captured:
@@ -329,43 +318,31 @@ def test_account_actions_projection_query_count_stays_flat(iam_admin):
 
     few = count()
     for index in range(6):
-        User.objects.create_user(f"later-row-{index}", password="secret" if index % 2 else None)
+        create_user(f"later-row-{index}", password="secret" if index % 2 else None)
     assert count() == few
 
 
 def test_last_login_reads_through_its_field_gate(db):
-    admin = create_platform_admin("login-admin", password=None)
-    manager = _manager("login-manager")
-    reader = User.objects.create_user("directory-reader")
-    plain = User.objects.create_user("plain-person")
-    signed_in = User.objects.create_user("signed-in")
-    never = User.objects.create_user("never-signed-in")
+    admin = create_platform_admin("last-login-admin")
+    manager = _manager("last-login-manager")
+    plain = create_user("plain-person")
+    signed_in = create_user("signed-in")
+    create_user("never-signed-in")
     User._base_manager.filter(pk__in=[signed_in.pk, plain.pk]).update(last_login=timezone.now())
-    write_relationships([
-        RelationshipTuple(resource=to_object_ref(target), relation="directory_reader", subject=to_subject_ref(reader))
-        for target in (signed_in, never)
-    ])
     schema = _schema("console")
-
-    def last_logins(viewer: Any) -> dict[str, Any]:
+    for viewer in (admin, manager):
         rows = result_data(execute_schema(schema, LIST, user=viewer))["users"]
-        return {row["username"]: row["last_login"] for row in rows}
-
-    # People managers, of every account or of the accounts named to them, read last sign-in.
-    for viewer in (admin, manager, reader):
-        seen = last_logins(viewer)
+        seen = {row["username"]: row["last_login"] for row in rows}
         assert seen["signed-in"] is not None and seen["never-signed-in"] is None
-    assert set(last_logins(reader)) == {"directory-reader", "signed-in", "never-signed-in"}
-    # Anyone else is offered only their own account and reads only their own last sign-in.
-    assert set(last_logins(plain)) == {"plain-person"} and last_logins(plain)["plain-person"] is not None
-    with actor_context(plain):
-        assert User.objects.with_actor(plain).get(pk=plain.pk).last_login is not None
-        assert not signed_in.with_actor(plain).has_access("read__last_login")
+    rows = result_data(execute_schema(schema, LIST, user=plain))["users"]
+    assert len(rows) == 1 and rows[0]["username"] == plain.username
+    assert rows[0]["last_login"] is not None
+    assert not signed_in.with_actor(plain).has_access("read__last_login")
 
 
 def test_account_actions_require_their_permission_and_an_actor(iam_admin):
-    target = User.objects.create_user("unmanaged", password="secret")
-    plain = User.objects.create_user("plain")
+    target = create_user("unmanaged", password="secret")
+    plain = create_user("plain", password=None)
     revision = _stored(target).account_revision
     with actor_context(plain), pytest.raises(PermissionDenied):
         User.objects.with_actor(plain).system_context(reason="test.target").get(pk=target.pk).with_actor(
@@ -378,17 +355,28 @@ def test_account_actions_require_their_permission_and_an_actor(iam_admin):
     assert _stored(target).is_active and _stored(target).first_name == ""
 
 
+def test_account_action_lock_retains_only_actorless_system_elevation(iam_admin):
+    target = create_user("locked-account", password=None)
+    with system_context(reason="tests.iam.account_lock"):
+        system_row = _stored(target).lock_for_account_action("rename", expected_revision=None)
+        actor_row = _stored(target).with_actor(iam_admin).lock_for_account_action("rename", expected_revision=None)
+    assert system_row.is_sudo()
+    assert system_row.actor() is None
+    assert not actor_row.is_sudo()
+    assert actor_row.actor() == to_subject_ref(iam_admin)
+
+
 def test_an_action_iam_does_not_declare_meets_the_person_and_protection_blockers(db):
     """A contributed action is refused on every account IAM's actions refuse, before its own blockers."""
 
     admin = create_platform_admin("contributed-admin", password=None)
     targets = {
-        "person": User.objects.create_user("contributed-person"),
-        "staff": User.objects.create_user("contributed-staff", is_staff=True),
-        "superuser": User.objects.create_user("contributed-super", is_superuser=True),
+        "person": create_user("contributed-person", password=None),
+        "staff": create_user("contributed-staff", is_staff=True, password=None),
+        "superuser": create_user("contributed-super", is_superuser=True, password=None),
         "peer admin": create_platform_admin("contributed-peer", password=None),
         "own": admin,
-        "service": User.objects.create_user("contributed-service", kind="service"),
+        "service": create_user("contributed-service", kind="service", password=None),
     }
     actor = to_subject_ref(admin)
     assert {name: target.account_action_error("contributed_action", actor) for name, target in targets.items()} == {
@@ -401,17 +389,8 @@ def test_an_action_iam_does_not_declare_meets_the_person_and_protection_blockers
     }
 
 
-_DISCLOSURE_ARMS = {
-    "active_granted": ("active_account_granted", False),
-    "nonstaff_granted": ("nonstaff_account_granted", False),
-    "active": ("active_account", True),
-    "nonstaff": ("nonstaff_account", True),
-}
-
-
-@pytest.mark.parametrize("arm", sorted(_DISCLOSURE_ARMS))
-def test_fragments_extend_the_disclosures_only_through_their_union_points(tmp_path: Path, arm: str) -> None:
-    permission, refused = _DISCLOSURE_ARMS[arm]
+@pytest.mark.parametrize("permission", ["read__is_active", "read__is_staff"])
+def test_fragments_cannot_widen_account_state_field_gates(tmp_path: Path, permission: str) -> None:
     declaration = Path(apps.get_app_config("iam").path, "permissions.zed").read_text(encoding="utf-8")
     iam = _addon(tmp_path, "iam", "permissions.zed", declaration)
     contrib = _contrib_addon(
@@ -419,7 +398,6 @@ def test_fragments_extend_the_disclosures_only_through_their_union_points(tmp_pa
         f"definition auth/user {{\n    relation helper: auth/user\n    permission {permission} = helper\n}}\n",
         name="disclosure_contrib",
     )
-    assert check_account_disclosures([iam]) == []
     sources = extension_source_map([iam, contrib])
     runtime = tmp_path / "runtime"
     for relative, text in sources.items():
@@ -427,17 +405,10 @@ def test_fragments_extend_the_disclosures_only_through_their_union_points(tmp_pa
         output.parent.mkdir(parents=True, exist_ok=True)
         output.write_text(text)
     _apply_emitted_schema_paths([iam, contrib], runtime, sources=sources)
-
-    errors = check_account_disclosures([iam, contrib])
-    if not refused:
-        assert errors == []
-    else:
-        [error] = errors
-        assert error.id == "angee.iam.E004"
-        assert f"auth/user#{permission}" in error.msg
-        assert "disclosure_contrib" in error.msg
-        assert "active_account_granted" in error.hint and "nonstaff_account_granted" in error.hint
-        assert "record" not in error.hint
+    [error] = check_account_disclosures([iam, contrib])
+    assert error.id == "angee.iam.E004"
+    assert f"auth/user#{permission}" in error.msg
+    assert "disclosure_contrib" in error.msg
 
 
 def test_the_installed_composition_keeps_the_disclosures_and_iam_registers_their_seal_once() -> None:
@@ -445,37 +416,8 @@ def test_the_installed_composition_keeps_the_disclosures_and_iam_registers_their
     assert sum(candidate is check_account_disclosures for candidate in registry.registered_checks) == 1
 
 
-@pytest.mark.parametrize("disclosure", ["active_account", "nonstaff_account"])
-def test_a_disclosure_reads_the_same_sql_as_its_grants_written_inline(db, disclosure: str) -> None:
-    """A union point is a same-object reference, which compiles inline: the query is no deeper."""
-
-    admin = create_platform_admin(f"inline-{disclosure}", password=None)
-    composed = backend().schema()
-    definition = composed.get_definition("auth/user")
-    assert definition is not None
-    expressions = {permission.name: permission.expression for permission in definition.permissions}
-    derived = expressions[disclosure]
-    assert isinstance(derived, PermBinOp) and derived.left == PermRef(f"{disclosure}_granted")
-    inline = replace(definition, permissions=tuple(
-        replace(permission, expression=replace(derived, left=expressions[f"{disclosure}_granted"]))
-        if permission.name == disclosure else permission
-        for permission in definition.permissions
-    ))
-
-    def sql(schema: Schema) -> str:
-        install_schema(schema)
-        # The statement's template; its parameters also bind the installed schema's own identity.
-        return User.objects.with_actor(admin).with_action(disclosure).scoped().query.sql_with_params()[0]
-
-    written_inline = sql(Schema(
-        definitions=[inline if item.resource_type == "auth/user" else item for item in composed.definitions],
-        caveats=list(composed.caveats), directives=list(composed.directives), headers=dict(composed.headers),
-    ))
-    assert sql(composed) == written_inline
-
-
-def test_account_actions_are_one_enum_of_the_composed_actions_spelled_as_zed_permissions(db):
-    """The permissions builder types the field from the composed set, in offer order; a row lists Zed names."""
+def test_account_actions_are_one_enum_of_composed_verbs_authorized_by_manage(db):
+    """The projection lists contributed business verbs in offer order."""
 
     console = _schema("console")._schema
     field_type = console.type_map["UserType"].fields["account_actions"].type
@@ -486,7 +428,7 @@ def test_account_actions_are_one_enum_of_the_composed_actions_spelled_as_zed_per
     assert list(enum.values)[-1] == "issue_sign_in_link"
     assert "UserAccountAction" not in console.type_map
     admin = create_platform_admin("enum-admin", password=None)
-    User.objects.create_user("enum-person")
+    create_user("enum-person", password=None)
     rows = result_data(execute_schema(_schema("console"), LIST, user=admin))["users"]
     assert {row["username"]: row["account_actions"] for row in rows}["enum-person"] == [
         "set_active", "rename", "issue_password", "set_password",
@@ -504,10 +446,10 @@ def test_no_donor_override_drops_iams_person_and_protection_blockers(db, monkeyp
     admin = create_platform_admin("structural-admin", password=None)
     actor = to_subject_ref(admin)
     targets = {
-        "staff": User.objects.create_user("structural-staff", is_staff=True),
+        "staff": create_user("structural-staff", is_staff=True, password=None),
         "peer admin": create_platform_admin("structural-peer", password=None),
         "own": admin,
-        "service": User.objects.create_user("structural-service", kind="service"),
+        "service": create_user("structural-service", kind="service", password=None),
     }
     refusals = {"staff": PROTECTED_ACCOUNT_MESSAGE, "peer admin": PROTECTED_ACCOUNT_MESSAGE,
                 "own": PROTECTED_ACCOUNT_MESSAGE, "service": "Only person accounts can be managed."}
@@ -532,6 +474,4 @@ def test_the_composed_account_actions_are_unique_and_declared_and_iam_registers_
     [twice] = check_account_actions()
     assert twice.id == "angee.iam.E005" and "offers rename more than once" in twice.msg
     monkeypatch.setattr(User, "account_actions", classmethod(lambda cls: ("rename", "impersonate")))
-    [undeclared] = check_account_actions()
-    assert undeclared.id == "angee.iam.E005"
-    assert "offers impersonate, which the composed auth/user does not declare" in undeclared.msg
+    assert check_account_actions() == []  # Contributed verbs share the closed manage permission.

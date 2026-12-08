@@ -58,7 +58,7 @@ from angee.workflows.managers import StepRunQuerySet
 from angee.workflows.models import RunGraphNode
 from angee.workflows.states import RunOrigin, StepRunStatus, WaitingKind
 from angee.workflows.steps import Step
-from angee.workflows.timeline import RECORD_RUN_LIMIT, TimelineSelection
+from angee.workflows.timeline import RECORD_RUN_LIMIT, TimelineSelection, run_summary, waits_prefetch
 from angee.workflows.triggers import TriggerGrantTarget
 
 strawberry.enum(cast(Any, RunOrigin))
@@ -79,6 +79,9 @@ _RUN_POLICY_VERSION = WorkflowRun.policy_version_prefetch()
 # Load the explicit run queryset before its custom policy relation can load an implicit run.
 _STEP_POLICY_VERSION: list[str | Prefetch] = ["run", WorkflowRun.policy_version_prefetch("run__")]
 _RUN_LABEL = {"_workflow_name": F("version__workflow__name")}
+_REPROCESS_DETAIL_DESCRIPTION = (
+    "Per-record execution-plan projection for detail forms; costs queries for each selected step."
+)
 
 
 _GRAPH_STEP_RUNS = "_graph_step_runs"
@@ -99,6 +102,21 @@ def _run_graphs(info: strawberry.Info) -> Prefetch:
     return WorkflowRun.graphs_prefetch(get_current_user(info))
 
 
+def _map_steps(info: strawberry.Info) -> Prefetch:
+    """Optimize the selected map items under the same reader as their parent list."""
+    rows = require_rebac_queryset(StepRun, actor=get_current_user(info))
+    return Prefetch(
+        "_map_steps",
+        queryset=optimize(rows, info, store=OptimizerStore.with_hints(only=["run_id", "node_key"])),
+        to_attr="_readable_map_steps",
+    )
+
+
+def _run_waits(info: strawberry.Info) -> Prefetch:
+    """Read the listed runs' waiting rows once, with the questions the reader may read."""
+    return waits_prefetch(get_current_user(info))
+
+
 def _run_cancel(info: strawberry.Info) -> Prefetch:
     """Read the listed runs' cancel facts once for the reader."""
     return WorkflowRun.cancel_prefetch(get_current_user(info))
@@ -113,7 +131,7 @@ class WorkflowType(AngeeNode):
     name: auto
     description: auto
     subject_model: auto
-    permissions = permissions_field(("monitor", "write", "start"))
+    permissions = permissions_field(('read', "write", 'comment'))
     draft: JSON | None
     draft_revision: int | None
     layout: JSON | None
@@ -153,6 +171,8 @@ class WorkflowRunType(RecordReferenceNode):
     display_name: str = strawberry_django.field(
         resolver=AngeeNode.display_name, annotate=_RUN_LABEL, only=["created_at", "version_id"],
     )
+    workflow_name: str = strawberry_django.field(annotate=_RUN_LABEL, only=["version_id"])
+    """The run's workflow by name, readable with the run, as its own name carries it."""
     version: WorkflowVersionType | None = actor_scoped_to_one("version")
     parent_step: StepRunType | None = actor_scoped_to_one("parent_step")
     reprocess_of: WorkflowRunType | None = actor_scoped_to_one("reprocess_of")
@@ -178,8 +198,22 @@ class WorkflowRunType(RecordReferenceNode):
     outcome_label: str = strawberry_django.field(
         only=["outcome", "version_id"], prefetch_related=[_RUN_POLICY_VERSION],
     )
+    outcome_reads_as: str = strawberry_django.field(
+        only=["outcome", "version_id"], prefetch_related=[_RUN_POLICY_VERSION],
+    )
+    """How a reader takes the run's result: ``success``, ``neutral`` or ``attention``, as the workflow declares it."""
     error: str | None
     failure_reason: str | None = strawberry_django.field(only=["outcome", "error", "output"])
+
+    @strawberry_django.field(
+        only=["status", "outcome", "error", "output", "version_id"],
+        prefetch_related=[_RUN_POLICY_VERSION, _run_waits],
+    )
+    def summary(self) -> str:
+        """Where the run stands in one line of words: its outcome, or what it waits on and how far it is."""
+        return run_summary(self)
+
+    permissions = permissions_field(("write",))
     hold: str | None = strawberry_django.field(annotate={"_hold": WorkflowRun.hold_expression()})
     request_key: auto
     created_at: auto
@@ -243,7 +277,13 @@ class StepNoteType:
 class StepRunType(AngeeNode):
     """A node's retained execution and wait state; transitions use actions."""
 
-    display_name: str = strawberry_django.field(resolver=AngeeNode.display_name, only=["node_key", "map_index"])
+    display_name: str = strawberry_django.field(
+        resolver=AngeeNode.display_name,
+        only=["node_key", "map_index", "input", "run_id"], prefetch_related=_STEP_POLICY_VERSION,
+    )
+    label: str = strawberry_django.field(
+        only=["node_key", "map_index", "input", "run_id"], prefetch_related=_STEP_POLICY_VERSION,
+    )
     run: WorkflowRunType | None = actor_scoped_to_one("run")
     child_runs: list[WorkflowRunType] = actor_scoped_to_many("child_runs")
     awaited_run: WorkflowRunType | None = actor_scoped_to_one("awaited_run")
@@ -291,10 +331,10 @@ class StepRunType(AngeeNode):
         """Expose the note's small contract rather than untyped JSON."""
         return [StepNoteType(**note) for note in cast(Any, self).notes]
 
-    @strawberry_django.field(only=["node_key", "run_id"], prefetch_related=_STEP_POLICY_VERSION)
+    @strawberry_django.field(only=["node_key", "run_id"], prefetch_related=_map_steps)
     def map_steps(self, info: strawberry.Info) -> list[StepRunType]:
         """Map item execution stays beneath its authored parent in the timeline."""
-        return cast(Any, self).map_steps_for(get_current_user(info))
+        return prefetched(cast(Any, self), "_readable_map_steps", partial(_map_steps, info))
 
     @strawberry_django.field(
         only=["status", "waiting_kind", "node_key", "run_id"], prefetch_related=_STEP_POLICY_VERSION,
@@ -303,19 +343,28 @@ class StepRunType(AngeeNode):
         """Project the same model rule checked by the retry action."""
         return bool(cast(Any, self).can_retry(get_current_user(info)))
 
-    @strawberry_django.field(only=["status", "node_key", "run_id"], prefetch_related=_STEP_POLICY_VERSION)
+    @strawberry_django.field(
+        only=["status", "node_key", "run_id"], prefetch_related=_STEP_POLICY_VERSION,
+        description=_REPROCESS_DETAIL_DESCRIPTION,
+    )
     def can_reprocess_from(self, info: strawberry.Info) -> bool:
-        """Project the same model rule checked by the reprocess-from-step action."""
+        """Per-record action check for a detail form; queries execution policy for each step."""
         return bool(cast(Any, self).can_reprocess_from(get_current_user(info)))
 
-    @strawberry_django.field(only=["status", "node_key", "run_id"], prefetch_related=_STEP_POLICY_VERSION)
+    @strawberry_django.field(
+        only=["status", "node_key", "run_id"], prefetch_related=_STEP_POLICY_VERSION,
+        description=_REPROCESS_DETAIL_DESCRIPTION,
+    )
     def reprocess_reruns(self) -> list[str]:
-        """Name the steps a reprocess from this step runs again, for the confirmation."""
+        """Per-record execution-plan preview for a detail confirmation; queries each step's run."""
         return list(cast(Any, self).reprocess_reruns)
 
-    @strawberry_django.field(only=["status", "node_key", "run_id"], prefetch_related=_STEP_POLICY_VERSION)
+    @strawberry_django.field(
+        only=["status", "node_key", "run_id"], prefetch_related=_STEP_POLICY_VERSION,
+        description=_REPROCESS_DETAIL_DESCRIPTION,
+    )
     def reprocess_requires_duplicate_acknowledgement(self) -> bool:
-        """Project whether reprocessing from this step must accept a possible duplicate effect."""
+        """Per-record duplicate-effect check for a detail confirmation; queries each step's run."""
         return bool(cast(Any, self).reprocess_requires_duplicate_acknowledgement)
 
     @strawberry_django.field(
@@ -567,14 +616,15 @@ class TriggerEventType(RecordReferenceNode):
 _WORKFLOW_RESOURCE = hasura_model_resource(
     WorkflowType,
     model=Workflow,
-    filterable=["id", "key", "subject_model", "can_start", "is_published"],
+    filterable=["id", "name", "key", "subject_model", "can_start", "is_published"],
+    record_search_fields=("name", "key"),
     sortable=["key", "name", "created_at"],
     aggregatable=["id"],
     insert=False,
     update=False,
     delete=False,
     filter_expressions={
-        "can_start": partial(permission_expression, name="start"),
+        "can_start": partial(permission_expression, name="comment"),
         "is_published": IsNull(F("published_id"), False),
     },
 )
@@ -593,6 +643,7 @@ _RUN_RESOURCE = hasura_model_resource(
     model=WorkflowRun,
     filterable=[
         "id",
+        "version__workflow__name",
         "version",
         "version__workflow",
         "version__workflow__key",
@@ -609,6 +660,7 @@ _RUN_RESOURCE = hasura_model_resource(
         "hold",
         "is_incident",
     ],
+    record_search_fields=("version__workflow__name", "version__workflow__key"),
     filter_expressions={"hold": WorkflowRun.hold_expression(), "is_incident": WorkflowRun.incident_expression()},
     record_ref_filters=("subject_model", "subject_id"),
     record_ref_requires_read=True,
@@ -634,6 +686,7 @@ _STEP_RESOURCE = hasura_model_resource(
         "hold",
         "outcome",
     ],
+    record_search_fields=("node_key",),
     sortable=["rank", "created_at", "node_key", "map_index", "deadline_at", "wake_at"],
     aggregatable=["id"],
     groupable=["status", "waiting_kind"],
@@ -656,6 +709,7 @@ _RECORD_RESOURCE = hasura_model_resource(
     StepRecordType,
     model=StepRecord,
     filterable=["id", "run", "step_run", "operation", "label"],
+    record_search_fields=("label",),
     record_ref_filters=("record_model", "record_id"),
     record_ref_requires_read=True,
     sortable=["created_at", "label"],
@@ -704,6 +758,7 @@ _TRIGGER_RESOURCE = hasura_model_resource(
         "enabled",
         *declared_hasura_resource_fields(Trigger, "hasura_filterable_fields"),
     ],
+    record_search_fields=("model_label",),
     sortable=["created_at", "updated_at"],
     aggregatable=["id"],
     insertable=_TRIGGER_INSERT,
@@ -750,7 +805,7 @@ class WorkflowActionMutation:
         input: JSON, request_key: str,
     ) -> ActionResult:
         """Admit or replay a manual run through the start and record read scopes."""
-        workflow = authorized_permission_target(info, Workflow, workflow_id, "start")
+        workflow = authorized_permission_target(info, Workflow, workflow_id, 'comment')
         record = authorized_permission_target(info, apps.get_model(subject.model), subject.id, "read")
         run = WorkflowRun.objects.start(
             workflow, actor=get_current_user(info), subject=record, input=input, request_key=request_key,
@@ -892,7 +947,7 @@ class WorkflowStudioQuery:
     @strawberry.field
     def workflow_step_choices(self, info: strawberry.Info, id: PublicID) -> list[WorkflowStepChoice]:
         """Offer registered steps, including internal metadata for retained nodes."""
-        authorized_permission_target(info, Workflow, id, "monitor")
+        authorized_permission_target(info, Workflow, id, 'read')
         return [WorkflowStepChoice.from_step(step) for step in resolve_all_impl_classes(Step)]
 
     @strawberry.field
@@ -903,7 +958,7 @@ class WorkflowStudioQuery:
         configurations: list[WorkflowStepConfiguration],
     ) -> list[WorkflowConfiguredOutcomes]:
         """Project each unfinished node through actor-scoped resolution and its owner."""
-        authorized_permission_target(info, Workflow, id, "monitor")
+        authorized_permission_target(info, Workflow, id, 'read')
         return [
             WorkflowConfiguredOutcomes(
                 node=node,
@@ -1048,9 +1103,13 @@ class RecordTimelineQuery:
     @strawberry_django.field
     def record_timeline(
         self, info: strawberry.Info, records: list[TimelineRecordInput], include_runs: bool = True,
-        run_limit: int = RECORD_RUN_LIMIT,
+        run_limit: int = RECORD_RUN_LIMIT, run: str | None = None,
     ) -> RecordTimelineSelectionType:
-        """One read for a record or selection, through the record and run owners."""
+        """One read for a record or selection, through the record and run owners.
+
+        ``run`` names one run to list with the first record whatever its age: the one a
+        reader opened, which may be older than the newest ``run_limit``.
+        """
         if len(records) > 100:
             raise ValidationError("A timeline selection accepts at most 100 records.")
         actor = get_current_user(info)
@@ -1059,7 +1118,10 @@ class RecordTimelineQuery:
             model = apps.get_model(reference.model)
             record = require_instance_for_id(model, str(reference.id), queryset=model.objects.with_actor(actor))
             concerned.append(record)
-        selection = TimelineSelection(concerned, actor, run_limit=run_limit)
+        named = require_instance_for_id(
+            WorkflowRun, run, queryset=WorkflowRun.objects.with_actor(actor),
+        ) if run else None
+        selection = TimelineSelection(concerned, actor, run_limit=run_limit, run=named)
         runs = list(selection.runs) if include_runs else []
         selection_runs = _TimelineRuns(tuple(run.pk for run in runs))
         result = []

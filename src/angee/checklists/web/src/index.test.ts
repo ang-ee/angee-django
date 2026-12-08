@@ -11,7 +11,7 @@ describe("angee.checklists addon manifest", () => {
 
   test("reads a row's checklist only when its whole shape is present", () => {
     const checklist = {
-      status: "risk", detail: "Signature smudged.", complete: false, stale: false, recorded_at: null,
+      status: "risk", detail: "Signature smudged.", complete: false, stale: false, closed: false, recorded_at: null,
       groups: [{ key: "identity", label: "Identity", status: "risk", detail: "Signature smudged.", item_keys: ["owner"] }],
       items: [{ key: "owner", label: "Owner known", category: "identity", blocking: true, status: "risk",
         detail: "Signature smudged.", stale: false, recorded_at: null, evidence: [{ model: "inspections.Report", id: "rpt_1" }] }],

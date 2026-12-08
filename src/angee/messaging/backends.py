@@ -286,7 +286,7 @@ class ParsedMessage:
         }
         if self.in_reply_to:
             # Present only when set: non-reply hashes stay stable across the reply-pointer
-            # rollout, so a full re-import rewrites exactly the rows that gain a parent.
+            # rollout, so a full re-import rewrites exactly the rows that gain a reply_to.
             payload["in_reply_to"] = self.in_reply_to
         # Existing source hashes include native JSON's spaces; preserve that persisted spelling.
         canonical = json.dumps(payload, sort_keys=True, ensure_ascii=False, default=str)

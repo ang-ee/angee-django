@@ -1,0 +1,363 @@
+"""Run-locked workflow execution and recovery across queryset transition owners."""
+
+from __future__ import annotations
+
+import logging
+import time
+import traceback
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, nullcontext
+from dataclasses import replace
+from datetime import datetime, timedelta
+from typing import Any
+
+from django.apps import apps
+from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import OperationalError, connection, transaction
+from django.utils import timezone
+from rebac import SubjectRef, actor_context, generic_target, system_context
+from rebac.actors import is_sudo
+
+from angee.base.exceptions import exception_text
+from angee.base.permissions import ensure_evaluator_scope
+from angee.base.signals import publish_change
+from angee.provenance.context import changeset
+from angee.workflows.context import StepContext
+from angee.workflows.scheduling import ExecutionLimits, get_scheduler
+from angee.workflows.states import RecordOperation, StepRunStatus
+from angee.workflows.steps import AttemptRecord, Fail, Retryable, StepMode, Superseded
+from angee.workflows.transactions import (
+    RETRYABLE_REASONS,
+    RETRYABLE_SQLSTATES,
+    database_timeout,
+    isolate_failure,
+    sqlstate,
+)
+
+logger = logging.getLogger(__name__)
+TICK_CANDIDATE_LIMIT = 1000
+"""Each tick action examines at most 1,000 candidates, including busy runs.
+
+One wide map of 1,000 waiting items fits in a sweep. A locked early candidate
+cannot hide later items within this bound; each is independently rechecked.
+"""
+
+
+class WorkflowExecutor:
+    """Compose run locks, actor-scoped bodies and conditional row transitions."""
+
+    @property
+    def run_model(self) -> Any:
+        return apps.get_model("workflows", "WorkflowRun")
+
+    @property
+    def step_model(self) -> Any:
+        return apps.get_model("workflows", "StepRun")
+
+    def advance(
+        self,
+        run: Any,
+        step_run: Any = None,
+        settlement: AttemptRecord | None = None,
+        *,
+        records: list[Any] | None = None,
+        notes: list[dict[str, str]] | None = None,
+        limits: ExecutionLimits | None = None,
+    ) -> None:
+        """Advance a locked run, classifying a failure for the run to record durably.
+
+        The caller holds the run lock. A lost fence, a retryable database error, or
+        a database error settling an IO attempt escapes to roll back the caller's
+        transaction; every other failure becomes the run's, its body writes kept.
+        """
+        if limits is None:
+            limits = get_scheduler().execution_limits()
+        try:
+            run.advance(step_run, settlement, records=records, notes=notes)
+        except Superseded:
+            raise
+        except Exception as failure:
+            if isinstance(failure, OperationalError) and (
+                sqlstate(failure) in RETRYABLE_SQLSTATES
+                or step_run is not None and step_run.step.mode == StepMode.IO
+            ):
+                raise
+            logger.exception("Workflow run %s failed during advancement.", run.pk)
+            # An advancement failure fails the run; it never schedules a step retry.
+            run.fail_advance(step_run, settlement, replace(self._failure(failure, limits), retryable=False))
+
+    def execute(self, step_run_id: int, *, limits: ExecutionLimits | None = None) -> bool:
+        """Execute a ready identifier, handing a busy run its delivery back once."""
+        scheduler = None
+        if limits is None:
+            scheduler = get_scheduler()
+            limits = scheduler.execution_limits()
+        executed = self._execute(step_run_id, limits)
+        if executed is None:
+            (scheduler or get_scheduler()).return_delivery(step_run_id)
+            executed = self._execute(step_run_id, limits)
+        return bool(executed)
+
+    def _execute(self, step_run_id: int, limits: ExecutionLimits) -> bool | None:
+        """Claim once; return None when the run is held by another transaction."""
+        run_id = self.step_model.system_queryset().filter(
+            pk=step_run_id, status=StepRunStatus.READY,
+        ).values_list("run_id", flat=True).first()
+        if run_id is None:
+            return False
+        try:
+            with self.run_model.objects.select_related("version", "run_as").lock_run(run_id, skip_locked=True) as run:
+                if run is None:
+                    return None
+                if run.is_terminal:
+                    return False
+                step_run = None
+                ctx = None
+                try:
+                    with system_context(reason="workflows.claim"):
+                        step_run = self.step_model.objects.filter(pk=step_run_id).lock_if_supported(no_key=True).get()
+                        step_run.run = run
+                        attempt = self.step_model.objects.claim(step_run, limits=limits)
+                        if attempt is None:
+                            return False
+                        step = step_run.step
+                        actor = run.run_as
+                        node = run.version.definition.node(step_run.node_key)
+                    ctx = StepContext(
+                        run=run, step_run=step_run, step=step, attempt=attempt, actor=actor,
+                        input=step.parse_input(step_run.input), config=step.parse_config(node.config),
+                        now=attempt.started_at, runner=self, _io_deadline_cap=attempt.started_at + limits.io_budget,
+                    )
+                    if step.mode == StepMode.DATABASE:
+                        settlement = self._run_body(ctx, limits)
+                    else:
+                        # The run lock owns this claim transaction. Leave it before
+                        # any IO body executes.
+                        settlement = None
+                except Superseded:
+                    raise
+                except Exception as failure:
+                    if step_run is None:
+                        raise
+                    settlement = self._failure(failure, limits)
+                if settlement is None:
+                    with isolate_failure("run change publication"):
+                        publish_change(run, action="update", update_fields=None)
+                if settlement is not None:
+                    self.advance(
+                        run, step_run, settlement, records=ctx.pending_records if ctx is not None else None,
+                        notes=ctx.pending_notes if ctx is not None else None, limits=limits,
+                    )
+            if settlement is None:
+                assert ctx is not None
+                if connection.in_atomic_block:
+                    raise RuntimeError("An IO step cannot execute inside an enclosing transaction.")
+                return self._settle_io(ctx, self._run_body(ctx, limits), limits)
+            return True
+        except Superseded:
+            return False
+
+    @staticmethod
+    def _failure(failure: Exception, limits: ExecutionLimits) -> AttemptRecord:
+        """Classify a handled failure for its attempt.
+
+        The step keeps the resolved message; the attempt's diagnostic error names
+        each exception type along its cause chain, and its stacktrace keeps the trace.
+        """
+        retry_reason = failure.reader_reason if isinstance(failure, Retryable) else ""
+        database_reason = (
+            RETRYABLE_REASONS.get(sqlstate(failure) or "") if isinstance(failure, OperationalError) else None
+        )
+        return AttemptRecord.failure(
+            retry_reason or database_reason or exception_text(failure),
+            diagnostic_error=exception_text(failure, diagnostic=True),
+            timed_out=database_reason is None and isinstance(failure, limits.timeout_errors), retry_reason=retry_reason,
+            retryable=database_reason is not None or isinstance(failure, Retryable),
+            stacktrace=traceback.format_exc(),
+        )
+
+    def _run_body(self, ctx: StepContext, limits: ExecutionLimits) -> AttemptRecord:
+        """Validate once with the body, rolling back DATABASE writes on failure.
+
+        A body is one unit of work: its permission reads share one evaluator scope,
+        as a request's do. A scope the caller already holds is kept.
+        """
+        database = ctx.step.mode == StepMode.DATABASE
+        try:
+            with (
+                database_timeout(ctx.step.timeout) if database else nullcontext()
+            ), (
+                database_timeout(ctx.step.lock_timeout, setting="lock_timeout")
+                if database and ctx.step.lock_timeout is not None else nullcontext()
+            ), (
+                transaction.atomic() if database else nullcontext()
+            ), actor_context(ctx.actor), ensure_evaluator_scope(), changeset(
+                fresh=True, activity="run", origin=ctx.run,
+            ) as failed:
+                if is_sudo():
+                    raise RuntimeError("The step body must run under its actor, outside system_context.")
+                settlement = ctx.step.check(ctx.step().run(ctx), config=ctx.config)
+                settlement = settlement.admit(ctx)
+                if isinstance(settlement, Fail):
+                    failed()
+                    if database:
+                        transaction.set_rollback(True)
+                return AttemptRecord.from_settlement(settlement)
+        except Superseded:
+            raise
+        except Exception as failure:
+            return self._failure(failure, limits)
+
+    def _settle_io(self, ctx: StepContext, settlement: AttemptRecord, limits: ExecutionLimits) -> bool:
+        """Retry a fenced result transaction until its claim's current deadline."""
+        while timezone.now() < ctx.step_run.deadline_at:
+            try:
+                with self._fenced(ctx.step_run) as current:
+                    self.advance(
+                        current.run, current, settlement, records=ctx.pending_records,
+                        notes=ctx.pending_notes, limits=limits,
+                    )
+                    return True
+            except Superseded:
+                break
+            except OperationalError:
+                time.sleep(min(0.05, max(0, (ctx.step_run.deadline_at - timezone.now()).total_seconds())))
+            except limits.timeout_errors as failure:
+                settlement = self._failure(failure, limits)
+        logger.warning("Workflow step %s attempt %s lost its IO settlement fence.", ctx.step_run.pk, ctx.attempt.number)
+        return False
+
+    @contextmanager
+    def _fenced(self, step_run: Any) -> Iterator[Any]:
+        """Wait for run then step locks within the live claim's remaining time."""
+        remaining = step_run.deadline_at - timezone.now()
+        if remaining <= timedelta():
+            raise Superseded
+        with self.run_model.objects.lock_run(step_run.run_id, timeout=remaining) as run:
+            with system_context(reason="workflows.attempt"), (
+                database_timeout(step_run.deadline_at - timezone.now())
+            ), transaction.atomic():
+                current = self.step_model.objects.fenced(step_run).lock_if_supported(no_key=True).first()
+                if run is None or current is None:
+                    raise Superseded
+                current.run = run
+                yield current
+
+    def begin_effect(self, step_run: Any) -> None:
+        """Mark the first possible effect under the same row lock used by the reaper."""
+        with self._fenced(step_run) as current:
+            current.attempts.filter(number=step_run.attempt).mark_effect_started()
+
+    def heartbeat(self, step_run: Any, *, until: datetime | None = None) -> None:
+        """Extend a live claim from database time, retaining the context's deadline."""
+        with self._fenced(step_run) as current:
+            if until is None:
+                attempt = current.attempts.get(number=step_run.attempt)
+                until = attempt.started_at + get_scheduler().execution_limits().io_budget
+            if self.step_model.objects.fenced(step_run).extend_deadline(
+                step_run.step.timeout, until=until,
+            ) != 1:
+                raise Superseded
+            step_run.refresh_from_db(fields=["deadline_at"])
+
+    def raise_if_canceled(self, step_run: Any) -> None:
+        """Cooperatively stop an attempt after cancellation or supersession."""
+        with self._fenced(step_run):
+            pass
+
+    def record(self, step_run: Any, record: Any, *, label: str, operation: str, actor: Any) -> Any:
+        """Stage an actor-readable canonical reference while the attempt is live."""
+        readable = type(record).objects.with_actor(actor)
+        if not readable.filter(pk=record.pk).exists():
+            raise PermissionDenied("Read access to the step record is required.")
+        target = generic_target(record)
+        if operation not in RecordOperation.values:
+            raise ValidationError("Unknown step record operation.")
+        with self._fenced(step_run) as current:
+            return current.records.model(
+                run=current.run, step_run=current, content_type=target.content_type,
+                object_id=target.object_id, label=label, operation=operation,
+            )
+
+    def tick(self) -> dict[str, int]:
+        """Retain the historical tick result and delegate delivery to the scheduler."""
+        redispatched = self.redispatch()
+        return self.recover() | {"redispatched": redispatched}
+
+    def recover(self) -> dict[str, int]:
+        """Recover durable workflow lifecycle work independently of task registration.
+
+        Schedules record their due occurrences before the trigger ledger drains, so
+        a due occurrence is admitted in the same tick. Occurrence rows past retention
+        are pruned after the runs that cited them.
+        """
+        triggers = apps.get_model("workflows", "Trigger").objects
+        return {"woken": self.wake(), "reaped": self.reap(),
+                "decisions": self.wake_decisions(), "runs": self.wake_runs(), "records": self.wake_records(),
+                "scheduled": triggers.record_occurrences(), "drained": triggers.drain(),
+                "pruned": self.run_model.objects.prune(),
+                "pruned_occurrences": apps.get_model("workflows", "TriggerEvent").objects.prune()}
+
+    def wake_runs(self, run_id: Any = None) -> int:
+        """After-commit delivery and tick recovery share the existing wake transition."""
+        candidates = self.step_model.objects.terminal_runs()
+        if run_id is not None:
+            candidates = candidates.filter(awaited_run_id=run_id)
+        return self._each_candidate(candidates, self.step_model.wake)
+
+    def wake_decisions(self, decision_id: Any = None) -> int:
+        """Worker delivery and the tick sweep share the run-lock owner."""
+        candidates = self.step_model.objects.answered_decisions(decision_id=decision_id)
+        return self._each_candidate(candidates, self.step_model.wake)
+
+    def cancel(self, run_id: int, *, actor: SubjectRef | None) -> None:
+        """Deliver an admitted user request or trusted lifecycle cancellation."""
+        scope = system_context(reason="workflows.cancel") if actor is None else nullcontext()
+        with scope:
+            run = self.run_model.system_queryset().filter(pk=run_id).first()
+            if run is not None:
+                self.run_model.objects.cancel(run, actor=actor, timeout=None)
+
+    def wake_records(self, *, content_type_id: int | None = None, object_id: Any = None) -> int:
+        """Share after-commit delivery and pending-watch tick recovery with every wake kind."""
+        candidates = self.step_model.objects.changed_records(content_type_id=content_type_id, object_id=object_id)
+        return self._each_candidate(candidates, self.step_model.wake)
+
+    def _each_candidate(self, candidates: Any, transition: Callable[[Any], bool]) -> int:
+        """Hold each bounded candidate's run, then lock its row and apply the row's transition.
+
+        The run is advanced when the transition reports that it changed the plan.
+        """
+        count = 0
+        with system_context(reason="workflows.tick"):
+            candidates = candidates.in_active_runs()
+            for pk, run_id in list(candidates.order_by("pk").values_list("pk", "run_id")[:TICK_CANDIDATE_LIMIT]):
+                try:
+                    with isolate_failure(f"tick candidate {pk}"):
+                        with self.run_model.objects.lock_run(run_id, skip_locked=True) as run:
+                            if run is None or run.is_terminal:
+                                continue
+                            step_run = candidates.filter(pk=pk).lock_if_supported(of=("self",), no_key=True).first()
+                            if step_run is not None:
+                                step_run.run = run
+                                if transition(step_run):
+                                    self.advance(run)
+                                count += 1
+                except Superseded:
+                    continue
+        return count
+
+    def wake(self) -> int:
+        """Make each still-due candidate ready after locking its run, then its row."""
+        return self._each_candidate(self.step_model.objects.due(), self.step_model.wake)
+
+    def redispatch(self) -> int:
+        """Retain historical direct recovery calls through the selected scheduler."""
+        return get_scheduler().redispatch()
+
+    def reap(self) -> int:
+        """Recover expired committed claims while holding the effect marker's lock."""
+        return self._each_candidate(self.step_model.objects.expired(), self.step_model.reap)
+
+
+executor = WorkflowExecutor()

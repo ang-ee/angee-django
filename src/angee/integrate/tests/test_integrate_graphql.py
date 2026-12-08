@@ -137,7 +137,7 @@ def test_integration_branding_does_not_grant_vendor_read(
 
     integration = make_integration("public-branding", display_name=operator_name)
     owner = integration.owner
-    with system_context(reason="test public vendor branding"):
+    with system_context(reason="fixtures.load"):
         Vendor.objects.filter(pk=integration.vendor_id).update(display_name=vendor_name)
     with actor_context(owner):
         assert not Vendor.objects.filter(pk=integration.vendor_id).exists()
@@ -181,7 +181,7 @@ def test_sync_identity_labels_are_batched_for_narrow_selections(db: None) -> Non
             record_links { display_name }
         }
     """
-    with system_context(reason="test sync identity labels"):
+    with system_context(reason="fixtures.load"):
         stream = current_stream(bridge, "contacts", "book", kind=StreamKind.RECORD_REPLICA)
         RecordLink.objects.observe(stream, "person:1")
     with CaptureQueriesContext(connection) as one:
@@ -190,7 +190,7 @@ def test_sync_identity_labels_are_batched_for_narrow_selections(db: None) -> Non
         "sync_streams": [{"display_name": "contacts (book)"}],
         "record_links": [{"display_name": "person:1"}],
     }
-    with system_context(reason="test additional sync labels"):
+    with system_context(reason="fixtures.load"):
         for index in range(4):
             extra = current_stream(bridge, f"contacts-{index}", kind=StreamKind.RECORD_REPLICA)
             RecordLink.objects.observe(extra, f"person:{index + 2}")
@@ -211,7 +211,7 @@ def test_sync_stream_filter_and_batched_integration_projection(db: None) -> None
     admin = _platform_admin("stream-relation-admin")
     bridge = make_integration("stream-relation", model=Channel)
     other = make_integration("stream-relation-other", model=Channel)
-    with system_context(reason="test stream relation projection"):
+    with system_context(reason="fixtures.load"):
         current_stream(bridge, "messages", "first")
         current_stream(other, "messages", "hidden")
     schema = _schema()
@@ -228,7 +228,7 @@ def test_sync_stream_filter_and_batched_integration_projection(db: None) -> None
     assert [row["partition"] for row in first] == ["first"]
     assert first[0]["integration"]["id"] == _public_id(bridge)
 
-    with system_context(reason="test additional stream partitions"):
+    with system_context(reason="fixtures.load"):
         for index in range(4):
             current_stream(bridge, "messages", f"partition-{index}")
     with CaptureQueriesContext(connection) as many:
@@ -256,7 +256,7 @@ def test_sync_data_views_filter_by_bridge_and_scope_all_read_roots(
     del db
     bridge = make_integration("stream-data-owner", model=Channel)
     other = make_integration("stream-data-other", model=Channel)
-    with system_context(reason="test sync data-view graph"):
+    with system_context(reason="fixtures.load"):
         owner, outsider = bridge.owner, other.owner
         for item in (bridge, other):
             stream = current_stream(item, "contacts", kind=StreamKind.RECORD_REPLICA)
@@ -304,7 +304,7 @@ def test_sync_counts_are_native_annotations_without_row_growth_queries(db: None)
 
     del db
     bridge = make_integration("stream-counts", model=Channel)
-    with system_context(reason="test stream count fixtures"):
+    with system_context(reason="fixtures.load"):
         owner = bridge.owner
         stream = current_stream(bridge, "contacts", "one", kind=StreamKind.RECORD_REPLICA)
         for index in range(3):
@@ -328,7 +328,7 @@ def test_sync_counts_are_native_annotations_without_row_growth_queries(db: None)
     with CaptureQueriesContext(connection) as one:
         initial = _data(execute_schema(schema, query, variables, user=owner))["sync_streams"]
     assert initial == [{"open_failure_count": 2, "link_count": 3}]
-    with system_context(reason="test extra zero-count streams"):
+    with system_context(reason="fixtures.load"):
         for index in range(5):
             current_stream(bridge, "contacts", f"zero-{index}", kind=StreamKind.RECORD_REPLICA)
     with TestCase().assertNumQueries(len(one)):
@@ -343,7 +343,7 @@ def test_integration_stream_count_is_inherited_by_bridge_projection(db: None) ->
     admin = _platform_admin("stream-tab-count-admin")
     bridge = make_integration("stream-tab-count", model=VcsBridge)
     empty = make_integration("stream-tab-empty", model=VcsBridge)
-    with system_context(reason="test inherited stream count"):
+    with system_context(reason="fixtures.load"):
         current_stream(bridge, "repository", "one")
         current_stream(bridge, "repository", "two")
     rows = _data(
@@ -359,7 +359,7 @@ def test_record_link_target_uses_shared_public_reference(db: None) -> None:
 
     del db
     bridge = make_integration("link-target", model=Channel)
-    with system_context(reason="test record link target"):
+    with system_context(reason="fixtures.load"):
         owner = bridge.owner
         stream = current_stream(bridge, "contacts", kind=StreamKind.RECORD_REPLICA)
         link = RecordLink.objects.observe(stream, "bound", target=stream)
@@ -377,7 +377,7 @@ def test_record_sources_filter_by_readable_target_and_project_connector_url(db: 
     del db
     bridge = make_integration("record-sources", model=Channel)
     outsider_bridge = make_integration("record-sources-outsider", model=Channel)
-    with system_context(reason="test record sources"):
+    with system_context(reason="fixtures.load"):
         stream = current_stream(bridge, "messages", kind=StreamKind.RECORD_REPLICA)
         link = RecordLink.objects.observe(stream, "message:1", target=stream)
     query = """
@@ -404,7 +404,7 @@ def test_record_sources_count_aggregates_the_rows_readable_target_filter(db: Non
     del db
     bridge = make_integration("record-sources-count", model=Channel)
     outsider_bridge = make_integration("record-sources-count-outsider", model=Channel)
-    with system_context(reason="test record sources count"):
+    with system_context(reason="fixtures.load"):
         stream = current_stream(bridge, "messages", kind=StreamKind.RECORD_REPLICA)
         other = current_stream(bridge, "threads", kind=StreamKind.RECORD_REPLICA)
         for key in ("message:1", "message:2"):
@@ -446,7 +446,7 @@ def test_sync_actions_dispatch_managers_and_refuse_non_admins(
     bridge = make_integration("sync-action", model=Channel)
     admin = _platform_admin("sync-action-admin")
     outsider = User.objects.create_user(username="sync-action-outsider")
-    with system_context(reason="test sync action fixtures"):
+    with system_context(reason="fixtures.load"):
         owner = bridge.owner
         stream = current_stream(bridge, "contacts", kind=StreamKind.RECORD_REPLICA)
         failure = stream.record_failure(kind=SyncFailureKind.SEMANTIC, code="invalid")
@@ -477,7 +477,7 @@ def test_sync_actions_dispatch_managers_and_refuse_non_admins(
     before = timezone.now()
     assert _data(execute_schema(schema, query, arguments, user=admin))[mutation]["ok"]
     assert calls == [target.pk]
-    with system_context(reason="test sync action outcome"):
+    with system_context(reason="fixtures.load"):
         if model is SyncStream:
             target.refresh_from_db()
         else:
@@ -573,7 +573,8 @@ def test_concrete_target_fails_closed_for_unexposed_and_ambiguous_children(
     admin = _platform_admin("integration-target-closed-admin")
     hidden = make_integration("target-hidden", model=InferenceProvider, backend_class="manual")
     sibling_parent = make_integration("target-sibling", model=InferenceProvider, backend_class="manual")
-    VcsBridge(integration_ptr_id=sibling_parent.pk, backend_class="local").save_base(raw=True, force_insert=True)
+    with system_context(reason="fixtures.load"):
+        VcsBridge(integration_ptr_id=sibling_parent.pk, backend_class="local").save_base(raw=True, force_insert=True)
     rows = _data(
         execute_schema(
             _schema(),
@@ -682,6 +683,7 @@ def test_console_resource_metadata_declares_integration_surface() -> None:
     assert "integrations_delete" not in mutation_fields
     assert {name for name, field in metadata.query.fields.items() if field.filter} == {
         "has_open_decisions",
+        "waits_on_me",
         "display_name",
         "runtime_status",
         "lifecycle",
@@ -913,7 +915,7 @@ def test_vcs_bridge_child_creation_creates_parent_identity(db: None) -> None:
     """Creating an MTI child creates the Integration parent identity row."""
 
     user = User.objects.create_user(username="impl-factory-owner", email="impl-factory@example.com")
-    with system_context(reason="test.integrate.vcs_child.seed"):
+    with system_context(reason="fixtures.load"):
         oauth_client = OAuthClient.objects.create(
             slug="vcs-child",
             display_name="VCS Child",
@@ -982,7 +984,7 @@ def test_integration_concrete_type_records_child_model(db: None) -> None:
 
     bridge = make_integration("kind-backfill", backend_class="stub", model=VcsBridge)
 
-    with system_context(reason="test.integrate.concrete_type"):
+    with system_context(reason="fixtures.load"):
         parent = Integration.objects.get(pk=bridge.pk)
         assert parent.concrete_type.model_class() is VcsBridge
         parent.display_name = "Renamed"
@@ -1032,7 +1034,7 @@ def test_attach_integration_credential_targets_owned_concrete_child(
 
     bridge = make_integration("credential-target", backend_class="stub", model=VcsBridge)
     other = User.objects.create_user(username="credential-target-other", email="other@example.com")
-    with system_context(reason="test.integrate.credential_target.seed"):
+    with system_context(reason="fixtures.load"):
         replacement = Credential.objects.create_local_credential(
             bridge.owner,
             kind=CredentialKind.STATIC_TOKEN,
@@ -1060,7 +1062,7 @@ def test_attach_integration_credential_targets_owned_concrete_child(
         "lifecycle": "CONNECTED",
         "credential": {"display_name": "replacement-token"},
     }
-    with system_context(reason="test.integrate.credential_target.verify"):
+    with system_context(reason="fixtures.load"):
         assert VcsBridge.objects.get(pk=bridge.pk).credential_id == replacement.pk
 
 
@@ -1079,7 +1081,7 @@ def test_connect_integration_reuses_live_oauth_for_explicit_concrete_child(
         backend_class="stub",
         model=VcsBridge,
     )
-    with system_context(reason="test.integrate.oauth_concrete_target.disconnect"):
+    with system_context(reason="fixtures.load"):
         account = ExternalAccount.objects.link(bridge.credential.oauth_client, "concrete-account", owner=bridge.owner)
         credential = Credential.objects.upsert_for_user(
             bridge.owner, bridge.credential.oauth_client, CredentialKind.OAUTH, {"access_token": "token"},
@@ -1107,7 +1109,7 @@ def test_connect_integration_reuses_live_oauth_for_explicit_concrete_child(
         },
         "error_code": None,
     }
-    with system_context(reason="test.integrate.oauth_concrete_target.verify"):
+    with system_context(reason="fixtures.load"):
         persisted = VcsBridge.objects.get(pk=bridge.pk)
         assert persisted.credential_id == credential.pk
 
@@ -1120,7 +1122,7 @@ def test_connection_admissions_project_ownership_without_loading_credentials(db:
         model=VcsBridge,
     )
     admin = _platform_admin("connect-admissions-admin")
-    with system_context(reason="test.integrate.connect_admissions"):
+    with system_context(reason="fixtures.load"):
         VcsBridge.objects.filter(pk=bridge.pk).update(credential=None, lifecycle="disconnected")
     query = """
         query Admission($id: String!) {
@@ -1138,10 +1140,10 @@ def test_connection_admissions_project_ownership_without_loading_credentials(db:
         "can_resume": False,
         "can_retry_discovery": False,
     }
-    with system_context(reason="test.integrate.resume_admissions"):
+    with system_context(reason="fixtures.load"):
         VcsBridge.objects.filter(pk=bridge.pk).update(credential=bridge.credential, lifecycle="paused")
     owner_read = _data(execute_schema(_schema(), query, variables, user=bridge.owner))
-    assert owner_read["vcs_bridges_by_pk"]["can_resume"] is False
+    assert owner_read["vcs_bridges_by_pk"]["can_resume"] is True
     assert _data(execute_schema(_schema(), query, variables, user=admin))["vcs_bridges_by_pk"]["can_resume"] is True
 
 
@@ -1165,7 +1167,7 @@ def test_integration_lifecycle_action_mutations_pause_connect_and_disconnect(
     paused = _data(execute_schema(console_schema, pause, {"id": integration_id}, user=admin))["pause_integration"]
     assert paused == {"ok": True, "message": "Paused integration."}
 
-    with system_context(reason="test.integrate.integration_actions.seed_error"):
+    with system_context(reason="fixtures.load"):
         conn.refresh_from_db()
         conn.report_status("error", "token expired")
 
@@ -1182,7 +1184,7 @@ def test_integration_lifecycle_action_mutations_pause_connect_and_disconnect(
         )
     )["mark_integration_connected"]
     assert connected == {"ok": True, "message": "Connected integration."}
-    with system_context(reason="test.integrate.integration_actions.verify"):
+    with system_context(reason="fixtures.load"):
         conn.refresh_from_db()
         assert str(conn.lifecycle) == "connected"
         assert str(conn.runtime_status) == "ok"
@@ -1201,7 +1203,7 @@ def test_integration_lifecycle_action_mutations_pause_connect_and_disconnect(
         )
     )["mark_integration_disconnected"]
     assert disconnected == {"ok": True, "message": "Disconnected integration."}
-    with system_context(reason="test.integrate.integration_actions.verify_disconnect"):
+    with system_context(reason="fixtures.load"):
         conn.refresh_from_db()
         assert str(conn.lifecycle) == "disconnected"
 
@@ -1241,7 +1243,7 @@ def test_webhook_crud_secret_write_only(
         ).errors
         is not None
     )
-    with system_context(reason="test.integrate.webhook_crud.create"):
+    with system_context(reason="fixtures.load"):
         subscription = WebhookSubscription.objects.create(
             owner=owner,
             target_url="https://hooks.example.test/events",
@@ -1302,7 +1304,7 @@ def test_webhook_crud_secret_write_only(
         "delete_webhook_subscriptions_by_pk"
     ]
     assert deleted["id"] == subscription_id
-    with system_context(reason="test.integrate.webhook_crud.after_delete"):
+    with system_context(reason="fixtures.load"):
         assert not WebhookSubscription.objects.filter(pk=subscription.pk).exists()
 
 
@@ -1316,7 +1318,7 @@ def test_integration_action_mutations_are_admin_only(
     conn = make_integration("action-gate")
     conn_id = _public_id(conn)
     owner = User.objects.create_user(username="action-owner", email="action-owner@example.com")
-    with system_context(reason="test.integrate.action_gate.seed"):
+    with system_context(reason="fixtures.load"):
         subscription = WebhookSubscription.objects.create(
             owner=owner,
             target_url="https://hooks.example.test/events",
@@ -1347,7 +1349,7 @@ def test_test_connection_probes_the_credential_of_a_parent_integration(
     result = _data(execute_schema(console_schema, mutation, {"id": _public_id(conn)}, user=admin))["test_connection"]
     assert result == {"ok": True, "message": "Credential is usable."}
 
-    with system_context(reason="test integrate detach credential"):
+    with system_context(reason="fixtures.load"):
         conn.credential = None
         conn.save(update_fields=["credential"])
     result = _data(execute_schema(console_schema, mutation, {"id": _public_id(conn)}, user=admin))["test_connection"]
@@ -1407,7 +1409,7 @@ def test_test_connection_reads_the_concrete_provider_without_syncing_models(
     assert str(requests[0].url) == f"{base_url}/models"
     assert requests[0].headers["Authorization"] == f"Bearer {'x' if attached else 'not-required'}"
     assert all(request.method == "GET" or request.url.path.endswith("/api/show") for request in requests)
-    with system_context(reason="test read provider catalogue"):
+    with system_context(reason="fixtures.load"):
         assert not InferenceModel.objects.filter(provider=provider).exists()
 
 
@@ -1550,7 +1552,7 @@ def test_rotate_webhook_secret_changes_the_stored_secret(
     console_schema = _schema()
     admin = _platform_admin("rotate-admin")
     owner = User.objects.create_user(username="rotate-owner", email="rotate-owner@example.com")
-    with system_context(reason="test.integrate.rotate.seed"):
+    with system_context(reason="fixtures.load"):
         subscription = WebhookSubscription.objects.create(
             owner=owner,
             target_url="https://hooks.example.test/events",
@@ -1569,7 +1571,7 @@ def test_rotate_webhook_secret_changes_the_stored_secret(
     )["rotate_webhook_secret"]
     assert result["ok"] is True
     assert result["secret"] and result["secret"] != "original-secret"
-    with system_context(reason="test.integrate.rotate.verify"):
+    with system_context(reason="fixtures.load"):
         stored = WebhookSubscription.objects.get(pk=subscription.pk)
         assert str(stored.secret) == result["secret"]
 
@@ -1584,7 +1586,7 @@ def test_test_webhook_delivery_records_failure_status(
     console_schema = _schema()
     admin = _platform_admin("test-webhook-admin")
     owner = User.objects.create_user(username="test-webhook-owner", email="test-webhook-owner@example.com")
-    with system_context(reason="test.integrate.webhook_test.seed"):
+    with system_context(reason="fixtures.load"):
         subscription = WebhookSubscription.objects.create(
             owner=owner,
             target_url="https://hooks.example.test/events",
@@ -1639,7 +1641,7 @@ def test_update_vcs_bridge_lifecycle_accepts_the_lowercase_value(
         )
     )["update_vcs_bridges_by_pk"]
     assert result["lifecycle"] == "DISCONNECTED"
-    with system_context(reason="test.integrate.lifecycle.verify"):
+    with system_context(reason="fixtures.load"):
         bridge.refresh_from_db()
         assert str(bridge.lifecycle) == "disconnected"
 
@@ -1822,7 +1824,7 @@ def test_a_writer_reads_what_each_implementation_sets_on_a_retired_bridge_and_is
     plain = User.objects.create_user(username="repair-choices-plain", email="repair-plain@example.com")
     bridge = make_integration("repair-choices", model=VcsBridge, backend_class="stub")
     store_column(VcsBridge, bridge.pk, "backend_class", "retired")
-    with system_context(reason="test.repair.choices"):
+    with system_context(reason="fixtures.load"):
         VcsBridge._base_manager.filter(pk=bridge.pk).update(config={"local_root": "/srv/team", "retired_option": True})
     record = {"record": _public_id(bridge)}
 
@@ -1982,7 +1984,7 @@ def test_a_repair_read_answers_as_the_update_does_for_whom_the_create_flow_admit
         if actor_kind == "reader":
             # Read on these rows derives from the nearest row declaring a reader: the row, or its parent.
             holders = [row, *(getattr(row, link.name) for link in model._meta.parents.values())]
-            with system_context(reason="test.repair.agree.reader"):
+            with system_context(reason="fixtures.load"):
                 for holder in holders:
                     try:
                         write_relationships([RelationshipTuple(
@@ -2227,7 +2229,7 @@ def test_update_vcs_bridge_transfers_its_owner_and_keeps_the_patched_values(db: 
         )
     )["update_vcs_bridges_by_pk"]
     assert result == {"display_name": "Handed over", "owner": {"username": "owner-patch-successor"}}
-    with system_context(reason="test.integrate.owner_patch.verify"):
+    with system_context(reason="fixtures.load"):
         bridge.refresh_from_db()
     assert (bridge.owner_id, bridge.display_name) == (successor.pk, "Handed over")
 
@@ -2288,7 +2290,7 @@ def test_update_vcs_bridge_lifecycle_accepts_the_graphql_enum_name(
         )
     )["update_vcs_bridges_by_pk"]
     assert result["lifecycle"] == "PAUSED"
-    with system_context(reason="test.integrate.lifecycle_enum.verify"):
+    with system_context(reason="fixtures.load"):
         bridge.refresh_from_db()
         assert str(bridge.lifecycle) == "paused"
 
@@ -2297,7 +2299,7 @@ def test_native_vcs_writes_remain_admin_only_for_owner(db: None) -> None:
     """Capability ownership cannot bypass the console's admin create/update policy."""
 
     bridge = make_integration("native-vcs-owner", backend_class="stub", model=VcsBridge)
-    with system_context(reason="test.integrate.vcs.owner"):
+    with system_context(reason="fixtures.load"):
         owner = bridge.owner
     console = _schema()
     assert (
@@ -2322,7 +2324,7 @@ def test_native_vcs_writes_remain_admin_only_for_owner(db: None) -> None:
         ).errors
         is not None
     )
-    with system_context(reason="test.integrate.vcs.owner.verify"):
+    with system_context(reason="fixtures.load"):
         bridge.refresh_from_db()
         assert bridge.display_name != "Denied"
         assert VcsBridge.objects.filter(vendor=bridge.vendor).count() == 1
@@ -2402,7 +2404,7 @@ def test_update_vcs_bridge_merges_typed_config(
 
     expected = {**original, "local_name": expected_name}
     assert result == {"config": expected}
-    with system_context(reason="test.integrate.vcs_config_patch.verify"):
+    with system_context(reason="fixtures.load"):
         bridge.refresh_from_db()
         assert bridge.config == expected
 
@@ -2434,7 +2436,7 @@ def test_update_vcs_bridge_rejects_unknown_config_key_after_merge(db: None) -> N
         "validationErrors": {"config.unknown_local_option": ["Extra inputs are not permitted"]},
         "formErrors": [],
     }
-    with system_context(reason="test.integrate.vcs_config_patch_invalid.verify"):
+    with system_context(reason="fixtures.load"):
         bridge.refresh_from_db()
         assert bridge.config == original
 
@@ -2464,7 +2466,7 @@ def test_update_vcs_bridge_rejects_backend_switch(
     assert result.errors[0].extensions["validationErrors"] == {
         "backend_class": ["Implementation selection is create-only."]
     }
-    with system_context(reason="test.integrate.vcs_update_backend.verify"):
+    with system_context(reason="fixtures.load"):
         bridge.refresh_from_db()
         assert bridge.display_name == ""
         assert bridge.backend_class == "stub"
@@ -2476,7 +2478,7 @@ def test_model_save_rejects_backend_switch_and_scopes_partial_config_validation(
     """The model boundary guards direct writers without blocking unrelated legacy-row updates."""
 
     bridge = make_integration("vcs-model-impl-guard", backend_class="stub", model=VcsBridge)
-    with system_context(reason="test.integrate.vcs_model_impl_guard.load"):
+    with system_context(reason="fixtures.load"):
         loaded = VcsBridge.objects.get(pk=bridge.pk)
         loaded.backend_class = "local"
         with pytest.raises(ValidationError, match="Implementation selection is create-only"):
@@ -2533,7 +2535,7 @@ def test_non_create_only_impl_field_remains_editable(db: None) -> None:
 
     provider_field = OAuthClient._meta.get_field("provider_type")
     first, second, *_rest = provider_field.registered_keys()
-    with system_context(reason="test.integrate.mutable_impl_field"):
+    with system_context(reason="fixtures.load"):
         client = OAuthClient.objects.create(
             slug="mutable-provider-type",
             display_name="Mutable provider type",
@@ -2570,7 +2572,7 @@ def test_update_vcs_bridge_rejects_unknown_backend_class(
     assert result.errors[0].extensions["code"] == "VALIDATION"
     assert set(result.errors[0].extensions["validationErrors"]) == {"backend_class"}
     assert result.errors[0].extensions["formErrors"] == []
-    with system_context(reason="test.integrate.vcs_update_invalid_backend.verify"):
+    with system_context(reason="fixtures.load"):
         bridge.refresh_from_db()
         assert bridge.backend_class == "stub"
 
@@ -2639,7 +2641,7 @@ def test_conflict_action_forwards_explicit_choice_to_owner(
 ) -> None:
     admin = _platform_admin(f"conflict-choice-{keep}-admin")
     bridge = make_integration(f"conflict-choice-{keep}", model=Channel)
-    with system_context(reason="test explicit conflict action"):
+    with system_context(reason="fixtures.load"):
         stream = current_stream(bridge, "contacts", kind=StreamKind.RECORD_REPLICA)
         link = RecordLink.objects.observe(stream, "one")
         failure = link.record_failure(kind=SyncFailureKind.CONFLICT, code="both_changed")
@@ -2683,7 +2685,7 @@ def test_conflict_action_forwards_explicit_choice_to_owner(
 def test_owner_credential_patch_refuses_foreign_credentials_as_not_found(db: None) -> None:
     integration = make_integration("credential-patch-owner")
     foreign = make_integration("credential-patch-foreign").credential
-    with system_context(reason="test own replacement credential"):
+    with system_context(reason="fixtures.load"):
         own = Credential.objects.create_local_credential(
             integration.owner,
             kind="static_token",
@@ -2704,18 +2706,18 @@ def test_owner_credential_patch_refuses_foreign_credentials_as_not_found(db: Non
 
     denied = patch(foreign)
     assert denied.errors and "not found" in denied.errors[0].message.lower()
-    with system_context(reason="test refused patch is atomic"):
+    with system_context(reason="fixtures.load"):
         integration.refresh_from_db()
         assert integration.credential_id != foreign.pk
     assert _data(patch(own))["update_integrations_by_pk"]["id"] == _public_id(integration)
-    with system_context(reason="test attached own credential"):
+    with system_context(reason="fixtures.load"):
         integration.refresh_from_db()
         assert integration.credential_id == own.pk
 
 
 def test_parent_typed_integration_uses_the_concrete_selector_for_admissions(db: None) -> None:
     bridge = make_integration("parent-admission", model=VcsBridge, backend_class="stub")
-    with system_context(reason="test parent admission needs consent"):
+    with system_context(reason="fixtures.load"):
         VcsBridge.objects.filter(pk=bridge.pk).update(credential=None, lifecycle="disconnected")
     result = _data(
         execute_schema(
@@ -2738,7 +2740,7 @@ def test_connection_admission_query_count_does_not_grow_with_rows(db: None, acto
     _data(execute_schema(schema, query, user=actor))  # Warm Django's model/content-type metadata.
     with CaptureQueriesContext(connection) as single_queries:
         rows = _data(execute_schema(schema, query, user=actor))["integrations"]
-    assert len(rows) == 1 and rows[0]["can_resume"] == (actor_kind == "admin")
+    assert len(rows) == 1 and rows[0]["can_resume"] is True
     for index in range(1, 6):
         make_integration(
             f"batched-admission-{index}",
@@ -2749,7 +2751,7 @@ def test_connection_admission_query_count_does_not_grow_with_rows(db: None, acto
         )
     with CaptureQueriesContext(connection) as many_queries:
         rows = _data(execute_schema(schema, query, user=actor))["integrations"]
-    assert len(rows) == 6 and all(row["can_resume"] == (actor_kind == "admin") for row in rows)
+    assert len(rows) == 6 and all(row["can_resume"] is True for row in rows)
     assert {row["display_name"] for row in rows} == {f"Batched-Admission-{index} (paused)" for index in range(6)}
     assert len(many_queries) <= len(single_queries) + 1
 
@@ -2817,12 +2819,12 @@ def test_credential_creation_reports_field_errors_and_accepts_corrected_retry(
     assert set(extensions["validationErrors"]) == {field}
     assert extensions["formErrors"] == []
     assert valid["private_key"] not in failure.errors[0].message
-    with system_context(reason="test refused credential creation"):
+    with system_context(reason="fixtures.load"):
         assert not Credential.objects.filter(user=admin).exists()
 
     created = _data(execute_schema(schema, query, {"data": valid}, user=admin))["create_credential"]
     assert created["display_name"] == valid["name"]
-    with system_context(reason="test corrected credential creation"):
+    with system_context(reason="fixtures.load"):
         assert Credential.objects.filter(user=admin).count() == 1
         credential = Credential.objects.get(user=admin)
         assert str(credential.sqid) == created["id"]
@@ -2848,7 +2850,7 @@ def test_an_integration_refusal_reaches_the_operator_in_band(
 ) -> None:
     admin = _platform_admin(f"in-band-{action}-{kind}")
     bridge = make_integration(f"in-band-{action.lower()}-{kind}", model=ConnectionBridge)
-    with system_context(reason="test an operator action while discovery is pending"):
+    with system_context(reason="fixtures.load"):
         assert bridge.finish_discovery(credential_pk=bridge.credential_id, generation=bridge.discovery_generation)
         stream = current_stream(
             bridge, "contacts", kind=StreamKind.RECORD_REPLICA, direction=StreamDirection.BIDIRECTIONAL,
@@ -2863,7 +2865,7 @@ def test_an_integration_refusal_reaches_the_operator_in_band(
     values = {"stream": failure.stream_id, "link": failure.link_id, "slot": failure.slot}
     result = _data(execute_schema(_schema(), query, {**values, **({"keep": keep} if keep else {})}, user=admin))
     assert result[action] == expected
-    with system_context(reason="test a refused action changed nothing"):
+    with system_context(reason="fixtures.load"):
         assert bool(RecordLink.objects.get(pk=link.pk).failures(open_only=True)) == (not expected["ok"])
 
 
@@ -2904,7 +2906,7 @@ def test_integration_insert_refuses_before_the_capability_is_validated(
 ) -> None:
     """A caller the integration create gate refuses gets the save's own refusal; no validator runs."""
 
-    with system_context(reason="test.integration_insert.vendor"):
+    with system_context(reason="fixtures.load"):
         Vendor.objects.create(slug="notion", display_name="Notion")
     user = AnonymousUser() if caller == "anonymous" else User.objects.create_user(username="integration-member")
     spy = Mock(side_effect=ValidationError("Not a label.", code="invalid"))
@@ -2927,7 +2929,7 @@ def test_integration_insert_refuses_before_the_capability_is_validated(
 def test_integration_insert_refuses_an_unknown_key_as_it_refuses_a_known_one(caller: str) -> None:
     """A caller the create gate refuses learns nothing of which implementation keys exist."""
 
-    with system_context(reason="test.integration_insert.vendor"):
+    with system_context(reason="fixtures.load"):
         Vendor.objects.create(slug="notion", display_name="Notion")
     user = AnonymousUser() if caller == "anonymous" else User.objects.create_user(username="integration-key-member")
     backend = integrate_schema.IntegrationWriteBackend(NotionConnection, public_id_fields=("credential", "owner"))
@@ -2946,14 +2948,14 @@ def test_integration_insert_refuses_an_unknown_key_as_it_refuses_a_known_one(cal
 def test_an_unknown_implementation_key_is_refused_on_its_field() -> None:
     """A caller who may create learns the unknown key from its field, as a direct save does."""
 
-    with system_context(reason="test.integration_insert.vendor"):
+    with system_context(reason="fixtures.load"):
         vendor = Vendor.objects.create(slug="notion", display_name="Notion")
     admin = _platform_admin("integration-key-admin")
     backend = integrate_schema.IntegrationWriteBackend(NotionConnection, public_id_fields=("credential", "owner"))
 
     with actor_context(admin), pytest.raises(ValidationError) as validated:
         backend.create(SimpleNamespace(), {"display_name": "Typo", "backend_class": "no-such-backend"})
-    with system_context(reason="test.integration_insert.direct"), pytest.raises(ValidationError) as written:
+    with system_context(reason="fixtures.load"), pytest.raises(ValidationError) as written:
         NotionConnection(display_name="Direct", backend_class="no-such-backend", vendor=vendor).save()
 
     refusal = {"backend_class": ["Value 'no-such-backend' is not a valid choice."]}

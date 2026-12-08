@@ -1,7 +1,7 @@
 import type { ActionFieldName } from "@angee/gql/console/actions";
 import { useAuthoredQuery } from "@angee/refine";
 import { useModelMetadata } from "@angee/metadata";
-import { Chip, Code, CodeBlock, ComparisonRows, EmptyState, ErrorBanner, PaneRow, PaneRows, PaneRowsSkeleton, PaneToolbar, RecordActionBar, RecordReference, ResourcePaneFooter, SectionEyebrow, StatusBadge, formatDateTime, formatJson, optionToken, useActionResultMutation, useChatter, useContainer, useStatusTone, type ActionDescriptor, type ComparisonRow, type StatusIconTone } from "@angee/ui";
+import { Chip, Code, ComparisonRows, EmptyState, ErrorBanner, FieldValue, PaneRow, PaneRows, PaneRowsSkeleton, PaneToolbar, RecordActionBar, RecordReference, ResourcePaneFooter, SectionEyebrow, formatDateTime, optionToken, useActionResultMutation, useChatter, useContainer, useStatusTone, type ActionDescriptor, type ComparisonRow, type JsonValue, type StatusIconTone } from "@angee/ui";
 import { useEffect, useMemo, useRef, useState, createElement, type ComponentType, type ReactElement, type ReactNode } from "react";
 
 import {
@@ -10,7 +10,7 @@ import {
   type HistoryStatement,
   type RecordHistory,
 } from "./documents.console";
-import { historyValue, statementVerb } from "./history-entries";
+import { statementVerb } from "./history-entries";
 import { useProvenanceT, type ProvenanceT } from "./i18n";
 
 /** Changesets per page; the server caps a page at 100. */
@@ -233,11 +233,13 @@ function HistoryRow({ entry, record, open, focused, onToggle, onRevert, revertin
   );
 }
 
-function HistoryValueCell({ value, t }: { value: unknown; t: ProvenanceT }): ReactElement {
-  const rendered = historyValue(value);
-  if (rendered.kind === "empty") return <span className="text-fg-subtle">{t("history.empty")}</span>;
-  if (rendered.kind === "json") return <CodeBlock>{rendered.text}</CodeBlock>;
-  return <span className="[overflow-wrap:anywhere]">{rendered.text}</span>;
+/** One side of a change, as the record's form reads that field (`FieldValue`). */
+function HistoryValueCell({ model, field, value, row, t }: {
+  model: string; field: string; value: unknown; row: Record<string, JsonValue>; t: ProvenanceT;
+}): ReactElement {
+  return <span className="[overflow-wrap:anywhere]">
+    <FieldValue model={model} field={field} value={(value ?? null) as JsonValue} row={row} emptyLabel={t("history.empty")} />
+  </span>;
 }
 
 /** Field deltas, statement versions, merge facts and the Revert verb, under the opened row. */
@@ -248,6 +250,9 @@ function EntryDetails({ entry, record, onRevert, reverting, t }: {
   reverting: boolean;
   t: ProvenanceT;
 }): ReactElement | null {
+  // The values one record changed together are each other's row, so an amount reads with its currency.
+  const side = (model: string, id: string, which: "old" | "new"): Record<string, JsonValue> => Object.fromEntries(
+    entry.changes.filter((other) => other.model === model && other.id === id).map((other) => [other.field, (other[which] ?? null) as JsonValue]));
   const rows: ComparisonRow[] = entry.changes.map((change) => ({
     key: `${change.model}:${change.id}:${change.field}`,
     label: (
@@ -258,8 +263,8 @@ function EntryDetails({ entry, record, onRevert, reverting, t }: {
       </span>
     ),
     cells: {
-      before: <HistoryValueCell value={change.old} t={t} />,
-      after: <HistoryValueCell value={change.new} t={t} />,
+      before: <HistoryValueCell model={change.model} field={change.field} value={change.old} row={side(change.model, change.id, "old")} t={t} />,
+      after: <HistoryValueCell model={change.model} field={change.field} value={change.new} row={side(change.model, change.id, "new")} t={t} />,
     },
     changed: true,
   }));
@@ -303,6 +308,22 @@ function FieldName({ model, field }: { model: string; field: string }): ReactEle
   return label ? <span className="font-medium text-fg">{label}</span> : <Code>{field}</Code>;
 }
 
+/**
+ * The fields one statement states, each by its label and its value as the record's form reads it
+ * (`FieldValue`); the values stated together are each other's row, so an amount reads with its
+ * currency. The aspect's name stands alone when the statement states no field.
+ */
+function StatedValues({ model, values, fallback, t }: {
+  model: string; values: unknown; fallback: string; t: ProvenanceT;
+}): ReactElement {
+  const row = values && typeof values === "object" && !Array.isArray(values) ? values as Record<string, JsonValue> : {};
+  const entries = Object.entries(row);
+  if (!entries.length) return <FieldName model={model} field={fallback} />;
+  return <>{entries.map(([field, value], index) => <span key={field}>{index ? "; " : ""}
+    <FieldName model={model} field={field} />{": "}
+    <FieldValue model={model} field={field} value={value} row={row} emptyLabel={t("history.empty")} /></span>)}</>;
+}
+
 function StatementVersions({ statements, record, t }: {
   statements: readonly HistoryStatement[];
   record: RecordHistory;
@@ -319,15 +340,12 @@ function StatementVersions({ statements, record, t }: {
               <PaneRow
                 icon="pencil"
                 tone={verb === "withdrawn" ? "warning" : "muted"}
-                title={<FieldName model={record.model} field={statement.aspect} />}
+                // What was stated, field by field in the record's own labels, then where it came from.
+                title={<StatedValues model={record.model} values={statement.values} fallback={statement.aspect} t={t} />}
                 detail={statementVerbLabel(t, verb)}
-                meta={t("history.statement.confidence", { confidence: statement.confidence })}
+                meta={statement.confidence < 1 ? t("history.statement.unsure") : undefined}
                 sub={<>
-                  <StatusBadge value={statement.source_kind} display="text">{SOURCE_KIND_LABELS[statement.source_kind](t)}</StatusBadge>
-                  {" · "}
-                  {statement.source ? <StatementReference reference={statement.source} record={record} /> : statement.asserted_by}
-                  {" · "}
-                  <Code truncate>{formatJson(statement.values, { compact: true })}</Code>
+                  {statement.origin}
                   {statement.evidence.map((reference) => <span key={`${reference.model}:${reference.id}:${reference.pointer}`}> · <StatementReference reference={reference} record={record} /></span>)}
                 </>}
               />

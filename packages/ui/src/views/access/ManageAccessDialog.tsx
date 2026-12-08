@@ -81,6 +81,8 @@ export interface ManageAccessDialogProps {
   label?: string;
   compact?: boolean;
   targetIds: readonly string[];
+  /** A supplied canonical subject and display label, for direct access writes to one recipient. */
+  recipient?: { subject: string; label: string };
   grantable: readonly DataResourceGrantableRelation[];
   entries: readonly RecordAccessEntry[];
   fetching: boolean;
@@ -129,16 +131,17 @@ export function ManageAccessDialog(props: ManageAccessDialogProps): React.ReactE
       onOpenChange={props.onOpenChange}
       {...(trigger ? { trigger } : {})}
       title={t("access.title", { label })}
-      description={props.targetIds.length > 1 ? t("access.directOnly") : undefined}
+      description={props.recipient ? t("access.fixedRecipient", { recipient: props.recipient.label })
+        : props.targetIds.length > 1 ? t("access.directOnly") : undefined}
       size="lg"
     >
-      {props.open ? <AccessContents {...props} /> : null}
+      {props.open ? <AccessContents key={props.recipient?.subject} {...props} /> : null}
     </DialogForm>
   );
 }
 
 function AccessContents({
-  targetIds, grantable, entries, fetching, error, onRetry, onGrant, onRevoke,
+  targetIds, recipient, grantable, entries, fetching, error, onRetry, onGrant, onRevoke,
   people, roles, visibility, directShare, onAddRole, onRemovePerson,
 }: ManageAccessDialogProps): React.ReactElement {
   const t = useUiT();
@@ -146,13 +149,14 @@ function AccessContents({
   const [selectedSubjectTypeKey, setSelectedSubjectTypeKey] = React.useState("");
   const [subject, setSubject] = React.useState("");
   const [pending, setPending] = React.useState(false);
+  const grantSubject = recipient?.subject ?? subject;
   const relation = grantable.find((item) => item.relation === relationName) ?? grantable[0];
   const subjectTypes = relation?.subjects.filter(
     (item): item is DataResourceSubjectType & { resource: string } => Boolean(item.resource),
   ) ?? [];
   const selectedSubjectType = subjectTypes.find((item) => subjectTypeKey(item) === selectedSubjectTypeKey) ?? subjectTypes[0];
   const grantControlsUnavailable = !fetching && !error && grantable.length === 0;
-  const subjectPickerUnavailable = !fetching && !error && Boolean(relation) && subjectTypes.length === 0;
+  const subjectPickerUnavailable = !recipient && !fetching && !error && Boolean(relation) && subjectTypes.length === 0;
   const relationLabelId = React.useId();
   const subjectTypeLabelId = React.useId();
   const rowActions = React.useMemo(() => [defineRowAction<RecordAccessEntry>({
@@ -178,7 +182,7 @@ function AccessContents({
     ...(targetIds.length > 1 ? [{ field: "targetId", header: t("access.record") }] : []),
   ], [t, targetIds.length]);
 
-  if (targetIds.length === 1 && people !== undefined) {
+  if (!recipient && targetIds.length === 1 && people !== undefined) {
     return <ControlBandProvider host={undefined}><PeopleContents
       people={people} roles={roles ?? []} visibility={visibility ?? []}
       grantable={directShare === false ? [] : grantable}
@@ -194,9 +198,9 @@ function AccessContents({
         <Button size="sm" onClick={onRetry}>{t("collection.retry")}</Button>
       ) : undefined} />
       {grantControlsUnavailable ? (
-        <InlineEmpty label={t("access.noCommonPermission")} />
+        <InlineEmpty label={t(recipient ? "access.noRecipientPermission" : "access.noCommonPermission")} />
       ) : <div className="grid gap-3">
-          <div className="grid gap-3 sm:grid-cols-2">
+          <div className={recipient ? "grid gap-3" : "grid gap-3 sm:grid-cols-2"}>
             <FieldRoot>
               <FieldLabel id={relationLabelId} nativeLabel={false} render={<span />}>
                 {t("access.relation")}
@@ -209,7 +213,7 @@ function AccessContents({
                 onValueChange={(value) => { setRelationName(value ?? ""); setSelectedSubjectTypeKey(""); setSubject(""); }}
               />
             </FieldRoot>
-            <FieldRoot>
+            {!recipient ? <FieldRoot>
               <FieldLabel id={subjectTypeLabelId} nativeLabel={false} render={<span />}>
                 {t("access.recipientType")}
               </FieldLabel>
@@ -223,9 +227,9 @@ function AccessContents({
                 }))}
                 onValueChange={(value) => { setSelectedSubjectTypeKey(value ?? ""); setSubject(""); }}
               />
-            </FieldRoot>
+            </FieldRoot> : null}
           </div>
-          {selectedSubjectType ? <SubjectPicker
+          {!recipient && selectedSubjectType ? <SubjectPicker
             key={`${relation?.relation}:${subjectTypeKey(selectedSubjectType)}`}
             resource={selectedSubjectType.resource}
             value={subject}
@@ -236,12 +240,12 @@ function AccessContents({
           {subjectPickerUnavailable ? <InlineEmpty label={t("access.unavailableSubject")} /> : null}
           <Button
             type="button" variant="primary" size="sm"
-            disabled={pending || fetching || Boolean(error) || !subject || !relation || targetIds.length === 0}
+            disabled={pending || fetching || Boolean(error) || !grantSubject || !relation || targetIds.length === 0}
             onClick={async () => {
-              if (!relation || !subject) return;
+              if (!relation || !grantSubject) return;
               setPending(true);
               try {
-                if (await onGrant(relation.relation, subject)) {
+                if (await onGrant(relation.relation, grantSubject)) {
                   setSubject("");
                 }
               } finally {
@@ -253,7 +257,7 @@ function AccessContents({
       {!error ? <RowsListView
         scope="local"
         presentation="embedded"
-        rows={entries}
+        rows={recipient ? entries.filter((entry) => entry.subject === recipient.subject) : entries}
         fetching={fetching}
         columns={columns}
         rowActions={rowActions}
@@ -302,7 +306,11 @@ function PeopleContents({
       <div className={ACCESS_SECTION_HEADING_CLASS}>{t("access.people")} · {people.length}</div>
       {fetching && people.length === 0 ? <div className="grid gap-2" aria-label={t("access.people")}>
         <Skeleton className="h-10 w-full" /><Skeleton className="h-10 w-full" />
-      </div> : people.length === 0 ? <InlineEmpty label={t("access.noReaders")} /> : people.map((person, index) => {
+      </div> : people.length === 0 ? (
+        // People lists person readers only; a direct share to a group or a service account
+        // still shows below, so "No readers yet" would be false there.
+        entries.length > 0 ? null : <InlineEmpty label={t("access.noReaders")} />
+      ) : people.map((person, index) => {
         return <div key={person.subject || `${person.roleId}:${index}`} className="flex items-center gap-3 border-b border-border-subtle py-2 last:border-b-0">
           <span aria-hidden="true" className="inline-flex size-8 shrink-0 items-center justify-center rounded-full bg-sheet-2 font-semibold">
             {person.label.charAt(0).toUpperCase()}

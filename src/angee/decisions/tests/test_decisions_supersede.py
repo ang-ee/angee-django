@@ -1,12 +1,13 @@
 """The asking owner replaces an open question atomically; escalation is a replacement with new assignees."""
 
+from contextlib import nullcontext
 from datetime import timedelta
 
 import pytest
 from django.apps import apps
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.utils import timezone
-from rebac import RelationshipTuple, system_context, to_object_ref, to_subject_ref, write_relationships
+from rebac import RelationshipTuple, actor_context, system_context, to_object_ref, to_subject_ref, write_relationships
 
 from angee.base.models.locks import StaleRevisionError
 from angee.decisions.contracts import DecisionProposal, DecisionRequest
@@ -22,7 +23,9 @@ StepRun = apps.get_model("workflows", "StepRun")
 
 @pytest.fixture
 def asked(db):
-    requester, reviewer, lead = (create_user(name) for name in ("sp-requester", "sp-reviewer", "sp-lead"))
+    requester, reviewer, lead = (
+        create_user(name, audience="member") for name in ("sp-requester", "sp-reviewer", "sp-lead")
+    )
     subject = vault_for(requester, name="Venue hold")
     write_relationships(
         [RelationshipTuple(to_object_ref(subject), "viewer", to_subject_ref(person)) for person in (reviewer, lead)]
@@ -70,7 +73,9 @@ def test_escalation_replaces_the_question_and_links_it_in_one_step(asked):
     assert announced == [(question.pk, [], replacement.pk)]
     assert list(Decision.system_queryset().open().values_list("pk", flat=True)) == [replacement.pk]
     with system_context(reason="tests.decisions.assignees"):
-        assert list(replacement.assignees.values_list("pk", flat=True)) == [lead.pk]
+        assert list(
+            replacement.assignees.system_context(reason="tests.decisions.assignees").values_list("pk", flat=True)
+        ) == [lead.pk]
         assert list(replaced.assignees.values_list("pk", flat=True)) == [reviewer.pk]
 
 
@@ -136,12 +141,31 @@ def test_an_answered_question_is_not_replaced(asked):
 
 def test_a_refused_replacement_leaves_the_question_open(asked):
     requester, _reviewer, _lead, _subject, question = asked
-    private = vault_for(create_user("sp-stranger"), name="Unrelated hold")
+    private = vault_for(create_user("sp-stranger", audience="member"), name="Unrelated hold")
     with pytest.raises(PermissionDenied):
         supersede(question, request(private, requester), actor=requester)
     assert Decision.system_queryset().count() == 1
     question.refresh_from_db()
     assert question.is_open and question.superseded_by_id is None and question.revision == 1
+
+
+@pytest.mark.parametrize("ambient_actor", [False, True])
+def test_actorless_replacement_reader_does_not_attribute_the_withdrawal(asked, ambient_actor):
+    requester, _reviewer, reader, subject, question = asked
+    actor = requester if ambient_actor else None
+
+    with actor_context(actor) if actor is not None else nullcontext(), system_context(
+        reason="test.actorless_question.supersede",
+    ):
+        replacement = Decision.objects.supersede(
+            question, request(subject, None), actor=None, evidence_readers=(reader,), reason="Source changed",
+        )
+        assert replacement.requester_id is None and not replacement.assignees.exists()
+
+    replaced = Decision.system_queryset().get(pk=question.pk)
+    assert replaced.superseded_by_id == replacement.pk
+    assert replaced.answered_by_id == (actor.pk if actor is not None else None)
+    assert replacement.actor() is None
 
 
 def test_a_question_is_replaced_when_no_asker_retains_questions(asked, monkeypatch):
@@ -177,3 +201,16 @@ def test_a_question_a_workflow_step_holds_is_replaced_only_by_that_step(executio
         supersede(held, request(subject, None), actor=actor)
     assert Decision.system_queryset().count() == 1
     assert Decision.system_queryset().get(pk=held.pk).is_open
+
+
+def test_an_open_question_says_whether_a_request_asks_the_same(asked):
+    """What an asker that starts again compares: kind, records, context and proposal, put to the same people."""
+    requester, reviewer, lead, subject, question = asked
+    assert question.asks_the_same(request(subject, requester, reviewer))
+    assert not question.asks_the_same(request(subject, requester, lead))
+    other = vault_for(requester, name="Another hold")
+    assert not question.asks_the_same(request(other, requester, reviewer))
+    changed = request(subject, requester, reviewer).model_copy(update={"kind": "hold_recheck"})
+    assert not question.asks_the_same(changed)
+    later = request(subject, requester, reviewer).model_copy(update={"due_at": timezone.now() + timedelta(days=2)})
+    assert question.asks_the_same(later)

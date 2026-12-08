@@ -3,7 +3,9 @@
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, expect, test, vi } from "vitest";
 
-const sdk = vi.hoisted(() => ({ query: vi.fn(), upload: vi.fn(), navigate: vi.fn(), mounted: vi.fn(), preview: { viewAs: null as string | null, pending: false } }));
+const sdk = vi.hoisted(() => ({ query: vi.fn(), upload: vi.fn(), navigate: vi.fn(), mounted: vi.fn(), preview: { viewAs: null as string | null, pending: false },
+  /** Whether the record's side panel shows files, and what a row then opened in it. */
+  beside: false, opened: vi.fn() }));
 
 vi.mock("@angee/refine", async (original) => ({
   ...(await original<typeof import("@angee/refine")>()), useAuthoredQuery: sdk.query,
@@ -12,6 +14,8 @@ vi.mock("@angee/ui", async (original) => ({
   ...(await original<typeof import("@angee/ui")>()),
   useRuntimeViewAs: () => sdk.preview,
   useResourceRecordHrefLookup: () => (model: string, id: string) => model === "storage.File" ? `/storage/${id}` : undefined,
+  useOpenBeside: (model: string, id: string) => sdk.beside
+    ? (event: { preventDefault: () => void }) => { event.preventDefault(); sdk.opened(model, id); } : undefined,
 }));
 vi.mock("./data/use-upload", async () => {
   const { useEffect, useState } = await import("react");
@@ -39,7 +43,7 @@ import { AppRuntimeProvider, CHATTER_CONTAINERS, InAppLinkProvider, RelatedCount
 
 const context: ChatterViewContext = {
   pathname: "/records/rec_1", params: { id: "rec_1" },
-  route: { name: "record", path: "/records/$id", viewType: "example/record", modelLabel: "example.Record", recordEdges: ["storage.FileAttachment"] },
+  route: { name: "record", path: "/records/$id", viewType: "example/record", modelLabel: "example.Record", recordEdges: ["storage.File"] },
   view: { kind: "record", type: "example/record", sqid: "rec_1" },
 };
 
@@ -53,18 +57,20 @@ function FilesGroup() {
 function reads(attachments: readonly object[]) {
   sdk.query.mockImplementation((_document: unknown, variables?: { groups?: string[] }) => variables?.groups
     ? { data: { related_counts: [{ group: "storage.files", count: attachments.length }] }, isPending: false }
-    : { data: { record_files: { can_upload: true, attachments } }, isPending: false });
+    : { data: { record_files: { can_upload: true, files: attachments } }, isPending: false });
 }
 
 beforeEach(() => {
   sdk.query.mockReset();
   reads([
-    { id: "fat_1", label: "", file: { id: "fil_1", filename: "guide.pdf", title: "Guide", size_bytes: 2048, created_by_label: "River" } },
+    { id: "fil_1", filename: "guide.pdf", title: "Guide", size_bytes: 2048, created_by_label: "River" },
   ]);
   sdk.preview = { viewAs: null, pending: false };
   sdk.upload.mockReset();
   sdk.navigate.mockReset();
   sdk.mounted.mockReset();
+  sdk.beside = false;
+  sdk.opened.mockReset();
 });
 
 test("the group counts its declared related count and each row links to its file page", () => {
@@ -72,12 +78,23 @@ test("the group counts its declared related count and each row links to its file
   expect(screen.getByText("Files").closest("li")?.textContent).toContain("Files· 1");
   expect(sdk.query).toHaveBeenCalledWith(StorageRecordFiles, {
     modelLabel: "example.Record", recordId: "rec_1",
-  }, { enabled: true, models: ["storage.FileAttachment"] });
+  }, { enabled: true, models: ["storage.File"] });
   const row = screen.getByRole("link", { name: /Guide/ });
   expect(row.getAttribute("href")).toBe("/storage/fil_1");
   expect(row.textContent).toContain("River");
   fireEvent.click(row);
   expect(sdk.navigate).toHaveBeenCalledWith("/storage/fil_1");
+});
+
+test("where the record's side panel shows files, a row opens its file beside and keeps the page", () => {
+  sdk.beside = true;
+  render(<FilesGroup />);
+  const row = screen.getByRole("link", { name: /Guide/ });
+  // The link still names the file's own page.
+  expect(row.getAttribute("href")).toBe("/storage/fil_1");
+  fireEvent.click(row);
+  expect(sdk.opened).toHaveBeenCalledExactlyOnceWith("storage.File", "fil_1");
+  expect(sdk.navigate).not.toHaveBeenCalled();
 });
 
 test("the Files badge counts its declared related count without requesting attachment rows", () => {
@@ -102,7 +119,7 @@ test("the label picker and row drop target share one upload owner, with progress
     target: { files: [new File(["content"], "note.txt", { type: "text/plain" })] },
   });
   expect(sdk.upload).toHaveBeenCalledWith(expect.any(Array), {
-    driveId: "drv_1", visibility: "RECORD",
+    driveId: "drv_1",
     record: { model_label: "example.Record", record_id: "rec_1" },
   });
   fireEvent.keyDown(screen.getByRole("dialog"), { key: "Escape" });

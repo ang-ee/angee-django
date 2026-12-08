@@ -21,8 +21,9 @@ from django.apps import apps
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ImproperlyConfigured
 from django.db import models
-from rebac import ObjectRef, to_object_ref
+from rebac import ObjectRef, RebacMixin, to_object_ref
 from rebac.field_backing import canonical_model
+from rebac.field_visibility import mark_denied_fields
 from rebac.resources import model_resource_type
 
 from angee.base.lineage import concrete_child_models
@@ -54,6 +55,41 @@ class RecordRef:
             public_id=public_id_for(model, object_id),
             resource_type=model_resource_type(model) or "",
         )
+
+
+def render_reference(
+    model_label: str, record_id: str, *, readable_label: str | None = None,
+) -> str:
+    """Render a permitted label, or only type and id for an unreadable reference.
+
+    The caller owns its read decision and supplies the model's public identity.
+    """
+
+    if readable_label is not None:
+        return readable_label
+    return f"{model_label} {record_id}"
+
+
+def redacted_reference(
+    model: type[models.Model], pk: Any, *, actor: Any = None, using: str | None = None,
+) -> models.Model:
+    """An identity-only projection for a typed relation, with the native redaction ledger.
+
+    Construct from identity alone: no secret column is fetched, defaulted or
+    left deferred for a later resolver to load. Ordinary target detail fields
+    remain null; its Node identity and display label can still be rendered.
+    """
+
+    values = {field.attname: pk if field.primary_key else None for field in model._meta.concrete_fields}
+    row = model(**values)
+    hidden = {field.name for field in model._meta.concrete_fields if not field.primary_key}
+    mark_denied_fields(row, hidden, mode="redact")
+    row._state.adding = False
+    row._state.db = using
+    setattr(row, "_rebac_display_only", True)
+    if isinstance(row, RebacMixin) and actor is not None:
+        row.with_actor(actor)
+    return row
 
 
 def record_view_refs(*records: RecordRef) -> tuple[RecordRef, ...]:

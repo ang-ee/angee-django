@@ -6,11 +6,11 @@ from functools import partial
 
 from angee.base.checks import check_sealed_permissions
 
-REPLACE_SECRET = {"integrate/credential": ("replace_secret",)}
-"""The administrator/write intersection; fragments cannot bypass either gate."""
+REPLACE_SECRET = {"integrate/credential": ("manage",)}
+"""Credential management remains with its owner and platform administrators."""
 
 check_replace_secret_permissions = partial(
     check_sealed_permissions, "integrate", REPLACE_SECRET, "integrate.E001",
-    "Drop the fragment's arm: replacing a secret stays with the credential's administrators, "
-    "and an arm on its write gate cannot widen the intersection.",
+    "Drop the fragment's arm: replacing a secret stays with the credential's owner "
+    "and platform administrators through manage.",
 )

@@ -11,7 +11,7 @@ import strawberry
 import strawberry_django
 from django.apps import apps
 from django.core.exceptions import ValidationError
-from django.db.models import F, Prefetch
+from django.db.models import Case, CharField, F, Prefetch, Value, When
 from graphql import GraphQLObjectType, get_named_type
 from rebac import system_context
 from rebac.resources import model_resource_type
@@ -30,11 +30,13 @@ from angee.graphql.data.contracts import DataResourceSubtitleMetadata
 from angee.graphql.data.hasura import (
     AngeeHasuraWriteBackend,
     CreationClaim,
+    HierarchyWriteBackend,
     declared_hasura_resource_fields,
     declared_hasura_write_relation_fields,
     hasura_model_resource,
     public_pk_decoder,
 )
+from angee.graphql.field_types import ReferenceDisplayRead
 from angee.graphql.ids import (
     PublicID,
     optional_public_id,
@@ -49,6 +51,7 @@ from angee.graphql.subscriptions import changes
 from angee.iam.audit import AuthoredRefMixin, TrashedRefMixin, user_label_prefetch, user_relation_label
 from angee.iam.identity import user_public_id
 from angee.knowledge.models import (
+    MAX_SEARCH_VAULTS,
     AmbiguousMatchError,
     PageQuerySet,
     RecordBindingManager,
@@ -249,6 +252,7 @@ class PageType(AuthoredRefMixin, TrashedRefMixin, AngeeNode):
             return str(page.vault)
 
     parent = public_id_field("parent", nullable=True)
+    copied_from: PageType | None = actor_scoped_to_one("copied_from")
 
     markdown: MarkdownPageType | None = actor_scoped_to_one("markdown")
 
@@ -320,6 +324,8 @@ class RecordBindingType(AngeeNode):
         return PublicID(cast(Any, self).record_public_id)
 
 
+
+
 @strawberry.input
 class RecordBindingInput:
     """One Page/Vault-to-record role key used by bind and unbind."""
@@ -373,7 +379,7 @@ def _markdown_write_payload(write: Callable[[], Any]) -> PageBodyPayload:
 class RetrievalHitType:
     """A ranked page with optional passage evidence from its retrieval backend."""
 
-    page: PageType
+    page: PageType = strawberry.field(metadata={ReferenceDisplayRead: True})
     rank: int
     heading_path: list[str]
     start: int | None
@@ -404,15 +410,19 @@ class RetrievalResultType:
         """
 
         raw = info._raw_info
+        selected = Page.objects.filter(pk__in=[hit.page.pk for hit in result.hits])
         for field_name in ("hits", "page"):
             parent = get_named_type(raw.return_type)
             assert isinstance(parent, GraphQLObjectType)
             selections = _get_selections(raw, parent)
             nodes = [node for group in selections.values() for node in group if node.name.value == field_name]
             if not nodes:
-                return cast("RetrievalResultType", result)
+                selected = selected.only("pk")
+                break
             raw = _generate_selection_resolve_info(raw, nodes, parent.fields[field_name].type, parent)
-        pages = {row.pk: row for row in optimize(Page.objects.filter(pk__in=[hit.page.pk for hit in result.hits]), raw)}
+        else:
+            selected = optimize(selected, raw)
+        pages = {row.pk: row for row in selected}
         return cast("RetrievalResultType", replace(result, hits=[
             replace(hit, page=pages[hit.page.pk]) for hit in result.hits if hit.page.pk in pages
         ]))
@@ -433,7 +443,7 @@ class VaultWriteBackend(AngeeHasuraWriteBackend):
         return Vault._default_manager.create_for(user, **fields)
 
 
-class PageWriteBackend(AngeeHasuraWriteBackend):
+class PageWriteBackend(HierarchyWriteBackend):
     """Write semantics for pages: create belongs to the manager factory."""
 
     def _create_row(self, info: strawberry.Info, data: dict[str, Any], *, claim: CreationClaim | None = None) -> Any:
@@ -450,6 +460,8 @@ class PageWriteBackend(AngeeHasuraWriteBackend):
         payload.pop("vault", None)
         payload.pop("parent", None)
         return Page._default_manager.create_in(vault, parent=parent, **payload)
+
+
 
 
 _VAULT_EXTENSION_PUBLIC_ID_FIELDS = declared_hasura_write_relation_fields(Vault)
@@ -490,9 +502,15 @@ _PAGE_RESOURCE = hasura_model_resource(
     model=Page,
     name="pages",
     filterable=[
-        "id", "vault", "parent", "title", "is_trashed", "updated_at", "navigation_root", "removed_root", "writable",
+        "id", "vault", "parent", "title", "kind", "is_trashed", "updated_at",
+        "navigation_root", "removed_root", "writable",
     ],
     filter_expressions={
+        "kind": lambda _rows: Case(
+            When(markdown__isnull=True, then=Value(Page.PageKind.FOLDER)),
+            default=F("markdown__kind"),
+            output_field=CharField(),
+        ),
         "navigation_root": lambda rows: cast(PageQuerySet[Any], rows).navigation_root_expression(),
         "removed_root": lambda rows: cast(PageQuerySet[Any], rows).navigation_root_expression(removed=True),
         "writable": partial(permission_expression, name="write"),
@@ -500,6 +518,7 @@ _PAGE_RESOURCE = hasura_model_resource(
     sortable=["title", "created_at", "updated_at", "trashed_at"],
     aggregatable=["id"],
     groupable=["vault", "vault__name", "updated_at"],
+    insertable=["vault", "parent", "title", "icon"],
     updatable=["title", "icon", "parent"],
     field_id_decode={
         "vault": public_pk_decoder(Vault),
@@ -554,7 +573,10 @@ class KnowledgeQuery:
 
         return cast(VaultType, Vault.objects.for_resource(reference))
 
-    @strawberry.field
+    @strawberry.field(description=(
+        "Return each matching page's best passage where its backend supplies one. "
+        f"Without a vault, search the first {MAX_SEARCH_VAULTS} readable vaults in name and id order."
+    ))
     def search_passages(
         self,
         info: strawberry.Info,
@@ -562,15 +584,16 @@ class KnowledgeQuery:
         vault: PublicID | None = None,
         first: int = 20,
     ) -> RetrievalResultType:
-        """Return each matching page's best passage, where its backend supplies one."""
-
         rows = Vault.objects.all()
         if vault is not None:
             target = require_instance_for_id(Vault, vault)
             rows = rows.filter(pk=target.pk)
         return RetrievalResultType.project(rows.search_passages(query, first=first), info)
 
-    @strawberry.field
+    @strawberry.field(description=(
+        "Search a selected readable vault. "
+        f"Without a vault, search the first {MAX_SEARCH_VAULTS} readable vaults in name and id order."
+    ))
     def search_pages(
         self,
         info: strawberry.Info,
@@ -578,7 +601,6 @@ class KnowledgeQuery:
         vault: PublicID | None = None,
         first: int = 20,
     ) -> list[PageType]:
-        """Search a selected readable vault, or bounded readable backend groups."""
         rows = Vault.objects.all()
         if vault is not None:
             target = require_instance_for_id(Vault, vault)
@@ -587,7 +609,9 @@ class KnowledgeQuery:
         # Backends own ranking; the selected Page projection owns native hints.
         selected = optimize(Page.objects.filter(pk__in=[page.pk for page in ranked]), info)
         pages = {page.pk: page for page in selected}
-        return cast("list[PageType]", [pages[page.pk] for page in ranked if page.pk in pages])
+        return cast("list[PageType]", [
+            pages[page.pk] for page in ranked if page.pk in pages
+        ])
 
     @strawberry.field(name="record_knowledge_bindings")
     def record_knowledge_bindings(

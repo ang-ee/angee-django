@@ -1,4 +1,4 @@
-"""Work tasks schedule and log through compiled model and chatter contracts."""
+"""Work tasks and record activities keep separate compiled model and chatter contracts."""
 
 import pytest
 from django.apps import apps
@@ -12,6 +12,7 @@ from angee.provenance.context import changeset
 from angee.provenance.testing import load_statement_sources
 
 Task = apps.get_model("projects", "Task")
+Activity = apps.get_model("projects", "Activity")
 ActivityType = apps.get_model("projects", "ActivityType")
 Attachment = apps.get_model("messaging", "ThreadAttachment")
 Message = apps.get_model("messaging", "Message")
@@ -21,26 +22,26 @@ Queue = apps.get_model("work", "Queue")
 
 
 @pytest.mark.django_db(transaction=True)
-def test_actual_task_schedule_log_and_record_chatter() -> None:
+def test_activities_schedule_and_log_without_creating_work_tasks() -> None:
     load_statement_sources()
     with system_context(reason='tests.task.fixture'), changeset(fresh=True):
         ActivityType.objects.create(key='call', name='Call')
-        user = get_user_model().objects.create_user(username='actor')
-        reader = get_user_model().objects.create_user(username='reader')
+        user = get_user_model().objects.create_user(username='actor', audience='member')
+        reader = get_user_model().objects.create_user(username='reader', audience='member')
         record = ChatterDoc(pk=1, title='Record')
         record.save()
         write_relationships([
-            RelationshipTuple(to_object_ref(record), 'writer', to_subject_ref(user)),
+            RelationshipTuple(to_object_ref(record), 'manager', to_subject_ref(user)),
             RelationshipTuple(to_object_ref(record), 'reader', to_subject_ref(reader)),
         ])
-    with system_context(reason='tests.task.operation'):
+    with actor_context(user):
         record = ChatterDoc._base_manager.get(pk=1)
         user = get_user_model()._base_manager.get(username='actor')
         reader = get_user_model()._base_manager.get(username='reader')
         with actor_context(user), changeset(fresh=True):
             direct = Task.objects.create(
                 title='Direct task', assignee_id=user.pk,
-                created_by_id=user.pk, activity_type_id='call')
+                created_by_id=user.pk)
             assert direct._state.db == direct.queue._state.db == direct.stage._state.db == 'default'
             assert direct.queue.created_by_id == user.pk
             invalid = Task._base_manager.get(pk=direct.pk)
@@ -55,22 +56,22 @@ def test_actual_task_schedule_log_and_record_chatter() -> None:
             with pytest.raises(ValidationError):
                 queue.save()
             cached_task = Task(title='Cached queue task', queue=direct.queue,
-                               assignee_id=user.pk, activity_type_id='call')
+                               assignee_id=user.pk)
             cached_task.save()
             assert cached_task._state.db == cached_task.queue._state.db == 'default'
             assert cached_task.number == direct.number + 1
             uncached_task = Task(title='Uncached queue task', queue_id=direct.queue_id,
-                                 assignee_id=user.pk, activity_type_id='call')
+                                 assignee_id=user.pk)
             uncached_task.save()
             assert uncached_task._state.db == uncached_task.queue._state.db == 'default'
             assert uncached_task.number == cached_task.number + 1
-            task = Task.objects.schedule(record, title='Scheduled task', assignee=user, activity_type='call')
-            logged = Task.objects.log(
+            task = Activity.objects.schedule(record, title='Scheduled task', assignee=user, activity_type='call')
+            logged = Activity.objects.log(
                 record, activity_type='call', occurred_on=timezone.localdate(), note='Exchange')
-            assert logged.status == Task.TaskStatus.DONE
+            assert logged.state == Activity.State.DONE
             task.complete(feedback='completion')
             task.complete(feedback='replayed completion')
-            assert task.status == Task.TaskStatus.DONE
+            assert task.state == Activity.State.DONE
             follower = record.message_subscribe(user=reader)
             assert follower._state.db == 'default'
             assert record.message_is_follower(user=reader)
@@ -84,7 +85,8 @@ def test_actual_task_schedule_log_and_record_chatter() -> None:
             attachment = Attachment.objects.for_record(record)
             assert attachment.record_ref.model_label == ChatterDoc._meta.label
             assert attachment.record_ref.public_id == record.sqid
-        assert Task._base_manager.count() == 5
+        assert Task._base_manager.count() == 3
+        assert Activity._base_manager.count() == 2
         assert Message._base_manager.filter(preview__contains='Call done').exists()
         assert Message._base_manager.filter(preview='note').count() == 1
         assert Notification._base_manager.filter(message=message, user=reader).count() == 1

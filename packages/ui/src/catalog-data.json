@@ -2588,6 +2588,14 @@
   },
   {
     "package": "@angee/ui",
+    "name": "FieldValue",
+    "source": "packages/ui/src/views/relation/FieldValue.tsx",
+    "kind": "fragment",
+    "status": "stable",
+    "storyId": null
+  },
+  {
+    "package": "@angee/ui",
     "name": "FilePickerButton",
     "source": "packages/ui/src/ui/file-picker.tsx",
     "kind": "primitive",
@@ -3916,6 +3924,14 @@
     "kind": "fragment",
     "status": "stable",
     "storyId": "library-owners--facts"
+  },
+  {
+    "package": "@angee/ui",
+    "name": "RemoteImagesBlockedNotice",
+    "source": "packages/ui/src/fragments/RemoteImagesBlockedNotice.tsx",
+    "kind": "fragment",
+    "status": "stable",
+    "storyId": "fragments-remoteimagesblockednotice--default"
   },
   {
     "package": "@angee/ui",
@@ -5468,6 +5484,15 @@
   },
   {
     "package": "@angee/ui",
+    "name": "appLabelTitle",
+    "source": "packages/ui/src/lib/titleCase.ts",
+    "kind": null,
+    "reason": "Format utility: converts data to display text.",
+    "status": "stable",
+    "storyId": null
+  },
+  {
+    "package": "@angee/ui",
     "name": "appRailTreeVariants",
     "source": "packages/ui/src/chrome/AppRailTree.tsx",
     "kind": "token",
@@ -5958,6 +5983,24 @@
     "source": "packages/ui/src/theme/runtime.d.ts",
     "kind": null,
     "reason": "Runtime infrastructure: composition, state, validation or lifecycle support without rendered anatomy.",
+    "status": "stable",
+    "storyId": null
+  },
+  {
+    "package": "@angee/ui",
+    "name": "dashboardDefinitionForTarget",
+    "source": "packages/ui/src/dashboard/headless.ts",
+    "kind": null,
+    "reason": "Runtime lookup of declarations.",
+    "status": "stable",
+    "storyId": null
+  },
+  {
+    "package": "@angee/ui",
+    "name": "dashboardDefinitionSnapshot",
+    "source": "packages/ui/src/dashboard/headless.ts",
+    "kind": null,
+    "reason": "Codec and transport infrastructure: validates and translates declarations.",
     "status": "stable",
     "storyId": null
   },
@@ -8010,6 +8053,15 @@
   },
   {
     "package": "@angee/ui",
+    "name": "useBesideOpener",
+    "source": "packages/ui/src/communication/chatter-context.tsx",
+    "kind": "surface",
+    "owner": "@angee/ui:Chatter",
+    "status": "stable",
+    "storyId": null
+  },
+  {
+    "package": "@angee/ui",
     "name": "useBreadcrumbCollectionLink",
     "source": "packages/ui/src/chrome/Breadcrumb.tsx",
     "kind": "region",
@@ -8558,6 +8610,15 @@
   },
   {
     "package": "@angee/ui",
+    "name": "useOpenBeside",
+    "source": "packages/ui/src/communication/chatter-context.tsx",
+    "kind": "surface",
+    "owner": "@angee/ui:Chatter",
+    "status": "stable",
+    "storyId": null
+  },
+  {
+    "package": "@angee/ui",
     "name": "useOptionalAppearance",
     "source": "packages/ui/src/theme/appearance.tsx",
     "kind": null,
@@ -8865,6 +8926,15 @@
   },
   {
     "package": "@angee/ui",
+    "name": "useResourceViewHref",
+    "source": "packages/ui/src/views/resource/resource-view-href.ts",
+    "kind": null,
+    "reason": "Codec and transport infrastructure: translates runtime data and addresses.",
+    "status": "stable",
+    "storyId": null
+  },
+  {
+    "package": "@angee/ui",
     "name": "useResourceViewKindContent",
     "source": "packages/ui/src/views/resource/resource-view-kinds.tsx",
     "kind": "surface",
@@ -8958,6 +9028,15 @@
   },
   {
     "package": "@angee/ui",
+    "name": "useRoutedRecordTab",
+    "source": "packages/ui/src/views/resource/resource-routing.ts",
+    "kind": null,
+    "reason": "Routing infrastructure: shares record tab selection between routed forms.",
+    "status": "stable",
+    "storyId": null
+  },
+  {
+    "package": "@angee/ui",
     "name": "useRuntimeAuth",
     "source": "packages/ui/src/runtime/runtime.ts",
     "kind": null,
@@ -8990,6 +9069,15 @@
     "kind": "region",
     "owner": "@angee/ui:UserMenu",
     "region": "user-menu",
+    "status": "stable",
+    "storyId": null
+  },
+  {
+    "package": "@angee/ui",
+    "name": "useRuntimeRemoteImages",
+    "source": "packages/ui/src/runtime/runtime.ts",
+    "kind": null,
+    "reason": "Projected runtime policy consumed by rendered-content boundaries.",
     "status": "stable",
     "storyId": null
   },

@@ -553,7 +553,7 @@ their inbox lists its thread.
 
 An addon ships rows in its `install` resources, loaded through
 `MessageTemplateResource` (resources' `BaselineResource`): each is a
-**baseline**, readable by every signed-in person and written only by loads; a
+**baseline**, readable by workspace members and written only by loads; a
 changed row in a later release re-applies to it. A row's `content_hash`
 fingerprints its kind and what it renders as stored; a save naming some of those
 columns hashes the stored values of the rest, read under a lock. A load saves rows in file order and a
@@ -669,7 +669,7 @@ deployment's override of a baseline; a deployment's own row has none) and
 
 ## Access
 
-Every signed-in actor reads message templates; platform admins create, edit and
+Workspace members read message templates; platform admins create, edit and
 delete the deployment's own rows and overrides, read every sample, and preview
 and test-send every row. Nobody but a resource load writes a baseline
 ([permissions](permissions.zed): `messaging_templates/message_template`).
@@ -694,7 +694,7 @@ kind's starting row (`MessageTemplateKindHandler.defaults`; a template starts in
 the `base` layout, with an empty preheader its preview warns about), so a new row
 puts no starter text live on a key that already has content.
 
-Each row reports `permissions` (of `delete`, `preview` and `write`, those its
+Each row reports `permissions` (of `delete` and `write`, those its
 reader holds), `carries_message_fields` (whether its kind fills the subject,
 preheader and layout) and `backlinks`: the rows, in any language, naming its
 kind and key (a template its layout, any row a block or part it includes), or
@@ -765,7 +765,7 @@ refused in band for the account, the channel or the sample.
 ### The Message templates page
 
 The addon's web fragment, `@angee/messaging-templates`, puts **Message templates**
-in Settings for whoever holds `messaging_templates.MessageTemplate#preview`
+in Settings for whoever holds `messaging_templates.MessageTemplate#write`
 (`MessageTemplatesPage`). The library is one list, grouped by kind; its presets
 list the overrides whose shipped default changed and the effective rows. A row
 opens its form in place of the list. The intended shape is the list beside the

@@ -19,7 +19,8 @@ export interface MountedRoutes {
  * Borrow pages: each mount becomes an alias route named after its menu node, at
  * the mount's path, anchored to that node, reusing the mounted route's page
  * (`component`, `indexComponent`), layout and model (as `recordModel`, so the
- * canonical resource claim stays with its owner). The mount's
+ * canonical resource claim stays with its owner), and query filter support.
+ * The mount's
  * `defaultResourceView`, `defaultFilter` and `recordMatch` go onto the alias. A
  * record child (the child ending in a param) gets an alias too, `<id>.record`,
  * with the owner's detail page. Takes and returns resolved routes.
@@ -57,6 +58,7 @@ export function mountRoutes(
       ...(source.component ? { component: source.component } : {}),
       ...(source.indexComponent ? { indexComponent: source.indexComponent } : {}),
       ...(model ? { recordModel: model } : {}),
+      ...(source.acceptsQueryFilter ? { acceptsQueryFilter: true } : {}),
       ...(defaultResourceView ? { defaultResourceView } : {}),
       ...(defaultFilter !== undefined ? { defaultFilter } : {}),
       ...(mount.recordMatch ? { recordMatch: mount.recordMatch } : {}),

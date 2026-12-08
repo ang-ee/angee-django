@@ -8,23 +8,25 @@ verdict with who stopped it; no verdict is the sole open-state rule.
 
 `Decision.objects.ask(DecisionRequest(...), actor=actor)` admits one question.
 Requests declare `kind`, saved `records`, `proposal`, and optional `assignees`,
-`requester`, `context`, `due_at` and `remind_after`. Assignees default to `()` and requester to `None`.
+`requester`, `context`, `due_at` and `remind_after`. Assignees default to `()` and requester to `None`. Ordinary admission preserves native ownership. Workflow admission passes
+`ownerless=True`: a run actor receives no implicit owner or answer authority.
+Replacing an ownerless question preserves that choice.
 When supplied, assignees must be active and at least one must be permitted to
-answer. The composed `act` permission governs answers, including an owning
-addon's `owner_eligible` contribution. Without such a contribution or named
-assignees, only active administrators may answer. Admission requires at least
-one participant and standing read access to concerns and context references for
-the asking actor, requester and assignees. It creates no grants. Concern links
-use canonical model identities. An owning addon may declare
-`RetainedGenericRelation("decisions.DecisionRecord", related_query_name=...)` on the
-canonical concerned model and contribute typed `owner_eligible` and `read_granted` arms
-through that query path. Deleting the source preserves these retained links.
-`decisions/decision#read_granted` is the assignees, the requester and administrators,
-and `read` derives from it. A consumer whose outside audience reads the question asked
-of them, such as a represented party's admitted user, unions that arm into
-`read_granted` from its own `permissions.extends.zed`; it reaches the question and its
-concern links and nothing else; the answer's referenced records still show only to
-their own readers.
+answer. Answers use the closed `write` permission. The interim policy derives
+question access from its owner, assignees, requester, explicit grants and platform
+administrator; concern links are references and do not lend authority. Existing admission and assignment
+validation remains in the decision owner. Area packages must adapt producers
+that relied on the retired concern-based access scheme.
+
+A consumer may contribute assignment fields through `Decision.assignee_fields()`
+and admission values through `Decision.prepare_request()`; their contracts and
+declaration check live on [Decision](models.py). Preparation runs in the ask's
+transaction before its system scope, so contributor scope is retained before
+assignee eligibility is checked. `assigned_people` selects the retained relation
+by immutable kind; queries, evidence, replacement requests, timeline and the public
+GraphQL `assignees` projection use that same owner. Unclaimed kinds keep the
+framework's ordinary requester and assignee grants. The generic composed consumer
+in `tests/decisioncontrib` exercises these seams without a product dependency.
 
 An admitted question sends `decision_asked` inside the ask's transaction, after
 decisions' own system work: receivers hold only the caller's authority, a receiver
@@ -33,17 +35,25 @@ replacement inside its own `decisions.supersede` system context, so that replace
 receivers run elevated; a receiver reads under an authority it names, never the
 ambient one. A receiver with an external effect schedules it after commit.
 `Decision.objects.deciders()` maps each question to the active people it can be put
-to, in primary-key order: those who may both answer (`act`) and read it, service
+to, in primary-key order: those who may both answer (`write`) and read it, service
 users and inactive accounts left out. `Decision.objects.put_to(person)` is the same
 rule read from the person's side: the open questions that can be put to them. A
-person is among a question's deciders exactly when the question is put to them.
-Neither has the "assigned to me or unassigned" clause `waiting_on` has, so an
-administrator is a decider of a question assigned to others. `deciders` makes two
-reverse lookups a question; `put_to` a few statements whatever the number of
-questions. `Decision.objects.administrators()` and `for_administrator(person)` are
+person is among an open question's deciders exactly when the question is put to
+them. By default an administrator can be a decider of a question assigned to
+others. `waiting_on` narrows the default to questions assigned to the person or
+unassigned.
+A requester can create a question with `DecisionRequest(assigned_only=True, …)`
+to restrict answers to its named assignees who still have current owner
+eligibility, read access and an active person account. Administrative access
+alone gives no answer authority on these questions. An empty addressed question
+stays open without an answer or mail audience. Requesting owners can reuse the
+same question when the assignment and content match, or replace it through
+their native lifecycle when the assignment changes. `deciders` checks the
+permissions of retained assignees on addressed questions and uses reverse
+permission lookup on default questions. `put_to` uses a few statements across
+open questions. `Decision.objects.administrators()` and `for_administrator(person)` are
 one more rule read from both sides: the platform administrators among a question's
-deciders, so an administrator is never put a question they cannot answer (an owner's
-`owner_managed` takes the administrator arm's `act` away).
+deciders, so an administrator is never put a question they cannot answer.
 `decision.concern_labels(reader)` is the labels of the concerned records `reader`
 reads, and `decision.requester_name(reader)` the requester's name as `reader` reads
 that user; the console's `concerns_label` and a message sent to a person both read
@@ -70,10 +80,12 @@ fact's value: a plain value as the card writes it without a widget (object keys 
 card's placeholder), a widget fact's bare value, and a table, which the card draws as
 a table, as its own line: its rows joined by `;`, their cells by ` · `.
 `fact.text_rows()` is a table's rows with each cell in that form; only a table has
-rows. `fact.authority_word` is the word that marks a value that is not the source's
-("correction", "unverified"), one per `FactAuthority` member; the card says the same
-words. It is a gettext string and no catalog ships, so it reads in English until a
-deployment provides one.
+rows. `fact.authority_note` is what to say of a value that is not the source's: "Set
+by a person" for one a person stated, whether they changed it or kept it, and "Not
+confirmed" for one read or derived that nobody confirmed. There is one phrase per
+`FactAuthority` member, and the card says the same words. A value stays a value: the
+phrase goes beside it, never inside it. It is a gettext string and no catalog ships,
+so it reads in English until a deployment provides one.
 `decision.get_absolute_url()` is the question's console path,
 `/decisions/<public id>`: the [web fragment's](web/README.md) record route, which a
 link sent outside the app joins to the public origin.
@@ -98,6 +110,31 @@ the model's [`DecisionTargetMixin`](mixins.py) `decision_methods` tuple; the pro
 a method with required parameters (a strict `cancel(reason)`) is a valid call
 when the proposal names them and refused when it does not. `delete` is
 never permitted. JSON null values are retained.
+
+A declared method says what its caller needs through a guard beside it:
+
+```python
+class Inspection(DecisionTargetMixin, AngeeDataModel, concrete=True):
+    decision_methods = ("hand_over",)
+    decision_guards = {"hand_over": "check_hand_over"}
+
+    def check_hand_over(self, station):       # reads only; runs as the caller
+        if not ...:
+            raise PermissionDenied("You may not hand inspections over to that station.")
+
+    def hand_over(self, station):
+        self.check_hand_over(station)         # the same rule guards the act
+        ...
+```
+
+A guard takes its method's own arguments, only reads, and refuses by raising
+`PermissionDenied` or `ValidationError` with a sentence written for the person,
+so it can test a right on the record an argument names. `RecordActions.guard(record, actor=actor)`
+asks it as `actor` without doing the act. Asking a question tests nobody;
+whoever applies an action asks first, and an asker that applies as the person
+who answered asks when the answer is given. `decisions.E001` to `E003` reject a
+guard of an undeclared method, a guard that is no method, and one whose
+parameters differ from its method's.
 
 `decision.decide(actor=actor, chosen=keys, revision=revision)`
 validates distinct offered keys and the single/multiple choice rule, stores the
@@ -145,10 +182,11 @@ when read: `Decision.objects.overdue()`, the `is_overdue` property, and the reso
 `decision_reminder_due` inside the transaction but outside that elevation, and returns
 whether it did; the revision does not move. Receivers hold no authority from decisions:
 one that delivers the reminder opens its own named system context for the reads it
-needs, and its error rolls back only that question's reminder. The `decisions.remind_due`
-beat task (every minute, expiring after one tick) calls `remind_due(now=, limit=200)`,
-which skips rows another sweep holds and reminds each due open question in its own
-savepoint, so a failing receiver never starves the rest. A question a requesting record
+needs, and its error rolls back only that question's reminder.
+`Decision.objects.remind_due(now=..., limit=200)` skips rows another sweep holds and
+reminds each due open question in its own savepoint, so a failing receiver never
+starves the rest. Enable [Celery reminders](../decisions_celery/README.md) to run
+this sweep every minute. A question a requesting record
 retains keeps its asker's own timing and is skipped. Delivering a reminder belongs to an
 addon above decisions, after commit. The record timeline shows the
 reminder as a `decisions.reminder` line beside its question's line.

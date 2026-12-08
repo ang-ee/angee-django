@@ -8,7 +8,7 @@ const List = () => null;
 const Detail = () => null;
 const routes = resolveRoutePaths([
   ...resourcePageRoutes("iam.users", "/iam/users", List, "iam.User", {
-    menu: "iam.users", detailComponent: Detail, defaultResourceView: "iam.active",
+    menu: "iam.users", detailComponent: Detail, defaultResourceView: "iam.active", acceptsQueryFilter: true,
   }),
   { name: "iam.home", path: "/iam", component: List },
   { name: "iam.settings", path: "/iam/settings/$tab", component: List },
@@ -24,7 +24,7 @@ describe("mountRoutes", () => {
     // The model becomes a projection (`recordModel`): the canonical claim stays with the owner.
     expect(mounted.routes.slice(routes.length)).toEqual([
       { name: "desk.people", path: "/desk/people", menu: "desk.people", layout: "console", indexComponent: List,
-        recordModel: "iam.User", defaultResourceView: "iam.active", defaultFilter: { kind: { exact: "staff" } },
+        recordModel: "iam.User", acceptsQueryFilter: true, defaultResourceView: "iam.active", defaultFilter: { kind: { exact: "staff" } },
         recordMatch: { field: "kind", equals: "staff" } },
       { name: "desk.people.record", path: "/desk/people/$id", parent: "desk.people", component: Detail },
     ]);

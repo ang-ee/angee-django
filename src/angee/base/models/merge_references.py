@@ -74,7 +74,9 @@ class MergeContractMixin(models.Model):
     """Unique field sets whose equal rows state one fact."""
 
     merge_policies: ClassVar[Mapping[str, Any]] = {}
-    """Foreign keys whose merge policy differs from what their ``on_delete`` implies, by field name.
+    """Foreign and generic keys with an explicit merge policy, by field name.
+
+    Undeclared generic pointers block merges; foreign keys follow ``on_delete``.
 
     A lineage key (``converted_from``) ``KEEP``\\s pointing at the merged record
     as history, where its delete behaviour alone would move it. Declarations
@@ -467,8 +469,11 @@ def _references(model: type[models.Model]) -> Iterator[Reference]:
             yield EdgeReference(edge, edge.merge_policy, declared)
         for pointer in edge._meta.private_fields:
             if isinstance(pointer, GenericForeignKey) and pointer is not declared:
-                # A pointer no edge declares has no policy and refuses the merge.
-                yield EdgeReference(edge, MergePolicy.BLOCK, pointer)
+                policy = (
+                    edge.declared_merge_policies().get(pointer.name, MergePolicy.BLOCK)
+                    if issubclass(edge, MergeContractMixin) else MergePolicy.BLOCK
+                )
+                yield EdgeReference(edge, MergePolicy(policy), pointer)
 
 
 @cache

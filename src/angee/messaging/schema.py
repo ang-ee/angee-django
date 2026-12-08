@@ -1,9 +1,9 @@
 """GraphQL schema for the messaging addon — threads, messages, and the inbox.
 
 Messages arrive through channel sync and the manager-owned ingest path; the
-console browses and moderates them through Hasura resources. Parts,
-recipients and edges expose read-only collections; ingest and relation
-producers retain their writes. Reactions remain nested message projections.
+console browses and moderates them through Hasura resources. Family children
+are nested message/thread projections; ingest and relation producers retain
+their writes. Notifications list the recipient's live readable message parents.
 """
 
 from __future__ import annotations
@@ -52,6 +52,7 @@ from angee.graphql.data.hasura import (
     public_pk_decoder,
 )
 from angee.graphql.deletion import DeletePreview
+from angee.graphql.field_types import ReferenceDisplayRead
 from angee.graphql.ids import PublicID, instance_for_id, require_instance_for_id
 from angee.graphql.node import NODE_DISPLAY_NAME_DESCRIPTION, AngeeNode
 from angee.graphql.related_counts import RelatedCount
@@ -137,12 +138,12 @@ class ChannelType(BridgeTypeMixin, AngeeNode):
     # The permission to send: the viewer may answer the channel's messages and send new ones on it.
     permissions = permissions_field((Channel.reply_permission,))
 
-    @strawberry_django.field
+    @strawberry_django.field(only=["backend_class", "subscription_state", "lifecycle", "sync_progress"])
     def pairing_state(self) -> PairingState | None:
         """Return the live bridge's actual pairing state, or null for poll channels."""
 
         try:
-            return cast(Any, self).pairing().state
+            return cast(Any, self).require_live_backend().pairing_state()
         except ValueError:
             return None
 
@@ -260,7 +261,7 @@ class PartType(AngeeNode):
     role: auto
     cid: auto
     name: auto
-    parent: "PartType | None" = actor_scoped_to_one("parent")
+    parent_part: "PartType | None" = actor_scoped_to_one("parent_part")
     fragment: FragmentType | None
     file: FileType | None = actor_scoped_to_one("file")
     created_at: auto
@@ -418,7 +419,7 @@ class MessageType(TrashedRefMixin, TaggedNode, AngeeNode):
 
         return cast(Any, self).channel_vendor_name()
 
-    parent: "MessageType | None" = actor_scoped_to_one("parent")
+    reply_to: "MessageType | None" = actor_scoped_to_one("reply_to")
     subtype: MessageSubtypeType | None
     thread: "ThreadType | None" = actor_scoped_to_one("thread")
     channel: ChannelType | None = actor_scoped_to_one("channel")
@@ -430,10 +431,10 @@ class MessageType(TrashedRefMixin, TaggedNode, AngeeNode):
         graphql_type=list[PartType], prefetch_related=["parts__fragment", "parts__file__mime_type"]
     )
     @staticmethod
-    def parts(parent: strawberry.Parent[MessageModel]) -> list[PartModel]:
+    def parts(message: strawberry.Parent[MessageModel]) -> list[PartModel]:
         """Return this message's MIME parts in depth-first reading order."""
 
-        return Part.objects.reading_order_for_message(parent)
+        return Part.objects.reading_order_for_message(message)
 
     @strawberry.field
     def title(self) -> str:
@@ -447,7 +448,9 @@ class MessageType(TrashedRefMixin, TaggedNode, AngeeNode):
 
         return cast(Any, self).title()
 
-    @strawberry.field
+    @strawberry_django.field(
+        prefetch_related=lambda info: Message.edges_prefetch(current_actor()),
+    )
     def edges(self) -> list["MessageEdgeType"]:
         """Return this message's cross-message edges, both directions.
 
@@ -458,7 +461,7 @@ class MessageType(TrashedRefMixin, TaggedNode, AngeeNode):
         channels by construction.
         """
 
-        return cast(list["MessageEdgeType"], MessageEdge.objects.for_message(cast(Any, self)))
+        return cast(Any, self).edges_for(current_actor())
 
     @strawberry_django.field(prefetch_related=["reactions__handle"])
     def reaction_groups(self, info: strawberry.Info) -> list[MessageReactionGroupType]:
@@ -472,11 +475,19 @@ class MessageType(TrashedRefMixin, TaggedNode, AngeeNode):
 
         return bool(MessageStar.objects.is_starred(self, user=_request_user(info)))
 
-    @strawberry.field
+    @strawberry_django.field(annotate={"_needaction": lambda info: (
+        models.Exists(Message.objects.with_actor(user).unread_for(user).filter(pk=models.OuterRef("pk")))
+        if (user := _request_user(info)) is not None else models.Value(False)
+    )})
     def needaction(self, info: strawberry.Info) -> bool:
         """Return whether this message sits past the current user's read receipt."""
 
-        return bool(ThreadFollower.objects.needaction_for_message(self, user=_request_user(info)))
+        user = _request_user(info)
+        if user is None:
+            return False
+        if "_needaction" in vars(self):
+            return bool(cast(Any, self)._needaction)
+        return bool(ThreadFollower.objects.needaction_for_message(self, user=user))
 
     @strawberry_django.field(
         only=["thread_id", "sender_id", "created_by_id", "message_type", "direction"],
@@ -496,8 +507,8 @@ class MessageType(TrashedRefMixin, TaggedNode, AngeeNode):
 
 
 @strawberry_django.type(Message)
-class RecordMessageParentType(AngeeNode):
-    """Minimal parent-message context shown in record chatter."""
+class RecordMessageSummaryType(AngeeNode):
+    """Minimal message context shared by reply previews and notifications."""
 
     preview: auto
     message_type: auto
@@ -520,7 +531,7 @@ class RecordMessageType(TrashedRefMixin, AngeeNode):
     sent_at: auto
     created_at: auto
     sender: "RecordHandleType | None" = actor_scoped_to_one("sender")
-    parent: "RecordMessageParentType | None" = actor_scoped_to_one("parent")
+    reply_to: "RecordMessageSummaryType | None" = actor_scoped_to_one("reply_to")
     subtype: MessageSubtypeType | None
 
     @strawberry_django.field(only=["edit_history"])
@@ -537,11 +548,11 @@ class RecordMessageType(TrashedRefMixin, AngeeNode):
         user = _request_user(info)
         return user is not None and cast(Any, self).created_by_id == user.pk
 
-    @strawberry_django.field(only=["parent_id"])
+    @strawberry_django.field(only=["reply_to_id"])
     def is_reply(self) -> bool:
         """Reply shape without requiring the reader to see the parent projection."""
 
-        return cast(Any, self).parent_id is not None
+        return cast(Any, self).reply_to_id is not None
 
     @strawberry_django.field(
         only=["sender_id"],
@@ -554,10 +565,10 @@ class RecordMessageType(TrashedRefMixin, AngeeNode):
 
     @strawberry.field(graphql_type=list[PartType])
     @staticmethod
-    def parts(parent: strawberry.Parent[MessageModel]) -> list[PartModel]:
+    def parts(message: strawberry.Parent[MessageModel]) -> list[PartModel]:
         """Return this record message's MIME parts in depth-first reading order."""
 
-        return Part.objects.reading_order_for_message(parent)
+        return Part.objects.reading_order_for_message(message)
 
     @strawberry.field
     def title(self) -> str:
@@ -620,19 +631,16 @@ class ThreadType(TaggedNode, AngeeNode):
     )
 
     @strawberry_django.field(
-        only=Thread.display_title_fields(),
-        select_related=["title"],
+        prefetch_related=lambda info: Thread.conversation_labels_prefetch(current_actor()),
         description=(
             "The thread title, else the people in the conversation for this viewer; empty when "
-            "neither is known. An untitled thread costs a few queries: select it on single "
-            "threads, never per row of a list."
+            "neither is known. Labels are read once per page under the viewer's access."
         ),
     )
     def conversation_label(self) -> str:
         """Resolve one thread's label through :meth:`ThreadQuerySet.conversation_labels`."""
 
-        thread = cast(Any, self)
-        return thread.display_title or Thread.objects.filter(pk=thread.pk).conversation_labels().get(thread.pk, "")
+        return cast(Any, self).conversation_label(current_actor())
 
     platform: auto
     modality: auto
@@ -716,7 +724,7 @@ class RecordThreadFollowerType(FollowerIdentity, AngeeNode):
 class RecordThreadNotificationType(AngeeNode):
     """Record-scoped notification projection with narrowed message context."""
 
-    message: "RecordMessageParentType | None" = actor_scoped_to_one("message")
+    message: "RecordMessageSummaryType | None" = actor_scoped_to_one("message")
     follower: "RecordThreadFollowerType | None" = actor_scoped_to_one("follower")
     user: "UserType | None" = actor_scoped_to_one("user")
     notification_type: auto
@@ -767,18 +775,20 @@ class NotificationMessagePointerType:
     """Record-readable inbox context without message bodies or generic backedges."""
 
     id: PublicID = strawberry.field(resolver=AngeeNode.id)
-    message_type: auto
+    display_name: str = strawberry.field(resolver=AngeeNode.display_name)
+    message_type: str | None
     subtype: MessageSubtypeType | None
-    created_at: auto
+    created_at: datetime | None
     sender: RecordHandleType | None = actor_scoped_to_one("sender")
 
     @strawberry.field
-    def attachment(self) -> RecordPointerType:
-        """Return the attachment-owned pointer of the record this notification is about."""
+    def attachment(self) -> RecordPointerType | None:
+        """The record pointer when it names the authorized message parent."""
 
-        return RecordPointerType.from_reference(
-            cast(Any, self)._inbox_attachment.record_ref, label=cast(Any, self)._inbox_attachment.label,
-        )
+        attachment = cast(Any, self)._inbox_attachment
+        if attachment is None:
+            return None
+        return RecordPointerType.from_reference(attachment.record_ref, label=attachment.label)
 
 
 def _notification_message_pointers(info: strawberry.Info) -> Any:
@@ -798,9 +808,10 @@ class ThreadNotificationType(AngeeNode):
 
     @strawberry_django.field(
         only=["message_id", "attachment_id", "thread_id", "user_id"], prefetch_related=[_notification_message_pointers],
+        metadata={ReferenceDisplayRead: True},
     )
     def message(self) -> NotificationMessagePointerType | None:
-        """Project only recipient context authorized by the attached record's read owner."""
+        """Project recipient context authorized by the message's current parent."""
 
         return cast(NotificationMessagePointerType | None, cast(Any, self).message_pointer(current_actor()))
 
@@ -898,7 +909,7 @@ class RecordMessagePostInput(RecordReferenceInput):
 
     body: str
     kind: RecordMessagePostKind = RecordMessagePostKind.COMMENT
-    parent_message_id: strawberry.ID | None = strawberry.field(name="parent_message_id", default=None)
+    reply_to_id: strawberry.ID | None = strawberry.field(name="reply_to_id", default=None)
     attachment_ids: list[strawberry.ID] = strawberry.field(name="attachment_ids", default_factory=list)
     recipient_user_ids: list[strawberry.ID] = strawberry.field(name="recipient_user_ids", default_factory=list)
     autofollow_recipients: bool = strawberry.field(name="autofollow_recipients", default=False)
@@ -1075,7 +1086,7 @@ class RecordThreadPayload(RecordThreadStatePayload, RecordErrorPayload):
             replies = replies.filter(message_type__in=kinds)
         for term in strip_null_bytes(self._reply_search or "").split():
             replies = replies.searching(term)
-        return replies.untrashed().filter(parent__isnull=False).distinct().count()
+        return replies.untrashed().filter(reply_to__isnull=False).distinct().count()
 
 
 @strawberry.type
@@ -1386,7 +1397,7 @@ class MessagingMutation:
         text: str,
         idempotency_key: str,
         queued: bool,
-        parent: PublicID | None = None,
+        reply_to: PublicID | None = None,
         channel: PublicID | None = None,
         to: list[str] | None = None,
         cc: list[str] | None = None,
@@ -1395,7 +1406,7 @@ class MessagingMutation:
         attachments: list[PublicID] | None = None,
         scheduled_at: datetime | None = None,
     ) -> ActionResult:
-        """Write one outgoing message (``MessageManager.compose``): an answer to ``parent``, or an email on ``channel``.
+        """Write an answer to ``reply_to`` or an email on ``channel`` through ``MessageManager.compose``.
 
         A verb, not the generic keyed insert, which the messages resource does
         not expose: that insert would decide the message's ``create`` rather than
@@ -1410,19 +1421,28 @@ class MessagingMutation:
 
         actor = session_user(info)
         # compose refuses an answer that names a channel before it reads
-        # anything, so the parent is read, under the actor, only when answered.
+        # anything, so the reply_to is read, under the actor, only when answered.
         answered = (
-            None if parent is None
-            else _message(parent) if channel is None
-            else Message(pk=public_pk_decoder(Message)(parent))
+            None
+            if reply_to is None
+            else _message(reply_to)
+            if channel is None
+            else Message(pk=public_pk_decoder(Message)(reply_to))
         )
         message = Message.objects.compose(
-            actor=actor, authored_user=actor,
-            parent=answered,
+            actor=actor,
+            authored_user=actor,
+            reply_to=answered,
             channel=None if channel is None else Channel(pk=public_pk_decoder(Channel)(channel)),
-            to=to or (), cc=cc or (), bcc=bcc or (), subject=subject, text=text,
+            to=to or (),
+            cc=cc or (),
+            bcc=bcc or (),
+            subject=subject,
+            text=text,
             attachments=[File(pk=public_pk_decoder(File)(file)) for file in attachments or ()],
-            idempotency_key=idempotency_key, queued=queued, scheduled_at=scheduled_at,
+            idempotency_key=idempotency_key,
+            queued=queued,
+            scheduled_at=scheduled_at,
         )
         result_messages = _COMPOSE_RESULT_MESSAGE[message.status]
         return ActionResult(
@@ -1466,7 +1486,7 @@ class MessagingMutation:
         actor = _request_user(info)
         if actor is None:
             raise PermissionDenied("Authentication required.")
-        notification = authorized_permission_target(info, ThreadNotification, id, "read_inbox")
+        notification = authorized_permission_target(info, ThreadNotification, id, "read")
         return cast(ThreadNotificationType, ThreadNotification.objects.mark_read(notification, actor))
 
     @strawberry.mutation
@@ -1498,12 +1518,12 @@ class MessagingMutation:
         try:
             attachments = _storage_files(input.attachment_ids)
             recipient_user_ids = tuple(user.pk for user in _users_from_public_ids(input.recipient_user_ids))
-            parent = _message(input.parent_message_id) if input.parent_message_id is not None else None
+            reply_to = _message(input.reply_to_id) if input.reply_to_id is not None else None
             if input.kind is RecordMessagePostKind.NOTE:
                 if recipient_user_ids or input.autofollow_recipients:
                     raise ValueError("Internal notes cannot target recipients.")
                 message = cast(Any, record).message_log(
-                    input.body, attachments=attachments, parent=parent, idempotency_key=idempotency_key
+                    input.body, attachments=attachments, reply_to=reply_to, idempotency_key=idempotency_key
                 )
             else:
                 message = cast(Any, record).message_post(
@@ -1512,7 +1532,7 @@ class MessagingMutation:
                     attachments=attachments,
                     recipient_user_ids=recipient_user_ids,
                     autofollow_recipients=input.autofollow_recipients,
-                    parent=parent,
+                    reply_to=reply_to,
                     idempotency_key=idempotency_key,
                 )
         except (PermissionDenied, ValueError, ValidationError) as error:
@@ -1766,18 +1786,6 @@ def _message_inbox_queryset(info: strawberry.Info) -> Any:
     return Message.objects.inbox().with_title_text()
 
 
-def _part_inbox_queryset(info: strawberry.Info) -> Any:
-    """Scope the generic ``parts`` resource to inbox messages' parts.
-
-    The same record-chatter exclusion the ``messages`` resource applies, mirrored
-    onto its parts so the structural data view cannot reach chatter content the
-    generic surface deliberately hides.
-    """
-
-    del info
-    return Part.objects.inbox()
-
-
 class _InboxWriteBackend(AngeeHasuraWriteBackend):
     """Write backend that keeps record-attached chatter off the generic mutations.
 
@@ -1789,7 +1797,7 @@ class _InboxWriteBackend(AngeeHasuraWriteBackend):
     a record-attached row, so the generic mutation reports it as not found while the
     inbox rows keep their update/delete surfaces. The ``.inbox()`` verb resolves
     polymorphically on each model's queryset, so one backend serves both; it locates
-    the target under ``read_inbox``, and the row's own write or delete gate decides.
+    the target under ``read``, and the row's own write or delete gate decides.
     """
 
     def write_target_queryset(self) -> Any:
@@ -1906,6 +1914,10 @@ _MESSAGE_RESOURCE = hasura_model_resource(
     name="messages",
     filterable=[
         "id",
+        "title",
+        "preview",
+        "sender_name",
+        "thread_title",
         "status",
         "message_type",
         "subtype",
@@ -1921,6 +1933,12 @@ _MESSAGE_RESOURCE = hasura_model_resource(
         # The transcript's keyset "load older" cursors on (sent_at, created_at).
         "created_at",
     ],
+    filter_expressions={
+        "title": lambda queryset: cast(MessageQuerySet, queryset).title_text_expression(),
+        "sender_name": lambda queryset: cast(MessageQuerySet, queryset).sender_name_expression(),
+        "thread_title": lambda queryset: cast(MessageQuerySet, queryset).thread_title_expression(),
+    },
+    record_search_fields=("title", "preview", "sender_name", "thread_title"),
     sortable=[
         "sent_at",
         "received_at",
@@ -1977,7 +1995,8 @@ _THREAD_RESOURCE = hasura_model_resource(
     ThreadType,
     model=Thread,
     name="threads",
-    filterable=["id", "platform", "modality", "visibility", "channel", "last_message_at"],
+    filterable=["id", "title__text", "platform", "modality", "visibility", "channel", "last_message_at"],
+    record_search_fields=("title__text",),
     sortable=["last_message_at", "message_count", "created_at"],
     aggregatable=["id", "message_count"],
     groupable=["channel", "channel__display_name", "modality", "visibility", "last_message_at"],
@@ -1989,70 +2008,6 @@ _THREAD_RESOURCE = hasura_model_resource(
 )
 
 
-_PART_RESOURCE = hasura_model_resource(
-    PartType,
-    model=Part,
-    name="parts",
-    filterable=["id", "message", "parent", "role", "type", "disposition", "fragment"],
-    sortable=["position", "created_at"],
-    aggregatable=["id"],
-    groupable=[
-        "role",
-        "type",
-        "disposition",
-        "message",
-        # Grouping by the shared fragment IS the interconnection view: every
-        # group with more than one row is text deduplicated across messages.
-        "fragment",
-        "fragment__hash",
-    ],
-    insert=False,
-    update=False,
-    delete=False,
-    field_id_decode={
-        "message": public_pk_decoder(Message),
-        "parent": public_pk_decoder(Part),
-        "fragment": public_pk_decoder(Fragment),
-    },
-    get_queryset=_part_inbox_queryset,
-)
-
-# Read-only collections expose canonical model metadata and live interests for
-# authored explorer reads; ingest and relation producers remain the write owners.
-_RECIPIENT_RESOURCE = hasura_model_resource(
-    RecipientType,
-    model=Recipient,
-    name="recipients",
-    filterable=["id", "message", "thread", "handle", "role"],
-    sortable=["created_at"],
-    aggregatable=["id"],
-    insert=False,
-    update=False,
-    delete=False,
-    field_id_decode={
-        "message": public_pk_decoder(Message),
-        "thread": public_pk_decoder(Thread),
-        "handle": public_pk_decoder(Handle),
-    },
-)
-_MESSAGE_EDGE_RESOURCE = hasura_model_resource(
-    MessageEdgeType,
-    model=MessageEdge,
-    name="message_edges",
-    filterable=["id", "src", "dst", "kind", "fragment"],
-    sortable=["created_at"],
-    aggregatable=["id"],
-    insert=False,
-    update=False,
-    delete=False,
-    field_id_decode={
-        "src": public_pk_decoder(Message),
-        "dst": public_pk_decoder(Message),
-        "fragment": public_pk_decoder(Fragment),
-    },
-)
-
-
 def _notification_inbox_queryset(info: strawberry.Info) -> Any:
     """Pin every generated inbox read, including by-pk and aggregates, to its recipient.
 
@@ -2060,9 +2015,7 @@ def _notification_inbox_queryset(info: strawberry.Info) -> Any:
     """
 
     del info
-    return (
-        ThreadNotification.objects.with_action("read_inbox").filter(TrashQuerySet.untrashed_q("message__"))
-    )
+    return ThreadNotification.objects.inbox()
 
 
 _NOTIFICATION_INBOX_RESOURCE = hasura_model_resource(
@@ -2083,9 +2036,6 @@ _RESOURCE_TYPES = [
     *_CHANNEL_RESOURCE.types,
     *_MESSAGE_RESOURCE.types,
     *_THREAD_RESOURCE.types,
-    *_PART_RESOURCE.types,
-    *_RECIPIENT_RESOURCE.types,
-    *_MESSAGE_EDGE_RESOURCE.types,
     *_NOTIFICATION_INBOX_RESOURCE.types,
 ]
 
@@ -2097,9 +2047,6 @@ _MESSAGING_SCHEMA_BUCKET = {
         _CHANNEL_RESOURCE.query,
         _MESSAGE_RESOURCE.query,
         _THREAD_RESOURCE.query,
-        _PART_RESOURCE.query,
-        _RECIPIENT_RESOURCE.query,
-        _MESSAGE_EDGE_RESOURCE.query,
         _NOTIFICATION_INBOX_RESOURCE.query,
     ],
     "mutation": [
@@ -2108,7 +2055,6 @@ _MESSAGING_SCHEMA_BUCKET = {
         _CHANNEL_RESOURCE.mutation,
         _MESSAGE_RESOURCE.mutation,
         _THREAD_RESOURCE.mutation,
-        _PART_RESOURCE.mutation,
     ],
     "types": [
         ChannelType,
@@ -2131,7 +2077,7 @@ _MESSAGING_SCHEMA_BUCKET = {
         MessageReactionGroupType,
         RecordHandleType,
         RecordMessageReactionGroupType,
-        RecordMessageParentType,
+        RecordMessageSummaryType,
         RecordMessageType,
         RecordThreadType,
         RecordThreadFollowerType,
@@ -2165,7 +2111,6 @@ schemas = {
             changes(Thread, field="threadChanged"),
             changes(ThreadNotification, field="threadNotificationChanged"),
             changes(MessageStar, field="messageStarChanged"),
-            changes(Part, field="partChanged"),
             changes(Recipient, field="recipientChanged"),
             changes(MessageEdge, field="messageEdgeChanged"),
         ],
@@ -2428,7 +2373,7 @@ def _record_thread_payload(
     removed_message_count = None
     if record_access[1]:
         removed_message_count = (
-            Message.objects.sudo(reason="messaging.record_thread.removed_count").for_thread(thread).trashed().count()
+            Message.objects.including_trashed().sudo(reason="messaging.record_thread.removed_count").for_thread(thread).trashed().count()
             if thread is not None
             else 0
         )

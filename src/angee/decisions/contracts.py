@@ -23,7 +23,7 @@ from pydantic import (
     ValidationInfo,
     model_validator,
 )
-from rebac import RebacMixin
+from rebac import RebacMixin, actor_context
 from rebac.schema.walker import field_gated_actions
 
 from angee.base.fields.state import StateField
@@ -105,18 +105,21 @@ class DecisionFact(EvidenceFact):
         return self.columns is not None
 
     @property
-    def authority_word(self) -> str:
-        """The word that marks this fact's value when it is not the source's, in the active language; ``""`` else.
+    def authority_note(self) -> str:
+        """What to say of this fact when its value is not the source's, in the active language; ``""`` else.
 
-        One word per :class:`~angee.provenance.evidence.FactAuthority` member: a new member fails here, and the
-        decisions tests that read every member, until it has its word. The card says the same words (its
-        ``context.correction`` and ``context.unverified``). The words are gettext strings, and no catalog ships, so
-        they read in English until a deployment provides one.
+        A phrase that starts a line naming the facts it holds for: "Set by a person" for a value a person
+        stated, whether they changed it or kept it, and "Not confirmed" for one read or derived that nobody
+        has confirmed. A value stays a value; where it came from is said beside it, never inside it. One
+        phrase per :class:`~angee.provenance.evidence.FactAuthority` member: a new member fails here, and the
+        decisions tests that read every member, until it has its phrase. The card says the same words (its
+        ``context.correction`` and ``context.unverified``). The phrases are gettext strings, and no catalog
+        ships, so they read in English until a deployment provides one.
         """
         return {
             FactAuthority.SOURCE: "",
-            FactAuthority.CORRECTION: pgettext("decision fact authority", "correction"),
-            FactAuthority.UNVERIFIED: pgettext("decision fact authority", "unverified"),
+            FactAuthority.CORRECTION: pgettext("decision fact authority", "Set by a person"),
+            FactAuthority.UNVERIFIED: pgettext("decision fact authority", "Not confirmed"),
         }[self.authority]
 
     @model_validator(mode="after")
@@ -228,6 +231,24 @@ class RecordActions(BaseModel):
         if target._meta.abstract or generic_pointer_model(target) is not canonical:
             raise ValueError("The action model must share the concerned record's canonical identity.")
         return target
+
+    def guard(self, record: models.Model, *, actor: Any) -> None:
+        """Ask the called method's declared guard whether ``actor`` may call it with these arguments.
+
+        The guard runs as ``actor`` and only reads. Its refusal, a
+        ``PermissionDenied`` or ``ValidationError`` carrying a sentence written
+        for that person, is raised as it is. An action that calls no method, or
+        a method that declares no guard, asks nothing. Asking a question tests
+        nobody: the caller that knows who will carry the action out asks here,
+        on the record :meth:`resolve` admitted, before the act.
+        """
+        if self.record is None or not isinstance(record, DecisionTargetMixin):
+            return
+        name = record.decision_guards.get(self.record.call)
+        if name is None:
+            return
+        with actor_context(actor):
+            getattr(record, name)(**self.record.arguments)
 
     def resolve(
         self,
@@ -422,6 +443,9 @@ class DecisionProposal(BaseModel):
 class DecisionRequest(BaseModel):
     """One immutable question with optional named assignees.
 
+    ``assigned_only`` restricts answers to named people who remain eligible. An
+    empty assignment retains an open question while nobody can act on it.
+
     ``due_at`` and ``remind_after`` are instants the asker supplies; decisions does no
     date arithmetic on them and they stay fixed once asked.
     """
@@ -430,6 +454,7 @@ class DecisionRequest(BaseModel):
     kind: str = Field(min_length=1, pattern=r"\S")
     records: tuple[SavedRow, ...] = Field(min_length=1)
     assignees: tuple[Any, ...] = ()
+    assigned_only: bool = False
     proposal: DecisionProposal
     requester: Any = None
     context: InstanceOf[DecisionContext] = Field(default_factory=DecisionContext)

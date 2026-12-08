@@ -110,6 +110,40 @@ describe("route-owned chrome", () => {
     }
   });
 
+  test("removing the only menu link to one dashboard leaves the shared route available", async () => {
+    function Dashboard(): ReactNode {
+      const params: Record<string, unknown> = useParams({ strict: false });
+      return createElement("p", null, `Dashboard ${String(params.key)}`);
+    }
+    history.replaceState(null, "", "/dashboards/addon/another");
+    const app = createApp(testAppInput([
+      { id: "dashboards", routes: [
+        { name: "dashboards.index", path: "/dashboards", component: EmptyPage },
+        { name: "dashboards.addon", path: "/dashboards/addon/$key", component: Dashboard, menu: "dashboards" },
+      ], menus: { dashboards: { route: "dashboards.index" } } },
+      { id: "reports", menus: {
+        reports: {},
+        "reports.summary": { parent: "reports", route: "dashboards.addon", params: { key: "summary" } },
+      } },
+      { id: "trim", dependsOn: ["reports"], menus: { "reports.summary": { remove: true } } },
+    ]));
+    expect(app.explain.menus.removed).toContainEqual({
+      id: "reports.summary", parent: "reports", route: "dashboards.addon", params: { key: "summary" }, by: "trim",
+    });
+    expect(app.explain.menus.unavailable["dashboards.addon"]).toBeUndefined();
+
+    const host = document.createElement("div");
+    document.body.append(host);
+    const root = app.mount(host);
+    try {
+      await within(host).findByText("Dashboard another");
+      expect(window.location.pathname).toBe("/dashboards/addon/another");
+    } finally {
+      root.unmount();
+      host.remove();
+    }
+  });
+
   test.each([
     { owner: "workflows", label: "Workflows", menu: "workflows.runs", itemLabel: "Runs",
       route: "workflows.runs", path: "/workflows/runs", model: "workflows.WorkflowRun",
@@ -1656,7 +1690,7 @@ describe("createApp resource route index", () => {
         ...testDataResource("notes.Note"),
         resourceType: "notes/note",
         canonicalLabel: "parties.Party",
-        recordEdges: ["storage.FileAttachment"],
+        recordEdges: ["storage.File"],
         history: true,
       },
     ]);
@@ -1665,7 +1699,7 @@ describe("createApp resource route index", () => {
 
     try {
       await waitFor(() => {
-        expect(host.textContent).toContain("notes/note notes/note notes.Note parties.Party storage.FileAttachment true id notes.comments");
+        expect(host.textContent).toContain("notes/note notes/note notes.Note parties.Party storage.File true id notes.comments");
       });
     } finally {
       root.unmount();
@@ -2557,9 +2591,13 @@ test("a mount serves the mounted page in the borrowing app, which keeps its link
     await waitFor(() => expect(seen).toMatchObject({
       route: "desk.people", app: "desk", menu: "desk.people", apps: ["desk"], label: "Colleague",
       list: "/desk/people", record: "/desk/people/u1", staff: "/desk/staff/u2", other: "/desk/people/u3",
-      canonical: "/desk/people/u4",
+      canonical: "/core/principals/u4",
       filter: { resource: "iam.User", filter: { kind: { exact: "staff" } } },
     }));
+    await app.router.navigate({ to: "/desk/people/u4" });
+    await waitFor(() => expect(seen).toMatchObject({ route: "desk.people.record", canonical: "/desk/people/u4" }));
+    await app.router.navigate({ to: "/desk/people/u5" });
+    await waitFor(() => expect(seen).toMatchObject({ route: "desk.people.record", canonical: "/core/principals/u4" }));
     await app.router.navigate({ to: "/desk/home" });
     await waitFor(() => expect(seen).toMatchObject({
       route: "desk.home", app: "desk", menu: "desk", apps: ["desk"],
@@ -2571,7 +2609,7 @@ test("a mount serves the mounted page in the borrowing app, which keeps its link
     await waitFor(() => expect(seen).toMatchObject({
       route: "iam.users", app: "iam", menu: "iam.users", apps: ["iam"], label: undefined,
       list: "/iam/users", record: "/iam/users/u1", staff: "/desk/staff/u2", other: "/iam/users/u3",
-      canonical: "/iam/users/u4",
+      canonical: "/core/principals/u4",
       filter: undefined,
     }));
   } finally { root.unmount(); host.remove(); }

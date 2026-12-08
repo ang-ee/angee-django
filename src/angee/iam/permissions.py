@@ -46,7 +46,7 @@ def current_actor_has_role(role: ObjectRef) -> bool:
 
 
 class RolePermission(BasePermission):
-    """Allow actors that reach ``role_ref`` through ``effective_member``."""
+    """Allow actors that reach ``role_ref`` through ``member``."""
 
     role_ref: ClassVar[ObjectRef | None] = None
 

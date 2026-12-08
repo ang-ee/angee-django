@@ -65,12 +65,11 @@ export function RoundsPage(): React.ReactElement {
         <Field name="permissions" hidden readOnly />
         <Field name="revision" hidden readOnly />
         <Field name="name" title />
+        <Field name="call" createOnly />
         <Group columns={2}>
           <Field name="team" />
           <Field name="roster_visibility" />
-          <Field name="clarification_askers" />
           <Field name="opens_after" />
-          <Field name="clarifications_shared_until" />
         </Group>
         <Field name="status" widget="statusbar" status readOnly />
         {recordId === "new" ? (

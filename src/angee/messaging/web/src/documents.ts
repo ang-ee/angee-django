@@ -42,9 +42,19 @@ export const MessagingPartListRow = graphql(`
     disposition
     name
     cid
-    parent { id }
+    parent_part { id }
     fragment { id kind hash text part_count message_count }
     file { id filename title }
+  }
+`);
+
+/** Structural content is read through its message, never a cross-record parts list. */
+export const MessagePartsDocument = graphql(`
+  query MessagingMessageParts($id: String!) {
+    messages(where: { id: { _eq: $id } }, limit: 1) {
+      id
+      parts { ...MessagingPartListRow }
+    }
   }
 `);
 
@@ -104,7 +114,7 @@ export const MessagePartFields = graphql(`
     role
     disposition
     cid
-    parent { id type }
+    parent_part { id type }
     fragment { id text }
     file {
       id
@@ -142,7 +152,7 @@ export const MessageReaderFields = graphql(`
     created_at
     starred
     sender { ...MessageSenderFields }
-    parent { ...MessageReplyFields }
+    reply_to { ...MessageReplyFields }
     recipients {
       id
       role
@@ -237,7 +247,7 @@ export const RecordMessageFields = graphql(`
       display_name
       value
     }
-    parent {
+    reply_to {
       id
       preview
       message_type
@@ -274,7 +284,7 @@ export const TranscriptMessageFields = graphql(`
     feed_order_key
     direction
     preview
-    parent { ...MessageReplyFields }
+    reply_to { ...MessageReplyFields }
     message_type
     status
     is_locally_written
@@ -359,7 +369,7 @@ export const MessagingSendableChannelIds = graphql(`
 
 /**
  * One outgoing message through `compose_message`: a new email on `channel`, or an answer
- * to `parent`. Each refusal of an argument is keyed by its name as the schema spells it;
+ * to `reply_to`. Each refusal of an argument is keyed by its name as the schema spells it;
  * a keyed replay returns the original, whatever its delivery became.
  */
 export const MessagingComposeMessage = graphql(`
@@ -367,7 +377,7 @@ export const MessagingComposeMessage = graphql(`
     $text: String!
     $idempotency_key: String!
     $queued: Boolean!
-    $parent: ID
+    $reply_to: ID
     $channel: ID
     $to: [String!]
     $cc: [String!]
@@ -379,7 +389,7 @@ export const MessagingComposeMessage = graphql(`
       text: $text
       idempotency_key: $idempotency_key
       queued: $queued
-      parent: $parent
+      reply_to: $reply_to
       channel: $channel
       to: $to
       cc: $cc
@@ -543,7 +553,7 @@ export const PostRecordMessageDocument = graphql(`
     $recordId: ID!
     $body: String!
     $kind: RecordMessagePostKind = COMMENT
-    $parentMessageId: ID = null
+    $replyToId: ID = null
     $attachmentIds: [ID!] = []
     $recipientUserIds: [ID!] = []
     $autofollowRecipients: Boolean = false
@@ -555,7 +565,7 @@ export const PostRecordMessageDocument = graphql(`
         record_id: $recordId
         body: $body
         kind: $kind
-        parent_message_id: $parentMessageId
+        reply_to_id: $replyToId
         attachment_ids: $attachmentIds
         recipient_user_ids: $recipientUserIds
         autofollow_recipients: $autofollowRecipients

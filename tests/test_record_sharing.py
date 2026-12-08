@@ -107,12 +107,9 @@ def test_group_access_projects_canonical_subject_identity() -> None:
 def test_share_declarations() -> None:
     """Each model advertises only its declared, permission-gated sharing relations."""
 
-    assert AbstractAgent.get_rebac_grantable() == {"reader": "share", "editor": "share", "caller": "share_call"}
-    assert Task.get_rebac_grantable() == {"reader": "share", "editor": "share"}
-    assert Drive.get_rebac_grantable() == {"editor": "share", "viewer": "share"}
-    assert Workflow.get_rebac_grantable() == {
-        "editor": "write", "viewer": "write", "starter": "write", "operator": "write",
-    }
+    grants = dict.fromkeys(("viewer", "commenter", "editor", "manager"), "share")
+    for model in (AbstractAgent, Task, Drive, Workflow):
+        assert model.get_rebac_grantable() == grants
 
 
 def test_share_labels_are_declared_beside_the_grant(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -241,28 +238,14 @@ def test_relation_options_require_authority_on_every_selected_record(monkeypatch
         return target
 
     monkeypatch.setattr(sharing, "authorized_permission_target", authorize)
-    workflows = model_resource_type(ConcreteWorkflow)  # every relation is granted on ``write``
+    workflows = model_resource_type(ConcreteWorkflow)  # every relation is granted on ``share``
     query = sharing.RecordAccessQuery()
 
     assert [option.relation for option in query.record_access_options(None, workflows, ["full"])] == [
-        "editor", "viewer", "starter", "operator",
+        "viewer", "commenter", "editor", "manager",
     ]
     with pytest.raises(ValidationError):  # no relation is authorized on every selected record
         query.record_access_options(None, workflows, ["full", "limited"])
     with pytest.raises(ValueError, match="at least one"):
         query.record_access_options(None, workflows, [])
 
-
-@pytest.mark.parametrize(
-    "subject",
-    (SubjectRef.of("angee/role", "admin", "member"), SubjectRef.of("auth/user", "*")),
-)
-def test_legacy_or_wildcard_subjects_remain_visible(subject: SubjectRef) -> None:
-    projected = RecordAccessType.from_direct(
-        "row_1",
-        SimpleNamespace(relation="viewer", subject=subject),
-        str(subject),
-    )
-
-    assert projected.subject == str(subject)
-    assert projected.subject_type == subject.subject_type

@@ -30,7 +30,7 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from django.utils.log import AdminEmailHandler, configure_logging
 from kombu.exceptions import OperationalError
-from rebac import PermissionDenied, actor_context, is_sudo, system_context, to_subject_ref
+from rebac import PermissionDenied, actor_context, current_evaluator, is_sudo, system_context, to_subject_ref
 from rebac.models import PermissionAuditEvent, active_relationship_model
 
 from angee.base.fields.implementation import impl_choices_enum
@@ -66,7 +66,7 @@ from angee.messaging.testing.fixtures import install_system_channel as _install
 from angee.messaging.testing.fixtures import message_insert_statement as _message_insert
 from angee.messaging.testing.fixtures import reported_secret as _reported_secret
 from angee.messaging.tests.test_messaging_compose import PADDED_DOMAINS, _domain
-from angee.parties.testing.contacts import merge_as_contact_administrator as _merge_as_contact_administrator
+from angee.parties.testing.contacts import merge_as_contact_manager as _merge_as_contact_manager
 from angee.provenance.context import changeset, changeset_model
 from angee.provenance.evidence import EvidenceReference
 
@@ -440,7 +440,7 @@ def test_a_recipient_row_refuses_an_address_its_handle_does_not_name(system_mail
 
     assert send_mail("Report", "Body.", None, ["Reader@Example.test"]) == 1
     (message,) = _recorded(system_mailer)
-    with system_context(reason="tests.messaging.system_mail.invariant"):
+    with system_context(reason="fixtures.load"):
         row = Recipient._base_manager.get(message=message)
         for written in ("intruder@elsewhere.test", "Reader@Example.test\r\n", " Reader@Example.test"):
             row.address = written
@@ -470,7 +470,7 @@ def _system_mail(system_mailer: Any, entry: str, *addresses: str) -> Any:
 @pytest.mark.parametrize("entry", ["send-mail", "compose-as-system"])
 @pytest.mark.parametrize(
     ("merged_address", "kept_address", "merge"),
-    [("Account@Example.test", "kept@example.net", "contact-administrator"),
+    [("Account@Example.test", "kept@example.net", "contact-manager"),
      ("client.example@gmail.com", "clientexample@gmail.com", "fold")],
     ids=["two-addresses-merged", "an-alias-folded"],
 )
@@ -487,7 +487,7 @@ def test_a_system_mail_to_a_merged_handles_address_is_delivered_to_that_address_
         with system_context(reason="tests.messaging.system_mail.merged"):
             Handle._base_manager.get(pk=kept.pk).fold([Handle._base_manager.get(pk=merged.pk)])
     else:
-        _merge_as_contact_administrator(kept, merged)
+        _merge_as_contact_manager(kept, merged)
     given = merged_address.lower()
     message = _system_mail(system_mailer, entry, given)
     assert _given(message) == [(kept.pk, given)]
@@ -611,7 +611,7 @@ def _not_sent(message: Any) -> None:
     outcome = deliver_message(message._meta.label_lower, message.pk, message.external_id)
     assert not outcome["delivered"], outcome
     assert len(mail.outbox) == sent
-    with system_context(reason="tests.messaging.system_mail.unnamed"):
+    with system_context(reason="fixtures.load"):
         stored = Message._base_manager.get(pk=message.pk)
     assert (stored.status, stored.local_fact("delivery_error")) == ("failed", UNNAMED)
 
@@ -626,7 +626,7 @@ def test_a_system_mail_whose_recipient_was_written_past_its_validation_is_not_se
     addresses = ["Reader@Example.test", "other@example.test"][:recipients]
     assert send_mail("Report", "Body.", None, addresses) == 1
     (message,) = _recorded(system_mailer)
-    with system_context(reason="tests.messaging.system_mail.unnamed"):
+    with system_context(reason="fixtures.load"):
         row = Recipient._base_manager.get(message=message, handle__value="Reader@Example.test")
         Recipient._base_manager.filter(pk=row.pk).update(address="intruder@elsewhere.test")
     _not_sent(message)
@@ -655,7 +655,7 @@ def test_a_sign_in_mail_written_while_its_address_was_merged_is_refused_after_th
     with system_context(reason="tests.messaging.system_mail.revert"):
         merged = Handle.objects.upsert(platform="email", value="account@example.test")
         kept = Handle.objects.upsert(platform="email", value="kept@example.net")
-    _merge_as_contact_administrator(kept, merged)
+    _merge_as_contact_manager(kept, merged)
     written = _system_mail(system_mailer, "compose-as-system", "account@example.test")
     assert _given(written) == [(kept.pk, "account@example.test")]
     _revert_merge(merged)
@@ -665,12 +665,12 @@ def test_a_sign_in_mail_written_while_its_address_was_merged_is_refused_after_th
     assert _deliver(again).to == ["account@example.test"]
 
 
-@pytest.mark.parametrize("merger", ["contact-administrator", "platform-administrator"])
+@pytest.mark.parametrize("merger", ["contact-manager", "platform-administrator"])
 def test_a_system_mail_whose_kept_handle_is_merged_again_before_delivery_is_delivered_to_its_address(
     system_mailer: Any, merger: str,
 ) -> None:
     """The account's address was merged into another when the mail was written; that handle is then merged into a
-    third, by a contact administrator or a platform administrator. The fold re-points the account's redirect at the
+    third, by a contact manager or a platform administrator. The fold re-points the account's redirect at the
     third, the survivor of the row's handle, whose merges still hold the address: the mail goes there."""
 
     with system_context(reason="tests.messaging.system_mail.merged_again"):
@@ -678,11 +678,11 @@ def test_a_system_mail_whose_kept_handle_is_merged_again_before_delivery_is_deli
             Handle.objects.upsert(platform="email", value=value)
             for value in ("account@example.test", "kept@example.net", "outer@example.org")
         )
-    _merge_as_contact_administrator(kept, account)
+    _merge_as_contact_manager(kept, account)
     message = _system_mail(system_mailer, "compose-as-system", "account@example.test")
     assert _given(message) == [(kept.pk, "account@example.test")]
-    if merger == "contact-administrator":
-        _merge_as_contact_administrator(outer, kept)
+    if merger == "contact-manager":
+        _merge_as_contact_manager(outer, kept)
     else:
         administrator = create_platform_admin("system-mail-second-merger")
         with actor_context(administrator):
@@ -704,8 +704,8 @@ def test_a_system_mail_written_on_a_twice_merged_handle_is_refused_after_the_out
             Handle.objects.upsert(platform="email", value=value)
             for value in ("account@example.test", "kept@example.net", "outer@example.org")
         )
-    _merge_as_contact_administrator(kept, account)
-    _merge_as_contact_administrator(outer, kept)
+    _merge_as_contact_manager(kept, account)
+    _merge_as_contact_manager(outer, kept)
     message = _system_mail(system_mailer, "compose-as-system", "account@example.test")
     assert _given(message) == [(outer.pk, "account@example.test")]
     _revert_merge(kept)
@@ -713,12 +713,12 @@ def test_a_system_mail_written_on_a_twice_merged_handle_is_refused_after_the_out
 
 
 def _merged_into_kept() -> tuple[Any, Any]:
-    """``account@example.test`` merged into ``kept@example.net`` by a contact administrator; return both handles."""
+    """``account@example.test`` merged into ``kept@example.net`` by a contact manager; return both handles."""
 
     with system_context(reason="tests.messaging.system_mail.two_mailboxes"):
         account = Handle.objects.upsert(platform="email", value="account@example.test")
         kept = Handle.objects.upsert(platform="email", value="kept@example.net")
-    _merge_as_contact_administrator(kept, account)
+    _merge_as_contact_manager(kept, account)
     return account, kept
 
 
@@ -782,7 +782,7 @@ def test_the_release_meets_the_same_refusal_for_a_system_mail_whose_merge_was_re
     with system_context(reason="tests.messaging.system_mail.revert"):
         merged = Handle.objects.upsert(platform="email", value="account@example.test")
         kept = Handle.objects.upsert(platform="email", value="kept@example.net")
-    _merge_as_contact_administrator(kept, merged)
+    _merge_as_contact_manager(kept, merged)
 
     def refused(name: str, **options: Any) -> None:
         raise OperationalError("[Errno 61] Connection refused")
@@ -1435,10 +1435,10 @@ def test_an_error_report_of_a_failing_operator_verb_hides_every_frame_from_the_v
 
 
 @pytest.mark.parametrize("retry", [True, False], ids=["retry", "acknowledge"])
-def test_nobody_retries_or_acknowledges_a_system_mail_whose_delivery_is_uncertain(
+def test_platform_admin_resolves_uncertain_system_mail(
     system_channel: Any, monkeypatch: pytest.MonkeyPatch, retry: bool,
 ) -> None:
-    """Both write the message, whose seal admits nobody, administrators included; the release sends a lost one."""
+    """Platform administrators can resolve delivery while the stored envelope stays sealed."""
 
     admin = create_platform_admin("delivery-admin")
     message = _queued_system_mail(monkeypatch)
@@ -1447,10 +1447,9 @@ def test_nobody_retries_or_acknowledges_a_system_mail_whose_delivery_is_uncertai
             status="uncertain", delivery_possibly_accepted=True, delivery_lease_until=None, delivery_claim=None,
         )
         revision = Message._base_manager.get(pk=message.pk).revision
-    with pytest.raises(PermissionDenied), transaction.atomic():
-        Message.objects.resolve_uncertain_delivery(message, actor=admin, expected_revision=revision, retry=retry)
+    Message.objects.resolve_uncertain_delivery(message, actor=admin, expected_revision=revision, retry=retry)
     with system_context(reason="tests.messaging.system_mail.uncertain"):
-        assert Message._base_manager.get(pk=message.pk).status == "uncertain"
+        assert Message._base_manager.get(pk=message.pk).status == ("queued" if retry else "sent")
 
 
 class UnconfiguredSystemBackend(SystemChannelBackend):
@@ -1518,7 +1517,8 @@ class ReportDeliveryAdmission(DeliveryAdmission):
 
     @classmethod
     def admit(cls, message, context):
-        assert not is_sudo()
+        # Outside the delivery's system scope, and with an evaluator scope of its own for the policy's reads.
+        assert not is_sudo() and current_evaluator() is not None
         match context["result"]:
             case "pending":
                 raise DeliveryDeferred
@@ -1640,21 +1640,14 @@ def test_guarded_smtp_rechecks_access_after_open(guarded_mail, settings, mailout
     _, send = guarded_mail
     message = send("readable")
     if possible_prior:
-        # An operator may retry writable mail. The system channel remains sealed.
-        desk = make_integration(
-            "guarded-retry-desk", model=Channel, backend_class="email",
-            config={"from_email": "Desk <desk@example.test>"},
-        )
-        with system_context(reason="tests.messaging.guarded_retry_desk"):
-            Message._base_manager.filter(pk=message.pk).update(channel=desk)
-            message.refresh_from_db()
+        admin = create_platform_admin("guarded-retry-admin")
         claimed = Message.objects.claim_delivery(message.pk, token=message.external_id)
         assert Message.objects.record_delivery(
             message.pk, token=message.external_id, claim=claimed.delivery_claim,
             error=DeliveryUncertain("The earlier SMTP outcome is unknown."),
         ) == "uncertain"
         message.refresh_from_db()
-        message.retry_delivery(actor=desk.owner, expected_revision=message.revision)
+        message.retry_delivery(actor=admin, expected_revision=message.revision)
         message.refresh_from_db()
         assert message.status == message.MessageStatus.QUEUED and message.delivery_needs_reconciliation
     opened = False

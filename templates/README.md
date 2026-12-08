@@ -52,6 +52,15 @@ Dev and staging accept explicit `angee_ref` and `angee_arp_ref` inputs for their
 framework and optional Arpee workspace slots. An empty input uses the
 [src workspace template's default](workspaces/src/copier.yml).
 
+Dev, local and staging can isolate workflow executions in a dedicated prefork
+worker. Keep the queue setting and the worker role behind the same template
+condition so every execution producer has a matching consumer. The workflow
+queue is exclusive to that role while enabled. The general worker runs beat
+and handles workflow ticks, wakes and cancellation. Each prefork child loads
+the whole application, so include the dedicated processes in the stack's
+memory and database connection budgets.
+[Configure workflow worker capacity](../docs/howto/getstarted.md#configure-workflow-worker-capacity).
+
 - **`stacks/dev`** (`runtime_mode: process`) — the framework-dev stack, run on
   process-compose. It declares the consolidated framework plus optional external
   git `sources:` and the `src` workspace; `angee dev` materializes their clone

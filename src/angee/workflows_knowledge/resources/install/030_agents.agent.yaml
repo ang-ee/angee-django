@@ -1,0 +1,19 @@
+# The workflows and this agent ship in the install tier; their example brief
+# stays demo-only. This agent intentionally names no owner or model. Platform
+# administrators select its model, provision it, then grant its derived service
+# user read access to every vault its writing conversations may search.
+_meta:
+  model: agents.Agent
+rows:
+  - _xref: knowledge_writer
+    fields:
+      name: Knowledge writer
+      description: Writes grounded standalone knowledge pages from supplied instructions.
+      instructions: |
+        Follow the supplied writing instruction. Search only the knowledge you
+        can access, read the pages you rely on, and return concise grounded Markdown.
+      resource_reader: false
+      runtime_class: pydantic
+      mcp_tools:
+        - agents.tool_search_pages
+        - agents.tool_read_page

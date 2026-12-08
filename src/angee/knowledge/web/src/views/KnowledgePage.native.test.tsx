@@ -2,14 +2,22 @@
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
 import { createMemoryHistory, createRootRoute, createRoute, createRouter, Outlet, RouterProvider } from "@tanstack/react-router";
-import { ResourceQuery } from "@angee/metadata";
+import type { DocumentType } from "@angee/gql/console";
+import { ResourceQuery, type QueryFilter } from "@angee/metadata";
 import { testDataResource } from "@angee/metadata/testing";
+import { invalidateAuthoredQueries } from "@angee/refine";
 import type { RefineTestDataProvider } from "@angee/refine/testing";
 import { PrimaryPaneTestHost, ShellPageTestProviders } from "@angee/app/testing";
 import { createUiTestProviders } from "@angee/ui/testing";
-import { createRouteHref, defaultWidgets, ModalsHost, ToastProvider } from "@angee/ui";
+import { createRouteHref, defaultWidgets, InAppLinkProvider, ModalsHost, ToastProvider } from "@angee/ui";
+import { routerNavigator } from "@angee/ui/lib";
 import { KnowledgePage } from "./KnowledgePage";
-import { KnowledgePage as PageDocument, KnowledgePages, KnowledgeVault, KnowledgeVaults, type KnowledgePageDetail } from "../data/documents";
+import {
+  KnowledgePage as PageDocument, KnowledgePages, KnowledgeSearchPassages, KnowledgeVault, KnowledgeVaults,
+  type KnowledgePageDetail,
+} from "../data/documents";
+
+type SearchResult = DocumentType<typeof KnowledgeSearchPassages>["search_passages"];
 
 const pageQuery = ResourceQuery.forRows({ fields: {
   id: { scalar: "ID" }, title: { scalar: "String" }, vault: { scalar: "ID" }, parent: { scalar: "ID" },
@@ -29,7 +37,7 @@ const vaults = [{ id: "vlt_a", name: "Reference", permissions: ["write"], is_tra
   { id: "vlt_b", name: "Research", permissions: ["write"], is_trashed: false }];
 function page(id: string, title: string, vault = "vlt_a"): KnowledgePageDetail {
   return { id, revision: 1, title, vault, kind: "note", icon: "", vault_label: vault === "vlt_a" ? "Reference" : "Research",
-    permissions: ["write"], parent: null, is_trashed: false, has_children: false, ancestors: [], wikilinks: [], backlinks: [],
+    permissions: ["write"], parent: null, copied_from: null, is_trashed: false, has_children: false, ancestors: [], wikilinks: [], backlinks: [],
     markdown: null, updated_at: "2026-10-20", created_by_label: "Author" };
 }
 const rows = [page("pg_a", "Alpha"), page("pg_b", "Beta"), page("pg_c", "Gamma", "vlt_b")].map((record) => ({ ...record, navigation_root: true }));
@@ -42,11 +50,13 @@ function deferred() {
 }
 afterEach(() => { cleanup(); clearClients(); });
 
-function fixture(initial = "/knowledge", pending: Record<string, ReturnType<typeof deferred>> = {}) {
+function fixture(initial = "/knowledge", pending: Record<string, ReturnType<typeof deferred>> = {}, scope?: QueryFilter) {
   let availableVaults = vaults;
+  const search = vi.fn(async (_variables: unknown): Promise<SearchResult> => ({ hits: [], failures: [] }));
   const client = createClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   const custom = vi.fn<NonNullable<RefineTestDataProvider["custom"]>>(async ({ meta }) => {
     const variables = meta?.gqlVariables ?? {};
+    if (meta?.gqlQuery === KnowledgeSearchPassages) return { data: { search_passages: await search(variables) } };
     if (meta?.gqlQuery === PageDocument) {
       await pending[String(variables.id)]?.promise;
       return { data: { pages_by_pk: rows.find((row) => row.id === variables.id) ?? null } };
@@ -59,7 +69,10 @@ function fixture(initial = "/knowledge", pending: Record<string, ReturnType<type
     }
     throw new Error("Unexpected query");
   });
-  const root = createRootRoute({ component: () => <ShellPageTestProviders runtime={{ routeHref: href, widgets: defaultWidgets }}>
+  const root = createRootRoute({ component: () => <ShellPageTestProviders runtime={{
+    routeHref: href, widgets: defaultWidgets,
+    defaultResourceFilter: scope ? { resource: "knowledge.Page", filter: scope } : undefined,
+  }}>
     <Outlet /><PrimaryPaneTestHost />
   </ShellPageTestProviders> });
   const home = createRoute({ getParentRoute: () => root, path: "/knowledge", component: KnowledgePage });
@@ -68,9 +81,11 @@ function fixture(initial = "/knowledge", pending: Record<string, ReturnType<type
     history: createMemoryHistory({ initialEntries: [initial] }),
   });
   render(<Provider queryClient={client} dataProvider={{ custom, getList: async () => ({ data: [], total: 0 }) }}>
-    <ToastProvider><ModalsHost><RouterProvider router={router} /></ModalsHost></ToastProvider>
+    <ToastProvider><ModalsHost><InAppLinkProvider navigate={routerNavigator(router)}>
+      <RouterProvider router={router} />
+    </InAppLinkProvider></ModalsHost></ToastProvider>
   </Provider>);
-  return { router, custom, setVaults: async (next: typeof vaults) => {
+  return { router, client, custom, search, setVaults: async (next: typeof vaults) => {
     availableVaults = next;
     await act(async () => { await client.invalidateQueries(); });
   } };
@@ -199,4 +214,145 @@ test.each(["revoked", "trashed"])("a resolved %s vault clears its retained scope
   await waitFor(() => expect(screen.queryByRole("combobox", { name: "Vault: Reference" })).toBeNull());
   expect(f.router.state.location.pathname).toBe("/knowledge/pg_a");
   expect(screen.queryByText("Projects")).toBeNull();
+});
+
+test("all-vault search stays available when the selected vault is revoked", async () => {
+  const f = fixture();
+  fireEvent.click(await screen.findByRole("button", { name: "Current vault · Reference" }));
+  const input = screen.getByRole("searchbox", { name: "Search Knowledge" });
+  fireEvent.change(input, { target: { value: "Storage plan" } });
+
+  await f.setVaults(vaults.slice(1));
+  expect((await screen.findByRole("button", { name: "Current vault" })).hasAttribute("disabled")).toBe(true);
+  expect(screen.getByRole("button", { name: "Across vaults", pressed: true })).toBeTruthy();
+  expect(screen.queryByRole("combobox", { name: "Vault: Research" })).toBeNull();
+  expect(f.search).not.toHaveBeenCalled();
+
+  f.search.mockResolvedValueOnce({ failures: [], hits: [
+    { page: { id: "pg_c", title: "Gamma", vault_label: "Research" }, rank: 1,
+      heading_path: [], text: null },
+  ] });
+  fireEvent.submit(screen.getByRole("search", { name: "Search Knowledge" }));
+  const result = await screen.findByRole("list", { name: "Search results" });
+  expect(within(result).getByRole("link", { name: /Gamma/ }).getAttribute("href")).toBe("/knowledge/pg_c");
+  expect(f.search).toHaveBeenCalledExactlyOnceWith({ query: "Storage plan", vault: null });
+});
+
+test("Knowledge keeps ranked search results and the draft when returning from a source", async () => {
+  const f = fixture();
+  const pending = deferred();
+  const refresh = deferred();
+  const passage = "Proposed PostgreSQL for Knowledge pages.\n\nUse the same backup policy.";
+  const response: SearchResult = { failures: [], hits: [
+    { page: { id: "pg_c", title: "Gamma", vault_label: "Research" }, rank: 1,
+      heading_path: ["Architecture", "Storage"], text: passage },
+    { page: { id: "pg_a", title: "Alpha", vault_label: "Reference" }, rank: 2,
+      heading_path: [], text: null },
+  ] };
+  f.search.mockImplementationOnce(async () => {
+    await pending.promise;
+    return response;
+  }).mockImplementationOnce(async () => {
+    await refresh.promise;
+    return response;
+  });
+  const input = await screen.findByRole("searchbox", { name: "Search Knowledge" });
+  expect(screen.getByRole("button", { name: "Across vaults", pressed: true })).toBeTruthy();
+  fireEvent.change(input, { target: { value: "  What were the plans for knowledge storage?  " } });
+  expect(f.search).not.toHaveBeenCalled();
+  fireEvent.submit(screen.getByRole("search", { name: "Search Knowledge" }));
+  await screen.findByText("Searching Knowledge");
+  const variables = { query: "What were the plans for knowledge storage?", vault: null };
+  await waitFor(() => expect(f.search).toHaveBeenCalledExactlyOnceWith(variables));
+
+  await act(async () => pending.resolve());
+  const result = await screen.findByRole("list", { name: "Search results" });
+  const sources = within(result).getAllByRole("link");
+  expect(sources.map((link) => link.getAttribute("href"))).toEqual(["/knowledge/pg_c", "/knowledge/pg_a"]);
+  expect(sources[0]!.textContent).toContain("Research › Architecture › Storage");
+  expect(within(result).getByText(/Proposed PostgreSQL/).textContent).toBe(passage);
+  fireEvent.change(input, { target: { value: "Another question" } });
+  fireEvent.click(sources[0]!);
+  await waitFor(() => expect(f.router.state.location.pathname).toBe("/knowledge/pg_c"));
+  await screen.findByDisplayValue("Gamma");
+  await act(async () => { void invalidateAuthoredQueries(f.client, ["knowledge.Vault"]); });
+  expect(f.search).toHaveBeenCalledOnce();
+  expect(screen.queryByRole("search", { name: "Search Knowledge" })).toBeNull();
+
+  await act(async () => f.router.history.back());
+  expect((await screen.findByRole<HTMLInputElement>("searchbox", { name: "Search Knowledge" })).value)
+    .toBe("Another question");
+  await waitFor(() => expect(f.search).toHaveBeenCalledTimes(2));
+  expect(f.search).toHaveBeenLastCalledWith(variables);
+  const restored = screen.getByRole("list", { name: "Search results" });
+  expect(screen.queryByText("Searching Knowledge")).toBeNull();
+  fireEvent.click(within(restored).getByRole("link", { name: /Alpha/ }));
+  await waitFor(() => expect(f.router.state.location.pathname).toBe("/knowledge/pg_a"));
+  await screen.findByDisplayValue("Alpha");
+  await act(async () => refresh.resolve());
+});
+
+test("current-vault search keeps its scope on return and uses the new vault on submission", async () => {
+  const f = fixture();
+  f.search.mockResolvedValueOnce({ failures: [], hits: [
+    { page: { id: "pg_b", title: "Beta", vault_label: "Reference" }, rank: 1,
+      heading_path: [], text: null },
+  ] });
+  const search = await screen.findByRole("search", { name: "Search Knowledge" });
+  fireEvent.click(await screen.findByRole("button", { name: "Current vault · Reference" }));
+  fireEvent.change(within(search).getByRole("searchbox"), { target: { value: "Storage plan" } });
+  expect(f.search).not.toHaveBeenCalled();
+  fireEvent.submit(search);
+  const result = await screen.findByRole("list", { name: "Search results" });
+  expect(f.search).toHaveBeenCalledExactlyOnceWith({ query: "Storage plan", vault: "vlt_a" });
+
+  fireEvent.click(within(result).getByRole("link", { name: /Beta/ }));
+  await screen.findByDisplayValue("Beta");
+  await act(async () => f.router.history.back());
+  await screen.findByRole("button", { name: "Current vault · Reference", pressed: true });
+  await screen.findByRole("list", { name: "Search results" });
+  expect(f.search).toHaveBeenCalledOnce();
+
+  fireEvent.click(screen.getByRole("combobox", { name: "Vault: Reference" }));
+  fireEvent.click(await screen.findByRole("option", { name: "Research" }));
+  await screen.findByRole("button", { name: "Current vault · Research", pressed: true });
+  expect(screen.queryByRole("list", { name: "Search results" })).toBeNull();
+  expect(f.search).toHaveBeenCalledOnce();
+  fireEvent.submit(screen.getByRole("search", { name: "Search Knowledge" }));
+  await screen.findByRole("heading", { name: "No matching pages" });
+  expect(f.search).toHaveBeenLastCalledWith({ query: "Storage plan", vault: "vlt_b" });
+});
+
+test("search can retry a request failure and shows available results if the vector arm degrades", async () => {
+  const f = fixture();
+  f.search.mockRejectedValueOnce(new Error("Search request unavailable")).mockResolvedValueOnce({
+    hits: [{ page: { id: "pg_a", title: "Alpha", vault_label: "Reference" }, rank: 1, heading_path: [], text: null }],
+    failures: Array.from({ length: 2 }, () => ({
+      backend: "pgvector", arm: "vector", message: "Query embedding failed.",
+    })),
+  });
+  const input = await screen.findByRole("searchbox", { name: "Search Knowledge" });
+  fireEvent.change(input, { target: { value: "Storage plans" } });
+  fireEvent.submit(screen.getByRole("search", { name: "Search Knowledge" }));
+  const error = await screen.findByRole("alert");
+  expect(error.textContent).toContain("Search request unavailable");
+  fireEvent.click(within(error).getByRole("button", { name: "Retry" }));
+  const result = await screen.findByRole("list", { name: "Search results" });
+  expect(within(result).getByRole("link", { name: /Alpha/ })).toBeTruthy();
+  const warning = screen.getByText("Some search results may be missing").closest<HTMLElement>('[role="status"]');
+  expect(warning).toBeTruthy();
+  expect(within(warning!).getAllByText("Query embedding failed.")).toHaveLength(1);
+  expect(f.search).toHaveBeenCalledTimes(2);
+
+  fireEvent.click(screen.getByRole("button", { name: "Clear search" }));
+  expect(screen.queryByRole("list", { name: "Search results" })).toBeNull();
+  expect(screen.queryByText("Some search results may be missing")).toBeNull();
+  expect(f.search).toHaveBeenCalledTimes(2);
+});
+
+test("a filtered mount keeps the page-selection placeholder", async () => {
+  const f = fixture("/knowledge", {}, { title: { exact: "Alpha" } });
+  await screen.findByRole("heading", { name: "Select a page" });
+  expect(screen.queryByRole("search", { name: "Search Knowledge" })).toBeNull();
+  expect(f.search).not.toHaveBeenCalled();
 });

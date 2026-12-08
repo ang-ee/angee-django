@@ -26,7 +26,7 @@ from angee.iam.testing import create_platform_admin, create_user
 
 pytestmark = pytest.mark.django_db
 
-PERSON_READ = ("parties/person", "read")
+PERSON_READ = ("parties/party", "read")
 PEOPLE = "query WarmPeople { people { id } }"
 
 

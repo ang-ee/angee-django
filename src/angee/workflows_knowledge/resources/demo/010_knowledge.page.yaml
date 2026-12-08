@@ -1,0 +1,8 @@
+_meta:
+  model: knowledge.Page
+rows:
+  - xref: research_workflow_examples
+    fields:
+      vault: knowledge.vault_handbook
+      title: Research workflow examples
+      created_by: iam.user_admin

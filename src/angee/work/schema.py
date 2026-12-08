@@ -8,8 +8,8 @@ from typing import Any, cast
 import strawberry
 import strawberry_django
 from django.apps import apps
-from django.db.models import F
-from rebac import system_context, to_subject_ref
+from django.db.models import F, Value
+from rebac import current_actor, system_context, to_subject_ref
 from strawberry import auto
 from strawberry_django.auth.utils import get_current_user
 from strawberry_django.utils.requests import get_request
@@ -29,7 +29,7 @@ from angee.graphql.data.hasura import AngeeHasuraWriteBackend, HasuraLines, hasu
 from angee.graphql.ids import PublicID, instance_for_id, optional_public_id, to_public_id
 from angee.graphql.inputs import InputReference
 from angee.graphql.node import AngeeNode
-from angee.graphql.relations import actor_scoped_to_many, actor_scoped_to_one
+from angee.graphql.relations import actor_scoped_relation_expression, actor_scoped_to_many, actor_scoped_to_one
 from angee.graphql.subscriptions import changes
 from angee.iam.identity import user_display_labels, user_label, user_public_id
 from angee.projects.schema import DroppedReason, TaskType
@@ -84,7 +84,7 @@ class WorkQueueType(AngeeNode):
     auto_close_months: auto
     created_at: auto
     updated_at: auto
-    permissions = permissions_field(("read", "write", "share"))
+    permissions = permissions_field(("read", "write", "manage"))
 
     parent: SpaceGroupType | None = actor_scoped_to_one("parent")
     default_stage: "WorkStageType | None" = actor_scoped_to_one("default_stage")
@@ -192,7 +192,17 @@ class TaskWorkExtension:
 
         return optional_public_id(user_public_id(cast(Any, self).snoozed_awaiting_id))
 
-    @strawberry.field
+    @strawberry_django.field(
+        only=["number", "queue_id"],
+        annotate={
+            "_work_queue_key": lambda info: actor_scoped_relation_expression(
+                Task.objects.all(), "queue__key", render=False,
+            ),
+            "_work_queue_actor": lambda info: Value(
+                str(to_subject_ref(current_actor())) if current_actor() is not None else "",
+            ),
+        },
+    )
     def work_key(self) -> str | None:
         """Return the queue-keyed task number, such as ``ENG-42``."""
 
@@ -224,11 +234,7 @@ class ConsoleTaskWorkExtension:
 
         return optional_public_id(user_public_id(cast(Any, self).snoozed_by_id))
 
-    @strawberry.field
-    def work_key(self) -> str | None:
-        """Return the queue-keyed task number, such as ``ENG-42``."""
-
-        return cast(Any, self).work_key
+    work_key = TaskWorkExtension.__dict__["work_key"]
 
 
 @strawberry.input(name="ProjectSetupInput", extend=True)
@@ -285,9 +291,9 @@ def remove_task(info: strawberry.Info, task: PublicID, expected_revision: int, r
 
 @action_guard("Restore task failed.")
 def restore_task(info: strawberry.Info, task: PublicID, expected_revision: int) -> ActionResult:
-    """Restore a task from shared trash as a ``restore`` holder."""
+    """Restore a task under the shared trash owner's delete permission."""
 
-    target = authorized_permission_target(info, Task, task, "restore")
+    target = authorized_permission_target(info, Task, task, "delete", queryset=Task.objects.including_trashed())
     target.restore(expected_revision=expected_revision)
     return ActionResult(ok=True, message="Task restored.", id=target.sqid)
 
@@ -348,7 +354,7 @@ class WorkRemovedTaskQuery:
             if owner is None:
                 return []
             scope[name] = owner
-        rows = list(Task.work.removed_for(user, **scope)[: clamp_page_size(limit)])
+        rows = list(Task.work.including_trashed().removed_for(user, **scope)[: clamp_page_size(limit)])
         labels = user_display_labels(
             (row.trashed_by_id for row in rows),
             request=get_request(info),

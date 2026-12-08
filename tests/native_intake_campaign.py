@@ -257,6 +257,7 @@ class CaptureCampaign(TransactionTestCase):
                     username=f"{self._testMethodName}-{case}",
                     email=email,
                     reason="tests.t3.existing_account",
+                    audience="guest",
                 )
                 if case == "inactive":
                     with system_context(reason="tests.t3.inactive_account"):

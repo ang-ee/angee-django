@@ -126,7 +126,7 @@ description: "Builds forms and widgets in an Angee addon: registered JSX forms (
 
    Omit `widget` for the metadata default (`defaultWidgetForModelField`, `packages/metadata/src/fields.ts`).
    Narrow, filter, branch and split create/edit through `FieldDescriptor` props (`relationResource`,
-   `filters`, `create={null}`, `showWhen`, `createOnly`/`editOnly`; Field.tsx).
+   `filters`, `showWhen`, `createOnly`/`editOnly`; Field.tsx).
    **Owner rule:** the descriptor resolves its own widget (`fieldWidgetId`,
    Field.tsx); a view never re-derives it ([owning object](../../../docs/guidelines.md#put-behavior-on-the-owning-object)).
 

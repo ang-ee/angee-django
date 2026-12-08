@@ -1,17 +1,18 @@
 import * as React from "react";
 import {
-  Action, Field, Form, Group, ListView, LoadingPanel, ErrorBanner,
-  NavLink, registerForm, useResourceRecordHrefLookup,
-  useActionResultMutation, useRecordAction,
-  type ListColumn, type RecordPanelContext, type RecordTabDescriptor,
+  Action, Field, Form, Group, RowsListView, LoadingPanel, ErrorBanner,
+  NavLink, Tab, registerForm, useResourceRecordHrefLookup,
+  useActionResultMutation, useBesideOpener, useRecordAction, useRecordChromeContext,
+  type ContainerChild, type ListColumn,
   type RegisteredFormProps,
   useMimeLabel,
   useResolvedWidget,
 } from "@angee/ui";
 import { useAuthoredQuery } from "@angee/refine";
+import { ResourceQuery } from "@angee/metadata";
 
-import { useMessagingT } from "./i18n";
-import { MessageReaderDocument, type PartListRow } from "./documents";
+import { enMessagingMessages, useMessagingT } from "./i18n";
+import { MessagePartsDocument, MessageReaderDocument, type PartListRow } from "./documents";
 import { MessageReader } from "./MessageReader";
 
 const MODEL = "messaging.Message";
@@ -25,33 +26,21 @@ const MESSAGE_TAG_FIELDS = ["tags.id", "tags.name", "permissions"];
 // The structural tab defaults to grouping the part rows by role (title / header /
 // body / quoted / signature); regrouping by fragment.hash through the shared
 // grouping chooser turns the same view into the dedup/interconnection lens.
-const PART_GROUPS = { list: { field: "role" } } as const;
-// The Content pane names the list, so it carries no heading of its own.
-const PART_CHROME = { search: true, heading: false } as const;
+const PART_GROUP = { field: "role" } as const;
+const NO_PARTS: readonly PartListRow[] = [];
+const PART_QUERY = ResourceQuery.forRows({ fields: {
+  id: { scalar: "ID" },
+  position: { scalar: "Int" },
+  role: { scalar: "String" },
+  type: { scalar: "String" },
+  disposition: { scalar: "String" },
+  name: { scalar: "String" },
+  "fragment.hash": { scalar: "String" },
+  "fragment.text": { scalar: "String" },
+  "fragment.part_count": { scalar: "Int" },
+} });
 
 type PartRow = PartListRow;
-// The nested selection the part columns render from: the part's structural
-// facts plus its fragment's identity (kind, hash) and connectivity counts —
-// how many parts and messages share that exact text.
-const PART_FIELDS = [
-  "id",
-  "position",
-  "role",
-  "type",
-  "disposition",
-  "name",
-  "cid",
-  "parent.id",
-  "fragment.id",
-  "fragment.kind",
-  "fragment.hash",
-  "fragment.text",
-  "fragment.part_count",
-  "fragment.message_count",
-  "file.id",
-  "file.filename",
-  "file.title",
-] as const;
 
 function partColumns(
   t: ReturnType<typeof useMessagingT>,
@@ -112,56 +101,96 @@ function partColumns(
 /** The message's structural content: its part rows as a compact embedded list
  *  filtered to this record, grouped by role by default. Its search row stays on
  *  so the grouping chooser can regroup by shared fragment for the dedup lens. */
-function MessagePartsTab({ recordId }: RecordPanelContext): React.ReactElement {
+function MessageParts(): React.ReactElement {
   const t = useMessagingT();
+  const { recordId } = useRecordChromeContext();
   const recordHref = useResourceRecordHrefLookup();
   const mimeLabel = useMimeLabel();
   const columns = React.useMemo(() => partColumns(t, recordHref, mimeLabel), [t, recordHref, mimeLabel]);
+  const query = useAuthoredQuery(MessagePartsDocument, { id: recordId }, {
+    models: [MODEL, PART_MODEL, FILE_MODEL],
+    records: [{ model: MODEL, id: recordId }],
+  });
   return (
-    <ListView<PartRow>
-      resource={PART_MODEL}
+    <RowsListView<PartRow>
+      rows={query.data?.messages[0]?.parts ?? NO_PARTS}
+      query={PART_QUERY}
       presentation="embedded"
-      chrome={PART_CHROME}
-      fields={PART_FIELDS}
-      baseFilter={{ message: { exact: recordId } }}
+      scope="local"
+      search={{ box: true }}
+      fetching={query.isFetching}
+      error={query.error}
       columns={columns}
-      defaultGroups={PART_GROUPS}
+      defaultGroup={PART_GROUP}
       emptyContent={t("parts.empty")}
     />
   );
 }
 
-/** The message read like an email; an attachment it opens shows beside the body. */
-function MessageRecordReader({ recordId }: Pick<RecordPanelContext, "recordId">): React.ReactElement {
+/** The message read like an email. An attachment opens where the page opens a file it
+ *  references (the record's file panel), else in the reader beside the body. */
+function MessageRecordReader(): React.ReactElement {
   const t = useMessagingT();
+  const { recordId } = useRecordChromeContext();
+  const openBeside = useBesideOpener();
   const [previewPartId, setPreviewPartId] = React.useState<string | null>(null);
   const query = useAuthoredQuery(MessageReaderDocument, { id: recordId }, {
     models: [MODEL, PART_MODEL, FILE_MODEL, STAR_MODEL],
     records: [{ model: MODEL, id: recordId }],
   });
-  if (query.isFetching && !query.data) return <LoadingPanel loadingLabel={t("messages.loadingBody")} />;
   const message = query.data?.messages[0];
+  const previewPart = React.useCallback((partId: string | null) => {
+    const fileId = partId ? message?.parts.find((part) => part.id === partId)?.file?.id : undefined;
+    if (!fileId || !openBeside(FILE_MODEL, fileId)) setPreviewPartId(partId);
+  }, [message, openBeside]);
+  if (query.isFetching && !query.data) return <LoadingPanel loadingLabel={t("messages.loadingBody")} />;
   if (!message) return <ErrorBanner description={t("messages.bodyUnavailable")} />;
-  return <MessageReader message={message} previewPartId={previewPartId} onPreviewPartChange={setPreviewPartId} />;
+  return <MessageReader message={message} previewPartId={previewPartId} onPreviewPartChange={previewPart} />;
 }
 
-export function messageRecordTabs(
-  t: ReturnType<typeof useMessagingT>,
-): readonly RecordTabDescriptor[] {
-  return [
-    {
-      id: "content",
-      label: t("messages.tabContent"),
-      render: (context) => <MessagePartsTab {...context} />,
-    },
-  ];
+/** The record's tags, editable unless the form is read-only. */
+function MessageTags(): React.ReactElement | null {
+  const RecordTags = useResolvedWidget("angee.tags.recordTags")?.edit;
+  const { formReadOnly } = useRecordChromeContext();
+  return RecordTags ? <RecordTags readOnly={formReadOnly} /> : null;
 }
 
-/** The canonical Message detail, reused by Messages and passive record peeks: the
- *  reader above the Content and Envelope tabs. */
+/** A section label in messaging's words, with its English for a runtime that has not loaded them. */
+const label = (key: keyof typeof enMessagingMessages) => ({ namespace: "messaging", key, fallback: enMessagingMessages[key] });
+
+/**
+ * The Message form's own sections, each a named child of `messaging.Message#sections`
+ * beside the ones other addons contribute, so an app hides any of them under its
+ * condition (`{ "messaging.content": { hide: true }, when: { app: "…" } }`). The
+ * status, the tags and the reader make the sheet; Content and Envelope are panes.
+ */
+export const messageSections: Readonly<Record<string, ContainerChild<React.ReactNode>>> = {
+  "messaging.status": { sequence: 1, content: <Group><Field name="status" readOnly /></Group> },
+  "messaging.tags": { sequence: 20, content: <Group savedOnly content={<MessageTags />} /> },
+  "messaging.reader": { sequence: 21, content: <Group savedOnly content={<MessageRecordReader />} /> },
+  "messaging.content": {
+    sequence: 30,
+    content: <Tab id="content" label={label("messages.tabContent")}><MessageParts /></Tab>,
+  },
+  // The reader shows the sender and date; the envelope keeps the transport facts, the wire id among them.
+  "messaging.envelope": {
+    sequence: 40,
+    content: <Group label={label("messages.groupEnvelope")} columns={2} pane="envelope">
+      <Field name="platform" readOnly />
+      <Field name="direction" readOnly />
+      {/* Why delivery last failed reads only for those who may act on it (send_held), as Retry does. */}
+      <Field name="delivery_error" label={label("messages.deliveryError")} readOnly
+        widget="textarea" showWhen={(record) => typeof record.delivery_error === "string"} />
+      <Field name="delivery_attempts" label={label("messages.deliveryAttempts")} readOnly
+        showWhen={(record) => typeof record.delivery_attempts === "number" && record.delivery_attempts > 0} />
+    </Group>,
+  },
+};
+
+/** The canonical Message detail, reused by Messages and passive record peeks: its title and delivery
+ *  verbs; its sections are `messageSections`. */
 function MessageForm({ resource: _resource, readOnly, ...props }: RegisteredFormProps): React.ReactElement {
   const t = useMessagingT();
-  const recordTabs = React.useMemo(() => messageRecordTabs(t), [t]);
   const [retry, retryState] = useActionResultMutation("retry_message_delivery", {
     invalidateModels: [MODEL, "messaging.Thread"],
   });
@@ -178,22 +207,15 @@ function MessageForm({ resource: _resource, readOnly, ...props }: RegisteredForm
     if (typeof revision !== "number") return;
     await acknowledge(id, { expected_revision: revision });
   });
-  const RecordTags = useResolvedWidget("angee.tags.recordTags")?.edit;
   const returning = React.useMemo(() => [...(props.returning ?? []), ...MESSAGE_TAG_FIELDS], [props.returning]);
   return <Form
     {...props}
     resource={MODEL}
     readOnly={readOnly}
     returning={returning}
-    recordTabs={recordTabs}
-    formExtras={({ recordId }) => recordId ? <>
-      {RecordTags ? <RecordTags readOnly={readOnly} /> : null}
-      <MessageRecordReader recordId={recordId} />
-    </> : null}
     title={({ record }) => messageSubject(record?.title, t("messages.noSubject"))}
   >
     <Field name="title" title readOnly />
-    <Field name="status" readOnly />
     <Field name="revision" hidden readOnly />
     <Field name="delivery_actions" hidden readOnly />
     <Action id="retry-delivery" label={t("messages.retryDelivery")} primary
@@ -207,17 +229,6 @@ function MessageForm({ resource: _resource, readOnly, ...props }: RegisteredForm
       confirm={{ title: t("messages.markAsSent"), body: t("messages.markAsSentConfirm") }}
       visibleWhen={(record) => typeof record.revision === "number" && Array.isArray(record.delivery_actions) && record.delivery_actions.includes("acknowledge")}
       run={markAsSent} />
-    {/* The reader shows the sender and date; the envelope keeps the transport facts. */}
-    {/* The transport id is a wire fact, not user text: the envelope keeps the labelled facts. */}
-    <Group label={t("messages.groupEnvelope")} columns={2} pane="envelope">
-      <Field name="platform" readOnly />
-      <Field name="direction" readOnly />
-      {/* Why delivery last failed reads only for those who may act on it (send_held), as Retry does. */}
-      <Field name="delivery_error" label={t("messages.deliveryError")} readOnly widget="textarea"
-        showWhen={(record) => typeof record.delivery_error === "string"} />
-      <Field name="delivery_attempts" label={t("messages.deliveryAttempts")} readOnly
-        showWhen={(record) => typeof record.delivery_attempts === "number" && record.delivery_attempts > 0} />
-    </Group>
   </Form>;
 }
 

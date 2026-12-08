@@ -9,6 +9,7 @@ from django.db import models
 from django_compose.models import Composable
 from rebac import system_context
 
+from angee.iam.models import UserAudience
 from angee.iam_integrate_oidc.errors import ONLY_SIGN_IN_METHOD
 from angee.integrate.credentials import CredentialKind
 from angee.integrate.models import AccountStatus
@@ -82,6 +83,7 @@ class OAuthClientOidc(Composable, extends="integrate.OAuthClient"):
         "login_enabled",
         "link_on_email_match",
         "create_on_login",
+        "login_audience",
         "allowed_email_domains",
     )
     hasura_readable_fields: ClassVar[tuple[str, ...]] = hasura_insertable_fields
@@ -90,6 +92,9 @@ class OAuthClientOidc(Composable, extends="integrate.OAuthClient"):
     login_enabled = models.BooleanField(default=False, db_index=True)
     link_on_email_match = models.BooleanField(default=False)
     create_on_login = models.BooleanField(default=False)
+    login_audience = models.CharField(
+        max_length=6, choices=UserAudience, default=UserAudience.GUEST, db_default=UserAudience.GUEST,
+    )
     allowed_email_domains = models.JSONField(default=list, blank=True)
 
     class Meta:

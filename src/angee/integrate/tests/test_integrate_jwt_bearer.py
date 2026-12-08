@@ -53,7 +53,7 @@ READ = "calendar.read"
 def set_status(credential: Any, status: str) -> None:
     """Move one credential row to ``status`` through its own save."""
 
-    with system_context(reason="test jwt bearer status"):
+    with system_context(reason="fixtures.load"):
         row = Credential.objects.sudo(reason="test jwt bearer status load").get(pk=credential.pk)
         row.status = status
         row.save(update_fields=["status", "updated_at"])
@@ -62,7 +62,7 @@ def set_status(credential: Any, status: str) -> None:
 def store_unloadable_key(credential: Any) -> None:
     """Hold a private key that no longer loads, as a damaged row would; no credential verb stores one."""
 
-    with system_context(reason="test jwt bearer damaged key"):
+    with system_context(reason="fixtures.load"):
         row = Credential.objects.sudo(reason="test jwt bearer damaged key load").get(pk=credential.pk)
         row.material = row.encode_material({**row.reveal(), "private_key": "no longer a key"})
         row.save(update_fields=["material", "updated_at"])
@@ -167,13 +167,13 @@ def test_an_unusable_key_file_is_refused_on_save(key_file: str, message: str) ->
     """Every refusal names the key-file input in its own vocabulary, echoes none of its values, and stores nothing."""
 
     user = create_user("jwt-bearer-refused")
-    with system_context(reason="test jwt bearer refusal"), pytest.raises(ValidationError) as refusal:
+    with system_context(reason="fixtures.load"), pytest.raises(ValidationError) as refusal:
         Credential.objects.create_local_credential(
             user, kind=CredentialKind.JWT_BEARER, name="refused", material={"key_file": key_file}
         )
 
     assert refusal.value.message_dict == {"key_file": [message]}
-    with system_context(reason="test jwt bearer refusal stored nothing"):
+    with system_context(reason="fixtures.load"):
         assert not Credential.objects.filter(user=user).exists()
 
 
@@ -272,7 +272,7 @@ def test_concurrent_callers_mint_once_per_scope_set(second: str) -> None:
 
     def consume(scope: str, key: str) -> None:
         try:
-            with system_context(reason="test jwt bearer race consumer"):
+            with system_context(reason="fixtures.load"):
                 row = Credential.objects.sudo(reason="test jwt bearer race load").get(pk=credential.pk)
                 start.wait(timeout=10)
                 tokens[key] = row.scoped_access_token([scope])
@@ -447,7 +447,7 @@ def test_scoped_tokens_refuse_bad_calls_before_any_request() -> None:
     """Atomic blocks, bare strings, empty scope sets and kinds that do not mint are refused up front."""
 
     credential = create_jwt_bearer()
-    with system_context(reason="test jwt bearer static"):
+    with system_context(reason="fixtures.load"):
         static = Credential.objects.create_local_credential(
             create_user("static-scopes"), kind=CredentialKind.STATIC_TOKEN, name="static", material={"api_key": "k"}
         )
@@ -472,7 +472,7 @@ def test_the_connection_test_signs_locally_without_a_request() -> None:
 
     owner = create_user("jwt-probe-owner")
     credential = create_jwt_bearer(user=owner)
-    with system_context(reason="test jwt bearer probe setup"):
+    with system_context(reason="fixtures.load"):
         vendor = Vendor.objects.create(slug="jwt-probe", display_name="JWT probe")
         integration = VcsBridge.objects.create(
             owner=owner, vendor=vendor, credential=credential, backend_class="local", lifecycle="connected",
@@ -480,7 +480,7 @@ def test_the_connection_test_signs_locally_without_a_request() -> None:
 
     with (
         mock_transport(lambda request: pytest.fail("the probe must not call the token endpoint")),
-        system_context(reason="test jwt bearer probe"),
+        system_context(reason="fixtures.load"),
     ):
         assert integration.probe_credential() == "Credential is usable."
         store_unloadable_key(credential)
@@ -497,7 +497,7 @@ def test_the_connection_test_fails_closed_for_a_refused_or_inactive_credential(s
 
     owner = create_user(f"jwt-probe-{state}")
     credential = create_jwt_bearer(user=owner)
-    with system_context(reason="test jwt bearer probe setup"):
+    with system_context(reason="fixtures.load"):
         vendor = Vendor.objects.create(slug=f"jwt-probe-{state}", display_name="JWT probe")
         integration = VcsBridge.objects.create(
             owner=owner, vendor=vendor, credential=credential, backend_class="local", lifecycle="connected",
@@ -508,7 +508,7 @@ def test_the_connection_test_fails_closed_for_a_refused_or_inactive_credential(s
     else:
         set_status(credential, CredentialStatus.REVOKED)
 
-    with system_context(reason="test jwt bearer probe"), pytest.raises(IntegrationError) as refused:
+    with system_context(reason="fixtures.load"), pytest.raises(IntegrationError) as refused:
         integration.refresh_from_db()
         integration.probe_credential()
     assert refused.value.public_message == "Reconnect this account."
@@ -567,7 +567,7 @@ def test_key_material_and_tokens_stay_out_of_logs_repr_and_graphql(caplog: pytes
             user=admin,
         )
     )["create_credential"]
-    with system_context(reason="test jwt bearer graphql load"):
+    with system_context(reason="fixtures.load"):
         credential = Credential.objects.get(sqid=created["id"])
 
     with mock_transport(TokenEndpoint()):
@@ -613,7 +613,7 @@ def _mint_in_process(credential_pk: int, scope: str, start: Any, results: Any) -
                                           "expires_in": 3600})
 
     try:
-        with system_context(reason="test cross-process jwt bearer mint"), mock_transport(grant):
+        with system_context(reason="fixtures.load"), mock_transport(grant):
             credential = Credential.objects.sudo(reason="test cross-process jwt bearer load").get(pk=credential_pk)
             if not start.wait(timeout=10):
                 raise TimeoutError("the mint race did not start")

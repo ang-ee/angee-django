@@ -59,7 +59,6 @@ export interface StorageFileRow extends Record<string, unknown> {
   title: string;
   size_bytes: number;
   upload_state: string;
-  visibility: string;
   is_trashed: boolean;
   created_at: string;
   updated_at: string;
@@ -88,7 +87,7 @@ export interface StorageTreeRow extends Record<string, unknown> {
 
 /** One real folder row; branch expansion resolves its children through the collection owner. */
 export function storageFolderRow(folder: StorageFolder): StorageTreeRow {
-  return { id: folder.id, name: folder.name, parent: folder.parent, icon: "folder", kind: "folder", hasChildren: true };
+  return { id: folder.id, name: folder.name ?? "", parent: folder.parent, icon: "folder", kind: "folder", hasChildren: true };
 }
 
 /** Validate the payload at the storage drag/drop boundary. */
@@ -141,7 +140,7 @@ export function folderTreeRows(
   if (openFile && openAnchorParent) {
     rows.push({
       id: openFile.id,
-      name: openFile.title || openFile.filename,
+      name: openFile.title || openFile.filename || "",
       parent: openAnchorParent,
       icon: openFile.mime_type?.icon_key || "file",
       kind: "file",

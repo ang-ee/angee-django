@@ -14,6 +14,7 @@ _Settings = TypedDict(
     {
         "ANGEE_SERVER_COMMAND_CONTEXT:append": list[str],
         "AUTH_USER_MODEL": str,
+        "ANGEE_IAM_INITIAL_GUESTS": list[str],
         "REBAC_UNIVERSAL_ADMIN_ROLE": str,
         "ANGEE_PROFILING_PERMISSION": str,
         "ANGEE_IMPL_CHOICES_ADMISSION": str,
@@ -29,6 +30,8 @@ _Settings = TypedDict(
 SETTINGS: _Settings = {
     "ANGEE_SERVER_COMMAND_CONTEXT:append": ["angee.iam.context.command_context"],
     "AUTH_USER_MODEL": "iam.User",
+    # Only these explicitly approved legacy usernames stay guests in the R1 upgrade.
+    "ANGEE_IAM_INITIAL_GUESTS": [],
     # IAM owns the platform-admin role used by its schema and bootstrap command.
     "REBAC_UNIVERSAL_ADMIN_ROLE": "angee/role:admin",
     # Only platform admins open the server's request profiling UI.

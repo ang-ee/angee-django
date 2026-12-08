@@ -22,6 +22,7 @@ from rebac import (
     actor_context,
     system_context,
     to_object_ref,
+    to_subject_ref,
     write_relationships,
 )
 from rebac.backends import LocalBackend, backend, reset_backend
@@ -45,6 +46,7 @@ from angee.graphql.relations import actor_scoped_public_ids, actor_scoped_to_man
 from angee.graphql.schema import GraphQLSchemas
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import schema_addon as SchemaAddon
+from angee.iam.testing import create_user
 
 
 @pytest.fixture(autouse=True)
@@ -186,6 +188,8 @@ def relation_grouping_case(db: None):
     reset_backend()
     active = backend()
     assert isinstance(active, LocalBackend)
+    alice = to_subject_ref(create_user("grouping-alice"))
+    bob = to_subject_ref(create_user("grouping-bob"))
     definition = parse_zed(
         """
         definition auth/user {}
@@ -213,8 +217,6 @@ def relation_grouping_case(db: None):
     ):
         install_schema(definition, backend=active)
         try:
-            alice = SubjectRef.of("auth/user", "alice")
-            bob = SubjectRef.of("auth/user", "bob")
             resource = hasura_model_resource(
                 GroupParentType,
                 model=GroupParent,
@@ -408,10 +410,10 @@ def test_guarded_relation_resolvers_use_ambient_scope(relation_grouping_case: An
         list(many(middle))
 
 
-def test_related_axes_merge_unreadable_identities_into_null(
+def test_related_axes_retain_unreadable_identity_without_names(
     relation_grouping_case: Any,
 ) -> None:
-    """Unreadable keys merge into null while readable identities stay distinct."""
+    """Unreadable keys retain identity while their labels contain only type and id."""
 
     case = relation_grouping_case
     document = """
@@ -452,8 +454,8 @@ def test_related_axes_merge_unreadable_identities_into_null(
     alice = _query(case, case.alice, document)
     bob = _query(case, case.bob, document)
 
-    assert alice["exact"] == bob["exact"] == 4
-    assert alice["having_exact"] == 2
+    assert alice["exact"] == bob["exact"] == 5
+    assert alice["having_exact"] == 1
     assert bob["having_exact"] == 1
 
     alice_groups = {
@@ -474,16 +476,17 @@ def test_related_axes_merge_unreadable_identities_into_null(
         case.alpha.sqid: ("Alpha", 2),
         case.duplicate_one.sqid: ("Duplicate", 1),
         case.duplicate_two.sqid: ("Duplicate", 1),
-        None: (None, 2),
+        case.beta.sqid: (f"scopedemo.GroupLabel {case.beta.sqid}", 1),
+        None: (None, 1),
     }
     assert bob_groups == {
         case.beta.sqid: ("Beta", 1),
         case.duplicate_one.sqid: ("Duplicate", 1),
         case.duplicate_two.sqid: ("Duplicate", 1),
-        None: (None, 3),
+        case.alpha.sqid: (f"scopedemo.GroupLabel {case.alpha.sqid}", 2),
+        None: (None, 1),
     }
     expected_having: list[dict[str, Any]] = [
-        {"key": {"target_id": None, "target__display_name": None}, "aggregate": {"count": 2}},
         {
             "key": {
                 "target_id": case.alpha.sqid,
@@ -495,20 +498,15 @@ def test_related_axes_merge_unreadable_identities_into_null(
     assert sorted(alice["having"], key=lambda row: str(row["key"]["target_id"])) == sorted(
         expected_having, key=lambda row: str(row["key"]["target_id"]),
     )
-    assert bob["having"] == [
-        {
-            "key": {
-                "target_id": None,
-                "target__display_name": None,
-            },
-            "aggregate": {"count": 3},
-        }
-    ]
+    assert bob["having"] == [{
+        "key": {"target_id": case.alpha.sqid, "target__display_name": f"scopedemo.GroupLabel {case.alpha.sqid}"},
+        "aggregate": {"count": 2},
+    }]
     alice_ranks = {row["key"]["metric_target_id"]: row["key"]["metric_target__rank"] for row in alice["ranks"]}
     bob_ranks = {row["key"]["metric_target_id"]: row["key"]["metric_target__rank"] for row in bob["ranks"]}
     assert alice_ranks[case.alpha.sqid] == 10
-    assert case.beta.sqid not in alice_ranks and alice_ranks[None] is None
-    assert case.alpha.sqid not in bob_ranks and bob_ranks[None] is None
+    assert alice_ranks[case.beta.sqid] is None and alice_ranks[None] is None
+    assert bob_ranks[case.alpha.sqid] is None and bob_ranks[None] is None
     assert bob_ranks[case.beta.sqid] == 20
 
 
@@ -543,8 +541,8 @@ def test_nested_protected_hop_and_plain_django_target(
     assert {row["key"]["middle_id"]: row["key"]["middle__target__display_name"] for row in alice["nested"]} == {
         case.alpha_middle.sqid: "Alpha",
         case.beta_middle.sqid: None,
-        # The terminal label is readable, but its intermediate hop is not.
-        None: None,
+        # The first reference identity is known; its hidden hop supplies no further data.
+        case.hidden_middle.sqid: None,
     }
     assert {row["key"]["middle_id"]: row["key"]["middle__target__display_name"] for row in bob["nested"]} == {
         case.alpha_middle.sqid: None,
@@ -590,7 +588,8 @@ def test_explicit_queryset_actor_owns_related_axis_scope(
     )["pinned_group_parents_groups"]
     labels = {row["key"]["target_id"]: row["key"]["target__display_name"] for row in result}
     assert labels[case.alpha.sqid] == "Alpha"
-    assert case.beta.sqid not in labels and labels[None] is None
+    assert labels[case.beta.sqid] == f"scopedemo.GroupLabel {case.beta.sqid}"
+    assert labels[None] is None
 
 
 @pytest.mark.parametrize(

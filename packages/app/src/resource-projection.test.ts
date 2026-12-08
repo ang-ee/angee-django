@@ -17,7 +17,7 @@ const routes: readonly BaseAddonRoute[] = [
   ...resourcePageRoutes("records.all", "/records", Page, "records.Record"),
   ...resourcePageRoutes("teams.all", "/teams", Page, "teams.Team"),
   ...resourcePageRoutes("desk.incoming", "/desk/incoming", Page, "records.Record"),
-  ...resourcePageRoutes("desk.review", "/desk/review", Page, undefined, { recordModel: "records.Record", param: "recordId", recordMatch: { field: "queue.id", equals: "queue-a" } }),
+  ...resourcePageRoutes("desk.review", "/desk/review", Page, undefined, { recordModel: "records.Record", param: "recordId", acceptsQueryFilter: true, recordMatch: { field: "queue.id", equals: "queue-a" } }),
   { name: "desk.home", path: "/desk" },
   { name: "appearance", path: "/settings/appearance" },
   { name: "platform", path: "/settings/platform" },
@@ -138,11 +138,38 @@ describe("app resource projection", () => {
     expect(selected["records.Record"]?.recordFallback?.name).toBe("desk.incoming.record");
   });
 
+  test("a borrowed query collection remains an explicit destination outside its owning app", () => {
+    const borrowed = { name: "desk.review", path: "/desk/review", recordModel: "records.Borrowed",
+      acceptsQueryFilter: true } satisfies BaseAddonRoute;
+    const tree = MenuTree.from(resolveMenuRouteTargets([
+      { id: "desk", route: borrowed.name },
+      { id: "teams" },
+    ], createRouteHref([borrowed])));
+    const projection = new AppRouteProjection([borrowed], tree);
+
+    expect(projection.resourceRoutes("desk")["records.Borrowed"]).toMatchObject({
+      collection: borrowed.name, queryCollections: [borrowed.name],
+    });
+    expect(projection.resourceRoutes("teams")["records.Borrowed"]).toEqual({
+      queryCollections: [borrowed.name],
+    });
+  });
+
+  test("requires a static collection of one resource to opt in to query links", () => {
+    expect(() => new AppRouteProjection([
+      { name: "desk.scoped", path: "/desk/$id", recordModel: "records.Record", acceptsQueryFilter: true },
+    ], MenuTree.from([]))).toThrow(/static collection path/);
+    expect(() => new AppRouteProjection([
+      { name: "desk.scoped", path: "/desk", acceptsQueryFilter: true },
+    ], MenuTree.from([]))).toThrow(/must name one resource/);
+  });
+
   test("a record match claims its rows from every app; the app's own claim, then the canonical route, takes the rest", () => {
     const projection = new AppRouteProjection(routes, menuTree, { rail: ["desk"] }, ownership);
     const destinations = [{ record: { name: "desk.review.record", param: "recordId" }, match: { field: "queue.id", equals: "queue-a" } }];
     expect(projection.resourceRoutes()["records.Record"]).toEqual({
       collection: "records.all", record: { name: "records.all.record", param: "id" },
+      queryCollections: ["desk.review"],
       recordDestinations: destinations, recordFallback: { name: "records.all.record", param: "id" },
     });
     expect(projection.resourceRoutes("teams")["records.Record"]).toMatchObject({ recordDestinations: destinations, recordFallback: { name: "records.all.record" } });
@@ -325,11 +352,12 @@ describe("menu alterations in the route projection", () => {
     expect(unavailable.get("desk.review")).toBe('menu item "desk.review" was removed');
   });
 
-  test("claims and record destinations skip removed pages; hidden pages keep their claims", () => {
+  test("collection and record claims skip removed pages; hidden pages keep their claims", () => {
     const projection = new AppRouteProjection(deskRoutes, logical, { rail: ["suite"] }, { navigation, removed: compiled.removed, owners: ownership.owners, ancestors: layerAncestry(layers) });
     expect(projection.rootFor(route("desk.incoming"))).toBe("suite");
     const selected = projection.resourceRoutes("suite");
     expect(selected["records.Record"]?.collection).toBe("desk.incoming");
+    expect(selected["records.Record"]?.queryCollections).toBeUndefined();
     expect(selected["records.Record"]?.recordDestinations).toBeUndefined();
     expect(selected["records.Record"]?.record?.name).toBe("desk.incoming.record");
   });

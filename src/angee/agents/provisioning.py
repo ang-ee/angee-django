@@ -21,6 +21,7 @@ from __future__ import annotations
 import logging
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager
+from copy import copy
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -143,10 +144,13 @@ def _locked_agent(agent: Agent, *, reason: str) -> Iterator[Agent]:
         yield locked
 
 
-def provision_agent(agent: Agent) -> str:
+def provision_agent(agent: Agent, *, actor: Any = None) -> str:
     """Render an agent into an operator workspace + service and record the instance."""
 
     with _locked_agent(agent, reason="agents.graphql.provision_agent") as locked:
+        if actor is not None:
+            # Admission binds the requester to its row. Keep the workflow row system-scoped.
+            copy(locked).require_access('manage' if locked.runs_in_process else 'manage', actor)
         return _provision(locked, OperatorDaemon.from_settings())
 
 

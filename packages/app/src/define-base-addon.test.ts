@@ -38,7 +38,7 @@ test("route components accept optional props and retain native lazy preloading",
 describe("resourcePageRoutes", () => {
   test("authors the list and nested record route with console defaults", () => {
     expect(
-      resourcePageRoutes("notes", "/notes", Page, "notes.Note", { menu: "notes" }),
+      resourcePageRoutes("notes", "/notes", Page, "notes.Note", { menu: "notes", title: "All notes" }),
     ).toEqual([
       {
         name: "notes",
@@ -47,6 +47,7 @@ describe("resourcePageRoutes", () => {
         component: Page,
         resource: "notes.Note",
         menu: "notes",
+        title: "All notes",
       },
       {
         name: "notes.record",

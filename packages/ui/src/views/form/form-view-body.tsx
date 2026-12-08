@@ -404,10 +404,12 @@ export function FormViewLines({
 /** The record's sheet: its body field and every section, always shown above any panes. */
 export function FormViewSheet({
   surface,
+  beforeBody,
   groupLayout,
   ...lineProps
 }: FormViewLineProps & {
   surface: FormViewSurface;
+  beforeBody?: React.ReactNode;
   groupLayout: "stacked" | "paired";
 }): React.ReactElement {
   const {
@@ -446,6 +448,7 @@ export function FormViewSheet({
   );
   return (
     <>
+      {beforeBody}
       {currentBodyField ? (
         <section className="grid gap-2">
           {currentBodyField.label ? (

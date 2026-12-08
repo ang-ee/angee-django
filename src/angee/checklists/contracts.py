@@ -9,13 +9,13 @@ from django.db import models
 
 
 class ChecklistStatus(models.TextChoices):
-    """The closed outcome vocabulary of one checklist item."""
+    """The closed outcome vocabulary of one checklist item, each named as a reader meets it."""
 
     PASSED = "passed", "Passed"
-    RISK = "risk", "Risk"
-    CONFLICT = "conflict", "Conflict"
-    UNRESOLVED = "unresolved", "Unresolved"
-    NOT_CHECKED = "not_checked", "Not checked"
+    RISK = "risk", "Worth a look"
+    CONFLICT = "conflict", "Doesn't match"
+    UNRESOLVED = "unresolved", "Not settled"
+    NOT_CHECKED = "not_checked", "Not checked yet"
     NOT_APPLICABLE = "not_applicable", "Not applicable"
 
 
@@ -41,6 +41,21 @@ class ChecklistFinding:
     status: str
     detail: str = ""
     evidence: Iterable[models.Model] = ()
+
+
+@dataclass(frozen=True)
+class ChecklistWait:
+    """What one item waits on, as one reader meets it: something a person has to act on.
+
+    ``record`` is what the reader opens to act or to look, such as an open
+    question, or ``None`` when they may not read it. ``people`` names who is
+    asked, as far as the reader may know. ``mine`` says the reader is one who
+    may act.
+    """
+
+    record: models.Model | None = None
+    people: tuple[str, ...] = ()
+    mine: bool = False
 
 
 @dataclass(frozen=True)

@@ -33,7 +33,7 @@ class PlainChatterRecord(ThreadedModelMixin):
 
 def _followed_record(target: tuple[Project, Any, Any]) -> tuple[Project, Any, Any, ThreadFollower]:
     record, owner, reader = target
-    record.with_actor(owner).grant_record_access("reader", reader)
+    record.with_actor(owner).grant_record_access("viewer", reader)
     with actor_context(reader):
         follower = ThreadFollower.objects.subscribe(record, user=reader)
     return record, owner, reader, follower
@@ -42,7 +42,7 @@ def _followed_record(target: tuple[Project, Any, Any]) -> tuple[Project, Any, An
 def test_direct_record_revoke_ends_unreadable_follows(record_access_target: tuple[Project, Any, Any]) -> None:
     record, owner, reader, follower = _followed_record(record_access_target)
 
-    record.with_actor(owner).revoke_record_access("reader", reader)
+    record.with_actor(owner).revoke_record_access("viewer", reader)
 
     assert not record.with_actor(reader).has_access("read")
     assert not ThreadFollower._base_manager.filter(pk=follower.pk).exists()
@@ -50,10 +50,10 @@ def test_direct_record_revoke_ends_unreadable_follows(record_access_target: tupl
 
 def test_absent_record_grant_still_rechecks_follows(record_access_target: tuple[Project, Any, Any]) -> None:
     record, owner, reader, follower = _followed_record(record_access_target)
-    delete_relationship(RelationshipTuple(to_object_ref(record), "reader", to_subject_ref(reader)))
+    delete_relationship(RelationshipTuple(to_object_ref(record), "viewer", to_subject_ref(reader)))
     assert ThreadFollower._base_manager.filter(pk=follower.pk).exists()
 
-    record.with_actor(owner).revoke_record_access("reader", reader)
+    record.with_actor(owner).revoke_record_access("viewer", reader)
 
     assert not ThreadFollower._base_manager.filter(pk=follower.pk).exists()
 
@@ -70,22 +70,18 @@ def test_follow_cleanup_failure_rolls_back_grant_and_follow(
 
     monkeypatch.setattr(ThreadFollowerManager, "end_unreadable_for_record", fail_after_cleanup)
     with pytest.raises(RuntimeError, match="Receiver failed"):
-        record.with_actor(owner).revoke_record_access("reader", reader)
+        record.with_actor(owner).revoke_record_access("viewer", reader)
 
     assert record.with_actor(reader).has_access("read")
     assert ThreadFollower._base_manager.filter(pk=follower.pk).exists()
 
 
-def test_plain_django_host_can_save_post_and_delete_chatter(db: None) -> None:
+def test_untyped_django_host_cannot_be_a_chatter_home(db: None) -> None:
     del db
-    record = PlainChatterRecord.objects.create(title="Plain host")
-
-    message = record.message_post("No Angee model base required")
-
-    assert message.threaded_record() == record
-    assert message.preview == "No Angee model base required"
-    record.delete()
-    assert not Message._base_manager.filter(pk=message.pk).exists()
+    record = PlainChatterRecord.objects.create(title="Untyped host")
+    with pytest.raises(ValueError, match="no resource type"):
+        record.message_post("A canonical policy home is required")
+    assert not Message._base_manager.exists()
 
 
 def test_missing_chatter_target_is_rejected_at_the_attachment(db: None) -> None:

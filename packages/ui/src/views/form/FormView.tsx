@@ -45,7 +45,6 @@ import {
   FormViewRecordHeader,
   FormViewSheet,
 } from "./form-view-body";
-import { EDITABLE_LINES_SECTION } from "./form-view-model";
 import type { EditableLineSupplementalColumn, EditableLinesProps } from "./EditableLines";
 import { recordRepresentationValue, titleText } from "./form-view-model";
 import { useRuntimeViewAs } from "../../runtime";
@@ -98,6 +97,8 @@ export interface FormViewProps extends UseFormViewSurfaceProps {
   toolbar?: React.ReactNode;
   /** Saved-record content rendered below, but outside, the form element. */
   recordExtras?: (context: RecordPanelContext) => React.ReactNode;
+  /** Read-only content shown after the heading and before the document body. */
+  beforeBody?: React.ReactNode;
   /** Non-form content rendered after the sheet's sections for both create and edit. */
   formExtras?: (context: RecordToolbarContext) => React.ReactNode;
   /** Compact read-only content rendered with the record heading. */
@@ -280,7 +281,7 @@ function FormViewContent({ surface, ...props }: FormViewProps & {
       <Skeleton shape="text" className="h-6 w-2/3" />
       <Skeleton className="h-32 w-full" />
     </SkeletonStatus>
-  ) : <FormViewSheet surface={surface} groupLayout={groupLayout} {...lineProps} />;
+  ) : <FormViewSheet surface={surface} groupLayout={groupLayout} beforeBody={props.beforeBody} {...lineProps} />;
   const hasRail = surface.railGroups.length > 0;
   const sheetContent = <div className="@container w-full">
     <div className={cn("grid gap-6", hasRail && "@min-[52rem]:grid-cols-[minmax(0,1fr)_14rem]")}>
@@ -306,7 +307,7 @@ function FormViewContent({ surface, ...props }: FormViewProps & {
   const paneContent = (pane: FormViewPane): React.ReactNode => {
     if (awaitingRecord || recordTabPending) return null;
     const active = activeRecordTab === pane.id;
-    if (pane.id === EDITABLE_LINES_SECTION) return <FormViewLines surface={surface} {...lineProps} />;
+    if (pane.id === surface.linesPane) return <FormViewLines surface={surface} {...lineProps} />;
     const paneSection = surface.paneSections.find((section) => section.pane === pane.id);
     if (paneSection) return <FormViewPaneGroup surface={surface} section={paneSection} />;
     const tab = recordTabById.get(pane.id);
@@ -328,7 +329,7 @@ function FormViewContent({ surface, ...props }: FormViewProps & {
   const paneRegions = panes.map((pane) => {
     const paneClass = fullBleed(pane) ? "flex min-h-0 flex-1 flex-col overflow-hidden pt-0" : cn(FORM_VIEW_COLUMN_CLASS, "pt-3 pb-12");
     // The lines pane stays mounted so its draft rows and their errors survive switching panes.
-    const keepMounted = pane.id === EDITABLE_LINES_SECTION || recordTabById.get(pane.id)?.keepMounted;
+    const keepMounted = pane.id === surface.linesPane || recordTabById.get(pane.id)?.keepMounted;
     return <Tabs.Panel key={pane.id} value={pane.id} keepMounted={keepMounted} className={paneClass}
       render={tabbed ? undefined : ({ ref, children }) => <div ref={ref} className={paneClass}>{children}</div>}>
       <ControlBandProvider host={undefined}>{renderPane(pane)}</ControlBandProvider>

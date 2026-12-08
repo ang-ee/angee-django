@@ -8,11 +8,11 @@ is one append-only outcome for one item on one record: its status, its detail an
 the record's token when it was recorded. Its evidence is one
 :class:`ChecklistEvidence` link per record that produced it.
 
-**Read.** A result shows when its record is readable and every one of its
-evidence links is readable (``checklists/result#read`` in ``permissions.zed``).
+**Read.** A result shows when its declared ``checklists/result#read`` admits
+the reader.
 The addon that owns a checklist type declares the type's ``record``-backed
-relation on ``checklists/result``; the addon that records results declares
-each evidence type it uses on ``checklists/evidence``. The latest result per
+relation on ``checklists/result`` and ``parent``-backed relation on
+``checklists/evidence``. Cited sources retain their own read gates. The latest result per
 item wins, so an unreadable latest result shows nothing, never an older
 readable one.
 
@@ -27,7 +27,8 @@ while it is a risk, a conflict or unresolved.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
+from functools import cached_property
 from operator import attrgetter
 from typing import Any, Self
 
@@ -35,8 +36,9 @@ from django.apps import apps
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
 from django.core import checks
+from django.core.exceptions import ValidationError
 from django.db import models
-from rebac import current_actor
+from rebac import current_actor, current_evaluator, generic_target
 from rebac.field_backing import canonical_model
 from rebac.resources import model_resource_type
 
@@ -47,18 +49,57 @@ from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.derived import DerivedFrom
 from angee.base.models.merge_references import MergePolicy
+from angee.base.models.parent_access import ParentAccessMixin
 from angee.base.models.refs import RecordRefMixin
 from angee.base.permissions import declared_rebac_definition
 from angee.base.prefetch import ReaderBatch, ReaderMemo
 from angee.base.refs import RecordRef, record_view_refs
-from angee.checklists.contracts import Checklist, ChecklistFinding, ChecklistStatus
+from angee.checklists.contracts import Checklist, ChecklistFinding, ChecklistStatus, ChecklistWait
 from angee.checklists.managers import (
     ChecklistAssessment,
     ChecklistEvidenceManager,
     ChecklistResultManager,
 )
+from angee.provenance.evidence import EvidenceReference, readable_evidence_records
 
 _READER = ReaderMemo("_checklist_reader_answers")
+
+
+def _cited_records(assessments: Iterable[ChecklistAssessment], reader: Any) -> dict[tuple[str, str], models.Model]:
+    """The readable records the assessments' results cite, by lowercase model label and public id, in one read."""
+
+    cited: dict[EvidenceReference, None] = dict.fromkeys(
+        ref for assessment in assessments for item in assessment.items for ref in item.evidence
+    )
+    if not cited:
+        return {}
+    return {(ref.model.lower(), ref.id): record for ref, record in readable_evidence_records(list(cited), reader)}
+
+
+class _ListedPage:
+    """One reader's listed rows, so what a row shows beside its statuses is read once for all of them.
+
+    Nothing is read until a row asks: a list that shows statuses alone reads
+    neither the cited records nor what its items wait on.
+    """
+
+    def __init__(
+        self, model: type[ChecklistMixin], records: Sequence[ChecklistMixin], reader: Any,
+        assessments: Mapping[Any, ChecklistAssessment],
+    ) -> None:
+        self.model = model
+        self.records = records
+        self.reader = reader
+        self.assessments = assessments
+        self.scope = current_evaluator()
+
+    @cached_property
+    def cited(self) -> dict[tuple[str, str], models.Model]:
+        return _cited_records(self.assessments.values(), self.reader)
+
+    @cached_property
+    def waiting(self) -> Mapping[Any, Mapping[str, ChecklistWait]]:
+        return self.model.checklist_waiting_page(self.records, actor=self.reader)
 
 
 class ChecklistMixin(models.Model):
@@ -66,7 +107,7 @@ class ChecklistMixin(models.Model):
 
     Compose it before the model base, on the topmost REBAC-typed MTI ancestor
     the results key on, and declare the type's ``record``-backed relation on
-    ``checklists/result`` with its ``target_read`` and ``target_write`` arms
+    ``checklists/result`` with its permission arms
     (:meth:`ChecklistResult.check`). A child may declare the checklist the
     ancestor's rows carry when the child owns the content: the hooks are read on
     the queried model.
@@ -74,12 +115,12 @@ class ChecklistMixin(models.Model):
 
     checklist_results = RetainedGenericRelation(
         "checklists.ChecklistResult",
-        content_type_field="content_type",
-        object_id_field="object_id",
+        content_type_field="parent_content_type",
+        object_id_field="parent_object_id",
     )
     """The row's results, for queries; deleting the row deletes them through their owner's teardown."""
     _checklist_page = ReaderBatch("_remember_checklist_page")
-    """Each listed row's assessed status and latest readable evidence."""
+    """Each listed row's assessed status, and the page they share for what else a row shows."""
 
     class Meta:
         """Abstract checklist composition."""
@@ -103,6 +144,55 @@ class ChecklistMixin(models.Model):
 
         return None
 
+    @classmethod
+    def checklist_closed_expression(cls) -> models.Expression | None:
+        """Return whether a record's checklist is closed, as an SQL boolean over its own rows, or ``None``.
+
+        A closed record's results are history: they read as they were recorded,
+        not compared with its content token, so a record decided on its checks
+        keeps them after a change of its token. ``None``, the default, closes
+        no record.
+        """
+
+        return None
+
+    def checklist_finding(self, key: str, *, actor: Any) -> ChecklistFinding:
+        """Return the finding for one declared item, from this record's stored facts.
+
+        The rule of one item. It only reads, scoping its reads by ``actor``, and
+        returns ``unresolved`` with the reason in ``detail`` when the item cannot
+        be judged yet. Its caller records the finding, so the checklist stays
+        recorded, never derived. A model whose items are evaluated implements it.
+        """
+
+        raise NotImplementedError(f"{type(self).__name__} must implement checklist_finding().")
+
+    def checklist_waiting(self, *, actor: Any) -> Mapping[str, ChecklistWait]:
+        """Say which items wait on a person, by item key, as ``actor`` may know it.
+
+        The checklist knows results, not what stands behind an unresolved one. A
+        record whose items can wait on a person, on an open question say, names
+        here what each waits on; its reader's page then says "needs your answer"
+        or "waiting for" beside the item instead of a bare unresolved. None wait
+        by default.
+        """
+
+        del actor
+        return {}
+
+    @classmethod
+    def checklist_waiting_page(
+        cls, records: Sequence[Self], *, actor: Any,
+    ) -> Mapping[Any, Mapping[str, ChecklistWait]]:
+        """Answer :meth:`checklist_waiting` for each of ``records``, by primary key.
+
+        A list asks this once for the rows it shows. A model that can read the
+        waits of many records together overrides it; the default asks each
+        record in turn.
+        """
+
+        return {record.pk: record.checklist_waiting(actor=actor) for record in records}
+
     def checklist_record(
         self,
         key: str,
@@ -110,10 +200,15 @@ class ChecklistMixin(models.Model):
         detail: str = "",
         *,
         evidence: Iterable[models.Model] = (),
+        revision: str | None = None,
     ) -> ChecklistResult:
-        """Record one result for item ``key`` under the ambient actor; see :meth:`ChecklistResultManager.record`."""
+        """Record one result for item ``key`` under the ambient actor; see :meth:`ChecklistResultManager.record`.
 
-        return _result_model().objects.record(self, key, status, detail, evidence=evidence)
+        ``revision`` is the token the finding was evaluated at; the recorder
+        refuses it when the record has moved on.
+        """
+
+        return _result_model().objects.record(self, key, status, detail, evidence=evidence, revision=revision)
 
     def checklist_revision(self) -> str | None:
         """Capture the canonical revision in the snapshot used for evaluation."""
@@ -131,15 +226,39 @@ class ChecklistMixin(models.Model):
 
     def _checklist_projection(self) -> ChecklistAssessment:
         """Reuse a page's assessment only for its GraphQL reader."""
-        remembered = _READER.get(self, "assessment", current_actor())
-        return remembered if isinstance(remembered, ChecklistAssessment) else self.checklist_assessment()
+        page = self._listed_checklist_page(current_actor())
+        return page.assessments[self.pk] if page is not None else self.checklist_assessment()
+
+    def _listed_checklist_page(self, reader: Any) -> _ListedPage | None:
+        page = _READER.get(self, "page", reader)
+        scope = current_evaluator()
+        return page if scope is not None and isinstance(page, _ListedPage) and page.scope is scope else None
+
+    def _checklist_cited(self, assessed: ChecklistAssessment) -> Mapping[tuple[str, str], models.Model]:
+        """The readable records ``assessed``'s results cite: from the page's one read, or read for this row."""
+        reader = current_actor()
+        page = self._listed_checklist_page(reader)
+        return page.cited if isinstance(page, _ListedPage) else _cited_records([assessed], reader)
+
+    def _checklist_waits(self) -> Mapping[str, ChecklistWait]:
+        """What this row's items wait on for the reader: from the page's one read, or read for this row."""
+        reader = current_actor()
+        page = self._listed_checklist_page(reader)
+        if isinstance(page, _ListedPage):
+            return page.waiting.get(self.pk, {})
+        return self.checklist_waiting(actor=reader)
 
     @classmethod
     def _remember_checklist_page(cls, records: Sequence[Self], reader: Any) -> None:
         """Read this page coherently and remember each answer only for its reader."""
+        if current_evaluator() is not None and all(
+            record._listed_checklist_page(reader) is not None for record in records
+        ):
+            return
         assessments = _result_model().objects.assess_page(cls, [record.pk for record in records], actor=reader)
+        page = _ListedPage(cls, records, reader, assessments)
         for record in records:
-            _READER.remember(record, "assessment", reader, assessments[record.pk])
+            _READER.remember(record, "page", reader, page)
 
 
 def _result_model() -> type[ChecklistResult]:
@@ -148,25 +267,34 @@ def _result_model() -> type[ChecklistResult]:
     return model
 
 
-class ChecklistResult(AppendOnlyModel, AuditMixin, RecordRefMixin, AngeeDataModel, concrete=True):
-    """One recorded outcome of one checklist item on one record.
+class ChecklistResult(ParentAccessMixin, AppendOnlyModel, AuditMixin, RecordRefMixin, AngeeDataModel, concrete=True):
+    """One recorded outcome of one checklist item on one parent.
 
-    The ``record`` generic foreign key stores :func:`rebac.generic_target`; the
-    target type's addon declares the relation authorizing it
-    (``permissions.zed``). ``revision`` is the record's content token when the
+    The ``parent`` generic foreign key stores :func:`rebac.generic_target`; the
+    target type's addon declares the relation authorizing this parent
+    (``permissions.zed``). ``revision`` is the parent's content token when the
     result was recorded. Rows are append-only: the latest row per item is its
-    result. Merging the record keeps the rows on the merged record; deleting the
-    record, or any record a result has as evidence, deletes the results through
+    result. Merging the parent keeps the rows on the merged parent; deleting the
+    parent, or any parent a result has as evidence, deletes the results through
     :meth:`ChecklistResultManager.delete_for_record` and
     :meth:`~ChecklistResultManager.delete_supported_by`.
     """
 
+    system_written = ('create', 'update', 'delete')
+    parent_permissions = {"read": "read"}
+    parent_bounded_only = True
+    system_write_reasons = (
+        "checklists.record",
+        "checklists.delete",
+    )
+    binding_fields = ("parent_content_type", "parent_object_id")
+
     sqid_prefix = "ckr_"
     merge_policy = MergePolicy.KEEP
 
-    content_type = models.ForeignKey(ContentType, on_delete=models.PROTECT, related_name="+")
-    object_id = models.PositiveBigIntegerField()
-    record = GenericForeignKey("content_type", "object_id")
+    parent_content_type = models.ForeignKey(ContentType, on_delete=models.PROTECT, related_name="+")
+    parent_object_id = models.PositiveBigIntegerField()
+    parent = GenericForeignKey("parent_content_type", "parent_object_id")
     key = models.CharField(max_length=100)
     status = StateField(choices_enum=ChecklistStatus, status_display="pill")
     detail = models.TextField(blank=True, default="")
@@ -180,7 +308,7 @@ class ChecklistResult(AppendOnlyModel, AuditMixin, RecordRefMixin, AngeeDataMode
         abstract = True
         ordering = ("-created_at", "-id")
         rebac_resource_type = "checklists/result"
-        indexes = (models.Index(fields=("content_type", "object_id", "key", "created_at")),)
+        indexes = (models.Index(fields=("parent_content_type", "parent_object_id", "key", "created_at")),)
 
     def __str__(self) -> str:
         """Return a readable label for Django displays."""
@@ -188,13 +316,24 @@ class ChecklistResult(AppendOnlyModel, AuditMixin, RecordRefMixin, AngeeDataMode
         return f"{self.key}: {self.status}"
 
     def change_related_records(self) -> tuple[RecordRef, ...]:
-        """A recorded result changes its record's reads, including the views its record inherits."""
+        """A recorded result changes its parent's reads, including the views its parent inherits."""
 
         return record_view_refs(self.record_ref)
 
+    def validate_persistence(
+        self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
+    ) -> None:
+        """Keep the result's existing parent pair as its canonical, immutable parent."""
+
+        super().validate_persistence(previous, fields=fields, reason=reason)
+        if previous is None:
+            target = generic_target(self.parent, using=self._state.db)
+            if (self.parent_content_type_id, self.parent_object_id) != (target.content_type.pk, target.object_id):
+                raise ValidationError({"parent": "A result must use its parent's canonical identity."})
+
     @classmethod
     def teardown_for_target(cls, target: models.Model) -> None:
-        """Delete a deleted record's results and their evidence links, whoever deletes the record."""
+        """Delete a deleted parent's results and their evidence links, whoever deletes the parent."""
 
         cls.objects.delete_for_record(target)
 
@@ -203,7 +342,7 @@ class ChecklistResult(AppendOnlyModel, AuditMixin, RecordRefMixin, AngeeDataMode
         """Require declared checklists, and the edge's declared target types, to agree.
 
         A checklist type composes :class:`ChecklistMixin` on its canonical model
-        and declares a ``record``-backed relation for it; each declared target
+        and declares a ``parent``-backed relation for it; each declared target
         composes the mixin. Each model with items declares unique keys, known
         categories and a content token. Compiled declarations are read, so the
         check also runs before database provisioning.
@@ -234,8 +373,8 @@ class ChecklistResult(AppendOnlyModel, AuditMixin, RecordRefMixin, AngeeDataMode
                 checks.Error(
                     f"{owner._meta.label} composes ChecklistMixin, but {model_resource_type(cls)} declares no "
                     f"relation for {model_resource_type(owner)}.",
-                    hint="Declare the type's `record`-backed relation and its target_read and target_write "
-                    "arms in the owning addon's permissions.extends.zed.",
+                    hint="Declare the type's `parent`-backed relation and permission arms "
+                    "in the owning addon's permissions.extends.zed.",
                     obj=owner,
                     id="checklists.E002",
                 )
@@ -283,20 +422,46 @@ def _checklist_errors(model: type[ChecklistMixin]) -> list[checks.CheckMessage]:
 class ChecklistEvidence(DerivedFrom, concrete=True):
     """One retained link from a checklist result to a record that produced it.
 
-    The recording addon declares each evidence type on ``checklists/evidence``
-    with a ``record``-backed relation unioned into ``record_read``. A link
-    whose record the reader cannot read hides its result; a link of an
-    undeclared type is refused when the result is recorded.
+    ``parent`` binds the checked record, through its canonical identity. The
+    recording addon declares its parent-backed permissions on
+    ``checklists/evidence``. ``record`` retains the source evidence identity;
+    the recorder must be able to read that source before recording it.
 
     Deleting an evidence record deletes every result it supports, whatever its
-    other links: the result's read depended on all of them, so a result that
-    lost one must not become readable to more people. The item then reads as
-    it did before the result was recorded.
+    other links: the result must not outlive the evidence supporting it. The
+    item then reads as it did before the result was recorded.
     """
+
+    system_written = ('create', 'update', 'delete')
+    system_write_reasons = (
+        "checklists.record_evidence",
+        "checklists.delete",
+    )
+    binding_fields = ("result", "content_type", "object_id", "parent_content_type", "parent_object_id")
+    record_ref_name = "record"
+    accepts_any_record_target = True
 
     sqid_prefix = "cke_"
 
     result = models.ForeignKey("checklists.ChecklistResult", on_delete=models.CASCADE, related_name="evidence")
+    parent_content_type = models.ForeignKey(
+        ContentType,
+        null=True,
+        blank=True,
+        default=None,
+        db_default=None,
+        on_delete=models.PROTECT,
+        related_name="+",
+        editable=False,
+    )
+    parent_object_id = models.PositiveBigIntegerField(
+        null=True,
+        blank=True,
+        default=None,
+        db_default=None,
+        editable=False,
+    )
+    parent = GenericForeignKey("parent_content_type", "parent_object_id")
 
     objects = ChecklistEvidenceManager()
 
@@ -306,7 +471,10 @@ class ChecklistEvidence(DerivedFrom, concrete=True):
         abstract = True
         ordering = ("id",)
         rebac_resource_type = "checklists/evidence"
-        indexes = (models.Index(fields=("content_type", "object_id")),)
+        indexes = (
+            models.Index(fields=("content_type", "object_id")),
+            models.Index(fields=("parent_content_type", "parent_object_id")),
+        )
         constraints = (
             models.UniqueConstraint(
                 fields=("result", "content_type", "object_id"),
@@ -318,6 +486,23 @@ class ChecklistEvidence(DerivedFrom, concrete=True):
         """Return a readable label for Django displays."""
 
         return f"{self.result_id}<-{self.content_type_id}:{self.object_id}"
+
+    def validate_persistence(
+        self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
+    ) -> None:
+        """Bind new evidence to its result's canonical parent on every insert path."""
+
+        super().validate_persistence(previous, fields=fields, reason=reason)
+        if previous is not None:
+            return
+        # The persisted result owns this immutable parent, not a caller's cached instance.
+        result = _result_model()._base_manager.using(self._state.db).get(pk=self.result_id)
+        parent = result.parent
+        target = generic_target(parent, using=self._state.db)
+        supplied = (self.parent_content_type_id, self.parent_object_id)
+        if supplied != (None, None) and supplied != (target.content_type.pk, target.object_id):
+            raise ValidationError({"parent": "Evidence must use its result's canonical parent."})
+        self.parent = parent
 
     @classmethod
     def teardown_for_target(cls, target: models.Model) -> None:

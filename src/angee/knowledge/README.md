@@ -17,10 +17,34 @@ MCP exposes vault-scoped `create_page` through the same GraphQL tool compiler as
 Retrieval backends implement `search_many` over each bounded readable vault group
 and return a `RetrievalResult` containing actor-scoped `hits` and visible
 `failures`. The bound vault's `retrieval.search` uses the same contract.
+An unscoped search covers the first 100 readable vaults in name and id order.
+Page through `list_vaults` with `limit` and `offset`, then pass a vault id to
+`search_pages` or `search_passages` to search other vaults.
 `search_pages` preserves its page projection; `search_passages` exposes the full
 result through GraphQL and MCP, including degradation when a provider arm fails.
 The optional pgvector addon supplies hybrid passage, link and graph retrieval;
 lexical backends return page-only hits.
+
+## Vault roles and contributions
+
+Vaults declare viewer, commenter, editor and manager shares. Pages inherit the
+vault's read/comment/write/manage ladder; creating a page requires vault write.
+Contribution requires comment on a live destination and share on every source.
+
+An offer grants explicit viewer shares on each source vault to the destination's
+current active human writers, by name, and names those people as reviewers.
+Future destination writers gain no source access. The shared grant writer marks
+the shares for the contribution's workflow run. Ending that run releases its
+origins without removing standing grants or another active contribution's share.
+The source manager may revoke a share at any time through ordinary sharing.
+There is no separate contribution resource or vault-to-vault audience relation.
+
+An accepted copy stores its source in the nullable `Page.copied_from` field.
+Readers who can also read that source see “copied from <title>” in the page
+byline; other readers see no source.
+Deleting the source page, a folder above it or its vault clears that origin and
+never blocks either side's deletion; the copy remains an ordinary page of its
+destination vault.
 
 Knowledge contributes a **Pages** group to the Related tab of record routes. It lists
 actor-readable page bindings as `PaneRow` links to each page's reader. Binding and
@@ -129,29 +153,12 @@ merge reversal.
 
 ## The people vault
 
-Knowledge's install tier provisions one vault for people, `Vault.PEOPLE`
-(`knowledge.vault_people`, resolved by `Vault.objects.for_resource`). It is
-unowned: platform admins administer it (read, write, delete, share and
-transfer), and knowledge's own vault roles reach it as they reach every vault: a
-`vault_viewer` reads it, a `vault_editor` writes it, a `vault_admin` or
-`knowledge_admin` also deletes it; a platform admin may transfer it to a person,
-who then owns it. Parties' roles reach it by grant rows its install tier writes
-beside it (`install/020_knowledge.vault_grants.yaml`), each on the vault relation
-named for the parties role it holds: a contact reader reads it
-(`contact_reader`), a contact manager writes it (`contact_manager`), a contact
-admin also removes its pages (`contact_admin`,
-through `knowledge/vault#page_delete`, which also keeps a trashed page readable
-to restore it, and lends nothing while the vault itself is trashed) but never
-the vault, whose removal would refuse every importer its `for_resource`
-(`delete` in place of `page_delete` in the extension, one line a deployment's
-architect may flip, lets a contact admin remove the vault); share and
-transfer stay with its owner and platform admins. A deployment may grant more
-with a vault's ordinary grants: an operator shares it as viewers with a user
-or a group's members through the vault's share surface (`viewer` is the vault's
-grantable relation, managed by whoever may `share` it), and grants `editor`
-administratively, through the Permissions Hub or a consumer addon's
-`kind = "grants"` install resource (`{resource: knowledge.vault_people,
-relation: editor, subject: <a user's xref, or auth/group:<id>#member>}`).
+Knowledge's install tier provisions the unowned people vault
+(`knowledge.vault_people`). Platform administrators manage it. Its ordinary
+record grants are `viewer`, `commenter`, `editor` and `manager`, delegated through
+`share`. The interim policy has no global contact or vault roles, so install
+resources add no such role grants. Record bindings inherit their page or vault
+root; a party link by itself does not grant access.
 
 A person's pages sit in a folder page bound to their party under the `folder`
 role (`RecordBindingManager.party_folder`); people add pages below it with the
@@ -190,3 +197,34 @@ group detaches it, and the next changed text makes a new note. Integrate's
 record conflicts are not used for this: on a pull-only stream a conflict
 resolves only by keeping the source's side, whose re-application would find the
 edit again, and it would mark the person's whole contact failed.
+
+## Import a Markdown directory
+
+Run the importer from the composed host with an active user's login and the
+public ID of an existing vault they can write.
+
+```sh
+python manage.py knowledge_import_markdown /path/to/docs \
+  --vault vlt_example --source runbooks --actor alice
+```
+
+Keep the source name stable across runs. The vault and source name scope each
+relative path's identity. The command reads UTF-8 `.md` files, skips symlinks,
+VCS metadata, binary files and other assets, and creates folders and notes in
+the vault's native hierarchy. Initial titles include the source name and path.
+Subsequent imports retain user changes to titles, locations and other metadata.
+An independently edited body, trashed or deleted page, or a path that switches
+between folder and note is reported as a conflict. Paths missing from the directory stay in the vault.
+
+Matched relative Markdown links and directory wikilinks become native
+Knowledge links with backlinks. Bare wikilinks prefer the current directory,
+then a unique basename in the observed source. Ambiguous or missing wikilinks
+stay visible as literal source text. Code and external destinations are
+preserved. A resolved link to the current page uses a local fragment, or links
+to the top of the page. Links to other Knowledge pages carry a supplied
+fragment in the destination URL.
+
+The command emits a JSON summary with file counts, created folders and notes,
+updated and unchanged bodies, missing paths, unresolved links, unsupported
+source spans, and relative conflict paths. Rerunning after an interrupted import reconciles the same
+records.

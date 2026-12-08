@@ -1,24 +1,32 @@
-# Workflow conversations
+# Workflow agents
+
+Two ways for a workflow to use an agent: a persisted conversation
+(`start_conversation`, `close_conversation`) and one agent call that returns a
+typed object (`agent_call`).
+
+## Conversations
 
 `start_conversation` is a DATABASE step over ACP's persisted session API. Config
 selects an agent by public id and a plain `prompt_template`. The engine binds
 JSON into input `data`; `str.format_map` exposes only `subject` (`type`, `sqid`)
 and that JSON as `input`. For example: `Answer {subject[sqid]} in
 {input[language]}.` No model instances or workflow rows enter the template.
-The agent runtime renders subject content through `render_view_context` under
-the turn poster's REBAC scope.
+The agent runtime renders the subject identity through `render_view_context`.
+Tools read the subject under the agent service user's permissions.
 
 Input may name a `session` to continue; omission opens a session whose user is
 the run actor. Continuations must have the same agent and subject context. Output
 names the exact `session` and completed `turn`, with `text` from `AgentTurn.text`.
 An empty or whitespace answer selects `no_reply`; other answers select `done`.
+Input may also bind a string `label`; a non-blank value names that mapped
+conversation row once the row is claimed.
 
 Config `grounding` may require evidence before a non-empty answer counts. For
 example, `grounding: {search: [web_search], fetch: [fetch_url]}` names, for each
 requirement, the tools that satisfy it, by the name the agent calls them. One
 completed call to a named tool meets a requirement; failed calls beside it do not
-count against it. The step reads the completed turn's saved calls through
-`AgentTurn.tool_calls`, so what agents store is the evidence. A requirement that
+count against it. The workflow authorizes the saved tool names and statuses
+through `AgentTurn.tool_progress` as the run actor. A requirement that
 names no tool asks nothing, which is the default, and an empty answer takes its
 `no_reply` route without the check.
 
@@ -48,15 +56,26 @@ execution deadline. Exhaustion or a claimed turn past its deadline cancels it as
 the run actor and fails readably. Provider failure and Stop also fail. Operator Retry posts another turn
 on the retained session while it remains open, or starts a new session after cleanup.
 
-Grant the workflow principal the agent's `caller` relation through
-`Agent.grant_record_access`. This allows opening and posting sessions without
-agent-definition read or editing. Every execution also checks that the version's
-publisher still holds `call` on the selected agent; system-installed versions
-without a publisher follow the engine's trusted installation rule. Tool execution uses the
-agent's distinct service user; its tool grants and record access remain required.
-For comment responding, the workflow holds channel `replier` authority and the
-agent holds only read access and read tools. Scheduling belongs to the
-`workflows_posts` step that consumes the completed answer.
+The run actor needs `comment` on the agent. Its owner or manager grants the
+`commenter` relation to a named user, including a workflow's service user.
+An addon can declare that grant through the resource loader:
+
+```yaml
+rows:
+  - resource: <addon>.<agent xref>
+    relation: commenter
+    subject: <addon>.<workflow xref>
+    subject_field: user
+```
+
+The grant admits that service user to agent reads and chat. It does not grant
+access to everyone who can start the workflow. Each execution also checks that
+the version's publisher still holds `comment` on the selected agent;
+system-installed versions follow the engine's trusted installation rule.
+Tool execution uses the agent's own service user and its tool and record grants.
+For comment responding, the workflow's service user holds channel `comment`
+while the agent holds read access and read tools. The `workflows_posts` step
+owns scheduling the completed answer.
 
 Sessions retain replay history for explicit continuation. Route completed
 conversation output through `close_conversation` when finished; it invokes
@@ -71,3 +90,55 @@ so the terminal write and other receivers can finish.
 
 Native flow and recovery cases are in `tests/native_workflows_posts.py`, collected
 through the `posts` profile of `tests/test_composed_workflows.py` on SQLite and PostgreSQL.
+
+## Agent call
+
+`agent_call` is an IO step that asks one agent once for a JSON object and
+returns it as `{"output": <object>}`. It opens no session, keeps no history and
+offers no tools, whatever tools the agent has selected. Config:
+
+- `agent`: the agent's public id, as `start_conversation` selects it;
+- `prompt_template`: plain format text over `subject` (`type`, `sqid`) and the
+  bound `input` data, rendered as `start_conversation` renders it; the run needs
+  a subject;
+- `output`: a JSON schema of type object that the answer must satisfy;
+- `fallback`: the object used when there is no valid answer; it must be valid
+  under `output`.
+
+For example, `output: {type: object, properties: {relevant: {type: boolean}},
+required: [relevant]}` with `fallback: {relevant: false}`. Publication refuses
+an `output` that is not an object schema and a `fallback` it does not accept.
+The step's output schema nests `output` under `output`, so a later node binds a
+field as `{from: <node>, path: [output, relevant]}` and publication checks that
+binding against the configured schema; schemas compare by exact structure, so
+declare a bound field exactly as its consumer declares it.
+
+Outcomes, both successful: `done` carries the model's answer; `no_answer`
+carries the fallback when the agent cannot answer: its runtime does not run in
+process or is not running, it has no model, its deployment is not approved or
+its credential cannot be used, its inference configuration is invalid, the
+provider fails or times out, or the answer is not a JSON object or does not
+match `output`. A warning note on the step says which. The step fails instead
+only when the run actor or the version's publisher lacks `comment` on the agent
+(the named grant described under Conversations).
+
+The step asks through `Agent.infer`, one `InferenceModel.infer` request made as
+the agent's principal with the agent's own model and credential, its
+instructions, its runtime's request settings (`AgentRuntime.model_settings`;
+the restricted runtime turns thinking off and caps output) and a request
+timeout. The deployment is checked again just before the request. `infer`
+decodes the object and records usage, also for an answer the step then
+rejects; the step validates the object against `output`.
+
+The claim lasts up to ten minutes, because a local model may first have to load
+or finish the requests before this one, and less where the worker's time
+budget is shorter. The request times out two minutes before the claim ends
+(half of a shorter claim), and the step renews its claim after the request, so
+a late answer still settles; a renewal that meets a database error is logged
+and the step settles on the claim left. The step is `effect_idempotent` and
+makes up to two attempts: when the worker is lost during the request, the
+reaper times the attempt out and a second attempt asks the model again. If the
+second attempt is lost as well, the step fails and the run stops there.
+
+Cases are in `tests/test_agent_call.py`, on this addon's host with the
+Pydantic AI runtime and a `FunctionModel`.

@@ -64,7 +64,7 @@ class NativeCrudTests(TransactionTestCase):
             self.assertIsNone(result.errors, result.errors)
             return result.data
         with system_context(reason="native_graphql.mcp"):
-            direct = _execute_sync(schema, '{native_widgets {title}}', None)
+            direct = _execute_sync(lambda: schema, '{native_widgets {title}}', None)
         self.assertIsNone(direct.errors)
         created = execute('mutation { insert_native_widgets_one(object:{title:"First"}) {id title} }')
         row = created["insert_native_widgets_one"]

@@ -12,12 +12,11 @@ from rebac import actor_context
 from angee.base.testing.locks import submit, wait_for_lock
 from angee.iam.testing import create_user
 from angee.knowledge.testing import vault_for
-from angee.workflows import tasks
 from angee.workflows.runner import runner
 from angee.workflows.steps import Wait
 from angee.workflows.testing.drivers import load_workflow, run_until, start_run
 from angee.workflows.testing.steps import document
-from angee.workflows.testing.watches import Watch, record_deliveries, start_watcher
+from angee.workflows.testing.watches import Watch, record_wakes, start_watcher
 from angee.workflows.tests.test_workflows_watches import watched_source as watched_source
 
 StepAttempt = apps.get_model("workflows", "StepAttempt")
@@ -67,7 +66,7 @@ def test_two_native_saves_during_watch_planning_wake_once(watched_source, regist
             wait_for_lock(first_pid, first)
             second, second_pid = submit(pool, save)
             wait_for_lock(second_pid, second)
-            assert not record_deliveries(sent)
+            assert not record_wakes(sent)
         finally:
             release.set()
         assert planner.result(timeout=10)
@@ -76,20 +75,20 @@ def test_two_native_saves_during_watch_planning_wake_once(watched_source, regist
         step.refresh_from_db()
         assert (step.status, step.waiting_kind) == ("waiting", "record")
         assert StepWatch.system_queryset().filter(step_run=step, pending=True).count() == 1
-        deliveries = record_deliveries(sent)
+        deliveries = record_wakes(sent)
         assert len(deliveries) == 2
         together = Barrier(2)
 
         def deliver(payload):
             together.wait(timeout=10)
-            return tasks.wake_records(**payload)
+            return runner.wake_records(content_type_id=payload[0], object_id=payload[1])
 
         wakes = [submit(pool, lambda payload=payload: deliver(payload))[0] for payload in deliveries]
         assert sorted(worker.result(timeout=10) for worker in wakes) == [0, 1]
 
     step.refresh_from_db()
     assert step.status == "ready"
-    assert sum(name == "workflows.execute" for name, _ in sent) == 1
+    assert sum(name == "execute" for name, _ in sent) == 1
     assert StepAttempt.system_queryset().filter(step_run=step).count() == 1
     assert runner.wake_records() == 0
     run_until(run)
@@ -121,7 +120,7 @@ def test_native_save_racing_cancellation_cannot_resurrect_the_waiter(watched_sou
             assert captured.wait(10)
             canceled, pid = submit(pool, lambda: WorkflowRun.objects.cancel(run, actor=actor))
             wait_for_lock(pid, canceled)
-            assert not record_deliveries(sent)
+            assert not record_wakes(sent)
         finally:
             release.set()
         saved.result(timeout=10)
@@ -133,10 +132,11 @@ def test_native_save_racing_cancellation_cannot_resurrect_the_waiter(watched_sou
     step.refresh_from_db()
     assert step.status == "canceled"
     assert not StepWatch.system_queryset().exists()
-    deliveries = record_deliveries(sent)
+    deliveries = record_wakes(sent)
     assert len(deliveries) == 1
-    assert tasks.wake_records(**deliveries[0]) == runner.wake_records() == 0
-    assert not any(name == "workflows.execute" for name, _ in sent)
+    ((content_type_id, object_id),) = deliveries
+    assert runner.wake_records(content_type_id=content_type_id, object_id=object_id) == runner.wake_records() == 0
+    assert not any(name == "execute" for name, _ in sent)
     run.refresh_from_db()
     assert (run.status, run.outcome, run.output, run.finished_at) == terminal
 
@@ -144,7 +144,10 @@ def test_native_save_racing_cancellation_cannot_resurrect_the_waiter(watched_sou
 def test_registration_rechecks_read_after_waiting_for_an_ownership_transfer(watched_source, register_step):
     """An old readable snapshot cannot register a watch after its owner changes."""
     admin, _sent, _record = watched_source
-    starter, successor = create_user("watch-former-owner"), create_user("watch-new-owner")
+    starter, successor = (
+        create_user("watch-former-owner", audience="member"),
+        create_user("watch-new-owner", audience="member"),
+    )
     record = vault_for(starter, name="Transferred during registration")
     transferred, observed, release = Event(), Event(), Event()
 
@@ -160,7 +163,7 @@ def test_registration_rechecks_read_after_waiting_for_an_ownership_transfer(watc
     register_step(TransferWatch)
     workflow = load_workflow(document("entry", step=TransferWatch.key), actor=admin,
                              subject_model=record._meta.label_lower)
-    workflow.with_actor(admin).grant_record_access("starter", starter)
+    workflow.with_actor(admin).grant_record_access("commenter", starter)
     run = start_run(workflow, actor=starter, subject=record, input={"value": 7})
     step = StepRun.system_queryset().get(run=run)
 

@@ -30,7 +30,7 @@ from angee.money.models import CurrencyRate
 from angee.projects.testing.models import Link, Task
 from angee.storage import schema as storage_schema
 from angee.workflows.models import WorkflowRun
-from tests.conftest import File, FileAttachment, RecordBinding, addon_schema
+from tests.conftest import File, RecordBinding, addon_schema
 from tests.mtidemo.models import (
     MtiChild,
     MtiChildProxy,
@@ -217,10 +217,10 @@ def test_record_ref_mixin_uses_arbitrary_field_and_column_names(record_ref_table
         ("angee.knowledge.models.RecordBinding", "target"),
         ("angee.messaging.models.ThreadAttachment", "target"),
         ("angee.money.models.CurrencyRate", "context"),
-        ("angee.portfolio.models.Update", "target"),
+        ("angee.portfolio.models.Update", "parent"),
         ("angee.projects.models.ProjectBinding", "target"),
-        ("angee.projects.models.Link", "target"),
-        ("angee.storage.models.FileAttachment", "target"),
+        ("angee.projects.models.Link", "parent"),
+        ("angee.storage.models.File", "parent"),
         ("angee.tags.models.TagAssignment", "target"),
         ("angee.workflows.models.WorkflowRun", "subject"),
     ],
@@ -298,6 +298,30 @@ def test_record_ref_mixin_accepts_its_declared_generic_pointer() -> None:
     """Valid relation declarations have no reference-specific startup error."""
 
     assert not [error for error in RecordRefCustomEdge.check() if error.id.startswith("angee.")]
+
+
+@pytest.mark.parametrize("name", ["target", "missing", "object_id"])
+@isolate_apps()
+def test_record_ref_mixin_selects_an_explicit_edge(name: str) -> None:
+    class TwoPointers(RecordRefMixin):
+        record_ref_name = name
+        content_type = models.ForeignKey(ContentType, on_delete=models.CASCADE)
+        object_id = models.PositiveBigIntegerField()
+        target = GenericForeignKey()
+        parent_content_type = models.ForeignKey(ContentType, on_delete=models.PROTECT, related_name="+")
+        parent_object_id = models.PositiveBigIntegerField()
+        parent = GenericForeignKey("parent_content_type", "parent_object_id")
+
+        class Meta:
+            app_label = "auth"
+
+    errors = [error for error in TwoPointers.check() if error.id == "angee.E029"]
+    if name == "target":
+        assert errors == []
+        assert TwoPointers.record_ref_field() is TwoPointers._meta.get_field("target")
+    else:
+        assert len(errors) == 1
+        assert "must name a GenericForeignKey" in errors[0].msg
 
 
 @isolate_apps()
@@ -467,7 +491,7 @@ def test_declared_target_models_read_the_schema_target_relations(db: None) -> No
     assert Link.declared_target_model("projects.Task") is Link._meta.apps.get_model("projects", "Task")
     with pytest.raises(ValidationError, match="Link may target only: project, task"):
         Link.declared_target_model("knowledge.vault")
-    assert {"projects.task", "storage.drive", "mtidemo.mtiparent"} <= set(FileAttachment.declared_target_models())
+    assert {"projects.task", "storage.drive", "mtidemo.mtiparent"} <= set(File.declared_target_models())
 
 
 def test_the_effective_edge_index_is_read_once_per_schema_revision(db: None) -> None:
@@ -488,34 +512,30 @@ def test_record_edges_invert_the_declared_targets_into_resource_metadata(db: Non
 
     del db
     index = record_edges_by_target()
-    # A task is itself an edge: its subject may be another task.
     assert [edge._meta.label for edge in index[Task]] == [
         "integrate.RecordLink",
         "knowledge.RecordBinding",
-        "messaging.ThreadAttachment",
+        "projects.Activity",
         "projects.Link",
-        "projects.Task",
-        "storage.FileAttachment", "tags.TagAssignment",
+        "storage.File", "tags.TagAssignment",
     ]
-    assert FileAttachment.declares_target(MtiChild) and FileAttachment.declares_target(MtiChildProxy)
-    assert not FileAttachment.declares_target(File) and not RecordBinding.declares_target(RecordRefPlainTarget)
+    assert File.declares_target(MtiChild) and File.declares_target(MtiChildProxy)
+    assert not File.declares_target(File) and not RecordBinding.declares_target(RecordRefPlainTarget)
     schema = addon_schema(storage_schema.schemas, "public")
     resources = {item.model_label: item for item in schema.angee_resources}
     assert resources["storage.Drive"].record_edges == (
-        "integrate.RecordLink", "projects.ProjectBinding", "storage.FileAttachment",
+        "integrate.RecordLink", "knowledge.RecordBinding", "storage.File",
     )
-    # A file retains source conversations but keeps no chatter: the edge, not its chatter role.
+    # Files accept knowledge bindings and tags; chatter stays on its owning record.
     assert resources["storage.File"].record_edges == (
-        "integrate.RecordLink", "messaging.ThreadAttachment", "tags.TagAssignment",
+        "integrate.RecordLink", "knowledge.RecordBinding", "tags.TagAssignment",
     )
     wire = {item["modelLabel"]: item for item in schema._schema.extensions["angee"]["resources"]}
-    assert wire["storage.File"]["recordEdges"] == [
-        "integrate.RecordLink", "messaging.ThreadAttachment", "tags.TagAssignment",
-    ]
-    # A page keeps chatter: its resource names the edge and the edge's chatter role.
+    assert wire["storage.File"]["recordEdges"] == list(resources["storage.File"].record_edges)
+    # Chatter follows access to a page; it no longer depends on a typed attachment edge.
     pages = {item.model_label: item for item in addon_schema(knowledge_schema.schemas, "public").angee_resources}
-    edges = pages["knowledge.Page"].record_edges
-    assert "messaging.ThreadAttachment" in edges and "messaging.ThreadAttachment:chatter" in edges
+    assert "messaging.ThreadAttachment" not in pages["knowledge.Page"].record_edges
+
 
 
 def test_concrete_child_uses_parent_link_and_prefetched_child(record_ref_tables: None) -> None:

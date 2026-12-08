@@ -24,6 +24,9 @@ from django.db.models.signals import post_delete
 from django.utils import timezone
 from rebac import system_context
 
+from angee.base.signals import pre_grant_write
+from angee.iam.roles import guard_guest_grants
+
 DJANGO_LAST_LOGIN_UID = "update_last_login"
 """The ``dispatch_uid`` Django's auth app connects its own stamp with."""
 
@@ -49,9 +52,16 @@ def connect() -> None:
 
     user_logged_in.disconnect(dispatch_uid=DJANGO_LAST_LOGIN_UID)
     user_logged_in.connect(stamp_last_login, dispatch_uid="angee.iam.stamp_last_login")
+    pre_grant_write.connect(admit_grants, dispatch_uid="angee.iam.admit_grants")
 
     post_delete.connect(
         detach_deleted_demo_account,
         sender=settings.AUTH_USER_MODEL,
         dispatch_uid="angee.iam.detach_deleted_demo_account",
     )
+
+
+def admit_grants(*, grants: Any, contexts: Any, using: str, **kwargs: Any) -> None:
+    """Keep IAM's audience invariant inside the shared writer's transaction."""
+
+    contexts.enter_context(guard_guest_grants(grants, using=using))

@@ -33,10 +33,10 @@ test("re-rendering the box with the search unchanged hands the combobox the same
     { id: "text:title", kind: "text", field: "title", label: "Title", value: "ab" },
   ] });
   const view = render(<SearchBox search={search} />);
-  const rendered = { roots: seen.values.length, inputs: seen.inputRenders };
+  const rendered = { roots: seen.values.length, inputs: seen.inputRenders, value: seen.values.at(-1) };
   view.rerender(<SearchBox search={search} />);
   expect(seen.values.length).toBe(rendered.roots + 1);
-  expect(seen.values.at(-1)).toBe(search.active);
+  expect(seen.values.at(-1)).toBe(rendered.value);
   expect(seen.items.at(-1)).toBe(seen.items.at(-2));
   // The parent's render reaches the input once; Base UI's store has nothing new to sync.
   expect(seen.inputRenders).toBe(rendered.inputs + 1);

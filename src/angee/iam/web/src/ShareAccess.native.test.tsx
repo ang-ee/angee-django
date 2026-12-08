@@ -1,12 +1,15 @@
 // @vitest-environment happy-dom
 
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import type { ReactElement, ReactNode } from "react";
+import type { ComponentProps, ReactElement, ReactNode } from "react";
 import { expect, test } from "vitest";
 import type { DataResourceMetadata } from "@angee/metadata";
+import { authoredQueryKey } from "@angee/refine";
+import { createUiTestProviders } from "@angee/ui/testing";
 import { RESOURCE_CONTAINERS, RecordChromeProvider, ResourceViewUtilities, containersFromChildren } from "@angee/ui";
 import { RoutedRuntimeFixture, RuntimeFixture, storySchema, testDataResource, type GraphQLWireRequest } from "@angee/storybook/testing";
 
+import { RecordReadersDocument } from "./documents";
 import { ShareAccessDialog, ShareListChrome, ShareRecordChrome, useAccessRole } from "./ShareAccess";
 
 const reader = { relation: "reader", label: "Reader", permission: "share", subjects: [{ type: "auth/user", relation: null, resource: "iam.User" }] };
@@ -16,7 +19,8 @@ const note = (grantable: DataResourceMetadata["grantable"] = [reader]) => testDa
 const user = testDataResource("iam.User", { recordRepresentation: "display_name" });
 
 /** The IAM access surface over the wire: readers load with the record, direct access when the panel opens. */
-function renderShare(content: ReactNode, { resource = note(), access = [] as readonly Record<string, unknown>[], containers, routed = false }: {
+function renderShare(content: ReactNode, { resource = note(), access = [] as readonly Record<string, unknown>[], containers, routed = false, queryClient }: {
+  queryClient?: ComponentProps<typeof RuntimeFixture>["queryClient"];
   resource?: DataResourceMetadata; access?: readonly Record<string, unknown>[]; containers?: ReturnType<typeof containersFromChildren>;
   /** Mount under the native router, for the add-person picker's route hooks. */
   routed?: boolean;
@@ -31,8 +35,8 @@ function renderShare(content: ReactNode, { resource = note(), access = [] as rea
   }, { schema: "console", resources: [resource, user], onRequest: (request) => requests.push(request) });
   const runtime = containers ? { containers } : {};
   render(routed
-    ? <RoutedRuntimeFixture activeSchema="console" schemas={schemas} runtime={runtime} collectionPath="/notes">{content}</RoutedRuntimeFixture>
-    : <RuntimeFixture activeSchema="console" schemas={schemas} runtime={runtime}>{content}</RuntimeFixture>);
+    ? <RoutedRuntimeFixture queryClient={queryClient} activeSchema="console" schemas={schemas} runtime={runtime} collectionPath="/notes">{content}</RoutedRuntimeFixture>
+    : <RuntimeFixture queryClient={queryClient} activeSchema="console" schemas={schemas} runtime={runtime}>{content}</RuntimeFixture>);
   return requests;
 }
 
@@ -130,4 +134,23 @@ test("a model-scoped role opens Share without direct grant relations", async () 
   // The offered role is the panel's add-person choice.
   const add = await screen.findByRole("region", { name: "Add a person" });
   expect(within(add).getByText("Responder")).toBeTruthy();
+});
+
+test("a cached reader roster error cannot block fixed-recipient direct access", async () => {
+  const { createClient } = createUiTestProviders();
+  const queryClient = createClient();
+  const queryKey = authoredQueryKey(RecordReadersDocument, { targetType: "notes/note", targetId: "note-1" }, "console");
+  await expect(queryClient.fetchQuery({ queryKey, retry: false, queryFn: () => Promise.reject(new Error("Reader roster failed.")) }))
+    .rejects.toThrow("Reader roster failed.");
+
+  const requests = renderShare(<ShareAccessDialog resource="notes.Note" targetIds={["note-1"]} label="Review folder"
+    open onOpenChange={() => undefined} trigger={null}
+    recipient={{ subject: "auth/user:usr_scout", label: "Scout", type: "auth/user", relation: "" }} />,
+  { queryClient, access: [{ target_id: "note-1", relation: "reader", subject: "auth/user:usr_scout", subject_type: "auth/user", label: "Scout" }] });
+  const dialog = within(await screen.findByRole("dialog", { name: "Share Review folder" }));
+  await waitFor(() => expect(dialog.getByRole<HTMLButtonElement>("button", { name: "Add access" }).disabled).toBe(false));
+  expect(dialog.getByRole<HTMLButtonElement>("button", { name: "Remove access" }).disabled).toBe(false);
+  expect(dialog.queryByText("Reader roster failed.")).toBeNull();
+  expect(requests.some(({ fields }) => fields.includes("record_readers"))).toBe(false);
+  expect(queryClient.getQueryState(queryKey)?.status).toBe("error");
 });

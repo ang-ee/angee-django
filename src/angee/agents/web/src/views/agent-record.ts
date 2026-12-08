@@ -2,6 +2,9 @@ import type {
   Row,
 } from "@angee/metadata";
 
+/** The Agent form pane targeted by the home configuration link. */
+export const AGENT_TOOLS_TAB = "tools";
+
 /** Read a string field off the boundary record (`Record<string, unknown>`), or "". */
 export function stringField(record: Row | null, key: string): string {
   const value = record?.[key];

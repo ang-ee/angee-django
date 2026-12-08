@@ -32,10 +32,9 @@ export function openAcpTransport(url: string, token: string | null | undefined, 
       super(address, protocols);
       socket = this;
       this.addEventListener("open", resolveReady, { once: true });
-      this.addEventListener("error", rejectReady, { once: true });
       this.addEventListener("close", (event) => {
-        rejectReady();
         resolveClosed(event.code);
+        rejectReady();
       }, { once: true });
     }
   }

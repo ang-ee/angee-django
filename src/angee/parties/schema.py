@@ -32,7 +32,7 @@ from angee.graphql.data.hasura import (
 )
 from angee.graphql.ids import PublicID, optional_public_id, require_instance_for_id
 from angee.graphql.node import AngeeNode
-from angee.graphql.relations import actor_scoped_to_one
+from angee.graphql.relations import actor_scoped_to_many, actor_scoped_to_one
 from angee.graphql.subscriptions import changes
 from angee.iam.audit import AuthoredRefMixin
 from angee.iam.identity import user_public_id
@@ -85,7 +85,7 @@ _ORGANIZATION_EXTENSION_PUBLIC_ID_FIELDS = tuple(
 
 # What a person's and an organization's record form reads: `write` (editable), `delete` (Trash and
 # Restore), `share` (Share) and `merge_away` ("Merge into…").
-_PARTY_PERMISSIONS = ("delete", "merge_away", "share", "write")
+_PARTY_PERMISSIONS = ("delete", "manage", "write")
 
 
 def _display_avatar_prefetch(name: str) -> Callable[[strawberry.Info], Prefetch]:
@@ -127,7 +127,7 @@ class PartyType(AuthoredRefMixin, AngeeNode):
 
         return cast(Any, Party.objects.display_avatar(cast(Any, self), actor=session_user(info)))
 
-    @strawberry.field
+    @strawberry_django.field(annotate={"_concrete_kind": lambda info: Party.concrete_kind_expression()})
     def concrete_kind(parent: strawberry.Parent[PartyModel]) -> RelationshipKindModel.PartyKind | None:
         """Return the native MTI subtype used for canonical Party navigation."""
 
@@ -139,7 +139,7 @@ class PartyType(AuthoredRefMixin, AngeeNode):
 
         return list(parent.merge_common_scalar_fields)
 
-    handles: list["HandleType"]
+    handles: list["HandleType"] = actor_scoped_to_many("handles")
 
     @strawberry_django.field(
         only=["id"],
@@ -154,7 +154,7 @@ class PartyType(AuthoredRefMixin, AngeeNode):
     def statements(self, info: strawberry.Info) -> list["PartyStatementType"]:
         return cast(Any, self)._readable_handle_statements
 
-    addresses: list["AddressType"]
+    addresses: list["AddressType"] = actor_scoped_to_many("addresses")
     circle_members: list["CircleMemberType"]
     relationships: list["PartyRelationshipType"]
     inbound_relationships: list["PartyRelationshipType"]
@@ -164,7 +164,7 @@ class PartyType(AuthoredRefMixin, AngeeNode):
 class PersonType(PartyType):
     """GraphQL projection of a person."""
 
-    @strawberry.field
+    @strawberry_django.field(annotate={"_concrete_kind": lambda info: Party.concrete_kind_expression()})
     def merge_scalar_fields(parent: strawberry.Parent[PartyModel]) -> list[str]:
         """Return the scalar merge choices the person projection carries, its name parts included."""
 
@@ -975,7 +975,8 @@ _ADDRESS_RESOURCE = hasura_model_resource(
     AddressType,
     model=Address,
     name="addresses",
-    filterable=["id", "party", "label", "created_at"],
+    filterable=["id", "street", "city", "region", "postal_code", "party", "label", "created_at"],
+    record_search_fields=("label", "street", "city", "region", "postal_code"),
     sortable=["party", "label", "is_primary", "created_at", "updated_at"],
     aggregatable=["id"],
     insertable=[
@@ -1023,6 +1024,7 @@ _PARTY_STATEMENT_RESOURCE = hasura_model_resource(
         "created_at",
         "to_review",
     ],
+    record_search_fields=("asserted_by",),
     filter_expressions={
         "to_review": Exists(Party.statements.to_review().filter(pk=OuterRef("pk"))),
     },
@@ -1089,7 +1091,8 @@ _RELATIONSHIP_RESOURCE = hasura_model_resource(
     PartyRelationshipType,
     model=Relationship,
     name="party_relationships",
-    filterable=["id", "party", "other_party", "kind", "started_at", "ended_at", "created_at"],
+    filterable=["id", "title", "other_name", "party", "other_party", "kind", "started_at", "ended_at", "created_at"],
+    record_search_fields=("title", "other_name"),
     sortable=["kind", "started_at", "created_at"],
     aggregatable=["id"],
     groupable=["kind", "kind__name"],

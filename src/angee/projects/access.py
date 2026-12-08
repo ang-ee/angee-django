@@ -1,4 +1,4 @@
-"""Gate the project's home folder, whose foreign key widens folder access like a binding."""
+"""Authorize changes to project navigation through both endpoint owners."""
 
 from __future__ import annotations
 
@@ -10,13 +10,7 @@ from angee.base.permissions import effective_rebac_definition
 
 
 def require_binding_access(*, target: Any, project: Any) -> None:
-    """Require authority over both sides before a project's home folder widens access.
-
-    Generic resource bindings carry this rule in ``projects/project_binding``
-    itself (:meth:`angee.projects.models.ProjectBindingManager.bind`); the
-    project's ``folder`` foreign key reaches the folder through the same grant
-    and keeps this explicit check.
-    """
+    """Require each endpoint's grant authority before changing project navigation."""
 
     if not project.has_access("share"):
         raise PermissionDenied("Share access to the project is required to bind a resource.")

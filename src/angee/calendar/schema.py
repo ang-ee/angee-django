@@ -6,8 +6,7 @@ stored rows (an event list returns masters and overrides); the authored
 ``event_occurrences(window_start, window_end)`` query returns what a
 calendar shows, expanded server-side through
 :meth:`~angee.calendar.models.CalendarEventQuerySet.occurrences` over the actor's
-``see_busy`` scope, with busy-only occurrences for the events the actor may not
-read. Sharing is the generic record-access surface over each calendar's
+``read`` scope. Sharing is the generic record-access surface over each calendar's
 ``rebac_grantable`` relations. ``calendars_delete`` and ``calendar_events_delete``
 are the generated cascade delete previews the UI's Delete composes.
 
@@ -27,8 +26,6 @@ the model.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
-from dataclasses import replace
 from datetime import datetime
 from typing import Any, cast
 
@@ -37,16 +34,12 @@ import strawberry_django
 from django.apps import apps
 from django.db import transaction
 from django.db.models import BooleanField, Case, Expression, QuerySet, Value, When
-from rebac import ObjectRef
-from rebac.field_visibility import check_field_access
-from rebac.resources import resource_id_attr
 from strawberry import auto
 
 from angee.calendar.backends import EVENT_FIELDS
 from angee.calendar.models import Calendar as CalendarModel
 from angee.calendar.models import CalendarEvent as CalendarEventModel
-from angee.calendar.models import CalendarEventQuerySet, CalendarQuerySet, EventOccurrence, EventTransparency
-from angee.graphql.access import ChangeReadGate
+from angee.calendar.models import CalendarEventQuerySet, CalendarQuerySet, EventOccurrence
 from angee.graphql.actions import ActionResult, action_guard, authorized_action_target, session_user
 from angee.graphql.capabilities import permission_expression, permissions_field
 from angee.graphql.data.hasura import (
@@ -55,7 +48,6 @@ from angee.graphql.data.hasura import (
     hasura_model_resource,
     public_pk_decoder,
 )
-from angee.graphql.events import ChangeEvent, ChangePayload
 from angee.graphql.ids import PublicID, require_instance_for_id
 from angee.graphql.node import NODE_DISPLAY_NAME_DESCRIPTION, AngeeNode
 from angee.graphql.relations import actor_scoped_to_one
@@ -123,7 +115,7 @@ class CalendarType(AngeeNode):
     updated_at: auto
     party: PartyType | None = actor_scoped_to_one("party")
     owner: UserType | None = actor_scoped_to_one("owner")
-    permissions = permissions_field(("write", "share", "delete", "transfer"))
+    permissions = permissions_field(("write", "share", "delete", 'manage'))
 
 
 @strawberry_django.type(CalendarEvent)
@@ -202,35 +194,6 @@ class EventOccurrenceType:
     redacted: bool
 
 
-class FreeBusyChangeReadGate(ChangeReadGate):
-    """Readers receive an event's change as usual; free/busy viewers learn only that its busy time changed.
-
-    A subscriber who may ``see_busy`` an event but not ``read`` it gets the change
-    with no changed fields, values or related records: enough to refetch its
-    occurrences, which the occurrence read redacts. A free event is hidden from them
-    as the occurrence read hides it, unless the partial save names its transparency.
-    """
-
-    def filter(self, payload: Mapping[str, Any] | ChangePayload) -> ChangeEvent | None:
-        """Return the reader's event, the free/busy viewer's bare event, or ``None``."""
-
-        change = self._change(payload)
-        event = super().filter(change)
-        if event is not None or not self.resource_type:
-            return event
-        resource = change.read_resource or ObjectRef(self.resource_type, change.resource_identifier)
-        busy = check_field_access(self.active_backend, subject=self.actor, action="see_busy", resource=resource)
-        if not busy.allowed:
-            return None
-        # A free event is no busy time, so free/busy viewers hear of it no more than the occurrence read shows it;
-        # a partial save that names its transparency still reaches them, since a busy block may have gone.
-        stored = self.model._base_manager.filter(**{resource_id_attr(self.model): change.resource_identifier})
-        flipped = "transparency" in (change.changed_fields or ())
-        if not flipped and stored.filter(transparency=EventTransparency.FREE).exists():
-            return None
-        return ChangeEvent.from_payload(replace(change, changed_fields=None, changed_values=None, related_records=()))
-
-
 class CalendarEventWriteBackend(AngeeHasuraWriteBackend):
     """Insert an override with its master's visibility and transparency when the input omits them.
 
@@ -289,7 +252,11 @@ _EVENT_RESOURCE = hasura_model_resource(
     CalendarEventType,
     model=CalendarEvent,
     name="calendar_events",
-    filterable=["id", "calendar", "series", "start", "end", "all_day", "status", "transparency", "visibility"],
+    filterable=[
+        "id", "title", "location", "calendar", "series", "start", "end", "all_day",
+        "status", "transparency", "visibility",
+    ],
+    record_search_fields=("title", "location"),
     sortable=["start", "end", "title", "created_at", "updated_at"],
     aggregatable=["id"],
     groupable=["calendar", "status", "all_day"],
@@ -475,7 +442,7 @@ schemas = {
         ],
         "subscription": [
             changes(Calendar, field="calendarChanged"),
-            changes(CalendarEvent, field="calendarEventChanged", read_gate=FreeBusyChangeReadGate),
+            changes(CalendarEvent, field="calendarEventChanged"),
             changes(EventAttendee, field="eventAttendeeChanged"),
             changes(CalendarSource, field="calendarSourceChanged"),
         ],

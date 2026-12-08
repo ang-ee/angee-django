@@ -2,8 +2,8 @@
 # busy time. An event's readers read its attendees' addresses through the
 # calendar's handle arm, so the addresses need no grant of their own.
 - resource: "calendar.alice_calendar"
-  relation: "reader"
+  relation: "viewer"
   subject: "iam.user_bob"
 - resource: "calendar.bob_calendar"
-  relation: "free_busy"
+  relation: "viewer"
   subject: "iam.user_alice"

@@ -6,7 +6,9 @@ from typing import Any, Literal
 from django.apps import apps
 from django.core.exceptions import ValidationError
 from pydantic import BaseModel, ConfigDict, Field
+from rebac import user_subject_type
 
+from angee.base.identity import canonical_subject_ref
 from angee.base.models.identity import public_id_of
 from angee.decisions.contracts import (
     DecisionContext,
@@ -90,7 +92,10 @@ class IdentityReview(DecisionStep[IdentityInput, IdentityOutput, IdentityReviewC
         identity = apps.get_model("parties", "Party").objects.identity_basis(ctx.input.party_id, actor=ctx.actor)
         if not identity.party.identity_differs(identity.current, proposed.model_dump()):
             return ctx.done(IdentityOutput(party_id=ctx.input.party_id, context=ctx.input.context), outcome="unchanged")
-        assignee = ctx.load(apps.get_model("iam", "User"), ctx.input.assignee) if ctx.input.assignee else ctx.actor
+        assignee = (
+            canonical_subject_ref(f"{user_subject_type()}:{ctx.input.assignee}")
+            if ctx.input.assignee else ctx.actor
+        )
         party_id = public_id_of(identity.party)
         records = [identity.party]
         alternatives = []
@@ -285,7 +290,7 @@ class DedupeReview(DecisionStep[SameAsReviewInput, SameAsOutput, None]):
             DecisionRequest(
                 kind="review-dupe-party",
                 records=(left, right),
-                assignees=(ctx.load(apps.get_model("iam", "User"), ctx.input.assignee),),
+                assignees=(canonical_subject_ref(f"{user_subject_type()}:{ctx.input.assignee}"),),
                 requester=None,
                 proposal=DecisionProposal.model_validate(
                     {

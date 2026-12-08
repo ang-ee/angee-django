@@ -61,8 +61,24 @@ def send_bulk_update(
             )
 
 
+pre_grant_write = Signal()
+"""Enter invariant contexts around admitted changes (grants, revocations, origin, contexts, using).
+
+Like ``pre_merge``, ``contexts`` is the writer's ExitStack, inside its transaction.
+Receivers may lock before the write and validate the resulting reach before commit.
+"""
+
+
+record_access_granted = Signal()
+"""A direct record relation was granted (instance, relation, subject, origin).
+
+Receivers run inside the native relationship write transaction. The subject
+is the normalized SubjectRef.
+"""
+
+
 record_access_revoked = Signal()
-"""A direct record relation was revoked (instance, relation, subject).
+"""A direct record relation was revoked (instance, relation, subject, origin).
 
 The subject is the normalized native SubjectRef. Receivers run synchronously
 inside the relationship write transaction, including for an absent tuple.

@@ -140,3 +140,152 @@ dev=["example-notes==0.9.0","tests-blankchoices==0.7.0"]
                 assert expected in parsed.specifier
     assert (tmp_path / "uv.lock").is_file()
     assert not (tmp_path / ".venv").exists()
+
+
+def test_workflow_wheel_runs_in_a_clean_celery_free_environment(tmp_path):
+    """The native workflow-only lock closure composes and runs with no worker dependencies."""
+    from angee.base.testing.host import scrubbed
+
+    env = scrubbed(os.environ)
+    for name in ("PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV", "UV_PROJECT"):
+        env.pop(name, None)
+    venv = tmp_path / "venv"
+    install = subprocess.run(
+        [
+            "uv", "sync", "--locked", "--package", "angee-workflows", "--no-default-groups",
+            "--no-editable", "--python", sys.executable,
+        ],
+        cwd=ROOT,
+        env={**env, "UV_PROJECT_ENVIRONMENT": str(venv)},
+        capture_output=True, text=True, timeout=300,
+    )
+    assert install.returncode == 0, install.stdout + install.stderr
+
+    host = tmp_path / "host"
+    host.mkdir()
+    script = """
+from importlib import metadata, util
+from pathlib import Path
+import sys
+import sysconfig
+
+site = Path(sysconfig.get_path("purelib")).resolve()
+installed = {item.metadata["Name"].lower().replace("_", "-") for item in metadata.distributions()}
+assert "angee-workflows" in installed
+assert installed.isdisjoint({
+    "angee-jobs", "angee-workflows-celery", "angee-decisions-celery", "celery",
+    "kombu", "billiard", "django-celery-beat", "pytest",
+}), installed
+for name in ("angee.base", "angee.workflows", "angee.decisions"):
+    spec = util.find_spec(name)
+    paths = tuple(spec.submodule_search_locations)
+    assert paths and all(Path(path).resolve().is_relative_to(site) for path in paths), (name, paths)
+for name in (
+    "angee.jobs", "angee.workflows_celery", "angee.decisions_celery", "celery",
+    "kombu", "billiard", "django_celery_beat",
+):
+    assert util.find_spec(name) is None, name
+assert not any(Path(path).resolve().is_relative_to(Path(sys.argv[1])) for path in sys.path)
+
+from angee.base.testing.host import compose, host_environ, sqlite_database, write
+import os
+
+host = Path.cwd()
+write(host, ("angee.workflows",), sqlite_database(host / "db.sqlite3"))
+with (host / "settings.yaml").open("a") as settings:
+    settings.write(
+        "\\nANGEE_WORKFLOW_SCHEDULER: angee.workflows.testing.scheduling.FakeScheduler\\n"
+        "ANGEE_WORKFLOW_STEP_CLASSES:\\n  smoke_step: smoke_step.SmokeStep\\n"
+    )
+(host / "smoke_step.py").write_text('''
+from datetime import timedelta
+from angee.workflows.steps import RetryPolicy, Retryable, Step
+
+
+class SmokeStep(Step[None, None, None]):
+    key = "smoke_step"
+    retry = RetryPolicy(max_attempts=2, backoff=timedelta())
+
+    def run(self, ctx):
+        if ctx.attempt.number == 1:
+            raise Retryable("retry on the workflow clock")
+        if not ctx.state:
+            return ctx.wait(until=ctx.now, state={"ready": True})
+        return ctx.done(ctx.input)
+''')
+env = host_environ(host, os.environ)
+env.pop("CELERY_BROKER_URL", None)
+compose(host, env, if_stale=False, timeout=90)
+os.environ.update(env)
+
+import django
+django.setup()
+
+from django.apps import apps
+from django.conf import settings
+from django.contrib.auth import get_user_model
+from django.core.management import call_command
+from django.db import transaction
+from rebac import SubjectRef, system_context
+from rebac.roles import grant
+
+from angee.provenance.context import changeset
+from angee.provenance.testing import load_statement_sources
+from angee.workflows.execution import executor
+from angee.workflows.testing.scheduling import FakeScheduler
+
+assert not apps.is_installed("angee.jobs")
+assert not hasattr(settings, "CELERY_BEAT_SCHEDULE")
+settings.MIGRATION_MODULES = {app.label: None for app in apps.get_app_configs()}
+call_command("migrate", run_syncdb=True, interactive=False, skip_checks=True, verbosity=0)
+call_command("rebac", "sync", verbosity=0)
+Workflow = apps.get_model("workflows", "Workflow")
+WorkflowRun = apps.get_model("workflows", "WorkflowRun")
+StepRun = apps.get_model("workflows", "StepRun")
+StepAttempt = apps.get_model("workflows", "StepAttempt")
+
+with changeset(fresh=True, process=True):
+    load_statement_sources()
+    with system_context(reason="package smoke actor"):
+        actor = get_user_model().objects.create_user(username="workflow-package-smoke", audience="member")
+        grant(actor=actor, role="angee/role:admin")
+    workflow = Workflow.objects.install_definition(
+        key="package-smoke", name="Package smoke", actor=actor, publish=True,
+        draft={"nodes": {"entry": {"step": "smoke_step"}}, "results": [{"from": "entry"}]},
+    )
+    with transaction.atomic():
+        run = WorkflowRun.objects.start(workflow, actor=actor, input={"value": 42})
+        step = StepRun.system_queryset().get(run=run)
+        assert not FakeScheduler.deliveries
+    assert FakeScheduler.deliveries.pop(0) == ("execute", (step.pk,))
+    assert executor.execute(step.pk)
+    step.refresh_from_db()
+    assert step.status == "waiting"
+    assert executor.wake() == 1
+    assert FakeScheduler.deliveries.pop(0) == ("execute", (step.pk,))
+    assert executor.execute(step.pk)
+    step.refresh_from_db()
+    assert step.status == "waiting"
+    assert executor.wake() == 1
+    assert FakeScheduler.deliveries.pop(0) == ("execute", (step.pk,))
+    assert executor.execute(step.pk)
+    run = WorkflowRun.system_queryset().get(pk=run.pk)
+    assert run.status == "succeeded" and run.output == {"value": 42}, (run.status, run.error)
+    assert StepAttempt.system_queryset().filter(step_run=step).count() == 3
+    assert FakeScheduler.deliveries.pop(0) == ("wake_run", (run.pk,))
+
+    other = WorkflowRun.objects.start(workflow, actor=actor)
+    FakeScheduler.deliveries.clear()
+    with transaction.atomic():
+        other.cancel_on_commit(actor)
+        assert not FakeScheduler.deliveries
+    name, (run_id, requester) = FakeScheduler.deliveries.pop(0)
+    assert name == "cancel" and run_id == other.pk
+    executor.cancel(run_id, actor=SubjectRef.parse(requester))
+    assert WorkflowRun.system_queryset().get(pk=other.pk).status == "canceled"
+"""
+    result = subprocess.run(
+        [str(venv / "bin/python"), "-c", script, str(ROOT)],
+        cwd=host, env=env, capture_output=True, text=True, timeout=180,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr

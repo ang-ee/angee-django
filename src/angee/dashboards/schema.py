@@ -204,7 +204,7 @@ def _summary_offset(user: Any, version: str, cursor: str | None) -> int:
 
 
 def _payload(dashboard: Any, *, status: str = "ready") -> DashboardPayload:
-    permissions = held_permissions(dashboard, ("write", "reset", "delete"))
+    permissions = held_permissions(dashboard, ("write", 'manage', "delete"))
     return DashboardPayload(
         status=status,
         id=cast(PublicID, require_public_id(Dashboard, dashboard.pk)),
@@ -214,7 +214,7 @@ def _payload(dashboard: Any, *, status: str = "ready") -> DashboardPayload:
         snapshot=cast(JSON, dashboard.snapshot()),
         declaration_revision=dashboard.declaration_revision,
         can_edit="write" in permissions,
-        can_reset=dashboard.scope != "personal" and "reset" in permissions,
+        can_reset=dashboard.scope != "personal" and "manage" in permissions,
         can_trash=dashboard.scope == "personal" and "delete" in permissions,
     )
 
@@ -444,7 +444,8 @@ _WIDGET_RESOURCE = hasura_model_resource(
     DashboardWidgetType,
     model=DashboardWidget,
     name="dashboardWidgets",
-    filterable=["id", "dashboard", "kind", "is_archived"],
+    filterable=["id", "title", "dashboard", "kind", "is_archived"],
+    record_search_fields=("title",),
     sortable=["sequence", "title"],
     aggregatable=["id"],
     groupable=["kind", "dashboard"],

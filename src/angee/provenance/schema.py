@@ -52,6 +52,7 @@ from angee.provenance.statements import (
     StatementLinkMixin,
     StatementsMixin,
     StatementSourceMixin,
+    origin_words,
     prime_readable_statement_records,
     readable_statement_read,
 )
@@ -127,6 +128,7 @@ class HistoryStatementType:
     confidence: float
     history_type: HistoryType
     values: JSON
+    origin: str
     source: HistoryReferenceType | None
     evidence: list[HistoryReferenceType]
 
@@ -137,7 +139,9 @@ class FieldProvenanceType:
 
     field: str
     authority: FactAuthority
+    source_kind: SourceKind
     origin: str
+    cited: HistoryReferenceType | None
     statement_model: str
     statement_id: PublicID
     changeset_id: PublicID | None
@@ -214,12 +218,17 @@ def provenance_model(label: str) -> type[models.Model]:
 
 
 def _statement_origin(statement: Statement, actor: Any) -> str:
-    """Name a readable asserting principal, otherwise disclose only its kind."""
+    """Say where the value came from, naming its source only when ``actor`` may read it."""
 
-    source = statement.readable_asserting_source(actor)
-    if source is not None:
-        return str(public_subject_ref(source))
-    return str(SourceKind(statement.source_kind).label)
+    source = statement.readable_asserting_record(actor)
+    return origin_words(statement.source_kind, record_display_label(source) if source is not None else "")
+
+
+def _statement_cited(statement: Statement, actor: Any) -> HistoryReferenceType | None:
+    """The first record the statement cites that ``actor`` may read: the question an answer was given in, say."""
+
+    cited = statement.readable_evidence_records(actor)
+    return _history_reference(cited[0][1], pointer=cited[0][0].pointer) if cited else None
 
 
 def field_provenance(record: StatementsMixin, actor: Any) -> list[FieldProvenanceType]:
@@ -228,14 +237,19 @@ def field_provenance(record: StatementsMixin, actor: Any) -> list[FieldProvenanc
     hidden = redacted_fields(record)
     projected: list[FieldProvenanceType] = []
     for statement_model in type(record).statement_models():
-        rows = statement_model.objects.for_reader(actor).applied().filter(subject_id=record.pk).order_by("aspect", "pk")
+        rows = list(
+            statement_model.objects.for_reader(actor).applied().filter(subject_id=record.pk).order_by("aspect", "pk"),
+        )
+        prime_readable_statement_records(rows, actor)
         for row in rows:
             declaration = statement_model.statement_aspects[row.aspect]
             projected.extend(
                 FieldProvenanceType(
                     field=name,
                     authority=cast(Any, row.fact_authority),
+                    source_kind=cast(Any, SourceKind(row.source_kind)),
                     origin=_statement_origin(row, actor),
+                    cited=_statement_cited(row, actor),
                     statement_model=statement_model._meta.label,
                     statement_id=PublicID(public_id_of(row)),
                     changeset_id=PublicID(public_id_for(Changeset, row.changeset_id))
@@ -548,6 +562,7 @@ class RecordHistory:
                     continue
                 field = statement_model.stated_field(version.aspect, name)
                 values[name] = _reference_value(field, field.value_from_object(version))
+            source = _statement_source_reference(version, self.actor)
             projected.append(
                 HistoryStatementType(
                     id=PublicID(public_id_for(statement_model, version.id)),
@@ -561,7 +576,8 @@ class RecordHistory:
                     confidence=version.confidence,
                     history_type=cast(Any, HistoryType(version.history_type)),
                     values=cast(JSON, values),
-                    source=_statement_source_reference(version, self.actor),
+                    origin=origin_words(version.source_kind, source.label if source is not None else ""),
+                    source=source,
                     evidence=[
                         _history_reference(record, pointer=ref.pointer)
                         for ref, record in readable_statement_read(version, self.actor)[0]

@@ -1,0 +1,45 @@
+// @rebac_package: workflows_checklists_testing
+// @rebac_schema_revision: 1
+use typechecking
+
+definition workflows_checklists_testing/filing {
+    relation admin: angee/role // rebac:const=admin
+    relation assigner: auth/user
+    relation checker: auth/user
+    relation writer: auth/user
+
+    permission assign = (assigner + admin->member)
+    permission comment = read
+    permission create = admin->member
+    permission delete = admin->member
+    permission manage = write
+    permission read = ((writer + checker) + admin->member)
+    permission write = ((writer + checker) + admin->member)
+}
+
+definition workflows_checklists_testing/permit {
+    relation filing: workflows_checklists_testing/filing // rebac:field=filing_ptr
+
+    permission assign = filing->assign
+    permission comment = read
+    permission create = filing->write
+    permission delete = filing->delete
+    permission manage = write
+    permission read = filing->read
+    permission write = filing->write
+}
+
+definition workflows_checklists_testing/survey {
+    relation admin: angee/role // rebac:const=admin
+    relation checker: auth/user
+    relation reader: auth/user
+    relation writer: auth/user
+
+    permission comment = read
+    permission create = admin->member
+    permission delete = admin->member
+    permission manage = write
+    permission read = (((reader + writer) + checker) + admin->member)
+    permission write = ((writer + checker) + admin->member)
+    permission write__sealed_note = (checker + admin->member)
+}

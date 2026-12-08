@@ -56,7 +56,7 @@ def test_public_resource_metadata_declares_people_surface() -> None:
     assert metadata.roots.update_name == "update_people_by_pk"
     assert metadata.roots.delete_name is None
     assert {name for name, field in metadata.query.fields.items() if field.filter} == {
-        "has_open_decisions",
+        "has_open_decisions", "waits_on_me",
         "display_name",
         "created_at",
         "id",
@@ -260,10 +260,14 @@ def test_public_resource_metadata_converts_related_parties_surfaces() -> None:
     assert address.roots.update_name == "update_addresses_by_pk"
     assert address.roots.delete_name == "delete_addresses_by_pk"
     assert {name for name, field in address.query.fields.items() if field.filter} == {
-        "has_open_decisions",
+        "has_open_decisions", "waits_on_me",
         "id",
         "party",
         "label",
+        "street",
+        "city",
+        "region",
+        "postal_code",
         "created_at",
     }
     assert address.create_fields[0] == "party"
@@ -511,7 +515,7 @@ def test_repeated_name_groups_count_only_the_rows_the_actor_reads(db: None) -> N
     """
 
     admin = _platform_admin("people-repeated-admin")
-    reader = User.objects.create_user(username="people-repeated-reader")
+    reader = User.objects.create_user(audience="member", username="people-repeated-reader")
     with system_context(reason="test.parties.people_repeated.seed"):
         for name, readable in (
             ("Ada Lovelace", True),
@@ -524,7 +528,7 @@ def test_repeated_name_groups_count_only_the_rows_the_actor_reads(db: None) -> N
         ):
             person = Person.objects.create(display_name=name, created_by_id=admin.pk)
             if readable:
-                _grant_reader(person, reader)
+                _grant_reader(person.party_ptr, reader)
 
     query = """
         query RepeatedNames {
@@ -643,8 +647,8 @@ def test_a_reader_who_cannot_see_a_survivor_reads_one_people_total_in_every_read
     so a reader who could see only the merged copy reads it nowhere.
     """
 
-    owner = User.objects.create_user(username="people-restricted-owner")
-    reader = User.objects.create_user(username="people-restricted-reader")
+    owner = User.objects.create_user(audience="member", username="people-restricted-owner")
+    reader = User.objects.create_user(audience="member", username="people-restricted-reader")
     with system_context(reason="test.parties.restricted_reader.seed"):
         survivor = Person._base_manager.create(display_name="Ada Lovelace", created_by=owner)
         merged = Person._base_manager.create(display_name="Ada Lovelace", created_by=owner)
@@ -652,7 +656,7 @@ def test_a_reader_who_cannot_see_a_survivor_reads_one_people_total_in_every_read
         other = Person._base_manager.create(display_name="Grace Hopper", created_by=owner)
     with actor_context(owner):
         for party in Party.objects.filter(pk__in=[merged.pk, namesake.pk, other.pk]):
-            party.grant_record_access("identity_reader", reader)
+            party.grant_record_access("viewer", reader)
         Party.objects.get(pk=survivor.pk).merge(records=[merged.public_id])
 
     result = _data(
@@ -749,8 +753,8 @@ def test_party_record_names_a_survivor_only_to_who_reads_both_records(
     """``party_record`` reads the id's row and the survivor each in the actor's own scope: a redirect reveals a
     survivor to nobody who could not read the record the id names, and nothing of a survivor they cannot read."""
 
-    owner = User.objects.create_user(username="party-record-owner")
-    viewer = User.objects.create_user(username="party-record-viewer")
+    owner = User.objects.create_user(audience="member", username="party-record-owner")
+    viewer = User.objects.create_user(audience="member", username="party-record-viewer")
     with system_context(reason="test.parties.party_record.seed"):
         survivor = Person.objects.create(display_name="Ada Lovelace", created_by_id=owner.pk)
         merged = Person.objects.create(display_name="Ada Lovelace", created_by_id=owner.pk)
@@ -779,8 +783,8 @@ def test_circle_console_insert_establishes_private_creator_access(
     """A non-admin creator can create/read/write its private circle; an outsider cannot read it."""
 
     del db
-    creator = User.objects.create_user(username="circle-creator")
-    outsider = User.objects.create_user(username="circle-outsider")
+    creator = User.objects.create_user(audience="member", username="circle-creator")
+    outsider = User.objects.create_user(audience="member", username="circle-outsider")
     schema = _schema("console")
 
     created, readable, updated = assert_private_hasura_insert_access(
@@ -829,7 +833,7 @@ def _grant_reader(resource: Any, user: Any) -> None:
         [
             RelationshipTuple(
                 resource=to_object_ref(resource),
-                relation="reader",
+                relation="viewer",
                 subject=to_subject_ref(user),
             )
         ]
@@ -946,16 +950,14 @@ def test_statement_reads_never_widen_what_the_party_reader_sees(db: None) -> Non
     )
 
     admin = _platform_admin("statement-visibility-admin")
-    reader = User.objects.create_user(username="statement-visibility-reader")
+    reader = User.objects.create_user(audience="member", username="statement-visibility-reader")
     with system_context(reason="test.parties.statement_visibility.seed"):
         party = Party.objects.create(display_name="Ada Lovelace", created_by_id=admin.pk)
         private = Party.objects.create(display_name="Private", created_by_id=admin.pk)
         _grant_reader(party, reader)
         directory = make_integration("statement-visibility-directory", model=Directory)
-        card_handle = Handle.objects.create(platform="email", value="card@example.com", created_by_id=admin.pk)
-        own_handle = Handle.objects.create(platform="email", value="own@example.com", created_by_id=admin.pk)
-        for handle in (card_handle, own_handle):
-            _grant_reader(handle, reader)
+        card_handle = Handle.objects.create(platform="email", value="card@example.com", created_by_id=reader.pk)
+        own_handle = Handle.objects.create(platform="email", value="own@example.com", created_by_id=reader.pk)
         statement_model = Party.statements.model
         card = statement_model._base_manager.create(
             subject=party,
@@ -1016,13 +1018,12 @@ def test_a_statement_read_under_system_context_answers_as_its_reader_and_remembe
     from angee.provenance.statements import SourceKind
 
     admin = _platform_admin("statement-sudo-admin")
-    reader = User.objects.create_user(username="statement-sudo-reader")
+    reader = User.objects.create_user(audience="member", username="statement-sudo-reader")
     with system_context(reason="test.parties.statement_sudo.seed"):
         party = Party.objects.create(display_name="Ada Lovelace", created_by_id=admin.pk)
         private = Party.objects.create(display_name="Private", created_by_id=admin.pk)
         _grant_reader(party, reader)
-        handle = Handle.objects.create(platform="email", value="sudo@example.com", created_by_id=admin.pk)
-        _grant_reader(handle, reader)
+        handle = Handle.objects.create(platform="email", value="sudo@example.com", created_by_id=reader.pk)
         statement_model = Party.statements.model
         statement = statement_model._base_manager.create(
             subject=party,
@@ -1149,7 +1150,7 @@ def test_a_person_lists_previews_and_merges_a_certain_pair_through_the_schema(db
     """A non-admin owner reads the certain pair, its preview and merges it; an anonymous request is refused."""
 
     del db
-    owner = User.objects.create_user(username="certain-pair-owner")
+    owner = User.objects.create_user(audience="member", username="certain-pair-owner")
     with system_context(reason="test.parties.certain_pair"):
         handle = Handle._base_manager.create(platform="email", value="zoe@example.com", created_by=owner)
         older = Person._base_manager.create(display_name="Zoë Example", created_by=owner)
@@ -1209,7 +1210,7 @@ def test_the_dialog_read_costs_the_same_for_one_set_as_for_many_through_the_sche
     del db
     from angee.parties.tests.test_parties_duplicates import _people
 
-    owner = User.objects.create_user(username="dialog-read-owner")
+    owner = User.objects.create_user(audience="member", username="dialog-read-owner")
     sets = [_people(owner, *(f"Zoe Example {index}" for _ in range(10)), value=f"zoe{index}@example.com")
             for index in range(50)]
     console = _schema("console")

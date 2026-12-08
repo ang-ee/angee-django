@@ -55,6 +55,19 @@ def _entry() -> ResourceEntry:
 
 
 @pytest.mark.django_db
+def test_resolution_retains_target_queryset_filters_and_checks_its_model() -> None:
+    owner = create_platform_admin("ledger-scoped-owner")
+    with system_context(reason="test resource target queryset"):
+        Resource.objects.bind_instance(addon=apps.get_app_config("iam"), xref="scoped", instance=owner, source="test")
+        selected = type(owner).objects.filter(pk=owner.pk)
+        assert Resource.objects.resolve("iam.scoped", model=type(owner), queryset=selected).pk == owner.pk
+        with pytest.raises(ValueError, match="no ORM target"):
+            Resource.objects.resolve("iam.scoped", queryset=selected.none())
+        with pytest.raises(ValueError, match="target queryset must select"):
+            Resource.objects.resolve("iam.scoped", queryset=ContentTypeRow.objects.all())
+
+
+@pytest.mark.django_db
 def test_upsert_refuses_a_row_bound_to_another_model_before_writing() -> None:
     """A compatible row takes the new target; an incompatible one is refused and left as it was."""
 

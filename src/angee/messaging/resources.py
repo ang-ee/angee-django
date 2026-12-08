@@ -75,7 +75,7 @@ class MessageResource(_ChatterResource):
 
     Columns: ``record`` and ``author`` (xrefs), ``body``, ``kind`` (``comment``,
     the default, posts like a person; ``note`` logs a note), and the native
-    ``parent`` and ``idempotency_key``. ``edited: true`` records one edit by
+    ``reply_to`` and ``idempotency_key``. ``edited: true`` records one edit by
     the author through the edit verb, keeping the same body.
     """
 
@@ -92,7 +92,7 @@ class MessageResource(_ChatterResource):
         if kind not in {"comment", "note"}:
             raise ValidationError({"kind": "Choose comment or note."})
         verb = record.message_post if kind == "comment" else record.message_log
-        message = verb(body, parent=instance.parent, idempotency_key=str(row.get("idempotency_key") or "") or None)
+        message = verb(body, reply_to=instance.reply_to, idempotency_key=str(row.get("idempotency_key") or "") or None)
         edited = row.get("edited") not in (None, "") and self.fields["edited"].widget.clean(row["edited"])
         if edited and not message.edit_history:
             type(message).objects.update_content(message, body=body, edited_by_id=author.pk)

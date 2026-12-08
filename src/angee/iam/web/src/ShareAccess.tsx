@@ -3,11 +3,15 @@ import type { ActionFieldName } from "@angee/gql/console/actions";
 import {
   holdsPermission,
   modelLabelSegment,
+  modelMetadataForLabel,
   rowValueAtPath,
   useModelMetadata,
   useResourceInvalidates,
+  useSchemaFieldMetadata,
+  type DataResourceGrantableRelation,
   type DataResourceMetadata,
   type Row,
+  type SchemaFieldMetadata,
 } from "@angee/metadata";
 import { useActionMutation, useAuthoredQuery, useStableArray } from "@angee/refine";
 import {
@@ -112,16 +116,18 @@ function mayShowShare(record: Row | null | undefined, resource: DataResourceMeta
  * owners registered for it. One resolution for the chrome control, the rail
  * entry and the dialog.
  */
+function shareModelLabel(metadata: SchemaFieldMetadata, resource: string): string {
+  const listed = modelMetadataForLabel(metadata, resource)?.resource;
+  return listed?.grantable?.length ? resource : listed?.canonicalLabel ?? resource;
+}
+
 function useShareModel(resource: string): {
   model: ReturnType<typeof useModelMetadata>;
   accessResource: string;
   roleEntries: ReturnType<typeof useContainer<AccessRoleContribution>>;
   visibilityEntries: ReturnType<typeof useContainer>;
 } {
-  const listed = useModelMetadata(resource);
-  const accessResource = listed?.resource.grantable?.length
-    ? resource
-    : listed?.resource.canonicalLabel ?? resource;
+  const accessResource = shareModelLabel(useSchemaFieldMetadata(), resource);
   const model = useModelMetadata(accessResource);
   const accessModels = React.useMemo(() => [accessResource], [accessResource]);
   const roleEntries = useContainer<AccessRoleContribution>("iam#access-roles", { models: accessModels });
@@ -169,7 +175,39 @@ export function ShareListChrome(): React.ReactElement | null {
   />;
 }
 
+export interface FixedAccessRecipient extends NonNullable<ManageAccessDialogProps["recipient"]> {
+  type: string;
+  relation: string;
+}
+
+function receivesRole(
+  recipient: FixedAccessRecipient,
+  role: DataResourceGrantableRelation,
+): boolean {
+  return role.subjects.some(({ type, relation }) => type === recipient.type && (relation ?? "") === recipient.relation);
+}
+
+/** Declared direct roles for which the recipient is an eligible subject type. */
+function supportsAccessRecipient(resource: DataResourceMetadata, recipient: FixedAccessRecipient): boolean {
+  return Boolean(resource.resourceType && resource.grantable?.some((role) => receivesRole(recipient, role)));
+}
+
+/** Resolve declared Share owners, including resources reached through a listed model alias. */
+export function useShareTargets(recipient: FixedAccessRecipient) {
+  const metadata = useSchemaFieldMetadata();
+  return React.useMemo(() => {
+    const models = new Map<string, DataResourceMetadata>();
+    for (const listed of metadata.resources) {
+      const label = shareModelLabel(metadata, listed.modelLabel);
+      const resource = modelMetadataForLabel(metadata, label)?.resource;
+      if (resource && supportsAccessRecipient(resource, recipient)) models.set(label, resource);
+    }
+    return { shareable: [...models.values()] };
+  }, [metadata, recipient]);
+}
+
 export interface ShareAccessDialogProps extends Pick<ManageAccessDialogProps, "open" | "onOpenChange" | "trigger" | "compact" | "disabledReason"> {
+  recipient?: FixedAccessRecipient;
   resource: string;
   targetIds: readonly string[];
   record?: Row | null;
@@ -182,22 +220,24 @@ function ShareAccess(props: Omit<ShareAccessDialogProps, "open" | "onOpenChange"
 }
 
 /** Open the canonical IAM access surface from a record action or setup task. */
-export function ShareAccessDialog({ resource, targetIds, ...props }: ShareAccessDialogProps): React.ReactElement | null {
+export function ShareAccessDialog({ resource, targetIds, recipient, ...props }: ShareAccessDialogProps): React.ReactElement | null {
   const { model, accessResource, roleEntries, visibilityEntries } = useShareModel(resource);
-  if (!model?.resource.resourceType ||
-    (!model.resource.grantable?.length
+  if (!model?.resource.resourceType) return null;
+  if (recipient ? !supportsAccessRecipient(model.resource, recipient)
+    : (!model.resource.grantable?.length
       && !roleEntries.some((entry) => !peopleContribution(entry.content)) && !visibilityEntries.length)) return null;
   return <BoundShareAccess
-    key={`${accessResource}:${JSON.stringify(targetIds)}`}
+    key={JSON.stringify([accessResource, targetIds, recipient?.subject])}
     resource={model.resource}
     targetIds={targetIds}
-    roleEntries={roleEntries}
-    visibilityEntries={visibilityEntries}
+    recipient={recipient}
+    roleEntries={recipient ? [] : roleEntries}
+    visibilityEntries={recipient ? [] : visibilityEntries}
     {...props}
   />;
 }
 
-function BoundShareAccess({ resource, targetIds, record, label: suppliedLabel, open, onOpenChange, trigger, compact, disabledReason, roleEntries, visibilityEntries }: Omit<ShareAccessDialogProps, "resource"> & {
+function BoundShareAccess({ resource, targetIds, recipient, record, label: suppliedLabel, open, onOpenChange, trigger, compact, disabledReason, roleEntries, visibilityEntries }: Omit<ShareAccessDialogProps, "resource"> & {
   resource: DataResourceMetadata;
   roleEntries: ReturnType<typeof useContainer<AccessRoleContribution>>;
   visibilityEntries: ReturnType<typeof useContainer>;
@@ -240,19 +280,20 @@ function BoundShareAccess({ resource, targetIds, record, label: suppliedLabel, o
   const query = useAuthoredQuery(RecordAccessDocument, {
     targetType: resource.resourceType ?? "",
     targetIds: [...stableTargetIds],
-  }, { enabled: open && stableTargetIds.length > 0 && Boolean(resource.grantable?.length), dataProviderName: "console", models: [resource.modelLabel] });
+  }, { enabled: open && stableTargetIds.length > 0 && Boolean(resource.grantable?.length), dataProviderName: "console", models: [resource.modelLabel], errorNotification: false });
   // The reader roster is a sharer's read: a reader who cannot share the record does not ask for it.
   const maySeeReaders = !resource.grantable?.length
     || (record != null && resource.grantable.some((relation) => holdsPermission(record, relation.permission)));
-  const readers = useAuthoredQuery(RecordReadersDocument, {
+  const readers = useAuthoredQuery(RecordReadersDocument, recipient ? undefined : {
     targetType: resource.resourceType ?? "",
     targetId: stableTargetIds[0] ?? "",
-  }, { enabled: stableTargetIds.length === 1 && maySeeReaders,
-    dataProviderName: "console", models: [resource.modelLabel] });
+  }, { enabled: !recipient && stableTargetIds.length === 1 && maySeeReaders,
+    dataProviderName: "console", models: [resource.modelLabel], errorNotification: false });
+  const readerRoster = recipient ? undefined : readers;
   const options = React.useMemo(() => ({
     idArgument: null,
     dataProviderName: "console",
-    invalidateModels: [resource.modelLabel],
+    invalidateModels: [resource.modelLabel, "iam.Relationship"],
     invalidates,
   }), [invalidates, resource.modelLabel]);
   const [grant] = useActionMutation<ActionFieldName>("grant_record_access", options);
@@ -292,14 +333,15 @@ function BoundShareAccess({ resource, targetIds, record, label: suppliedLabel, o
     })),
     [query.data?.record_access, resource.grantable],
   );
+  const readerRows = readerRoster?.data?.record_readers;
   const people = React.useMemo<readonly AccessPerson[] | undefined>(() => {
-    if (stableTargetIds.length !== 1) return undefined;
+    if (recipient || stableTargetIds.length !== 1) return undefined;
     const roleBySubject = new Map<string, AccessPerson>();
     for (const person of rolePeople) roleBySubject.set(person.subject, {
       ...roleBySubject.get(person.subject), ...person,
     });
     const directBySubject = new Map(entries.map((entry) => [entry.subject, entry]));
-    return (readers.data?.record_readers ?? []).map((reader) => {
+    return (readerRows ?? []).map((reader) => {
       const role = roleBySubject.get(reader.subject);
       const direct = directBySubject.get(reader.subject);
       return {
@@ -311,15 +353,16 @@ function BoundShareAccess({ resource, targetIds, record, label: suppliedLabel, o
         roleId: role?.roleId, seatId: role?.seatId,
       };
     });
-  }, [entries, readers.data?.record_readers, rolePeople, stableTargetIds.length, t]);
+  }, [entries, readerRows, recipient, rolePeople, stableTargetIds.length, t]);
   const availableRelations = React.useMemo(() => {
     const allowed = new Map(
       (query.data?.record_access_options ?? []).map((option) => [option.relation, option.permission]),
     );
     return (resource.grantable ?? []).filter(
-      (relation) => allowed.get(relation.relation) === relation.permission,
+      (relation) => allowed.get(relation.relation) === relation.permission
+        && (!recipient || receivesRole(recipient, relation)),
     );
-  }, [query.data?.record_access_options, resource.grantable]);
+  }, [query.data?.record_access_options, recipient, resource.grantable]);
   const representation = record && resource.recordRepresentation
     ? rowValueAtPath(record, resource.recordRepresentation) : null;
   const label = suppliedLabel ?? (typeof representation === "string" && representation
@@ -344,18 +387,19 @@ function BoundShareAccess({ resource, targetIds, record, label: suppliedLabel, o
     {...(trigger === undefined ? {} : { trigger })}
     {...(label === undefined ? {} : { label })}
     targetIds={stableTargetIds}
+    recipient={recipient}
     grantable={availableRelations}
     entries={entries}
     people={people}
-    peopleLoaded={readers.data?.record_readers !== undefined}
+    peopleLoaded={readerRows !== undefined}
     roles={roles}
     visibility={visibility}
     directShare
     onAddRole={onAddRole}
     onRemovePerson={onRemovePerson}
-    fetching={query.isFetching || readers.isFetching || contributorStates.some((state) => state.fetching)}
-    error={query.error ?? readers.error ?? contributorStates.find((state) => state.error)?.error ?? null}
-    onRetry={() => { retry(); void readers.refetch(); contributorStates.forEach((state) => state.onRetry?.()); }}
+    fetching={query.isFetching || readerRoster?.isFetching || contributorStates.some((state) => state.fetching)}
+    error={query.error ?? readerRoster?.error ?? contributorStates.find((state) => state.error)?.error ?? null}
+    onRetry={() => { retry(); void readerRoster?.refetch(); contributorStates.forEach((state) => state.onRetry?.()); }}
     onGrant={grantAccess}
     onRevoke={revokeAccess}
     />

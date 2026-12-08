@@ -449,7 +449,7 @@ def test_draft_author_cannot_resolve_unreadable_child_contract(execution):
     admin, _ = execution
     child = load_workflow(child_document(), key="private_child", actor=admin)
     parent = load_workflow(parent_document(child.key), key="editable_parent", actor=admin)
-    author = create_user("await-draft-author")
+    author = create_user("await-draft-author", audience="member")
     parent.with_actor(admin).grant_record_access("editor", author)
     saved = Workflow.objects.save_draft(
         parent,

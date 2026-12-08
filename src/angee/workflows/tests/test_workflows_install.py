@@ -3,6 +3,7 @@
 from pathlib import Path
 from shutil import copyfile
 from typing import Any
+from uuid import uuid4
 
 import pytest
 import yaml
@@ -570,7 +571,7 @@ def test_a_refused_release_never_serves_staffs_draft_to_a_run_as_the_workflow_pr
     release.load()
     workflow = release.workflow()
     record = vault_for(admin, name="Ready")
-    editor = create_user("workflow-release-editor")
+    editor = create_user("workflow-release-editor", audience="member")
     workflow.with_actor(admin).grant_record_access("editor", editor)
     restrict_source_grant_to_record(monkeypatch, record)
     with actor_context(admin):
@@ -611,3 +612,21 @@ def test_a_staff_save_after_a_release_load_takes_the_loads_revert_off_the_workfl
 
     with actor_context(staff):
         assert workflow.revertable_changesets((load, save), actor=staff) == {save.pk}
+
+
+@pytest.mark.django_db
+def test_held_publication_rejects_install_atomically(tmp_path):
+    release = Release(tmp_path)
+    release.load()
+    original = release.state()
+    workflow = release.workflow()
+    actor = create_platform_admin("held-resource-publisher")
+    expected, token = {workflow.pk: workflow.published_id}, uuid4()
+    Workflow.objects.acquire_publication_hold(expected, token=token, actor=actor)
+    with pytest.raises(ResourceLoadError):
+        release.load(name="Changed title", draft=document("different"))
+    assert release.state() == original
+    Workflow.objects.verify_publication_hold(expected, token=token, actor=actor)
+    Workflow.objects.release_publication_hold(expected, token=token, actor=actor)
+    release.load(name="Changed title", draft=document("different"))
+    assert release.state()[0] == "Changed title"

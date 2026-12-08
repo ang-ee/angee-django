@@ -20,17 +20,13 @@ beforeEach(() => {
     records: [{ record_model: record.model, record_id: record.id, decisions: owner.ids.map((id) => ({ id, is_open: true, proposal: {} })) }] } } }));
 });
 
-test("attention forces only a newly opened id on the same record, including a constant-count replacement", () => {
+test("attention marks the fields and never opens the side panel by itself", () => {
   const hook = renderHook(() => useRecordTimelineAttention(record));
-  owner.initial.mockClear(); owner.collapse.mockClear();
-  owner.count = 0; owner.ids = []; hook.rerender();
-  expect(owner.initial).not.toHaveBeenCalled(); expect(owner.collapse).not.toHaveBeenCalled();
+  expect(hook.result.current).toBe(1);
   owner.count = 1; owner.ids = ["second"]; hook.rerender();
-  expect(owner.initial).toHaveBeenCalledExactlyOnceWith("timeline.rail", true);
-  owner.initial.mockClear(); owner.collapse.mockClear(); hook.rerender();
   expect(owner.initial).not.toHaveBeenCalled();
-  owner.ids = ["third"]; hook.rerender();
-  expect(owner.initial).toHaveBeenCalledExactlyOnceWith("timeline.rail", true);
+  expect(owner.collapse).not.toHaveBeenCalled();
+  expect(owner.active).not.toHaveBeenCalled();
 });
 
 test("an unsaved record does not enable the eager attention read", () => {

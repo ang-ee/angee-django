@@ -8,7 +8,6 @@ from django.db.models.signals import post_save
 from rebac import actor_context, system_context
 
 from angee.iam.testing import create_user
-from angee.storage.models import FileVisibility
 from angee.storage.testing import PNG_BYTES, PNG_SHA256
 from angee.storage.testing import drive as drive
 
@@ -23,7 +22,7 @@ def test_protected_release_only_clears_selected_owner_and_never_regrants(drive: 
         rows = [
             File.objects.create(
                 drive=drive, filename=f"{index}.txt", content_hash=f"{index:064x}",
-                owner=owner, created_by=owner, visibility=FileVisibility.RECORD,
+                created_by=owner, owner=owner,
             )
             for index, owner in enumerate((author, author, other), start=1)
         ]

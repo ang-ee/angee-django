@@ -10,15 +10,25 @@ from django.core.exceptions import ImproperlyConfigured, PermissionDenied, Valid
 from django.db import IntegrityError, OperationalError, connection, models, transaction
 from django.db.models.functions import Now, Upper
 from django.db.models.signals import post_save
-from rebac import RelationshipTuple, actor_context, current_actor, system_context, to_object_ref, to_subject_ref
+from rebac import (
+    RelationshipTuple,
+    actor_context,
+    current_actor,
+    current_evaluator,
+    evaluator_scope,
+    system_context,
+    to_object_ref,
+    to_subject_ref,
+)
 from rebac.actors import is_sudo
-from rebac.models import active_relationship_model
+from rebac.models import PermissionAuditEvent, active_relationship_model
 from rebac.relationships import delete_relationship
 from tests.mtidemo.models import MtiParent, TypedCaptureChild, UntypedCaptureParent
 
 from angee.base.fields.implementation import impl_choices_enum
 from angee.base.querysets import row_lock_paths
 from angee.base.testing.packages import make_addon
+from angee.base.testing.queries import statement_startswith
 from angee.graphql.data.hasura import hasura_model_resource
 from angee.graphql.deletion import delete_by_public_id
 from angee.graphql.node import AngeeNode
@@ -33,7 +43,7 @@ from angee.workflows.steps import Step
 from angee.workflows.testing.drivers import load_workflow, run_until
 from angee.workflows.testing.steps import Value, document
 from angee.workflows.testing.triggers import capture, restrict_source_grant_to_record
-from angee.workflows.testing.watches import Watch, record_deliveries, start_watcher
+from angee.workflows.testing.watches import Watch, record_wakes, start_watcher
 
 Page = apps.get_model("knowledge", "Page")
 StepAttempt = apps.get_model("workflows", "StepAttempt")
@@ -45,12 +55,6 @@ Vault = apps.get_model("knowledge", "Vault")
 WorkflowRun = apps.get_model("workflows", "WorkflowRun")
 
 pytestmark = [pytest.mark.django_db, pytest.mark.usefixtures("workflow_step_classes")]
-
-
-
-
-
-
 
 
 @pytest.mark.parametrize("failure", [ValueError, ValidationError])
@@ -65,8 +69,6 @@ def test_trigger_capture_logs_unexpected_ledger_errors(trigger_setup, monkeypatc
     capture(record)
     assert not TriggerEvent.system_queryset().filter(trigger=trigger).exists()
     assert "Workflow trigger capture failed" in caplog.text and "Trigger ledger interrupted" in caplog.text
-
-
 
 
 def test_record_changed_system_check_requires_grant_targets(monkeypatch):
@@ -97,6 +99,37 @@ def test_disabled_triggers_write_nothing_and_native_save_skips_raw(trigger_setup
     assert TriggerEvent.system_queryset().count() == 1
 
 
+def test_each_admission_reads_inside_an_evaluator_scope_of_its_own(trigger_setup, monkeypatch):
+    """Whether its caller holds a scope, holds none or is elevated: nothing decided for one event serves another."""
+    actor, _workflow, record, trigger = trigger_setup
+    Trigger.objects.enable(trigger, actor=actor)
+    seen = []
+    check = triggers.RecordChanged.check_access
+
+    def checked(*args):
+        seen.append(current_evaluator())
+        return check(*args)
+
+    monkeypatch.setattr(triggers.RecordChanged, "check_access", staticmethod(checked))
+
+    def event(about):
+        capture(about)
+        return TriggerEvent.system_queryset().get(trigger=trigger, record_object_id=about.pk)
+
+    second, third = (vault_for(create_user(name, audience="member"), name="Ready") for name in ("second", "third"))
+    for source in (second, third):
+        with system_context(reason="fixtures.load"):
+            source.system_grant_record_access("viewer", trigger.workflow.user)
+    assert current_evaluator() is None
+    assert Trigger.objects.admit(event(record))
+    with evaluator_scope() as held:
+        assert Trigger.objects.admit(event(second))
+        with system_context(reason="tests.workflows.admission_scope"):
+            assert Trigger.objects.admit(event(third))
+    assert len(seen) == 3 and None not in seen
+    assert len({id(scope) for scope in (*seen, held)}) == 4
+
+
 def test_enable_cannot_persist_an_actorless_system_trigger(trigger_setup):
     _, _, _, trigger = trigger_setup
     with system_context(reason="test.workflow actorless trigger"), pytest.raises(PermissionDenied, match="acting user"):
@@ -113,7 +146,7 @@ def test_enable_projects_native_subject_refs_to_the_user_foreign_key(trigger_set
 
 def test_workflow_principal_grants_are_listable_and_repaired_on_reenable(trigger_setup):
     """The explicit source grant belongs to the workflow user, not the enabler."""
-    actor, workflow, _, trigger = trigger_setup
+    actor, workflow, record, trigger = trigger_setup
     enabled = Trigger.objects.enable(trigger, actor=actor)
     workflow.refresh_from_db()
     assert workflow.user.kind == "service"
@@ -123,32 +156,32 @@ def test_workflow_principal_grants_are_listable_and_repaired_on_reenable(trigger
     assert len(grants) == 1
     grant = grants[0]
     assert (grant.resource_type, grant.resource_id, grant.relation) == (
-        "knowledge/role", "vault_viewer", "member",
+        "knowledge/vault", str(record.pk), "viewer",
     )
     assert grant.subject_id == str(workflow.user_id)
     assert enabled.granted_targets == [{
-        "resource_type": "knowledge/role", "resource_id": "vault_viewer", "relation": "member",
+        "resource_type": "knowledge/vault", "resource_id": str(record.pk), "relation": "viewer",
         "grant_permission": "write", "grant_resource_type": "workflows/workflow",
         "grant_resource_id": str(workflow.pk),
     }]
 
     delete_relationship(RelationshipTuple(
         resource=triggers.TriggerGrantTarget.from_stored(enabled.granted_targets[0]).resource,
-        relation="member", subject=to_subject_ref(workflow.user),
+        relation="viewer", subject=to_subject_ref(workflow.user),
     ))
     assert not enabled.granted_relationships(actor=actor)
     enabled = Trigger.objects.enable(enabled, actor=actor)
     assert len(enabled.granted_relationships(actor=actor)) == 1
     Trigger.objects.disable(enabled, actor=actor)
     assert not active_relationship_model().objects.filter(
-        resource_type="knowledge/role", resource_id="vault_viewer", relation="member",
+        resource_type="knowledge/vault", resource_id=str(record.pk), relation="viewer",
         subject_id=str(workflow.user_id),
     ).exists()
 
 
 def test_shared_target_survives_until_last_trigger_disables(trigger_setup):
     """Two triggers on one workflow contribute one native tuple without stealing it."""
-    actor, workflow, _, first = trigger_setup
+    actor, workflow, record, first = trigger_setup
     with actor_context(actor):
         second = Trigger.objects.create(
             workflow=workflow, source="record_changed", model_label="knowledge.vault",
@@ -157,7 +190,7 @@ def test_shared_target_survives_until_last_trigger_disables(trigger_setup):
     second = Trigger.objects.enable(second, actor=actor)
     assert len(second.granted_relationships(actor=actor)) == 1
     first = Trigger.objects.revoke_grant(
-        first, actor=actor, resource_type="knowledge/role", resource_id="vault_viewer", relation="member",
+        first, actor=actor, resource_type="knowledge/vault", resource_id=str(record.pk), relation="viewer",
     )
     assert not first.enabled and "workflow principal" in first.disabled_reason
     assert len(second.granted_relationships(actor=actor)) == 1
@@ -169,7 +202,7 @@ def test_revoked_required_grant_disables_admission_with_a_reason(trigger_setup):
     actor, workflow, record, trigger = trigger_setup
     Trigger.objects.enable(trigger, actor=actor)
     trigger = Trigger.objects.revoke_grant(
-        trigger, actor=actor, resource_type="knowledge/role", resource_id="vault_viewer", relation="member",
+        trigger, actor=actor, resource_type="knowledge/vault", resource_id=str(record.pk), relation="viewer",
     )
     assert not trigger.enabled and "workflow principal" in trigger.disabled_reason
     assert not trigger.granted_relationships(actor=actor)
@@ -181,12 +214,12 @@ def test_revoked_required_grant_disables_admission_with_a_reason(trigger_setup):
 
 def test_deleting_trigger_releases_its_grant(trigger_setup):
     """Queryset deletion runs the same tuple cleanup as explicit disable."""
-    actor, workflow, _, trigger = trigger_setup
+    actor, workflow, record, trigger = trigger_setup
     Trigger.objects.enable(trigger, actor=actor)
     with system_context(reason="test.trigger.delete_grants"):
         Trigger.objects.filter(pk=trigger.pk).delete()
     assert not active_relationship_model().objects.filter(
-        resource_type="knowledge/role", resource_id="vault_viewer", relation="member",
+        resource_type="knowledge/vault", resource_id=str(record.pk), relation="viewer",
         subject_id=str(workflow.user_id),
     ).exists()
 
@@ -241,12 +274,12 @@ def test_admitted_event_blocks_trigger_purge_preview(trigger_setup):
 
 def test_enabler_losing_record_read_does_not_change_principal_admission(trigger_setup):
     admin, workflow, _, trigger = trigger_setup
-    editor = create_user("trigger-actor")
+    editor = create_user("trigger-actor", audience="member")
     workflow.with_actor(admin).grant_record_access("editor", editor)
     record = vault_for(editor, name="Ready")
     Trigger.objects.enable(trigger, actor=editor)
     capture(record)
-    Vault.system_queryset().filter(pk=record.pk).update(owner=create_user("replacement-owner"))
+    Vault.system_queryset().filter(pk=record.pk).update(owner=create_user("replacement-owner", audience="member"))
     with system_context(reason="test.workflow principal admission"):
         assert Trigger.objects.drain() == 1
     event = TriggerEvent.system_queryset().get(record_object_id=record.pk)
@@ -257,7 +290,7 @@ def test_enabler_losing_record_read_does_not_change_principal_admission(trigger_
 def test_condition_cannot_observe_records_hidden_from_the_principal(trigger_setup, monkeypatch):
     """An elevated drain filters records through the principal's source grant."""
     admin, workflow, visible, trigger = trigger_setup
-    hidden = vault_for(create_user("hidden-vault-owner"), name="Ready")
+    hidden = vault_for(create_user("hidden-vault-owner", audience="member"), name="Ready")
 
     def targets(cls, candidate):
         return (triggers.TriggerGrantTarget(to_object_ref(visible), "viewer", "write"),)
@@ -277,7 +310,7 @@ def test_condition_cannot_observe_records_hidden_from_the_principal(trigger_setu
 
 def test_editor_publication_cannot_use_principal_grants(trigger_setup, monkeypatch):
     admin, workflow, record, trigger = trigger_setup
-    editor = create_user("trigger-publisher")
+    editor = create_user("trigger-publisher", audience="member")
     workflow.with_actor(admin).grant_record_access("editor", editor)
     restrict_source_grant_to_record(monkeypatch, record)
     Trigger.objects.enable(trigger, actor=admin)
@@ -291,7 +324,7 @@ def test_editor_publication_cannot_use_principal_grants(trigger_setup, monkeypat
     assert not trigger.enabled
     assert "Version 2" in trigger.disabled_reason
     assert "trigger-publisher" in trigger.disabled_reason
-    assert "member" in trigger.disabled_reason
+    assert "viewer" in trigger.disabled_reason
     assert "vault_viewer" not in trigger.disabled_reason
     assert event.rejection == trigger.disabled_reason
     assert not WorkflowRun.system_queryset().exists()
@@ -319,7 +352,7 @@ def test_system_installed_publication_keeps_principal_admission(trigger_setup):
 
 def test_publisher_losing_delegation_stops_later_admission(trigger_setup):
     admin, workflow, record, trigger = trigger_setup
-    editor = create_user("revoked-publisher")
+    editor = create_user("revoked-publisher", audience="member")
     workflow.with_actor(admin).grant_record_access("editor", editor)
     load_workflow(document("entry", "finish"), key=workflow.key, actor=editor,
                   subject_model="knowledge.Vault")
@@ -350,7 +383,7 @@ def test_missing_stored_grant_provenance_requires_reenable(trigger_setup):
 
 def test_child_start_refuses_version_published_without_principal_delegation(trigger_setup, monkeypatch, register_step):
     admin, workflow, record, trigger = trigger_setup
-    editor = create_user("child-publisher")
+    editor = create_user("child-publisher", audience="member")
     child = load_workflow(document("entry"), key="untrusted-child", actor=admin)
     child.with_actor(admin).grant_record_access("editor", editor)
     load_workflow(document("entry", "finish"), key=child.key, actor=editor)
@@ -368,14 +401,14 @@ def test_child_start_refuses_version_published_without_principal_delegation(trig
     restrict_source_grant_to_record(monkeypatch, record)
     Trigger.objects.enable(trigger, actor=admin)
     workflow.refresh_from_db()
-    child.with_actor(admin).grant_record_access("starter", workflow.user)
+    child.with_actor(admin).grant_record_access("commenter", workflow.user)
     capture(record)
     assert Trigger.objects.drain() == 1
     parent = WorkflowRun.system_queryset().get(trigger_event__trigger=trigger)
     run_until(parent)
     assert parent.status == "failed"
     attempt = StepAttempt.system_queryset().get(step_run__run=parent)
-    assert "child-publisher" in attempt.error and "member" in attempt.error
+    assert "child-publisher" in attempt.error and "viewer" in attempt.error
     assert not WorkflowRun.system_queryset().filter(parent_step__run=parent).exists()
 
 
@@ -493,13 +526,32 @@ def test_watch_capture_failure_preserves_the_native_save(trigger_setup, monkeypa
     def fail(*args, **kwargs):
         raise IntegrityError("watch capture failed")
 
-    monkeypatch.setattr(StepWatch.objects, "record_change", fail)
+    monkeypatch.setattr(StepWatch.objects, "record_changes", fail)
     with transaction.atomic(), actor_context(actor):
         record.name = "Retained despite capture failure"
         record.save()
         assert Vault.objects.filter(pk=record.pk, name=record.name).exists()
     assert not TriggerEvent.system_queryset().exists()
     assert "Workflow source capture failed" in caplog.text
+
+
+def test_watch_audit_failure_preserves_the_source_and_trigger_event(trigger_setup, caplog):
+    """Watch capture owns its audit write and leaves sibling admission intact."""
+    actor, _, record, trigger = trigger_setup
+    Trigger.objects.enable(trigger, actor=actor)
+
+    def fail_audit(execute, sql, params, many, context):
+        if (statement_startswith(sql, f'INSERT INTO "{PermissionAuditEvent._meta.db_table}"')
+                and "workflows.watch_capture" in (params or ())):
+            return execute("SELECT missing_watch_audit_column", None, many, context)
+        return execute(sql, params, many, context)
+
+    with transaction.atomic(), actor_context(actor), connection.execute_wrapper(fail_audit):
+        record.name = "Retained after watch audit failure"
+        record.save(update_fields=("name",))
+        assert Vault.objects.filter(pk=record.pk, name=record.name).exists()
+    assert TriggerEvent.system_queryset().filter(trigger=trigger, record_object_id=record.pk).exists()
+    assert "Workflow watch capture failed" in caplog.text and "missing_watch_audit_column" in caplog.text
 
 
 @pytest.mark.parametrize("model_label", ["workflows.workflow", "decisions.decision", "auth.user"])
@@ -548,9 +600,10 @@ def test_enabled_configuration_edits_require_disable(
     """A co-editor cannot change a live rule or scope using its standing grants."""
     actor, _ = execution
     workflow = load_workflow(document("entry"), key="source-stability", actor=actor)
-    editor = create_user("trigger-co-editor")
+    editor = create_user("trigger-co-editor", audience="member")
     workflow.with_actor(actor).grant_record_access("editor", editor)
     register_other_changed(settings, monkeypatch)
+    vault_for(actor, name="Configuration source")
     with actor_context(actor):
         trigger = Trigger.objects.create(workflow=workflow, source="record_changed", model_label="knowledge.vault")
     trigger = Trigger.objects.enable(trigger, actor=actor)
@@ -597,6 +650,7 @@ def test_refined_source_shares_the_one_capture_of_its_bases_event(
     actor, workflow, record, trigger = trigger_setup
     _, sent = execution
     register_other_changed(settings, monkeypatch)
+    vault_for(actor, name="Configuration source")
     with actor_context(actor):
         refined = Trigger.objects.create(workflow=workflow, source="other_changed", model_label="knowledge.vault")
     for row in (trigger, refined):
@@ -625,9 +679,9 @@ def test_refined_source_shares_the_one_capture_of_its_bases_event(
         record.name = "Ready"
         record.save(update_fields=("name",))
     monkeypatch.setattr(models.QuerySet, "select_for_update", lock)
-    # Admission and watch capture each enforce their own lock contract.
-    assert [kwargs for model, kwargs in locked if model is Vault] == [expected_lock, expected_lock]
-    assert len(record_deliveries(sent)) == 1
+    # The native dispatcher locks the source once for admission and watch capture.
+    assert [kwargs for model, kwargs in locked if model is Vault] == [expected_lock]
+    assert len(record_wakes(sent)) == 1
     assert set(TriggerEvent.system_queryset().values_list("trigger_id", flat=True)) == {trigger.pk, refined.pk}
     assert Trigger.objects.drain() == 2
     assert not TriggerEvent.system_queryset().filter(admitted_at=None).exists()
@@ -647,7 +701,7 @@ def test_registry_connects_a_refined_source_through_its_base_only(settings, monk
 def test_bulk_authoring_cannot_bypass_trigger_configuration_owner(trigger_setup, bulk):
     """Authored bulk writes cannot retain activation while bypassing model validation."""
     admin, workflow, _, trigger = trigger_setup
-    editor = create_user("trigger-bulk-editor")
+    editor = create_user("trigger-bulk-editor", audience="member")
     workflow.with_actor(admin).grant_record_access("editor", editor)
     trigger = Trigger.objects.enable(trigger, actor=admin)
     original = trigger.condition
@@ -665,7 +719,7 @@ def test_bulk_authoring_cannot_bypass_trigger_configuration_owner(trigger_setup,
 def test_bulk_creation_cannot_borrow_another_users_trigger_authority(trigger_setup):
     """A workflow editor must use the enable owner to grant its principal."""
     admin, workflow, _, trigger = trigger_setup
-    editor = create_user("trigger-bulk-creator")
+    editor = create_user("trigger-bulk-creator", audience="member")
     workflow.with_actor(admin).grant_record_access("editor", editor)
     forged = Trigger(
         workflow=workflow, source="record_changed", model_label="knowledge.vault",
@@ -683,7 +737,7 @@ def test_bulk_creation_cannot_borrow_another_users_trigger_authority(trigger_set
 def test_trigger_actor_boundaries_drop_ambient_system_privileges(trigger_setup, monkeypatch, boundary):
     """Enable checks the author; admission hooks act as the workflow principal."""
     admin, workflow, record, trigger = trigger_setup
-    actor = create_user("trigger-hook-actor")
+    actor = create_user("trigger-hook-actor", audience="member")
     workflow.with_actor(admin).grant_record_access("editor", actor)
     record = vault_for(actor, name="Ready")
     hidden = vault_for(admin, name="Hidden")
@@ -712,7 +766,7 @@ def test_trigger_actor_boundaries_drop_ambient_system_privileges(trigger_setup, 
 def test_enabler_deactivation_does_not_disable_principal_admission(trigger_setup):
     """The enabling user's lifecycle does not change the standing principal."""
     admin, workflow, record, trigger = trigger_setup
-    actor = create_user("trigger-deactivated-actor")
+    actor = create_user("trigger-deactivated-actor", audience="member")
     workflow.with_actor(admin).grant_record_access("editor", actor)
     Trigger.objects.enable(trigger, actor=actor)
     capture(record)
@@ -726,7 +780,7 @@ def test_enabler_deactivation_does_not_disable_principal_admission(trigger_setup
 def test_domain_hooks_own_input_and_rejections_without_disabling(trigger_setup, monkeypatch):
     """Domain policy runs as the principal and rolls back when admission rejects."""
     admin, workflow, record, trigger = trigger_setup
-    actor = create_user("trigger-domain-actor")
+    actor = create_user("trigger-domain-actor", audience="member")
     workflow.with_actor(admin).grant_record_access("editor", actor)
     record = vault_for(actor, name="Ready")
     Trigger.objects.enable(trigger, actor=actor)

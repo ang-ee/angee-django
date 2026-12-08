@@ -74,27 +74,6 @@ def test_step_mode_requires_enum_member_at_class_declaration(candidate):
             mode = candidate
 
 
-@pytest.mark.parametrize("soft, hard", [(840, 900), (120, 90)])
-@pytest.mark.parametrize("margin_ms", [1, 0, -1])
-def test_io_timeout_preserves_settlement_time_below_both_worker_limits(
-    register_step, settings, soft, hard, margin_ms,
-):
-    """Publication requires more than the settlement reserve below either worker limit."""
-
-    settings.CELERY_TASK_SOFT_TIME_LIMIT = soft
-    settings.CELERY_TASK_TIME_LIMIT = hard
-
-    class BoundedIO(IOContractStep):
-        timeout = timedelta(seconds=min(soft, hard) - 30, milliseconds=-margin_ms)
-
-    register_step(BoundedIO)
-    if margin_ms > 0:
-        assert resolve_step(BoundedIO.key) is BoundedIO
-    else:
-        with pytest.raises(ImproperlyConfigured, match="soft and hard time limits"):
-            resolve_step(BoundedIO.key)
-
-
 def test_next_page_serializes_once_at_the_body_boundary():
     """Paging helpers retain body values until the runner checks the settlement."""
 

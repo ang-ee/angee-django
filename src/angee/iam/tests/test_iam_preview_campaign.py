@@ -8,17 +8,13 @@ from django.contrib.auth import get_user_model
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from rebac import (
-    RelationshipTuple,
-    actor_context,
     system_context,
-    to_object_ref,
     to_subject_ref,
-    write_relationships,
 )
 from rebac.roles import grant as grant_role
 
 from angee.base.testing.queries import statement_body, statement_startswith
-from angee.iam.testing import create_platform_admin
+from angee.iam.testing import create_platform_admin, create_user
 from angee.iam.testing.fixtures import iam_admin as iam_admin
 
 Group = apps.get_model("iam", "Group")
@@ -28,16 +24,16 @@ User = get_user_model()
 
 
 def test_viewable_people_excludes_self_inactive_service_staff_superuser_and_effective_admin(iam_admin):
-    target = User.objects.create_user("ordinary")
+    target = create_user("ordinary", password=None)
     for name, attrs in [
         ("inactive", {"is_active": False}),
         ("service", {"kind": "service"}),
         ("staff", {"is_staff": True}),
         ("superuser", {"is_superuser": True}),
     ]:
-        User.objects.create_user(name, **attrs)
+        create_user(name, **attrs)
     direct_admin = create_platform_admin("direct-admin", password=None)
-    inherited_admin = User.objects.create_user("inherited-admin")
+    inherited_admin = create_user("inherited-admin", audience="member", password=None)
     with system_context(reason="test.preview.group-admin"):
         group = Group.objects.create(name="Administrators")
         group.add_member(str(to_subject_ref(inherited_admin)))
@@ -50,20 +46,12 @@ def test_viewable_people_excludes_self_inactive_service_staff_superuser_and_effe
     assert User.objects.viewable_people(iam_admin) == [target]
 
 
-def test_directory_read_does_not_grant_view_as(iam_admin):
-    actor = User.objects.create_user("reader")
-    target = User.objects.create_user("target")
-    write_relationships(
-        [
-            RelationshipTuple(
-                resource=to_object_ref(target), relation="directory_reader", subject=to_subject_ref(actor)
-            ),
-        ]
-    )
-    assert User.objects.visible_people(actor) == [actor, target]
+def test_own_account_read_does_not_grant_preview(iam_admin):
+    actor = create_user("reader")
+    target = create_user("target")
+    assert User.objects.visible_people(actor) == [actor]
     assert User.objects.viewable_people(actor) == []
-    with actor_context(actor):
-        assert not target.with_actor(actor).has_access("view_as")
+    assert not target.with_actor(actor).has_access("manage")
 
 
 def test_viewable_people_search_and_ordering_precede_limit(iam_admin):
@@ -72,7 +60,7 @@ def test_viewable_people_search_and_ordering_precede_limit(iam_admin):
         ("amy", "Amy", "Target", "amy@example.com"),
         ("other", "Other", "Person", "unique@example.com"),
     ]:
-        User.objects.create_user(username, email, first_name=first, last_name=last)
+        create_user(username, email, first_name=first, last_name=last, password=None)
     assert [u.username for u in User.objects.viewable_people(iam_admin, search=" target ", limit=1)] == ["amy"]
     assert [u.username for u in User.objects.viewable_people(iam_admin, search="unique@")] == ["other"]
 
@@ -86,7 +74,7 @@ def test_picker_applies_sql_admission_before_the_capped_limit(iam_admin, monkeyp
         ("000-inactive", {"is_active": False}),
         ("000-service", {"kind": "service"}),
     ]:
-        User.objects.create_user(name, **attrs)
+        create_user(name, **attrs)
     def readmission(*args):
         pytest.fail("The picker must not re-admit individual candidates")
 

@@ -1,10 +1,7 @@
-"""A GraphQL mutation that sets a many-to-many list passes REBAC's M2M edge gate.
+"""Changing a configured server requires server write through its native M2M gate.
 
-``agents/mcp_server#selected_agent`` is backed by ``Agent.mcp_servers``. Writing that edge
-needs ``mcp_server#write`` (administrators only), and the edge grants
-``mcp_server#read`` to the selected agent's actor. strawberry-django saved the through
-row directly when a mutation set the list, so ``m2m_changed`` never ran and the gate
-was skipped; the fork backports upstream #979, which adds through the related manager.
+The backed configuration edge lends no server reads to an agent or its user.
+Both the ORM manager and GraphQL mutation must enforce the same boundary.
 """
 
 from __future__ import annotations
@@ -13,12 +10,12 @@ from typing import Any
 
 import pytest
 from django.apps import apps
-from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied
 from rebac import actor_context, system_context
 
 from angee.agents.testing.schemas import console_schema as _schema
 from angee.graphql.testing.documents import execute_schema
+from angee.iam.testing import create_user
 
 Agent = apps.get_model("agents", "Agent")
 MCPServer = apps.get_model("agents", "MCPServer")
@@ -27,9 +24,8 @@ pytestmark = pytest.mark.django_db
 
 
 def _fixture() -> tuple[Any, Any, Any, Any]:
-    users = get_user_model().objects
-    actor = users.create_user(username="m2m-gate-agent-actor")
-    other = users.create_user(username="m2m-gate-other-actor")
+    actor = create_user(username="m2m-gate-agent-actor")
+    other = create_user(username="m2m-gate-other-actor")
     with system_context(reason="test.m2m_gate.fixture"):
         server = MCPServer.objects.create(name="private", url="http://mcp.example/private/")
         selecting = Agent.objects.create(name="Selecting", owner=actor, user=actor)

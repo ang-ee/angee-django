@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
 from dataclasses import dataclass
@@ -12,40 +12,42 @@ from functools import cached_property
 from heapq import heapify, heappop, heappush
 from itertools import batched
 from typing import TYPE_CHECKING, Annotated, Any, Self, cast
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from django.apps import apps
 from django.conf import settings
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ImproperlyConfigured, PermissionDenied, ValidationError
-from django.db import IntegrityError, OperationalError, connection, transaction
-from django.db.models import NOT_PROVIDED, Count, Exists, F, Max, Model, OuterRef, Q, QuerySet, Sum, Value
+from django.db import IntegrityError, OperationalError, connection, connections, transaction
+from django.db.models import NOT_PROVIDED, CharField, Count, Exists, F, Max, Model, OuterRef, Q, QuerySet, Sum, Value
 from django.db.models.deletion import ProtectedError, RestrictedError
-from django.db.models.functions import Concat, Least, Now
+from django.db.models.functions import Cast, Concat, Greatest, Least, Now
 from django_cte import CTE, with_cte
 from pydantic import Field, TypeAdapter
 from pydantic import ValidationError as PydanticValidationError
-from rebac import actor_context, generic_target, system_context, to_subject_ref
+from rebac import GenericTarget, actor_context, generic_target, system_context, to_subject_ref
 from rebac.actors import is_sudo
 from rebac.errors import MissingActorError, NoActorResolvedError
 from rebac.managers import RebacQuerySet
+from rebac.relation_loading import relation_actor
 
 from angee.base.fields.text import ModelLabelField
-from angee.base.managers import AngeeManager
+from angee.base.locks import LockKey
+from angee.base.managers import AngeeManager, AngeeUnscopedManager
 from angee.base.models.append_only import AppendOnlyQuerySet
 from angee.base.models.identity import public_id_of
 from angee.base.models.locks import StaleRevisionError, require_revision
-from angee.base.permissions import actor_user_id, relation_read_queryset
+from angee.base.permissions import actor_user_id, reader_queryset, relation_read_queryset
 from angee.base.querysets import AngeeQuerySet, by_key, query_batch_size, row_lock_paths
 from angee.base.refs import RecordRef, generic_pointer_model, record_view_refs
 from angee.base.serialization import canonical_json_sha256
 from angee.base.signals import changes_muted, mute_changes, send_bulk_update
 from angee.base.validators import validate_value
-from angee.jobs.enqueue import enqueue_task
-from angee.jobs.timeouts import task_time_budget
 from angee.provenance.contrib.angee.exceptions import CreationKeyConflict
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager
+from angee.provenance.contrib.angee.querysets import AngeeHistoryQuerySet, AngeeHistoryUnscopedQuerySet
 from angee.provenance.evidence import EvidenceReference, readable_records
+from angee.provenance.querysets import HistoryQuerySet
 from angee.workflows.definition import (
     MAP_BODY_SUFFIX,
     Body,
@@ -53,8 +55,11 @@ from angee.workflows.definition import (
     DefinitionInvalid,
     Issue,
     SourcedWorkflowExtension,
+    keep_operator_config,
+    resolve_await_contracts,
 )
-from angee.workflows.runner import runner
+from angee.workflows.execution import executor
+from angee.workflows.scheduling import ExecutionLimits, MissingWorkflowScheduler, get_scheduler
 from angee.workflows.signals import notify_run_state_after_commit
 from angee.workflows.states import (
     ERROR_OUTCOME,
@@ -83,13 +88,10 @@ if TYPE_CHECKING:
     )
 
 logger = logging.getLogger(__name__)
-DISPATCH_RECOVERY_SECONDS = 60
-"""Database-clock delivery age after which the tick admits a replacement copy."""
 PRUNE_BATCH_LIMIT = 25
 """Prune examines at most 25 roots per tick; blocked roots retry after one day."""
-_held_runs: ContextVar[set[int] | None] = ContextVar("workflows_held_runs", default=None)
+_held_runs: ContextVar[dict[int, dict[int, str]] | None] = ContextVar("workflows_held_runs", default=None)
 _BLOCK_ACTION: TypeAdapter[NodeKey] = TypeAdapter(NodeKey)
-
 
 
 @dataclass(frozen=True)
@@ -142,8 +144,118 @@ _CONFIGURATIONS: TypeAdapter[list[StepConfiguration]] = TypeAdapter(
 )
 
 
-class WorkflowManager[T: Workflow](AngeeHistoryManager[T]):
+WORKFLOW_PUBLICATION_FIELDS = frozenset({"published", "published_id", "key", "subject_model"})
+
+
+class PublicationHeld(ValidationError):
+    """A workflow publication cannot change during an explicit hold."""
+
+
+class _WorkflowPublicationWrites[T: Workflow](HistoryQuerySet[T]):
+    """Keep every ordinary collection write out of a held publication."""
+
+    def _update_publication_hold(self, token: UUID | None) -> int:
+        return super().update(publication_hold=token)
+
+    def update(self, **kwargs: Any) -> int:
+        if "publication_hold" in kwargs:
+            raise PublicationHeld("Use the workflow publication hold owner.")
+        if not WORKFLOW_PUBLICATION_FIELDS.intersection(kwargs):
+            return super().update(**kwargs)
+        with transaction.atomic(using=self.db):
+            targets = self.with_action("write").for_write().scoped() if isinstance(self, RebacQuerySet) else self
+            rows = list(targets.order_by("pk").select_for_update(
+                of=row_lock_paths(self.model), no_key=True,
+            ).values_list("pk", "publication_hold"))
+            if any(token is not None for _, token in rows):
+                raise PublicationHeld("Release the workflow publication hold before changing its identity or version.")
+            return super(_WorkflowPublicationWrites, self.filter(pk__in=[pk for pk, _ in rows])).update(**kwargs)
+
+    def bulk_create(
+        self,
+        objs: Iterable[T],
+        batch_size: int | None = None,
+        ignore_conflicts: bool = False,
+        update_conflicts: bool = False,
+        update_fields: Iterable[str] | None = None,
+        unique_fields: Iterable[str] | None = None,
+    ) -> list[T]:
+        rows = list(objs)
+        fields = None if update_fields is None else list(update_fields)
+        protected = WORKFLOW_PUBLICATION_FIELDS | {"publication_hold"}
+        if any(row.publication_hold is not None for row in rows) or protected.intersection(fields or ()):
+            raise PublicationHeld("Use the workflow publication owner for protected fields.")
+        return super().bulk_create(
+            rows, batch_size=batch_size, ignore_conflicts=ignore_conflicts, update_conflicts=update_conflicts,
+            update_fields=fields, unique_fields=unique_fields,
+        )
+
+
+class WorkflowQuerySet[T: Workflow](_WorkflowPublicationWrites[T], AngeeHistoryQuerySet[T]):
+    """Authorized workflow queries with the publication hold write guard."""
+
+
+class WorkflowUnscopedQuerySet[T: Workflow](_WorkflowPublicationWrites[T], AngeeHistoryUnscopedQuerySet[T]):
+    """Keep native base-manager writes subject to the same publication guard."""
+
+
+WorkflowUnscopedManager = AngeeUnscopedManager.from_queryset(WorkflowUnscopedQuerySet)
+_WorkflowManagerBase = AngeeManager.from_queryset(WorkflowQuerySet)
+
+
+class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
     """Own the editable document and the immutable publication sequence."""
+
+    def _publication_rows(self) -> WorkflowQuerySet[T]:
+        return cast("WorkflowQuerySet[T]", self.model.system_queryset().using(self.db))
+
+    def _publication_hold_rows(self, publications: Mapping[int, int], token: UUID, actor: Any) -> list[T]:
+        if actor is None:
+            raise PermissionDenied("A publication hold requires an explicit workflow writer.")
+        if not isinstance(token, UUID) or not publications:
+            raise ValidationError("A publication hold requires a token and an exact version selection.")
+        # Serialize claims on the same token even if their row selections
+        # are disjoint. The durable membership stays on the Workflow rows.
+        database = connections[self.db]
+        if database.vendor == "postgresql":
+            with database.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                               [LockKey("workflow-publication-hold", (str(token),)).name])
+        accessible = self._publication_rows()
+        rows = list(accessible.filter(pk__in=publications).order_by("pk").lock_if_supported(no_key=True))
+        if len(rows) != len(publications):
+            raise ValidationError("A selected workflow is unavailable.")
+        for row in rows:
+            row.require_access("write", actor=actor)
+        if any(row.published_id is None or row.published_id != publications[row.pk] for row in rows):
+            raise PublicationHeld("A selected workflow no longer has the expected publication.")
+        members = set(accessible.filter(publication_hold=token).values_list("pk", flat=True))
+        if members and members != set(publications):
+            raise PublicationHeld("The token identifies a different workflow publication selection.")
+        return rows
+
+    def acquire_publication_hold(self, publications: Mapping[int, int], *, token: UUID, actor: Any) -> None:
+        """Hold these exact publications atomically until the same token is released."""
+        with transaction.atomic(using=self.db):
+            rows = self._publication_hold_rows(publications, token, actor)
+            if any(row.publication_hold not in (None, token) for row in rows):
+                raise PublicationHeld("A selected workflow already has a publication hold.")
+            self._publication_rows().filter(
+                pk__in=[row.pk for row in rows if row.publication_hold is None],
+            )._update_publication_hold(token)
+
+    def verify_publication_hold(self, publications: Mapping[int, int], *, token: UUID, actor: Any) -> None:
+        """Require a complete existing hold without reacquiring released rows."""
+        with transaction.atomic(using=self.db):
+            rows = self._publication_hold_rows(publications, token, actor)
+            if any(row.publication_hold != token for row in rows):
+                raise PublicationHeld("The exact workflow publication hold is missing.")
+
+    def release_publication_hold(self, publications: Mapping[int, int], *, token: UUID, actor: Any) -> None:
+        """Release an exact, authorized held selection; a mismatch writes nothing."""
+        with transaction.atomic(using=self.db):
+            self.verify_publication_hold(publications, token=token, actor=actor)
+            self._publication_rows().filter(pk__in=publications)._update_publication_hold(None)
 
     def _resolved_document(self, draft: Any, actor: Any) -> tuple[Any, list[Issue]]:
         """Snapshot awaited contracts and config references through the publishing actor.
@@ -216,39 +328,20 @@ class WorkflowManager[T: Workflow](AngeeHistoryManager[T]):
         return published.definition.step_config(step) if published is not None else None
 
     def _resolve_awaits(self, declarations: list[tuple[str, Body, list[str | int]]], actor: Any) -> list[Issue]:
-        """Resolve all awaited contracts in one read-scoped query, with per-node failures."""
-        issues: list[Issue] = []
+        """Resolve all awaited contracts from the readable published versions, in one read-scoped query."""
         readable = self.model.objects.with_actor(actor) if actor is not None else self.model.system_queryset()
-        awaited = [(key, node, path) for key, node, path in declarations if node.step == "await_run"]
         expects_keys = {
-            expects for _, node, _ in awaited
-            if isinstance(expects := node.config.get("expects"), str) and expects
+            expects for _, node, _ in declarations
+            if node.step == "await_run" and isinstance(expects := node.config.get("expects"), str) and expects
         }
-        expected_by_key = {
-            expected.key: expected for expected in
+        published = {
+            expected.key: expected.published for expected in
             readable.select_related("published").filter(key__in=expects_keys, published__isnull=False)
+            if expected.published is not None
         } if expects_keys else {}
-        for key, node, path in awaited:
-            config = node.config
-            expects = config.get("expects")
-            config.pop("outcomes", None)
-            if not isinstance(expects, str) or not expects:
-                continue
-            expected = expected_by_key.get(expects)
-            if expected is None or expected.published is None:
-                issues.append(Issue(
-                    node=key, path=[*path, "config", "expects"], code="expected_workflow",
-                    message=f"Expected workflow {expects!r} must be readable and published.",
-                ))
-                continue
-            try:
-                config["outcomes"] = expected.published.definition.output_schemas
-            except (ImproperlyConfigured, ValidationError, PydanticValidationError):
-                issues.append(Issue(
-                    node=key, path=[*path, "config", "expects"], code="expected_workflow",
-                    message=f"Expected workflow {expects!r} has an invalid published contract.",
-                ))
-        return issues
+        return resolve_await_contracts(
+            declarations, lambda key: published[key].definition.output_schemas if key in published else None,
+        )
 
     def authoring_outcomes(
         self, configurations: list[dict[str, Any]], *, actor: Any
@@ -341,7 +434,11 @@ class WorkflowManager[T: Workflow](AngeeHistoryManager[T]):
             issues.extend(resolution_issues)
             if definition is None or any(issue.blocks_draft for issue in issues):
                 raise DefinitionInvalid(issues)
-            values = {"draft": draft, "draft_revision": F("draft_revision") + 1, "updated_at": Now()}
+            # Whoever saves the draft has it before them; a notice of what a declaration replaced has been met.
+            values = {
+                "draft": draft, "draft_revision": F("draft_revision") + 1, "updated_at": Now(),
+                "declaration_notice": "",
+            }
             if layout is not None:
                 values["layout"] = layout
             changed = self.filter(pk=workflow.pk, draft_revision=expected_revision).update(**values)
@@ -394,6 +491,8 @@ class WorkflowManager[T: Workflow](AngeeHistoryManager[T]):
             if published is not None and published.content_hash == digest:
                 version = published
             else:
+                if current.publication_hold is not None:
+                    raise PublicationHeld("Release the workflow publication hold before publishing a new version.")
                 with system_context(reason="workflows.publish"):
                     number = current.versions.aggregate(number=Max("number"))["number"] or 0
                     version = current.versions.create(
@@ -418,7 +517,14 @@ class WorkflowManager[T: Workflow](AngeeHistoryManager[T]):
         actor: Any = None,
         extensions: Sequence[SourcedWorkflowExtension] | None = (),
     ) -> Any:
-        """Install a resource document through the same draft and publish verbs."""
+        """Install a declared document through the same draft and publish verbs.
+
+        A step's configuration that an operator set since the declaration was
+        last installed is kept (:func:`~angee.workflows.definition.keep_operator_config`).
+        What a changed declaration replaces is logged and kept as the workflow's
+        ``declaration_notice`` until a draft is next saved. A kept value the
+        document no longer validates with gives way to the declaration as written.
+        """
 
         with transaction.atomic(), actor_context(actor) if actor is not None else nullcontext():
             workflow = self.save_identity(
@@ -428,22 +534,40 @@ class WorkflowManager[T: Workflow](AngeeHistoryManager[T]):
                 subject_model=subject_model,
                 actor=actor,
             )
-            saved = self.save_draft(
-                workflow,
-                draft=draft,
-                expected_revision=workflow.draft_revision,
-                layout=layout,
-                actor=actor,
-            )
-            if publish:
-                self.publish(
+            notice = workflow.declaration_notice
+
+            def install(document: Any) -> None:
+                saved = self.save_draft(
                     workflow,
-                    expected_revision=saved.revision,
+                    draft=document,
+                    expected_revision=workflow.draft_revision,
+                    layout=layout,
                     actor=actor,
-                    extensions=extensions,
                 )
-            elif extensions:
-                Definition.model_validate(draft).with_extensions(extensions)
+                if publish:
+                    self.publish(
+                        workflow,
+                        expected_revision=saved.revision,
+                        actor=actor,
+                        extensions=extensions,
+                    )
+                elif extensions:
+                    Definition.model_validate(document).with_extensions(extensions)
+
+            merged = keep_operator_config(draft, stored=workflow.draft, base=workflow.declared_draft)
+            try:
+                with transaction.atomic():
+                    install(merged.document)
+            except DefinitionInvalid:
+                if not merged.kept:
+                    raise
+                merged = merged.as_declared(draft)
+                install(draft)
+            if merged.replaced:
+                notice = merged.notice
+                logger.warning("Workflow %s: %s", key, notice)
+            with system_context(reason="workflows.install_definition declaration"):
+                self.filter(pk=workflow.pk).update(declared_draft=draft, declaration_notice=notice)
             workflow.refresh_from_db()
             return workflow
 
@@ -514,6 +638,8 @@ class WorkflowRunQuerySet[T: WorkflowRun](AngeeQuerySet[T]):
         return self._with_tree(ancestors=False)
 
     def _with_tree(self, *, ancestors: bool) -> Self:
+        if self.query.is_empty():
+            return cast("Self", reader_queryset(self.model, relation_actor(self)).none())
         seeds = self if self.query.is_sliced else self.order_by()
         return cast("Self", relation_read_queryset(self.model, self).filter(
             pk__in=seeds._tree_ids(ancestors=ancestors),
@@ -561,7 +687,10 @@ class WorkflowRunQuerySet[T: WorkflowRun](AngeeQuerySet[T]):
         parent = F("parent_step__run_id")
 
         def walk(tree: CTE) -> QuerySet[T, dict[str, Any]]:
-            start = base.filter(pk__in=self.values("pk")).values("pk", parent=parent)
+            # Django prunes a statically empty UNION branch. Keep the
+            # nonrecursive term syntactically present even for an empty seed.
+            seed = Q(pk__in=self.values("pk")) | Q(pk__isnull=True)
+            start = base.filter(seed).values("pk", parent=parent)
             reached = (tree.join(base, pk=tree.col.parent) if ancestors
                        else tree.join(base, parent_step__run_id=tree.col.pk))
             return start.union(reached.values("pk", parent=parent))
@@ -613,44 +742,44 @@ class WorkflowRunQuerySet[T: WorkflowRun](AngeeQuerySet[T]):
 
     @contextmanager
     def lock_run(self, run_id: int, *, skip_locked: bool = False, timeout: timedelta | None = None) -> Iterator[Any]:
-        """Lock one run and dispatch once for the outermost lock after commit.
+        """Snapshot READY stamps under the run lock and deliver changes after commit.
 
-        Register at context exit. Robust callbacks log delivery failures without
-        suppressing later publications from enclosing parent/child transactions;
-        the tick recovers the durable ready rows.
+        The outermost scope owns one dispatch for all its nested run locks.
+        A failed nested scope restores the snapshot before its savepoint.
         """
         held = _held_runs.get()
         outermost = held is None
         if held is None:
-            held = set()
-            token = _held_runs.set(held)
-        else:
-            token = None
+            held = {}
         previous = held.copy()
+        steps = apps.get_model("workflows", "StepRun").objects
         try:
-            with transaction.atomic():
+            with transaction.atomic(), ExitStack() as scope:
+                if outermost:
+                    # Commit callbacks may acquire a run lock in their own transaction.
+                    scope.callback(_held_runs.reset, _held_runs.set(held))
                 with system_context(reason="workflows.lock_run"), (
                     database_timeout(timeout, setting="lock_timeout") if timeout is not None else nullcontext()
                 ), (transaction.atomic() if timeout is not None else nullcontext()):
                     run = self.filter(pk=run_id).lock_if_supported(no_key=True, skip_locked=skip_locked).first()
-                if run is not None:
-                    held.add(run.pk)
-                try:
-                    yield run
-                finally:
-                    if outermost and held:
-                        ids = sorted(held)
-                        transaction.on_commit(
-                            lambda: apps.get_model("workflows", "StepRun").objects.filter(run_id__in=ids).dispatch(),
-                            robust=True,
+                    if run is not None and run.pk not in held:
+                        held[run.pk] = dict(steps.filter(run_id=run.pk).ready_stamps())
+                yield run
+                if outermost and held:
+                    snapshots = {pk: stamp for rows in held.values() for pk, stamp in rows.items()}
+                    with system_context(reason="workflows.lock_run.deliveries"):
+                        ready = tuple(
+                            (pk, stamp) for pk, stamp in steps.filter(run_id__in=sorted(held))
+                            .ready_for_delivery().ready_stamps()
+                            if snapshots.get(pk) != stamp
                         )
+                    if ready:
+                        scheduler = get_scheduler()
+                        transaction.on_commit(lambda: scheduler.dispatch(ready), robust=True)
         except BaseException:
             held.clear()
             held.update(previous)
             raise
-        finally:
-            if token is not None:
-                _held_runs.reset(token)
 
     @contextmanager
     def lock_owned_runs(
@@ -753,15 +882,20 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
         relation: str | None = None,
         trigger_event: Any = None,
         from_node: str | None = None,
+        by_record: bool = False,
     ) -> Any:
         """Insert the pinned version, origin and sole cause together, or replay the same request.
+
+        ``by_record`` says the subject record's own owner starts the run for that
+        record, with no person asking (origin ``record``); it is a cause of its
+        own, so it takes a subject and no other cause.
 
         A reprocess ``from_node`` runs on the reprocessed run's version and starts
         with copies of the rows ``Definition.reprocess_plan`` reuses; the first plan
         then readies the node and every other row that runs again.
         """
 
-        actor = workflow.require_access("start", actor)
+        actor = workflow.require_access('comment', actor)
         if actor is None:
             raise PermissionDenied("A run requires an actor.")
         if from_node is not None and reprocess_of is None:
@@ -770,11 +904,14 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
             parent_step is not None and relation not in RunRelation.values
         ):
             raise ValidationError("A child requires an owned or continuation relation and a parent step.")
-        if sum(cause is not None for cause in (parent_step, reprocess_of, trigger_event)) > 1:
+        if sum(cause is not None for cause in (parent_step, reprocess_of, trigger_event)) + by_record > 1:
             raise ValidationError("A run can have only one cause.")
+        if by_record and subject is None:
+            raise ValidationError("A run its record starts needs that record as its subject.")
         origin = (RunOrigin.WORKFLOW if parent_step is not None else
                   RunOrigin.REPROCESS if reprocess_of is not None else
-                  RunOrigin.TRIGGER if trigger_event is not None else RunOrigin.MANUAL)
+                  RunOrigin.TRIGGER if trigger_event is not None else
+                  RunOrigin.RECORD if by_record else RunOrigin.MANUAL)
         payload = {} if input is None else input
         with transaction.atomic(), (
             self.lock_run(parent_step.run_id) if parent_step is not None else nullcontext(None)
@@ -782,7 +919,7 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
             if parent_step is not None:
                 if parent is None:
                     raise ValidationError("The parent run no longer exists.")
-                parent.require_access("write", actor)
+                parent.require_access("comment", actor)
                 if request_key is None:
                     request_key = f"child:{parent_step.sqid}:{parent_step.page_index}"
             workflow.refresh_from_db()
@@ -866,7 +1003,7 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
                 ) for row in reused])
             with self.lock_run(run.pk) as locked:
                 locked.admit_subject()
-                runner.advance(locked)
+                executor.advance(locked)
                 if locked.status == RunStatus.RUNNING:
                     notify_run_state_after_commit(
                         type(locked), run_id=locked.pk, previous_status=None,
@@ -948,8 +1085,7 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
                 if self.filter(reprocess_of=retained).exclude(status__in=RunStatus.terminal_values()).exists():
                     raise ValidationError("A replacement of this run is still open; let it finish or stop it first.")
                 workflow = retained.version.workflow
-                model = retained.subject_model_class
-                subject = model.system_queryset().get(pk=retained.subject_object_id) if model is not None else None
+                subject = retained.declared_subject()
                 version = None
                 if from_node is not None:
                     step = retained.step_runs.filter(node_key=from_node, map_index=0).first()
@@ -1061,50 +1197,49 @@ class StepWatchManager[T: StepWatch](AngeeHistoryManager[T]):
             raise ValidationError("A wait requires a deadline or a watched record.")
         return cast(WaitingKind, WaitingKind.TIME)
 
-    def record_changes(self, records: tuple[Any, ...]) -> None:
-        """Bound the existence probe, then retain each watched target's capture."""
-        if len(records) > 1:
+    def record_changes(self, *, locked_targets: tuple[GenericTarget, ...]) -> None:
+        """Latch watched sources while dispatch holds their canonical record locks.
+
+        Registration takes the same locks, so an absent watch stays absent
+        through capture. A matching source keeps its own savepoint and wake,
+        including when that source occurs more than once.
+        """
+        if len(locked_targets) > 1:
             try:
-                groups: dict[int, set[Any]] = {}
-                for record in records:
-                    target = generic_target(record)
-                    groups.setdefault(target.content_type.pk, set()).add(target.object_id)
-                rows = self.get_queryset()
-                rows._for_write = True
-                with system_context(reason="workflows.watch_capture"):
+                with transaction.atomic(), system_context(reason="workflows.watch_capture"):
+                    prepare_id = self.model._meta.get_field("object_id").get_prep_value
+                    observations = [
+                        ((target.content_type.pk, prepare_id(target.object_id)), target)
+                        for target in locked_targets
+                    ]
+                    groups: dict[int, set[int]] = {}
+                    for (content_type_id, object_id), _target in observations:
+                        groups.setdefault(content_type_id, set()).add(object_id)
+                    watched: set[tuple[int, int]] = set()
                     for content_type_id, keys in sorted(groups.items()):
-                        watches = rows.filter(content_type_id=content_type_id).values_list("pk", flat=True)
-                        if any(
-                            watches.filter(object_id__in=chunk).first() is not None
-                            for chunk in batched(sorted(keys), query_batch_size(watches))
-                        ):
-                            break
-                    else:
-                        return
+                        matches = (self.filter(content_type_id=content_type_id).order_by()
+                                   .values_list("object_id", flat=True).distinct())
+                        for chunk in batched(sorted(keys), query_batch_size(matches)):
+                            watched.update(
+                                (content_type_id, object_id)
+                                for object_id in matches.filter(object_id__in=chunk)
+                            )
+                locked_targets = tuple(target for key, target in observations if key in watched)
             except Exception:
                 logger.exception("Workflow watch capture failed.")
                 return
-        for record in records:
-            self.record_change(record)
-
-    def record_change(self, record: Any) -> None:
-        """Capture under the record lock, isolating failure from the source write."""
-        try:
+        for target in locked_targets:
             try:
-                target = generic_target(record)
-            except ValueError:
-                return  # Unsaved or untyped records cannot have watches.
-            with transaction.atomic(), system_context(reason="workflows.watch_capture"):
-                model = target.content_type.model_class()
-                assert model is not None
-                rows = model._default_manager.filter(pk=target.object_id)
-                if rows.select_for_update(no_key=True, of=row_lock_paths(model)).first() is None:
-                    return
-                if self.filter(**target.lookups(self.model, "record")).update(pending=True):
-                    payload = {"content_type_id": target.content_type.pk, "object_id": target.object_id}
-                    enqueue_task("workflows.wake_records", kwargs=payload, robust=True)
-        except Exception:
-            logger.exception("Workflow watch capture failed.")
+                with transaction.atomic(), system_context(reason="workflows.watch_capture"):
+                    if self.filter(**target.lookups(self.model, "record")).update(pending=True):
+                        try:
+                            scheduler = get_scheduler()
+                        except MissingWorkflowScheduler:
+                            logger.exception("Workflow watch is pending without a scheduler.")
+                        else:
+                            scheduler.wake_records(target.content_type.pk, target.object_id)
+            except Exception:
+                logger.exception("Workflow watch capture failed.")
 
 
 class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
@@ -1167,7 +1302,7 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
         return [{
             "index": row.map_index, "outcome": row.outcome,
             **(
-                {"error": row.failure_reason or ""}
+                {"error": row.failure_reason or "", **({"transient": True} if row.failed_transiently else {})}
                 if row.status == StepRunStatus.FAILED else {"output": row.output}
             ),
         } for row in rows]
@@ -1177,33 +1312,79 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
         """Clear the companion columns shared by every non-waiting transition."""
         return {"waiting_kind": None, "wait_reason": "", "wake_at": None, "deadline_at": None, "updated_at": Now()}
 
-    def dispatch(self) -> None:
-        """Send ready rows; each copy stays executable while its step may still wait for it.
+    def _with_delivery_stamp(self) -> Self:
+        """Keep the database's stamp text across selection and reservation.
 
-        Replacement admission (``undispatched``) recovers a lost copy after one
-        recovery interval, but an earlier copy keeps its place in the FIFO queue:
-        a copy expires only after the step's whole redelivery allowance plus one
-        recovery interval, which covers the tick period and a worker clock running
-        ahead of the database ``dispatched_at``. The claim fences the overlap.
+        SQLite's Now() stores milliseconds. A round trip through a Python
+        datetime can bind six fractional digits and miss the same stored value.
         """
-        lifetime = timedelta(seconds=DISPATCH_RECOVERY_SECONDS * (settings.ANGEE_WORKFLOW_MAX_DISPATCHES + 1))
-        with transaction.atomic(), system_context(reason="workflows.dispatch"):
-            ready = self.filter(status=StepRunStatus.READY).exclude(run__status__in=RunStatus.terminal_values())
-            selected = ready.order_by("pk").lock_if_supported(no_key=True, skip_locked=True)
-            selected_ids = list(selected.values_list("pk", flat=True))
-            ready.filter(pk__in=selected_ids).update(dispatched_at=Now(), updated_at=Now())
-            deliveries = ready.filter(pk__in=selected_ids).order_by("pk").values_list("pk", "dispatched_at")
-            for pk, dispatched_at in deliveries:
-                enqueue_task("workflows.execute", kwargs={"step_run_id": pk}, expires=dispatched_at + lifetime)
+        return self.annotate(_delivery_stamp=Cast("dispatched_at", CharField()))
 
-    def count_redispatch(self) -> int:
-        """Count a tick redelivery without changing status or publishing a change."""
-        return self.filter(status=StepRunStatus.READY).update(dispatches=F("dispatches") + 1, updated_at=Now())
+    def ready_stamps(self) -> Any:
+        """Project READY identifiers and stamps in deterministic order."""
+        return self.filter(status=StepRunStatus.READY)._with_delivery_stamp().order_by("pk").values_list(
+            "pk", "_delivery_stamp",
+        )
 
-    def claim(self, step_run: Any) -> Any:
+    def in_active_runs(self) -> Any:
+        """Select step rows whose runs still accept execution work."""
+        return self.exclude(run__status__in=RunStatus.terminal_values())
+
+    def ready_for_delivery(self) -> Any:
+        """Select ready rows whose runs can still accept a claim."""
+        return self.in_active_runs().filter(status=StepRunStatus.READY)
+
+    def overdue_deliveries(self, age: timedelta, *, limit: int) -> tuple[tuple[int, str], ...]:
+        """Lock eligible runs before the oldest-first candidate limit is applied."""
+        locked = (
+            self.ready_for_delivery().filter(dispatched_at__lte=Now() - age)
+            .select_related("run").only("pk", "run_id", "run__status")._with_delivery_stamp()
+            .order_by("dispatched_at", "pk").lock_if_supported(of=("run",), no_key=True, skip_locked=True)
+        )
+        return tuple((row.pk, row._delivery_stamp) for row in locked[:limit])
+
+    def reserve_delivery(self, step_run_id: int, stamp: str, *, age: timedelta | None = None) -> bool:
+        """Reserve an initial send once, or advance an overdue stamp with its run locked."""
+        rows = self.ready_for_delivery()._with_delivery_stamp().filter(pk=step_run_id, _delivery_stamp=stamp)
+        values: dict[str, Any] = {"dispatches": F("dispatches") + 1}
+        if age is None:
+            rows = rows.filter(dispatches=0)
+        else:
+            rows = rows.filter(dispatched_at__lte=Now() - age)
+            values["dispatched_at"] = Now()
+        locked = rows.lock_if_supported(of=("self",), no_key=True, skip_locked=True)
+        with system_context(reason="workflows.delivery.reserve"):
+            return rows.sudo(reason="workflows.delivery.reserve").filter(
+                pk__in=locked.order_by().values("pk"),
+            ).update(**values) == 1
+
+    @staticmethod
+    def _new_ready_stamp() -> Greatest:
+        """Change the stamp even when two writes land in the same clock tick."""
+        return Greatest(Now(), F("dispatched_at") + timedelta(microseconds=1))
+
+    def return_delivery(self, step_run_id: int, *, wait: timedelta) -> None:
+        """Mark a used-up copy under a bounded step lock so it can be sent again."""
+        try:
+            with (
+                system_context(reason="workflows.delivery.return_delivery"),
+                transaction.atomic(), database_timeout(wait, setting="lock_timeout"), transaction.atomic(),
+            ):
+                self.sudo(reason="workflows.delivery.return_delivery").filter(
+                    pk=step_run_id, status=StepRunStatus.READY,
+                ).update(
+                    dispatched_at=self._new_ready_stamp(), dispatches=0,
+                )
+        except OperationalError as error:
+            if sqlstate(error) != "55P03":
+                raise
+
+    def claim(self, step_run: Any, *, limits: ExecutionLimits | None = None) -> Any:
         """Claim a ready row, append its attempt and persist input before the body."""
         if not connection.in_atomic_block:
             raise RuntimeError("claim requires the caller's locked transaction.")
+        if limits is None:
+            limits = get_scheduler().execution_limits()
         values = dict(attempt=F("attempt") + 1, idempotency_token=step_run.idempotency_token or uuid4())
         acknowledged_by_id = step_run.retry_acknowledged_by_id
         changed = self.filter(pk=step_run.pk, status=StepRunStatus.READY).update(**values)
@@ -1213,15 +1394,16 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
         attempt = step_run.attempts.create(
             number=step_run.attempt, page_index=step_run.page_index, acknowledged_by_id=acknowledged_by_id,
         )
-        deadline = timedelta(seconds=settings.CELERY_TASK_TIME_LIMIT)
+        deadline = limits.hard_limit
         until = attempt.started_at + deadline
         running = False
         try:
             with transaction.atomic():
                 step = step_run.step
+                step.validate_execution_timeout(limits)
                 if step.mode == StepMode.IO:
                     deadline = step.timeout
-                    until = attempt.started_at + task_time_budget()
+                    until = attempt.started_at + limits.io_budget
                 step_run.input = step_run.run.version.definition.input_for(
                     step_run.node_key, step_run.run.input, step_run.run.step_runs.all(),
                     map_index=step_run.map_index,
@@ -1296,15 +1478,20 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
         """Retry or fail this selected claim under its persisted effect and retry policy."""
         retries = step_run.retries + 1
         if attempt.retryable and step_run.requires_duplicate_acknowledgement:
-            return self.to_waiting(kind=WaitingKind.ERROR, reason="possible duplicate effect", retries=retries)
+            reason = "possible duplicate effect"
+            if attempt.retry_reason:
+                reason = f"{reason}: {attempt.retry_reason}"
+            return self.to_waiting(kind=WaitingKind.ERROR, reason=reason, retries=retries)
         if attempt.retryable and retries < step_run.step.retry.max_attempts:
             return self.to_waiting(
                 until=Now() + step_run.step.retry.delay_for(retries), state=step_run.state, retries=retries,
             )
         error_field = apps.get_model("workflows", "StepAttempt")._meta.get_field("error")
+        # A failure the step may retry that ran out of attempts says so: running it again later may succeed.
+        transient = {"transient": True} if attempt.retryable else {}
         return self.update(
-            **self._cleared_wait(), status=StepRunStatus.FAILED,
-            outcome=ERROR_OUTCOME, output={"error": error_field.get_prep_value(error)}, retries=retries,
+            **self._cleared_wait(), status=StepRunStatus.FAILED, outcome=ERROR_OUTCOME,
+            output={"error": error_field.get_prep_value(error), **transient}, retries=retries,
         )
 
     def to_waiting(
@@ -1325,16 +1512,16 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
 
     def to_ready(
         self, *, state: Any = None, reset_retries: bool = False,
-        acknowledged_by_id: Any = None, next_page: bool = False, reset_dispatches: bool = False,
+        acknowledged_by_id: Any = None, next_page: bool = False,
     ) -> int:
         """Wake waiting rows and clear wait/deadline state; delivery is commit-owned."""
         return self.filter(
             status__in=(StepRunStatus.WAITING, StepRunStatus.FAILED, StepRunStatus.RUNNING),
         )._write_transition(
-            **self._cleared_wait(), status=StepRunStatus.READY, dispatched_at=Now(),
+            **self._cleared_wait(), status=StepRunStatus.READY, dispatched_at=self._new_ready_stamp(),
             state=F("state") if state is None else state, retries=0 if reset_retries else F("retries"),
             outcome="", output={}, retry_acknowledged_by_id=acknowledged_by_id,
-            dispatches=0 if reset_dispatches else F("dispatches"),
+            dispatches=0,
             page_index=F("page_index") + 1 if next_page else F("page_index"),
         )
 
@@ -1363,27 +1550,24 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
             pending = pending.filter(content_type_id=content_type_id, object_id=object_id)
         return self.filter(Exists(pending), status=StepRunStatus.WAITING, waiting_kind=WaitingKind.RECORD)
 
-    def answered_decisions(self) -> Any:
+    def answered_decisions(self, *, decision_id: int | None = None) -> Any:
         """Wake an answered step without joining its question into the row lock."""
         answered = apps.get_model("decisions", "Decision").system_queryset().filter(
             pk=OuterRef("decision_id"),
         ).exclude(verdict__isnull=True)
-        return self.filter(
+        waiting = self.filter(
             Exists(answered),
             status=StepRunStatus.WAITING, waiting_kind=WaitingKind.DECISION,
             decision_id__isnull=False,
         )
+        if decision_id is not None:
+            waiting = waiting.filter(decision_id=decision_id)
+        return waiting
 
     def terminal_runs(self) -> Any:
         """Select run waiters whose protected target has reached a terminal state."""
         return self.filter(status=StepRunStatus.WAITING, waiting_kind=WaitingKind.RUN,
                            awaited_run__status__in=RunStatus.terminal_values())
-
-    def undispatched(self) -> Any:
-        """Return ready rows whose most recent delivery is old enough to retry."""
-        return self.filter(
-            status=StepRunStatus.READY, dispatched_at__lte=Now() - timedelta(seconds=DISPATCH_RECOVERY_SECONDS),
-        )
 
     def expired(self) -> Any:
         """Return committed claims whose database deadline has expired."""
@@ -1392,6 +1576,10 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
 
 class StepAttemptQuerySet[T: StepAttempt](AngeeQuerySet[T]):
     """Own the one-way closure of an execution attempt."""
+
+    def mark_effect_started(self) -> int:
+        """Retain when a live attempt first reaches a possible external effect."""
+        return self.filter(effect_started_at__isnull=True).update(effect_started_at=Now(), updated_at=Now())
 
     def close(self, result: str, error: str = "", stacktrace: str = "") -> int:
         """Close unfinished attempts once, sanitizing their diagnostic columns."""
@@ -1440,9 +1628,8 @@ class StepRunManager[T: StepRun](_StepRunManagerBase[T]):
                     raise ValidationError("Retry requires accepting a possible duplicate effect.")
                 steps.filter(pk=current.pk).to_ready(
                     acknowledged_by_id=actor_user_id(to_subject_ref(actor)) if accept_duplicate else None,
-                    reset_dispatches=True,
                 )
                 run.reopen()
-                runner.advance(run)
+                executor.advance(run)
                 current.refresh_from_db()
                 return current.with_actor(actor)

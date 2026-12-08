@@ -38,7 +38,6 @@ from angee.base.models.base import AngeeDataModel
 from angee.base.models.merge_references import MergePolicy
 from angee.base.models.persistence import PersistenceMixin
 from angee.base.models.refs import RecordRefMixin
-from angee.base.models.roles import role_anchor
 from angee.base.models.trash import ArchiveMixin, ArchiveQuerySet
 from angee.money.rounding import RoundingMode, rounding_constant
 from angee.provenance.contrib.angee.history import HistoryMixin
@@ -99,6 +98,7 @@ class Currency(ResourceLoadMixin, ArchiveMixin, AngeeDataModel, concrete=True):
         ordering = ("code",)
         verbose_name_plural = "currencies"
         rebac_resource_type = "money/currency"
+        rebac_display_fields = ('id',)
 
     def __str__(self) -> str:
         """Return the ISO-4217 code for Django displays."""
@@ -348,6 +348,7 @@ class CurrencyRate(HistoryMixin, RecordRefMixin, ArchiveMixin, AngeeDataModel, c
         abstract = True
         ordering = ("currency", "-date")
         rebac_resource_type = "money/rate"
+        rebac_display_fields = ('id',)
         constraints = (
             models.CheckConstraint(
                 condition=(
@@ -439,7 +440,3 @@ class CurrencyRate(HistoryMixin, RecordRefMixin, ArchiveMixin, AngeeDataModel, c
         return f"{self.currency_id}@{self.date}={self.rate}"
 
 
-MoneyRole = role_anchor("money/role")
-"""The ``money/role`` anchor: its const ``admin`` arm resolves a platform admin as
-an effective money manager. See :func:`angee.base.models.roles.role_anchor`.
-"""

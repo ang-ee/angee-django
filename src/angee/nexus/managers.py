@@ -83,10 +83,19 @@ class NexusOverviewRows:
 class TieQuerySet[TieT: Tie](AngeeQuerySet[TieT]):
     """Party-pair scopes over the derived edge collection."""
 
-    def around_party(self, party: Any) -> Self:
-        """Return edges touching ``party``, retaining the queryset's REBAC scope."""
+    def measurements(self) -> Self:
+        """Select only writers: every private measurement is gated by ``write``.
 
-        return self.filter(models.Q(party_a=party) | models.Q(party_b=party))
+        With that row scope, the native field mode permits filtering and ordering
+        on the measurements without exposing any value from a denied row.
+        """
+
+        return self.with_action("write").on_field_deny("allow")
+
+    def around_party(self, party: Any) -> Self:
+        """Select edges through either endpoint only when their private measurements are readable."""
+
+        return self.measurements().filter(models.Q(party_a=party) | models.Q(party_b=party))
 
     def fading_parties_for(self, viewer: Any) -> Any:
         """Readable counterparties of the viewer's persisted fading ties."""
@@ -224,7 +233,7 @@ class TieQuerySet[TieT: Tie](AngeeQuerySet[TieT]):
                     break
             frontier = set(parties)
 
-        scoped_ties = self.scoped()
+        scoped_ties = self.measurements().scoped()
         for _level in range(bounded_depth):
             if not frontier or len(edges) >= edge_limit:
                 break
@@ -318,10 +327,11 @@ class TieQuerySet[TieT: Tie](AngeeQuerySet[TieT]):
                 if relationship.party_id not in parties:
                     continue
                 source_id = public_id(parties[relationship.party_id])
+                edge_id = public_id(relationship)
                 if relationship.other_party_id in parties:
                     target_id = public_id(parties[relationship.other_party_id])
                 elif relationship.other_party_id is None and relationship.other_name:
-                    target_id = f"relationship-target:{public_id(relationship)}"
+                    target_id = f"relationship-target:{edge_id}"
                     if target_id not in nodes:
                         if len(nodes) >= node_limit:
                             truncated = True
@@ -330,11 +340,10 @@ class TieQuerySet[TieT: Tie](AngeeQuerySet[TieT]):
                             "id": target_id,
                             "kind": "relationship_target",
                             "title": str(relationship.other_name),
-                            "meta": {"model": "parties.Relationship"},
+                            "meta": {"model": "parties.Relationship", "record_id": edge_id},
                         }
                 else:
                     continue
-                edge_id = public_id(relationship)
                 if edge_id in seen_edge_ids:
                     continue
                 kind = relationship_kinds.get(relationship.kind_id)
@@ -551,7 +560,7 @@ class TieManager[TieT: Tie](_TieManagerBase[TieT]):
         """Return the canonically ordered edge between two parties, when present."""
 
         party_a_id, party_b_id = sorted((first.pk, second.pk))
-        return self.filter(party_a_id=party_a_id, party_b_id=party_b_id).first()
+        return self.measurements().filter(party_a_id=party_a_id, party_b_id=party_b_id).first()
 
     def recompute(self, party_ids: Iterable[Any] | None = None, *, now: Any | None = None) -> int:
         """Replace derived edges from addressed messages, replies, and mentions."""

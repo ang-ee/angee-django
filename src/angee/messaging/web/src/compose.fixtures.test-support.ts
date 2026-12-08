@@ -7,12 +7,14 @@ import {
   type GraphQLWireOperation,
   type GraphQLWireRequest,
 } from "@angee/storybook/testing";
+import { composeAddons } from "@angee/app";
 import { baseIcons, createRouteHref, defaultWidgets, type AppRuntime } from "@angee/ui";
 
 import type { ComposeData } from "./compose";
 import { CHANNEL_MODEL, type ThreadTranscriptDocument } from "./documents";
 import recordedFixtures from "./compose.fixtures.recorded.json";
 import messaging from "./index";
+import { messageSections } from "./MessageForm";
 
 /**
  * The composer's workshop and test fixture, over refine's GraphQL wire fake.
@@ -88,8 +90,6 @@ function recordedResource(model: string): DataResourceMetadata {
 
 const MESSAGE_RESOURCE = recordedResource("messaging.Message");
 const CHANNEL_RESOURCE = recordedResource(CHANNEL_MODEL);
-// The message page's Content tab lists the message's parts.
-const PART_RESOURCE = recordedResource("messaging.Part");
 
 /** The recorded messages, conversations and channels, by the names the recorder gives them. */
 export const MESSAGE = RECORDED.messages;
@@ -209,7 +209,6 @@ export function composerFixture({ seat: initial = "ana", onRequest, onCall }: Co
     shown = answered(RECORDED.messagePage[seat === "cleo" ? "cleo" : "ana"][state]).messages_by_pk;
     return shown;
   };
-  const pageParts = (): readonly Row[] => (Array.isArray(shown?.parts) ? shown.parts as Row[] : []);
   const operations: Record<string, GraphQLWireOperation> = {
     channels: ({ where, limit }) => channels(where).slice(0, typeof limit === "number" ? limit : undefined),
     channels_aggregate: ({ where }) => ({ aggregate: { count: channels(where).length } }),
@@ -231,8 +230,6 @@ export function composerFixture({ seat: initial = "ana", onRequest, onCall }: Co
       const row = pageRow((where as { id?: { _eq?: unknown } } | undefined)?.id?._eq);
       return row ? [row] : [];
     },
-    parts: () => pageParts(),
-    parts_aggregate: () => ({ aggregate: { count: pageParts().length } }),
     compose_message: async (args) => {
       if (held) {
         const waiting = held;
@@ -276,7 +273,7 @@ export function composerFixture({ seat: initial = "ana", onRequest, onCall }: Co
   return {
     schemas: {
       ...storySchema(observed, { onRequest }),
-      ...storySchema(observed, { schema: "console", resources: [MESSAGE_RESOURCE, CHANNEL_RESOURCE, PART_RESOURCE], onRequest }),
+      ...storySchema(observed, { schema: "console", resources: [MESSAGE_RESOURCE, CHANNEL_RESOURCE], onRequest }),
     },
     as: (next) => { seat = next; },
     loseNextAnswer: () => { loseNext = true; },
@@ -292,7 +289,14 @@ export function composerFixture({ seat: initial = "ana", onRequest, onCall }: Co
 /** The addon's route hrefs, from its own routes. */
 export const COMPOSER_ROUTE_HREF = createRouteHref(messaging.routes ?? []);
 
-/** The runtime a story or a test mounts for one seat: messaging's routes, glyphs and the shared widgets; `preview`, the seat seen by another. */
+/** The framework's containers with messaging's own Message sections, composed as the app composes them. */
+const COMPOSER_CONTAINERS = composeAddons(
+  [{ id: messaging.id, containers: { "messaging.Message#sections": messageSections } }],
+  { canonicalModelLabel: (model) => model },
+).containers;
+
+/** The runtime a story or a test mounts for one seat: messaging's routes, glyphs, form sections and the shared
+ *  widgets; `preview`, the seat seen by another. */
 export function composerRuntime(seat: ComposerSeat = "ana", preview = false): Partial<AppRuntime> {
   const user = { id: `usr_${seat}`, name: seat, permitted: [] };
   return {
@@ -302,6 +306,7 @@ export function composerRuntime(seat: ComposerSeat = "ana", preview = false): Pa
       [CHANNEL_MODEL]: { collection: "messaging.channels", record: { name: "messaging.channels.record", param: "id" } },
     },
     widgets: defaultWidgets,
+    containers: COMPOSER_CONTAINERS,
     icons: { ...baseIcons, ...messaging.icons },
     auth: {
       status: "authenticated",

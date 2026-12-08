@@ -88,8 +88,21 @@ def configure(namespace: MutableMapping[str, Any], *, settings_file: str | os.Pa
 
     try:
         compose_configure(namespace)
+        if (closure := namespace.get("COMPOSE_CLOSURE")) is not None:
+            from angee.base.addons import require_installed_addons
+
+            require_installed_addons(closure)
     finally:
         _start_error_reporting(namespace, env)
+
+
+def sqlite_connection_options(*, timeout: int = 20) -> dict[str, int | str]:
+    """Use WAL for concurrent readers and reserve the SQLite writer at transaction start."""
+    return {
+        "init_command": "PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL;",
+        "transaction_mode": "IMMEDIATE",
+        "timeout": timeout,
+    }
 
 
 # The PostgreSQL engines django-environ's URL schemes select. Its `POSTGRES_FAMILY` is

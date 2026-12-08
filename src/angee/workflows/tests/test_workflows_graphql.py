@@ -4,7 +4,6 @@ from typing import Any
 from uuid import uuid4
 
 import pytest
-from billiard.exceptions import SoftTimeLimitExceeded
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -17,7 +16,6 @@ from angee.base.models.base import record_display_label
 from angee.graphql.schema import SCHEMA_PART_KEYS, GraphQLSchemas
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import schema_addon as SchemaAddon
-from angee.iam.testing import create_user
 from angee.knowledge.testing import vault_for
 from angee.workflows import schema as workflow_schema
 from angee.workflows.definition import Definition
@@ -50,8 +48,8 @@ def callers(execution):
 
     admin, _sent = execution
     with system_context(reason="workflow GraphQL caller fixtures"):
-        owner = get_user_model().objects.create_user(username="workflow-owner")
-        other = get_user_model().objects.create_user(username="workflow-other")
+        owner = get_user_model().objects.create_user(username="workflow-owner", audience="member")
+        other = get_user_model().objects.create_user(username="workflow-other", audience="member")
     return admin, owner, other
 
 
@@ -116,7 +114,7 @@ def test_execution_resources_expose_reads_without_engine_crud(schema):
         assert not obsolete & fields
 
 
-def test_run_owner_reads_execution_evidence_but_another_starter_cannot(schema, callers, register_step):
+def test_workflow_commenters_read_each_others_execution_evidence(schema, callers, register_step):
     """Run, step, attempt and artifact reads inherit the same execution visibility."""
 
     admin, owner, other = callers
@@ -134,17 +132,10 @@ def test_run_owner_reads_execution_evidence_but_another_starter_cannot(schema, c
     register_step(EvidenceStep)
     workflow = load_workflow(document("entry", step=EvidenceStep.key), actor=admin)
     for actor in (owner, other):
-        workflow.with_actor(admin).grant_record_access("starter", actor)
+        workflow.with_actor(admin).grant_record_access("commenter", actor)
     run = start_run(workflow, actor=owner, input={"value": 7})
     run_until(run)
     assert run.status == RunStatus.SUCCEEDED
-    write_relationships(
-        [
-            RelationshipTuple(
-                resource=to_object_ref(owner), relation="directory_reader", subject=to_subject_ref(owner)
-            ),
-        ]
-    )
     step = StepRun.system_queryset().get(run=run)
     attempt = StepAttempt.system_queryset().get(step_run=step)
     artifact = StepRecord.system_queryset().get(step_run=step)
@@ -162,12 +153,7 @@ def test_run_owner_reads_execution_evidence_but_another_starter_cannot(schema, c
     assert visible["steprun"][0]["attempts"] == [{"id": attempt.sqid}]
     assert visible["steprecord"][0]["record_id"] == run.sqid
     assert visible["steprecord"][0]["record_model"] == "workflows.WorkflowRun"
-    assert result_data(execute_schema(schema, query, user=other)) == {
-        "workflowrun": [],
-        "steprun": [],
-        "stepattempt": [],
-        "steprecord": [],
-    }
+    assert len(result_data(execute_schema(schema, query, user=other))["workflowrun"]) == 1
     for name, record in (("workflowrun", run), ("steprun", step), ("stepattempt", attempt), ("steprecord", artifact)):
         hidden = result_data(
             execute_schema(
@@ -177,7 +163,7 @@ def test_run_owner_reads_execution_evidence_but_another_starter_cannot(schema, c
                 user=other,
             )
         )
-        assert hidden == {f"{name}_by_pk": None}
+        assert hidden == {f"{name}_by_pk": {"id": record.sqid}}
     with pytest.raises(PermissionDenied), transaction.atomic():
         StepRecord.objects.with_actor(owner).create(step_run=step, record=run, label="Forbidden insertion")
 
@@ -195,7 +181,7 @@ def test_run_owner_reads_execution_evidence_but_another_starter_cannot(schema, c
             "workflow": [{"display_name": workflow.name}],
             "workflowversion": [{"display_name": "Version 1"}],
             "workflowrun": [{"display_name": run_label}],
-            "steprun": [{"display_name": "entry"}],
+            "steprun": [{"display_name": "Entry"}],
             "stepattempt": [{"display_name": "Attempt 1"}],
             "steprecord": [{"display_name": "Execution evidence"}],
         }
@@ -222,10 +208,11 @@ def test_artifact_reference_is_redacted_for_run_reader_without_source_read(schem
 
     register_step(ArtifactStep)
     workflow = load_workflow(document("entry", step=ArtifactStep.key), actor=admin)
-    workflow.with_actor(admin).grant_record_access("starter", owner)
+    workflow.with_actor(admin).grant_record_access("commenter", owner)
     run = start_run(workflow, actor=owner, input={"value": 1})
     run_until(run)
-    run.with_actor(owner).grant_record_access("reader", reader)
+    with system_context(reason="fixtures.load"):
+        run.version.workflow.system_grant_record_access('viewer', reader)
     query = "{ steprecord { record_model record_id } steprun { records { record_model record_id } } }"
     hidden = {"record_model": None, "record_id": None}
     assert result_data(execute_schema(schema, query, user=reader)) == {
@@ -239,10 +226,11 @@ def test_run_subject_label_follows_the_record_reference_proof(schema, callers):
 
     admin, owner, reader = callers
     workflow = load_workflow(document("entry"), key="subject_label", actor=admin, subject_model="knowledge.vault")
-    workflow.with_actor(admin).grant_record_access("starter", owner)
+    workflow.with_actor(admin).grant_record_access("commenter", owner)
     subject = vault_for(owner, name="Private subject")
     run = start_run(workflow, actor=owner, subject=subject)
-    run.with_actor(owner).grant_record_access("reader", reader)
+    with system_context(reason="fixtures.load"):
+        run.version.workflow.system_grant_record_access('viewer', reader)
     query = "{ workflowrun { subject_model subject_id subject_label } }"
     assert result_data(execute_schema(schema, query, user=owner)) == {"workflowrun": [{
         "subject_model": subject._meta.label, "subject_id": subject.sqid,
@@ -258,7 +246,7 @@ def test_run_subject_labels_cost_the_same_for_one_or_twenty_five_rows(schema, ca
 
     admin, owner, _ = callers
     workflow = load_workflow(document("entry"), key="subject_labels", actor=admin, subject_model="knowledge.vault")
-    workflow.with_actor(admin).grant_record_access("starter", owner)
+    workflow.with_actor(admin).grant_record_access("commenter", owner)
     subjects = [vault_for(owner, name=f"Labelled subject {index}") for index in range(25)]
     for subject in subjects:
         start_run(workflow, actor=owner, subject=subject)
@@ -299,9 +287,10 @@ def test_run_input_reads_declared_mti_sources_under_their_own_permission(schema,
 
     register_step(SourceStep)
     workflow = load_workflow(document("entry", step=SourceStep.key), actor=admin)
-    workflow.with_actor(admin).grant_record_access("starter", owner)
+    workflow.with_actor(admin).grant_record_access("commenter", owner)
     run = start_run(workflow, actor=owner, input={"source": source.sqid})
-    run.with_actor(owner).grant_record_access("reader", reader)
+    with system_context(reason="fixtures.load"):
+        run.version.workflow.system_grant_record_access('viewer', reader)
     retained = StepRecord.objects.with_actor(owner).get(run=run)
     assert retained.record_model_label == MtiParent._meta.label
     assert retained.record_public_id == source.sqid
@@ -324,7 +313,8 @@ def test_cancel_action_checks_requester_before_calling_owner(schema, callers):
     admin, owner, other = callers
     workflow = load_workflow(document("entry"), actor=admin)
     for actor in (owner, other):
-        workflow.with_actor(admin).grant_record_access("starter", actor)
+        workflow.with_actor(admin).grant_record_access("commenter", actor)
+    workflow.with_actor(admin).grant_record_access("editor", owner)
     run = start_run(workflow, actor=owner)
     denied = result_data(action(schema, "cancel_workflow_run", run, other))
     assert not denied["cancel_workflow_run"]["ok"]
@@ -340,10 +330,11 @@ def test_reprocess_action_returns_replacement_id_and_operator_attribution(schema
     admin, owner, operator = callers
     workflow = load_workflow(document("entry"), actor=admin)
     for actor in (owner, operator):
-        workflow.with_actor(admin).grant_record_access("starter", actor)
+        workflow.with_actor(admin).grant_record_access("commenter", actor)
     run = start_run(workflow, actor=owner, input={"value": 3})
     run_until(run)
-    run.with_actor(owner).grant_record_access("operator", operator)
+    with system_context(reason="fixtures.load"):
+        run.version.workflow.system_grant_record_access("editor", operator)
     result = result_data(action(schema, "reprocess_workflow_run", run, operator))["reprocess_workflow_run"]
     assert result["ok"] and result["id"] != run.sqid
     replacement = WorkflowRun.system_queryset().get(reprocess_of=run)
@@ -362,20 +353,23 @@ def test_reprocess_action_returns_replacement_id_and_operator_attribution(schema
 
 
 def test_retry_action_uses_run_permission_instead_of_engine_row_write(schema, callers):
-    """A run owner can retry a failed step while generic step writes remain forbidden."""
+    """A workflow editor can retry while persistence rejects actor writes to engine rows."""
 
     admin, owner, reader = callers
     workflow = load_workflow(document("entry", step="reject"), actor=admin)
-    workflow.with_actor(admin).grant_record_access("starter", owner)
+    workflow.with_actor(admin).grant_record_access("editor", owner)
     run = start_run(workflow, actor=owner)
     run_until(run)
     step = StepRun.system_queryset().get(run=run)
-    run.with_actor(owner).grant_record_access("reader", reader)
+    with system_context(reason="fixtures.load"):
+        run.version.workflow.system_grant_record_access('viewer', reader)
     for name in ("retry_step", "retry_step_accepting_duplicate"):
         assert not result_data(action(schema, name, step, reader))[name]["ok"]
         assert action(schema, name, step, None).errors
     assert StepRun.system_queryset().get(pk=step.pk).status == StepRunStatus.FAILED
-    assert not step.with_actor(owner).has_access("write")
+    assert step.with_actor(owner).has_access("write")
+    with pytest.raises(PermissionDenied, match="audited system scope"):
+        StepRun.objects.with_actor(owner).filter(pk=step.pk).update(status=StepRunStatus.READY)
     assert result_data(action(schema, "retry_step", step, owner))["retry_step"]["ok"]
     assert StepRun.system_queryset().get(pk=step.pk).status == StepRunStatus.READY
     assert WorkflowRun.system_queryset().get(pk=run.pk).status == RunStatus.RUNNING
@@ -398,14 +392,15 @@ def test_duplicate_retry_action_records_requesting_operator(schema, callers, reg
             """Finish only the explicitly retried attempt."""
             if ctx.attempt.number == 1:
                 ctx.begin_effect()
-                raise SoftTimeLimitExceeded()
+                raise TimeoutError()
             return ctx.done(ctx.input)
 
     register_step(UncertainStep)
     workflow = load_workflow(document("entry", step=UncertainStep.key), actor=admin)
-    workflow.with_actor(admin).grant_record_access("starter", owner)
+    workflow.with_actor(admin).grant_record_access("commenter", owner)
     run = start_run(workflow, actor=owner)
-    run.with_actor(owner).grant_record_access("operator", operator)
+    with system_context(reason="fixtures.load"):
+        run.version.workflow.system_grant_record_access("editor", operator)
     run_until(run)
     step = StepRun.system_queryset().get(run=run)
     assert step.status == StepRunStatus.FAILED
@@ -422,8 +417,8 @@ def test_duplicate_retry_action_records_requesting_operator(schema, callers, reg
     )["workflowrun"]
     assert facts == [
         {
-            "version": None,
-            "can_reprocess": False,
+            "version": {"id": run.version.sqid},
+            "can_reprocess": True,
             "step_runs": [{"can_retry": True, "requires_duplicate_acknowledgement": True}],
         }
     ]
@@ -506,59 +501,6 @@ def test_narrow_step_run_relation_projection_does_not_fetch_each_foreign_key(sch
     assert counts[0] == counts[1]
 
 
-def test_diagnostics_distinguish_run_operators_editors_and_readers(schema, callers, register_step):
-    """Errors need editing authority; traces require execution operator authority."""
-    admin, owner, other = callers
-
-    class DiagnosticFailure(Step[Value, Value, None]):
-        key = "diagnostic_failure"
-
-        def run(self, ctx):
-            raise ValueError("The declared input could not be processed.")
-
-    register_step(DiagnosticFailure)
-    workflow = load_workflow(document("entry", step=DiagnosticFailure.key), actor=admin)
-    for actor in (owner, other):
-        workflow.with_actor(admin).grant_record_access("starter", actor)
-    run = start_run(workflow, actor=owner)
-    run_until(run)
-    attempt = StepAttempt.system_queryset().get(step_run__run=run)
-    editor, viewer, reader, operator = (
-        create_user(f"diagnostic-{role}") for role in ("editor", "viewer", "reader", "operator")
-    )
-    for role, actor in (("editor", editor), ("viewer", viewer)):
-        workflow.with_actor(admin).grant_record_access(role, actor)
-    for role, actor in (("reader", reader), ("operator", operator)):
-        run.with_actor(owner).grant_record_access(role, actor)
-    query = """query($id: String!, $run: String!) {
-      stepattempt_by_pk(id: $id) { error stacktrace }
-      workflowrun_by_pk(id: $run) { error }
-    }"""
-    for actor, error, trace in (
-        (editor, True, False),
-        (admin, True, True),
-        (owner, True, True),
-        (operator, True, True),
-        (viewer, False, False),
-        (reader, False, False),
-        (other, False, False),
-    ):
-        assert attempt.with_actor(actor).has_access("read__error") is trace
-        assert attempt.with_actor(actor).has_access("read__stacktrace") is trace
-        assert run.with_actor(actor).has_access("read__error") is error
-        data = result_data(execute_schema(schema, query, {"id": attempt.sqid, "run": run.sqid}, user=actor))
-        if actor == other:
-            assert data["stepattempt_by_pk"] is None
-            assert data["workflowrun_by_pk"] is None
-        else:
-            assert data["stepattempt_by_pk"]["error"] == (attempt.error if trace else None)
-            assert data["workflowrun_by_pk"]["error"] == (run.error if error else None)
-            if trace:
-                assert "ValueError" in data["stepattempt_by_pk"]["stacktrace"]
-            else:
-                assert data["stepattempt_by_pk"]["stacktrace"] is None
-
-
 def test_run_validation_failure_retains_field_context(schema, execution, monkeypatch):
     """A run-level failure renders validation text without replacing successful step evidence."""
     actor, _sent = execution
@@ -625,6 +567,7 @@ def test_origin_enum_has_native_choice_labels(schema):
         "WORKFLOW": "Workflow",
         "REPROCESS": "Reprocess",
         "TRIGGER": "Trigger",
+        "RECORD": "Record",
     }
 
 
@@ -641,9 +584,10 @@ def test_viewer_facts_share_state_and_permission_owners(schema, callers, step_ke
     """A reader sees execution but never gains an operator affordance from its state."""
     admin, owner, reader = callers
     workflow = load_workflow(document("entry", step=step_key), actor=admin)
-    workflow.with_actor(admin).grant_record_access("starter", owner)
+    workflow.with_actor(admin).grant_record_access("editor", owner)
     run = start_run(workflow, actor=owner)
-    run.with_actor(owner).grant_record_access("reader", reader)
+    with system_context(reason="fixtures.load"):
+        run.version.workflow.system_grant_record_access('viewer', reader)
     row = StepRun.system_queryset().get(run=run)
     if settle:
         runner.execute(row.pk)
@@ -673,7 +617,7 @@ def test_error_routed_failure_does_not_offer_retry(schema, callers):
         },
         actor=admin,
     )
-    workflow.with_actor(admin).grant_record_access("starter", owner)
+    workflow.with_actor(admin).grant_record_access("commenter", owner)
     run = start_run(workflow, actor=owner)
     runner.execute(StepRun.system_queryset().get(run=run, node_key="entry").pk)
     data = result_data(
@@ -705,13 +649,14 @@ def test_step_rows_follow_graph_order_even_when_database_order_differs(schema, c
         },
         actor=admin,
     )
-    workflow.with_actor(admin).grant_record_access("starter", owner)
+    workflow.with_actor(admin).grant_record_access("commenter", owner)
     run = start_run(workflow, actor=owner)
     runner.execute(StepRun.system_queryset().get(run=run, node_key="start").pk)
     runner.execute(StepRun.system_queryset().get(run=run, node_key="branch_b").pk)
     run_until(run)
     assert run.status == "succeeded"
-    run.with_actor(owner).grant_record_access("operator", operator)
+    with system_context(reason="fixtures.load"):
+        run.version.workflow.system_grant_record_access("editor", operator)
     rows = StepRun.system_queryset().filter(run=run)
     assert list(rows.order_by("pk").values_list("node_key", flat=True)) == [
         "start",
@@ -734,11 +679,11 @@ def test_step_rows_follow_graph_order_even_when_database_order_differs(schema, c
             )
         )["workflowrun"][0]
         assert [row["node_key"] for row in data["step_runs"]] == expected
-        assert (data["version"] is None) is (actor == operator)
+        assert data["version"] == {"id": run.version.sqid}
 
 
-@pytest.mark.parametrize("relation,visible", [("viewer", True), ("starter", False), ("operator", False)])
-def test_studio_native_field_reads_follow_monitor_on_every_path_and_batch(
+@pytest.mark.parametrize("relation,visible", [("viewer", False), ("commenter", False), ("editor", True)])
+def test_studio_native_field_reads_require_write_on_every_path_and_batch(
     schema, callers, monkeypatch, relation, visible
 ):
     """Zed redaction agrees on root, run, version and trigger reads at every list size."""
@@ -756,7 +701,8 @@ def test_studio_native_field_reads_follow_monitor_on_every_path_and_batch(
         workflow = load_workflow(document("entry"), key=key, actor=admin, subject_model="knowledge.vault")
         workflow.with_actor(admin).grant_record_access(relation, reader)
         run = start_run(workflow, actor=admin, subject=vault_for(admin, name=key))
-        run.with_actor(admin).grant_record_access("reader", reader)
+        with system_context(reason="fixtures.load"):
+            run.version.workflow.system_grant_record_access('viewer', reader)
         with actor_context(admin):
             Trigger.objects.create(workflow=workflow, source="record_changed", model_label="knowledge.vault")
         return workflow
@@ -782,7 +728,7 @@ def test_studio_native_field_reads_follow_monitor_on_every_path_and_batch(
     assert len(rows) == 5
     for row in rows:
         assert row["permissions"] == (
-            ["monitor"] if visible else ["start"] if relation in {"starter", "operator"} else []
+            {"viewer": ["read"], "commenter": ["comment", "read"], "editor": ["comment", "read", "write"]}[relation]
         )
         assert row["draft"] == (document("entry") if visible else None)
         assert row["draft_revision"] == (1 if visible else None)
@@ -1150,7 +1096,7 @@ def test_record_start_as_starter_replays_the_same_request(schema, callers):
     admin, actor, _ = callers
     subject = vault_for(actor)
     workflow = load_workflow(document("entry"), actor=admin, subject_model=subject._meta.label)
-    workflow.with_actor(admin).grant_record_access("starter", actor)
+    workflow.with_actor(admin).grant_record_access("commenter", actor)
     key = str(uuid4())
     started = start_on_record(schema, workflow, subject, actor, request_key=key)
     assert started["ok"] and started["message"] == f"{workflow.name} started"
@@ -1170,7 +1116,7 @@ def test_record_start_refuses_unavailable_or_invalid_admission(schema, callers, 
     workflow = load_workflow(
         document("entry"), actor=admin, subject_model=subject._meta.label, publish=refusal != "publication"
     )
-    workflow.with_actor(admin).grant_record_access("viewer" if refusal == "start" else "starter", actor)
+    workflow.with_actor(admin).grant_record_access("viewer" if refusal == "start" else "commenter", actor)
     result = start_on_record(
         schema,
         workflow,
@@ -1196,9 +1142,9 @@ def test_record_workflow_filters_list_only_published_startable_matching_workflow
 
     register_step(RecordInput)
     for key, model, published, grant in (
-        ("offered", subject._meta.label, True, "starter"),
-        ("unpublished", subject._meta.label, False, "starter"),
-        ("wrong_model", Workflow._meta.label, True, "starter"),
+        ("offered", subject._meta.label, True, "commenter"),
+        ("unpublished", subject._meta.label, False, "commenter"),
+        ("wrong_model", Workflow._meta.label, True, "commenter"),
         ("viewer_only", subject._meta.label, True, "viewer"),
     ):
         workflow = load_workflow(
@@ -1212,7 +1158,7 @@ def test_record_workflow_filters_list_only_published_startable_matching_workflow
     }"""
     variables = {"models": [subject._meta.label]}
     rows = result_data(execute_schema(schema, query, variables, user=actor))["workflow"]
-    assert len(rows) == 1 and rows[0]["key"] == "offered" and rows[0]["permissions"] == ["start"]
+    assert len(rows) == 1 and rows[0]["key"] == "offered" and rows[0]["permissions"] == ["comment", "read"]
     input_schema = rows[0]["published"]["input_schema"]
     assert input_schema["required"] == ["source_id"]
     assert input_schema["properties"]["source_id"]["relation"] == {"resource": "knowledge.Vault"}
@@ -1239,7 +1185,7 @@ def test_published_graph_with_unregistered_steps_projects_no_start_contract(sche
             subject_model=subject._meta.label,
             publish=True,
         )
-    workflow.with_actor(admin).grant_record_access("starter", actor)
+    workflow.with_actor(admin).grant_record_access("commenter", actor)
     rows = result_data(
         execute_schema(
             schema,
@@ -1263,7 +1209,7 @@ def test_record_start_accepts_a_workflow_for_the_canonical_mti_ancestor(schema, 
         subject = MtiChild.objects.create(title="Shared record", detail="Concrete record")
         write_relationships([RelationshipTuple(to_object_ref(subject), "reader", to_subject_ref(actor))])
     workflow = load_workflow(document("entry"), actor=admin, subject_model=MtiParent._meta.label)
-    workflow.with_actor(admin).grant_record_access("starter", actor)
+    workflow.with_actor(admin).grant_record_access("commenter", actor)
     rows = result_data(
         execute_schema(
             schema,

@@ -19,7 +19,6 @@ from rebac.backends import backend
 
 from angee.base.testing.permissions import grant_test_relation as _grant
 from angee.graphql.testing.documents import execute_schema, graphql_request, result_data
-from angee.messaging.testing.chatter.models import TrackedRecordParent
 from angee.nexus.tests.fixtures import console_schema as _schema
 from angee.nexus.timeline import CorrespondenceKind
 from angee.timeline.testing import read_timeline
@@ -35,6 +34,8 @@ Message = apps.get_model("messaging", "Message")
 MimeType = apps.get_model("storage", "MimeType")
 Part = apps.get_model("messaging", "Part")
 Party = apps.get_model("parties", "Party")
+Page = apps.get_model("knowledge", "Page")
+Vault = apps.get_model("knowledge", "Vault")
 Reaction = apps.get_model("messaging", "Reaction")
 Recipient = apps.get_model("messaging", "Recipient")
 Thread = apps.get_model("messaging", "Thread")
@@ -48,7 +49,7 @@ User = get_user_model()
 def _messages(owner: Any, *, size: int = 5, thread: Any = None) -> tuple[Any, list[Any]]:
     """Seed equal send times in an existing thread or a new owner-visible one."""
 
-    with system_context(reason="test message feed seed"):
+    with system_context(reason="fixtures.load"):
         if thread is None:
             thread = Thread._base_manager.create(created_by=owner, platform="email")
         rows = [
@@ -65,11 +66,6 @@ def _messages(owner: Any, *, size: int = 5, thread: Any = None) -> tuple[Any, li
     return thread, rows
 
 
-def _read_record_thread(thread: Any, user: Any) -> None:
-    """Make a record's chatter thread readable: an ungated record lends it nothing and nobody owns it."""
-
-    with system_context(reason="test message feed record thread reader"):
-        thread.grant_reader(user=user)
 
 
 def _query(
@@ -114,7 +110,7 @@ def _ids(page: dict[str, Any]) -> list[str]:
 def test_equal_timestamps_traverse_both_directions_without_gaps() -> None:
     """Database PK breaks a page boundary containing only equal timestamps."""
 
-    owner = User.objects.create_user(username="feed-ties")
+    owner = User.objects.create_user(audience="member", username="feed-ties")
     thread, rows = _messages(owner)
     first = _page("thread", owner, thread)
     second = _page("thread", owner, thread, before=first["older_cursor"])
@@ -137,9 +133,9 @@ def test_equal_timestamps_traverse_both_directions_without_gaps() -> None:
 def test_null_sent_times_share_the_same_stable_coalesced_order() -> None:
     """A full page of null sent times still has a strictly advancing cursor."""
 
-    owner = User.objects.create_user(username="feed-null")
+    owner = User.objects.create_user(audience="member", username="feed-null")
     thread, rows = _messages(owner)
-    with system_context(reason="test null send times"):
+    with system_context(reason="fixtures.load"):
         Message._base_manager.filter(thread=thread).update(sent_at=None, created_at=T0)
         Message._base_manager.filter(pk=rows[1].pk).update(sent_at=T0 + timedelta(days=1))
     first = _page("thread", owner, thread)
@@ -154,22 +150,22 @@ def test_null_sent_times_share_the_same_stable_coalesced_order() -> None:
 def test_cursor_position_survives_anchor_changes(change: str) -> None:
     """Continuation uses the signed tuple after an anchor is gone or moved."""
 
-    owner = User.objects.create_user(username=f"feed-anchor-{change}")
-    other = User.objects.create_user(username=f"feed-other-{change}")
+    owner = User.objects.create_user(audience="member", username=f"feed-anchor-{change}")
+    other = User.objects.create_user(audience="member", username=f"feed-other-{change}")
     thread, rows = _messages(owner)
     first = _page("thread", owner, thread)
     anchor = rows[3]
-    with system_context(reason="test changed feed cursor anchor"):
+    with system_context(reason="fixtures.load"):
         if change == "delete":
             anchor.delete()
         elif change == "edit":
             Message._base_manager.filter(pk=anchor.pk).update(sent_at=T0 - timedelta(days=1))
         elif change == "revoke":
             private = Thread._base_manager.create(created_by=other, platform="email")
-            Message._base_manager.filter(pk=anchor.pk).update(thread=private)
+            Message.objects._bind_source_thread(anchor, private)
         else:
             elsewhere = Thread._base_manager.create(created_by=owner, platform="email")
-            Message._base_manager.filter(pk=anchor.pk).update(thread=elsewhere)
+            Message.objects._bind_source_thread(anchor, elsewhere)
     second = _page("thread", owner, thread, before=first["older_cursor"])
     assert _ids(second) == [str(rows[2].sqid), str(rows[1].sqid)]
 
@@ -178,7 +174,7 @@ def test_cursor_position_survives_anchor_changes(change: str) -> None:
 def test_cursor_rejects_different_scope_or_invalid_input(change: str) -> None:
     """A cursor is signed for one actor/root/search and one boundary direction."""
 
-    owner = User.objects.create_user(username=f"feed-cursor-{change}")
+    owner = User.objects.create_user(audience="member", username=f"feed-cursor-{change}")
     thread, rows = _messages(owner)
     first = _page("thread", owner, thread)
     cursor = first["older_cursor"]
@@ -190,10 +186,8 @@ def test_cursor_rejects_different_scope_or_invalid_input(change: str) -> None:
     elif change == "search":
         options["search"] = "needle"
     elif change == "actor":
-        reader = User.objects.create_user(username="feed-cursor-reader")
-        _grant(thread, "reader", reader)
-        for row in rows:
-            _grant(row, "reader", reader)
+        reader = User.objects.create_user(audience="member", username="feed-cursor-reader")
+        _grant(thread, "viewer", reader)
         owner = reader
     elif change == "direction":
         options["after"] = cursor
@@ -210,7 +204,7 @@ def test_cursor_rejects_different_scope_or_invalid_input(change: str) -> None:
 def test_search_cursor_uses_the_same_normalized_predicate() -> None:
     """Whitespace normalization does not fork identical search scopes."""
 
-    owner = User.objects.create_user(username="feed-search")
+    owner = User.objects.create_user(audience="member", username="feed-search")
     thread, rows = _messages(owner)
     first = _page("thread", owner, thread, search="  needle\t")
     second = _page("thread", owner, thread, search="needle", before=first["older_cursor"])
@@ -218,9 +212,9 @@ def test_search_cursor_uses_the_same_normalized_predicate() -> None:
 
 
 def test_feed_deduplicates_search_matches_without_distinct_on_plain_reads() -> None:
-    owner = User.objects.create_user(username="feed-search-duplicates")
+    owner = User.objects.create_user(audience="member", username="feed-search-duplicates")
     thread, rows = _messages(owner, size=2)
-    with system_context(reason="seed multiple matching message parts"):
+    with system_context(reason="fixtures.load"):
         for index in range(3):
             Part._base_manager.create(created_by=owner, message=rows[0], name=f"needle-{index}.txt")
     with actor_context(owner):
@@ -234,13 +228,13 @@ def test_feed_deduplicates_search_matches_without_distinct_on_plain_reads() -> N
 def test_each_page_rechecks_message_and_root_permissions() -> None:
     """An existing cursor neither grants message access nor keeps a root readable."""
 
-    owner = User.objects.create_user(username="feed-permissions")
-    other = User.objects.create_user(username="feed-permissions-other")
+    owner = User.objects.create_user(audience="member", username="feed-permissions")
+    other = User.objects.create_user(audience="member", username="feed-permissions-other")
     thread, rows = _messages(owner)
     first = _page("thread", owner, thread)
-    with system_context(reason="test feed permission loss"):
+    with system_context(reason="fixtures.load"):
         private = Thread._base_manager.create(created_by=other, platform="email")
-        Message._base_manager.filter(pk=rows[2].pk).update(thread=private)
+        Message.objects._bind_source_thread(rows[2], private)
     second = _page("thread", owner, thread, before=first["older_cursor"])
     assert _ids(second) == [str(rows[1].sqid), str(rows[0].sqid)]
     assert second["count"] == 4
@@ -252,11 +246,10 @@ def test_each_page_rechecks_message_and_root_permissions() -> None:
 def test_record_chatter_never_enters_the_inbox_thread_feed() -> None:
     """Even a readable record-attached thread stays behind its record gate."""
 
-    owner = User.objects.create_user(username="feed-record")
+    owner = User.objects.create_user(audience="member", username="feed-record")
     with actor_context(owner):
-        record = TrackedRecordParent.objects.create(title="Private record", created_by=owner)
+        record = Page.objects.create(vault=Vault.objects.create(name="Private", owner=owner), title="Private record")
         thread, _ = _messages(owner, thread=record.message_thread())
-    _read_record_thread(thread, owner)
     with actor_context(owner):
         assert Thread.objects.filter(pk=thread.pk).exists()
     assert _query("thread", owner, thread).errors
@@ -265,7 +258,7 @@ def test_record_chatter_never_enters_the_inbox_thread_feed() -> None:
 def _party_scope(owner: Any, rows: list[Any]) -> tuple[Any, Any, Any]:
     """Address the rows to a party's handle and give the party a visible circle membership."""
 
-    with system_context(reason="test party feed scope seed"):
+    with system_context(reason="fixtures.load"):
         party = Party._base_manager.create(display_name="Feed party", created_by=owner)
         handle = Handle._base_manager.create(
             platform="email",
@@ -292,7 +285,7 @@ def _correspondence_page(owner: Any, record: Any, **variables: Any) -> dict[str,
 
 @override_settings(ANGEE_TIMELINE_KINDS=["angee.nexus.timeline.timeline_kinds"])
 def test_nexus_party_and_circle_use_record_timeline_pages() -> None:
-    owner = User.objects.create_user(username="feed-nexus")
+    owner = User.objects.create_user(audience="member", username="feed-nexus")
     thread, rows = _messages(owner)
     party, circle, _ = _party_scope(owner, rows)
     party_page = _correspondence_page(owner, party, limit=2)
@@ -307,11 +300,11 @@ def test_nexus_party_and_circle_use_record_timeline_pages() -> None:
 
 @override_settings(ANGEE_TIMELINE_KINDS=["angee.nexus.timeline.timeline_kinds"])
 def test_nexus_circle_membership_is_rechecked_for_every_timeline_page() -> None:
-    owner = User.objects.create_user(username="feed-circle-membership")
+    owner = User.objects.create_user(audience="member", username="feed-circle-membership")
     _, rows = _messages(owner)
     party, circle, member = _party_scope(owner, rows)
     first = _correspondence_page(owner, circle, limit=2)
-    with system_context(reason="test remove circle membership"):
+    with system_context(reason="fixtures.load"):
         member.delete()
     second = _correspondence_page(owner, circle, before=first["next_before"])
     assert second["entries"] == []
@@ -321,15 +314,15 @@ def test_nexus_circle_membership_is_rechecked_for_every_timeline_page() -> None:
 
 @override_settings(ANGEE_TIMELINE_KINDS=["angee.nexus.timeline.timeline_kinds"])
 def test_nexus_timeline_preserves_message_visibility_and_current_party_links() -> None:
-    owner = User.objects.create_user(username="feed-party-edges")
-    other = User.objects.create_user(username="feed-party-edges-other")
+    owner = User.objects.create_user(audience="member", username="feed-party-edges")
+    other = User.objects.create_user(audience="member", username="feed-party-edges-other")
     thread, rows = _messages(owner)
     _, private_rows = _messages(other, size=1)
     party, _, _ = _party_scope(owner, [*rows, *private_rows])
     page = _correspondence_page(owner, party)
     assert [row["target_id"] for row in page["entries"]] == [str(row.sqid) for row in reversed(rows)]
     assert page["kinds"][0]["count"] == 5
-    with system_context(reason="test remove party association"):
+    with system_context(reason="fixtures.load"):
         Handle._base_manager.filter(party=party).update(party=None)
     assert not _correspondence_page(owner, party)["entries"]
     assert _page("thread", owner, thread)["count"] == 5
@@ -338,7 +331,7 @@ def test_nexus_timeline_preserves_message_visibility_and_current_party_links() -
 def test_queryset_feed_clamps_native_page_size() -> None:
     """Caller limits remain bounded without changing the whole-scope count."""
 
-    owner = User.objects.create_user(username="feed-limits")
+    owner = User.objects.create_user(audience="member", username="feed-limits")
     thread, rows = _messages(owner, size=205)
     with actor_context(owner):
         query = Message.objects.inbox().for_thread(thread)
@@ -376,7 +369,7 @@ def _revalidate(
 
 
 def test_fixed_window_keeps_inclusive_lower_cut_and_separate_older_history() -> None:
-    owner = User.objects.create_user(username="feed-window")
+    owner = User.objects.create_user(audience="member", username="feed-window")
     thread, rows = _messages(owner, size=8)
     first = _page("thread", owner, thread)
     cut = first["older_cursor"]
@@ -387,7 +380,7 @@ def test_fixed_window_keeps_inclusive_lower_cut_and_separate_older_history() -> 
     assert _ids(tail) == [str(rows[-2].sqid)]
     assert not tail["has_more_in_window"]
     assert tail["has_older"] and tail["has_older_than_through"]
-    with system_context(reason="test empty fixed feed interval"):
+    with system_context(reason="fixtures.load"):
         Message._base_manager.filter(pk__in=[rows[-1].pk, rows[-2].pk]).delete()
     empty = _page("thread", owner, thread, through=cut)
     assert empty["messages"] == [] and empty["older_cursor"] is None
@@ -396,10 +389,10 @@ def test_fixed_window_keeps_inclusive_lower_cut_and_separate_older_history() -> 
 
 
 def test_fixed_head_window_enumerates_all_arrivals_and_rejects_foreign_lower_cut() -> None:
-    owner = User.objects.create_user(username="feed-window-arrivals")
+    owner = User.objects.create_user(audience="member", username="feed-window-arrivals")
     thread, rows = _messages(owner)
     cut = _page("thread", owner, thread)["older_cursor"]
-    with system_context(reason="test moving fixed head"):
+    with system_context(reason="fixtures.load"):
         arrivals = [
             Message._base_manager.create(thread=thread, created_by=owner, sent_at=T0 + timedelta(days=1))
             for _ in range(5)
@@ -420,15 +413,15 @@ def test_fixed_head_window_enumerates_all_arrivals_and_rejects_foreign_lower_cut
 
 def test_revalidation_partitions_current_scope_search_and_moved_rows() -> None:
     kind = "thread"
-    owner = User.objects.create_user(username=f"feed-revalidate-{kind}")
-    other = User.objects.create_user(username=f"feed-revalidate-other-{kind}")
+    owner = User.objects.create_user(audience="member", username=f"feed-revalidate-{kind}")
+    other = User.objects.create_user(audience="member", username=f"feed-revalidate-other-{kind}")
     thread, rows = _messages(owner)
     root = thread
     ids = [str(row.sqid) for row in rows]
-    with system_context(reason="test retained row changes"):
+    with system_context(reason="fixtures.load"):
         private = Thread._base_manager.create(created_by=other, platform="email")
         rows[0].delete()
-        Message._base_manager.filter(pk=rows[1].pk).update(thread=private, created_by=other)
+        Message.objects._bind_source_thread(rows[1], private)
         Message._base_manager.filter(pk=rows[2].pk).update(preview="excluded")
         Message._base_manager.filter(pk=rows[3].pk).update(sent_at=T0 - timedelta(days=10), preview="needle moved")
     result = result_data(_revalidate(kind, owner, root, [*ids, ids[-1]], search="  needle\t"))["result"]
@@ -446,26 +439,26 @@ def test_revalidation_partitions_current_scope_search_and_moved_rows() -> None:
 @override_settings(ANGEE_TIMELINE_KINDS=["angee.nexus.timeline.timeline_kinds"])
 @pytest.mark.parametrize("kind", ["party", "circle"])
 def test_nexus_timeline_rechecks_current_message_scope(kind: str) -> None:
-    owner = User.objects.create_user(username=f"timeline-current-{kind}")
-    other = User.objects.create_user(username=f"timeline-private-{kind}")
+    owner = User.objects.create_user(audience="member", username=f"timeline-current-{kind}")
+    other = User.objects.create_user(audience="member", username=f"timeline-private-{kind}")
     _, rows = _messages(owner)
     party, circle, member = _party_scope(owner, rows)
     root = party if kind == "party" else circle
     assert _correspondence_page(owner, root)["kinds"][0]["count"] == 5
-    with system_context(reason="test timeline retained row changes"):
+    with system_context(reason="fixtures.load"):
         private = Thread._base_manager.create(created_by=other, platform="email")
         rows[0].delete()
-        Message._base_manager.filter(pk=rows[1].pk).update(thread=private, created_by=other)
+        Message.objects._bind_source_thread(rows[1], private)
     page = _correspondence_page(owner, root)
     assert [row["target_id"] for row in page["entries"]] == [str(row.sqid) for row in rows[:1:-1]]
-    with system_context(reason="test timeline membership loss"):
+    with system_context(reason="fixtures.load"):
         member.delete()
     assert not _correspondence_page(owner, circle)["entries"]
     assert _correspondence_page(owner, party)["kinds"][0]["count"] == 3
 
 
 def test_revalidation_enforces_submitted_limit_and_empty_partition() -> None:
-    owner = User.objects.create_user(username="feed-revalidation-bound")
+    owner = User.objects.create_user(audience="member", username="feed-revalidation-bound")
     thread, rows = _messages(owner)
     ids = [str(row.sqid) for row in rows]
     assert _revalidate("thread", owner, thread, [ids[0]] * 201).errors
@@ -492,8 +485,8 @@ def test_order_key_preserves_full_pk_microseconds_timezone_and_null_send_order()
 def test_revalidation_sql_cost_with_native_authorization(size: int, capsys: Any) -> None:
     """Measure fresh-request native scope work and real transcript projections."""
 
-    owner = User.objects.create_user(username=f"feed-cost-{size}")
-    with system_context(reason="test retained feed cost seed"):
+    owner = User.objects.create_user(audience="member", username=f"feed-cost-{size}")
+    with system_context(reason="fixtures.load"):
         thread = Thread._base_manager.create(created_by=owner, platform="email")
         party = Party._base_manager.create(display_name="Cost party", created_by=owner)
         handle = Handle._base_manager.create(
@@ -524,6 +517,8 @@ def test_revalidation_sql_cost_with_native_authorization(size: int, capsys: Any)
             [
                 File(
                     drive=drive,
+                    parent=drive,
+                    owner=None,
                     mime_type=mime,
                     filename=f"{index}.pdf",
                     content_hash=f"{index:064x}",
@@ -635,11 +630,11 @@ def test_revalidation_sql_cost_with_native_authorization(size: int, capsys: Any)
 def test_revalidation_projection_prefetch_preserves_related_permissions() -> None:
     """Parts and reactions inherit the readable message regardless of attribution."""
 
-    owner = User.objects.create_user(username="feed-prefetch-owner")
-    other = User.objects.create_user(username="feed-prefetch-other")
+    owner = User.objects.create_user(audience="member", username="feed-prefetch-owner")
+    other = User.objects.create_user(audience="member", username="feed-prefetch-other")
     thread, rows = _messages(owner, size=1)
     _, private_rows = _messages(other, size=1)
-    with system_context(reason="test mixed visibility message children"):
+    with system_context(reason="fixtures.load"):
         fragment = Fragment.objects.upsert(text="Shared text", created_by_id=owner.pk)
         visible = Part._base_manager.create(message=rows[0], fragment=fragment, created_by=owner)
         inherited = Part._base_manager.create(message=rows[0], fragment=fragment, position=1, created_by=other)
@@ -673,11 +668,10 @@ def test_revalidation_projection_prefetch_preserves_related_permissions() -> Non
 
 
 def test_revalidation_keeps_record_attached_chatter_behind_its_record_gate() -> None:
-    owner = User.objects.create_user(username="feed-retained-record")
+    owner = User.objects.create_user(audience="member", username="feed-retained-record")
     with actor_context(owner):
-        record = TrackedRecordParent.objects.create(title="Private record", created_by=owner)
+        record = Page.objects.create(vault=Vault.objects.create(name="Private", owner=owner), title="Private record")
         thread, rows = _messages(owner, thread=record.message_thread())
-    _read_record_thread(thread, owner)
     with actor_context(owner):
         assert Thread.objects.filter(pk=thread.pk).exists()
     assert _revalidate("thread", owner, thread, [str(row.sqid) for row in rows]).errors

@@ -144,7 +144,7 @@ def _row(kind: str = "template", key: str = "tests.mail", language: str = "en", 
     """Save a row as named system work, past ``clean``: what a render meets when a write skipped the walk."""
 
     row = _unsaved(kind, key, language, **values)
-    with system_context(reason="tests.messaging_templates.render.setup"):
+    with system_context(reason="fixtures.load"):
         row.save()
     return row
 
@@ -2981,7 +2981,7 @@ def test_a_saving_walk_resolves_a_level_in_one_query(plain: Any) -> None:
         _row("part", f"hub{hub}", source="\n\n".join(
             f'{{% include "parts/leaf{hub}x{index}" only %}}' for index in range(49)))
     fan = _unsaved("part", "fan", source="\n\n".join(f'{{% include "parts/hub{hub}" only %}}' for hub in range(10)))
-    with system_context(reason="tests.messaging_templates.render.save"), CaptureQueriesContext(connection) as queries:
+    with system_context(reason="fixtures.load"), CaptureQueriesContext(connection) as queries:
         with pytest.raises(ValidationError, match="reaches over 1000 nodes"):
             fan.full_clean()
     assert len(queries) == SAVING_WALK_QUERIES, len(queries)
@@ -3665,7 +3665,7 @@ def test_the_walk_runs_in_clean_after_the_permission_is_decided(
     checked: list[str] = []
     _recording(monkeypatch, TemplateWalker, "_check", lambda walker, row, name: checked.append(name))
     own = _row("part", "own", source="{% if %}")  # save() of a row the walk refuses
-    with system_context(reason="tests.messaging_templates.render.save"):
+    with system_context(reason="fixtures.load"):
         own.source = "Still {% if %}"
         own.save(update_fields=["source"])
         assert checked == []
@@ -3691,7 +3691,7 @@ def test_the_walk_runs_in_clean_after_the_permission_is_decided(
         ("update", "anonymous"): ("VALIDATION", "not found"),
         ("override", "member"): ("PERMISSION_DENIED", "lacks 'create'"),
         ("keep", "member"): ("PERMISSION_DENIED", "lacks 'write'"),
-        ("preview", "member"): ("PERMISSION_DENIED", "lacks 'preview'"),
+        ("preview", "member"): ("PERMISSION_DENIED", "lacks 'write'"),
     }
     for name, (document, variables) in cases.items():
         for label, user in (("member", member), ("anonymous", AnonymousUser())):
@@ -3702,7 +3702,7 @@ def test_the_walk_runs_in_clean_after_the_permission_is_decided(
             (error,) = result.errors or [None]
             assert error is not None and (error.extensions or {}).get("code") == code and said in error.message, (
                 name, label, result.errors)
-    with system_context(reason="tests.messaging_templates.render.save"):
+    with system_context(reason="fixtures.load"):
         assert MessageTemplate.objects.get(pk=own.pk).source == "Still {% if %}"
         assert not MessageTemplate.objects.filter(key="shipped", language="es").exists()
 

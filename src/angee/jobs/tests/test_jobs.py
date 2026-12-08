@@ -13,6 +13,7 @@ from unittest.mock import Mock
 import pytest
 from django.apps import apps
 from django.db import transaction
+from rebac import current_evaluator, evaluator_scope
 
 from angee.base.testing.host import render_project_entrypoint
 from angee.jobs.enqueue import celery_app, enqueue_task
@@ -42,6 +43,32 @@ def test_effect_claim_lease_outlives_both_worker_limits(settings: Any, soft: int
     settings.CELERY_TASK_SOFT_TIME_LIMIT = soft
     settings.CELERY_TASK_TIME_LIMIT = hard
     assert task_claim_lease() > timedelta(seconds=max(soft, hard))
+
+
+def test_every_task_body_runs_inside_one_evaluator_scope() -> None:
+    """As a request does: the scope opens before the body and closes after it, whether it returned or raised."""
+
+    seen: list[Any] = []
+
+    @celery_app.task(name="tests.jobs.scoped")
+    def scoped(fail: bool = False) -> None:
+        seen.append(current_evaluator())
+        if fail:
+            raise RuntimeError("The body failed.")
+
+    try:
+        assert current_evaluator() is None
+        scoped.apply()
+        scoped.apply(kwargs={"fail": True})
+        assert current_evaluator() is None
+        with evaluator_scope() as held:
+            scoped.apply()
+            assert current_evaluator() is held
+    finally:
+        celery_app.tasks.pop("tests.jobs.scoped", None)
+    first, second, kept = seen
+    assert first is not None and second is not None and first is not second
+    assert kept is held
 
 
 def test_jobs_app_exports_celery_app() -> None:
@@ -275,20 +302,15 @@ def test_beat_keeps_its_last_schedule_when_the_database_read_fails(monkeypatch: 
     assert recycled == [True]
 
 
-def test_addons_own_their_periodic_celery_schedules() -> None:
-    """Each addon contributes the beat entries for its own task names."""
+def test_integrate_owns_its_periodic_celery_schedule() -> None:
+    """Integrate contributes its bridge sweep to the shared beat scheduler."""
 
     from angee.integrate.autoconfig import SETTINGS as INTEGRATE_SETTINGS
-    from angee.workflows.autoconfig import SETTINGS as WORKFLOW_SETTINGS
 
     integrate_schedule = INTEGRATE_SETTINGS["CELERY_BEAT_SCHEDULE:append"]
-    workflow_schedule = WORKFLOW_SETTINGS["CELERY_BEAT_SCHEDULE:append"]
     assert isinstance(integrate_schedule, dict)
-    assert isinstance(workflow_schedule, dict)
 
     assert integrate_schedule["integrate.sync_due_bridges"]["task"] == "integrate.sync_due_bridges"
-    assert set(workflow_schedule) == {"workflows.tick"}
-    assert workflow_schedule["workflows.tick"]["task"] == "workflows.tick"
 
 
 @pytest.mark.parametrize(

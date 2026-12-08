@@ -54,11 +54,12 @@ class BaseConfig(AppConfig):
                 if declared_schema_path(config) is not None:
                     bind_rebac_schema(config, artifact_path(merged_schema_relpath(config.name)))
         from django.contrib.contenttypes.fields import GenericRelation
-        from django.db.models.signals import pre_delete
+        from django.db.models.signals import pre_delete, pre_save
         from rebac.field_backing import canonical_model
 
         from angee.base.models.locks import RowLockMixin, refuse_locked_row_delete
         from angee.base.models.refs import delete_record_refs
+        from angee.base.models.rules import PersistenceRulesMixin, refuse_persistence_delete, refuse_raw_persistence
         from angee.base.signals import connect_for_models
 
         connect_for_models(
@@ -74,11 +75,23 @@ class BaseConfig(AppConfig):
             applies=lambda model: issubclass(model, RowLockMixin),
             dispatch_uid="angee.row_lock.delete",
         )
+        connect_for_models(
+            pre_delete, refuse_persistence_delete,
+            applies=lambda model: issubclass(model, PersistenceRulesMixin) and "delete" in model.system_written,
+            dispatch_uid="angee.persistence.delete",
+        )
+        connect_for_models(
+            pre_save, refuse_raw_persistence,
+            applies=lambda model: issubclass(model, PersistenceRulesMixin),
+            dispatch_uid="angee.persistence.raw",
+        )
 
         # Model-owned checks require completed app population.
         from angee.base.checks import (
             check_database_routers,
             check_ownership,
+            check_parent_permission_drift,
+            check_parent_permissions,
             check_public_origin,
             check_rebac_caveats,
             check_stored_impl_keys,
@@ -91,3 +104,5 @@ class BaseConfig(AppConfig):
 
         checks.register(check_ownership, checks.Tags.models)
         checks.register(check_rebac_caveats, checks.Tags.models)
+        checks.register(check_parent_permissions, checks.Tags.security)
+        checks.register(check_parent_permission_drift, checks.Tags.security)

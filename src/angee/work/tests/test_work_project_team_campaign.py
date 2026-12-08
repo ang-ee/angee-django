@@ -29,11 +29,11 @@ Task = apps.get_model("projects", "Task")
 @pytest.fixture
 def team_case(db):
     users = {}
-    with system_context(reason="test.work.team.setup"):
+    with system_context(reason="fixtures.load"):
         team = Group.objects.create(name="Roster", slug="roster", visibility="public")
         replacement = Group.objects.create(name="Replacement", slug="replacement")
         for role in ("owner", "moderator", "member", "viewer", "outsider", "replacement"):
-            user = get_user_model().objects.create_user(username=f"team-{role}", password=None)
+            user = get_user_model().objects.create_user(username=f"team-{role}", password=None, audience="member")
             users[role] = user
             if role != "outsider":
                 person = Person.objects.for_user(user)
@@ -42,7 +42,7 @@ def team_case(db):
                     party=person, role="member" if role == "replacement" else role,
                     is_confirmed=True,
                 )
-        author = get_user_model().objects.create_user(username="project-author", password=None)
+        author = get_user_model().objects.create_user(username="project-author", password=None, audience="member")
     with actor_context(author):
         project = Project.objects.create(title="Team project", team=team)
     return project, team, replacement, author, users
@@ -136,10 +136,14 @@ def test_team_donor_owns_field_gate_and_native_nullable_relation():
 def test_the_policy_decides_every_work_permission(db):
     """One queue world, every work permission and task extension arm with an allow and a deny."""
 
-    seats = {role: get_user_model().objects.create_user(username=f"work-policy-{role}", password=None)
-             for role in ("column-owner", "owner", "moderator", "member", "viewer", "outsider")}
+    seats = {
+        role: get_user_model().objects.create_user(
+            username=f"work-policy-{role}", password=None, audience="member",
+        )
+        for role in ("column-owner", "owner", "moderator", "member", "viewer", "outsider")
+    }
     seats.update(admin=create_platform_admin("work-policy-admin"), anonymous=AnonymousUser())
-    with system_context(reason="test.work.policy.world"):
+    with system_context(reason="fixtures.load"):
         queue = Queue.objects.create(name="Policy", key="POLICY", slug="policy", owner=seats["column-owner"])
         for role in ("owner", "moderator", "member", "viewer"):
             Membership.objects.create(
@@ -157,28 +161,28 @@ def test_the_policy_decides_every_work_permission(db):
         # work/queue reads and writes through its group's roster
         (queue, "create", "outsider", "anonymous"),
         (queue, "read", "owner moderator member viewer", "outsider"),
-        (queue, "post", "member", "viewer"),
+        (queue, "comment", "member", "viewer"),
         (queue, "write", "moderator", "member"),
-        (queue, "share", "owner", "moderator"),
-        (queue, "write__owner", "column-owner", "owner"),
+        (queue, "manage", "owner", "moderator"),
+        (queue, "write__owner", "column-owner owner", "moderator"),
         (queue, "delete", "owner", "moderator"),
         *((row, "read", "viewer", "outsider") for row in (stage, cycle)),
         *((row, action, "moderator", "member") for row in (stage, cycle) for action in ("create", "write", "delete")),
         # projects/task arms through an inherited, staged queue
-        (task, "read_granted", "member", "outsider"),
-        (task, "read", "member", "outsider"),
+        (task, "read", "member viewer", "outsider"),
         (unstaged, "read", "", "member"),
-        (task, "write_granted", "moderator", "member"),
-        (task, "share_granted", "moderator", "member"),
-        (task, "comment_granted", "member", "viewer"),
-        (task, "delete_granted", "moderator", "member"),
-        (task, "read_as_subject", "member", "outsider"),
-        (task, "write_as_subject", "moderator", "member"),
-        # a trashed queue task stays with its removal authority
-        (trashed, "read", "moderator admin", "member viewer"),
+        (task, "write", "moderator", "member"),
+        (task, "manage", "admin", "moderator member"),
+        (task, "share", "admin", "moderator member"),
+        (task, "comment", "member", "viewer"),
+        (task, "delete", "admin", "moderator member"),
+        # Trash changes listing, never the point permission ladder.
+        (trashed, "read", "moderator admin member viewer", "outsider"),
         (trashed, "write", "moderator", "member"),
     )
     assert_decisions(
         checks=cells,
-        accessible=((seats["member"], "read", Task, (task,)),),
+        accessible=((seats["member"], "read", Task, (task, trashed)),),
     )
+
+    assert list(Task.objects.with_actor(seats["member"]).values_list("pk", flat=True)) == [task.pk]

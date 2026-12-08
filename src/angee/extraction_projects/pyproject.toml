@@ -1,0 +1,10 @@
+build-system = { requires = ["hatch-angee>=1.1,<2"], build-backend = "hatch_angee" }
+
+[project]
+name = "angee-extraction-projects"
+version = "3.0.0"
+description = "Extraction permission roots for projects"
+dependencies = ["angee-extraction>=3,<4", "angee-projects>=3,<4"]
+dynamic = ["entry-points"]
+
+[tool.angee]

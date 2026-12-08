@@ -35,7 +35,7 @@ export interface MessageReaderProps {
   renderPartActions?: (part: MessagePart) => React.ReactNode;
   /** The host's commands, after the star in the header. */
   actions?: React.ReactNode;
-  /** Open the quoted parent in the host's conversation context. */
+  /** Open the quoted message in the host's conversation context. */
   onOpenReply?: (message: MessageReplyData) => void;
   /** The host's content after the body. */
   children?: React.ReactNode;
@@ -92,9 +92,9 @@ export function MessageReader({
           {isStatusUpdate(message) ? <p className="text-12 text-fg-muted">{channelLabel(message)}</p> : null}
         </MessageEnvelope>
         <ErrorBanner description={starError ?? null} />
-        {message.parent ? <MessageReplyQuote message={message.parent}
-          href={onOpenReply ? undefined : recordHref("messaging.Message", message.parent.id)}
-          onOpen={onOpenReply ? () => onOpenReply(message.parent!) : undefined} /> : null}
+        {message.reply_to ? <MessageReplyQuote message={message.reply_to}
+          href={onOpenReply ? undefined : recordHref("messaging.Message", message.reply_to.id)}
+          onOpen={onOpenReply ? () => onOpenReply(message.reply_to!) : undefined} /> : null}
         <MessagePartsView
           parts={message.parts}
           activePartId={activePartId ?? previewPartId}

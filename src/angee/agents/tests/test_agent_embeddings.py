@@ -49,7 +49,7 @@ def embedding(monkeypatch, settings, db):
         config={"provider_model": "native-embedding"},
         capabilities={"other": True},
     )
-    with system_context(reason="test.embedding.persist"):
+    with system_context(reason="fixtures.load"):
         model.save()
     return SimpleNamespace(model=model, native=native, request=request, events=events)
 
@@ -76,6 +76,31 @@ def test_embed_rechecks_the_exact_role_after_selection(embedding, settings):
     with pytest.raises(PermissionDenied, match="retrieval.*not approved"):
         model.embed(["query"], input_type="query", role="retrieval")
     assert embedding.request.await_count == 1
+
+
+def test_deployment_reuse_identity_includes_embedding_preparation_without_changing_approval(
+    embedding, monkeypatch, settings,
+):
+    model = embedding.model
+    approval = model.deployment_identity()
+    assert model.deployment_identity(include_embedding_input=True) == approval
+    settings.ANGEE_INFERENCE_APPROVED_DEPLOYMENTS = {"retrieval": [approval]}
+
+    prefixes = {"document": "search_document: ", "query": "search_query: "}
+
+    def embedding_task_prefixes(self, handle):
+        assert handle == "native-embedding"
+        return prefixes
+
+    monkeypatch.setattr(ManualInferenceBackend, "embedding_task_prefixes", embedding_task_prefixes)
+    assert model.deployment_identity() == approval
+    model.require_approved("retrieval")
+    assert model.deployment_identity(include_embedding_input=True) == {
+        **approval, "embedding_task_prefixes": prefixes,
+    }
+
+    model.model_use = InferenceModelUse.CHAT
+    assert model.deployment_identity(include_embedding_input=True) == approval
 
 
 def test_embed_rechecks_deployment_identity(embedding, settings):
@@ -183,7 +208,7 @@ def test_max_input_tokens_preserves_unknown_budget(embedding, monkeypatch):
 def test_embed_persists_first_use_dimensions_without_losing_live_capabilities(embedding):
     model = embedding.model
     model.provider = make_integration("embedding", model=InferenceProvider, backend_class="manual")
-    with system_context(reason="test.embedding.seed"):
+    with system_context(reason="fixtures.load"):
         model.save()
         InferenceModel.objects.filter(pk=model.pk).update(capabilities={"newer": "metadata"})
     assert model.embed(["passage"], input_type="document", role="retrieval") == [[1.0] * 3]
@@ -195,7 +220,7 @@ def test_embed_persists_first_use_dimensions_without_losing_live_capabilities(em
 def test_embed_stale_first_use_refuses_a_different_recorded_dimension(embedding):
     model = embedding.model
     model.provider = make_integration("embedding-drift", model=InferenceProvider, backend_class="manual")
-    with system_context(reason="test.embedding.seed"):
+    with system_context(reason="fixtures.load"):
         model.save()
         InferenceModel.objects.filter(pk=model.pk).update(capabilities={"embedding_dimensions": 2})
     with pytest.raises(UnexpectedModelBehavior, match="recorded capabilities"):

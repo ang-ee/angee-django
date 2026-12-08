@@ -19,7 +19,6 @@ import yaml
 from django.apps import apps
 from django.core.exceptions import ValidationError
 from rebac import actor_context, system_context
-from rebac.roles import grant as grant_role
 
 from angee.base.testing.packages import make_addon
 from angee.iam.testing import create_platform_admin, create_user
@@ -692,8 +691,6 @@ def test_a_row_loaded_for_a_named_actor_is_saved_as_that_actor(
     """Managing forms is not posting on the channel: ``load_xref``'s actor is the one the target asks."""
 
     manager = create_user("webforms-only-manager")
-    with system_context(reason="webforms resources tests setup"):
-        grant_role(actor=manager, role="webforms/role:webforms_admin")
     declaring.load_channels()
     declaring.declare()
     addon = declaring.addon
@@ -704,7 +701,7 @@ def test_a_row_loaded_for_a_named_actor_is_saved_as_that_actor(
         monkeypatch.setitem(apps.app_configs, addon.label, addon)
         apps.clear_cache()
 
-        with pytest.raises(ResourceLoadError, match="may not point a form at 'message'"):
+        with pytest.raises(ResourceLoadError, match="Denied:"):
             Resource.objects.load_xref(handle, model=Form, actor=manager)
         nothing_made(declaring)
 

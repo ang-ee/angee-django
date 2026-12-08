@@ -77,6 +77,29 @@
   "mtl_template_example_welcome_en_shipped": []
  },
  "delete": {
+  "mtl_block_button_en_shipped": {
+   "preview": {
+    "blocked": [],
+    "deleted": [
+     {
+      "count": 1,
+      "label": "message templates"
+     }
+    ],
+    "has_blockers": true,
+    "refusals": [
+     "Shipped message templates are written only by their loader."
+    ],
+    "root": {
+     "children": [],
+     "label": "message template",
+     "object_id": "mtl_block_button_en_shipped",
+     "object_label": "Button"
+    },
+    "total_deleted_count": 1,
+    "updated": []
+   }
+  },
   "mtl_block_notice_en": {
    "preview": {
     "blocked": [],
@@ -297,6 +320,29 @@
     "total_deleted_count": 1,
     "updated": []
    }
+  },
+  "mtl_template_example_welcome_en_shipped": {
+   "preview": {
+    "blocked": [],
+    "deleted": [
+     {
+      "count": 1,
+      "label": "message templates"
+     }
+    ],
+    "has_blockers": true,
+    "refusals": [
+     "Shipped message templates are written only by their loader."
+    ],
+    "root": {
+     "children": [],
+     "label": "message template",
+     "object_id": "mtl_template_example_welcome_en_shipped",
+     "object_label": "Welcome"
+    },
+    "total_deleted_count": 1,
+    "updated": []
+   }
   }
  },
  "insert": [
@@ -348,7 +394,6 @@
       "overrides_default": false,
       "permissions": [
        "delete",
-       "preview",
        "write"
       ],
       "preheader": "",
@@ -3146,7 +3191,34 @@
       "values": []
      },
      "name": {
-      "filter": null,
+      "filter": {
+       "field": "name",
+       "operators": [
+        "exact",
+        "ne",
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "inList",
+        "notInList",
+        "isNull",
+        "contains",
+        "iContains",
+        "startsWith",
+        "iStartsWith",
+        "endsWith",
+        "iEndsWith",
+        "like",
+        "iLike",
+        "notLike",
+        "notILike",
+        "iRegex"
+       ],
+       "scalar": "String",
+       "valueMap": [],
+       "values": []
+      },
       "kind": "scalar",
       "nullable": false,
       "relation": null,
@@ -3348,7 +3420,10 @@
     "integrate.RecordLink"
    ],
    "recordRepresentation": "name",
-   "recordSearchFields": [],
+   "recordSearchFields": [
+    "name",
+    "key"
+   ],
    "requiredCreateFields": [
     "kind",
     "key",
@@ -3466,7 +3541,6 @@
       "overrides_default": true,
       "permissions": [
        "delete",
-       "preview",
        "write"
       ],
       "preheader": "Your account is ready to use.",
@@ -3659,7 +3733,8 @@
    "name": "Button",
    "overrides_default": false,
    "permissions": [
-    "preview"
+    "delete",
+    "write"
    ],
    "preheader": "",
    "redacted_fields": [],
@@ -3697,7 +3772,8 @@
    "name": "Footer",
    "overrides_default": false,
    "permissions": [
-    "preview"
+    "delete",
+    "write"
    ],
    "preheader": "",
    "redacted_fields": [],
@@ -3733,7 +3809,8 @@
    "name": "Header",
    "overrides_default": false,
    "permissions": [
-    "preview"
+    "delete",
+    "write"
    ],
    "preheader": "",
    "redacted_fields": [],
@@ -3766,7 +3843,6 @@
    "overrides_default": false,
    "permissions": [
     "delete",
-    "preview",
     "write"
    ],
    "preheader": "",
@@ -3804,7 +3880,6 @@
    "overrides_default": true,
    "permissions": [
     "delete",
-    "preview",
     "write"
    ],
    "preheader": "",
@@ -3843,7 +3918,8 @@
    "name": "Quote",
    "overrides_default": false,
    "permissions": [
-    "preview"
+    "delete",
+    "write"
    ],
    "preheader": "",
    "redacted_fields": [],
@@ -3882,7 +3958,6 @@
    "overrides_default": true,
    "permissions": [
     "delete",
-    "preview",
     "write"
    ],
    "preheader": "",
@@ -3923,7 +3998,8 @@
    "name": "Record card",
    "overrides_default": false,
    "permissions": [
-    "preview"
+    "delete",
+    "write"
    ],
    "preheader": "",
    "redacted_fields": [],
@@ -3963,7 +4039,8 @@
    "name": "Table",
    "overrides_default": false,
    "permissions": [
-    "preview"
+    "delete",
+    "write"
    ],
    "preheader": "",
    "redacted_fields": [],
@@ -4018,7 +4095,8 @@
    "name": "Base",
    "overrides_default": false,
    "permissions": [
-    "preview"
+    "delete",
+    "write"
    ],
    "preheader": "",
    "redacted_fields": [],
@@ -4055,7 +4133,6 @@
    "overrides_default": true,
    "permissions": [
     "delete",
-    "preview",
     "write"
    ],
    "preheader": "",
@@ -4088,7 +4165,8 @@
    "name": "Compact",
    "overrides_default": false,
    "permissions": [
-    "preview"
+    "delete",
+    "write"
    ],
    "preheader": "",
    "redacted_fields": [],
@@ -4121,7 +4199,6 @@
    "overrides_default": true,
    "permissions": [
     "delete",
-    "preview",
     "write"
    ],
    "preheader": "",
@@ -4154,7 +4231,8 @@
    "name": "Letter",
    "overrides_default": false,
    "permissions": [
-    "preview"
+    "delete",
+    "write"
    ],
    "preheader": "",
    "redacted_fields": [],
@@ -4187,7 +4265,6 @@
    "overrides_default": false,
    "permissions": [
     "delete",
-    "preview",
     "write"
    ],
    "preheader": "",
@@ -4221,7 +4298,6 @@
    "overrides_default": false,
    "permissions": [
     "delete",
-    "preview",
     "write"
    ],
    "preheader": "",
@@ -4255,7 +4331,6 @@
    "overrides_default": false,
    "permissions": [
     "delete",
-    "preview",
     "write"
    ],
    "preheader": "",
@@ -4289,7 +4364,6 @@
    "overrides_default": false,
    "permissions": [
     "delete",
-    "preview",
     "write"
    ],
    "preheader": "",
@@ -4322,7 +4396,8 @@
    "name": "Greeting",
    "overrides_default": false,
    "permissions": [
-    "preview"
+    "delete",
+    "write"
    ],
    "preheader": "",
    "redacted_fields": [],
@@ -4360,7 +4435,8 @@
    "name": "Greeting",
    "overrides_default": false,
    "permissions": [
-    "preview"
+    "delete",
+    "write"
    ],
    "preheader": "",
    "redacted_fields": [],
@@ -4399,7 +4475,6 @@
    "overrides_default": true,
    "permissions": [
     "delete",
-    "preview",
     "write"
    ],
    "preheader": "",
@@ -4432,7 +4507,8 @@
    "name": "Ignore notice",
    "overrides_default": false,
    "permissions": [
-    "preview"
+    "delete",
+    "write"
    ],
    "preheader": "",
    "redacted_fields": [],
@@ -4464,7 +4540,8 @@
    "name": "Ignore notice",
    "overrides_default": false,
    "permissions": [
-    "preview"
+    "delete",
+    "write"
    ],
    "preheader": "",
    "redacted_fields": [],
@@ -4497,7 +4574,6 @@
    "overrides_default": false,
    "permissions": [
     "delete",
-    "preview",
     "write"
    ],
    "preheader": "",
@@ -4531,7 +4607,6 @@
    "overrides_default": true,
    "permissions": [
     "delete",
-    "preview",
     "write"
    ],
    "preheader": "",
@@ -4564,7 +4639,8 @@
    "name": "Signature",
    "overrides_default": false,
    "permissions": [
-    "preview"
+    "delete",
+    "write"
    ],
    "preheader": "",
    "redacted_fields": [],
@@ -4596,7 +4672,8 @@
    "name": "Signature",
    "overrides_default": false,
    "permissions": [
-    "preview"
+    "delete",
+    "write"
    ],
    "preheader": "",
    "redacted_fields": [],
@@ -4629,7 +4706,6 @@
    "overrides_default": true,
    "permissions": [
     "delete",
-    "preview",
     "write"
    ],
    "preheader": "Due {{ invoice.due|date:\"DATE_FORMAT\" }}.",
@@ -4675,7 +4751,8 @@
    "name": "Invoice sent",
    "overrides_default": false,
    "permissions": [
-    "preview"
+    "delete",
+    "write"
    ],
    "preheader": "Due {{ invoice.due|date:\"DATE_FORMAT\" }}; pay by card or transfer.",
    "redacted_fields": [],
@@ -4724,7 +4801,6 @@
    "overrides_default": true,
    "permissions": [
     "delete",
-    "preview",
     "write"
    ],
    "preheader": "",
@@ -4767,7 +4843,8 @@
    "name": "Password reset",
    "overrides_default": false,
    "permissions": [
-    "preview"
+    "delete",
+    "write"
    ],
    "preheader": "The link works for one hour.",
    "redacted_fields": [],
@@ -4808,7 +4885,6 @@
    "overrides_default": false,
    "permissions": [
     "delete",
-    "preview",
     "write"
    ],
    "preheader": "Your booking is tomorrow.",
@@ -4851,7 +4927,6 @@
    "overrides_default": false,
    "permissions": [
     "delete",
-    "preview",
     "write"
    ],
    "preheader": "حسابك جاهز.",
@@ -4890,7 +4965,8 @@
    "name": "Welcome",
    "overrides_default": false,
    "permissions": [
-    "preview"
+    "delete",
+    "write"
    ],
    "preheader": "Your account is ready to use.",
    "redacted_fields": [],
@@ -5010,7 +5086,6 @@
     "overrides_default": true,
     "permissions": [
      "delete",
-     "preview",
      "write"
     ],
     "preheader": "",
@@ -5054,7 +5129,6 @@
     "overrides_default": true,
     "permissions": [
      "delete",
-     "preview",
      "write"
     ],
     "preheader": "",
@@ -5104,7 +5178,6 @@
     "overrides_default": true,
     "permissions": [
      "delete",
-     "preview",
      "write"
     ],
     "preheader": "",
@@ -5146,7 +5219,6 @@
     "overrides_default": true,
     "permissions": [
      "delete",
-     "preview",
      "write"
     ],
     "preheader": "",

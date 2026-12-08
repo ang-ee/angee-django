@@ -15,7 +15,7 @@ from typing import Any
 import pytest
 from django.apps import apps
 from django.core.exceptions import ValidationError
-from rebac import system_context
+from rebac import actor_context, system_context
 
 from angee.integrate.states import StreamKind
 from angee.integrate.testing.records import current_stream, make_integration
@@ -650,3 +650,104 @@ def test_linked_organization_replays_stale_claims_below_the_competing_holds(
         assert list(claims.values_list("confidence", flat=True)) == [Party.CLAIM_CONFIDENCE] * 2
         resolved = Handle._base_manager.filter(value__in=holder_points.values())
         assert list(resolved.values_list("party_id", flat=True)) == [first.pk, first.pk]
+
+
+@pytest.mark.parametrize(
+    ("kind", "description"), [("organization", "Service description: Repairs"), ("person", "")],
+)
+def test_linked_party_composes_only_supplied_notes_in_each_subtype(
+    source: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, kind: str, description: str,
+) -> None:
+    monkeypatch.setattr(ManualChannelBackend, "source_kind", SourceKind.IMPORT)
+    mapper = PartyFieldMapping()
+    config = PartyMappingConfig.model_validate({"default_kind": kind})
+    row = {
+        "title": "Imported contact",
+        "description": "Repairs",
+        "supplier": " Example supplier ",
+        "place": "North region, available by appointment",
+        "site": "example.test/services?region=north",
+        "hours": "Weekdays",
+        "preferences": "Email for booking",
+        "enabled": False,
+    }
+    field_map = {
+        "display_name": "title", "organization_description": "description", "company": "supplier",
+        "location": "place", "website": "site", "working_hours": "hours",
+        "work_preferences": "preferences", "active_provider": "enabled",
+    }
+    mapper.validate_field_map(field_map)
+    with system_context(reason="tests.linked_party_composed_notes"):
+        channel = make_integration("linked-party-notes", model=Channel)
+        stream = current_stream(channel, "contacts", kind=StreamKind.RECORD_REPLICA)
+        link = RecordLink.objects.observe(stream, "party")
+        cleaned = mapper.clean(row, field_map, config=config)
+        projected = mapper.project(cleaned, integration=channel, external_key="party", config=config)
+        target = mapper.apply_record(projected.values, link=link, owner=channel.owner, config=config)
+        target.refresh_from_db()
+        lines = [
+            "Location: North region, available by appointment",
+            "Website: example.test/services?region=north",
+            "Working hours: Weekdays",
+            "Work preferences: Email for booking",
+            "Active provider: No",
+        ]
+        if description:
+            lines[:0] = [description, "Company:  Example supplier "]
+            assert target.display_name == "Imported contact"
+            assert Organization._base_manager.get(pk=target.pk).legal_name == ""
+            assert not Relationship._base_manager.filter(party_id=target.pk).exists()
+        else:
+            employment = Relationship._base_manager.get(party_id=target.pk)
+            assert employment.other_name == " Example supplier "
+            assert employment.other_party_id is None
+        assert target.notes == "\n\n".join(lines)
+        assert not Address._base_manager.filter(party_id=target.pk).exists()
+        assert not Handle._base_manager.filter(party_id=target.pk).exists()
+
+
+@pytest.mark.parametrize("kind", ["person", "organization"])
+def test_contact_notes_retain_local_blank_and_distinguish_null_from_unbound(
+    source: SimpleNamespace, monkeypatch: pytest.MonkeyPatch, kind: str,
+) -> None:
+    monkeypatch.setattr(ManualChannelBackend, "source_kind", SourceKind.IMPORT)
+    mapper = PartyFieldMapping()
+    config = PartyMappingConfig.model_validate({"default_kind": kind})
+    with system_context(reason="tests.linked_party_contact_coverage"):
+        channel = make_integration("linked-party-coverage", model=Channel)
+        stream = current_stream(channel, "contacts", kind=StreamKind.RECORD_REPLICA)
+        link = RecordLink.objects.observe(stream, "party")
+        row = {"display_name": "Contact"}
+        unbound = mapper.project(row, integration=channel, external_key="party", config=config)
+        assert "notes" not in unbound.values
+        target = mapper.apply_record(unbound.values, link=link, owner=channel.owner, config=config)
+        contact = target.statements.current().filter(aspect="contact", link=link)
+        assert not contact.exists()
+
+        slot = "company" if kind == "organization" else "active_provider"
+        bound_null = mapper.project(
+            {**row, slot: None}, integration=channel, external_key="party", config=config
+        )
+        assert bound_null.values["notes"] == ""
+        mapper.apply_record(bound_null.values, link=link, owner=channel.owner, config=config)
+        assert contact.get().applied
+
+    with actor_context(channel.owner):
+        target.with_actor(channel.owner).confirm_statement(aspect="contact", values={"notes": "", "avatar": None})
+
+    with system_context(reason="tests.linked_party_contact_replay"):
+        supplied = {"company": "Example company"} if kind == "organization" else {"location": "Another region"}
+        later = mapper.project(
+            {**row, **supplied}, integration=channel, external_key="party", config=config
+        )
+        assert mapper.apply_record(later.values, link=link, owner=channel.owner, config=config).pk == target.pk
+        target.refresh_from_db()
+        assert target.notes == ""
+        source_notes = "Company: Example company" if kind == "organization" else "Location: Another region"
+        assert contact.get().notes == source_notes
+        assert not contact.get().applied
+
+        mapper.apply_record(unbound.values, link=link, owner=channel.owner, config=config)
+        assert contact.get().status == "withdrawn"
+        target.refresh_from_db()
+        assert target.notes == ""

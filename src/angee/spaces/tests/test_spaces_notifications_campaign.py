@@ -55,7 +55,7 @@ def test_only_the_confirmed_holder_sets_preferences_in_model_and_graphql(roster,
 def test_notification_preferences_validate_catalogue_and_preserve_row_on_error(roster):
     actor = roster.actors["member"]
     row = roster.rows["member"]
-    with system_context(reason="custom message subtype"):
+    with system_context(reason="fixtures.load"):
         MessageSubtype.objects.create(key="review_ready", name="Review ready")
     with actor_context(actor):
         for policy, keys in (
@@ -101,7 +101,7 @@ def test_graphql_generated_writes_do_not_accept_preference_columns(roster, space
 def test_audience_has_one_audited_read_at_two_sizes_and_keeps_external_parties(roster, django_assert_num_queries):
     expected = {roster.people[role].pk: (NotificationPolicy.INBOX, ()) for role in ("owner", "moderator", "member")}
     for size in (3, 20):
-        with system_context(reason="grow audience"):
+        with system_context(reason="fixtures.load"):
             while len(expected) < size:
                 party = Party.objects.create(display_name=f"External member {len(expected)}")
                 Membership.objects.create(
@@ -119,7 +119,7 @@ def test_audience_has_one_audited_read_at_two_sizes_and_keeps_external_parties(r
 
 
 def test_queue_inherits_parent_audience_and_roster_changes_never_create_followers(roster, django_assert_num_queries):
-    with system_context(reason="queue audience"):
+    with system_context(reason="fixtures.load"):
         queue = Queue.objects.create(name="Queue", provision_stages=False)
         row = Membership.objects.create(
             group=queue, party=roster.people["member"], role="member", is_confirmed=True,
@@ -130,7 +130,7 @@ def test_queue_inherits_parent_audience_and_roster_changes_never_create_follower
     with django_assert_num_queries(2):
         audience = [(member.party_id, member.notification_policy) for member in queue.thread_audience()]
     assert audience == [(row.party_id, NotificationPolicy.MUTED)]
-    with system_context(reason="remove audience member"):
+    with system_context(reason="fixtures.load"):
         row.delete()
     with django_assert_num_queries(2):
         assert list(queue.thread_audience()) == []

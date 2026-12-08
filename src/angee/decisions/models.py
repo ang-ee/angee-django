@@ -1,26 +1,34 @@
 """One question, its immutable proposal, and its final verdict."""
 
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from datetime import datetime
 from typing import Any, Self, cast
 
 from django.apps import apps
 from django.conf import settings
 from django.contrib.auth import get_user_model
-from django.core.exceptions import ObjectDoesNotExist, PermissionDenied, ValidationError
+from django.core import checks
+from django.core.exceptions import (
+    FieldDoesNotExist,
+    ImproperlyConfigured,
+    ObjectDoesNotExist,
+    PermissionDenied,
+    ValidationError,
+)
 from django.db import models, transaction
 from django.db.models import F
 from django.db.models.functions import Now
 from django.utils import timezone
 from django.utils.text import capfirst
 from pydantic import JsonValue, TypeAdapter
-from rebac import actor_context, current_actor, system_context, to_subject_ref
+from rebac import actor_context, current_actor, generic_target, system_context, to_subject_ref
 from rebac.actors import is_sudo
 
 from angee.base.models.append_only import AppendOnlyModel
 from angee.base.models.base import AngeeDataModel, AngeeModel
 from angee.base.models.derived import DerivedFrom
 from angee.base.models.locks import OptimisticLockMixin
+from angee.base.models.ownership import OwnerMixin
 from angee.base.permissions import actor_user_id, reader_queryset, require_rebac_queryset
 from angee.base.prefetch import ReaderBatch, ReaderMemo
 from angee.base.refs import RecordRef, record_view_refs
@@ -66,8 +74,10 @@ def _user(actor: Any, *, active: bool = True) -> Any:
     return user
 
 
-class Decision(OptimisticLockMixin, AppendOnlyModel, AngeeDataModel, concrete=True):
+class Decision(OwnerMixin, OptimisticLockMixin, AppendOnlyModel, AngeeDataModel, concrete=True):
     """An immutable question; answering records choices without applying them."""
+
+    rebac_grantable = {"viewer": "share", "commenter": "share", "editor": "share", "manager": "share"}
 
     sqid_prefix = "dcn_"
     kind = models.CharField(max_length=200)
@@ -75,6 +85,7 @@ class Decision(OptimisticLockMixin, AppendOnlyModel, AngeeDataModel, concrete=Tr
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="+",
     )
     assignees = models.ManyToManyField(settings.AUTH_USER_MODEL, related_name="+")
+    assigned_only = models.BooleanField(default=False, editable=False)
     proposal = models.JSONField()
     context = models.JSONField(default=dict)
     verdict = models.JSONField(null=True, blank=True)
@@ -97,6 +108,75 @@ class Decision(OptimisticLockMixin, AppendOnlyModel, AngeeDataModel, concrete=Tr
     _reader_concerns = ReaderBatch("concern_labels_for")
     _reader_contexts = ReaderBatch("contexts_for")
     _reader_requesters = ReaderBatch("requester_names_for")
+
+    @classmethod
+    def assignee_fields(cls) -> Mapping[str, tuple[str, ...]]:
+        """Additional user M2Ms and the distinct immutable question kinds each owns.
+
+        Contributors extend ``super().assignee_fields()``; kinds not claimed here
+        retain the framework's ``assignees`` relation and its ordinary grants.
+        """
+        return {}
+
+    @classmethod
+    def prepare_request(cls, request: DecisionRequest, *, actor: Any) -> dict[str, Any]:
+        """Validate contributor admission and return contributor-owned concrete create fields.
+
+        Runs inside admission's transaction, before its system scope. Refusal rolls
+        back the ask. Framework constructor values and assignment M2Ms are reserved.
+        """
+        return {}
+
+    @classmethod
+    def assignee_scopes(cls) -> dict[str, models.Q]:
+        """The disjoint kind scope of every assignment relation, including the default."""
+        seen: set[str] = set()
+        scopes: dict[str, models.Q] = {}
+        for name, kinds in cls.assignee_fields().items():
+            try:
+                field = cls._meta.get_field(name)
+            except FieldDoesNotExist as error:
+                raise ImproperlyConfigured(f"Unknown decision assignment field: {name!r}.") from error
+            if (
+                name == "assignees" or name in scopes
+                or not isinstance(kinds, tuple) or not kinds
+                or any(not isinstance(kind, str) or not kind.strip() for kind in kinds)
+                or len(set(kinds)) != len(kinds) or seen.intersection(kinds)
+                or not isinstance(field, models.ManyToManyField)
+                or field.related_model is not get_user_model()
+            ):
+                raise ImproperlyConfigured(
+                    "Decision assignment fields must name distinct nonempty kinds and user relations."
+                )
+            scopes[name] = models.Q(kind__in=kinds)
+            seen.update(kinds)
+        return {"assignees": ~models.Q(kind__in=sorted(seen)), **scopes}
+
+    @classmethod
+    def check(cls, **kwargs: Any) -> list[checks.CheckMessage]:
+        errors = super().check(**kwargs)
+        if not cls._meta.abstract:
+            try:
+                cls.assignee_scopes()
+            except ImproperlyConfigured as error:
+                errors.append(checks.Error(str(error), obj=cls, id="decisions.E004"))
+        return errors
+
+    @property
+    def assigned_people(self) -> Any:
+        """The retained assignment manager selected by this question's immutable kind."""
+        for name, kinds in self.assignee_fields().items():
+            if self.kind in kinds:
+                return getattr(self, name)
+        return self.assignees
+
+    @classmethod
+    def assignment_filter(cls, lookup: str, value: Any) -> models.Q:
+        """Apply a native user-relation lookup to each kind's assignment owner."""
+        condition = models.Q(pk__in=[])
+        for name, scope in cls.assignee_scopes().items():
+            condition |= scope & models.Q(**{name + lookup: value})
+        return condition
 
     @classmethod
     def requester_querysets(cls) -> tuple[models.QuerySet, ...]:
@@ -142,6 +222,45 @@ class Decision(OptimisticLockMixin, AppendOnlyModel, AngeeDataModel, concrete=Tr
     def is_open(self) -> bool:
         """No verdict means the question is still open."""
         return self.verdict is None
+
+    def asks_the_same(self, request: DecisionRequest) -> bool:
+        """Whether this question asks exactly what ``request`` would, of the same people.
+
+        The same kind, records, context and proposal.
+
+        An asker that starts again reads it to keep a question it would ask
+        unchanged, instead of withdrawing it and asking anew. When it is due and
+        when it reminds are left out: an asker computes them from the time it
+        asks. It reads structurally: who may read the question changes nothing
+        it asks.
+        """
+        request = DecisionRequest.model_validate(request)
+        if self.assigned_only != request.assigned_only:
+            return False
+        if self.assigned_only:
+            requester = actor_user_id(to_subject_ref(request.requester)) if request.requester is not None else None
+            if requester != self.requester_id:
+                return False
+        if (self.kind, self.proposal, self.context) != (
+            request.kind, request.proposal.model_dump(mode="json"), request.context.model_dump(mode="json"),
+        ):
+            return False
+        link = apps.get_model("decisions", "DecisionRecord")
+        asked = {
+            (lookups["content_type"].pk, str(lookups["object_id"]))
+            for lookups in (generic_target(record).lookups(link, "record") for record in request.records)
+        }
+        held = {(content_type, str(object_id)) for content_type, object_id in link._base_manager.filter(
+            decision_id=self.pk,
+        ).values_list("content_type_id", "object_id")}
+        people = {actor_user_id(to_subject_ref(person)) for person in request.assignees}
+        manager = self.assigned_people
+        through = manager.through
+        return asked == held and people == set(
+            through._base_manager.filter(**{manager.source_field_name: self.pk}).values_list(
+                manager.target_field_name, flat=True,
+            ),
+        )
 
     @property
     def is_overdue(self) -> bool:
@@ -384,7 +503,10 @@ class Decision(OptimisticLockMixin, AppendOnlyModel, AngeeDataModel, concrete=Tr
             return DecisionRequest(
                 kind=self.kind,
                 records=records,
-                assignees=tuple(self.assignees.order_by("pk")) if assignees is None else tuple(assignees),
+                assignees=tuple(self.assigned_people.all().system_context(
+                    reason="decisions.replacement_request",
+                ).order_by("pk")) if assignees is None else tuple(assignees),
+                assigned_only=self.assigned_only,
                 requester=self.requester,
                 proposal=DecisionProposal.model_validate(self.proposal),
                 context=DecisionContext.model_validate(self.context),
@@ -464,7 +586,7 @@ class Decision(OptimisticLockMixin, AppendOnlyModel, AngeeDataModel, concrete=Tr
         record, as asking requires of the question's context, and the stored
         ``answered_for`` and ``answer_evidence`` are rebuilt from the resolved records,
         so no caller-written label is kept. ``note`` is the answerer's own account,
-        stored as ``answer_note``. ``answered_by`` stays the actor, whose ``act``
+        stored as ``answer_note``. ``answered_by`` stays the actor, whose ``write``
         permission still decides.
         """
         answering = _user(actor)
@@ -487,11 +609,13 @@ class Decision(OptimisticLockMixin, AppendOnlyModel, AngeeDataModel, concrete=Tr
         with transaction.atomic():
             with system_context(reason="decisions.decide"):
                 row = rows.filter(pk=self.pk).lock_if_supported().get()
-                row.require_access("act", answering)
+                row.require_access("write", answering)
                 if revision is not None:
                     row.require_revision(revision)
                 if not row.is_open:
                     raise ValidationError({"revision": "The decision has changed; reload it."})
+                if row.assigned_only and not rows.put_to(answering).filter(pk=row.pk).exists():
+                    raise PermissionDenied("This question is not addressed to an active person who may answer it.")
                 answered_for, answer_evidence = row._resolved_answer_references(represented, cited, answering)
                 try:
                     validated = TypeAdapter(dict[str, dict[str, JsonValue]]).validate_python(
@@ -514,17 +638,7 @@ class Decision(OptimisticLockMixin, AppendOnlyModel, AngeeDataModel, concrete=Tr
                         for identity, actions in alternative.actions.items():
                             if identity not in validated:
                                 continue
-                            link = links.get(identity)
-                            reference = link.record if link is not None else None
-                            if reference is None:
-                                raise ValueError("The record for a chosen action is missing or inaccessible.")
-                            record = (
-                                require_rebac_queryset(actions.target_model(reference), actor=answering)
-                                .for_write()
-                                .get(pk=reference.pk)
-                            )
-                            assert isinstance(record, AngeeModel)
-                            record.require_access("write", answering)
+                            record = row.action_record(links.get(identity), actions, actor=answering)
                             with actor_context(answering):
                                 actions.resolve(record, context={"actor": answering}, values=validated[identity])
                 except (ValueError, ObjectDoesNotExist) as error:
@@ -592,19 +706,51 @@ class Decision(OptimisticLockMixin, AppendOnlyModel, AngeeDataModel, concrete=Tr
         return [reference.model_dump(mode="json") for reference in readable_evidence(known, reader)]
 
     def _participants(self, answering: Any) -> tuple[Any, ...]:
-        """The answerer, then this question's active requester and assignees; read in the verb's system context."""
-        named = {
-            pk for pk in (self.requester_id, *self.assignees.values_list("pk", flat=True))
-            if pk is not None and pk != answering.pk
-        }
+        """Read the answerer, active requester and currently eligible addressed participants."""
+        assignees: Iterable[Any]
+        if self.assigned_only:
+            people = type(self).system_queryset().filter(pk=self.pk).deciders()[self.pk]
+            assignees = (person.pk for person in people)
+        else:
+            assignees = self.assigned_people.all().system_context(
+                reason="decisions.answer_participants",
+            ).values_list("pk", flat=True)
+        named = {pk for pk in (self.requester_id, *assignees) if pk is not None and pk != answering.pk}
         return (answering, *get_user_model().system_queryset().filter(pk__in=named, is_active=True).order_by("pk"))
 
     def validate_verdict(self, chosen: tuple[Any, ...], *, actor: Any) -> None:
         """Allow composed policy to refuse an answer before its verdict is retained."""
 
+    def action_record(self, link: Any, actions: Any, *, actor: Any) -> AngeeModel:
+        """Return the record one chosen action changes, which ``actor`` must be able to write.
+
+        ``link`` is this decision's concern link for the action's record, as the
+        actor reads it, or ``None``. Raises ``ValueError`` when the record is
+        missing or hidden from the actor, its ``DoesNotExist`` when the actor
+        cannot select it for a write, and ``PermissionDenied`` when they may
+        not write it.
+        """
+
+        reference = link.record if link is not None else None
+        if reference is None:
+            raise ValueError("The record for a chosen action is missing or inaccessible.")
+        record = require_rebac_queryset(actions.target_model(reference), actor=actor).for_write().get(pk=reference.pk)
+        assert isinstance(record, AngeeModel)
+        record.require_access("write", actor)
+        return record
+
 
 class DecisionRecord(DerivedFrom, concrete=True):
     """A concern link: decision, canonical content type and object id, with no payload."""
+
+    system_written = ('create', 'update', 'delete')
+    system_write_reasons = (
+        "decisions.ask",
+        "decisions.decide",
+        "decisions.withdraw",
+        "decisions.supersede",
+        "merge",
+    )
 
     sqid_prefix = "dcr_"
     decision = models.ForeignKey("decisions.Decision", on_delete=models.CASCADE, related_name="records")

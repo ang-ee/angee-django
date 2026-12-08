@@ -55,8 +55,8 @@ from angee.base.models.implementations import ImplDefaultsMixin
 from angee.base.models.locks import ImmutableFieldsMixin
 from angee.base.models.merge import MergeableMixin
 from angee.base.models.merge_references import MergePolicy
+from angee.base.models.ownership import OwnerMixin
 from angee.base.models.refs import RecordRefMixin
-from angee.base.models.roles import role_anchor
 from angee.base.models.transitions import StateTransitions, save_state, transition
 from angee.base.models.trash import ArchiveMixin, ArchiveQuerySet
 from angee.base.permissions import instance_actor
@@ -199,7 +199,7 @@ class FormQuerySet[FormT: Form](ArchiveQuerySet[FormT], AngeeHistoryQuerySet[For
 FormManager = AngeeHistoryManager.from_queryset(FormQuerySet)
 
 
-class Form(ResourceLoadMixin, ImplDefaultsMixin, HistoryMixin, ArchiveMixin, AngeeDataModel, concrete=True):
+class Form(ResourceLoadMixin, ImplDefaultsMixin, HistoryMixin, ArchiveMixin, OwnerMixin, AngeeDataModel, concrete=True):
     """One public form: its name for staff, whether it takes submissions, and what a response becomes.
 
     An addon declares a form as one resource row (:class:`~angee.webforms.resources.FormResource`):
@@ -211,6 +211,7 @@ class Form(ResourceLoadMixin, ImplDefaultsMixin, HistoryMixin, ArchiveMixin, Ang
     is reported under ``target_config``.
     """
 
+    rebac_grantable = {"viewer": "share", "commenter": "share", "editor": "share", "manager": "share"}
     resource_class = FormResource
     impl_config_field = "target_config"
     sqid_prefix = "wbf_"
@@ -831,6 +832,18 @@ class ResponseManager(_ResponseManagerBase):
 class Response(AppendOnlyModel, AngeeDataModel, concrete=True):
     """One submission to a form, kept as received, and what became of it."""
 
+    system_written = ('create', 'update', 'delete')
+    system_write_reasons = (
+        "webforms.response.receive",
+        "webforms.response.redeliver",
+        "webforms.response.erase_for_record",
+        "webforms.response.purge_expired",
+        "webforms.response.deliver",
+        "webforms.response.dismiss",
+        "webforms.response.erase",
+        "webforms.tasks.deliver_response",
+    )
+
     sqid_prefix = "wbr_"
 
     form = models.ForeignKey("webforms.Form", on_delete=models.PROTECT, related_name="responses")
@@ -996,7 +1009,8 @@ class Response(AppendOnlyModel, AngeeDataModel, concrete=True):
         """Give up delivering a response that could not be; return whether this call did."""
 
         self.require_access("write")
-        return bool(self._stored().undelivered().owner_update(delivery=Delivery.DISMISSED, retry_at=None))
+        with system_context(reason="webforms.response.dismiss"):
+            return bool(self._stored().undelivered().owner_update(delivery=Delivery.DISMISSED, retry_at=None))
 
     def erase(self) -> bool:
         """Blank the answers its version marks as personal; return whether this call did.
@@ -1007,7 +1021,8 @@ class Response(AppendOnlyModel, AngeeDataModel, concrete=True):
         """
 
         self.require_access("write")
-        return self._erase()
+        with system_context(reason="webforms.response.erase"):
+            return self._erase()
 
     def _erase(self) -> bool:
         """Blank the personal answers once; the write behind :meth:`erase` and the manager's system erasure."""
@@ -1042,6 +1057,15 @@ class ResponseRecord(RecordRefMixin, AngeeDataModel, concrete=True):
     merges read it.
     """
 
+    system_written = ('create', 'update', 'delete')
+    system_write_reasons = (
+        "webforms.response.receive",
+        "webforms.response.deliver",
+        "webforms.response.erase_for_record",
+        "webforms.response_record.target_delete",
+        "merge",
+    )
+
     merge_policy = MergePolicy.KEEP
     sqid_prefix = "wbl_"
 
@@ -1069,5 +1093,3 @@ class ResponseRecord(RecordRefMixin, AngeeDataModel, concrete=True):
             links.delete()
 
 
-WebformsRole = role_anchor("webforms/role", name="WebformsRole")
-"""Role anchor for ``webforms/role``: the ``webforms_admin`` role manages forms and reads their responses."""

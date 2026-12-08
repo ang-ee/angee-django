@@ -1,5 +1,15 @@
 # Intake
 
+Every requester creation path—channel capture, `provide_requester_account`, and
+`apply_access_answer`—creates a guest unless the requester's email domain is in
+the source channel's explicitly configured `intake_member_domains`, in which
+case it creates a member. The list defaults to empty, accepts concrete domains
+only, and requires platform administration as well as the channel's existing
+configuration admission. Classification uses the claimed, unverified email;
+it neither verifies that address nor grants a credential or membership. It does
+not change which addresses may create an account (`intake_requester_domains`)
+and never reclassifies an existing account.
+
 A request's position is its Task's stage; after promotion it follows the project's milestones through `MilestoneWork.active_stage`. Do not derive a status.
 
 - [`Need.objects.file_task`](models.py) owns atomic task filing and fingerprints the full request, including its party; queue, party and task permissions stay with their owners.

@@ -182,7 +182,7 @@ export function SessionRail({
  * @kind token
  */
 export const sessionRailItemVariants = tv({
-  base: "flex h-8 w-full items-center gap-2 rounded-6 px-2 text-left text-13 text-fg-2 no-underline outline-none transition-colors hover:bg-inset hover:text-fg focus-visible:focus-ring",
+  base: "flex min-h-8 w-full items-center gap-2 rounded-6 px-2 py-1 text-left text-13 text-fg-2 no-underline outline-none transition-colors hover:bg-inset hover:text-fg focus-visible:focus-ring",
   variants: {
     active: {
       true: "selected font-medium hover:selected",
@@ -230,10 +230,13 @@ export function SessionRailItem({
       children: (
         <>
           {status}
-          <span className="min-w-0 flex-1 truncate">{children}</span>
-          {handle ? (
-            <span className={cn(textRoleVariants({ role: "caption", truncate: true }), "shrink-0")}>{handle}</span>
-          ) : null}
+          {/* Name on the first line, the handle (e.g. the model) as a caption below it. */}
+          <span className="flex min-w-0 flex-1 flex-col">
+            <span className="truncate">{children}</span>
+            {handle ? (
+              <span className={textRoleVariants({ role: "caption", truncate: true })} title={typeof handle === "string" ? handle : undefined}>{handle}</span>
+            ) : null}
+          </span>
         </>
       ),
     },
@@ -249,25 +252,32 @@ export type ChatBubbleRole = "user" | "assistant" | "system";
 
 export interface ChatBubbleProps extends Omit<HTMLAttributes<HTMLDivElement>, "role"> {
   role: ChatBubbleRole;
+  /** `conversation`: a reading-column transcript — the user's message in a soft bubble,
+   *  the assistant's as plain full-width text. Default: both as bubbles. */
+  layout?: "bubbles" | "conversation";
 }
 
 /** A role-aligned message bubble: user trails right on brand fill, assistant/system lead
  *  left on a bordered sheet.
  * @kind fragment
  */
-export function ChatBubble({ role, className, children, ...props }: ChatBubbleProps): ReactElement {
+export function ChatBubble({ role, layout = "bubbles", className, children, ...props }: ChatBubbleProps): ReactElement {
+  const conversation = layout === "conversation" && role !== "system";
   return (
     <div
       className={cn("flex", role === "user" ? "justify-end" : "justify-start", className)}
       {...props}
     >
       <div
-        className={cn(
-          "max-w-[88%] rounded-6 px-3 py-2 text-13 leading-relaxed shadow-xs",
-          role === "user"
-            ? "bg-brand text-on-brand"
-            : "border border-border-subtle bg-sheet-2 text-fg",
-        )}
+        className={conversation
+          ? cn("min-w-0 text-13 leading-relaxed text-fg",
+            role === "user" ? "max-w-[88%] rounded-12 border border-border-subtle bg-sheet-2 px-4 py-2.5" : "w-full")
+          : cn(
+            "max-w-[88%] rounded-6 px-3 py-2 text-13 leading-relaxed shadow-xs",
+            role === "user"
+              ? "bg-brand text-on-brand"
+              : "border border-border-subtle bg-sheet-2 text-fg",
+          )}
       >
         {children}
       </div>
@@ -376,10 +386,12 @@ export interface ToolFallbackProps {
   input?: unknown;
   result?: unknown;
   isError?: boolean;
+  /** `quiet`: one muted line whose details stay collapsed until asked for (a reading transcript). */
+  density?: "card" | "quiet";
 }
 
-/** A collapsible tool-call card: the tool name + status, with its input and result in
- *  scrollable mono blocks. Open while running, collapsed once it has a result.
+/** A tool-call card with its name and status. Calls with input or output disclose
+ *  scrollable details, open until a result arrives.
  * @kind fragment
  */
 export function ToolFallback({
@@ -388,20 +400,19 @@ export function ToolFallback({
   input,
   result,
   isError = false,
+  density = "card",
 }: ToolFallbackProps): ReactElement {
   const t = useUiT();
   const hasResult = result !== undefined && result !== null;
   const hasInput = input !== undefined && input !== null;
   const label = status ?? (!hasResult ? t("chat.tool.status.running") : isError ? t("chat.tool.status.error") : t("chat.tool.status.complete"));
+  const quiet = density === "quiet";
+  const frame = quiet ? "mb-1 text-2xs text-fg-muted" : "mb-2 rounded-6 border border-border-subtle bg-inset px-2 py-1 text-2xs";
+  const heading = <>{toolName}<span className={cn("ml-1", !quiet && "text-fg-muted")}>({label})</span></>;
+  if (!hasInput && !hasResult) return <div className={cn(frame, !quiet && "font-medium")}>{heading}</div>;
   return (
-    <details
-      className="mb-2 rounded-6 border border-border-subtle bg-inset px-2 py-1 text-2xs"
-      open={!hasResult}
-    >
-      <summary className="cursor-pointer font-medium">
-        {toolName}
-        <span className="ml-1 text-fg-muted">({label})</span>
-      </summary>
+    <details className={frame} open={quiet ? undefined : !hasResult}>
+      <summary className={quiet ? "cursor-pointer rounded-4 outline-none hover:text-fg focus-visible:focus-ring" : "cursor-pointer font-medium"}>{heading}</summary>
       {hasInput ? (
         <CodeBlock wrap tone="muted" className="mt-1 max-h-32 overflow-auto">
           {`${t("chat.tool.input")}: ${toolText(input)}`}

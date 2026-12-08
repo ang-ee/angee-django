@@ -8,7 +8,7 @@ from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.db import connection, transaction
-from rebac import actor_context
+from rebac import actor_context, system_context
 
 from angee.agents import provisioning
 from angee.agents.models import SessionStatus, TurnStatus
@@ -63,35 +63,81 @@ def test_post_blocked_behind_settlement_sends_exactly_one_wakeup(
     assert [name for name, _options in capture_tasks] == ["agents.run_session"]
 
 
-def test_claim_prevents_a_user_delete_that_collected_a_pending_turn(session: AgentSession) -> None:
-    """User deletion rechecks active work after waiting for the claimant's session lock."""
+@pytest.mark.parametrize("winner", ["settings", "pending", "running"])
+def test_settings_serialize_with_post_and_claim_on_the_session_row(session: AgentSession, winner: str) -> None:
+    actor = session.user
+    agent = session.agent
+    with system_context(reason="test concurrent session configuration"):
+        server = apps.get_model("agents", "MCPServer").objects.create(
+            name="Race tool server", url="https://test.invalid/mcp",
+        )
+        tool = apps.get_model("agents", "MCPTool").objects.create(server=server, name="race_tool")
+        agent.mcp_servers.add(server)
+        agent.mcp_tools.add(tool)
 
-    queued = session.post("Claim while user deletion waits")
-    agent_owner_id = session.agent.owner_id
-    session_user = get_user_model().objects.create_user(username="claim-delete-session-user")
-    admin = create_platform_admin("claim-delete-admin")
-    with actor_context(admin):
-        session.user = session_user
-        session.save(update_fields=["user"])
+    def configure() -> None:
+        session.set_tool_enabled(str(tool.sqid), False, actor=actor)
 
-    def delete_session_user() -> Any:
-        with actor_context(admin):
-            return get_user_model().objects.get(pk=session_user.pk).delete()
+    def post() -> Any:
+        return session.post("Turn competing with configuration", actor=actor)
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         with transaction.atomic():
             AgentSession.system_queryset(lock=("self",)).get(pk=session.pk)
-            contender, pid = submit(pool, delete_session_user)
+            if winner == "settings":
+                configure()
+                contender, pid = submit(pool, post)
+            else:
+                post()
+                if winner == "running":
+                    assert session.claim_turn() is not None
+                contender, pid = submit(pool, configure)
             wait_for_lock(pid, contender)
-            claimed = session.claim_turn()
+        if winner == "settings":
+            assert contender.result(timeout=10).status == TurnStatus.PENDING
+        else:
+            with pytest.raises(ValidationError, match="open turns"):
+                contender.result(timeout=10)
+    assert session.disabled_tool_ids().filter(pk=tool.pk).exists() is (winner == "settings")
+
+
+def test_creator_delete_waits_for_claim_and_preserves_the_running_turn(session: AgentSession) -> None:
+    """Creator deletion waits for the claim and clears attribution on retained work."""
+
+    agent = session.agent
+    creator = get_user_model().objects.create_user(username="claim-delete-session-user")
+    creator_id = creator.pk
+    admin = create_platform_admin("claim-delete-admin")
+    agent.grant_record_access("commenter", creator)
+    with actor_context(creator):
+        callable_agent = Agent.objects.with_action("comment").get(pk=agent.pk)
+        assert not callable_agent.has_access("write")
+        conversation = AgentSession.objects.start(callable_agent, user=creator, context={})
+        queued = conversation.post("Claim while creator deletion waits")
+    assert conversation.user_id == conversation.created_by_id == queued.created_by_id == creator_id
+
+    def delete_creator() -> Any:
+        with actor_context(admin):
+            return get_user_model().objects.get(pk=creator_id).delete()
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with transaction.atomic():
+            AgentSession.system_queryset(lock=("self",)).get(pk=conversation.pk)
+            contender, pid = submit(pool, delete_creator)
+            wait_for_lock(pid, contender)
+            claimed = conversation.claim_turn()
             assert claimed is not None and claimed.pk == queued.pk
-        with pytest.raises(ValidationError, match="An agent turn is still running or awaiting approval; stop it first"):
-            contender.result(timeout=10)
-    queued.refresh_from_db()
-    session.refresh_from_db()
-    assert queued.status == TurnStatus.RUNNING
-    assert session.status == SessionStatus.RUNNING
-    assert get_user_model().system_queryset().filter(pk__in=[agent_owner_id, session_user.pk]).count() == 2
+        contender.result(timeout=10)
+
+    assert not get_user_model().system_queryset().filter(pk=creator_id).exists()
+    assert get_user_model().system_queryset().filter(pk=agent.owner_id).exists()
+    with actor_context(agent.principal_subject()):
+        retained = AgentSession.objects.get(pk=conversation.pk)
+        running = retained.turns.get(pk=queued.pk)
+        assert retained.status == SessionStatus.RUNNING
+        assert retained.user_id is retained.created_by_id is None
+        assert running.status == TurnStatus.RUNNING
+        assert running.created_by_id is None
 
 
 @pytest.mark.parametrize("winner", ["start", "deprovision"])

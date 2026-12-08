@@ -7,6 +7,7 @@ from typing import Any
 from django.db import models
 from rebac.managers import RebacManager
 
+from angee.base.models.trash import TrashQuerySet
 from angee.base.querysets import AngeeQuerySet, AngeeUnscopedQuerySet, MergeableUnscopedQuerySet
 
 _AngeeManagerBase = RebacManager.from_queryset(AngeeQuerySet)
@@ -17,6 +18,18 @@ class AngeeManager[T: models.Model](_AngeeManagerBase[T]):
 
     model: type[T]
     _hints: dict[str, models.Model]
+
+    def get_queryset(self) -> Any:
+        rows = super().get_queryset()
+        return rows.untrashed() if isinstance(rows, TrashQuerySet) else rows
+
+    def including_trashed(self) -> Any:
+        """Explicit trash/restore selection, retaining the native actor scope."""
+
+        return super().get_queryset()
+
+    def trashed(self) -> Any:
+        return self.including_trashed().trashed()
 
     def admit_view_as(self, actor: Any, public_id: str) -> T | None:
         """Refuse a preview identity unless its manager declares an admission policy."""

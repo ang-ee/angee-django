@@ -6,7 +6,13 @@ from typing import TYPE_CHECKING, Any, Self, TypedDict
 
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
-from rebac import PermissionDenied, SubjectRef, check_new, current_actor, permission_expression, to_subject_ref
+from rebac import (
+    PermissionDenied,
+    SubjectRef,
+    current_actor,
+    permission_expression,
+    system_context,
+)
 from rebac.actors import is_sudo
 from rebac.errors import MissingActorError
 from rebac.resources import model_resource_type
@@ -14,6 +20,7 @@ from rebac.resources import model_resource_type
 from angee.base.fields.state import enum_member_for
 from angee.base.managers import AngeeManager
 from angee.base.models.hierarchy import HierarchyQuerySet
+from angee.base.permissions import candidate_relationships
 from angee.base.querysets import AngeeQuerySet
 from angee.messaging.managers import ThreadManager, ThreadQuerySet
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager
@@ -75,15 +82,8 @@ class MembershipManager[MembershipT: Membership](_MembershipManagerBase[Membersh
         resource_type = model_resource_type(self.model)
         if actor is None:
             raise MissingActorError(f"Creating {resource_type or self.model._meta.label_lower} requires an actor.")
-        relationships = {"group": (to_subject_ref(group),)}
-        if role in (self.model.MembershipRole.MEMBER, self.model.MembershipRole.VIEWER):
-            relationships[f"{role.value}_of"] = (to_subject_ref(group),)
-        if resource_type is None or not check_new(
-            subject=actor,
-            action="create",
-            resource_type=resource_type,
-            relationships=relationships,
-        ).allowed:
+        candidate = candidate_relationships(self.model(group=group, role=role), "create")
+        if candidate is None or not candidate.allows(actor, "create"):
             raise PermissionDenied(f"Denied: {actor} cannot create {resource_type or self.model._meta.label_lower}")
         return actor
 
@@ -129,8 +129,8 @@ class MembershipManager[MembershipT: Membership](_MembershipManagerBase[Membersh
             memberships = self.get_queryset().lock_if_supported().filter(group=group, party=party)
             membership = memberships.first()
             if membership is not None:
-                if provisioned_by is None and not membership.has_access("write"):
-                    raise PermissionDenied("write access to this membership is required")
+                if provisioned_by is None and not membership.has_access("write__is_confirmed"):
+                    raise PermissionDenied("Confirmation access to this membership is required")
                 confirmed = {"confidence": 1.0, "is_confirmed": True, "is_dismissed": False}
                 if (
                     provisioned_by is not None
@@ -141,11 +141,15 @@ class MembershipManager[MembershipT: Membership](_MembershipManagerBase[Membersh
                     return membership
                 update_fields = [*confirmed, "updated_at"]
                 if membership.role != role_member:
+                    if provisioned_by is None:
+                        membership.require_access("write__role")
                     membership.role = role_member
                     update_fields.append("role")
                 for name, value in confirmed.items():
                     setattr(membership, name, value)
-                membership.save(update_fields=update_fields)
+                with system_context(reason="spaces.membership.confirm"):
+                    membership.sudo(reason="spaces.membership.confirm").save(update_fields=update_fields)
+                    membership.unsudo()
                 return membership
 
             actor = self.check_role_create(group=group, role=role_member) if provisioned_by is None else None
@@ -161,9 +165,8 @@ class MembershipManager[MembershipT: Membership](_MembershipManagerBase[Membersh
                 membership.created_by_id = provisioned_by.pk
                 membership.updated_by_id = provisioned_by.pk
             membership.full_clean(validate_unique=False, validate_constraints=False)
-            if actor is not None:
-                membership.sudo(reason="spaces.membership.add_confirmed")
-            membership.save()
+            membership.sudo(reason="spaces.membership.add_confirmed").save()
+            membership.unsudo()
             if actor is not None:
                 membership.with_actor(actor)
             return membership

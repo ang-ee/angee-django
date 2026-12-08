@@ -18,7 +18,8 @@ from angee.base.managers import AngeeManager, AngeeUnscopedManager
 from angee.base.models.base import AngeeModel
 from angee.base.permissions import reader_queryset, relation_read_queryset, require_rebac_queryset
 from angee.base.querysets import AngeeQuerySet, AngeeUnscopedQuerySet, row_lock_paths, row_lock_queryset
-from tests.conftest import Drive, File, Integration
+from angee.integrate.testing.integration import Integration
+from tests.conftest import Drive, File
 from tests.mtidemo.models import MtiChild
 from tests.tables import model_tables
 
@@ -176,15 +177,17 @@ def test_system_querysets_ignore_the_user_sudo_toggle(system_query_tables: None)
 
 
 @pytest.mark.django_db(transaction=True)
-def test_system_querysets_preserve_domain_queryset_and_manager_policy(system_query_tables: None) -> None:
-    """Elevation bypasses REBAC without discarding the model's collection owner."""
+def test_system_querysets_preserve_write_guards_without_listing_filters(system_query_tables: None) -> None:
+    """Structural reads include retained rows while keeping the declared queryset guards."""
 
     selected = GuardedSystemQueryThing._base_manager.create(name="selected", selected=True)
-    GuardedSystemQueryThing._base_manager.create(name="excluded", selected=False)
+    excluded = GuardedSystemQueryThing._base_manager.create(name="excluded", selected=False)
 
     owned = GuardedSystemQueryThing.system_queryset()
     assert isinstance(owned, GuardedSystemQuerySet)
-    assert list(owned) == [selected]
+    assert list(owned) == [selected, excluded]
+    with system_context(reason="tests.default_listing"):
+        assert list(GuardedSystemQueryThing.objects.all()) == [selected]
     with pytest.raises(TypeError, match="name is guarded"):
         owned.update(name="bypassed")
 
@@ -204,7 +207,7 @@ def test_unscoped_locks_keep_native_base_manager_visibility(system_query_tables:
         assert manager.db_manager("default").locked_get(pk=excluded.pk) == excluded
 
     assert isinstance(GuardedSystemQueryThing._base_manager.all(), TrackedQuerySet)
-    assert list(GuardedSystemQueryThing.system_queryset()) == [selected]
+    assert list(GuardedSystemQueryThing.system_queryset()) == [selected, excluded]
 
 
 @pytest.mark.django_db(transaction=True)

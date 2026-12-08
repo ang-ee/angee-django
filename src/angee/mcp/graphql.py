@@ -23,8 +23,10 @@ Boundary conventions (the agent surface differs from the GraphQL wire):
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass, field
+from functools import partial
 from types import SimpleNamespace
 from typing import Any
 
@@ -32,34 +34,44 @@ from asgiref.sync import sync_to_async
 from django.contrib.auth import get_user_model
 from django.contrib.auth.backends import ModelBackend
 from django.contrib.auth.models import AnonymousUser
-from django.core.exceptions import ImproperlyConfigured
-from django.db import close_old_connections, transaction
+from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured
+from django.db import close_old_connections, models, transaction
 from django.http import HttpRequest
 from fastmcp.exceptions import ToolError
 from fastmcp.tools import Tool, ToolResult
 from graphql import (
     GraphQLEnumType,
+    GraphQLID,
     GraphQLInputObjectType,
     GraphQLList,
     GraphQLNonNull,
     GraphQLScalarType,
+    GraphQLString,
     OperationType,
     Undefined,
     assert_input_object_type,
     ast_from_value,
     get_named_type,
+    get_nullable_type,
     get_operation_ast,
     parse,
     print_ast,
 )
 from pydantic import BaseModel
 from rebac import current_actor, system_context
-from strawberry.types import get_object_definition
+from strawberry import Schema
+from strawberry.schema.schema_converter import GraphQLCoreConverter
+from strawberry.types import ExecutionResult, get_object_definition
+from strawberry.types.base import StrawberryObjectDefinition
 from strawberry.utils.str_converters import to_camel_case, to_snake_case
+from strawberry_django.fields.field import StrawberryDjangoField
 
-from angee.base.permissions import actor_user_id
+from angee.base.permissions import actor_user_id, declared_rebac_definition
+from angee.graphql.access import assert_no_gated_read_fields
 from angee.graphql.actions import ActionResult
+from angee.graphql.introspection import django_model
 from angee.graphql.schema import GraphQLSchemas
+from angee.mcp.protocol import PUBLIC_SOURCES_META
 from mcp.types import ToolAnnotations
 
 _SCALAR_JSON = {
@@ -69,6 +81,8 @@ _SCALAR_JSON = {
     "ID": "string",
     "String": "string",
     "DateTime": "string",
+    "Date": "string",
+    "Decimal": "string",
 }
 """GraphQL scalar name → JSON Schema ``type``. ``JSON`` maps to an unconstrained schema."""
 
@@ -98,21 +112,23 @@ async def execute_under_actor(schema: str, document: str, variables: dict[str, A
     its own scopes and pins every queryset to that actor. A synthetic Django request
     carries that same user through the shared GraphQL session and action gates.
 
-    Runs ``execute_sync`` in a thread: it matches the sync Django GraphQL view the browser
-    uses, and the crud delete resolver does sync ORM that isn't async-safe. ``sync_to_async``
-    (thread-sensitive) copies the ambient actor ContextVar into the sync thread.
+    Schema construction and execution run in the same synchronous thread. A cold schema
+    can import addons that use the ORM, and resolvers can use the ORM like the sync Django
+    GraphQL view. Thread-sensitive ``sync_to_async`` carries the ambient actor to that thread.
     """
 
-    built = GraphQLSchemas.from_discovery().build(schema)
-    result = await sync_to_async(_execute_sync)(built, document, variables)
+    build_schema = partial(GraphQLSchemas.from_discovery().build, schema)
+    result = await sync_to_async(_execute_sync)(build_schema, document, variables)
     return dict(result.data or {})
 
 
-def _execute_sync(built: Any, document: str, variables: dict[str, Any] | None) -> Any:
-    """Run the GraphQL operation synchronously, recycling stale DB connections.
+def _execute_sync(
+    build_schema: Callable[[], Schema], document: str, variables: dict[str, Any] | None,
+) -> ExecutionResult:
+    """Resolve the schema and run the operation synchronously, recycling stale DB connections.
 
     The MCP path has no HTTP request lifecycle, so the ``request_started``/``request_finished``
-    signals that close old connections never fire. Bracket the execution with
+    signals that close old connections never fire. Bracket schema construction and execution with
     ``close_old_connections()`` so the long-lived ``sync_to_async`` worker thread honours
     ``CONN_MAX_AGE``/``CONN_HEALTH_CHECKS`` like a request does — otherwise a DB restart or
     idle timeout surfaces as a stale-connection error on the next call instead of a
@@ -127,6 +143,7 @@ def _execute_sync(built: Any, document: str, variables: dict[str, Any] | None) -
 
     close_old_connections()
     try:
+        built = build_schema()
         operation = get_operation_ast(parse(document))
         # Read operations may call approved providers. Mutation owners retain
         # the existing atomic statement boundary and native write semantics.
@@ -204,8 +221,8 @@ class GraphQLTool:
     tool name. ``fields`` is the response projection in snake_case (``sqid`` selects the
     node's public id). Each entry is a scalar leaf or a ``(name, (child, ...))`` branch
     that projects a nested object/list one or two levels deep (see
-    :data:`ProjectionSpec`). The compiler derives the input schema and document
-    from introspection; the hints below name the input args the tool drives:
+    :data:`ProjectionSpec`). The compiler derives the document and tool schemas
+    from GraphQL and preserves projected field descriptions.
     ``flatten`` lifts an input object's fields to top-level args, ``id_arg`` exposes a
     scalar GraphQL id arg as ``sqid``, ``limit_arg`` maps a top-level int to
     ``pagination.limit`` for an offset-paginated list, ``args`` passes named root
@@ -216,8 +233,17 @@ class GraphQLTool:
     ``search_fields`` adds one optional text query mapped into a Hasura ``where``
     ``_or`` over the named string fields. List-returning queries must declare
     ``limit_arg``; the compiler applies :data:`DEFAULT_QUERY_LIMIT` and
-    :data:`MAX_QUERY_LIMIT`. ``tags`` carries registration-owned classification such as the
-    generated-resource-reader bundle marker.
+    :data:`MAX_QUERY_LIMIT`. ``open_world`` declares whether the operation can
+    communicate beyond the deployment; queries default closed-world. ``tags``
+    carries registration-owned classification such as the generated-resource-reader
+    bundle marker. ``result_metadata`` explicitly
+    names projected fields to include under each FastMCP result metadata key
+    for a single-object query. Tool authors choose what to publish to transports.
+    ``source_label`` publishes record references for a model-backed query's
+    returned rows. It names a projected, directly backed Django text field
+    readable by every record reader and requires projected ``sqid``. The model
+    comes from the schema's Django type. References travel in result metadata
+    alongside the regular structured content.
     """
 
     operation: str
@@ -231,7 +257,10 @@ class GraphQLTool:
     args: tuple[str, ...] = ()
     fixed: dict[str, Any] = field(default_factory=dict)
     search_fields: tuple[str, ...] = ()
+    open_world: bool = False
     tags: frozenset[str] = frozenset()
+    result_metadata: dict[str, tuple[str, ...]] = field(default_factory=dict)
+    source_label: str | None = None
 
 
 def register_graphql_tools(server: Any, specs: list[GraphQLTool]) -> None:
@@ -267,16 +296,22 @@ class _Projection(BaseModel):
         return f"{self.wire} {{ {inner} }}"
 
     def json_schema(self, node: Any) -> dict[str, Any]:
-        """Build this node's JSON output schema, descending ``node`` for child types."""
+        """Build this node's JSON schema from its GraphQL field and projected children."""
 
+        field = node.fields.get(self.wire)
+        schema: dict[str, Any]
         if self.is_id:
-            return {"type": "string"}
-        if not self.children:
-            schema, _ = _json_type(node.fields[self.wire].type)
-            return schema
-        child_node = get_named_type(node.fields[self.wire].type)
-        obj = {"type": "object", "properties": {child.key: child.json_schema(child_node) for child in self.children}}
-        return {"type": "array", "items": obj} if self.is_list else obj
+            schema = {"type": "string"}
+        elif not self.children:
+            schema, _ = _json_type(field.type)
+        else:
+            child_node = get_named_type(field.type)
+            properties = {child.key: child.json_schema(child_node) for child in self.children}
+            obj = {"type": "object", "properties": properties}
+            schema = {"type": "array", "items": obj} if self.is_list else obj
+        if field is not None and field.description:
+            schema["description"] = field.description
+        return schema
 
     def value(self, row: dict[str, Any]) -> Any:
         """Extract this node's projected value from a parent GraphQL ``row``."""
@@ -322,18 +357,38 @@ class _CompiledTool(Tool):
     limit_wire_arg: str | None = None
     fixed: dict[str, Any] = {}
     search_fields: tuple[str, ...] = ()
+    result_metadata: dict[str, tuple[str, ...]] = {}
+    record_source: tuple[str, str] | None = None
 
     async def run(self, arguments: dict[str, Any]) -> ToolResult:
-        """Execute the operation and return the projected payload as structured content."""
+        """Return the actor-scoped projection with any declared result metadata."""
 
         data = await execute_under_actor(self.schema_name, self.document, self._variables(arguments))
         payload = data.get(self.payload_field)
         if self.is_list:
             rows = ((payload or {}).get(self.list_result_field) if self.list_result_field else payload) or []
-            return ToolResult(structured_content={"result": [self._project(row) for row in rows]})
-        if payload is None:
-            raise ToolError("No matching record.")
-        return ToolResult(structured_content=self._project(payload))
+            projected = [self._project(row) for row in rows]
+            structured_content: dict[str, Any] = {"result": projected}
+        else:
+            if payload is None:
+                raise ToolError("No matching record.")
+            structured_content = self._project(payload)
+            projected = [structured_content]
+        metadata = {
+            key: {name: structured_content[name] for name in fields}
+            for key, fields in self.result_metadata.items()
+        }
+        if self.record_source is not None:
+            model, label_field = self.record_source
+            references = [
+                {"model": model, "id": sqid, "label": label}
+                for row in projected
+                if isinstance(sqid := row["sqid"], str) and sqid
+                and isinstance(label := row[label_field], str) and label.strip()
+            ]
+            if references:
+                metadata[PUBLIC_SOURCES_META] = {"references": references}
+        return ToolResult(structured_content=structured_content, meta=metadata or None)
 
     def _variables(self, arguments: dict[str, Any]) -> dict[str, Any]:
         """Map tool inputs to native limits, identity, named arguments and input objects."""
@@ -379,11 +434,19 @@ class _CompiledTool(Tool):
 def _compile(spec: GraphQLTool) -> _CompiledTool:
     """Introspect the schema bucket and build the runnable tool for ``spec``."""
 
-    gc = GraphQLSchemas.from_discovery().graphql_schema(spec.schema)
+    schemas = GraphQLSchemas.from_discovery()
+    gc = schemas.graphql_schema(spec.schema)
     op_type, field = _root_field(gc, spec.operation)
     node, is_list, list_result_field = _return_node(field.type)
     _validate(spec, field, node, op_type=op_type, is_list=is_list)
     leaves = _plan(node, spec.fields)
+    if spec.result_metadata:
+        keys = {projection.key for projection in leaves}
+        requested = {name for fields in spec.result_metadata.values() for name in fields}
+        if is_list or op_type != "query" or not requested <= keys:
+            raise ImproperlyConfigured(
+                f"MCP tool {spec.name!r}: result_metadata must select projected fields from a single query result."
+            )
     flatten_fields = _flatten_fields(field, spec)
     id_arg_is_input = _id_arg_is_input(field, spec)
     limit_wire_arg = _limit_wire_arg(field, spec)
@@ -402,7 +465,7 @@ def _compile(spec: GraphQLTool) -> _CompiledTool:
         description=spec.description,
         parameters=parameters,
         output_schema=_output_schema(node, leaves, is_list),
-        annotations=ToolAnnotations(readOnlyHint=(op_type == "query")),
+        annotations=ToolAnnotations(readOnlyHint=(op_type == "query"), openWorldHint=spec.open_world),
         meta=ACTOR_EXECUTION_META,
         tags=set(spec.tags),
         schema_name=spec.schema,
@@ -422,7 +485,56 @@ def _compile(spec: GraphQLTool) -> _CompiledTool:
         limit_wire_arg=limit_wire_arg,
         fixed=spec.fixed,
         search_fields=spec.search_fields,
+        result_metadata=spec.result_metadata,
+        record_source=_record_source(spec, schemas, node, leaves, op_type),
     )
+
+
+def _record_source(
+    spec: GraphQLTool, schemas: GraphQLSchemas, node: Any, leaves: tuple[_Projection, ...], op_type: str,
+) -> tuple[str, str] | None:
+    """Resolve a declared source to its Django model label and projected label field."""
+
+    label = spec.source_label
+    if label is None:
+        return None
+    if op_type != "query" or PUBLIC_SOURCES_META in spec.result_metadata:
+        raise ImproperlyConfigured(
+            f"MCP tool {spec.name!r}: source_label requires a query without explicit source metadata."
+        )
+    fields = {leaf.key: node.fields[leaf.wire] for leaf in leaves if not leaf.children and leaf.wire in node.fields}
+    sqid_field = fields.get("sqid")
+    label_field = fields.get(label)
+    if (
+        sqid_field is None or get_nullable_type(sqid_field.type) is not GraphQLID
+        or label_field is None or get_nullable_type(label_field.type) is not GraphQLString
+    ):
+        raise ImproperlyConfigured(f"MCP tool {spec.name!r}: source_label requires projected sqid and a string label.")
+    definition = schemas.build(spec.schema).get_type_by_name(node.name)
+    try:
+        if not isinstance(definition, StrawberryObjectDefinition):
+            raise ImproperlyConfigured(f"{node.name} is not a Strawberry object type.")
+        model = django_model(definition.origin)
+    except ImproperlyConfigured as exc:
+        raise ImproperlyConfigured(
+            f"MCP tool {spec.name!r}: source_label requires a Django-backed query result."
+        ) from exc
+    source = label_field.extensions.get(GraphQLCoreConverter.DEFINITION_BACKREF)
+    error = f"MCP tool {spec.name!r}: source_label {label!r} must directly read a Django text field."
+    if not isinstance(source, StrawberryDjangoField) or source.base_resolver is not None or source.extensions:
+        raise ImproperlyConfigured(error)
+    try:
+        model_field = model._meta.get_field(source.django_name or source.python_name)
+    except FieldDoesNotExist as exc:
+        raise ImproperlyConfigured(error) from exc
+    if not isinstance(model_field, models.CharField | models.TextField) or not model_field.concrete:
+        raise ImproperlyConfigured(error)
+    assert_no_gated_read_fields(
+        model, (model_field.name,), f"MCP tool {spec.name!r} source_label",
+        "source labels must be readable by every record reader",
+        definition_for=declared_rebac_definition,
+    )
+    return model._meta.label, label
 
 
 def _root_field(gc: Any, operation: str) -> tuple[str, Any]:
@@ -704,27 +816,31 @@ def require_actor_tool(tool: Tool) -> bool:
     request-scoped ``Context`` injection and ``get_access_token`` are unavailable.
     A tool admitted there declares :data:`ACTOR_EXECUTION_META` in its native
     ``Tool.meta``; the declaration, never an inspection of the callable, carries
-    that fact, and a tool without it fails closed. ``ToolAnnotations.readOnlyHint``
-    is the one read/write fact; a compiled GraphQL tool's hint must also agree with
-    its root operation type.
+    that fact, and a tool without it fails closed. Every tool explicitly declares
+    both ``ToolAnnotations.readOnlyHint`` and ``openWorldHint``; a compiled GraphQL
+    tool's read hint must also agree with its root operation type.
     """
 
     annotations = tool.annotations
+    if annotations is None or annotations.readOnlyHint is None:
+        raise ImproperlyConfigured(
+            f"Built-in MCP tool {tool.name!r} must explicitly declare ToolAnnotations.readOnlyHint."
+        )
+    if annotations.openWorldHint is None:
+        raise ImproperlyConfigured(
+            f"Built-in MCP tool {tool.name!r} must explicitly declare ToolAnnotations.openWorldHint."
+        )
     if isinstance(tool, _CompiledTool):
         if tool.op_type not in {"query", "mutation"}:
             raise ImproperlyConfigured(f"GraphQL MCP tool {tool.name!r} has invalid operation type {tool.op_type!r}.")
-        if annotations is None or annotations.readOnlyHint is not (tool.op_type == "query"):
+        if annotations.readOnlyHint is not (tool.op_type == "query"):
             raise ImproperlyConfigured(
                 f"GraphQL MCP tool {tool.name!r} readOnlyHint disagrees with its {tool.op_type} operation."
             )
-    elif annotations is None or annotations.readOnlyHint is None:
-        raise ImproperlyConfigured(
-            f"Non-GraphQL built-in MCP tool {tool.name!r} must explicitly declare ToolAnnotations.readOnlyHint."
-        )
     contract = (tool.meta or {}).get("angee")
     if not isinstance(contract, dict) or contract.get("execution_context") != "actor":
         raise ImproperlyConfigured(
             f"Built-in MCP tool {tool.name!r} must declare actor-only execution in Tool.meta; "
             "request-scoped FastMCP Context is unavailable in process."
         )
-    return bool(annotations.readOnlyHint)
+    return annotations.readOnlyHint

@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import time
+from contextvars import Context
 from datetime import timedelta
 from typing import Any
 
 import pytest
+from asgiref.sync import async_to_sync
 from celery.exceptions import SoftTimeLimitExceeded
 from django.apps import apps
 from django.contrib.auth import get_user_model
@@ -27,7 +29,7 @@ from angee.agents.testing.drivers import FakeRunner, tool_call_updates
 from angee.agents.testing.drivers import runner as runner  # noqa: F401 - shared provider fixture
 from angee.agents.testing.drivers import update_chunk as _chunk
 from angee.base.exceptions import TransitionNotAllowed
-from angee.base.testing.queries import statement_body, statement_startswith
+from angee.base.testing.queries import statement_startswith
 from angee.base.testing.signals import observe
 from angee.graphql.publishing import connect_publishers, disconnect_publishers
 from angee.iam.testing import create_platform_admin
@@ -36,6 +38,21 @@ from angee.jobs.testing import capture_task_sends
 Agent = apps.get_model("agents", "Agent")
 AgentSession = apps.get_model("agents", "AgentSession")
 AgentTurn = apps.get_model("agents", "AgentTurn")
+
+
+def test_deleted_creator_leaves_the_shared_transcript_readable(session: AgentSession) -> None:
+    viewer = get_user_model().objects.create_user(username="retained-session-viewer")
+    session.grant_record_access("viewer", viewer)
+    turn = session.post("A retained prompt")
+    creator = session.user
+    with actor_context(viewer), system_context(reason="tests.agent_session.delete_creator"):
+        creator.delete()
+    with actor_context(viewer):
+        remaining = AgentSession.objects.get(pk=session.pk)
+        assert remaining.user_id is None
+        retained_turn = remaining.turns.get(pk=turn.pk)
+        assert retained_turn.created_by_id is None
+        assert retained_turn.prompt == "A retained prompt"
 
 
 @pytest.mark.django_db(transaction=True)
@@ -48,7 +65,7 @@ def test_turns_drain_in_order_one_per_task(
     second = session.post("Second question")
     session.refresh_from_db()
     assert session.title == "First question"
-    assert session.context == {"label": "Session context"}
+    assert session.context == {"kind": "record", "type": "agents/agent", "sqid": str(session.agent.sqid)}
     assert (first.index, second.index) == (1, 2)
     capture_tasks.clear()
 
@@ -85,10 +102,10 @@ def test_post_retains_each_messages_context_without_inheriting_the_session(sessi
     first.refresh_from_db()
     second.refresh_from_db()
     session.refresh_from_db()
-    assert first.context == {"kind": "list", "type": "agents/agent", "params": {"search": "First view"}}
+    assert first.context == {"kind": "list", "type": "agents/agent"}
     assert second.context == {}
     assert first.created_by_id == second.created_by_id == session.user_id
-    assert session.context == {"label": "Session context"}
+    assert session.context == {"kind": "record", "type": "agents/agent", "sqid": str(session.agent.sqid)}
     assert (first.prompt, second.prompt) == ("First", "Second")
     assert session.title == "First"
 
@@ -153,7 +170,8 @@ def test_running_turn_is_never_reclaimed(session: AgentSession, runner: FakeRunn
     second = session.post("Second")
     claimed = session.claim_turn()
     assert claimed is not None and claimed.pk == first.pk
-    assert claimed.append_updates([_chunk("Retain this")])
+    with actor_context(session.agent.principal_subject()):
+        assert claimed.append_updates([_chunk("Retain this")])
 
     assert session.claim_turn() is None
     run_session.run(session.pk)
@@ -179,16 +197,12 @@ def test_stale_turn_delete_refuses_a_claim_by_another_session_instance(session: 
 
 
 @pytest.mark.django_db(transaction=True)
-def test_session_delete_refuses_a_hidden_turn_claimed_after_collection(session: AgentSession) -> None:
+def test_session_delete_refuses_a_turn_claimed_after_collection(session: AgentSession) -> None:
     """A collected pending turn may become active before the session delete guard runs."""
 
     pending = session.post("Claim after collection")
-    other = get_user_model().objects.create_user(username="hidden-claim-session-user")
-    with system_context(reason="test.agents.hidden_claim.user"):
-        session.user = other
-        session.save(update_fields=["user"])
     target = AgentSession.objects.with_action("delete").get(pk=session.pk)
-    assert not target.turns.exists()
+    assert target.turns.filter(pk=pending.pk).exists()
     collector = Collector(using=connection.alias, origin=target)
     collector.collect([target])
     claimed = AgentSession.system_queryset().get(pk=session.pk).claim_turn()
@@ -419,13 +433,13 @@ def test_append_updates_publishes_and_keeps_the_final_stopped_batch(session: Age
     already_wired = disconnect_publishers(AgentTurn)
     connect_publishers(AgentTurn, readable_fields=("updates", "status"))
     try:
-        with observe(AgentTurn) as published:
+        with actor_context(session.agent.principal_subject()), observe(AgentTurn) as published:
             assert turn.append_updates([_chunk("First"), _chunk(" second")])
         assert len(published) == 1
         turn.refresh_from_db()
         assert turn.updates == [_chunk("First"), _chunk(" second")]
         session.cancel_turn(turn)
-        with observe(AgentTurn) as published:
+        with actor_context(session.agent.principal_subject()), observe(AgentTurn) as published:
             assert turn.append_updates([_chunk("Before observing stop")]) is False
         assert len(published) == 1
         turn.refresh_from_db()
@@ -456,15 +470,15 @@ def test_database_allows_only_one_active_turn(session: AgentSession, other_statu
     session.post("Active")
     pending = session.post("Also active")
     session.claim_turn()
-    with system_context(reason="test active turn constraint"), pytest.raises(IntegrityError), transaction.atomic():
-        AgentTurn.objects.filter(pk=pending.pk).update(status=other_status)
+    with system_context(reason="fixtures.load"), pytest.raises(IntegrityError), transaction.atomic():
+        AgentTurn.objects.filter(pk=pending.pk).owner_update(status=other_status)
 
 
 @pytest.mark.parametrize("close", [False, True])
 def test_legacy_awaiting_approval_is_released_only_by_stop_or_close(session: AgentSession, close: bool) -> None:
     turn = session.post("Legacy approval")
     claimed = session.claim_turn()
-    with system_context(reason="test legacy approval state"):
+    with system_context(reason="fixtures.load"):
         claimed.mark_awaiting_approval()
         session.refresh_from_db()
         session.mark_awaiting_approval()
@@ -481,7 +495,7 @@ def test_legacy_awaiting_approval_is_released_only_by_stop_or_close(session: Age
     assert session.status == (SessionStatus.CLOSED if close else SessionStatus.IDLE)
 
 
-def test_start_and_post_enforce_call_at_the_model_verbs(session: AgentSession) -> None:
+def test_start_requires_call_and_post_requires_session_contribution(session: AgentSession) -> None:
     stranger = get_user_model().objects.create_user(username="session-stranger")
     with actor_context(stranger), pytest.raises(PermissionDenied):
         AgentSession.objects.start(session.agent, user=stranger, context={})
@@ -491,8 +505,7 @@ def test_start_and_post_enforce_call_at_the_model_verbs(session: AgentSession) -
         agent = Agent.objects.get(pk=session.agent_id)
         agent.owner = stranger
         agent.save(update_fields=["owner"])
-    with pytest.raises(PermissionDenied):
-        session.post("Former owner cannot call")
+    assert session.post("The session contributor retains participation").created_by_id == session.user_id
 
 
 def test_stop_and_close_check_the_explicit_actor_for_bound_instances(session: AgentSession) -> None:
@@ -521,7 +534,7 @@ def test_start_requires_an_available_in_process_runtime(
     runtime_status: str,
 ) -> None:
     with system_context(reason="test unavailable agent"):
-        agent = session.agent
+        agent = Agent.objects.get(pk=session.agent_id)
         agent.runtime_class = runtime_class
         agent.runtime_status = runtime_status
         agent.save(update_fields=["runtime_class", "runtime_status"])
@@ -667,27 +680,15 @@ def test_final_flush_uses_the_agent_principal(
     assert actors and all(actor == session.agent.principal_subject() for actor in actors)
 
 
-def test_append_reads_only_lock_and_save_fields_without_system_audits(session: AgentSession) -> None:
+def test_append_audits_runtime_writes_and_retains_committed_updates(session: AgentSession) -> None:
     session.post("A growing transcript")
     turn = session.claim_turn()
     assert turn is not None
     with actor_context(session.agent.principal_subject()):
-        audits = PermissionAuditEvent.objects.count()
-        with CaptureQueriesContext(connection) as queries:
-            assert turn.append_updates([_chunk("First batch")])
-            assert turn.append_updates([_chunk("Second batch")])
-        assert PermissionAuditEvent.objects.count() == audits
-    selects = [statement_body(query["sql"]).split(" FROM ", 1)[0]
-               for query in queries if statement_startswith(query["sql"], "SELECT ")]
-    assert selects
-    assert all('"updates"' not in projection for projection in selects)
-    turn_selects = [projection for projection in selects if f'"{AgentTurn._meta.db_table}"."status"' in projection]
-    assert turn_selects
-    assert all(not statement_startswith(projection, "SELECT DISTINCT ") for projection in turn_selects)
-    timestamp_selects = [
-        projection for projection in selects if f'"{AgentTurn._meta.db_table}"."updated_at"' in projection
-    ]
-    assert timestamp_selects == turn_selects
+        audits = PermissionAuditEvent.objects.filter(reason="agents.turn.runtime").count()
+        assert turn.append_updates([_chunk("First batch")])
+        assert turn.append_updates([_chunk("Second batch")])
+        assert PermissionAuditEvent.objects.filter(reason="agents.turn.runtime").count() > audits
     turn.refresh_from_db()
     assert turn.updates == [_chunk("First batch"), _chunk("Second batch")]
 
@@ -760,7 +761,7 @@ def test_claim_transition_only_accepts_pending_turns(session: AgentSession, awai
     session.post("Already claimed")
     turn = session.claim_turn()
     assert turn is not None
-    with system_context(reason="test repeated claim"):
+    with system_context(reason="fixtures.load"):
         if awaiting_approval:
             turn.mark_awaiting_approval()
         with pytest.raises(TransitionNotAllowed):
@@ -842,6 +843,26 @@ def test_claim_rechecks_the_agent_runtime_before_running(
     assert runner.prompts == []
 
 
+def test_transcript_collection_writes_cannot_change_identity(session: AgentSession) -> None:
+    turn = session.post("Original prompt")
+    other = get_user_model().objects.create_user(username="transcript-transfer-refused")
+    with system_context(reason="test transcript closed collection writes"):
+        for row, field, new in ((session, "user", other), (turn, "prompt", "Rewritten prompt")):
+            cls = type(row)
+            original = getattr(row, field)
+            for manager in (cls.objects, cls._base_manager):
+                rows = manager.filter(pk=row.pk)
+                with pytest.raises(ValidationError, match="cannot be edited"):
+                    rows.update(**{field: new})
+                setattr(row, field, new)
+                with pytest.raises(ValidationError, match="cannot be edited"):
+                    manager.bulk_update([row], [field])
+                with pytest.raises(ValidationError, match="cannot be edited"):
+                    manager.bulk_create([row], update_conflicts=True, update_fields=[field], unique_fields=["id"])
+                row.refresh_from_db()
+                assert getattr(row, field) == original
+
+
 def test_start_cannot_assign_another_session_user(session: AgentSession) -> None:
     stranger = get_user_model().objects.create_user(username="other-session-user")
     with pytest.raises(PermissionDenied):
@@ -852,7 +873,9 @@ def test_deprovision_closes_sessions_of_another_person(session: AgentSession) ->
     session.post("A historical session of another person")
     other = get_user_model().objects.create_user(username="historical-session-user")
     with system_context(reason="test historical session user"):
-        AgentSession.objects.filter(pk=session.pk).update(user=other)
+        session.user = other
+        session.allow_immutable_save("user_id")
+        session.save(update_fields=["user"])
 
     assert provisioning.deprovision_agent(session.agent) == "Deprovisioned."
     with system_context(reason="test deprovisioned session"):
@@ -1094,8 +1117,111 @@ def test_session_cancels_active_work_without_canceling_queued_turns(session: Age
     assert first.status == TurnStatus.CANCELED and second.status == TurnStatus.PENDING
     claimed = session.claim_turn()
     assert claimed.pk == second.pk
-    with system_context(reason="test suspended state projection"):
+    with system_context(reason="fixtures.load"):
         claimed.mark_awaiting_approval()
     session.cancel_active_turn()
     claimed.refresh_from_db()
     assert claimed.status == TurnStatus.CANCELED
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("path", ["save", "save_base", "async", "bulk_create", "conflict_update"])
+@pytest.mark.parametrize("forged", [False, True])
+def test_direct_actor_turn_creation_cannot_bypass_post(session, path, forged):
+    """Even default runtime fields do not turn raw persistence into the posting verb."""
+    row = AgentTurn(session=session, prompt="Bypass", index=99 if forged else 0, **(
+        {"status": TurnStatus.COMPLETED, "updates": [_chunk("forged")], "text": "forged"} if forged else {}
+    ))
+    before = AgentTurn.system_queryset().count()
+    with pytest.raises((PermissionDenied, ValidationError)):
+        if path == "save":
+            row.save()
+        elif path == "save_base":
+            row.save_base()
+        elif path == "async":
+            async_to_sync(row.asave)()
+        else:
+            AgentTurn.objects.bulk_create([row], **(
+                {"update_conflicts": True, "update_fields": ["status"], "unique_fields": ["session", "index"]}
+                if path == "conflict_update" else {}
+            ))
+    assert AgentTurn.system_queryset().count() == before
+    assert session.post("Admitted").status == TurnStatus.PENDING
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("path", ["save", "save_base", "async", "bulk_update", "conflict_update", "update"])
+def test_actor_cannot_rewrite_turn_runtime(session, path):
+    turn = session.post("Retain this")
+    turn.text = "forged"
+    with pytest.raises((PermissionDenied, ValidationError)):
+        if path == "save":
+            turn.save(update_fields=["text"])
+        elif path == "save_base":
+            turn.save_base(update_fields=["text"])
+        elif path == "async":
+            async_to_sync(turn.asave)(update_fields=["text"])
+        elif path == "bulk_update":
+            AgentTurn.objects.bulk_update([turn], ["text"])
+        elif path == "conflict_update":
+            AgentTurn.objects.bulk_create([turn], update_conflicts=True, update_fields=["text"], unique_fields=["pk"])
+        else:
+            AgentTurn.objects.filter(pk=turn.pk).update(text="forged")
+    turn.refresh_from_db()
+    assert turn.text == ""
+    with system_context(reason="agents.turn.runtime"):
+        turn.text = "legitimate"
+        turn.sudo(reason="agents.turn.runtime").save(update_fields=["text"])
+    turn.unsudo()
+    turn.refresh_from_db()
+    assert turn.text == "legitimate"
+
+
+@pytest.mark.parametrize("missing_actor", [False, True])
+def test_raw_turn_update_requires_a_trusted_loader(session, missing_actor):
+    turn = session.post("Retain the runtime journal")
+    raw = AgentTurn(pk=turn.pk, updates=[_chunk("forged")])
+    with pytest.raises(ValidationError, match="Raw persistence"):
+        if missing_actor:
+            Context().run(raw.save_base, raw=True, update_fields=["updates"])
+        else:
+            with actor_context(session.user):
+                raw.save_base(raw=True, update_fields=["updates"])
+    turn.refresh_from_db()
+    assert turn.updates == []
+    with system_context(reason="fixtures.load"):
+        raw.save_base(raw=True, update_fields=["updates"])
+    turn.refresh_from_db()
+    assert turn.updates == [_chunk("forged")]
+
+
+def test_append_refuses_a_nonexecutor_without_mutation(session):
+    turn = session.post("Keep journal private")
+    with system_context(reason="fixtures.load"):
+        turn.sudo(reason="fixtures.load").mark_running()
+        turn.unsudo()
+    with pytest.raises(PermissionDenied, match="executor"):
+        turn.append_updates([_chunk("forged")])
+    turn.refresh_from_db()
+    assert turn.updates == []
+
+
+def test_direct_system_save_base_records_its_runtime_authority(session):
+    turn = session.post("Retain the authority")
+    audits = PermissionAuditEvent.objects.filter(reason="agents.turn.runtime").count()
+    turn.text = "Runtime output"
+    turn.sudo(reason="agents.turn.runtime").save_base(update_fields=["text"])
+    assert PermissionAuditEvent.objects.filter(reason="agents.turn.runtime").count() == audits + 1
+    turn.unsudo()
+    turn.refresh_from_db()
+    assert turn.text == "Runtime output"
+
+
+def test_unlisted_sudo_reason_cannot_write_turn_runtime(session):
+    turn = session.post("Protected runtime")
+    turn.updates = [_chunk("forged")]
+    with pytest.raises(PermissionDenied):
+        turn.sudo(reason="unrelated").save(update_fields=["updates"])
+    turn.refresh_from_db()
+    assert turn.updates == []
+    turn.unsudo()

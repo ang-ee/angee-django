@@ -36,7 +36,6 @@ from django.test import RequestFactory
 from django.test.utils import CaptureQueriesContext, override_settings
 from rebac import actor_context, system_context, to_object_ref, to_subject_ref
 from rebac.backends import backend
-from rebac.middleware import ActorMiddleware
 from rebac.roles import grant as grant_role
 
 from angee.base.identity import public_data_id_field
@@ -49,7 +48,7 @@ from angee.graphql.data.metadata import readable_model_field_names
 from angee.graphql.data.resource_fields import resource_field_kind, resource_field_widget
 from angee.graphql.events import ChangePayload
 from angee.graphql.schema import GraphQLSchemas
-from angee.graphql.testing.documents import execute_schema, graphql_request
+from angee.graphql.testing.documents import execute_schema, execute_view, graphql_request
 from angee.graphql.testing.documents import result_data as _data
 from angee.graphql.testing.schemas import schema_addon as SchemaAddon
 from angee.graphql.views import graphql_endpoint
@@ -920,8 +919,9 @@ def test_user_hasura_delete_reports_related_blockers(iam_connection_tables: None
         assert User.objects.filter(pk=user.pk).exists()
 
 
+@pytest.mark.parametrize("audience", [None, "member", "guest"])
 def test_user_crud_create_update_delete_are_admin_only(
-    iam_connection_tables: None,
+    iam_connection_tables: None, audience: str | None,
 ) -> None:
     """User CRUD hashes the write-only password, never echoes it, and is admin gated."""
 
@@ -948,6 +948,8 @@ def test_user_crud_create_update_delete_are_admin_only(
         }
     """
 
+    if audience is not None:
+        create_user = create_user.replace('last_name: "User"', f'last_name: "User", audience: "{audience}"')
     assert _execute(console_schema, create_user, user=plain).errors is not None
 
     for field in ("is_staff", "is_active"):
@@ -978,6 +980,7 @@ def test_user_crud_create_update_delete_are_admin_only(
         user = User.objects.get(username="console-user")
         # Requires strawberry-django-hasura >= 0.12.1 input-extension forwarding.
         assert user.check_password("first-secret")
+        assert user.audience == (audience or "member")
     user_id = _user_public_id(user)
 
     update_user = """
@@ -1006,6 +1009,7 @@ def test_user_crud_create_update_delete_are_admin_only(
         assert user.first_name == "Renamed"
         assert user.is_staff is False
         assert user.check_password("first-secret")
+        assert user.audience == (audience or "member")
 
     assert (
         _execute(
@@ -1479,10 +1483,11 @@ def test_oauth_client_resource_metadata_includes_oidc_extension_fields(
     oauth_client = metadata["integrate.OAuthClient"]
     fields = {field.name: field for field in oauth_client.fields}
 
-    assert oauth_client.create_fields[-4:] == (
+    assert oauth_client.create_fields[-5:] == (
         "login_enabled",
         "link_on_email_match",
         "create_on_login",
+        "login_audience",
         "allowed_email_domains",
     )
     assert fields["issuer"].scalar == "String"
@@ -2033,7 +2038,7 @@ from django.conf import settings
 from angee.integrate.autoconfig import SETTINGS as INTEGRATE_SETTINGS
 from angee.provenance.autoconfig import SETTINGS as PROVENANCE_SETTINGS
 settings.configure(
-    INSTALLED_APPS=["django.contrib.contenttypes", "rebac", "native_oidc"],
+    INSTALLED_APPS=["django.contrib.contenttypes", "rebac", "angee.base", "native_oidc"],
     AUTH_USER_MODEL="native_oidc.User",
     DATABASES={"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}},
     SECRET_KEY="oidc-disconnect-policy",
@@ -2187,7 +2192,7 @@ def test_view_as_target_has_no_pinned_admitting_actor(
         HTTP_X_ANGEE_VIEW_AS=_user_public_id(target),
     )
     request.user = admin
-    response = ActorMiddleware(lambda active: graphql_endpoint(active, name))(request)
+    response = execute_view(request, graphql_endpoint, name)
     assert json.loads(response.content) == {"data": {"target_authority": False}}
     assert request.user is admin
     assert not hasattr(request, "view_as")
@@ -2214,7 +2219,7 @@ def test_view_as_unknown_operation_uses_strawberry_bad_request(
         data={"query": "query Existing { hello }", "operationName": "Missing"},
     )
     request.user = admin
-    response = ActorMiddleware(lambda active: graphql_endpoint(active, name))(request)
+    response = execute_view(request, graphql_endpoint, name)
     assert response.status_code == 400
     assert request.user is admin
     assert not hasattr(request, "view_as")
@@ -2231,7 +2236,7 @@ def test_viewable_people_admission_is_batched_before_limit(db: None) -> None:
     ):
         User.objects.create_user(username, **flags)
     _platform_admin("picker-000-admin")
-    inherited_admin = User.objects.create_user("picker-000-group-admin")
+    inherited_admin = User.objects.create_user("picker-000-group-admin", audience="member")
     with system_context(reason="test.preview.group_admin"):
         group = IAMGroup.objects.create(name="Preview administrators")
         group.add_member(str(to_subject_ref(inherited_admin)))
@@ -2266,7 +2271,7 @@ def test_view_as_denial_is_audited_and_missing_admission_fails_closed(
         HTTP_X_ANGEE_VIEW_AS="unknown-public-id",
     )
     request.user = admin
-    response = ActorMiddleware(lambda active: graphql_endpoint(active, "public"))(request)
+    response = execute_view(request, graphql_endpoint, "public")
     assert response.status_code == 403
     message = next(record for record in caplog.records if "view-as denied" in record.message)
     assert message.levelname == "WARNING"

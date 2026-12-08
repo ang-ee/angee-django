@@ -33,7 +33,7 @@ from angee.mcp.resource_tools import (
 from angee.mcp.testing.resources import PROBE_DECLARATION
 from angee.mcp.testing.resources import ResourceToolSchemas as _FakeSchemas
 from angee.mcp.testing.resources import probe_resource as _resource
-from angee.mcp.tool_tags import RESOURCE_READER_TOOL_TAG
+from angee.mcp.tool_tags import ALWAYS_LOADED_TOOL_TAG, RESOURCE_READER_TOOL_TAG
 
 
 def _tool_map(server: FastMCP) -> dict[str, Any]:
@@ -126,8 +126,9 @@ def test_resource_registrar_adds_honest_catalogue_and_readers(monkeypatch: pytes
     tools = _tool_map(server)
     assert set(tools) == {"list_resources", "query_probes", "read_probes"}
     assert tools["list_resources"].annotations.readOnlyHint is True
+    assert tools["list_resources"].annotations.openWorldHint is False
     assert all(tool.meta == ACTOR_EXECUTION_META and require_actor_tool(tool) for tool in tools.values())
-    assert tools["list_resources"].tags == {RESOURCE_READER_TOOL_TAG}
+    assert tools["list_resources"].tags == {ALWAYS_LOADED_TOOL_TAG, RESOURCE_READER_TOOL_TAG}
     result = asyncio.run(tools["list_resources"].run({}))
     assert result.structured_content == {
         "resources": [

@@ -12,11 +12,13 @@ from django.db import models, router
 from rebac import ObjectRef, SubjectRef, current_actor, evaluator_scope
 from rebac.backends import backend
 from rebac.field_visibility import check_field_access, gated_read_fields, visible_id_sets
-from rebac.resources import model_resource_type
+from rebac.resources import model_for_resource_type, model_resource_type
 from rebac.schema import Definition
 from rebac.schema.walker import field_gated_actions
 
 from angee.base.models.identity import instance_from_public_id
+from angee.base.models.parent_access import ParentAccessMixin
+from angee.base.models.trash import TrashMixin
 from angee.base.permissions import effective_rebac_definition, require_rebac_queryset, user_subject_ref
 from angee.graphql.data.contracts import DataResourceMetadata
 from angee.graphql.events import ChangeEvent, ChangePayload
@@ -42,7 +44,13 @@ def warm_read_scopes(resources: Iterable[DataResourceMetadata]) -> None:
     scoped = dict.fromkeys(resource.model for resource in resources if resource.model and resource.resource_type)
     with evaluator_scope():
         for model in scoped:
-            backend().queryset_filter(model=model, subject=actor, action="read", using=router.db_for_read(model))
+            if issubclass(model, ParentAccessMixin):
+                # Its actual parent types are discovered at read time. Warming the
+                # reference union would compile the very scope this owner avoids.
+                continue
+            # Explicit trash reads compose delete permission with the normal row scope.
+            for action in ("read", "delete") if issubclass(model, TrashMixin) else ("read",):
+                backend().queryset_filter(model=model, subject=actor, action=action, using=router.db_for_read(model))
 
 
 def actor_can_read(resource: ObjectRef) -> bool:
@@ -167,6 +175,12 @@ class ChangeReadGate:
             return self._emit(change)
 
         resource = change.read_resource or ObjectRef(self.resource_type, change.resource_identifier)
+        parent_model = model_for_resource_type(resource.resource_type)
+        if parent_model is not None and issubclass(parent_model, ParentAccessMixin):
+            row = parent_model._base_manager.filter(pk=resource.resource_id).first()
+            if row is None or not row.with_actor(self.actor).has_access("read"):
+                return None
+            return self._emit(change)
         allowed = check_field_access(
             self.active_backend,
             subject=self.actor,

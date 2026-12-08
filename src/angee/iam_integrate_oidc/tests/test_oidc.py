@@ -958,12 +958,13 @@ def test_create_on_login_gives_a_kelvin_sign_address_its_own_account(db: None) -
     assert user.email == "\u212aate@example.com"
 
 
+@pytest.mark.parametrize("audience", ["member", "guest"])
 def test_resolver_create_on_login_provisions_user_and_external_account(
-    db: None,
+    db: None, audience: str,
 ) -> None:
     """Create-on-login provisions a non-superuser user and linked account."""
 
-    oauth_client = _oauth_client(create_on_login=True, allowed_email_domains=["example.com"])
+    oauth_client = _oauth_client(create_on_login=True, allowed_email_domains=["example.com"], login_audience=audience)
 
     user = identity.resolve(
         oauth_client,
@@ -972,6 +973,7 @@ def test_resolver_create_on_login_provisions_user_and_external_account(
         claims={"sub": "sub-new", "email": "new@example.com", "name": "New User", "email_verified": True},
     )
 
+    assert user.audience == audience
     assert user.email == "new@example.com"
     assert user.is_superuser is False
     with system_context(reason="test oidc assertions"):

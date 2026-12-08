@@ -3,6 +3,7 @@ import { connectIntegrationAction } from "@angee/integrate";
 import { lazyRouteComponent } from "@tanstack/react-router";
 
 import { NOTION_CONNECTION_MODEL, notionConnectionForm } from "./NotionConnectionForm";
+import { NotionPageContent } from "./NotionPageContent";
 import { enNotionMessages } from "./i18n";
 
 export default defineBaseAddon({
@@ -19,6 +20,9 @@ export default defineBaseAddon({
   },
   forms: { [NOTION_CONNECTION_MODEL]: notionConnectionForm },
   containers: {
+    "knowledge.Page#page-content": {
+      "knowledge_integrate_notion.page": { content: NotionPageContent },
+    },
     [`${NOTION_CONNECTION_MODEL}#actions`]: {
       "knowledge_integrate_notion.connect": connectIntegrationAction(),
     },

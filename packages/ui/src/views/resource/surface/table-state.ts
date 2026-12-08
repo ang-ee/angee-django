@@ -2,7 +2,7 @@ import * as React from "react";
 import { type QueryFilter, type ResourceQuery, type ModelMetadata, type Row } from "@angee/metadata";
 import { stableKey } from "@angee/refine";
 import { functionalUpdate, type ColumnDef, type GroupingState, type OnChangeFn, type PaginationState, type RowSelectionState, type SortingState, type Table, type TableMeta, type VisibilityState } from "@tanstack/react-table";
-import { filterForResourceTextSearch, queryForColumns } from "../resource-query";
+import { queryForColumns } from "../resource-query";
 import { errorFromUnknown } from "../../../data/errors";
 import type { ResourceViewContextValue } from "../resource-view-context";
 import { useArchiveScopeFilter } from "./archive-scope";
@@ -165,11 +165,8 @@ export function useResourceViewQueryFacts<TRow extends Row>({
     [columns, fields, laneSource, modelMetadata, groupStack, selectionVisibility],
   );
   const unscopedFilter = React.useMemo(
-    () => filterForResourceTextSearch(
-      modelMetadata,
-      Filter.combineOptional(filter, Filter.combineOptional(resourceView.baseFilter, resourceView.state.filter)),
-    ),
-    [filter, resourceView.state.filter, resourceView.baseFilter, modelMetadata],
+    () => Filter.combine(filter, Filter.combine(resourceView.baseFilter, resourceView.state.filter)),
+    [filter, resourceView.state.filter, resourceView.baseFilter],
   );
   const mergedFilter = useArchiveScopeFilter(modelMetadata?.resource, unscopedFilter);
   const sortOrder = React.useMemo(

@@ -19,6 +19,7 @@ from rebac.models import active_relationship_model
 from rebac.relationships import write_relationships
 
 from angee.graphql.sharing import RecordAccessMutation, _grant_subject
+from angee.iam.testing import create_user
 
 Backend = apps.get_model("storage", "Backend")
 Drive = apps.get_model("storage", "Drive")
@@ -58,10 +59,9 @@ def test_grant_subject_rejects_missing_malformed_and_wildcard_subjects() -> None
 def test_record_access_mutations_are_atomic_and_delegate_subject_policy() -> None:
     """The mutation preflights all targets and delegates tuple validity to REBAC."""
 
-    user_model = get_user_model()
-    owner = user_model.objects.create_user(username="sharing-owner")
-    other = user_model.objects.create_user(username="sharing-other")
-    service = user_model.objects.create_user(username="sharing-service", kind="service")
+    owner = create_user(username="sharing-owner")
+    other = create_user(username="sharing-other")
+    service = create_user(username="sharing-service", kind="service")
     with system_context(reason="test.graphql.sharing.group"):
         group = Group.objects.create(name="Sharing reviewers")
     with actor_context(owner):
@@ -79,11 +79,11 @@ def test_record_access_mutations_are_atomic_and_delegate_subject_policy() -> Non
             info,
             "projects/project",
             [first.sqid, denied.sqid],
-            "reader",
+            "viewer",
             str(to_subject_ref(service)),
         )
     assert result.ok is False
-    assert not _has_access_tuple(first, "reader", to_subject_ref(service))
+    assert not _has_access_tuple(first, "viewer", to_subject_ref(service))
 
     with actor_context(owner):
         assert grant(
@@ -91,7 +91,7 @@ def test_record_access_mutations_are_atomic_and_delegate_subject_policy() -> Non
             info,
             "projects/project",
             [first.sqid],
-            "reader",
+            "viewer",
             str(to_subject_ref(service)),
         ).ok
         assert grant(
@@ -99,11 +99,11 @@ def test_record_access_mutations_are_atomic_and_delegate_subject_policy() -> Non
             info,
             "projects/project",
             [first.sqid],
-            "reader",
+            "viewer",
             str(to_subject_ref(group)),
         ).ok
-    assert _has_access_tuple(first, "reader", to_subject_ref(service))
-    assert _has_access_tuple(first, "reader", to_subject_ref(group))
+    assert _has_access_tuple(first, "viewer", to_subject_ref(service))
+    assert _has_access_tuple(first, "viewer", to_subject_ref(group))
 
     with system_context(reason="test.graphql.sharing.invalid_species"):
         storage_backend = Backend.objects.create(
@@ -123,16 +123,16 @@ def test_record_access_mutations_are_atomic_and_delegate_subject_policy() -> Non
             info,
             "projects/project",
             [first.sqid],
-            "reader",
+            "viewer",
             str(SubjectRef(to_object_ref(folder))),
         )
-    assert not _has_access_tuple(first, "reader", SubjectRef(to_object_ref(folder)))
+    assert not _has_access_tuple(first, "viewer", SubjectRef(to_object_ref(folder)))
 
     stale = SubjectRef.of("auth/user", "999999")
     with actor_context(owner):
-        write_relationships([RelationshipTuple(to_object_ref(first), "reader", stale)])
-        assert revoke(object(), info, "projects/project", [first.sqid], "reader", str(stale)).ok
-    assert not _has_access_tuple(first, "reader", stale)
+        write_relationships([RelationshipTuple(to_object_ref(first), "viewer", stale)])
+        assert revoke(object(), info, "projects/project", [first.sqid], "viewer", str(stale)).ok
+    assert not _has_access_tuple(first, "viewer", stale)
 
 
 def _has_access_tuple(target: object, relation: str, subject: SubjectRef) -> bool:

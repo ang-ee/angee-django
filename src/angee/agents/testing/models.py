@@ -68,6 +68,8 @@ class MCPTool(AbstractMCPTool):
         rebac_resource_type = "agents/tool_grant"
 
 
+
+
 class ToolRole(AbstractToolRole):
     """Concrete, table-less runtime anchor emitted by the composer in real projects."""
 

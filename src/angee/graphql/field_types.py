@@ -32,9 +32,12 @@ from typing import Any
 
 from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured
 from django.db import models
+from rebac.display import is_display_row
 from strawberry import Info
 from strawberry.annotation import StrawberryAnnotation
+from strawberry.extensions import SchemaExtension
 from strawberry.extensions.field_extension import FieldExtension, SyncExtensionResolver
+from strawberry.schema.schema_converter import GraphQLCoreConverter
 from strawberry.types.base import StrawberryOptional
 from strawberry.types.field import StrawberryField
 from strawberry_django.fields.field import StrawberryDjangoField
@@ -43,6 +46,8 @@ from strawberry_django.fields.types import field_type_map
 from angee.base.fields.implementation import ImplClassField
 from angee.base.fields.ordering import FractionalRankField
 from angee.base.fields.text import ColorField, DiagnosticTextField, ModelLabelField
+from angee.base.models.base import record_display_label
+from angee.base.models.identity import public_id_of
 from angee.base.models.timestamps import CreatedAtField
 
 
@@ -144,3 +149,24 @@ def read_implementation_key(field: StrawberryField) -> None:
         projected = projected.of_type
     if projected is getattr(model_field.choices_enum, "__strawberry_definition__", None):
         field.extensions = [*field.extensions, ImplementationKeyRead(model_field)]
+
+
+class ReferenceDisplayRead(SchemaExtension):
+    """Do not execute detail resolvers against an identity-only reference.
+
+    Native display rows and explicit reference projections share this boundary,
+    including computed fields that have no model column. Readable rows continue
+    through their native resolver without changing its value or query plan.
+    """
+
+    def resolve(self, next_, root: Any, info: Any, *args: Any, **kwargs: Any) -> Any:
+        if isinstance(root, models.Model) and is_display_row(root) and info.field_name != "__typename":
+            field = info.parent_type.fields[info.field_name].extensions[GraphQLCoreConverter.DEFINITION_BACKREF]
+            if field.python_name == "id":
+                return public_id_of(root)
+            if field.python_name == "display_name":
+                return record_display_label(root)
+            if field.python_name == "redacted_fields":
+                return sorted(root.redacted_fields())
+            return None
+        return next_(root, info, *args, **kwargs)

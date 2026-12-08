@@ -1,27 +1,468 @@
 """Startup declarations and request policy use their separate native authorities."""
 
 import os
+from contextvars import Context
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
-from django.apps import AppConfig
+from django.apps import AppConfig, apps
+from django.core import checks
+from django.core.checks.registry import registry
 from django.db import models
 from django.test.utils import isolate_apps
+from rebac import current_evaluator, evaluator_scope
 from rebac.mixins import RebacModelBase
-from rebac.schema import parse_zed
+from rebac.schema import parse_zed, render_zed
 
 from angee.base import permissions
+from angee.base.build import extension_source_map
+from angee.base.checks import check_parent_permission_drift, check_parent_permissions, closed_permission_name
+from angee.base.models.parent_access import ParentAccessMixin
 from angee.base.permissions import (
     bind_rebac_schema,
-    contextual_action_holds,
     declared_rebac_definition,
     declared_rebac_schema,
     declared_schema_path,
     effective_rebac_definition,
-    purpose_read_holds,
+    ensure_evaluator_scope,
 )
+from angee.base.testing.permissions import bind_test_permissions, permission_addon, permissions_extension_addon
 from angee.graphql.access import is_gated_read_axis
+
+
+@pytest.mark.parametrize("name, allowed", [("read", True), ("read__direct", True), ("write__owner", True),
+                                        ("read__", False), ("inspect", False)])
+def test_closed_permissions_accept_qualified_names(name, allowed):
+    assert closed_permission_name(name) is allowed
+
+
+@pytest.mark.parametrize("resource_type, refused", [("projects/project", True), ("storage/file", False)])
+def test_wide_parent_permissions_require_the_parent_owner(monkeypatch, resource_type, refused):
+    relations = "\n".join(f"relation parent__{i}: probe/parent" for i in range(7))
+    arrows = " + ".join(f"parent__{i}->read" for i in range(7))
+    schema = parse_zed(
+        f"definition {resource_type} {{\n{relations}\npermission read__direct = {arrows}\n"
+        "permission read = read__direct\n}\ndefinition probe/parent { permission read = authenticated }"
+    )
+    monkeypatch.setattr("angee.base.checks.declared_rebac_schema", lambda config: schema)
+    errors = check_parent_permissions([SimpleNamespace(name="probe")])
+    assert bool(errors) is refused
+    assert {error.id for error in errors} <= {"angee.E054"}
+
+
+def test_e056_accepts_framework_composition_without_database(monkeypatch):
+    def forbid_backend():
+        raise AssertionError("declaration check queried the policy backend")
+
+    monkeypatch.setattr(permissions, "backend", forbid_backend)
+    errors = check_parent_permission_drift()
+    assert errors == [], "\n".join(str(error) for error in errors)
+    assert sum(check is check_parent_permission_drift for check in registry.registered_checks) == 1
+    assert checks.Tags.security in check_parent_permission_drift.tags
+
+
+@pytest.mark.parametrize(
+    "extended, direction",
+    [
+        (("read",), "narrower"),
+        (("read__direct",), "wider"),
+        (("read", "read__direct"), None),
+    ],
+    ids=["narrower", "wider", "matched"],
+)
+def test_e056_checks_effective_thread_extension(tmp_path, monkeypatch, extended, direction):
+    config = apps.get_app_config("messaging")
+    thread = apps.get_model("messaging", "Thread")
+    baseline = check_parent_permission_drift([config])
+    base = permission_addon(
+        tmp_path,
+        config.name,
+        "permissions.zed",
+        render_zed(declared_rebac_schema(config)) + "\ndefinition probe/parent { permission y = authenticated }\n",
+    )
+    contributed = "\n".join(f"permission {name} = x->y" for name in extended)
+    fragment = permissions_extension_addon(
+        tmp_path,
+        f"""
+definition messaging/thread {{
+    relation x: probe/parent
+    {contributed}
+}}
+""",
+    )
+    sources = extension_source_map([base, fragment])
+    bind_test_permissions([base, fragment], tmp_path / "runtime", sources=sources)
+    monkeypatch.setattr(config, "rebac_schema", base.rebac_schema)
+    errors = [error for error in check_parent_permission_drift([config]) if error not in baseline]
+    if direction is None:
+        assert errors == []
+    else:
+        [error] = errors
+        assert error.id == "angee.E056" and error.obj is thread
+        problem = (
+            "is narrower than the policy" if direction == "narrower"
+            else "could not prove direct admission is within the policy"
+        )
+        assert problem in error.msg
+        assert "messaging/thread#read" in error.msg and "x->y" in error.msg
+        if direction == "narrower":
+            assert "extend `read__direct` with the same arm" in error.hint
+
+
+def test_e056_accepts_activity_intersections(monkeypatch):
+    # write/comment use the explicit (read, assignee) conditional. The same
+    # intersection inherited by read is bounded by its ordinary parent check.
+    assert apps.get_model("projects", "Activity").conditional_permissions == {
+        "write": ("read", "assignee"),
+        "comment": ("read", "assignee"),
+    }
+    config = apps.get_app_config("projects")
+    # This unit checks the base declaration; the composition test covers all
+    # contributors, including any outstanding policy decisions.
+    monkeypatch.setattr(config, "rebac_schema", declared_schema_path(config))
+    assert check_parent_permission_drift([config]) == []
+
+
+@pytest.fixture
+def parent_access_check_model(tmp_path, monkeypatch):
+    with isolate_apps("django.contrib.contenttypes") as isolated:
+
+        class Child(ParentAccessMixin, metaclass=RebacModelBase):
+            class Meta:
+                app_label = "contenttypes"
+                rebac_resource_type = "probe/child"
+
+        config = isolated.get_app_config("contenttypes")
+        path = tmp_path / "parent_access.zed"
+        monkeypatch.setattr(config, "rebac_schema", path, raising=False)
+        monkeypatch.setattr("angee.base.checks.apps", isolated)
+        monkeypatch.setattr(permissions, "apps", isolated)
+
+        def bind(
+            expression,
+            *,
+            direct="nil",
+            direct_name="read__direct",
+            alias="local + other",
+            parent="write",
+            conditional=None,
+            backing="parent",
+            extra_relations="",
+            parent_schema=None,
+        ):
+            Child.parent_permissions = {"read": parent} if parent else {}
+            Child.direct_permissions = {"read": direct_name} if direct_name else {}
+            Child.conditional_permissions = {"read": conditional} if conditional else {}
+            parent_schema = (
+                parent_schema
+                or """
+definition probe/parent {
+    relation viewer: auth/user
+    relation writer: auth/user
+    permission read = viewer + write
+    permission write = writer
+}
+"""
+            )
+            path.write_text(f"""
+definition auth/user {{}}
+{parent_schema}
+definition probe/other_parent {{
+    relation writer: auth/user
+    permission write = writer
+}}
+definition probe/child {{
+    relation anchor: probe/parent // rebac:field={backing}
+    relation parent__unbacked: probe/parent
+    relation local: auth/user
+    relation other: auth/user
+    {extra_relations}
+    permission read = {expression}
+    permission read__direct = {direct}
+    permission read__alias = {alias}
+}}
+""")
+            return Child, config
+
+        yield bind
+
+
+@pytest.mark.parametrize("bounded_only", [False, True], ids=["unbounded", "bounded"])
+@pytest.mark.parametrize(
+    "mapping, value",
+    [
+        ("parent_permissions", "write"),
+        ("direct_permissions", "local"),
+        ("conditional_permissions", ("read", "local")),
+    ],
+    ids=["parent", "direct", "conditional"],
+)
+def test_e056_refuses_undeclared_mapped_verbs(parent_access_check_model, bounded_only, mapping, value):
+    model, config = parent_access_check_model("anchor->write", direct_name=None)
+    model.parent_bounded_only = bounded_only
+    setattr(model, mapping, {**getattr(model, mapping), "delete": value})
+
+    [error] = check_parent_permission_drift([config])
+
+    assert error.id == "angee.E056" and error.obj is model
+    assert "probe/child#delete" in error.msg and "not declared" in error.msg
+
+
+@pytest.mark.parametrize("bounded_only", [False, True], ids=["unbounded", "bounded"])
+def test_e056_refuses_mapped_verbs_without_a_definition(parent_access_check_model, bounded_only):
+    model, config = parent_access_check_model("anchor->write", direct_name=None)
+    model.parent_bounded_only = bounded_only
+    config.rebac_schema.write_text("definition probe/unrelated {}")
+
+    [error] = check_parent_permission_drift([config])
+
+    assert error.id == "angee.E056" and error.obj is model
+    assert "probe/child#read" in error.msg and "not declared" in error.msg
+
+
+@pytest.mark.parametrize(
+    "mapping, value",
+    [("direct_permissions", "read__direct"), ("conditional_permissions", ("read", "local"))],
+    ids=["direct", "conditional"],
+)
+def test_e056_refuses_bounded_only_extra_mappings(parent_access_check_model, mapping, value):
+    model, config = parent_access_check_model("anchor->write", direct="local", direct_name=None)
+    model.parent_bounded_only = True
+    setattr(model, mapping, {"read": value})
+
+    [error] = check_parent_permission_drift([config])
+
+    assert error.id == "angee.E056" and error.obj is model
+    assert "bounded-only" in error.msg and mapping in error.msg
+
+
+@pytest.mark.parametrize("permission", ["read", "comment", "write"])
+def test_e056_proves_nested_parent_arrows(parent_access_check_model, permission):
+    _, config = parent_access_check_model(
+        f"anchor->{permission} + anchor->manage",
+        parent=permission,
+        parent_schema="""
+definition probe/middle {
+    relation viewer: auth/user
+    relation commenter: auth/user
+    relation editor: auth/user
+    relation manager: auth/user
+    permission read = viewer + comment
+    permission comment = commenter + write
+    permission write = editor + manage
+    permission manage = manager
+}
+definition probe/parent {
+    relation middle: probe/middle // rebac:field=parent
+    relation private: probe/parent // rebac:const={"target_id":"private","filters":{"private":true}}
+    permission read = (middle->read - private->row_flag) + comment
+    permission comment = (middle->comment - private->row_flag) + write
+    permission write = middle->write
+    permission manage = middle->manage
+    permission row_flag = authenticated
+}
+""",
+    )
+    assert check_parent_permission_drift([config]) == []
+
+    # Removing the middle type's manage implication must invalidate the proof.
+    # A skipped hop (or a duplicate type shadowing it) would still report success.
+    source = config.rebac_schema.read_text()
+    config.rebac_schema.write_text(source.replace("permission write = editor + manage", "permission write = editor"))
+    assert any(error.id == "angee.E056" for error in check_parent_permission_drift([config]))
+
+    if permission in {"read", "comment"}:
+        # Direct admission without the private-row exclusion is wider than read.
+        config.rebac_schema.write_text(
+            source.replace(
+                "permission read__direct = nil", "permission read__direct = anchor->unfiltered",
+            ).replace(
+                "permission row_flag = authenticated",
+                f"permission unfiltered = middle->{permission}\n    permission row_flag = authenticated",
+            )
+        )
+        assert any(error.id == "angee.E056" for error in check_parent_permission_drift([config]))
+
+
+@pytest.mark.parametrize("permission, inherited", [("read", "comment"), ("read", "write"), ("comment", "write")])
+def test_e056_proves_parent_permissions_with_shared_exclusions(parent_access_check_model, permission, inherited):
+    _, config = parent_access_check_model(
+        f"anchor->{permission} + anchor->{inherited}",
+        parent=permission,
+        parent_schema="""
+definition probe/parent {
+    relation viewer: auth/user
+    relation commenter: auth/user
+    relation editor: auth/user
+    relation manager: auth/user
+    relation trashed: auth/user
+    permission read = ((viewer + comment) - trashed) + manage
+    permission comment = ((commenter + write) - trashed) + manage
+    permission write = (editor - trashed) + manage
+    permission manage = manager
+}
+""",
+    )
+    assert check_parent_permission_drift([config]) == []
+
+
+@pytest.mark.parametrize(
+    "write",
+    ["editor + manager", "(editor - other) + manager"],
+    ids=["missing-exclusion", "different-exclusion"],
+)
+def test_e056_refuses_parent_permissions_with_different_exclusions(parent_access_check_model, write):
+    _, config = parent_access_check_model(
+        "anchor->read + anchor->write",
+        parent="read",
+        parent_schema=f"""
+definition probe/parent {{
+    relation viewer: auth/user
+    relation editor: auth/user
+    relation manager: auth/user
+    relation trashed: auth/user
+    relation other: auth/user
+    permission read = ((viewer + write) - trashed) + manager
+    permission write = {write}
+}}
+""",
+    )
+    [error] = check_parent_permission_drift([config])
+    assert error.id == "angee.E056"
+    assert "is narrower than the policy; missing arms" in error.msg and "anchor->write" in error.msg
+
+
+def test_e056_refuses_unproved_recursive_parent_implication(parent_access_check_model):
+    _, config = parent_access_check_model(
+        "anchor->read + anchor->write",
+        parent="read",
+        parent_schema="""
+definition probe/parent {
+    relation parent: probe/parent // rebac:field=parent
+    relation writer: auth/user
+    permission read = parent->read
+    permission write = parent->write + writer
+}
+""",
+    )
+    [error] = check_parent_permission_drift([config])
+    assert error.id == "angee.E056"
+    assert "is narrower than the policy; missing arms" in error.msg and "anchor->write" in error.msg
+
+
+@pytest.mark.parametrize(
+    "expression, options, problem",
+    [
+        ("anchor->write + (local & anchor->write)", {}, None),
+        ("anchor->read + (local & anchor->write)", {"parent": "read"}, None),
+        ("anchor->write + (local & anchor->read)", {}, "cannot cover these intersection/exclusion expressions"),
+        ("anchor->write + (local & anchor->read)", {"conditional": ("read", "local")}, None),
+        ("anchor->write + (anchor->read & local)", {"conditional": ("read", "local")}, None),
+        ("anchor->write + (other & anchor->read)", {"conditional": ("read", "local")}, "extra conditional arms"),
+        (
+            "anchor->write + (local & anchor->read)",
+            {
+                "conditional": ("read", "local"),
+                "backing": '{"path":"parent","filters":{"enabled":true}}',
+            },
+            "filtered parent relation",
+        ),
+        ("anchor->write + (local & other)", {"direct": "local & other"}, None),
+        ("anchor->write - local", {}, "extra parent arms"),
+        ("anchor->write + read__alias", {"direct": "other + local + nil"}, None),
+        ("anchor->write + read__alias", {"alias": "read"}, "recursive permission probe/child#read"),
+        ("anchor->write + parent__unbacked->write", {}, "is narrower than the policy; missing arms"),
+        ("local & anchor->read", {"parent": None, "direct_name": None, "conditional": ("read", "local")}, None),
+        (
+            "other & anchor->read",
+            {"parent": None, "direct_name": None, "conditional": ("read", "local")},
+            "extra conditional arms",
+        ),
+        ("anchor->write + local", {"direct_name": "local"}, None),
+        ("local", {"parent": None, "direct": "local"}, None),
+        ("local", {"direct": "local"}, "could not prove parent admission is within the policy; extra parent arms"),
+        ("local & anchor->write", {}, "could not prove parent admission is within the policy; extra parent arms"),
+        ("anchor->write", {"backing": '{"path":"parent","filters":{"enabled":true}}'}, "filtered parent relation"),
+        ("anchor->write + anchor->read", {}, "is narrower than the policy; missing arms"),
+        (
+            "anchor->write",
+            {"conditional": ("read", "local")},
+            "could not prove conditional admission is within the policy; extra conditional arms",
+        ),
+        (
+            "anchor->write",
+            {"extra_relations": "relation second: probe/other_parent // rebac:field=parent"},
+            "second->write",
+        ),
+        ("anchor->read + (local - other)", {"parent": "read", "direct": "local - other"}, None),
+        ("anchor->write + (other & local)", {"direct": "other & local"}, None),
+        (
+            "anchor->write + (local & anchor->read)",
+            {
+                "conditional": ("read", "read__alias"),
+                "alias": "local",
+            },
+            None,
+        ),
+    ],
+    ids=[
+        "parent-intersection",
+        "stricter-parent-permission",
+        "wider-parent-permission",
+        "conditional",
+        "reversed-conditional",
+        "wrong-conditional-relation",
+        "filtered-conditional",
+        "native-direct-intersection",
+        "exclusion",
+        "aliases-and-nil",
+        "cyclic-alias",
+        "unbacked-parent-prefix",
+        "conditional-only",
+        "conditional-only-drift",
+        "direct-relation",
+        "direct-only",
+        "missing-parent",
+        "intersection-without-parent",
+        "filtered-parent",
+        "broader-parent-arrow",
+        "missing-conditional",
+        "missing-second-parent",
+        "native-direct-exclusion",
+        "reversed-native-direct-intersection",
+        "conditional-alias",
+    ],
+)
+def test_e056_proves_compound_arms(parent_access_check_model, expression, options, problem):
+    model, config = parent_access_check_model(expression, **options)
+    errors = check_parent_permission_drift([config])
+    if problem is None:
+        assert errors == []
+    else:
+        assert errors and all(error.id == "angee.E056" and error.obj is model for error in errors)
+        assert all("probe/child#read" in error.msg for error in errors)
+        assert any(problem in error.msg for error in errors), "\n".join(str(error) for error in errors)
+        if "parent__unbacked" in expression:
+            assert any("parent__unbacked->write" in error.msg for error in errors)
+
+
+@pytest.mark.parametrize("guard", ["native", "classmethod", "staticmethod", "overridden-proof"])
+def test_e056_skips_only_guarded_bounded_models(parent_access_check_model, monkeypatch, guard):
+    model, config = parent_access_check_model("anchor->write + other", direct_name=None)
+    model.parent_bounded_only = True
+    effective = parse_zed("definition probe/child { permission read = authenticated }")
+    monkeypatch.setattr(permissions, "backend", lambda: SimpleNamespace(schema=lambda: effective))
+    assert model.uses_parent_permission("read", bounded=True) is False
+    if guard == "classmethod":
+        model.uses_parent_permission = classmethod(lambda cls, permission, *, bounded=False: True)
+    elif guard == "staticmethod":
+        model.uses_parent_permission = staticmethod(lambda permission, *, bounded=False: True)
+    elif guard == "overridden-proof":
+        model.bounded_parent_permission_matches = classmethod(lambda cls, parent, permission: True)
+    errors = check_parent_permission_drift([config])
+    assert bool(errors) is (guard != "native")
+    assert all(error.id == "angee.E056" and error.obj is model for error in errors)
 
 
 @isolate_apps()
@@ -46,108 +487,6 @@ def test_requests_use_synced_policy_without_reading_artifacts(monkeypatch):
     assert not is_gated_read_axis(
         Record, 'secret', definition_for=lambda model: declared.get_definition('probe/record'),
     )
-
-
-def _policy(monkeypatch, effective: str, declared: str | None = None) -> None:
-    """Serve ``effective`` as the synced policy and ``declared`` (else the same) as each type's declaration."""
-
-    stated = parse_zed(declared if declared is not None else effective)
-    synced = parse_zed(effective)
-    monkeypatch.setattr('angee.base.permissions.backend', lambda: SimpleNamespace(schema=lambda: synced))
-    # Each resource type stands for its own model, whose declaration is ``stated``'s definition.
-    monkeypatch.setattr('angee.base.permissions.model_for_resource_type', lambda resource_type: resource_type)
-    monkeypatch.setattr('angee.base.permissions.declared_rebac_definition', stated.get_definition)
-
-
-_PARENT = (
-    "definition probe/parent {{\nrelation reader: auth/user\nrelation blocked: auth/user\n"
-    "permission read = {read}\npermission read_inbox = reader\n}}\n"
-)
-
-
-@pytest.mark.parametrize(
-    ("read", "read_inbox", "parent_read", "holds"),
-    [
-        ("parent->read + reader", "parent->read", "reader", True),
-        ("parent->read + (reader - blocked)", "parent->read", "reader", True),
-        # The parent's narrower action holds while the parent states it as declared.
-        ("parent->read + reader", "parent->read_inbox", "reader", True),
-        ("parent->read + reader", "parent->read_inbox", "reader & blocked", False),
-        # A parent override is irrelevant while the child reads the parent's own read.
-        ("parent->read + reader", "parent->read", "reader & blocked", True),
-        # A tightening override, an exclusion, or a narrowed parent arm is unproved.
-        ("(parent->read + reader) & reader", "parent->read", "reader", False),
-        ("(parent->read + reader) - blocked", "parent->read", "reader", False),
-        ("(parent->read - blocked) + reader", "parent->read", "reader", False),
-        ("reader + blocked", "parent->read", "reader", False),
-        # An extended contextual action admits rows of unreadable parents.
-        ("parent->read + reader", "parent->read + reader", "reader", False),
-        ("parent->read + reader", None, "reader", False),
-    ],
-)
-@isolate_apps()
-def test_contextual_action_holds_only_while_the_effective_policy_proves_it(
-    monkeypatch, read, read_inbox, parent_read, holds,
-):
-    class Record(models.Model, metaclass=RebacModelBase):
-        class Meta:
-            abstract = True
-            app_label = 'policy_probe'
-            rebac_resource_type = 'probe/record'
-
-    contextual = f"permission read_inbox = {read_inbox}" if read_inbox else ""
-    record = (
-        "definition probe/record {\nrelation parent: probe/parent\nrelation reader: auth/user\n"
-        f"relation blocked: auth/user\npermission read = {read}\n{contextual}\n}}"
-    )
-    _policy(monkeypatch, _PARENT.format(read=parent_read) + record, _PARENT.format(read="reader") + record)
-    assert contextual_action_holds(Record, "read_inbox") is holds
-
-
-def _purpose(read: str, read_inbox: str | None, read_granted: str) -> str:
-    contextual = f"permission read_inbox = {read_inbox}\n" if read_inbox else ""
-    return (
-        "definition probe/record {\nrelation parent: probe/parent\nrelation reader: auth/user\n"
-        "relation chatter: auth/user\nrelation blocked: auth/user\n"
-        f"permission read_granted = {read_granted}\npermission read = {read}\n{contextual}}}"
-    )
-
-
-_DECLARED = ("parent->read + read_granted + chatter", "parent->read_inbox + read_granted", "reader")
-
-
-@pytest.mark.parametrize(
-    ("synced", "parent_read", "holds"),
-    [
-        (_DECLARED, "reader", True),
-        # An override on either derived read, extending or tightening, leaves the purpose read unproved.
-        (("(parent->read + read_granted + chatter) & reader", *_DECLARED[1:]), "reader", False),
-        (("parent->read + read_granted + chatter + blocked", *_DECLARED[1:]), "reader", False),
-        ((_DECLARED[0], "(parent->read_inbox + read_granted) - blocked", _DECLARED[2]), "reader", False),
-        # One on the extension point both reads take keeps it.
-        ((*_DECLARED[:2], "reader & blocked"), "reader", True),
-        # The parent purpose read its arrow reaches must hold too.
-        (_DECLARED, "reader + blocked", False),
-        # A store not yet synced to the declaration states no purpose read.
-        ((_DECLARED[0], None, _DECLARED[2]), "reader", False),
-    ],
-)
-@isolate_apps()
-def test_a_purpose_read_holds_only_while_the_derived_reads_are_stated_as_declared(
-    monkeypatch, synced, parent_read, holds,
-):
-    class Record(models.Model, metaclass=RebacModelBase):
-        class Meta:
-            abstract = True
-            app_label = 'policy_probe'
-            rebac_resource_type = 'probe/record'
-
-    _policy(
-        monkeypatch,
-        _PARENT.format(read=parent_read) + _purpose(*synced),
-        _PARENT.format(read="reader") + _purpose(*_DECLARED),
-    )
-    assert purpose_read_holds(Record, "read_inbox") is holds
 
 
 def test_startup_snapshot_needs_no_policy_backend(tmp_path, monkeypatch):
@@ -259,3 +598,22 @@ def test_explicit_schema_rebinding_releases_the_held_parse(tmp_path):
     second = declared_rebac_schema(config)
     assert second is not first
     assert declared_rebac_schema(config) is second
+
+
+def test_a_unit_of_work_keeps_its_callers_evaluator_scope_and_opens_one_without():
+    @ensure_evaluator_scope()
+    def work():
+        return current_evaluator()
+
+    assert current_evaluator() is None
+    with ensure_evaluator_scope():
+        opened = current_evaluator()
+        assert opened is not None and work() is opened
+    assert current_evaluator() is None
+    with evaluator_scope() as held:
+        assert work() is held
+        # An empty context drops the caller's scope with everything else ambient; the work opens its own.
+        isolated = Context().run(work)
+        assert isolated is not None and isolated is not held
+    first, second = work(), work()
+    assert first is not None and second is not None and first is not second

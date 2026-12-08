@@ -4,22 +4,18 @@ from __future__ import annotations
 
 import importlib
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 from typing import Any
 
 import pytest
 from django.apps import apps
-from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, connection, transaction
 from django.test.utils import CaptureQueriesContext
 from rebac import PermissionDenied, actor_context, system_context, to_object_ref, to_subject_ref
 from rebac.backends import backend
 from rebac.models import SchemaRelation, active_relationship_model
-from rebac.schema import resolve_schema_path
 
 from angee.base.build import (
-    merged_schema_relpath,
     render_zed,
 )
 from angee.base.permissions import declared_rebac_schema
@@ -48,6 +44,9 @@ Membership._meta.get_field("party").__dict__.pop("related_model", None)
 spaces_schema = importlib.import_module("angee.spaces.schema")
 
 
+ROLE_RELATIONS = {"owner": "manager", "moderator": "editor", "member": "commenter", "viewer": "viewer"}
+
+
 def _role_relations(group: Group, user: Any) -> set[str]:
     """Return roster roles resolved live for ``user`` on ``group``."""
 
@@ -55,9 +54,9 @@ def _role_relations(group: Group, user: Any) -> set[str]:
     # subject to the backend evaluates policy without an ambient sudo bypass.
     return {
         role
-        for role in ("owner", "moderator", "member", "viewer")
+        for role, relation in ROLE_RELATIONS.items()
         if backend().check_access(
-            subject=to_subject_ref(user), action=f"roster_{role}", resource=to_object_ref(group),
+            subject=to_subject_ref(user), action=relation, resource=to_object_ref(group),
         ).allowed
     }
 
@@ -75,7 +74,7 @@ def _person_for(username: str) -> tuple[Any, Person]:
     """Create one platform user and its canonical parties Person."""
 
     user = create_user(username)
-    with system_context(reason="spaces test identity"):
+    with system_context(reason="fixtures.load"):
         person = Person.objects.for_user(user)
     return user, person
 
@@ -172,7 +171,7 @@ def test_membership_console_insert_inherits_group_owner_access(
     del db
     creator = create_user("spaces-membership-creator")
     outsider = create_user("spaces-membership-outsider")
-    with system_context(reason="spaces membership GraphQL seed"):
+    with system_context(reason="fixtures.load"):
         group = Group._base_manager.create(
             name="Private",
             slug="private-membership",
@@ -220,7 +219,7 @@ def test_group_crud_slug_uniqueness_and_unscoped_hierarchy(db: None) -> None:
 
     del db
     owner, person = _person_for("spaces-child-owner")
-    with system_context(reason="spaces group crud"):
+    with system_context(reason="fixtures.load"):
         queue = Queue.objects.create(name="Dispatch", key="DSP", created_by=owner)
         Membership.objects.create(group=queue, party=person, is_confirmed=True)
         assert Queue._meta.get_field("owner").model is Group
@@ -256,7 +255,7 @@ def test_membership_crud_and_pair_uniqueness(db: None) -> None:
     """A roster has one mutable role-bearing row per group/party pair."""
 
     del db
-    with system_context(reason="spaces membership crud"):
+    with system_context(reason="fixtures.load"):
         group = Group.objects.create(name="Community", slug="community")
         party = Party.objects.create(display_name="Guest")
         membership = Membership.objects.create(group=group, party=party)
@@ -283,8 +282,8 @@ def test_membership_lifecycle_filters_live_roles(
     user, person = _person_for("spaces-member")
     other_user, other_person = _person_for("spaces-other-member")
 
-    for role in ("owner", "moderator", "member", "viewer"):
-        persisted = SchemaRelation.objects.get(definition__resource_type="spaces/group", name=f"roster_{role}")
+    for role, relation in ROLE_RELATIONS.items():
+        persisted = SchemaRelation.objects.get(definition__resource_type="spaces/group", name=relation)
         assert persisted.backing == {
             "kind": "fk",
             "path": "memberships__party__person__user",
@@ -297,14 +296,11 @@ def test_membership_lifecycle_filters_live_roles(
 
     def assert_roles(group: Group, expected: set[str]) -> None:
         assert _role_relations(group, user) == expected
-        assert backend().check_access(
-            subject=to_subject_ref(user), action="set_notifications", resource=to_object_ref(membership),
-        ).allowed == bool(expected)
-        for role in ("owner", "moderator", "member", "viewer"):
-            scoped = Group.objects.with_actor(user).with_action(f"roster_{role}").filter(pk=group.pk)
+        for role, relation in ROLE_RELATIONS.items():
+            scoped = Group.objects.with_actor(user).with_action(relation).filter(pk=group.pk)
             assert scoped.exists() == (role in expected), str(scoped.query)
 
-    with system_context(reason="spaces membership lifecycle"):
+    with system_context(reason="fixtures.load"):
         group = Group.objects.create(name="Community", slug="community")
         membership = Membership.objects.create(
             group=group,
@@ -339,12 +335,15 @@ def test_membership_repoint_changes_the_live_holder(db: None) -> None:
     del db
     old_user, old_person = _person_for("spaces-old-member")
     new_user, new_person = _person_for("spaces-new-member")
-    with system_context(reason="spaces membership repoint"):
+    with system_context(reason="fixtures.load"):
         group = Group.objects.create(name="Community", slug="community")
         membership = Membership.objects.create(group=group, party=old_person)
         membership.confirm()
         membership.party = new_person
-        membership.save(update_fields=["party", "updated_at"])
+        with pytest.raises(ValidationError):
+            membership.save(update_fields=["party", "updated_at"])
+        with system_context(reason="merge"):
+            membership.save(update_fields=["party", "updated_at"])
 
     assert _role_relations(group, old_user) == set()
     assert _role_relations(group, new_user) == {"member"}
@@ -355,7 +354,7 @@ def test_confidence_only_save_leaves_pending_membership_without_roles(db: None) 
 
     del db
     _user, person = _person_for("spaces-unchanged-member")
-    with system_context(reason="spaces unrelated membership save"):
+    with system_context(reason="fixtures.load"):
         group = Group.objects.create(name="Community", slug="community")
         membership = Membership.objects.create(group=group, party=person)
 
@@ -370,7 +369,7 @@ def test_person_user_change_changes_the_live_roster_holder(db: None) -> None:
     del db
     old_user, person = _person_for("spaces-person-old-user")
     new_user = create_user("spaces-person-new-user")
-    with system_context(reason="spaces person user change"):
+    with system_context(reason="fixtures.load"):
         group = Group.objects.create(name="Community", slug="community")
         membership = Membership.objects.create(
             group=group,
@@ -390,14 +389,14 @@ def test_provisioned_seat_requires_system_context_and_is_idempotent(db: None) ->
 
     del db
     holder, person = _person_for("spaces-provisioned-holder")
-    with system_context(reason="spaces provisioned seat group"):
+    with system_context(reason="fixtures.load"):
         group = Group.objects.create(name="Provisioned", slug="provisioned")
         suggestion = Membership.objects.create(group=group, party=person, is_dismissed=True)
     with actor_context(holder), pytest.raises(PermissionDenied):
         Membership.objects.provision_confirmed(
             group=group, party=person, role=Membership.MembershipRole.OWNER, provisioned_by=holder
         )
-    with system_context(reason="spaces provisioned seat"):
+    with system_context(reason="fixtures.load"):
         seat = Membership.objects.provision_confirmed(
             group=group, party=person, role=Membership.MembershipRole.OWNER, provisioned_by=holder
         )
@@ -411,7 +410,7 @@ def test_provisioned_seat_requires_system_context_and_is_idempotent(db: None) ->
         )
     assert again.pk == seat.pk
     assert Membership._base_manager.get(pk=seat.pk).updated_at == confirmed.updated_at
-    with system_context(reason="spaces provisioned new seat"):
+    with system_context(reason="fixtures.load"):
         _newcomer, newcomer_person = _person_for("spaces-provisioned-newcomer")
         created = Membership.objects.provision_confirmed(
             group=group, party=newcomer_person, role="member", provisioned_by=holder
@@ -423,7 +422,7 @@ def test_visibility_reads_persisted_facts_including_bulk_writes(db: None) -> Non
     """Dirty and deferred values do not replace the persisted visibility column."""
 
     reader = to_subject_ref(create_user("spaces-persisted-reader"))
-    with system_context(reason="spaces visibility persisted policy"):
+    with system_context(reason="fixtures.load"):
         group = Group.objects.create(name="Community", visibility=Group.GroupVisibility.PUBLIC)
         group.visibility = Group.GroupVisibility.PRIVATE
         group.description = "Only content changed"
@@ -457,7 +456,7 @@ def test_group_delete_removes_roster_rows(db: None) -> None:
 
     del db
     user, person = _person_for("spaces-delete-member")
-    with system_context(reason="spaces group delete"):
+    with system_context(reason="fixtures.load"):
         group = Group.objects.create(
             name="Community",
             slug="community",
@@ -488,14 +487,16 @@ def test_spaces_thread_manager_selects_readable_group_bound_threads(db: None) ->
 
     del db
     member, person = _person_for("spaces-bound-member")
-    with system_context(reason="spaces bound thread seed"):
+    with system_context(reason="fixtures.load"):
         group = Group.objects.create(name="Bound", slug="bound")
         Membership.objects.create(group=group, party=person).confirm()
         other = Group.objects.create(name="Other", slug="other")
         bound = Thread.objects.create(modality=Thread.Modality.GROUP)
         bound.groups.add(group)
+        bound.grant_record_access("viewer", member)
         twice = Thread.objects.create(modality=Thread.Modality.GROUP)
         twice.groups.add(group, other)
+        twice.grant_record_access("viewer", member)
         unreadable = Thread.objects.create(modality=Thread.Modality.GROUP)
         unreadable.groups.add(other)
         Thread.objects.create(modality=Thread.Modality.GROUP)
@@ -513,7 +514,7 @@ def test_narrow_space_thread_labels_have_constant_queries(db: None) -> None:
     del db
     member, person = _person_for("spaces-label-member")
     at = datetime(2026, 9, 1, tzinfo=UTC)
-    with system_context(reason="spaces thread label seed"):
+    with system_context(reason="fixtures.load"):
         group = Group.objects.create(name="Labels", slug="labels")
         Membership.objects.create(group=group, party=person).confirm()
         rows = []
@@ -524,6 +525,7 @@ def test_narrow_space_thread_labels_have_constant_queries(db: None) -> None:
                 title=None if index == 1 else Fragment.objects.upsert(text=f"Group thread {index:02}"),
             )
             thread.groups.add(group)
+            thread.grant_record_access("viewer", member)
             rows.append(thread)
         expected = [{"id": str(row.sqid), "display_name": str(row)} for row in rows]
         assert expected[1]["display_name"] == f"thread:{rows[1].sqid}"
@@ -551,7 +553,7 @@ def test_team_member_clones_an_ownerless_template_vault(db: None) -> None:
     del db
     member, person = _person_for("spaces-template-member")
     outsider = create_user("spaces-template-outsider")
-    with system_context(reason="spaces template vault"):
+    with system_context(reason="fixtures.load"):
         group = Group.objects.create(name="Managers", slug="managers")
         Membership.objects.create(group=group, party=person, is_confirmed=True)
         template = Vault.objects.create(name="Intake template", team=group)
@@ -573,44 +575,20 @@ def test_spaces_fragment_binds_the_vault_to_its_team_roster() -> None:
     assert knowledge is not None
     definition = knowledge.get_definition("knowledge/vault")
     assert definition is not None
-    assert "team" in {relation.name for relation in definition.relations}
+    assert "space" in {relation.name for relation in definition.relations}
 
     rendered = render_zed("angee.knowledge", knowledge)
-    assert "relation team: spaces/group // rebac:field=team" in rendered
+    assert "relation space: spaces/group // rebac:field=team" in rendered
     block = rendered.split("definition knowledge/vault {", maxsplit=1)[1].split("\n}", maxsplit=1)[0]
     permissions = {
         line.split("=", maxsplit=1)[0].split()[1]: line
         for line in block.splitlines()
         if line.strip().startswith("permission ")
     }
-    # Contributed arms land on the granted sets; `read`/`write` compose them beside the trash exclusion.
-    assert "team->post" in permissions["read_granted"]
-    assert "team->write" in permissions["write_granted"]
-    assert "share" in permissions["write__team"]
+    assert "space->member" in permissions["read"]
+    assert "space->write" in permissions["write"]
+    assert "manage" in permissions["write__team"]
     assert "team" not in permissions["delete"]
     assert "team" not in permissions["share"]
 
 
-def test_spaces_fragment_merges_only_read_and_write_into_messaging_thread() -> None:
-    """The composed thread derives group access only from its selected groups."""
-
-    config = apps.get_app_config("messaging")
-    messaging = declared_rebac_schema(config)
-    assert messaging is not None
-    definition = messaging.get_definition("messaging/thread")
-    assert definition is not None
-    assert {relation.name for relation in definition.relations} >= {"selected_group"}
-    assert "group" not in {relation.name for relation in definition.relations}
-
-    rendered = render_zed("angee.messaging", messaging)
-    assert "relation group: spaces/group" not in rendered
-    assert "relation selected_group: spaces/group // rebac:field=groups" in rendered
-    assert "selected_group->read" in rendered
-    assert "selected_group->post" in rendered
-
-    thread_block = rendered.split("definition messaging/thread {", maxsplit=1)[1].split(
-        "\n}", maxsplit=1
-    )[0]
-    delete_line = next(line for line in thread_block.splitlines() if "permission delete" in line)
-    assert "group" not in delete_line
-    assert resolve_schema_path(config) == Path(settings.COMPOSE_OUTPUT_DIR) / merged_schema_relpath("angee.messaging")

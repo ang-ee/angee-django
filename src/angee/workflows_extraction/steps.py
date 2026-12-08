@@ -9,6 +9,7 @@ from django.apps import apps
 from django.core.exceptions import ImproperlyConfigured, PermissionDenied, ValidationError
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from angee.agents.backends import InferenceDiagnostic
 from angee.agents.models import InferenceModelUnavailable, inference_model_field
 from angee.base.implementations import resolve_impl_class
 from angee.extraction.acquisition import (
@@ -159,7 +160,8 @@ class RecognizePageStep(_IOStep, Step[RecognizePageInput, RecognitionOutput, Inf
         try:
             response = recognize_page(value.page, file, model, config=ctx.config.request)
         except TransientInferenceError as error:
-            raise Retryable(str(error)) from None
+            diagnostic = error.diagnostic or InferenceDiagnostic.TEMPORARY_FAILURE
+            raise Retryable(diagnostic.message, reader_reason=diagnostic.message) from None
         part = text_part(
             value.page.source_position,
             value.page.page_position,
@@ -359,6 +361,22 @@ class InferEvidenceOutput(ProcessEvidenceOutput):
     superseded_by: str | None = None
     inference_failure: dict[str, str] | None = None
 
+    @classmethod
+    def from_extraction(cls, extraction: Any) -> InferEvidenceOutput:
+        """Project the same retained reason on the first result and on replay."""
+        outcome = extraction.outcome
+        diagnostics = extraction.diagnostics
+        failure = None
+        if diagnostics:
+            diagnostic = diagnostics[0]
+            failure = {"stage": diagnostic.stage, "code": diagnostic.code.value, "reason": diagnostic.message}
+        elif outcome.get("stage"):
+            failure = {"stage": outcome["stage"], "code": outcome["code"]}
+        return cls(
+            **ProcessEvidenceOutput.from_extraction(extraction).model_dump(),
+            inference_failure=failure,
+        )
+
 
 class InferEvidenceStep(_IOStep, Step[InferEvidenceInput, InferEvidenceOutput, InferenceConfig]):
     """Infer unresolved evidence while retaining failures and detecting stale bases."""
@@ -392,11 +410,7 @@ class InferEvidenceStep(_IOStep, Step[InferEvidenceInput, InferEvidenceOutput, I
                 "inference_failed" if reused.outcome["kind"] == ExtractionStatus.FAILED else "inferred"
             )
             return ctx.done(
-                InferEvidenceOutput(
-                    **ProcessEvidenceOutput.from_extraction(reused).model_dump(),
-                    inference_failure={"stage": reused.outcome["stage"], "code": reused.outcome["code"]}
-                    if reused.outcome.get("stage") else None,
-                ),
+                InferEvidenceOutput.from_extraction(reused),
                 outcome=outcome,
             )
         current = model.objects.inference_current_head(base, actor=ctx.actor)
@@ -464,9 +478,14 @@ class InferEvidenceStep(_IOStep, Step[InferEvidenceInput, InferEvidenceOutput, I
         else:
             try:
                 ctx.heartbeat()
+                profile = base.get_profile_impl()()
+                instructions = profile.mapping_instructions(config=base.profile_config)
                 ctx.begin_effect()
-                mapped = map_parts(parts, base.schema, inference_model, config=ctx.config.request)
-                result = base.get_profile_impl()().normalize_inference_candidate(
+                mapped = map_parts(
+                    parts, base.schema, inference_model, config=ctx.config.request,
+                    instructions=instructions,
+                )
+                result = profile.normalize_inference_candidate(
                     sources,
                     parts,
                     base.schema,
@@ -477,7 +496,8 @@ class InferEvidenceStep(_IOStep, Step[InferEvidenceInput, InferEvidenceOutput, I
                     recognition_used=ExtractionRole.RECOGNITION in base.used_model_roles,
                 )
             except TransientInferenceError as error:
-                raise Retryable(str(error)) from None
+                diagnostic = error.diagnostic or InferenceDiagnostic.TEMPORARY_FAILURE
+                raise Retryable(diagnostic.message, reader_reason=diagnostic.message) from None
             except PipelineError as error:
                 failure = error
                 result = Result(base.result, parts, dict(base.claims), provider_metadata=dict(base.stage_provenance))
@@ -517,9 +537,6 @@ class InferEvidenceStep(_IOStep, Step[InferEvidenceInput, InferEvidenceOutput, I
         if evidence.outcome["kind"] != ExtractionStatus.SUCCEEDED and not evidence.awaiting_correspondence:
             outcome = "inference_failed"
         return ctx.done(
-            InferEvidenceOutput(
-                **ProcessEvidenceOutput.from_extraction(evidence).model_dump(),
-                inference_failure={"stage": failure.stage, "code": failure.code} if failure else None,
-            ),
+            InferEvidenceOutput.from_extraction(evidence),
             outcome=outcome,
         )

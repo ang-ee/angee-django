@@ -1,47 +1,12 @@
 import * as React from "react";
-import type {
-  Row,
-} from "@angee/metadata";
-import { useOne, type BaseRecord, type HttpError, } from "@refinedev/core";
+import { rowValueAtPath, type Row } from "@angee/metadata";
 import {
-  ServiceLogs, ServiceRow, WorkspaceSources, WorkspaceRow, useWorkspaceStatus, type WorkspaceStatusResult, } from "@angee/operator/runtime";
-import {
-  refineFieldsFromPaths, } from "@angee/refine";
-import {
-  refineResourceName, } from "@angee/metadata";
-import {
-  useModelMetadata, } from "@angee/metadata";
+  ServiceLogs, ServiceRow, WorkspaceSources, WorkspaceRow, useWorkspaceStatus,
+} from "@angee/operator/runtime";
 import { ErrorBanner, LoadingPanel, textRoleVariants } from "@angee/ui";
 
 import { useAgentsT } from "../i18n";
 import { agentInstanceKind, agentLifecycle, agentRuntime, booleanField, stringField, type AgentInstanceKind } from "./agent-record";
-
-const AGENT_MODEL = "agents.Agent";
-
-const PROVISION_FIELDS = [
-  "id",
-  "lifecycle",
-  "runtime_status",
-  "last_error",
-  "workspace",
-  "service",
-  "expects_service",
-  "workspace_template.path",
-  "conflict_kind",
-  "conflict_name",
-] as const;
-
-interface AgentProvisionRecord extends Row {
-  lifecycle?: string | null;
-  runtime_status?: string | null;
-  last_error?: string | null;
-  workspace?: string | null;
-  service?: string | null;
-  expects_service?: boolean | null;
-  workspace_template?: { path?: string | null } | null;
-  conflict_kind?: string | null;
-  conflict_name?: string | null;
-}
 
 export type AgentProvisioningPane = "service" | "workspace";
 
@@ -50,31 +15,14 @@ export type AgentProvisioningPane = "service" | "workspace";
  * actions; these record tabs report the rendered operator state.
  */
 export function AgentProvisioning({
-  agentId,
+  agent,
   pane,
 }: {
-  agentId: string;
+  agent: Row | null;
   pane: AgentProvisioningPane;
 }): React.ReactElement {
   const t = useAgentsT();
-  const metadata = useModelMetadata(AGENT_MODEL);
-  const resource = metadata?.resource ?? null;
-  const fields = React.useMemo(
-    () => refineFieldsFromPaths([...PROVISION_FIELDS]),
-    [],
-  );
-  const run = useOne<RowRecord, HttpError>({
-    resource: refineResourceName(resource),
-    id: agentId,
-    dataProviderName: resource?.schemaName,
-    meta: { fields },
-    queryOptions: {
-      enabled: Boolean(agentId) && resource !== null,
-    },
-  });
-
-  const agent = (run.result as AgentProvisionRecord | undefined) ?? null;
-  const fetching = run.query.isFetching;
+  if (!agent) return <LoadingPanel loadingLabel={t("provisioning.loading")} density="inline" />;
   const workspace = stringField(agent, "workspace");
   const service = stringField(agent, "service");
   const lifecycle = agentLifecycle(agent);
@@ -83,7 +31,7 @@ export function AgentProvisioning({
   const missingRenderedInstances =
     agentRuntime(agent) === "RUNNING" && (!workspace || (expectsService && !service));
   const showRuntime = active || Boolean(workspace) || missingRenderedInstances;
-  const hasWorkspaceTemplate = Boolean(agent?.workspace_template?.path);
+  const hasWorkspaceTemplate = Boolean(rowValueAtPath(agent, "workspace_template.path"));
   const conflictKind = agentInstanceKind(agent);
   const conflictName = stringField(agent, "conflict_name");
 
@@ -94,47 +42,29 @@ export function AgentProvisioning({
 
   return (
     <div className="flex flex-col gap-5">
-      {!agent ? (
-        fetching ? (
-          <LoadingPanel loadingLabel={t("provisioning.loading")} density="inline" />
-        ) : (
+      <ErrorBanner description={stringField(agent, "last_error") || null} />
+      {conflictName && conflictKind ? (
+        <ConflictingInstance kind={conflictKind} name={conflictName} pane={pane} />
+      ) : null}
+      {showRuntime ? (
+        pane === "service"
+          ? <ServiceRuntimeView service={service} />
+          : <WorkspaceRuntimeView lifecycleStatus={lifecycle} workspace={workspace} />
+      ) : conflictName ? null : (
+        <div className="flex flex-col items-start gap-2">
           <p className={textRoleVariants({ role: "meta" })}>
-            {t("provisioning.saveFirst")}
+            {t("provisioning.intro")}
           </p>
-        )
-      ) : (
-        <>
-          <ErrorBanner description={agent.last_error ? String(agent.last_error) : null} />
-          {conflictName && conflictKind ? (
-            <ConflictingInstance kind={conflictKind} name={conflictName} pane={pane} />
+          {!hasWorkspaceTemplate ? (
+            <p className={textRoleVariants({ role: "meta" })}>
+              {t("provisioning.needsTemplate")}
+            </p>
           ) : null}
-          {showRuntime ? (
-            <AgentOperatorRuntime
-              expectsService={expectsService}
-              pane={pane}
-              service={service}
-              lifecycle={lifecycle}
-              workspace={workspace}
-            />
-          ) : conflictName ? null : (
-            <div className="flex flex-col items-start gap-2">
-              <p className={textRoleVariants({ role: "meta" })}>
-                {t("provisioning.intro")}
-              </p>
-              {!hasWorkspaceTemplate ? (
-                <p className={textRoleVariants({ role: "meta" })}>
-                  {t("provisioning.needsTemplate")}
-                </p>
-              ) : null}
-            </div>
-          )}
-        </>
+        </div>
       )}
     </div>
   );
 }
-
-type RowRecord = BaseRecord & Row;
 
 /**
  * The conflicting instance the last provision found, shown read-only so it can be
@@ -178,49 +108,15 @@ function ConflictingWorkspace({ name }: { name: string }): React.ReactElement {
   );
 }
 
-function AgentOperatorRuntime({
-  expectsService,
-  pane,
-  service,
-  lifecycle,
-  workspace,
-}: {
-  expectsService: boolean;
-  pane: AgentProvisioningPane;
-  service: string;
-  lifecycle: string;
-  workspace: string;
-}): React.ReactElement {
-  const { status, error } = useWorkspaceStatus(workspace);
-
-  return pane === "service" ? (
-    <ServiceRuntimeView
-      error={error}
-      expectsService={expectsService}
-      service={service}
-    />
-  ) : (
-    <WorkspaceRuntimeView
-      error={error}
-      status={status}
-      workspace={workspace}
-      lifecycleStatus={lifecycle}
-    />
-  );
-}
-
 function WorkspaceRuntimeView({
-  error,
   lifecycleStatus,
-  status,
   workspace,
 }: {
-  error: WorkspaceStatusResult["error"];
   lifecycleStatus: string;
-  status: WorkspaceStatusResult["status"];
   workspace: string;
 }): React.ReactElement {
   const t = useAgentsT();
+  const { status, error } = useWorkspaceStatus(workspace);
   const sources = status?.sources ?? [];
   const workspaceError = status?.error ?? "";
 
@@ -249,20 +145,11 @@ function WorkspaceRuntimeView({
   );
 }
 
-function ServiceRuntimeView({
-  error,
-  expectsService,
-  service,
-}: {
-  error: WorkspaceStatusResult["error"];
-  expectsService: boolean;
-  service: string;
-}): React.ReactElement {
+function ServiceRuntimeView({ service }: { service: string }): React.ReactElement {
   const t = useAgentsT();
 
   return (
     <div className="flex flex-col gap-4">
-      <ErrorBanner description={error?.message ?? null} />
       {service ? (
         <>
           <ServiceRow
@@ -273,9 +160,7 @@ function ServiceRuntimeView({
         </>
       ) : (
         <p className={textRoleVariants({ role: "meta" })}>
-          {expectsService
-            ? t("provisioning.activityWaitingService")
-            : t("provisioning.none")}
+          {t("provisioning.activityWaitingService")}
         </p>
       )}
     </div>

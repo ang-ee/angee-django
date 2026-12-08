@@ -24,7 +24,7 @@ from django.apps import apps
 from django.db import connection, transaction
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
-from rebac import actor_context, to_subject_ref
+from rebac import PermissionDenied, actor_context, system_context, to_subject_ref
 
 from angee.integrate.states import (
     LinkStatus,
@@ -336,6 +336,25 @@ def test_a_mapping_states_as_the_integration_itself_through_the_records_link(hub
     assert (source, deals.link(deal).asserted_by, statement.asserted_by) == (str(integration),) * 3
 
 
+@pytest.mark.parametrize("forged_payload", [False, True])
+def test_object_receipts_cannot_assert_on_unassociated_contacts(
+    hubspot: HubSpot, settings: Any, forged_payload: bool,
+) -> None:
+    deals, _ada, deal = _landed_deal(hubspot, settings)
+    grace = hubspot.server.add("contacts", GRACE, modified=timezone.now())
+    hubspot.drain()
+    link = deals.link(deal)
+    if forged_payload:
+        link.source_payload = {**link.source_payload, "contacts": [grace]}
+    person = hubspot.person(grace)
+    with system_context(reason="tests.hubspot.association"), pytest.raises(PermissionDenied, match="persisted link"):
+        person.statements_for("colour").set(
+            aspect="colour", values={"favourite_colour": "forged"},
+            asserted_by=link.asserting_source(), link=link,
+        )
+    assert _colour(hubspot, grace) == ""
+
+
 def test_a_changed_record_replays_and_a_change_to_a_property_it_does_not_map_applies_nothing(
     hubspot: HubSpot, settings: Any
 ) -> None:
@@ -446,7 +465,7 @@ def test_a_link_applied_before_records_followed_their_contacts_states_once_at_it
 
     deals, _ada, deal = _landed_deal(hubspot, settings)
     link = deals.link(deal)
-    RecordLink._base_manager.filter(pk=link.pk).update(dependency_digest="")
+    RecordLink.objects.sudo(reason="fixtures.load").filter(pk=link.pk).update(dependency_digest="")
     type(link.applied_base)._base_manager.filter(pk=link.applied_base_id).update(dependency_digest="")
     RECEIVED.clear()
 

@@ -44,7 +44,7 @@ import { DEPLOYMENT_LAYER_ID, layerAncestry, routeOwners } from "./layers";
 import { compileContainers } from "./containers";
 import { CORE_CONTAINERS } from "./core-containers";
 import {
-  parseDashboardSnapshot,
+  dashboardDefinitionSnapshot,
   type DashboardDefinition,
   type DashboardRegistry,
   type DashboardStore,
@@ -91,6 +91,8 @@ export interface AddonRoute {
   resource?: string;
   /** Model displayed by a projection of an existing resource. */
   recordModel?: string;
+  /** This collection reads routed query filters for its declared resource or recordModel. */
+  acceptsQueryFilter?: true;
   /** Named shipped view selected by this collection route. */
   defaultResourceView?: string;
   /** Initial editable filter for this collection route. */
@@ -153,6 +155,8 @@ export interface ShellSettings {
   };
   /** An installed theme id; it also backs a selected app that names none. */
   theme?: string;
+  /** Whether cross-origin images in rendered Markdown and mail load before the reader asks. */
+  remoteImages?: boolean;
   /** Named rails; a name must not be a menu root id. */
   apps?: Readonly<Record<string, AppDeclaration>>;
   /** Lower-case hostname to the app it selects: a menu root id or an `apps` name. */
@@ -515,11 +519,7 @@ function composeDashboardRegistry(
       }
       assertUnclaimed(definitions, definition.key, addon.id, "dashboard");
       const resource = definition.resource ? canonicalizeModel(definition.resource) : undefined;
-      const snapshot = parseDashboardSnapshot({
-        schemaVersion: 1,
-        columns: definition.columns ?? 12,
-        widgets: definition.widgets,
-      });
+      const snapshot = dashboardDefinitionSnapshot(definition);
       definitions[definition.key] = { ...definition, ...snapshot, ...(resource ? { resource } : {}) };
       if (resource) {
         assertUnclaimed(resourceDefaults, resource, addon.id, "resource dashboard default");

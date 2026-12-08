@@ -14,10 +14,12 @@ import ssl
 from collections import deque
 from collections.abc import Callable
 from datetime import UTC, date, datetime
+from email.message import EmailMessage
 from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 from celery.exceptions import SoftTimeLimitExceeded
@@ -26,8 +28,9 @@ from django.core.exceptions import ValidationError
 from hypothesis import example, given, settings
 from hypothesis import strategies as st
 from imapclient.exceptions import IMAPClientError, LoginError
-from rebac import system_context
+from rebac import actor_context, system_context
 
+from angee.iam.testing import create_user
 from angee.integrate.credentials import CredentialKind
 from angee.integrate.states import StreamDefinition
 from angee.integrate.streams import BridgeSyncError, CursorInvalid, advance_stream, open_stream
@@ -55,6 +58,8 @@ from angee.messaging_integrate_imap.parser import (
 from angee.messaging_integrate_imap.testing.server import INTERNAL_DATE, ImapServer, mailbox, serve
 from angee.messaging_integrate_imap.testing.server import imap_server as imap_server
 from angee.storage.exceptions import UploadTargetNotFound
+from angee.workflows.steps import NextPage
+from angee.workflows_integrate.archive_steps import ArchiveExecutionReporter
 
 Channel = apps.get_model("messaging", "Channel")
 Handle = apps.get_model("parties", "Handle")
@@ -65,6 +70,56 @@ Recipient = apps.get_model("messaging", "Recipient")
 RecordLink = apps.get_model("integrate", "RecordLink")
 SyncStream = apps.get_model("integrate", "SyncStream")
 Thread = apps.get_model("messaging", "Thread")
+
+
+@pytest.mark.parametrize("visibility", ["private", "workspace"])
+def test_mbox_attachment_import_by_channel_owner_without_drive_manage(
+    db: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, visibility: str,
+) -> None:
+    """Channel write admits attachment placement and cleanup without granting drive management."""
+
+    monkeypatch.setattr(imap_backend, "IMAPClient", Mock(side_effect=AssertionError("Offline import must not connect")))
+    channel = make_integration(
+        "mbox-return", model=Channel, backend_class="imap", lifecycle="paused",
+        config={"own_addresses": ["owner@example.test"]},
+    )
+    with system_context(reason="tests.imap.mbox.storage"):
+        drive_owner = create_user("mbox-drive-owner")
+        drive = _storage_drive(tmp_path, owner=drive_owner)
+        drive.owner = drive_owner
+        drive.visibility = visibility
+        drive.save(update_fields=["owner", "visibility"])
+    mail = EmailMessage()
+    mail["From"] = "sender@example.test"
+    mail["To"] = "owner@example.test"
+    mail["Message-ID"] = "<mbox-attachment@example.test>"
+    mail["Subject"] = "Attached report"
+    mail.set_content("Please read the attachment.")
+    mail.add_attachment(b"PDFDATA", maintype="application", subtype="pdf", filename="report.pdf")
+    content = b"From sender@example.test Thu Jul  2 10:00:00 2026\n" + mail.as_bytes() + b"\n"
+    files = apps.get_model("storage", "File")
+    context = SimpleNamespace(
+        actor=channel.owner, state={}, heartbeat=Mock(), raise_if_canceled=Mock(),
+        next_page=lambda state: NextPage(state=state),
+    )
+    reporter = ArchiveExecutionReporter(context)
+    with actor_context(channel.owner):
+        channel.require_access("write")
+        assert not drive.has_access("manage")
+        archive, _created = files.objects.ingest_bytes(content, filename="mail.mbox", owner_id=channel.owner_id)
+        for _ in range(3):
+            result = channel.import_imap_mbox(archive, reporter=reporter)
+            if not isinstance(result, NextPage):
+                break
+            context.state = result.state
+        else:
+            pytest.fail("The single-message mbox import did not converge.")
+    assert result["entries"] == 1
+    message = Message._base_manager.get(channel=channel)
+    part = Part._base_manager.select_related("file").get(message=message, file__isnull=False)
+    assert part.file.parent == message.parent
+    assert part.file.filename == "report.pdf"
+    assert list(files._base_manager.filter(blob_id=part.file.blob_id).values_list("pk", flat=True)) == [part.file_id]
 
 
 def _eml(

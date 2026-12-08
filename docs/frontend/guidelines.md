@@ -81,6 +81,16 @@ public vault id. See the [knowledge addon](../../src/angee/knowledge/README.md).
 - Record display representation is a backend-emitted metadata fact in the
   `angee.resources` artifact. Frontend code reads that field and keeps only the
   `id` floor; it does not probe candidate display fields.
+- Text search comes from the resource's `record_search_fields` declaration in
+  [`hasura_model_resource`](../../src/angee/graphql/data/hasura.py) or
+  [`hasura_pydantic_resource`](../../src/angee/graphql/data/pydantic_resource.py).
+  Declare readable String fields with a native `iContains` filter; nested input
+  paths such as `title__text` project to canonical row paths such as `title.text`.
+  [`ResourceQuery.textSearchFields`](../../packages/metadata/src/query.ts) uses
+  the record representation only when it supports that same operation. A display
+  label alone does not make a resource searchable; fix the resource declaration.
+  A chosen field remains that field's predicate through flat and grouped reads;
+  declaring several search fields never widens an individual filter into an OR.
 - The composed web manifest is the Tailwind source list: the composer emits
   `runtime/web/tailwind.sources.css` from the declared package sources,
   resolving workspace links to real directories so the dev watcher sees edits.
@@ -344,6 +354,12 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   through `useActionResultMutation` or `useRecordChromeActionMutation`, is
   toasted there, under the server's message.
 - React does not own business logic, permissions, models, or persistence.
+- Agent chat uses the endpoint's start capability and the selected record's
+  projected session permissions. ACP access changes refresh that projection,
+  and revocation drops the affected attachment from the transcript and rail.
+  The IAM Share dialog reads the available grant
+  roles from the record-access API. ACP tool source links come from the explicit
+  public source envelope and use the ordinary resource navigation and access checks.
 - Dashboard widget visibility is declared separately from its data filter.
   [`WidgetSpec.visibility`](../../packages/ui/src/dashboard/headless.ts) names
   the resource scope that authorizes listing; the dashboards backend answers
@@ -404,6 +420,7 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
       "brand": {"name": "Suite", "mark": "suite"},  # nothing selected: every root
       "site": {"description": "Tools for the whole team", "icon": "suite.icon", "image": "suite.preview"},
       "theme": "suite.light",
+      "remoteImages": False,  # hold cross-origin Markdown and mail images for reader action
       "apps": {
           "payables": {"rail": ["accounting", "files"], "home": "accounting.bills"},
           "console": {},  # no rail: every root, reached by ?app=console on any host
@@ -454,6 +471,24 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   rail lists top-level roots, an app name is no root id, a home lies inside
   its rail and stays available, a declared mark is registered and a theme
   installed. An addon removing the page a root's home names moves that home.
+- <a id="remote-images"></a>**Remote images.** The host authors
+  `ANGEE_UI.shell.remoteImages` in
+  `settings.yaml`, and the shared
+  [`Markdown`](../../packages/ui/src/widgets/markdown-prose.tsx) and mail
+  [`MessageHtmlFrame`](../../packages/ui/src/communication/message/index.tsx)
+  surfaces read it. Unset, rendered Markdown loads cross-origin images while
+  mail withholds them. `false` withholds them on both surfaces. `true` loads
+  them from the start on both; for mail this gives up its protection against
+  tracking. Relative and same-origin addresses, including absolute ones, are
+  local on both surfaces. While withholding, the placeholder keeps an image's
+  alt text, or its host when it has none; compact Markdown cells and hover
+  previews show that placeholder silently. The one **Load remote images**
+  control loads every remote image in that rendered document or message in one
+  click, with no list of approved hosts. Approval belongs to that one rendering
+  and is asked again after an edit. Agent chat renders model output and loads no remote image, whatever this
+  switch says ([`AgentChat`](../../src/angee/agents/web/src/views/AgentChat.tsx)).
+  Standalone pages remain governed by
+  [`PAGE_CSP`](../../src/angee/web/build.py), not this switch.
 - **A selection shapes navigation, never access.** The rail, command palette
   and Refine resources follow the selected rail plus the personal Settings
   roots. A page outside the rail stays reachable by URL; its words, record links
@@ -995,7 +1030,9 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   record page hides groups that have no records on that page. The shared grouped
   surface owns discovery and paging; board components render its results.
   Explicit `laneSource` boards retain their relation-catalogue contract for empty
-  lanes, drag ordering and lane creation; bounded local collections keep native
+  lanes, drag ordering and lane creation. Their fixed grouping appears as a label,
+  without a remove action; search filters and editable grouping keep their normal
+  controls. Bounded local collections keep native
   client grouping. The read-only `gantt` view kind composes both owners: a
   `ListView` declaring `gantt` and `laneSource` pages its rows, empty ones
   included, through the board's relation-options owner and loads their bars
@@ -1077,9 +1114,12 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   status and long-text hero placement; a pane's description must not jump above
   the sheet. Addon contributions place occasional settings in panes instead of
   extending the primary sheet indefinitely. Panes come in strip order: the editable lines when no
-  `<Group lines>` places them in the sheet, then the saved-record tabs left after
-  `visibleWhen`, permissions and the record's implementation, then pane groups; all
-  share one id namespace. Two or more panes get one measured strip: excess panes
+  `<Group lines>` places them, then the saved-record tabs left after
+  `visibleWhen`, permissions and the record's implementation, then pane groups in
+  their declared order; all share one id namespace. A form whose lines should not
+  lead declares them as a pane group, `<Group lines pane="lines" label=…>`: the
+  lines are that pane, where it is declared among the pane groups. A `lines`
+  group without `pane` places them in the sheet. Two or more panes get one measured strip: excess panes
   move into More, and the selected pane stays visible when it fits. Reuse
   `useOverflowCount` and native Tabs/DropdownMenu behavior, never a local clipping
   or overflow algorithm. One pane renders without a strip,
@@ -1302,6 +1342,15 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   trail, while the routed record surface replaces the generic action leaf with
   the model's `recordRepresentation`. A resource with no routed page simply shows
   the retained label without a link.
+- **A field's value quoted outside its form reads as on its form.** A question's
+  facts, a statement in History and any other surface that quotes a record's
+  field render it through
+  [`FieldValue`](../../packages/ui/src/views/relation/FieldValue.tsx) with the
+  field's `model` and `field`: the related record by name as a link, a choice by
+  its label, a date in the reader's locale, an amount through the field's own
+  widget with the values beside it as its `row`, a flag as yes or no. Never
+  print a stored token, a public id or an ISO date, and never format a value
+  again in an addon.
 - Register a resource's complete form once with
   [`registerForm`](../../packages/ui/src/views/form/registered-form.ts), and
   contribute that registration through `defineAddon`'s `forms` dictionary.
@@ -1662,16 +1711,41 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   [ACP runtime](../../src/angee/agents/web/src/useAcpRuntime.ts), selecting the
   SDK version from its endpoint.
 - **Agent sessions are URL selections, created on intent.** The
-  [sessions page](../../src/angee/agents/web/src/views/AgentSessionsPage.tsx)
-  owns `?session=` through route search; the ACP runtime restores known/newest
-  sessions and creates on first send or New session. Native Query pages own the list.
+  [routed chat](../../src/angee/agents/web/src/views/RoutedAgentChat.tsx)
+  owns `?session=` and the primary pane for the sessions page and page chat widget.
+  Optional `sessionCwd` carries an external session's working directory for
+  reload, shared links, and browser history. New and agent switches clear it.
+  The first session restores, starts, or opens from history by replacing the
+  empty selection. Later New and history selections push a location. At bind
+  time an explicit session or draft takes precedence over the native endpoint's
+  latest open session. External runtimes can discover their newest session through ACP.
+  Reconnect preserves the binding.
+  If restore reports the session is unavailable, the runtime leaves a usable draft
+  and the routed chat marks that history entry as a draft while clearing the
+  stale selection by replacement. Back and Forward restore the draft. Ordinary
+  visits to the bare menu destination keep a mounted conversation. A pending
+  creation only writes to the history entry where it began.
+  Native Query pages own the list, with the history observer active only for the
+  visible routed chat. The app's pending and active View As states pause ACP transport.
+  The sessions page and side drawer use the callable agent roster. The drawer
+  prefers the actor's default when callable and keeps an open transcript for each
+  selected agent.
+- **Tool results supply chat source links.** A successful ACP tool result can
+  return `references` with `model`, public `id`, `label`, and optional `pointer`,
+  and `queries` with canonical `resource`, `label`, `filter`, and optional
+  collection `route`. The chat renders these alongside the tool card on live
+  delivery and replay. Queries must contain field comparisons in every
+  Boolean branch and pass resource metadata validation. Their route declares
+  `acceptsQueryFilter: true` with the matching resource, and the filter retains
+  its field comparisons independently of the list's text search control.
 - **ACP view context follows the protocol owner.** The
   [runtime](../../src/angee/agents/web/src/useAcpRuntime.ts) derives Current view
   attachment from the session's sent prompts: first/changed views attach automatically,
   sending consumes the badge, and users can remove or reattach it. Replayed history
   without a known normalized envelope starts unsent. V2 sends context on session
   creation and attached prompts for server rendering; v1 retains its rendered carrier.
-  Native assistant-ui thread/message identities follow ACP session/message ids.
+  General chats omit the view and use neither carrier. Native assistant-ui
+  thread/message identities follow ACP session/message ids.
 - **Relation widgets follow the SDL field kind** — a nested object FK
   (`kind:"relation"`) auto-wires to a creatable `many2one` picker; a to-one FK a
   node projects as a bare `ID` scalar auto-wires too, but as a scalar-id relation:
@@ -1868,9 +1942,10 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   borrowed page's own links stay in the borrowing app. The node's
   `defaultResourceView` and `recordMatch` go onto the alias.
 - **Record ownership has one order.** A record link opens at the `recordMatch`
-  claim its row matches, from every app; otherwise at the active app's own
-  claim (with an app selected, each rail root claims its own routes);
-  otherwise at the canonical route
+  claim its row matches, from every app. A base-model link to the exact record
+  open on a concrete detail page then uses that detail route. Otherwise it opens
+  at the active app's own claim, with each rail root claiming its own routes
+  when an app is selected. The canonical route is the final fallback
   ([`AppRouteProjection.resourceRoutes`](../../packages/app/src/resource-projection.ts)).
   Two claims on one resource with the same field and value fail at boot; a row
   two different claims match fails where it renders. Lists read every claimed
@@ -2259,7 +2334,13 @@ child shows on saved model-backed record views; the shared create-route sentinel
 does not identify a record. A model-level child shows on that
 model's pages and may narrow itself further with its content's `when`. A
 `ChatterTabContent` carries `label`, `icon`, `render` and `strip`, and
-optionally `when`, `count`/`useCount`, `target` and `panelClassName`. Every
+optionally `when`, `count`/`useCount`, `target`, `panelClassName`, `fill` (the
+pane takes the aside's height and scrolls inside itself) and `width` (the share
+of the window a drill-in needs to be read). A drill-in that declares `width`
+has a width of its own beside the strip's: the aside takes it when the drill-in
+opens and returns to the strip's when it closes, and remembers in the browser
+the width a person sets for either, so a wider document never widens the
+Timeline. Every
 pane renders into the shell's `PaneToolbar` band (scope · selector · search ·
 actions · overflow; back and title first on a drill-in) instead of its own
 header row; the same band heads explorer panes on the left.
@@ -2295,6 +2376,33 @@ shows an unavailable state with Back when the target cannot be read. Hiding a
 destination from the strip never unregisters its drill-in. The record's own
 state belongs in the header and sheet; a drill-in acts on the record's process
 (answer, stop, revert) and never edits its content.
+
+The address is the aside's request: the path and the four `chatter*` keys. A
+form's tab or a list's filter changing beside them asks nothing of the aside,
+so a pane the person closed stays closed. A page that opens a tab as its own
+default, not as the person's step, passes `replace` to `setActiveTab` and adds
+no Back step; `search` writes the opened tab's declared detail keys with the
+choice.
+
+A drill-in whose `target` sets `references` shows any record of its model, not
+only the open record's. Where a view's aside offers one, a plain click on a
+[`RecordReference`](../../packages/ui/src/views/relation/RecordReference.tsx)
+to that model opens it there with the reference's own detail keys
+(`useOpenBeside`), and the view stays. The link still names the record's page,
+which a modified click, a copied link and a reference inside a dialog follow.
+A host that opens a record on another gesture calls `useBesideOpener` and shows
+the record its own way when it returns `false`: the Message form's reader opens
+an attachment in the File drill-in that way, and inline where none is offered.
+A `RecordReferenceRow` in a pane does the same through `PaneRow`'s `onClick`,
+which runs before the row's link is followed. Run and History do not take
+references: they show the open record's own runs and changes.
+
+Storage's [`storage.file`](../../src/angee/storage/web/src/FileBeside.tsx)
+drill-in is the one that does: a file in the storage preview, on the page
+`previewPage` names for it. A form whose record has a file to read beside it
+declares `FileBesideControl` under its model's `#chrome`; the control opens the
+file, and on a first visit to a record opens it as the form's default unless
+the address already names an aside tab.
 
 Messaging's [`messaging.conversation`](../../src/angee/messaging/web/src/index.tsx)
 drill-in targets a `ThreadAttachment`. Its pane resolves the thread through the
@@ -2643,7 +2751,8 @@ choices and help, and `readOnlyWhen` locks a cell on the rows the domain says
 carry no such fact (a section row has no price). `<Group label lines />` places the lines as a section; carried
 by a `<model>#sections` child it narrows like any section, so a product keeps only
 the lines on its route with `only` under `when`, and narrowed away they are gone.
-Undeclared, the lines trail the form. A record with a life of its own (its own verbs, revision,
+With `pane` the group is the lines pane, in its declared place among the form's
+pane groups. Undeclared, the lines trail the form as its first pane. A record with a life of its own (its own verbs, revision,
 pages or references from elsewhere) is an associated record and stays an
 embedded list, however small or ordered it is. Never split one owned collection
 into several lists to protect some of its rows; lock those rows instead. See

@@ -1,4 +1,4 @@
-"""Registry and periodic recovery settings contributed by workflows."""
+"""Registry and execution settings contributed by workflow core."""
 
 from typing import TypedDict
 
@@ -10,10 +10,8 @@ _Settings = TypedDict(
         "ANGEE_GRAPHQL_RELATED_COUNTS:append": list[str],
         "ANGEE_RESOURCE_ENTRY_KIND_CLASSES:append": dict[str, str],
         "ANGEE_WORKFLOW_TRIGGER_SOURCE_CLASSES": dict[str, str],
-        "CELERY_BEAT_SCHEDULE:append": dict[str, dict[str, object]],
         "ANGEE_WORKFLOW_STEP_CLASSES": dict[str, str],
         "ANGEE_WORKFLOW_MAP_CONCURRENCY": int,
-        "ANGEE_WORKFLOW_MAX_DISPATCHES": int,
         "ANGEE_WORKFLOW_RETENTION_DAYS": int,
     },
 )
@@ -29,19 +27,11 @@ SETTINGS: _Settings = {
         "record_changed": "angee.workflows.triggers.RecordChanged",
         "schedule": "angee.workflows.triggers.Schedule",
     },
-    "CELERY_BEAT_SCHEDULE:append": {
-        "workflows.tick": {
-            "task": "workflows.tick",
-            "schedule": 15.0,
-            "options": {"expires": 45},
-        },
-    },
     "ANGEE_WORKFLOW_STEP_CLASSES": {
         "ask_decision": "angee.workflows.decision_steps.AskDecision",
         "map": "angee.workflows.maps.Map",
         "await_run": "angee.workflows.awaits.AwaitRun",
     },
     "ANGEE_WORKFLOW_MAP_CONCURRENCY": 10,
-    "ANGEE_WORKFLOW_MAX_DISPATCHES": 20,
     "ANGEE_WORKFLOW_RETENTION_DAYS": 90,
 }

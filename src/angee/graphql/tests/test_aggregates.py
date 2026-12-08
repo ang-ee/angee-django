@@ -452,7 +452,7 @@ def test_hasura_resource_attaches_angee_resource_metadata() -> None:
         "deletePreview",
     )
     assert {name for name, field in metadata.query.fields.items() if field.filter} == {
-        "has_open_decisions", "id", "word_count", "name",
+        "has_open_decisions", "waits_on_me", "id", "word_count", "name",
     }
     assert {name for name, field in metadata.query.fields.items() if field.sort} == {"word_count", "name"}
     assert metadata.aggregate_fields == ("id", "word_count")
@@ -850,7 +850,7 @@ def test_final_alias_keeps_model_source_for_readable_publisher_fields() -> None:
 
     assert display_name.model_field_name == "name"
     assert {name for name, field in metadata.query.fields.items() if field.filter} == {
-        "has_open_decisions", "id", "display_name",
+        "has_open_decisions", "waits_on_me", "id", "display_name",
     }
     assert {name for name, field in metadata.query.fields.items() if field.sort} == {"display_name"}
     assert metadata_module.readable_model_field_names(metadata) >= {"name"}

@@ -4,6 +4,9 @@
 # routes entries to the reached shared shard or addon test host.
 src/angee/workflows/tests/test_workflows_definition.py
 src/angee/workflows/tests/test_workflows_concurrency.py
+src/angee/workflows/tests/test_workflows_execution_boundary.py
+src/angee/workflows_celery/tests/test_workflows_celery_concurrency.py
+src/angee/workflows_celery/tests/test_workflows_celery_delivery.py
 tests/test_impl_concurrency.py
 src/angee/integrate/tests/test_integrate_graphql.py::test_authorize_update_called_alone_takes_no_row_lock_and_writes_nothing
 src/angee/workflows/tests/test_workflows_runtime.py
@@ -57,6 +60,9 @@ src/angee/decisions/tests/test_decisions_lifecycle.py
 src/angee/decisions/tests/test_decisions_concurrency.py
 src/angee/decisions_messaging/tests/test_decisions_messaging_concurrency.py
 src/angee/checklists/tests/test_checklists.py
+src/angee/checklists/tests/test_checklists_concurrency.py
+src/angee/workflows_checklists/tests/test_workflows_checklists.py
+src/angee/workflows_checklists/tests/test_workflows_checklists_concurrency.py
 src/angee/calendar/tests/test_calendar_concurrency.py
 src/angee/brandkit/tests/test_brandkit_concurrency.py
 src/angee/messaging_templates/tests/test_messaging_templates_concurrency.py
@@ -81,6 +87,7 @@ src/angee/parties/tests/test_parties_handle_keys_concurrency.py
 src/angee/parties/tests/test_parties_organization_domains_concurrency.py
 src/angee/agents/tests/test_agent_sessions.py
 src/angee/agents/tests/test_agent_sessions_concurrency.py
+src/angee/agents/tests/test_agent_tools.py
 src/angee/integrate/tests/test_integrate_discovery_concurrency.py
 src/angee/integrate/tests/test_integrate_jwt_bearer.py::test_concurrent_mints_serialize_across_processes_on_postgresql
 src/angee/integrate/tests/test_integrate_oauth_accounts.py::test_concurrent_attaches_bind_one_account_on_postgresql
@@ -105,16 +112,17 @@ src/angee/integrate/tests/test_integrate_scheduler.py::test_scheduled_admission_
 src/angee/integrate/tests/test_integrate_scheduler.py::test_scheduler_skips_row_locked_bridge_and_enqueues_other_due_bridges
 src/angee/knowledge/tests/test_knowledge_clone_concurrency_campaign.py
 src/angee/knowledge/tests/test_knowledge_search.py
+src/angee/knowledge/tests/test_knowledge.py::test_create_in_translates_the_database_title_constraint_after_its_savepoint
 tests/test_postgresql_extensions.py
 tests/test_postgresql_jit.py
 src/angee/server/tests/test_prepared_statements.py
-src/angee/knowledge_graph_pgvector/tests/test_knowledge_graph_pgvector_extraction.py
-src/angee/knowledge_graph_pgvector/tests/test_knowledge_graph_pgvector_local.py
 src/angee/knowledge_graph_pgvector/tests/test_knowledge_graph_pgvector_index.py
 src/angee/knowledge_graph_pgvector/tests/test_knowledge_graph_pgvector_jobs.py
 src/angee/knowledge_graph_pgvector/tests/test_knowledge_graph_pgvector_evaluation.py
 src/angee/knowledge_graph_pgvector/tests/test_knowledge_graph_pgvector_postgres.py
-src/angee/knowledge_graph_pgvector/tests/test_knowledge_graph_pgvector_resolution.py
+src/angee/knowledge_graph_pgvector/tests/test_knowledge_graph_pgvector_search.py
+src/angee/knowledge_graph_pgvector/tests/test_knowledge_graph_pgvector_retirement_upgrade.py
+src/angee/knowledge_graph_pgvector/tests/test_knowledge_graph_pgvector_upgrade.py
 src/angee/messaging/tests/test_messaging.py
 src/angee/messaging/tests/test_messaging_concurrency_campaign.py
 src/angee/messaging/tests/test_messaging_channel_concurrency.py

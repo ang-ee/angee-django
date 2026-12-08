@@ -1,12 +1,32 @@
 import * as React from "react";
 import type { Row } from "@angee/metadata";
-import { Action, useRecordActionMutation, type ActionConfirm } from "@angee/ui";
+import { extractActionOutcome } from "@angee/refine";
+import { Action, actionOutcomeSubmitResult, formSubmitOutcome, useActionResultRun, useAuthoredResourceMutation, useIdempotencyKeys, useRecordAction, useRecordActionMutation, type ActionConfirm } from "@angee/ui";
 import type { ActionFieldName } from "@angee/gql/console/actions";
 
+import { CreateAgentFromTemplate } from "../documents";
 import { useAgentsT } from "../i18n";
 import { agentInstanceKind, booleanField, stringField } from "./agent-record";
 
 export const AGENT_MODEL = "agents.Agent";
+
+export function useAgentInstantiateAction(): React.ReactElement {
+  const t = useAgentsT();
+  const [instantiate] = useAuthoredResourceMutation(CreateAgentFromTemplate, {
+    invalidateModels: [AGENT_MODEL],
+    shouldInvalidate: (data) => data?.create_agent_from_template.ok === true,
+  });
+  const settle = useActionResultRun({ linkTo: AGENT_MODEL });
+  const keys = useIdempotencyKeys();
+  const createAgent = useRecordAction(async (id) => {
+    await settle(() => keys.send(`agents.agent-from-template:${id}`, async (key) => {
+      const data = await instantiate({ id, idempotency_key: key }, { errorNotification: false });
+      return extractActionOutcome(data, "create_agent_from_template");
+    }, (outcome) => outcome ? formSubmitOutcome(actionOutcomeSubmitResult(outcome)) : "unconfirmed"));
+  });
+  return <Action id="create-from-template" label={t("agent.createFromTemplate")} icon="agent" primary
+    permission="read" run={createAgent} />;
+}
 
 /** The agent fields its lifecycle actions read: verb eligibility and the conflicting instance. */
 export const AGENT_LIFECYCLE_FIELDS = [
@@ -75,6 +95,7 @@ export function useAgentLifecycleActions(): React.ReactElement[] {
       label={t("provisioning.provision")}
       icon="plus"
       primary
+      permission="manage"
       visibleWhen={eligible("can_provision")}
       run={provision}
     />,

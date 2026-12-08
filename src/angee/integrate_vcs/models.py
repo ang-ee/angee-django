@@ -214,6 +214,12 @@ class Repository(AuditMixin, AngeeDataModel, concrete=True):
     the account's repositories in the browse list.
     """
 
+    system_written = ('create', 'update', 'delete')
+    system_write_reasons = (
+        "integrate.repository.reconcile",
+        "integrate.repository.add",
+    )
+
 
     sqid_prefix = "repo_"
     vcs_bridge = models.ForeignKey(
@@ -265,6 +271,15 @@ class Source(AuditMixin, AngeeDataModel, concrete=True):
     :meth:`materialize_spec`.
     """
 
+    # Source coordinates are operator configuration; only the sync receipt is derived.
+    system_fields = ("last_synced_at",)
+    system_write_reasons = (
+        "integrate.vcs_bridge.sync.sources",
+        "integrate.source.complete_sync",
+        "integrate.template.sync",
+        "integrate.run_bridge_session",
+    )
+
 
     sqid_prefix = "src_"
     repository = models.ForeignKey("integrate_vcs.Repository", on_delete=models.CASCADE, related_name="sources")
@@ -294,8 +309,9 @@ class Source(AuditMixin, AngeeDataModel, concrete=True):
     def complete_sync(self, *, now: datetime | None = None) -> None:
         """Stamp a successful output reconciliation inside its caller's transaction."""
 
-        self.last_synced_at = now or timezone.now()
-        self.save(update_fields=["last_synced_at", "updated_at"])
+        with system_context(reason="integrate.source.complete_sync"):
+            self.last_synced_at = now or timezone.now()
+            self.save(update_fields=["last_synced_at", "updated_at"])
 
     @classmethod
     def kind_models(cls) -> tuple[type[registry.VcsOutput], ...]:
@@ -395,6 +411,12 @@ class Template(registry.VcsOutput, AuditMixin, AngeeDataModel, concrete=True):
     The operator renders these; the kind here is the *template* kind from the
     manifest's ``_angee.kind`` (stack/workspace/service).
     """
+
+    system_written = ('create', 'update', 'delete')
+    system_write_reasons = (
+        "integrate.template.sync",
+        "integrate.run_bridge_session",
+    )
 
     source_kind = "template"
     """Binds the ``template`` source kind to this output model (see ``registry``)."""

@@ -30,9 +30,9 @@ Decision = apps.get_model("decisions", "Decision")
     "records { record_model record_id } concerns_label",
 ])
 def test_concern_labels_batch_mixed_targets_without_exposing_revoked_records(db, fields):
-    issuer = create_user("concern-label-issuer")
-    reviewer = create_user("concern-label-reviewer")
-    outsider = create_user("concern-label-outsider")
+    issuer = create_user("concern-label-issuer", audience="member")
+    reviewer = create_user("concern-label-reviewer", audience="member")
+    outsider = create_user("concern-label-outsider", audience="member")
     vault = vault_for(issuer, name="Readable concern")
     with system_context(reason="test.concern_labels"):
         other = MtiParent.objects.create(title="Second type")
@@ -77,7 +77,9 @@ def _revoke_viewer(record, user):
 
 
 def test_one_row_answers_each_reader_its_concern_labels_from_their_own_read(db):
-    issuer, reviewer, outsider = (create_user(f"own-labels-{role}") for role in ("issuer", "reviewer", "outsider"))
+    issuer, reviewer, outsider = (
+        create_user(f"own-labels-{role}", audience="member") for role in ("issuer", "reviewer", "outsider")
+    )
     vault = vault_for(issuer, name="Shared concern")
     private = vault_for(issuer, name="Issuer only")
     write_relationships([
@@ -98,7 +100,10 @@ def test_one_row_answers_each_reader_its_concern_labels_from_their_own_read(db):
 
 
 def test_an_actorless_read_after_a_sudo_read_is_not_answered_from_the_sudo_batch(db):
-    issuer, reviewer = create_user("unkept-labels-issuer"), create_user("unkept-labels-reviewer")
+    issuer, reviewer = (
+        create_user("unkept-labels-issuer", audience="member"),
+        create_user("unkept-labels-reviewer", audience="member"),
+    )
     vault = vault_for(issuer, name="Shared concern")
     private = vault_for(issuer, name="Issuer only")
     write_relationships([
@@ -119,14 +124,15 @@ def test_an_actorless_read_after_a_sudo_read_is_not_answered_from_the_sudo_batch
 
 
 def test_the_requester_name_is_read_as_the_reader_reads_that_user(db):
-    issuer, reviewer = create_user("named-issuer"), create_user("named-reviewer")
+    issuer, reviewer = create_user("named-issuer", audience="member"), create_user("named-reviewer", audience="member")
     with system_context(reason="test.requester_name"):
         type(issuer).objects.filter(pk=issuer.pk).update(first_name="Ines", last_name="Issuer")
     vault = vault_for(issuer, name="Named concern")
     write_relationships([RelationshipTuple(to_object_ref(vault), "viewer", to_subject_ref(reviewer))])
     asked = seed_decision(actor=issuer, assignees=(reviewer,), reference=vault, requester=issuer)
     unrequested = seed_decision(actor=issuer, assignees=(reviewer,), reference=vault)
-    assert asked.requester_name(reviewer) == "Ines Issuer"
+    assert asked.requester_name(reviewer) == ""
+    assert asked.requester_name(issuer) == "Ines Issuer"
     assert unrequested.requester_name(reviewer) == ""
 
 
@@ -139,7 +145,7 @@ def test_the_requester_name_is_read_as_the_reader_reads_that_user(db):
     ],
 )
 def test_proposals_use_the_concern_relations_canonical_identity_and_model(db, identity, field, valid):
-    reviewer = create_user("canonical-proposal-reviewer")
+    reviewer = create_user("canonical-proposal-reviewer", audience="member")
     with system_context(reason="test canonical proposal"):
         child = MtiChild.objects.create(title="Shared record", detail="Concrete child")
         parent = MtiParent.objects.get(pk=child.pk)
@@ -167,8 +173,8 @@ def test_proposals_use_the_concern_relations_canonical_identity_and_model(db, id
 
 def test_mti_inbox_reference_resolves_the_readable_canonical_parent_label(db):
     """A non-admin follows the returned base identity without exposing other rows."""
-    issuer = create_user("reference-issuer")
-    reviewer = create_user("reference-reviewer")
+    issuer = create_user("reference-issuer", audience="member")
+    reviewer = create_user("reference-reviewer", audience="member")
     with system_context(reason="test canonical inbox reference"):
         child = MtiChild.objects.create(title="Shared subject", detail="Concrete child")
         parent = MtiParent.objects.get(pk=child.pk)

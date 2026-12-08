@@ -20,11 +20,11 @@ class MessageIngested(TriggerSource):
 
     @classmethod
     def grant_targets(cls, trigger: Any) -> tuple[TriggerGrantTarget, ...]:
-        """Grant the source channel's declared reader relation."""
+        """Grant viewer access on the Integration that owns the source channel's policy."""
         trigger.require_channel_id()
-        channel = trigger.channel
+        integration = trigger.channel.integration_ptr
         return (TriggerGrantTarget(
-            to_object_ref(channel), "reader", type(channel).record_access_permission("reader"),
+            to_object_ref(integration), "viewer", type(integration).record_access_permission("viewer"),
         ),)
 
     @classmethod

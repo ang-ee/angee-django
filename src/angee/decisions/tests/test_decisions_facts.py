@@ -40,7 +40,9 @@ def _fact(label, value, *evidence, authority="source", **extra):
 
 @pytest.fixture
 def question(db):
-    issuer, reviewer, outsider = (create_user(f"facts-{role}") for role in ("issuer", "reviewer", "outsider"))
+    issuer, reviewer, outsider = (
+        create_user(f"facts-{role}", audience="member") for role in ("issuer", "reviewer", "outsider")
+    )
     shared, statement = vault_for(issuer, name="Shared"), vault_for(issuer, name="Bank statement")
     write_relationships([
         RelationshipTuple(to_object_ref(record), "viewer", to_subject_ref(reviewer)) for record in (shared, statement)
@@ -196,12 +198,12 @@ def test_the_facts_run_in_order_plain_runs_together_and_each_table_alone():
 
 
 @pytest.mark.parametrize("authority", list(FactAuthority))
-def test_every_authority_has_its_word(authority):
-    """Every member, so a new one fails here until it has its word; only the source's value goes unmarked."""
+def test_every_authority_has_its_note(authority):
+    """Every member, so a new one fails here until it has its phrase; only the source's value has none."""
 
-    word = _fact("Amount", "1", authority=authority).authority_word
-    assert (word == "") is (authority is FactAuthority.SOURCE)
-    assert word in {"", "correction", "unverified"}, "the words the card says (context.correction, unverified)"
+    note = _fact("Amount", "1", authority=authority).authority_note
+    assert (note == "") is (authority is FactAuthority.SOURCE)
+    assert note in {"", "Set by a person", "Not confirmed"}, "what the card says (context.correction, unverified)"
 
 
 def test_a_plain_fact_stores_no_columns_and_a_context_stored_before_tables_still_validates():

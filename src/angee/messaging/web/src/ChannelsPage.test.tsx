@@ -95,12 +95,13 @@ describe("ChannelsPage", () => {
     expect(screen.getAllByRole("button", { name: "Connect" })).toHaveLength(1);
     expect(screen.queryByRole("button", { name: "Connect IMAP" })).toBeNull();
     expect(pageMocks.columnFields).toEqual(
-      expect.arrayContaining(["sync_stage", "last_sync_items", "last_sync_completed_at"]),
+      expect.arrayContaining(["sync_status", "open_failure_count", "last_sync_completed_at"]),
     );
     expect(pageMocks.fieldNames).toEqual(
       expect.arrayContaining([
         "credential_status",
-        "is_syncing",
+        "sync_status",
+        "sync_activity",
         "sync_stage",
         "sync_error",
         "sync_progress",

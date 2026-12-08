@@ -17,7 +17,6 @@ import strawberry
 import strawberry_django
 from django.apps import apps
 from django.contrib.auth import get_user_model
-from django.core.exceptions import ObjectDoesNotExist
 from rebac import current_actor
 from strawberry import auto
 from strawberry.permission import BasePermission
@@ -25,10 +24,16 @@ from strawberry.scalars import JSON
 from strawberry_django.utils.requests import get_request
 
 from angee.agents import provisioning
-from angee.agents.context import render_view_context
+from angee.agents.context import AgentViewAccessStatus, render_view_context, session_access_evidence
+from angee.agents.models import DEFAULT_SPECIALIST_LIMIT
+from angee.agents.models import Agent as AgentModel
+from angee.agents.models import AgentSession as AgentSessionBase
 from angee.base.identity import public_subject_ref
+from angee.base.models.identity import public_id_for
 from angee.graphql.actions import (
     ActionResult,
+    ActionTargetUnavailable,
+    action_guard,
     action_target,
     authorized_permission_target,
     resolve_action_target,
@@ -38,10 +43,11 @@ from angee.graphql.capabilities import permissions_field
 from angee.graphql.data.hasura import AngeeHasuraWriteBackend, hasura_model_resource, public_pk_decoder
 from angee.graphql.ids import PublicID
 from angee.graphql.node import AngeeNode
+from angee.graphql.relations import actor_scoped_to_one
 from angee.graphql.subscriptions import changes
 from angee.iam.permissions import ADMIN_PERMISSION_CLASSES as _ADMIN_PERMISSION_CLASSES
 from angee.iam.permissions import PlatformAdminPermission
-from angee.iam.schema import UserType
+from angee.iam.schema import IAMPrincipalGrantType, UserType
 from angee.integrate.connect import connect_integration_target
 from angee.integrate.oauth.errors import OAuthFlowError
 from angee.integrate.schema import (
@@ -97,14 +103,7 @@ class InferenceProviderType(IntegrationLabelMixin, IntegrationOAuthMixin, AngeeN
 class IntegrationInferenceProviderExtension:
     """Contributes the inference provider child onto integrate's IntegrationType."""
 
-    @strawberry_django.field(only=["id"])
-    def inference_provider(self) -> InferenceProviderType | None:
-        """Return this integration's inference provider child when present."""
-
-        try:
-            return cast(InferenceProviderType, cast(Any, self).inferenceprovider)
-        except ObjectDoesNotExist:
-            return None
+    inference_provider: InferenceProviderType | None = actor_scoped_to_one("inferenceprovider")
 
 
 @strawberry_django.type(InferenceModel)
@@ -171,10 +170,13 @@ class MCPToolType(AngeeNode):
 
 @strawberry_django.type(Agent)
 class AgentType(AngeeNode):
-    """Admin projection of an agent (or, when ``is_template``, an agent template)."""
+    """Projection of an agent or template under the reader's configuration access."""
 
     owner: UserType | None
-    permissions = permissions_field(("call",))
+    user: UserType | None = actor_scoped_to_one("user")
+    permissions = permissions_field((
+        "comment", "manage", "delete", "read", "write", *Agent.get_rebac_grantable().values(),
+    ))
 
     @strawberry.field
     def assignment_subject(self) -> str:
@@ -186,14 +188,21 @@ class AgentType(AngeeNode):
     description: auto
     is_template: auto
     instructions: auto
-    model: InferenceModelType | None
-    inference_credential: CredentialType | None
+    model: InferenceModelType | None = actor_scoped_to_one("model")
+
+    @strawberry_django.field(only=["model_id"])
+    def model_configured(self) -> bool:
+        """Whether an inference model is set, including when the reader cannot see it."""
+
+        return cast(AgentModel, self).model_id is not None
+
+    inference_credential: CredentialType | None = actor_scoped_to_one("inference_credential")
     skills: list[SkillType]
     mcp_servers: list[MCPServerType]
     mcp_tools: list[MCPToolType]
     resource_reader: auto
     runtime_class: auto
-    workspace_template: TemplateType | None
+    workspace_template: TemplateType | None = actor_scoped_to_one("workspace_template")
     service_inputs: JSON
     workspace_inputs: JSON
     service: auto
@@ -205,9 +214,18 @@ class AgentType(AngeeNode):
     conflict_name: auto
     expects_service: bool = strawberry_django.field(only=["runtime_class"])
     runs_in_process: bool = strawberry_django.field(only=["runtime_class"])
-    can_chat: bool = strawberry_django.field(only=["runtime_status", "runtime_class", "service"])
+
+    @strawberry_django.field(only=["runtime_class"])
+    def native_read_tools_only(self) -> bool:
+        """Whether this runtime allows only selected native read tools."""
+
+        return cast(AgentModel, self).runtime_backend.native_read_tools_only
+
+    can_chat: bool = strawberry_django.field(
+        only=["is_template", "runtime_status", "runtime_class", "service", "model_id"],
+    )
     can_provision: bool = strawberry_django.field(
-        only=["lifecycle", "runtime_status", "workspace", "conflict_kind", "conflict_name"]
+        only=["is_template", "lifecycle", "runtime_status", "workspace", "conflict_kind", "conflict_name"]
     )
     can_adopt: bool = strawberry_django.field(only=["lifecycle", "conflict_kind"])
     can_replace: bool = strawberry_django.field(only=["lifecycle", "conflict_kind"])
@@ -225,17 +243,25 @@ class AgentType(AngeeNode):
 
 @strawberry_django.type(AgentSessionModel)
 class AgentSessionType(AngeeNode):
-    """Projection of one persisted agent conversation, readable by its user."""
+    """Projection of one persisted conversation under its participation grants."""
+
+    permissions = permissions_field(('comment', 'write', 'manage', *AgentSessionModel.get_rebac_grantable().values()))
 
     agent: AgentType
     user: UserType | None
     title: auto
-    context: JSON
+    context: JSON | None
     status: auto
     usage: JSON
-    last_error: auto
+    last_error: str | None
     created_at: auto
     updated_at: auto
+
+    @strawberry_django.field(only=["agent_id"])
+    def agent_id(self) -> PublicID:
+        """Identify the session host without loading the Agent record."""
+
+        return PublicID(public_id_for(Agent, cast(Any, self).agent_id))
 
 
 @strawberry_django.type(AgentTurn)
@@ -245,14 +271,67 @@ class AgentTurnType(AngeeNode):
     session: AgentSessionType
     index: auto
     prompt: auto
-    context: JSON
+    context: JSON | None
     status: auto
-    updates: JSON
+    updates: JSON | None
     text: auto
     usage: JSON
-    error: auto
+    error: str | None
     created_at: auto
     updated_at: auto
+
+
+@strawberry.type
+class AgentSpecialist:
+    """Public identity of a callable specialist."""
+
+    agent_id: PublicID
+    name: str
+
+
+@strawberry.type
+class AgentSpecialistPage:
+    """A page of specialists the current caller can message."""
+
+    agents: list[AgentSpecialist]
+    next_offset: int | None
+
+
+@strawberry.type
+class AgentMessageReceipt:
+    """Handle returned when a specialist prompt has been accepted."""
+
+    session_id: PublicID
+    turn_id: PublicID
+    status: str
+
+
+@strawberry.type
+class AgentResultSource:
+    """A record link whose identity supports a read check on display."""
+
+    model: str
+    id: str
+    label: str
+
+
+@strawberry.type
+class AgentMessageResult:
+    """Execution status, answer text page and readable record links for one turn."""
+
+    status: str
+    text: str | None
+    text_total_chars: int | None
+    next_offset: int | None
+    references: list[AgentResultSource]
+    next_reference_offset: int | None
+
+
+@strawberry.type
+class AgentSessionBootstrap:
+    """The signed-in caller's latest open native session, if any."""
+
+    session_id: PublicID | None
 
 
 @strawberry.type
@@ -274,6 +353,11 @@ class AgentChatEndpoint:
     protocol_version: int = strawberry.field(
         description="the ACP protocol version the endpoint speaks; the client must know it before it connects",
     )
+    can_start: bool
+    session_bootstrap: AgentSessionBootstrap | None = strawberry.field(
+        default=None,
+        description="Present for native session startup. Container sessions use ACP discovery.",
+    )
 
 
 @strawberry.type
@@ -282,10 +366,40 @@ class AgentChatTarget:
 
     agent_id: PublicID
     agent_name: str
+    owner_name: str | None
     status: str
     model_handle: str
     runs_in_process: bool
+    can_start: bool
     session_id: PublicID | None = None
+
+    @classmethod
+    def from_agent(
+        cls, agent: AgentModel, *, model_handle: str, owner_name: str | None, session_id: str | None,
+    ) -> AgentChatTarget:
+        """Project an already admitted chat target for the current caller."""
+
+        return cls(
+            agent_id=PublicID(str(agent.sqid)),
+            agent_name=str(agent.name),
+            owner_name=owner_name,
+            status=str(agent.runtime_status),
+            model_handle=model_handle,
+            runs_in_process=agent.runs_in_process,
+            can_start=agent.can_start_chat(),
+            session_id=PublicID(session_id) if session_id is not None else None,
+        )
+
+
+@strawberry.type
+class AgentHomeTarget:
+    """Only the home assistant's chat identity and authorized setup affordance."""
+
+    agent_id: PublicID
+    agent_name: str
+    can_chat: bool
+    can_configure: bool
+    can_configure_tools: bool
 
 
 _AGENT_RESOURCE = hasura_model_resource(
@@ -353,7 +467,8 @@ _AGENT_SESSION_RESOURCE = hasura_model_resource(
     AgentSessionType,
     model=AgentSessionModel,
     name="agent_sessions",
-    filterable=["id", "agent", "user", "status", "updated_at"],
+    filterable=["id", "title", "agent", "user", "status", "updated_at"],
+    record_search_fields=("title",),
     sortable=["title", "status", "created_at", "updated_at"],
     aggregatable=["id"],
     groupable=["agent", "user", "status"],
@@ -369,7 +484,8 @@ _AGENT_TURN_RESOURCE = hasura_model_resource(
     AgentTurnType,
     model=AgentTurn,
     name="agent_turns",
-    filterable=["id", "session", "index", "status", "updated_at"],
+    filterable=["id", "prompt", "text", "session", "index", "status", "updated_at"],
+    record_search_fields=("prompt", "text"),
     sortable=["session", "index", "status", "created_at", "updated_at"],
     aggregatable=["id", "index"],
     groupable=["session", "status"],
@@ -408,7 +524,8 @@ _MCP_TOOL_RESOURCE = hasura_model_resource(
     MCPToolType,
     model=MCPTool,
     name="mcp_tools",
-    filterable=["id", "server", "name", "enabled", "updated_at"],
+    filterable=["id", "server", "name", "enabled", "updated_at", "native_read_eligible"],
+    filter_expressions={"native_read_eligible": MCPTool.objects.native_read_eligible_expression},
     sortable=["server", "name", "enabled", "created_at", "updated_at"],
     aggregatable=["id"],
     groupable=["server", "server__name", "enabled", "updated_at"],
@@ -441,6 +558,21 @@ _INFERENCE_PROVIDER_RESOURCE = hasura_model_resource(
     },
 )
 
+class InferenceModelWriteBackend(AngeeHasuraWriteBackend):
+    """Dispatch catalogue configuration to its admitted model writers."""
+
+    def _require_create(self, info: strawberry.Info, values: dict[str, Any]) -> None:
+        self.model(**values).require_access("create")
+
+    def _create_decided(self, info: strawberry.Info, values: dict[str, Any]) -> Any:
+        del info
+        return self.model.objects.add_catalogue(**values)
+
+    def _update_row(self, info: strawberry.Info, instance: Any, data: dict[str, Any]) -> Any:
+        del info
+        return instance.configure(**data)
+
+
 _INFERENCE_MODEL_RESOURCE = hasura_model_resource(
     InferenceModelType,
     model=InferenceModel,
@@ -449,38 +581,14 @@ _INFERENCE_MODEL_RESOURCE = hasura_model_resource(
     sortable=["provider", "publisher", "name", "display_name", "model_use", "is_default", "status", "updated_at"],
     aggregatable=["id", "context_window", "max_output_tokens"],
     groupable=["provider", "provider__name", "model_use", "status"],
-    insertable=[
-        "provider",
-        "publisher",
-        "name",
-        "display_name",
-        "description",
-        "model_use",
-        "is_default",
-        "status",
-        "context_window",
-        "max_output_tokens",
-        "capabilities",
-        "config",
-    ],
-    updatable=[
-        "publisher",
-        "name",
-        "display_name",
-        "description",
-        "model_use",
-        "is_default",
-        "status",
-        "context_window",
-        "max_output_tokens",
-        "capabilities",
-        "config",
-    ],
+    insertable=["provider", *InferenceModel.catalogue_fields],
+    updatable=InferenceModel.catalogue_fields,
+    delete=False,
     field_id_decode={
         "provider": public_pk_decoder(InferenceProvider),
         "publisher": public_pk_decoder(Vendor),
     },
-    write_backend=AngeeHasuraWriteBackend(
+    write_backend=InferenceModelWriteBackend(
         InferenceModel,
         public_id_fields=("provider", "publisher"),
     ),
@@ -518,9 +626,144 @@ class InferenceProviderConnectMutation:
             return ConnectIntegrationResult(error=error.public_message, error_code=error.code)
 
 
+strawberry.enum(AgentViewAccessStatus)
+
+
+@strawberry.input
+class AgentViewAccessInput:
+    """The current view's resource and optional exact public IDs."""
+
+    type: str
+    kind: str
+    sqid: PublicID | None = None
+    sqids: list[PublicID] | None = None
+
+
+@strawberry.type
+class AgentSessionAccess:
+    """Current-view Read evidence and optional agent-wide grant evidence."""
+
+    subject: str
+    subject_type: str
+    subject_relation: str
+    current_view: AgentViewAccessStatus | None
+    grants: list[IAMPrincipalGrantType] | None
+    next_grant_offset: int | None
+
+
 @strawberry.type
 class AgentSessionQuery:
     """Authenticated agent session queries for chat surfaces."""
+
+    @strawberry.field
+    def agent_session_access(
+        self,
+        info: strawberry.Info,
+        session_id: PublicID,
+        view: AgentViewAccessInput | None = None,
+        include_grants: bool = False,
+        grant_offset: int = 0,
+    ) -> AgentSessionAccess | None:
+        """Read fresh access evidence for the exact conversation's agent."""
+
+        try:
+            session = cast(AgentSessionBase, authorized_permission_target(
+                info, AgentSessionModel, session_id, "read",
+            ))
+        except ActionTargetUnavailable:
+            return None
+
+        evidence = session_access_evidence(
+            session, viewer=session_user(info), view=strawberry.asdict(view) if view is not None else None,
+            include_grants=include_grants, grant_offset=grant_offset,
+        )
+        if evidence is None:
+            return None
+        subject = public_subject_ref(evidence.principal)
+        page = evidence.grant_page
+        return AgentSessionAccess(
+            subject=str(subject),
+            subject_type=subject.subject_type,
+            subject_relation=subject.optional_relation,
+            current_view=evidence.current_view,
+            grants=cast(list[IAMPrincipalGrantType], page.grants) if page is not None else None,
+            next_grant_offset=page.next_offset if page is not None else None,
+        )
+
+    @strawberry.field
+    def list_agents(
+        self, info: strawberry.Info, offset: int = 0, limit: int = DEFAULT_SPECIALIST_LIMIT,
+    ) -> AgentSpecialistPage:
+        """List agents eligible for in-process collaboration with the caller."""
+
+        agents, next_offset = Agent.objects.specialist_page(session_user(info), offset=offset, limit=limit)
+        return AgentSpecialistPage(
+            agents=[AgentSpecialist(agent_id=PublicID(str(agent.sqid)), name=agent.name) for agent in agents],
+            next_offset=next_offset,
+        )
+
+    @strawberry.field
+    def read_agent_result(
+        self, info: strawberry.Info, session_id: PublicID, turn_id: PublicID, offset: int = 0,
+        reference_offset: int = 0,
+    ) -> AgentMessageResult:
+        """Check the caller's exact turn and read a page of its finished answer."""
+
+        result = AgentSessionModel.objects.specialist_result(
+            user=session_user(info), session_id=str(session_id), turn_id=str(turn_id),
+            offset=offset, reference_offset=reference_offset,
+        )
+        return AgentMessageResult(
+            status=result.status,
+            text=result.text,
+            text_total_chars=result.text_total_chars,
+            next_offset=result.next_offset,
+            references=[AgentResultSource(**reference) for reference in result.references],
+            next_reference_offset=result.next_reference_offset,
+        )
+
+    @strawberry.field
+    def home_agent(self, info: strawberry.Info) -> AgentHomeTarget | None:
+        """Resolve Angee without exposing its instructions, tools or credentials."""
+
+        user = session_user(info)
+        agent = Agent.objects.home_for_user(user)
+        if agent is None:
+            return None
+        can_chat = agent.has_access('comment') and (
+            agent.supports_chat_for(user)
+            or (
+                agent.runs_in_process and agent.supports_chat_for(user, reconnecting=True)
+                and AgentSessionModel.objects.current_id_for_agent(agent) is not None
+            )
+        )
+        return AgentHomeTarget(
+            agent_id=PublicID(str(agent.sqid)), agent_name=agent.name,
+            can_chat=can_chat, can_configure=agent.has_access("write"),
+            can_configure_tools=agent.has_access("write__mcp_tools"),
+        )
+
+    @strawberry.field
+    def chat_agents(self, info: strawberry.Info) -> list[AgentChatTarget]:
+        """List callable agents and their latest open sessions.
+
+        Container runtimes own session discovery through ACP.
+        """
+
+        user = session_user(info)
+        agents = tuple(Agent.objects.callable_for_user(user, reconnecting=True))
+        handles = Agent.objects.readable_model_handles(agents, actor=user)
+        owner_names = Agent.objects.readable_owner_names(agents, actor=user)
+        sessions = AgentSessionModel.objects.current_ids_for_agents(agents, actor=user)
+        return [
+            AgentChatTarget.from_agent(
+                agent,
+                model_handle=handles.get(agent.pk, ""),
+                owner_name=owner_names.get(agent.owner_id),
+                session_id=sessions.get(agent.pk),
+            )
+            for agent in agents
+        ]
 
     @strawberry.field
     def resolve_session_for_view(self, view: JSON) -> AgentChatTarget | None:
@@ -533,14 +776,13 @@ class AgentSessionQuery:
         agent = Agent.objects.chat_for_actor()
         if agent is None:
             return None
-        session = AgentSessionModel.objects.current_for_agent(agent)
-        return AgentChatTarget(
-            agent_id=PublicID(str(agent.sqid)),
-            agent_name=str(agent.name),
-            status=str(agent.runtime_status),
-            model_handle=agent.readable_model_handle(current_actor()),
-            runs_in_process=agent.runs_in_process,
-            session_id=PublicID(str(session.sqid)) if session is not None else None,
+        session_id = AgentSessionModel.objects.current_id_for_agent(agent)
+        actor = current_actor()
+        return AgentChatTarget.from_agent(
+            agent,
+            model_handle=agent.readable_model_handle(actor),
+            owner_name=Agent.objects.readable_owner_names((agent,), actor=actor).get(agent.owner_id),
+            session_id=session_id,
         )
 
 
@@ -565,23 +807,22 @@ class InferenceActionMutation:
         return ActionResult(ok=True, message=f"Synced {count} model(s).")
 
 
-class AgentChatEndpointPermission(BasePermission):
-    """Declare the callable-agent gate and the runtime's additional admin policy."""
+class AgentChatPermission(BasePermission):
+    """Require chat connection access and the runtime’s transport policy."""
 
     message = PlatformAdminPermission.message
     error_extensions = {"code": "PERMISSION_DENIED"}
 
     def has_permission(self, source: Any, info: strawberry.Info, **kwargs: Any) -> bool:
-        agent = authorized_permission_target(info, Agent, kwargs["id"], "call")
-        return not agent.runtime_backend.chat_requires_admin or PlatformAdminPermission().has_permission(source, info)
+        agent = Agent.objects.for_chat_connection(session_user(info), kwargs["id"])
+        return agent.runtime_backend.allows_chat_for(session_user(info))
 
 
-def _provisioning_result(verb: Callable[[Any], str], id: PublicID, *, reason: str) -> ActionResult:
+def _provisioning_result(verb: Callable[[], str]) -> ActionResult:
     """Run one provisioning verb on the addressed agent and format its outcome in band."""
 
-    agent = resolve_action_target(Agent, id, reason=reason)
     try:
-        return ActionResult(ok=True, message=verb(agent))
+        return ActionResult(ok=True, message=verb())
     except provisioning.ProvisioningError as error:
         return ActionResult(ok=False, message=str(error))
 
@@ -590,56 +831,106 @@ def _provisioning_result(verb: Callable[[Any], str], id: PublicID, *, reason: st
 class AgentActionMutation:
     """GraphQL action bridge for agent runtime operations."""
 
-    @strawberry.mutation(permission_classes=_ADMIN_PERMISSION_CLASSES)
-    def provision_agent(self, id: PublicID) -> ActionResult:
-        """Render the agent into an operator workspace and service."""
+    @strawberry.mutation
+    def message_agent(
+        self, info: strawberry.Info, agent_id: PublicID, text: str, idempotency_key: str,
+        session_id: PublicID | None = None,
+    ) -> AgentMessageReceipt:
+        """Submit an asynchronous specialist prompt or return the handle from an exact retry."""
 
-        return _provisioning_result(provisioning.provision_agent, id, reason="agents.graphql.provision_agent")
+        turn = AgentSessionModel.objects.post_to_specialist(
+            user=session_user(info), agent_id=str(agent_id), text=text, idempotency_key=idempotency_key,
+            session_id=str(session_id) if session_id is not None else None,
+        )
+        return AgentMessageReceipt(
+            session_id=PublicID(public_id_for(AgentSessionModel, turn.session_id)),
+            turn_id=PublicID(str(turn.sqid)),
+            status=str(turn.status),
+        )
+
+    @strawberry.mutation
+    @action_guard("Could not create an agent from this template.", camel_case_keys=False)
+    def create_agent_from_template(
+        self, info: strawberry.Info, id: PublicID, idempotency_key: str, name: str | None = None,
+    ) -> ActionResult:
+        """Create an independently owned draft and return its public ID."""
+
+        template = authorized_permission_target(info, Agent, id, "comment")
+        agent = Agent.objects.create_from_template(template, idempotency_key=idempotency_key, name=name)
+        return ActionResult(ok=True, message="Created the agent.", id=strawberry.ID(str(agent.sqid)))
+
+    @strawberry.mutation
+    def provision_agent(self, info: strawberry.Info, id: PublicID) -> ActionResult:
+        """Provision an owned in-process agent or an administrator's external deployment."""
+
+        agent = authorized_permission_target(info, Agent, id, 'manage')
+        return _provisioning_result(lambda: provisioning.provision_agent(agent, actor=session_user(info)))
+
+    @strawberry.mutation
+    @action_guard("Could not close the conversation.")
+    def close_agent_session(self, info: strawberry.Info, id: PublicID) -> ActionResult:
+        """Close a session and cancel its open turns."""
+
+        session = authorized_permission_target(info, AgentSessionModel, id, 'write')
+        session.close(actor=session_user(info))
+        return ActionResult(ok=True, message="Closed the conversation.")
 
     @strawberry.mutation(permission_classes=_ADMIN_PERMISSION_CLASSES)
     def reprovision_agent(self, id: PublicID) -> ActionResult:
         """Recreate the agent service over its existing workspace."""
 
-        return _provisioning_result(provisioning.reprovision_agent, id, reason="agents.graphql.reprovision_agent")
+        agent = resolve_action_target(Agent, id, reason="agents.graphql.reprovision_agent")
+        return _provisioning_result(lambda: provisioning.reprovision_agent(agent))
 
     @strawberry.mutation(permission_classes=_ADMIN_PERMISSION_CLASSES)
     def adopt_agent(self, id: PublicID) -> ActionResult:
         """Record the conflicting instance as the agent's own, keeping its container as it is."""
 
-        return _provisioning_result(provisioning.adopt_agent, id, reason="agents.graphql.adopt_agent")
+        agent = resolve_action_target(Agent, id, reason="agents.graphql.adopt_agent")
+        return _provisioning_result(lambda: provisioning.adopt_agent(agent))
 
     @strawberry.mutation(permission_classes=_ADMIN_PERMISSION_CLASSES)
     def replace_agent(self, id: PublicID) -> ActionResult:
         """Destroy the conflicting instance, then provision the agent afresh."""
 
-        return _provisioning_result(provisioning.replace_agent, id, reason="agents.graphql.replace_agent")
+        agent = resolve_action_target(Agent, id, reason="agents.graphql.replace_agent")
+        return _provisioning_result(lambda: provisioning.replace_agent(agent))
 
-    @strawberry.mutation(permission_classes=[AgentChatEndpointPermission])
+    @strawberry.mutation(permission_classes=[AgentChatPermission])
     def agent_chat_endpoint(self, info: strawberry.Info, id: PublicID) -> AgentChatEndpoint:
         """Format the endpoint selected by the agent's runtime."""
 
-        agent = authorized_permission_target(info, Agent, id, "call")
-        return AgentChatEndpoint(**agent.runtime_backend.chat_endpoint(agent, get_request(info)))
+        agent = Agent.objects.for_chat_connection(session_user(info), id)
+        endpoint = agent.runtime_backend.chat_endpoint(agent, get_request(info))
+        if (bootstrap := endpoint.get("session_bootstrap")) is not None:
+            session_id = bootstrap["session_id"]
+            endpoint = {
+                **endpoint,
+                "session_bootstrap": AgentSessionBootstrap(
+                    session_id=PublicID(session_id) if session_id is not None else None,
+                ),
+            }
+        return AgentChatEndpoint(can_start=agent.can_start_chat(), **endpoint)
 
-    @strawberry.mutation(permission_classes=_ADMIN_PERMISSION_CLASSES)
-    def render_agent_prompt(self, id: PublicID, view: JSON) -> str:
+    @strawberry.mutation(permission_classes=[AgentChatPermission])
+    def render_agent_prompt(self, info: strawberry.Info, id: PublicID, view: JSON) -> str:
         """Render the ``<system_context>`` block for an agent and the user's open view.
 
-        ``view`` is the view envelope ``{kind, type: "<app>/<model>", sqid?, sqids?,
-        params?}``. This preview does not modify a session or a stored prompt.
+        ``view`` contains a resource type and selected public IDs. The preview
+        leaves the stored session and prompt untouched.
         In-process chat supplies the envelope on each ACP prompt; its runtime
         renders the retained turn context through the same ``agents.context`` owner.
-        Resolving the agent (admin-gated) confirms the caller may drive it.
         """
 
-        resolve_action_target(Agent, id, reason="agents.graphql.render_agent_prompt")
-        return render_view_context(dict(view) if isinstance(view, dict) else {})
+        agent = Agent.objects.for_chat_connection(session_user(info), id)
+        return render_view_context(agent, view if isinstance(view, dict) else {})
 
     @strawberry.mutation(permission_classes=_ADMIN_PERMISSION_CLASSES)
     def deprovision_agent(self, id: PublicID) -> ActionResult:
         """Tear down the agent's operator workspace and service."""
 
-        return _provisioning_result(provisioning.deprovision_agent, id, reason="agents.graphql.deprovision_agent")
+        agent = resolve_action_target(Agent, id, reason="agents.graphql.deprovision_agent")
+        return _provisioning_result(lambda: provisioning.deprovision_agent(agent))
 
 
 _CONSOLE_TYPES: list[object] = [

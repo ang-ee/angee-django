@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -83,7 +84,12 @@ def test_console_resource_metadata_declares_message_surface() -> None:
     assert metadata.roots.update_name is None
     assert metadata.roots.delete_name == "delete_messages_by_pk"
     assert {name for name, field in metadata.query.fields.items() if field.filter} == {
+        "title",
+        "preview",
+        "sender_name",
+        "thread_title",
         "has_open_decisions",
+        "waits_on_me",
         "platform",
         "created_at",
         "id",
@@ -166,7 +172,10 @@ def test_console_resource_metadata_declares_message_surface() -> None:
     assert status_field["updatable"] is False
     for name in ("sender_name", "thread_title", "channel_vendor_name"):
         assert message["query"]["fields"][name]["sort"] is not None
-        assert message["query"]["fields"][name]["filter"] is None
+    assert metadata.record_search_fields == ("title", "preview", "sender_name", "thread_title")
+    for name in metadata.record_search_fields:
+        assert "iContains" in metadata.query.fields[name].filter.operators
+    assert message["query"]["fields"]["channel_vendor_name"]["filter"] is None
 
 
 def test_console_resource_metadata_declares_thread_and_channel_surfaces() -> None:
@@ -181,6 +190,8 @@ def test_console_resource_metadata_declares_thread_and_channel_surfaces() -> Non
     assert thread.roots.delete_name == "delete_threads_by_pk"
     assert thread.create_fields == ()
     assert thread.update_fields == ("visibility", "tags")
+    assert thread.record_search_fields == ("title.text",)
+    assert thread.query.fields["title.text"].filter.field == "title__text"
     assert set(thread.query.axes) == {"last_message_at", "modality", "visibility", "channel"}
 
     channel = resources["messaging.Channel"]
@@ -196,6 +207,7 @@ def test_console_resource_metadata_declares_thread_and_channel_surfaces() -> Non
         "intake_queue",
         "intake_field_map",
         "intake_requester_domains",
+        "intake_member_domains",
         "team",
         "backend_class",
     )
@@ -214,6 +226,68 @@ def test_console_resource_metadata_declares_thread_and_channel_surfaces() -> Non
     )
 
 
+def test_declared_message_search_filters_rows_counts_and_groups_for_the_reader(db: None) -> None:
+    """Every advertised text search uses the same predicate and actor scope."""
+
+    owner = User.objects.create_user(audience="member", username="search-owner")
+    reader = User.objects.create_user(audience="member", username="search-reader")
+    visible = []
+    for index, (text, readable) in enumerate((("Needle", True), ("Needle", False), ("Different", True))):
+        thread, message = _seed_thread_and_message(owner)
+        with system_context(reason="fixtures.load"):
+            fragment = messaging_models.Fragment.objects.upsert(text=text)
+            thread.title = fragment
+            thread.save(update_fields=("title", "updated_at"))
+            handle = messaging_models.Handle.objects.create(
+                platform="email", value=f"search-{index}@example.test", display_name=text, created_by_id=owner.pk,
+            )
+            message.sender = handle
+            message.preview = text
+            message.save(update_fields=("sender", "preview", "updated_at"))
+            messaging_models.Part.objects.create(message=message, position=0, role="title", fragment=fragment)
+        if readable:
+            _grant(thread, "viewer", reader)
+            with system_context(reason="fixtures.load"):
+                handle.owner = reader
+                handle.save(update_fields=("owner",))
+            visible.append((thread, message))
+
+    schema = _schema()
+    resources = {item.model_label: item for item in schema.angee_resources}
+    resource = resources["messaging.Message"]
+    document = """
+        query Search($where: messages_bool_exp!, $groups: [GROUPS!]!) {
+          messages(where: $where) { id title preview sender_name thread_title }
+          messages_aggregate(where: $where) { aggregate { count } }
+          messages_groups(where: $where, group_by: $groups) {
+            aggregate { count }
+            rows(limit: 20) { id }
+          }
+        }
+    """.replace("GROUPS", resource.type_names.group_by_spec)
+    for name in resource.record_search_fields:
+        field = resource.query.fields[name].filter.field
+        data = _data(execute_schema(schema, document, {
+            "where": {field: {"_ilike": "%nEeDlE%"}}, "groups": [{"field": "STATUS"}],
+        }, user=reader))
+        assert data["messages"] == [{
+            "id": visible[0][1].sqid, "title": "Needle", "preview": "Needle",
+            "sender_name": "Needle", "thread_title": "Needle",
+        }], name
+        assert data["messages_aggregate"]["aggregate"]["count"] == 1, name
+        assert data["messages_groups"] == [{
+            "aggregate": {"count": 1}, "rows": [{"id": visible[0][1].sqid}],
+        }], name
+
+    thread_resource = resources["messaging.Thread"]
+    field = thread_resource.query.fields[thread_resource.record_search_fields[0]].filter.field
+    data = _data(execute_schema(schema,
+        'query SearchThreads($where: threads_bool_exp!) { threads(where: $where) { id } }',
+        {"where": {field: {"_ilike": "%nEeDlE%"}}}, user=reader,
+    ))
+    assert data["threads"] == [{"id": visible[0][0].sqid}]
+
+
 def test_message_by_pk_serves_title_beside_a_parts_selection(db: None) -> None:
     """`title` and a `parts` selection coexist on the optimizer path.
 
@@ -224,13 +298,11 @@ def test_message_by_pk_serves_title_beside_a_parts_selection(db: None) -> None:
     """
 
     admin = _platform_admin("msg-bypk-title-admin")
-    thread, message = _seed_thread_and_message(admin)
-    with system_context(reason="test.messaging.bypk.title"):
+    channel = make_integration("bypk-title-channel", model=Channel, backend_class="manual")
+    thread, message = _seed_thread_and_message(admin, channel=channel)
+    with system_context(reason="fixtures.load"):
         # The channel FK targets Channel, also the MTI parent of a posts Feed.
         # Its projection must use Channel's join key and permission scope.
-        channel = make_integration("bypk-title-channel", model=Channel, backend_class="manual")
-        message.channel = channel
-        message.save(update_fields=("channel", "updated_at"))
         fragment = messaging_models.Fragment.objects.upsert(text="Detail subject")
         messaging_models.Part.objects.create(
             message=message, position=0, role="title", fragment=fragment, created_by_id=admin.pk
@@ -271,7 +343,7 @@ def test_message_parts_projection_returns_depth_first_order(db: None) -> None:
 
     admin = _platform_admin("msg-parts-order-admin")
     _thread, message = _seed_thread_and_message(admin)
-    with system_context(reason="test.messaging.parts.depth_first.generic"):
+    with system_context(reason="fixtures.load"):
         _replace_with_nested_part_tree(message, admin)
     generic_parts = _data(
         execute_schema(
@@ -288,7 +360,7 @@ def test_message_parts_projection_returns_depth_first_order(db: None) -> None:
         )
     )["messages_by_pk"]["parts"]
 
-    with system_context(reason="test.messaging.parts.depth_first.record"):
+    with system_context(reason="fixtures.load"):
         ticket = messaging_models.ThreadedTicket.objects.create(title="Nested parts")
         record_message = ticket.message_post("placeholder")
         _replace_with_nested_part_tree(record_message, admin)
@@ -343,7 +415,7 @@ def test_transcript_parts_reuse_complete_prefetch_at_list_scale(
     admin = _platform_admin(f"transcript-prefetch-{surface}")
     variables: dict[str, Any] = {}
     expected = []
-    with system_context(reason="test.messaging.transcript.prefetch.seed"), mute_changes():
+    with system_context(reason="fixtures.load"), mute_changes():
         _storage_drive(tmp_path, owner=admin)
         if surface == "record_thread":
             ticket = messaging_models.ThreadedTicket.objects.create(title="Prefetched transcript", created_by=admin)
@@ -430,15 +502,12 @@ def test_inbox_labels_coexist_with_guarded_relation_selections(db: None) -> None
     """Board relation identities and inbox labels use the same authorized rows."""
 
     admin = _platform_admin("msg-board-label-admin")
-    reader = User.objects.create_user(username="msg-board-label-reader")
-    _thread, message = _seed_thread_and_message(admin)
-    with system_context(reason="test.messaging.board.labels.seed"):
-        channel = make_integration("board-label-vendor", model=Channel, backend_class="manual")
-        channel_owner = channel.owner
-        message.channel = channel
-        message.save(update_fields=("channel", "updated_at"))
-    _grant(message, "reader", reader)
-    _grant(message, "reader", channel_owner)
+    reader = User.objects.create_user(audience="member", username="msg-board-label-reader")
+    channel = make_integration("board-label-vendor", model=Channel, backend_class="manual")
+    channel_owner = channel.owner
+    _thread, message = _seed_thread_and_message(admin, channel=channel)
+    _grant(message.parent, "viewer", reader)
+    _grant(message.parent, "viewer", channel_owner)
     document = """
         query InboxLabels($id: String!) {
           messages(where: {id: {_eq: $id}}, order_by: {channel_vendor_name: asc}) {
@@ -469,7 +538,7 @@ def test_inbox_labels_coexist_with_guarded_relation_selections(db: None) -> None
                 user=subject,
             )
         )["messages"]
-        assert hidden == [{"id": message.sqid, "thread_title": "", "channel_vendor_name": ""}]
+        assert hidden == [{"id": message.sqid, "thread_title": "Original", "channel_vendor_name": ""}]
 
 
 def test_message_sender_and_recipient_expose_resolved_party(db: None) -> None:
@@ -477,7 +546,7 @@ def test_message_sender_and_recipient_expose_resolved_party(db: None) -> None:
 
     admin = _platform_admin("msg-party-handle-admin")
     thread, message = _seed_thread_and_message(admin)
-    with system_context(reason="test.messaging.party.handle"):
+    with system_context(reason="fixtures.load"):
         party = messaging_models.Party.objects.create(
             display_name="Ada Curated",
             created_by_id=admin.pk,
@@ -533,10 +602,12 @@ def test_message_sender_and_recipient_expose_resolved_party(db: None) -> None:
 
 
 def test_inbox_sender_redacts_party_without_party_read(db: None) -> None:
-    """A message reader sees the envelope handle while its unreadable party is null."""
+    """A message reader sees the envelope handle and only the hidden party's identity."""
 
-    owner = User.objects.create_user(username="msg-party-owner", email="msg-party-owner@example.com")
-    reader = User.objects.create_user(username="msg-party-reader", email="msg-party-reader@example.com")
+    owner = User.objects.create_user(audience="member", username="msg-party-owner", email="msg-party-owner@example.com")
+    reader = User.objects.create_user(
+        audience="member", username="msg-party-reader", email="msg-party-reader@example.com"
+    )
     _thread, message = _seed_thread_and_message(owner)
     with system_context(reason="test.messaging.party.redaction.seed"):
         party = messaging_models.Party.objects.create(
@@ -552,8 +623,10 @@ def test_inbox_sender_redacts_party_without_party_read(db: None) -> None:
         party.with_actor(owner).confirm_statement(aspect="handle", handle=handle, values={})
         message.sender = handle
         message.save(update_fields=("sender", "updated_at"))
-    _grant(message, "reader", reader)
-    _grant(handle, "reader", reader)
+    _grant(message.parent, "viewer", reader)
+    with system_context(reason="fixtures.load"):
+        handle.owner = reader
+        handle.save(update_fields=("owner",))
 
     payload = _data(
         execute_schema(
@@ -573,9 +646,16 @@ def test_inbox_sender_redacts_party_without_party_read(db: None) -> None:
     assert payload == {
         "sender": {
             "display_name": "Ada Envelope",
-            "party": None,
+            "party": {"display_name": f"parties.Party {party.sqid}"},
         }
     }
+    schema = _schema()
+    for text, expected in (("Curated", []), ("Envelope", [{"id": message.sqid}])):
+        data = _data(execute_schema(schema,
+            'query SearchSender($where: messages_bool_exp!) { messages(where: $where) { id } }',
+            {"where": {"sender_name": {"_ilike": f"%{text}%"}}}, user=reader,
+        ))
+        assert data["messages"] == expected
 
 
 def test_handle_party_redacts_mixed_visibility_without_permission_error(
@@ -583,8 +663,8 @@ def test_handle_party_redacts_mixed_visibility_without_permission_error(
 ) -> None:
     """A handle list keeps readable parties and nulls unreadable parties."""
 
-    owner = User.objects.create_user(username="mixed-party-owner")
-    reader = User.objects.create_user(username="mixed-party-reader")
+    owner = User.objects.create_user(audience="member", username="mixed-party-owner")
+    reader = User.objects.create_user(audience="member", username="mixed-party-reader")
     with system_context(reason="test.messaging.party.mixed_visibility.seed"):
         readable_party = messaging_models.Party.objects.create(
             display_name="Readable Party",
@@ -608,9 +688,13 @@ def test_handle_party_redacts_mixed_visibility_without_permission_error(
             party=hidden_party,
             created_by_id=owner.pk,
         )
-    _grant(readable_handle, "reader", reader)
-    _grant(hidden_handle, "reader", reader)
-    _grant(readable_party, "reader", reader)
+    with system_context(reason="fixtures.load"):
+        readable_handle.owner = reader
+        readable_handle.save(update_fields=("owner",))
+    with system_context(reason="fixtures.load"):
+        hidden_handle.owner = reader
+        hidden_handle.save(update_fields=("owner",))
+    _grant(readable_party, "viewer", reader)
 
     result = execute_schema(
         _schema(),
@@ -634,7 +718,7 @@ def test_handle_party_redacts_mixed_visibility_without_permission_error(
             },
             {
                 "value": "z-hidden@example.com",
-                "party": None,
+                "party": {"display_name": f"parties.Party {hidden_party.sqid}"},
             },
         ]
     }
@@ -697,8 +781,8 @@ def test_handle_party_regates_sudo_loaded_parent(
 ) -> None:
     """An elevated parent FK cache never bypasses the request actor's party read."""
 
-    owner = User.objects.create_user(username="sudo-party-owner")
-    reader = User.objects.create_user(username="sudo-party-reader")
+    owner = User.objects.create_user(audience="member", username="sudo-party-owner")
+    reader = User.objects.create_user(audience="member", username="sudo-party-reader")
     with system_context(reason="test.messaging.party.sudo.seed"):
         party = messaging_models.Party.objects.create(
             display_name="Sudo Hidden Party",
@@ -711,7 +795,9 @@ def test_handle_party_regates_sudo_loaded_parent(
             party=party,
             created_by_id=owner.pk,
         )
-    _grant(handle, "reader", reader)
+    with system_context(reason="fixtures.load"):
+        handle.owner = reader
+        handle.save(update_fields=("owner",))
 
     result = execute_schema(
         _schema_with_sudo_handle_query(),
@@ -728,7 +814,7 @@ def test_handle_party_regates_sudo_loaded_parent(
         "sudo_handles": [
             {
                 "value": "sudo-hidden@example.com",
-                "party": None,
+                "party": {"display_name": f"parties.Party {party.sqid}"},
             }
         ]
     }
@@ -739,8 +825,10 @@ def test_record_thread_sender_projection_omits_party_for_non_admin_reader(
 ) -> None:
     """Record chatter narrows sender identity instead of exposing sudo-loaded parties."""
 
-    owner = User.objects.create_user(username="record-party-owner", email="record-owner@example.com")
-    reader = User.objects.create_user(username="record-party-reader", email="record-reader@example.com")
+    owner = User.objects.create_user(audience="member", username="record-party-owner", email="record-owner@example.com")
+    reader = User.objects.create_user(
+        audience="member", username="record-party-reader", email="record-reader@example.com"
+    )
     with system_context(reason="test.messaging.record.party.seed"):
         doc = messaging_models.ChatterDoc.objects.create(title="Party-safe chatter", status="open")
         message = doc.message_post("Internal update")
@@ -758,7 +846,9 @@ def test_record_thread_sender_projection_omits_party_for_non_admin_reader(
         message.sender = handle
         message.save(update_fields=("sender", "updated_at"))
     _grant(doc, "reader", reader)
-    _grant(handle, "reader", reader)
+    with system_context(reason="fixtures.load"):
+        handle.owner = reader
+        handle.save(update_fields=("owner",))
     schema = _schema()
 
     visible = _data(
@@ -802,15 +892,14 @@ def test_record_thread_sender_projection_omits_party_for_non_admin_reader(
     assert "Cannot query field 'party' on type 'RecordHandleType'" in str(narrowed.errors[0])
 
 
-def test_parts_resource_lists_a_message_parts_with_fragment_connectivity(
+def test_message_lists_its_parts_with_fragment_connectivity(
     db: None,
 ) -> None:
-    """The `parts` root serves the structural data view: rows filtered to one
-    message, each carrying its fragment's identity and dedup connectivity."""
+    """The structural view reads parts through their authorized message."""
 
     admin = _platform_admin("parts-resource-admin")
     _thread, message = _seed_thread_and_message(admin)
-    with system_context(reason="test.messaging.parts.resource"):
+    with system_context(reason="fixtures.load"):
         shared = messaging_models.Fragment.objects.upsert(text="Shared paragraph")
         other_message = messaging_models.Message.objects.create(
             thread=message.thread, preview="Other", created_by_id=admin.pk
@@ -824,32 +913,26 @@ def test_parts_resource_lists_a_message_parts_with_fragment_connectivity(
             _schema(),
             """
             query Parts($messageId: String!) {
-              parts(where: { message: { _eq: $messageId } }, order_by: [{ position: asc }]) {
-                role
-                fragment { hash part_count message_count }
+              messages_by_pk(id: $messageId) {
+                parts { role fragment { hash part_count message_count } }
               }
             }
             """,
             {"messageId": message.sqid},
             user=admin,
         )
-    )["parts"]
+    )["messages_by_pk"]["parts"]
     assert [part["role"] for part in payload] == ["BODY"]
     assert payload[0]["fragment"]["part_count"] == 2
     assert payload[0]["fragment"]["message_count"] == 2
 
 
-def test_parts_group_counts_for_one_message_seek_only_its_parts(db: None) -> None:
-    """The message Parts tab's group counts read one message's parts by key index.
-
-    Its ``message`` filter compares a permission-redacted alias; it must also
-    reach SQL as an indexable key predicate, or every count evaluates that alias
-    for each part row of every message.
-    """
+def test_nested_parts_seek_only_their_message(db: None) -> None:
+    """The structural tab reads by the parent key; grouping is local to those rows."""
 
     admin = _platform_admin("parts-groups-admin")
     _thread, message = _seed_thread_and_message(admin)
-    with system_context(reason="test.messaging.parts.groups"):
+    with system_context(reason="fixtures.load"):
         other = messaging_models.Message.objects.create(
             thread=message.thread,
             preview="Other",
@@ -858,9 +941,8 @@ def test_parts_group_counts_for_one_message_seek_only_its_parts(db: None) -> Non
         for target, role in ((message, "body"), (message, "quoted"), (other, "body")):
             messaging_models.Part.objects.create(message=target, role=role, created_by_id=admin.pk)
     document = """
-        query PartGroups($where: parts_bool_exp) {
-          parts_groups(group_by: [{field: ROLE}], where: $where, limit: 200) { key { role } aggregate { count } }
-          totalCount: parts_groups_count(group_by: [{field: ROLE}], where: $where)
+        query Parts($id: String!) {
+          messages_by_pk(id: $id) { parts { role } }
         }
     """
     with CaptureQueriesContext(connection) as queries:
@@ -868,24 +950,25 @@ def test_parts_group_counts_for_one_message_seek_only_its_parts(db: None) -> Non
             execute_schema(
                 _schema(),
                 document,
-                {"where": {"message": {"_eq": message.sqid}}},
+                {"id": message.sqid},
                 user=admin,
             )
         )
-    assert {row["key"]["role"]: row["aggregate"]["count"] for row in data["parts_groups"]} == {"BODY": 1, "QUOTED": 1}
-    assert data["totalCount"] == 2
+    assert sorted(row["role"] for row in data["messages_by_pk"]["parts"]) == ["BODY", "QUOTED"]
     table = messaging_models.Part._meta.db_table
-    reads = [query["sql"] for query in queries if f'FROM "{table}"' in query["sql"]]
-    assert len(reads) == 2  # the grouped page and its exact group count
+    reads = [query["sql"] for query in queries if statement_startswith(
+        query["sql"], (f'SELECT "{table}".', f'SELECT DISTINCT "{table}".'),
+    )]
+    assert len(reads) == 1
     for sql in reads:
-        assert f'"{table}"."message_id" = {message.pk}' in sql
+        assert re.search(rf'"{table}"\."message_id" (?:= {message.pk}|IN \({message.pk}\))', sql)
         if connection.vendor != "sqlite":
             continue  # PostgreSQL plans depend on table statistics; SQLite's do not.
         with connection.cursor() as cursor:
             cursor.execute(f"EXPLAIN QUERY PLAN {sql}")
-            plan = [str(row[-1]) for row in cursor.fetchall()]
+            plan = cursor.fetchall()
         # The outer part access is an index search on the message key, never a scan.
-        outer = [step for step in plan if step.split()[1:2] == [table]]
+        outer = [str(row[-1]) for row in plan if row[1] == 0 and str(row[-1]).split()[1:2] == [table]]
         assert outer, plan
         assert all(step.startswith(f"SEARCH {table} USING ") and "(message_id=?)" in step for step in outer), plan
 
@@ -1045,6 +1128,52 @@ def test_message_channel_group_key_drills_down_with_public_id(
 
     assert bucket_channel_id == channel.sqid
     assert drilled == [{"id": message.sqid, "preview": "Channel grouped message"}]
+
+
+@pytest.mark.parametrize("with_label", [False, True])
+def test_message_channel_groups_keep_hidden_identity_without_noop_guards(db: None, with_label: bool) -> None:
+    """Group keys need no target read; labels and group rows retain their read contracts."""
+
+    admin = _platform_admin("msg-group-identity-admin")
+    reader = User.objects.create_user(audience="member", username="msg-group-identity-reader")
+    channel = make_integration("msg-group-hidden-channel", model=Channel, backend_class="manual")
+    _thread, message = _seed_thread_and_message(admin, channel=channel)
+    _grant(message.parent, "viewer", reader)
+    assert not Integration.objects.with_actor(reader).filter(pk=channel.pk).exists()
+    visible = make_integration("msg-group-readable-channel", model=Channel, backend_class="manual", owner=reader)
+    _visible_thread, visible_message = _seed_thread_and_message(reader, channel=visible)
+    schema = _schema()
+    document = """
+        query {
+          messages_groups(group_by: [{field: CHANNEL} LABEL_AXIS], limit: 10) {
+            key { channel_id LABEL_KEY }
+            aggregate { count }
+            rows(limit: 5, order_by: {id: asc}) { id }
+          }
+        }
+    """.replace("LABEL_AXIS", ", {field: CHANNEL__DISPLAY_NAME}" if with_label else "").replace(
+        "LABEL_KEY",
+        "channel__display_name" if with_label else "",
+    )
+    with CaptureQueriesContext(connection) as queries:
+        groups = _data(execute_schema(schema, document, user=reader))["messages_groups"]
+    expected = {}
+    for target, row, label in (
+        (channel, message, f"{Channel._meta.label} {channel.sqid}"),
+        (visible, visible_message, visible.display_name),
+    ):
+        key = {"channel_id": target.sqid}
+        if with_label:
+            key["channel__display_name"] = label
+        expected[target.sqid] = {"key": key, "aggregate": {"count": 1}, "rows": [{"id": row.sqid}]}
+    assert {group["key"]["channel_id"]: group for group in groups} == expected
+    sql = "\n".join(query["sql"] for query in queries)
+    assert not re.search(r'\bTHEN\s+((?:\w+|"[^"]+")\."[^"]+")\s+ELSE\s+\1\s+END\b', sql)
+    assert not re.search(
+        r'\(SELECT\s+(?:\w+|"[^"]+")\."channel_id"\s+AS\s+"_angee_scalar"\s+FROM\s+"messaging_message"',
+        sql,
+    )
+    assert '"_angee_group_key_0"' in sql
 
 
 def test_record_chatter_query_and_post(db: None) -> None:
@@ -1236,13 +1365,13 @@ def test_record_chatter_post_reply(db: None) -> None:
         execute_schema(
             schema,
             """
-            mutation PostReply($model: String!, $id: ID!, $parent: ID!) {
+            mutation PostReply($model: String!, $id: ID!, $reply_to: ID!) {
               post_record_message(
                 input: {
                   model_label: $model
                   record_id: $id
                   body: "Reply from GraphQL."
-                  parent_message_id: $parent
+                  reply_to_id: $reply_to
                 }
               ) {
                 error
@@ -1250,7 +1379,7 @@ def test_record_chatter_post_reply(db: None) -> None:
                 message {
                   id
                   preview
-                  parent {
+                  reply_to {
                     id
                     preview
                   }
@@ -1258,7 +1387,7 @@ def test_record_chatter_post_reply(db: None) -> None:
                 thread {
                   messages {
                     preview
-                    parent { preview }
+                    reply_to { preview }
                   }
                 }
               }
@@ -1267,7 +1396,7 @@ def test_record_chatter_post_reply(db: None) -> None:
             {
                 "model": "messaging.ThreadedTicket",
                 "id": ticket.sqid,
-                "parent": root["id"],
+                "reply_to": root["id"],
             },
             user=admin,
         )
@@ -1276,10 +1405,10 @@ def test_record_chatter_post_reply(db: None) -> None:
     assert reply["error_code"] is None
     assert reply["error"] is None
     assert reply["message"]["preview"] == "Reply from GraphQL."
-    assert reply["message"]["parent"] == root
+    assert reply["message"]["reply_to"] == root
     assert reply["thread"]["messages"] == [
-        {"preview": "Reply from GraphQL.", "parent": {"preview": "Original from GraphQL."}},
-        {"preview": "Original from GraphQL.", "parent": None},
+        {"preview": "Reply from GraphQL.", "reply_to": {"preview": "Original from GraphQL."}},
+        {"preview": "Original from GraphQL.", "reply_to": None},
     ]
 
 
@@ -2471,16 +2600,16 @@ def test_record_thread_returns_suggested_recipients(db: None) -> None:
     }
 
 
-def test_suggested_recipients_withhold_restricted_fields_from_a_non_manager(db: None) -> None:
+def test_suggested_recipients_withhold_unreadable_accounts(db: None) -> None:
     """A suggestion is read as the viewer reads it: its name, never its sign-in name or email."""
 
-    poster = User.objects.create_user(username="msg-suggest-plain-poster")
-    assignee = User.objects.create_user(
+    poster = User.objects.create_user(audience="member", username="msg-suggest-plain-poster")
+    assignee = User.objects.create_user(audience="member", 
         username="msg-suggest-plain-assignee",
         email="assignee@example.com",
         first_name="Avery",
     )
-    former = User.objects.create_user(username="msg-suggest-plain-former", is_active=False)
+    former = User.objects.create_user(audience="member", username="msg-suggest-plain-former", is_active=False)
     with actor_context(poster):
         ticket = messaging_models.ThreadedTicket.objects.create(title="Case 910", assigned_user=assignee)
         ticket.message_post("Hello.", recipient_user_ids=(former.pk,))
@@ -2498,12 +2627,7 @@ def test_suggested_recipients_withhold_restricted_fields_from_a_non_manager(db: 
         )
     )["record_thread"]["suggested_recipients"]
 
-    assert suggestions == [
-        {
-            "source": "assigned_user",
-            "user": {"display_name": "Avery", "username": None, "email": None, "is_active": None},
-        }
-    ]
+    assert suggestions == []
 
 
 def test_record_chatter_post_with_attachment(db: None, tmp_path: Path) -> None:
@@ -2513,7 +2637,7 @@ def test_record_chatter_post_with_attachment(db: None, tmp_path: Path) -> None:
     with system_context(reason="test.messaging.record_attachment.seed"):
         ticket = messaging_models.ThreadedTicket.objects.create(title="Case 404")
         _storage_drive(tmp_path, owner=admin)
-        file, _created = StorageFile.objects.ingest_bytes(b"Attachment body", filename="brief.txt", owner_id=admin.pk)
+        file, _created = StorageFile.objects.ingest_bytes(b"Attachment body", filename="brief.txt")
     schema = _schema()
 
     posted = _data(
@@ -2713,7 +2837,7 @@ def _schema_with_sudo_handle_query() -> Any:
     return GraphQLSchemas(addons).build("console")
 
 
-def _seed_thread_and_message(owner: Any) -> tuple[Any, Any]:
+def _seed_thread_and_message(owner: Any, *, channel: Any = None) -> tuple[Any, Any]:
     """Create one readable/editable thread and message pair."""
 
     with system_context(reason="test.messaging.hasura.seed"):
@@ -2724,6 +2848,7 @@ def _seed_thread_and_message(owner: Any) -> tuple[Any, Any]:
         )
         message = messaging_models.Message.objects.create(
             thread=thread,
+            channel=channel,
             preview="Original message",
             status="synced",
             sent_at=datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc),
@@ -2797,7 +2922,7 @@ def _replace_with_nested_part_tree(message: Any, owner: Any) -> None:
     )
     part_model.objects.create(
         message=message,
-        parent=root,
+        parent_part=root,
         position=0,
         role=part_role.BODY,
         fragment=fragments["body"],
@@ -2805,7 +2930,7 @@ def _replace_with_nested_part_tree(message: Any, owner: Any) -> None:
     )
     part_model.objects.create(
         message=message,
-        parent=root,
+        parent_part=root,
         position=1,
         role=part_role.QUOTED,
         fragment=fragments["quote"],
@@ -2813,7 +2938,7 @@ def _replace_with_nested_part_tree(message: Any, owner: Any) -> None:
     )
     part_model.objects.create(
         message=message,
-        parent=root,
+        parent_part=root,
         position=2,
         role=part_role.SIGNATURE,
         fragment=fragments["signature"],
@@ -2921,7 +3046,7 @@ def test_generic_delete_excludes_record_thread_from_its_creator(db: None) -> Non
     gate, not a blanket denial.
     """
 
-    creator = User.objects.create_user(username="thread-creator", email="tc@example.com")
+    creator = User.objects.create_user(audience="member", username="thread-creator", email="tc@example.com")
     with system_context(reason="test.messaging.delete_isolation.seed"):
         ticket = messaging_models.ThreadedTicket.objects.create(title="Case D")
     with actor_context(creator):
@@ -2973,7 +3098,10 @@ def test_record_chatter_rows_opt_out_of_change_broadcasts(db: None) -> None:
     record_thread = record_message.thread
 
     with system_context(reason="test.messaging.changes.verify"):
-        orphan = messaging_models.Message.objects.create(preview="Orphan", status="synced", created_by_id=admin.pk)
+        orphan = messaging_models.Message.objects.create(
+            channel=make_integration("unthreaded", model=Channel, owner=admin),
+            preview="Unthreaded", status="synced", created_by_id=admin.pk,
+        )
         # Channel inbox rows broadcast; record-attached chatter does not.
         assert channel_thread.broadcasts_changes() is True
         assert channel_message.broadcasts_changes() is True
@@ -3014,7 +3142,7 @@ def test_teardown_for_channel_purges_messages_threads_and_cascade(db: None) -> N
     """
 
     channel = make_integration("chan-teardown", model=Channel, backend_class="manual")
-    with system_context(reason="test.channel.teardown.seed"):
+    with system_context(reason="fixtures.load"):
         fragment = messaging_models.Fragment.objects.upsert(text="Channel body")
         thread = messaging_models.Thread.objects.create(
             channel=channel, external_id="chat:teardown:1", visibility="private", created_by_id=channel.owner_id
@@ -3048,7 +3176,7 @@ def test_channel_purge_spares_the_same_message_in_another_channel(db: None) -> N
 
     channel_a = make_integration("chan-a", model=Channel, backend_class="manual")
     channel_b = make_integration("chan-b", model=Channel, backend_class="manual")
-    with system_context(reason="test.channel.crosschannel.seed"):
+    with system_context(reason="fixtures.load"):
         fragment = messaging_models.Fragment.objects.upsert(text="Same body, two channels")
         thread_a = messaging_models.Thread.objects.create(
             channel=channel_a, external_id="chat:a:1", visibility="private", created_by_id=channel_a.owner_id
@@ -3257,7 +3385,9 @@ def test_delete_channel_denied_for_non_admin_reader(db: None, native_delete: boo
         messaging_models.Message.objects.create(
             thread=thread, channel=channel, external_id="m1", status="synced", created_by_id=admin.pk
         )
-    reader = User.objects.create_user(username="chan-deny-reader", email="chan-deny-reader@example.com")
+    reader = User.objects.create_user(
+        audience="member", username="chan-deny-reader", email="chan-deny-reader@example.com"
+    )
     schema = _schema()
 
     result = execute_schema(
@@ -3294,7 +3424,7 @@ def test_delete_channel_preview_total_matches_real_deleted_rows(db: None) -> Non
     """
 
     channel = make_integration("chan-accuracy", model=Channel, backend_class="manual")
-    with system_context(reason="test.channel.accuracy.seed"):
+    with system_context(reason="fixtures.load"):
         owner_id = channel.owner_id
         handle = messaging_models.Handle._base_manager.create(
             platform=messaging_models.Handle.Platform.EMAIL, value="pt@example.com", created_by_id=owner_id
@@ -3316,7 +3446,9 @@ def test_delete_channel_preview_total_matches_real_deleted_rows(db: None) -> Non
         # a cross-message edge; a recipient on each message, plus a delivery notification
         # (message- and thread-attached, to exercise the OR predicate).
         root_part = messaging_models.Part._base_manager.create(message=msg1, fragment=fragment, role="body")
-        messaging_models.Part._base_manager.create(message=msg1, parent=root_part, fragment=fragment, role="quoted")
+        messaging_models.Part._base_manager.create(
+            message=msg1, parent_part=root_part, fragment=fragment, role="quoted"
+        )
         messaging_models.Part._base_manager.create(message=msg2, fragment=fragment, role="body")
         messaging_models.Reaction._base_manager.create(message=msg1, reaction="like", created_by_id=owner_id)
         messaging_models.MessageStar._base_manager.create(message=msg1, user_id=owner_id, created_by_id=owner_id)
@@ -3373,15 +3505,16 @@ def test_channel_purge_counts_every_recipient_row_its_writers_leave(db: None, se
     )
     other = make_integration("purge-recipients-copy", model=Channel, backend_class="email", owner=channel.owner)
     parsed = messaging_models._parsed
-    late = parsed("late@example.test", subject="Late", references=("parent@example.test",))
+    late = parsed("late@example.test", subject="Late", references=("reply_to@example.test",))
     messaging_models._ingest(
-        [parsed("request@example.test", subject="Access"), late, parsed("parent@example.test", subject="Parent")],
+        [parsed("request@example.test", subject="Access"), late, parsed("reply_to@example.test", subject="Parent")],
         channel=channel,
     )
     messaging_models._ingest([late], channel=channel)
     messaging_models._ingest([parsed("request@example.test", subject="Access")], channel=other)
     messaging_models._ingest(
-        [parsed("answer@example.test", subject="Elsewhere", in_reply_to="parent@example.test")], channel=other,
+        [parsed("answer@example.test", subject="Elsewhere", in_reply_to="reply_to@example.test")],
+        channel=other,
     )
     messages = messaging_models.Message._base_manager
     request, copy = (messages.get(channel=source, external_id="request@example.test") for source in (channel, other))
@@ -3397,11 +3530,12 @@ def test_channel_purge_counts_every_recipient_row_its_writers_leave(db: None, se
         )
     request.thread.with_actor(channel.owner).merge(records=[copy.thread.public_id])
     request.with_actor(channel.owner).merge(records=[copy.public_id])
-    reply = messaging_models.Message.objects.compose(parent=request, text="Which team?", actor=channel.owner)
+    reply = messaging_models.Message.objects.compose(reply_to=request, text="Which team?", actor=channel.owner)
     recipients = messaging_models.Recipient._base_manager
-    assert messages.get(external_id="late@example.test").thread_id == messages.get(
-        external_id="parent@example.test"
-    ).thread_id
+    assert (
+        messages.get(external_id="late@example.test").thread_id
+        == messages.get(external_id="reply_to@example.test").thread_id
+    )
     assert messages.get(external_id="corrected@example.test").thread_id == second.pk
     assert recipients.filter(message=reply).count() == 1
     assert messages.get(pk=copy.pk).merged_into_id == request.pk

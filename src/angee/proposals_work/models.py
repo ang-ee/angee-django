@@ -1,64 +1,15 @@
-"""Compose proposal question routing with Work's native queue lifecycle."""
+"""Compose proposal tracks with Work's native queue lifecycle."""
 
 from __future__ import annotations
 
-from typing import Any, ClassVar
+from typing import Any
 
 from django.apps import apps
 from django.core.exceptions import ValidationError
-from django.db import models, transaction
+from django.db import transaction
 from django_compose.models import Composable
 from rebac import system_context, to_object_ref, to_subject_ref
 from rebac.backends import backend
-
-
-class RoundQuestionsQueue(Composable, extends="proposals.Round"):
-    """Route new questions without moving questions already asked."""
-
-    clarification_queue = models.ForeignKey(
-        "work.Queue", null=True, blank=True, on_delete=models.PROTECT, related_name="+"
-    )
-    hasura_filterable_fields: ClassVar[tuple[str, ...]] = ("clarification_queue",)
-    hasura_insertable_fields: ClassVar[tuple[str, ...]] = ("clarification_queue",)
-    hasura_updatable_fields: ClassVar[tuple[str, ...]] = ("clarification_queue",)
-
-    class Meta:
-        abstract = True
-
-    @classmethod
-    def setup_values(cls, *, clarification_queue: Any = None, **values: Any) -> dict[str, Any]:
-        """Consume the native queue choice before admitting responders."""
-
-        return {
-            **super().setup_values(**values),
-            **({"clarification_queue_id": clarification_queue.pk} if clarification_queue is not None else {}),
-        }
-
-    @classmethod
-    def setup_complete_condition(cls, actor: Any) -> models.Q:
-        """The bridge's setup is complete when question routing is configured."""
-
-        return super().setup_complete_condition(actor) & models.Q(clarification_queue__isnull=False)
-
-    def clean(self) -> None:
-        """A round routes questions to a shared queue, never a personal one."""
-
-        super().clean()
-        if self.clarification_queue_id is not None:
-            queue_model = apps.get_model("work", "Queue")
-            with system_context(reason="proposals_work.round.queue_validation"):
-                queue = queue_model._base_manager.select_related("created_by").get(pk=self.clarification_queue_id)
-            if queue.is_personal:
-                raise ValidationError({"clarification_queue": "Choose a non-personal queue for round questions."})
-
-    def route_clarification(self, task: Any, step: str) -> None:
-        """Delegate stage selection to Work before insertion and after assignment."""
-
-        super().route_clarification(task, step)
-        if step == "asked" and self.clarification_queue_id is not None:
-            task.queue_id = self.clarification_queue_id
-        elif step == "passed":
-            task.start()
 
 
 class TaskTrackQueue(Composable, extends="projects.Task"):

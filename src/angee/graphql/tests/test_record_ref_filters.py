@@ -76,7 +76,7 @@ def test_related_reads_distinguish_system_bypass_from_missing_actor():
         ))
 
     source = Page.objects.all()
-    assert related_values(source) == [None]
+    assert related_values(source) == [f"knowledge.Vault {vault.sqid}"]
     assert related_ids(source) == []
 
     with system_context(reason="tests.related_read.bypass"):
@@ -84,7 +84,7 @@ def test_related_reads_distinguish_system_bypass_from_missing_actor():
         assert related_ids(source) == [page.pk]
         assert reference_readable(DecisionRecord.objects.all()) == [True]
         pinned = source.with_actor(outsider)
-        assert related_values(pinned) == [None]
+        assert related_values(pinned) == [f"knowledge.Vault {vault.sqid}"]
         assert related_ids(pinned) == []
         assert reference_readable(DecisionRecord.objects.with_actor(outsider)) == []
 

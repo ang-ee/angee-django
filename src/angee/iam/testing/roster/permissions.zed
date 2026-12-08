@@ -1,9 +1,10 @@
 // @rebac_package: iam_roster_test
 // @rebac_schema_revision: 1
+use typechecking
 
 definition extcontrib/role {
     relation admin: angee/role // rebac:const=admin
     relation team: spaces/group
 
-    permission effective_member = team->write + admin->member
+    permission effective_member = (team->write + admin->member)
 }

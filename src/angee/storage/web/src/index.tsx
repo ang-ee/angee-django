@@ -7,10 +7,11 @@ import { ArchiveRestore, Download, HardDrive, Image, Pencil, Upload } from "luci
 
 import { enStorageMessages } from "./i18n";
 import { fileAttachedToGroup } from "./FileAttachedToPane";
+import { FILE_BESIDE_TAB, fileBesideTab } from "./FileBeside";
 import { recordFilesGroup } from "./RecordFilesPane";
-import { FileRecordPreview, filePreviewPageFromSearch } from "./views/FilePreview";
+import { FILE_PREVIEW_PAGE_PARAM, FileRecordPreview, filePreviewPageFromSearch } from "./views/FilePreview";
 import { storagePreviews } from "./previews";
-import { ChangeFileVisibilityAction, DownloadFileAction, fileForm } from "./views/file-form";
+import { DownloadFileAction, fileForm } from "./views/file-form";
 import { folderForm } from "./views/folder-form";
 
 const STORAGE_ID = "storage";
@@ -47,23 +48,21 @@ const storage = defineBaseAddon({
         content: <DownloadFileAction />,
       },
     },
-    "storage.File#actions-menu": {
-      "storage.change-visibility": {
-        requiredFields: ["permissions", "visibility"],
-        content: <ChangeFileVisibilityAction />,
-      },
-    },
     "storage.File#sections": {
       "storage.file-preview": {
         sequence: 10,
         content: <Tab id="preview" label={{ namespace: "storage", key: "preview.label", fallback: enStorageMessages["preview.label"] }}><FilePreviewSection /></Tab>,
       },
     },
+    // One file beside any record: where a link to a file opens, and what a form's own file control opens.
+    "record#aside": { [FILE_BESIDE_TAB]: fileBesideTab },
     // The Links tab's Files group, on types whose schema lets a record carry attachments.
     "related#groups": { "storage.files": recordFilesGroup },
     "storage.File#groups": { "storage.attached-to": fileAttachedToGroup },
   },
   i18n: { storage: enStorageMessages },
+  // The page a file is open on is that record view's own detail: another record starts without it.
+  recordSearchKeys: [FILE_PREVIEW_PAGE_PARAM],
   // Upload-task stages the framework vocabulary does not name; done and failed are framework words.
   statusTones: { hashing: "warning", uploading: "warning", finalizing: "warning", deduped: "success" },
   icons: {
@@ -81,6 +80,7 @@ const storage = defineBaseAddon({
 export { useStorageUpload } from "./data/use-upload";
 export { useDrivePicker } from "./data/use-drive-picker";
 export { recordFilesGroup } from "./RecordFilesPane";
+export { FileBesideControl } from "./FileBeside";
 export { FileRecordPreview } from "./views/FilePreview";
 export type { StorageUpload, UploadedFile, UploadTarget, UploadTask } from "./data/use-upload";
 export { StorageUploadTasks } from "./views/StorageUploadTasks";

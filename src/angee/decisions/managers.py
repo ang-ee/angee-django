@@ -1,14 +1,15 @@
 """Question admission and the decision selections."""
 
 import logging
+from collections.abc import Sequence
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from django.apps import apps
 from django.contrib.auth import get_user_model
-from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.exceptions import ImproperlyConfigured, PermissionDenied, ValidationError
 from django.db import transaction
-from django.db.models import BooleanField, Exists, ExpressionWrapper, OuterRef, Q
+from django.db.models import BooleanField, Exists, ExpressionWrapper, OuterRef, Q, Value
 from django.db.models.functions import Now
 from rebac import (
     check_permission,
@@ -61,38 +62,46 @@ class DecisionQuerySet[T: Decision](AppendOnlyQuerySet[T], AngeeQuerySet[T]):
         identity = actor_user_id(to_subject_ref(actor)) if actor is not None else None
         if identity is None:
             return self.none()
-        return self.with_actor(actor).with_action("act").open().filter(
-            Q(assignees=identity) | Q(assignees__isnull=True),
+        return self.with_actor(actor).with_action("write").open().filter(
+            self.model.assignment_filter("", identity) | self.model.assignment_filter("__isnull", True),
         )
 
     def deciders(self) -> dict[Any, list[Any]]:
         """The active people each of these questions can be put to, keyed by primary key: who may read and answer it.
 
-        The active people who hold both ``act`` and ``read`` on the question, through
-        REBAC's reverse lookups of each: the administrator arm and every owner's
-        ``owner_eligible`` arm count, while a holder of ``act`` who may not read the
-        question (an owner arm that grants answering alone, as intake's sharers hold)
-        is left out, as are service users and inactive accounts (``active_people``).
-        Unlike :meth:`waiting_on` it has no "assigned to me or unassigned" clause, so
-        an administrator is among the deciders of a question assigned to others. Each
-        list is in primary-key order; a question nobody can be put to maps to an empty
-        list. :meth:`put_to` is the same rule read from the person's side. Two reverse
-        lookups per question, read as decisions' own named system work: it suits one
-        question or a few, not every open question at once.
+        Addressed questions start with their retained assignees and check each active
+        person's current ``write`` and ``read`` permissions. Other questions use REBAC's
+        reverse lookups, including any eligible owner or administrator. Service users
+        and inactive accounts are excluded in both modes. Each list is in primary-key
+        order. :meth:`put_to` reads the same rule from the person's side for open
+        questions in bulk.
         """
 
         with system_context(reason="decisions.deciders"):
+            decisions = tuple(self.only("pk", "kind", "assigned_only").order_by("pk"))
+            addressed = {decision.pk: decision for decision in decisions if decision.assigned_only}
             holders = {
-                decision.pk: _holders(decision, "act") & _holders(decision, "read")
-                for decision in self.only("pk").order_by("pk")
+                decision.pk: (
+                    set() if decision.assigned_only else _holders(decision, "write") & _holders(decision, "read")
+                )
+                for decision in decisions
             }
-            return _active_people(holders)
+            for field, scope in self.model.assignee_scopes().items():
+                names = self.model._base_manager.filter(scope, pk__in=addressed, **{field + "__isnull": False})
+                for pk, person in names.values_list("pk", field):
+                    holders[pk].add(person)
+            people = _active_people(holders)
+            for pk, decision in addressed.items():
+                people[pk] = [person for person in people[pk]
+                              if check_permission("write", decision, actor=person).allowed
+                              and check_permission("read", decision, actor=person).allowed]
+            return people
 
     def administrators(self) -> dict[Any, list[Any]]:
         """The platform administrators among each of these questions' :meth:`deciders`, keyed by primary key.
 
         Deciders who are platform administrators, so an administrator is never put a
-        question they cannot answer: ``act`` takes an owner's ``owner_managed`` off the
+        question they cannot answer: ``write`` takes an owner's ``owner_managed`` off the
         administrator arm (intake's access questions), and then the question is none of
         theirs. :meth:`for_administrator` is the same rule read from the person's side.
         Each decider is judged by :func:`_is_platform_admin`, once per call.
@@ -122,15 +131,14 @@ class DecisionQuerySet[T: Decision](AppendOnlyQuerySet[T], AngeeQuerySet[T]):
         return self.put_to(person)
 
     def put_to(self, person: Any) -> Any:
-        """The open questions here that can be put to ``person``: those they hold both ``act`` and ``read`` on.
+        """The open questions here that can be put to ``person``: those they hold both ``write`` and ``read`` on.
 
         :meth:`deciders` read from the person's side, the same rule: ``person`` is one of
         a question's deciders exactly when the question is in ``put_to(person)``, so a
         service user, an inactive account or no person at all is put no question. Unlike
-        :meth:`waiting_on` it has no "assigned to me or unassigned" clause. Rows come
-        back in ``person``'s ``act`` scope, filtered by their ``read`` scope; a few
-        statements whatever the number of questions, which suits every open question
-        at once.
+        :meth:`waiting_on` it restricts assignment only for explicitly addressed
+        questions. Rows come back in ``person``'s ``write`` scope, filtered by their
+        ``read`` scope, in a few statements for all open questions.
         """
 
         identity = actor_user_id(to_subject_ref(person)) if person is not None else None
@@ -139,7 +147,11 @@ class DecisionQuerySet[T: Decision](AppendOnlyQuerySet[T], AngeeQuerySet[T]):
         rows = self.with_actor(person)
         if identity not in _active_people_among({identity}):
             return rows.none()
-        return rows.with_action("act").open().filter(pk__in=self.model.objects.with_actor(person).values("pk"))
+        assigned = self.model._base_manager.filter(self.model.assignment_filter("", identity), pk=OuterRef("pk"))
+        return rows.with_action("write").open().filter(
+            Q(assigned_only=False) | Q(Exists(assigned)),
+            pk__in=self.model.objects.with_actor(person).values("pk"),
+        )
 
     def open_for(self, *records: Any) -> Any:
         return self.open().for_records(*records)
@@ -183,6 +195,27 @@ class DecisionQuerySet[T: Decision](AppendOnlyQuerySet[T], AngeeQuerySet[T]):
                 records__object_id=OuterRef("pk"),
             )
         )
+
+
+    def waiting_expression(self, queryset: Any, actor: Any) -> Any:
+        """Whether an open question about the row is one ``actor`` may answer.
+
+        A reader's own queue across any record list: :meth:`waiting_on`, an open
+        question put to them or to nobody in particular that they may act on.
+        Unlike :meth:`attention_expression` it is the reader's, not the record's;
+        without a reader no row waits on anyone.
+        """
+
+        if actor is None:
+            return Value(False)
+        model = generic_pointer_model(queryset.model)
+        mine = self.waiting_on(actor).filter(
+            records__content_type__app_label=model._meta.app_label,
+            records__content_type__model=model._meta.model_name,
+            records__object_id=OuterRef("pk"),
+        )
+        # Scoped now: a lazily scoped queryset embedded as a subquery would compile without the reader's scope.
+        return Exists(mine.scoped())
 
 
 def _holders(decision: Any, action: str) -> set[Any]:
@@ -255,8 +288,18 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
                     logger.warning("Reminder for decision %s failed (%s).", decision.pk, type(error).__name__)
         return reminded
 
-    def ask(self, request: DecisionRequest, *, actor: Any) -> Any:
+    def ask(
+        self, request: DecisionRequest, *, actor: Any, evidence_readers: Sequence[Any] = (),
+        ownerless: bool = False,
+    ) -> Any:
         """Admit one question after checking its participants' standing read access.
+
+        ``ownerless`` composes the native ownership choice for questions raised
+        by another lifecycle: its actor gains no implicit answer authority.
+
+        Named system work may supply evidence readers for an actorless question
+        without a requester or assignees. These readers prove standing access
+        at admission and acquire no role or attribution on the question.
 
         ``decision_asked`` fires once the question is admitted, inside this transaction
         and outside decisions' own system context; a refused ask sends nothing.
@@ -264,10 +307,13 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
         request = DecisionRequest.model_validate(request)
         if actor is None and not is_sudo():
             raise PermissionDenied("Actorless admission requires a named system context.")
+        if evidence_readers and (actor is not None or request.requester is not None or request.assignees):
+            raise PermissionDenied("Evidence readers are for actorless questions without a requester or assignees.")
         supplied = (
-            *request.assignees,
             *((actor,) if actor is not None else ()),
             *((request.requester,) if request.requester is not None else ()),
+            *request.assignees,
+            *evidence_readers,
         )
         ids = [identity for person in supplied if (identity := actor_user_id(to_subject_ref(person))) is not None]
         if len(ids) != len(supplied):
@@ -286,7 +332,6 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
             )
         except ValueError as error:
             raise ValidationError({"proposal": str(error)}) from error
-        participants = tuple(person for person in (asking, requester, *assignees) if person is not None)
         references = (
             *request.context.records(),
             *(
@@ -294,21 +339,40 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
                 for record in (*request.records, *related_records)
             ),
         )
-        readable_records(references, participants)
+        readable_records(references, tuple(users[identity] for identity in ids))
         targets = {generic_target(record) for record in request.records}
         with transaction.atomic():
+            prepared = self.model.prepare_request(request, actor=actor)
+            values = dict(
+                kind=request.kind,
+                requester=requester,
+                assigned_only=request.assigned_only,
+                proposal=request.proposal.model_dump(mode="json"),
+                context=request.context.model_dump(mode="json"),
+                due_at=request.due_at,
+                remind_after=request.remind_after,
+            )
+            concrete = {
+                name: field for field in self.model._meta.concrete_fields for name in (field.name, field.attname)
+            }
+            contributed = dict(self.model.__dict__.get("compose_contributed_field_origins", ()))
+            reserved = {concrete[name].attname for name in values}
+            supplied_fields: set[str] = set()
+            for name in prepared:
+                field = concrete.get(name)
+                if (field is None or field.name not in contributed
+                        or field.attname in reserved or field.attname in supplied_fields):
+                    raise ImproperlyConfigured(
+                        "Decision.prepare_request() may only supply distinct contributor-owned concrete fields: "
+                        f"{name!r}."
+                    )
+                supplied_fields.add(field.attname)
             with system_context(reason="decisions.ask"):
                 # Capture admission only after its immutable concern links exist.
                 with mute_changes():
-                    decision = self.create(
-                        kind=request.kind,
-                        requester=requester,
-                        proposal=request.proposal.model_dump(mode="json"),
-                        context=request.context.model_dump(mode="json"),
-                        due_at=request.due_at,
-                        remind_after=request.remind_after,
-                    )
-                decision.assignees.set(assignees)
+                    decision = self.model(**values, **prepared)
+                    decision.save(ownerless=ownerless, using=self.db)
+                decision.assigned_people.set(assignees)
                 link = apps.get_model("decisions", "DecisionRecord")
                 link.objects.bulk_create(
                     [
@@ -317,7 +381,7 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
                     ]
                 )
                 if assignees and not any(
-                    check_permission("act", decision, actor=person).allowed for person in assignees
+                    check_permission("write", decision, actor=person).allowed for person in assignees
                 ):
                     raise ValidationError({"assignees": "At least one assignee must be allowed to answer."})
                 publish_change(decision, action="create", update_fields=None)
@@ -325,7 +389,10 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
             decision_asked.send(sender=type(decision), decision=asked)
         return asked
 
-    def supersede(self, decision: Any, request: DecisionRequest, *, actor: Any, reason: str) -> Any:
+    def supersede(
+        self, decision: Any, request: DecisionRequest, *, actor: Any, reason: str,
+        evidence_readers: Sequence[Any] = (),
+    ) -> Any:
         """Replace one open question with ``request`` in one transaction; the asking owner's system context.
 
         The replaced question closes withdrawn by ``actor`` with ``reason`` and links
@@ -333,6 +400,7 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
         answer to the old one meets the revision refusal. A question a requesting record
         retains (a workflow step's) belongs to that asker and is refused. Escalation is
         a supersede naming the escalation's assignees; no question changes in place.
+        Evidence readers, if supplied, apply only to the replacement's admission.
         """
         if not is_sudo():
             raise PermissionDenied("Superseding requires the authorized asking owner's system context.")
@@ -345,7 +413,9 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
                 raise ValidationError({"revision": "The decision has changed; reload it."})
             if rows.filter(rows.held_by_requesting_records_filter()).exists():
                 raise ValidationError({"decision": "Its requesting owner retains this question; replace it there."})
-            replacement = self.ask(request, actor=actor)
+            replacement = self.ask(
+                request, actor=actor, evidence_readers=evidence_readers, ownerless=row.owner_id is None,
+            )
             _row, _withdrawing, closed = row._withdraw(actor=actor, reason=reason, superseded_by=replacement)
             if not closed:
                 raise ValidationError({"revision": "The decision has changed; reload it."})

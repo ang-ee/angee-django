@@ -5,11 +5,9 @@ an open set (``User.account_actions``); ``iam_messaging`` adds the emailed
 sign-in link. The OAuth connection
 substrate (``OAuthClient``/``ExternalAccount``/``Credential``) is owned by
 ``integrate``; OIDC login fields are contributed onto that OAuth client by
-``iam_integrate_oidc``. Everyone signed in reads a person's name; restricted
-fields are ``read__<field>`` gates for people managers and the person. IAM's
-people directory (``list``) and pickers (``colleague``) are actor-scoped user
-querysets: REBAC arms authorize rows, while the user collection owns
-active-human filtering, search, ordering, and limits.
+``iam_integrate_oidc``. User rows and fields are policy-scoped. The member-only
+people picker excludes guests, then applies active-human filtering, search,
+ordering and limits. References to unreadable people use shared redaction.
 """
 
 from __future__ import annotations
@@ -30,7 +28,7 @@ from django.contrib.auth.password_validation import validate_password
 from django.contrib.auth.validators import UnicodeUsernameValidator
 from django.core import checks
 from django.core.exceptions import ValidationError
-from django.db import IntegrityError, models, transaction
+from django.db import IntegrityError, models, router, transaction
 from django.db.models import Exists, F, OuterRef, Q, TextField
 from django.db.models.functions import Cast
 from django.utils import timezone
@@ -39,6 +37,7 @@ from django.views.decorators.debug import sensitive_variables
 from rebac import (
     ObjectRef,
     PermissionDenied,
+    RelationshipTuple,
     SubjectRef,
     app_settings,
     check_new,
@@ -49,9 +48,9 @@ from rebac import (
     to_subject_ref,
     user_subject_type,
 )
+from rebac.actors import is_sudo
 from rebac.errors import MissingActorError
-from rebac.memberships import grant as grant_membership
-from rebac.memberships import revoke as revoke_membership
+from rebac.managers import RebacQuerySet
 from rebac.models import active_relationship_model
 from rebac.permissions_mixin import RebacPermissionsMixin
 from rebac.resources import model_resource_type
@@ -60,16 +59,18 @@ from rebac.roles import ROLE_RELATION
 from angee.base.email_addresses import ADDRESS_WHITESPACE, normalize_local_part, require_unpadded_address
 from angee.base.exceptions import DomainError
 from angee.base.fields.state import StateField
+from angee.base.grants import write_grants
 from angee.base.identity import canonical_subject_ref
-from angee.base.managers import AngeeManager
+from angee.base.managers import AngeeManager, AngeeUnscopedManager
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.identity import PublicIdentity, instance_from_public_id
 from angee.base.models.locks import OptimisticLockMixin
 from angee.base.models.roles import role_anchor
-from angee.base.querysets import AngeeQuerySet
+from angee.base.querysets import AngeeQuerySet, AngeeUnscopedQuerySet, by_key
+from angee.base.signals import publish_change
 from angee.iam.events import person_created
 from angee.iam.identity import user_label
-from angee.iam.roles import protected_account_holders
+from angee.iam.roles import platform_admin_role, protected_account_holders, require_guest_eligible, subject_has_role
 
 VISIBLE_PEOPLE_DEFAULT_LIMIT = 20
 """Default page size for member-facing people surfaces."""
@@ -80,7 +81,6 @@ VISIBLE_PEOPLE_MAX_LIMIT = 100
 VIEWABLE_PEOPLE_MAX_LIMIT = 25
 """Maximum preview results after SQL admission."""
 
-IAMKind = role_anchor("iam/kind", name="IAMKind")
 IAMProtected = role_anchor("iam/protected", name="IAMProtected")
 
 PROTECTED_ACCOUNT_MESSAGE = "This account is protected: it is your own, staff, a superuser, or holds an elevated role."
@@ -163,12 +163,14 @@ class Group(AngeeDataModel, concrete=True):
         if not self.has_access("write"):
             raise PermissionDenied("Write access to the IAM group is required.")
         with transaction.atomic():
-            grant_membership(
+            write_grants(origin="iam.group.add_member", grants=[RelationshipTuple(
                 subject=self.member_subject(subject),
-                container=self,
+                resource=to_object_ref(self),
+                relation=ROLE_RELATION,
                 caveat_name=caveat_name,
-                caveat_context=caveat_context,
-            )
+                caveat_context=dict(caveat_context or {}),
+            )])
+            publish_change(self, action="update", update_fields=())
 
     def remove_member(self, subject: str, *, caveat_name: str = "") -> bool:
         """Revoke an exact direct membership, allowing a stale user subject."""
@@ -176,13 +178,15 @@ class Group(AngeeDataModel, concrete=True):
         if not self.has_access("write"):
             raise PermissionDenied("Write access to the IAM group is required.")
         with transaction.atomic():
-            return bool(
-                revoke_membership(
-                    subject=self.member_subject(subject, require_existing=False),
-                    container=self,
-                    caveat_name=caveat_name,
-                )
-            )
+            removed = write_grants(origin="iam.group.remove_member", revocations=[RelationshipTuple(
+                subject=self.member_subject(subject, require_existing=False),
+                resource=to_object_ref(self),
+                relation=ROLE_RELATION,
+                caveat_name=caveat_name,
+            )])
+            if removed:
+                publish_change(self, action="update", update_fields=())
+            return bool(removed)
 
 
 class UserKind(models.TextChoices):
@@ -190,6 +194,13 @@ class UserKind(models.TextChoices):
 
     PERSON = "person", "Person"
     SERVICE = "service", "Service"
+
+
+class UserAudience(models.TextChoices):
+    """Workspace tier, independent of whether an account is a person or service."""
+
+    MEMBER = "member", "Member"
+    GUEST = "guest", "Guest"
 
 
 class UserAccountAction(models.TextChoices):
@@ -214,7 +225,69 @@ class AmbiguousAccountEmail(DomainError):
     code = "ACCOUNT_EMAIL_AMBIGUOUS"
 
 
-class UserQuerySet[UserT: User](AngeeQuerySet[UserT]):
+class _AudienceWritesQuerySet[UserT: User](models.QuerySet[UserT]):
+    """Apply the account's audience invariant through both native managers."""
+
+    def update(self, **kwargs: Any) -> int:
+        if not {"audience", "is_superuser"}.intersection(kwargs):
+            return super().update(**kwargs)
+        actor, bypass = (
+            self.effective_actor(strict=True) if isinstance(self, RebacQuerySet) else (current_actor(), is_sudo())
+        )
+        expressions = {
+            f"_next_{name}": value if isinstance(value, (models.expressions.BaseExpression, F)) else models.Value(value)
+            for name, value in kwargs.items() if name in {"audience", "is_superuser"}
+        }
+        self._for_write = True
+        with transaction.atomic(using=self.db):
+            rows = self.with_action("write").scoped() if isinstance(self, RebacQuerySet) else self
+            ids = []
+            for user in rows.order_by("pk").select_for_update().annotate(**expressions):
+                previous = user.audience
+                user.is_superuser = getattr(user, "_next_is_superuser", user.is_superuser)
+                user.validate_audience(
+                    getattr(user, "_next_audience", previous), previous=previous, actor=actor, bypass=bypass,
+                )
+                ids.append(user.pk)
+            written = sum(super(_AudienceWritesQuerySet, batch).update(**kwargs) for batch in by_key(self, ids))
+            self._result_cache = None
+            return written
+
+    def bulk_create(
+        self, objs: Iterable[UserT], batch_size: int | None = None, ignore_conflicts: bool = False,
+        update_conflicts: bool = False, update_fields: Iterable[str] | None = None,
+        unique_fields: Iterable[str] | None = None,
+    ) -> list[UserT]:
+        candidates = list(objs)
+        fields = tuple(update_fields) if update_fields is not None else None
+        unique = tuple(unique_fields) if unique_fields is not None else None
+        if update_conflicts and {"audience", "is_superuser"}.intersection(fields or ()):
+            raise ValidationError("Account conflict updates require checked instance saves.")
+        actor, bypass = (
+            self.effective_actor(strict=True) if isinstance(self, RebacQuerySet) else (current_actor(), is_sudo())
+        )
+        self._for_write = True
+        with transaction.atomic(using=self.db):
+            for user in candidates:
+                user.validate_audience(user.audience, previous=None, actor=actor, bypass=bypass)
+            return super().bulk_create(
+                candidates, batch_size=batch_size, ignore_conflicts=ignore_conflicts,
+                update_conflicts=update_conflicts, update_fields=fields, unique_fields=unique,
+            )
+
+
+class UserUnscopedQuerySet[UserT: User](_AudienceWritesQuerySet[UserT], AngeeUnscopedQuerySet[UserT]):
+    """Unfiltered account reads with the same audience write guard."""
+
+
+_UserUnscopedManagerBase = AngeeUnscopedManager.from_queryset(UserUnscopedQuerySet)
+
+
+class UserUnscopedManager[UserT: User](_UserUnscopedManagerBase[UserT]):
+    """Native base manager retaining account invariants."""
+
+
+class UserQuerySet[UserT: User](_AudienceWritesQuerySet[UserT], AngeeQuerySet[UserT]):
     """Queryset vocabulary for user-row surfaces."""
 
     def people(self) -> Self:
@@ -225,24 +298,21 @@ class UserQuerySet[UserT: User](AngeeQuerySet[UserT]):
     def active_people(self) -> Self:
         """Return active human user rows.
 
-        Activity is a restricted field (``read__is_active``), yet pickers and
-        preview offer only active people: a deliberate disclosure IAM's Zed
-        declares (``active_account``). An inactive account is absent; its state
-        is never shown. See :meth:`inactive_condition`.
+        Activity is a restricted field (``read__is_active``). Pickers offer
+        only accounts whose readable activity value is true.
         """
 
         actor, unscoped = self.effective_actor()
         return self.people().exclude(self.inactive_condition(None if unscoped else actor))
 
     def inactive_condition(self, actor: Any = None) -> Q:
-        """Match inactive accounts as IAM's Zed discloses them to ``actor`` (``active_account``).
-
-        Without an actor (a system caller) the column decides directly.
-        """
+        """Match inactive or undisclosed accounts; system callers use the column."""
 
         if actor is None:
             return Q(is_active=False)
-        return ~Q(pk__in=self.model._default_manager.with_actor(actor).with_action("active_account").values("pk"))
+        accounts = self.model._default_manager.with_actor(actor)
+        active = accounts.alias(_iam_active=accounts.readable("is_active")).filter(_iam_active=True)
+        return ~Q(pk__in=active.values("pk"))
 
     def search_users(self, search: str) -> Self:
         """Filter users by the fields exposed by IAM identity pickers.
@@ -294,17 +364,16 @@ class UserQuerySet[UserT: User](AngeeQuerySet[UserT]):
         own account is protected from that actor. Generic updates and Set password
         admit administrators (Set password still refuses self); the other account
         actions and view-as refuse every protected account. Staff is
-        a restricted field (``read__is_staff``): within the reach of preview,
-        updates and the account actions, IAM's Zed tells ``actor`` which accounts are
-        not staff (``nonstaff_account``), and every other account counts as
-        protected, so the rule fails closed. A system caller (no actor) reads the
-        column directly.
+        a restricted field (``read__is_staff``): an actor must read a false
+        staff value before an account can be unprotected. A system caller
+        reads the column directly.
         """
 
         if actor is None:
             condition = Q(is_staff=True)
         else:
-            nonstaff = self.model._default_manager.with_actor(actor).with_action("nonstaff_account")
+            accounts = self.model._default_manager.with_actor(actor)
+            nonstaff = accounts.alias(_iam_staff=accounts.readable("is_staff")).filter(_iam_staff=False)
             condition = ~Q(pk__in=nonstaff.values("pk"))
         condition |= Q(is_superuser=True)
         holders = protected_account_holders()
@@ -339,28 +408,32 @@ class UserQuerySet[UserT: User](AngeeQuerySet[UserT]):
         return self.active_people().unprotected(actor)
 
     def directory(self, actor: Any) -> Self:
-        """Return the accounts ``actor`` lists in the people directory, scoped by ``auth/user#list``.
+        """Return accounts through the closed ``auth/user#read`` permission."""
 
-        People managers list every account; anyone else lists nobody.
-        """
-
-        return cast(Self, self.with_actor(actor).with_action("list"))
+        return cast(Self, self.with_actor(actor).with_action('read'))
 
     def colleagues(self, actor: Any) -> Self:
-        """Return the accounts ``actor`` is offered in pickers, scoped by ``auth/user#colleague``.
+        """Offer readable members to an active member; guests have no directory.
 
-        People managers are offered every account; anyone else their own and
-        the arms identity owners contribute, such as the active people whose
-        identity they read through records.
+        Holding access to a record never lends access to a person's account.
+        References outside this directory use the shared redaction renderer.
         """
 
-        return cast(Self, self.with_actor(actor).with_action("colleague"))
+        own = self.own_account_condition(actor)
+        if own is None:
+            return self.none()
+        rows = self.with_actor(actor).filter(audience=UserAudience.MEMBER)
+        if not self.model.system_queryset().filter(
+            own, audience=UserAudience.MEMBER, is_active=True,
+        ).exists():
+            return rows.none()
+        return cast(Self, rows)
 
     def view_as_queryset(self, actor: Any) -> Self:
         """The single admission scope used by the picker and header lookup."""
 
         subject = to_subject_ref(actor)
-        return cast(Self, self.with_actor(subject).with_action("view_as")).preview_candidates(subject)
+        return cast(Self, self.with_actor(subject).with_action('manage')).preview_candidates(subject)
 
     def without_direct_roles(self, grant_rows: Any, role_resource_types: set[str]) -> Self:
         """Return users without direct role memberships in the installed schema."""
@@ -474,6 +547,7 @@ class UserManager[UserT: User](_UserManagerBase[UserT], BaseUserManager[UserT]):
         *,
         first_name: str = "",
         last_name: str = "",
+        audience: str = UserAudience.MEMBER,
     ) -> UserT:
         """Create a non-staff person for the actor authorized by ``create``.
 
@@ -500,11 +574,14 @@ class UserManager[UserT: User](_UserManagerBase[UserT], BaseUserManager[UserT]):
             password,
             first_name=first_name,
             last_name=last_name,
+            audience=audience,
             actor=actor,
             reason="iam.person.create",
         )
 
-    def create_person_as_system(self, username: str, email: str, *, reason: str, identity: Any = None) -> UserT:
+    def create_person_as_system(
+        self, username: str, email: str, *, audience: str, reason: str, identity: Any = None,
+    ) -> UserT:
         """Create a passwordless person for a channel-authorized system ingress.
 
         The channel owner must require channel write and account create when
@@ -526,6 +603,7 @@ class UserManager[UserT: User](_UserManagerBase[UserT], BaseUserManager[UserT]):
                 None,
                 first_name="",
                 last_name="",
+                audience=audience,
                 actor=None,
                 reason=reason,
                 identity=identity,
@@ -541,6 +619,7 @@ class UserManager[UserT: User](_UserManagerBase[UserT], BaseUserManager[UserT]):
         *,
         first_name: str,
         last_name: str,
+        audience: str,
         actor: SubjectRef | None,
         reason: str,
         identity: Any = None,
@@ -561,6 +640,7 @@ class UserManager[UserT: User](_UserManagerBase[UserT], BaseUserManager[UserT]):
                 first_name=first_name,
                 last_name=last_name,
                 kind=UserKind.PERSON,
+                audience=audience,
                 is_staff=False,
                 is_superuser=False,
                 is_active=True,
@@ -595,10 +675,13 @@ class UserManager[UserT: User](_UserManagerBase[UserT], BaseUserManager[UserT]):
         """Create a user for trusted system paths such as bootstrap and OIDC.
 
         Actor-requested accounts use ``create_person`` and its creation gate.
+        Superusers default to member; other accounts default to guest. An explicit
+        audience is preserved and validated by the account's invariant.
         """
 
         extra_fields.setdefault("is_staff", False)
         extra_fields.setdefault("is_superuser", False)
+        extra_fields.setdefault("audience", UserAudience.MEMBER if extra_fields["is_superuser"] else UserAudience.GUEST)
 
         return self._create_user(username, email, password, **extra_fields)
 
@@ -610,6 +693,7 @@ class UserManager[UserT: User](_UserManagerBase[UserT], BaseUserManager[UserT]):
         email: str = "",
         first_name: str = "",
         last_name: str = "",
+        audience: str = UserAudience.GUEST,
     ) -> UserT:
         """Create a passwordless person from a trusted identity's proposed name.
 
@@ -630,7 +714,7 @@ class UserManager[UserT: User](_UserManagerBase[UserT], BaseUserManager[UserT]):
             suffix += 1
         return self.create_user(
             candidate, email=email, password=None, first_name=first_name, last_name=last_name,
-            is_staff=False, is_superuser=False,
+            is_staff=False, is_superuser=False, audience=audience,
         )
 
     def create_superuser(
@@ -644,6 +728,9 @@ class UserManager[UserT: User](_UserManagerBase[UserT], BaseUserManager[UserT]):
 
         extra_fields.setdefault("is_staff", True)
         extra_fields.setdefault("is_superuser", True)
+        extra_fields.setdefault("audience", UserAudience.MEMBER)
+        if extra_fields["audience"] != UserAudience.MEMBER:
+            raise ValueError("Superuser must have audience=member.")
         if extra_fields.get("is_staff") is not True:
             raise ValueError("Superuser must have is_staff=True.")
         if extra_fields.get("is_superuser") is not True:
@@ -661,7 +748,10 @@ class UserManager[UserT: User](_UserManagerBase[UserT], BaseUserManager[UserT]):
         with system_context(reason="iam.service_user.sync"), transaction.atomic():
             if user_id is None:
                 user, created = self.get_or_create(
-                    username=username, defaults=self.model.service_identity_values(username=username, name=name),
+                    username=username, defaults={
+                        **self.model.service_identity_values(username=username, name=name),
+                        "audience": UserAudience.MEMBER,
+                    },
                 )
                 if created:
                     return user
@@ -705,6 +795,9 @@ class UserManager[UserT: User](_UserManagerBase[UserT], BaseUserManager[UserT]):
             else:
                 created = False
                 update_fields = set()
+                if user.audience != UserAudience.MEMBER:
+                    user.audience = UserAudience.MEMBER
+                    update_fields.add("audience")
                 if email and not user.email:
                     user.email = self.normalize_email(email)
                     update_fields.add("email")
@@ -717,7 +810,9 @@ class UserManager[UserT: User](_UserManagerBase[UserT], BaseUserManager[UserT]):
                     update_fields.add("password")
                 if update_fields:
                     user.save(update_fields=sorted(update_fields))
-            grant_membership(subject=user, container=ObjectRef.parse(role))
+            write_grants(origin="iam.bootstrap_admin", grants=[RelationshipTuple(
+                resource=ObjectRef.parse(role), relation=ROLE_RELATION, subject=to_subject_ref(user),
+            )])
         return user, created
 
     def _create_user(
@@ -755,7 +850,10 @@ class UserManager[UserT: User](_UserManagerBase[UserT], BaseUserManager[UserT]):
     ) -> list[UserT]:
         """Return ``actor``'s active colleagues after search, ordering, and cap."""
 
-        return list(self.colleagues(actor).picker(search)[: bounded_limit(limit)])
+        if actor is None:
+            return []
+        rows = self.colleagues(actor).picker(search)
+        return list(rows[: bounded_limit(limit)])
 
     def viewable_people(
         self,
@@ -809,6 +907,9 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
     last_name = models.CharField(max_length=150, blank=True)
     email = models.EmailField(blank=True)
     kind = StateField(choices_enum=UserKind, default=UserKind.PERSON, db_index=True)
+    audience = models.CharField(
+        max_length=6, choices=UserAudience, default=UserAudience.GUEST, db_default=UserAudience.GUEST, db_index=True,
+    )
     is_staff = models.BooleanField(default=False)
     is_active = models.BooleanField(default=True)
     date_joined = models.DateTimeField(default=timezone.now)
@@ -819,6 +920,7 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
     REVISION_FIELD = "account_revision"
 
     objects = UserManager()
+    _angee_base = UserUnscopedManager()
 
     EMAIL_FIELD = "email"
     USERNAME_FIELD = "username"
@@ -836,6 +938,7 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
         abstract = True
         swappable = "AUTH_USER_MODEL"
         rebac_resource_type = "auth/user"
+        rebac_display_fields = ('id',)
         constraints = [
             models.UniqueConstraint(
                 fields=["email"],
@@ -850,6 +953,74 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
         super().clean()
         self.email = type(self).objects.normalize_email(self.email)
         require_unpadded_address(self.email, key="email")
+
+    @classmethod
+    def extra_member_only_roles(cls) -> tuple[tuple[ObjectRef, str], ...]:
+        """Additional ``(resource, permission)`` scopes that a guest must never hold.
+
+        A composed donor extends through ``super()``. For company roles it returns
+        each company's object ref with its member/manager relation or permission.
+        IAM always adds the platform-admin role; this hook cannot remove it.
+        Both grant writes and audience changes ask native REBAC for effective
+        membership. Field-backed scopes also need a guard on their owning model writes.
+        """
+
+        return ()
+
+    def validate_audience(
+        self, value: str, *, previous: str | None, actor: SubjectRef | None, bypass: bool,
+    ) -> None:
+        """Admit an audience change, retaining protected-account and platform-admin gates."""
+
+        if value not in UserAudience.values:
+            raise ValidationError({"audience": "Choose member or guest."})
+        if value == UserAudience.GUEST and self.is_superuser:
+            raise ValidationError({"audience": "A superuser cannot be a guest."})
+        if value == previous:
+            return
+        if not bypass and (previous is not None or value != UserAudience.GUEST):
+            role = platform_admin_role()
+            if role is None or not subject_has_role(actor, role):
+                raise PermissionDenied("Only a platform administrator may change account audience.")
+            if (
+                previous is not None and self.protected_against(actor)
+                and not copy(self).with_actor(actor).has_access('manage')
+            ):
+                raise ValidationError(PROTECTED_ACCOUNT_MESSAGE)
+        if value == UserAudience.GUEST and self.pk is not None:
+            require_guest_eligible((self.pk,))
+
+    def save_base(
+        self, raw: bool = False, force_insert: Any = False, force_update: bool = False,
+        using: str | None = None, update_fields: Iterable[str] | None = None,
+    ) -> None:
+        """Guard direct and ordinary saves, including system demotions and partial saves."""
+
+        update_fields = frozenset(update_fields) if update_fields is not None else None
+        if update_fields is not None and not {"audience", "is_superuser"}.intersection(update_fields):
+            return super().save_base(
+                raw=raw, force_insert=force_insert, force_update=force_update, using=using, update_fields=update_fields,
+            )
+        actor, bypass = self.effective_actor(strict=True)
+        using = using or router.db_for_write(type(self), instance=self)
+        with transaction.atomic(using=using):
+            previous = None
+            candidate = self
+            if self.pk is not None:
+                stored = type(self)._base_manager.using(using).select_for_update().filter(pk=self.pk).values(
+                    "audience", "is_superuser",
+                ).first()
+                if stored is not None:
+                    previous = stored["audience"]
+                    # A partial save validates the resulting row, not unsaved changes on this instance.
+                    candidate = copy(self)
+                    for name in ("audience", "is_superuser"):
+                        if update_fields is not None and name not in update_fields:
+                            setattr(candidate, name, stored[name])
+            candidate.validate_audience(candidate.audience, previous=previous, actor=actor, bypass=bypass)
+            super().save_base(
+                raw=raw, force_insert=force_insert, force_update=force_update, using=using, update_fields=update_fields,
+            )
 
     def save(self, *args: Any, **kwargs: Any) -> None:
         """Normalize email only when saving it, refusing one a non-ASCII space pads; keep service principals
@@ -927,7 +1098,7 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
         own = cls.objects.own_account_condition(actor)
         annotations: dict[str, models.expressions.BaseExpression] = {}
         for action in cls.account_actions():
-            rows = cls.objects.with_actor(actor).with_action(action).scoped_for_aggregate()
+            rows = cls.objects.with_actor(actor).with_action("manage").scoped_for_aggregate()
             for condition, _error in account_action_refusals(cls, action, protection, inactive, own, system=False):
                 rows = rows.exclude(condition)
             annotations[action] = models.Exists(rows.filter(pk=models.OuterRef("pk")))
@@ -998,6 +1169,10 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
         contract but still meet eligibility; protection then excludes staff,
         superusers and elevated accounts only.
 
+        The returned row deliberately retains instance sudo for an actorless
+        system caller, so its admitted account action can finish under the lock.
+        An acting caller receives the row bound to that actor instead.
+
         IAM's own, which a donor never overrides: overriding it removes protection,
         and nothing reports it. A donor extends :meth:`account_action_blockers`
         through ``super()``, the one extension point.
@@ -1009,8 +1184,8 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
             user.with_actor(actor)
         elif bypass:
             user.sudo(reason=f"iam.account.{action}")
-        if not user.has_access(action):
-            raise PermissionDenied(f"The {action} permission on this account is required.")
+        if not user.has_access("manage"):
+            raise PermissionDenied("The manage permission on this account is required.")
         if expected_revision is not None:
             user.require_revision(expected_revision)
         if error := user.account_action_error(action, actor):
@@ -1178,7 +1353,7 @@ class User(AbstractBaseUser, RebacPermissionsMixin, OptimisticLockMixin, AngeeDa
         self.require_access("write")
         if expected_revision is not None:
             self.require_revision(expected_revision)
-        if actor is not None and self.protected_against(actor) and not self.has_access("administer"):
+        if actor is not None and self.protected_against(actor) and not self.has_access('manage'):
             raise ValidationError(PROTECTED_ACCOUNT_MESSAGE)
         update_fields = {field for field, value in changes.items() if getattr(self, field) != value}
         for field in update_fields:

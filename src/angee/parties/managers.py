@@ -1617,11 +1617,14 @@ class PartyQuerySet[PartyT: Party](MergeableQuerySet[PartyT], StatementSubjectQu
         candidates = self.canonical()
         if isinstance(candidates, ArchiveQuerySet):
             candidates = candidates.unarchived()
-        actor = self.actor() or current_actor()
-        organizations = reader_queryset(apps.get_model("parties", "Organization"), actor).filter(
-            legal_name__iregex=pattern,
+        actor, _unscoped = self.effective_actor()
+        organization = apps.get_model("parties", "Organization")
+        # The outer queryset already admits and audits this structural read.
+        organizations = (
+            organization._base_manager.all() if self.is_sudo()
+            else reader_queryset(organization, actor).scoped_for_aggregate()
         )
-        legal_name_ids = organizations.scoped_for_aggregate().values("pk")
+        legal_name_ids = organizations.filter(legal_name__iregex=pattern).values("pk")
         return candidates.filter(
             Q(display_name__iregex=pattern) | Q(pk__in=Subquery(legal_name_ids)),
         )
@@ -1915,7 +1918,7 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
 
         return (
             apps.get_model("parties", "Handle").objects.with_actor(actor)
-            .filter(avatar__in=avatars.values("pk"))
+            .filter(avatar__in=avatars.scoped().values("pk"))
             .order_by("-party_link_confirmed", "pk")
             .prefetch_related(Prefetch("avatar", queryset=avatars))
         )
@@ -2179,7 +2182,11 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         party_ids: Iterable[int],
         handle_ids: Iterable[int],
     ) -> tuple[dict[int, Any], dict[int, Any]]:
-        """Lock Handles, competing Parties and statements in bounded key batches."""
+        """Lock Handles, all retained Parties and statements in bounded key batches.
+
+        A removed holder still participates in identity resolution and recounting;
+        the public listing default must not drop it from this structural lock set.
+        """
         with system_context(reason="parties.identity.lock"):
             handle_model = apps.get_model("parties", "Handle")
             party_model = apps.get_model("parties", "Party")
@@ -2193,7 +2200,7 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
                     statements.filter(handle_id__in=statement_handles.values("pk")).values_list("subject_id", flat=True)
                 )
             parties: dict[int, Any] = {}
-            for party_batch in by_key(party_model.objects.all(), sorted(ids)):
+            for party_batch in by_key(party_model.objects.including_trashed(), sorted(ids)):
                 parties.update((row.pk, row) for row in party_batch.order_by("pk").lock_if_supported())
             for statement_handles in by_key(handle_model._base_manager.all(), sorted(handles)):
                 keys = list(
@@ -3304,16 +3311,14 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         ]
 
     def batch_mergeable(self, actor: Any, ids: Iterable[Any]) -> set[Any]:
-        """The parties among ``ids`` that ``actor`` may merge in a batch: an active person who may merge them away.
+        """Return parties a person may manage and confirm as the same identity."""
 
-        The party's ``batch_merge`` permission (``merge_away & person->active_member``),
-        so a service or agent account may merge none, and a contact manager, who
-        writes every party but merges none away, is offered none.
-        """
+        if StatementSourceMixin.source_kind_for(actor) != SourceKind.PERSON:
+            return set()
 
         # Read on the party, the owner of the permission, whichever model's manager the caller used.
         parties = apps.get_model("parties", "Party")._default_manager
-        rows = parties.with_actor(actor).with_action("batch_merge").filter(pk__in=sorted(set(ids)))
+        rows = parties.with_actor(actor).with_action('manage').filter(pk__in=sorted(set(ids)))
         return set(rows.values_list("pk", flat=True))
 
     def preview_duplicates(
@@ -3468,7 +3473,7 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         if any(pk not in readable for pk in ids):
             return "A record is gone or you may not read it."
         if any(readable[pk].pk not in permitted for pk in ids):
-            return "Only an active person who may change every one of these records merges them in a batch."
+            return "Only a person managing every record may merge them in a batch."
         return ""
 
     def _confirmed_sets(
@@ -4368,18 +4373,15 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
     ) -> str | None:
         """Return why ``link``'s directory may not bind its contact ``parsed`` to the existing ``person``, or ``None``.
 
-        Adopting a person is an access change: the directory becomes one of their
-        statement sources and its contact readers read them. Every limit must hold,
+        Adopting a person makes the directory one of their statement sources.
+        Every limit must hold,
         each read from rows loaded here under the contact
         locks the caller holds, never from the objects passed in: the link's
         stream is pull-only; the person is live (neither trashed nor merged away)
         and no account's own; no address the contact carries is a person
         account's sign-in address in any spelling or alias (``lookup.sign_in``), whichever
         address found the person and whether or not the account has a person;
-        the directory's owner holds ``adopt`` on them (their owner, an editor of their party or a
-        stored member of the contact manager or admin role: no platform-admin arm, so a platform
-        admin adopts only once a deployment grants the platform admins' set onto one of those
-        roles, after which every directory adopts), checked for that user though sync runs as system
+        the directory's owner holds ``manage`` on them, checked for that user though sync runs as system
         work; no other contact of the directory names them, a tombstoned one
         included, since its statements are keyed by integration, not by link
         (the links of the records ``replaces`` folded into this one are this
@@ -4408,7 +4410,7 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
             refusal = "The person is a user account's own."
         elif lookup.signs_in(emails):
             refusal = "An address of the contact is a user account's sign-in address."
-        elif owner is None or not candidate.with_actor(owner).has_access("adopt"):
+        elif owner is None or not candidate.with_actor(owner).has_access('manage'):
             refusal = "The directory's owner may not adopt the person."
         else:
             naming = self._naming_links([person.pk]).exclude(pk__in=[link.pk, *(row.pk for row in replaces)])
@@ -4953,6 +4955,7 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         link: RecordLink,
         created_by_id: Any,
         employer: Organization | None = None,
+        contact_bound: bool = True,
     ) -> Party:
         """Land a pull replica on its own Party, keeping its bound subtype through withdrawal.
 
@@ -4960,7 +4963,9 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         It may mint a contact and assert handles through the shared claim policy.
         Only this link's own target can receive its source assertions. A
         resolved employer is the employment owner’s tracked counterparty,
-        taking precedence over the parsed fallback name.
+        taking precedence over the parsed fallback name. A person replica
+        without contact coverage withdraws its own contact claim instead of
+        asserting blank notes or avatar.
         """
         stream = link.stream
         if stream.direction != StreamDirection.PULL or stream.kind != StreamKind.RECORD_REPLICA:
@@ -4973,7 +4978,8 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
             )
         target = self.contact_person(link)
         return self._ingest_contact(
-            parsed, link=link, created_by_id=created_by_id, target=target, employer=employer
+            parsed, link=link, created_by_id=created_by_id, target=target, employer=employer,
+            contact_bound=contact_bound,
         )
 
     def _ingest_contact(
@@ -4988,6 +4994,7 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         lookup: EmailLookup | None = None,
         adopts: bool = False,
         employer: Organization | None = None,
+        contact_bound: bool = True,
     ) -> Person:
         parsed = self.prepare_contact(parsed)
         people = apps.get_model("parties", "Person").objects
@@ -5042,6 +5049,9 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
                 ),
                 (person, "dates", {"birthday": parsed.birthday, "anniversary": parsed.anniversary}, []),
             ):
+                if aspect == "contact" and not contact_bound:
+                    subject.statements.withdraw_unsupported(source, [], aspect=aspect, link=link)
+                    continue
                 subject.statements.set(
                     aspect=aspect,
                     values=values,
@@ -5472,8 +5482,7 @@ class DirectoryManager[DirectoryT: Directory](IntegrationManager[DirectoryT]):
         its own, named after the backend, ``display_name`` and the directory's id
         so no connection or reconnect ever reuses one, connects the directory
         with it (``Integration.attach_connection``, which enters connection
-        discovery), grants the owner the read of its contacts
-        (``Directory.grant_owner_contact_read``) and claims the address the account signs in as as the owner's
+        discovery), and claims the address the account signs in as as the owner's
         own handle (``DirectoryBackend.account_address``); held by someone the
         owner may not take it from, it is only claimed for review, and the
         connection stands. Once that commits, the
@@ -5531,7 +5540,6 @@ class DirectoryManager[DirectoryT: Directory](IntegrationManager[DirectoryT]):
                 owner, kind=credential_kind, name=f"{name[:limit]}{suffix}", material=material
             )
             directory.attach_connection(credential)
-            directory.grant_owner_contact_read()
             if address := directory.backend.account_address():
                 handles = apps.get_model("parties", "Handle").objects
                 handles.claim_control(
@@ -5548,23 +5556,6 @@ class DirectoryManager[DirectoryT: Directory](IntegrationManager[DirectoryT]):
             except Exception:  # noqa: BLE001 -- the committed directory stays connected; its next scheduled sync runs.
                 logger.warning("The first sync of directory %s could not be queued.", directory.pk, exc_info=True)
         return directory
-
-    def grant_owner_contact_reads(self) -> tuple[int, int]:
-        """Grant every directory's owner the read of its contacts where missing; return ``(granted, held)``.
-
-        The provision repair for directories connected before connecting granted
-        it (``Directory.grant_owner_contact_read``, the one writer). Idempotent:
-        a second run grants nothing. A directory without an owner is skipped.
-        """
-
-        granted = held = 0
-        with system_context(reason="parties.directory.owner_contact_reads"):
-            for directory in self.model._base_manager.filter(owner__isnull=False).order_by("pk"):
-                if directory.grant_owner_contact_read():
-                    granted += 1
-                else:
-                    held += 1
-        return granted, held
 
     def _vendor_loaded(self, impl: Any) -> bool:
         """Whether the seeded vendor row the backend ``impl``'s defaults name is loaded (or it names none)."""

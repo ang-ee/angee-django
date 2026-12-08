@@ -96,7 +96,8 @@ function loadState(
   error: Error | null,
 ): DashboardLoadState {
   const rights = payload ? capabilities(payload) : { canEdit: false, canReset: false, canTrash: false };
-  if (error) return { status: "error", error, capabilities: rights };
+  // Native Query retains the last server answer through a failed background read.
+  if (!payload && error) return { status: "error", error, capabilities: rights };
   if (!payload) return fetching ? { status: "loading", capabilities: rights } : { status: "unavailable", capabilities: rights };
   if (payload.status === "absent") return { status: "absent", capabilities: rights };
   if (payload.status === "forbidden") return { status: "forbidden", message: payload.message ?? undefined, capabilities: rights };
@@ -279,7 +280,7 @@ function useWidgetVisibility(policies: readonly WidgetVisibility[]) {
   return {
     allowed: query.data?.dashboard_widget_visibility ?? [],
     loading: !query.data,
-    error: query.error,
+    error: query.data ? null : query.error,
   };
 }
 

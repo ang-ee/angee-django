@@ -15,7 +15,7 @@ from angee.graphql.ids import PublicID
 from angee.iam.auth import SESSION_BACKEND, authenticate_once
 from angee.iam.schema import LoginPayload, UserType
 from angee.iam_messaging.auth import sign_in_credentials
-from angee.iam_messaging.models import ISSUE_SIGN_IN_LINK, SIGN_IN_LINK_QUEUED_MESSAGE
+from angee.iam_messaging.models import SIGN_IN_LINK_QUEUED_MESSAGE
 
 User = cast(type[Any], get_user_model())
 
@@ -47,7 +47,7 @@ class SignInLinkMutation:
 
 @strawberry.type
 class SignInLinkAccountMutation:
-    """The account action that emails a sign-in link, gated by the target user's ``issue_sign_in_link``."""
+    """The account action that emails a sign-in link, gated by account management."""
 
     @strawberry.mutation
     @action_guard("Sending the sign-in link failed.")
@@ -58,7 +58,7 @@ class SignInLinkAccountMutation:
         system channel.
         """
 
-        user = authorized_permission_target(info, User, id, ISSUE_SIGN_IN_LINK)
+        user = authorized_permission_target(info, User, id, "manage")
         user.issue_sign_in_link()
         return ActionResult(ok=True, message=SIGN_IN_LINK_QUEUED_MESSAGE)
 

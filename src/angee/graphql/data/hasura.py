@@ -69,6 +69,7 @@ from angee.base.pagination import MAX_PAGE_SIZE, valid_page_size
 from angee.base.permissions import declared_rebac_definition, relation_read_queryset, require_save_allowed
 from angee.base.querysets import AngeeQuerySet, row_lock_paths
 from angee.graphql.access import assert_no_gated_read_fields
+from angee.graphql.capabilities import permission_expression
 from angee.graphql.constants import PUBLIC_ID_FIELD_NAME
 from angee.graphql.data.contracts import (
     DataAggregateMeasureMetadata,
@@ -614,6 +615,19 @@ class AngeeHasuraWriteBackend:
         return out
 
 
+class HierarchyWriteBackend(AngeeHasuraWriteBackend):
+    """Route bound parent changes through the hierarchy's authorized reparent verb."""
+
+    def _update_row(self, info: strawberry.Info, instance: Any, data: dict[str, Any]) -> Any:
+        data = dict(data)
+        if "parent_id" in data:
+            parent_id = data.pop("parent_id")
+            parent_model = instance._meta.get_field("parent").related_model
+            if parent_id != instance.parent_id:
+                instance.reparent(None if parent_id is None else parent_model(pk=parent_id))
+        return super()._update_row(info, instance, data) if data else instance
+
+
 def _choices_wire_value(owner_model: type[models.Model], name: str, value: Any) -> Any:
     """Translate a read-side enum member name onto the choices value it stores.
 
@@ -956,6 +970,8 @@ def _model_queryset(
 
     def get_queryset(info: strawberry.Info) -> models.QuerySet[Any]:
         del info
+        if issubclass(model, TrashMixin):
+            return model._default_manager.including_trashed()
         return model._default_manager.all()
 
     return get_queryset
@@ -975,6 +991,7 @@ def _aggregate_queryset(
 def _relation_scalar_queryset(
     queryset: models.QuerySet[Any],
     paths: Iterable[str],
+    *, render: bool = False,
 ) -> models.QuerySet[Any]:
     """Make relation-path filters and ordering see the same redacted SQL values."""
 
@@ -988,7 +1005,7 @@ def _relation_scalar_queryset(
             continue
         if not (is_to_one_relation(field) or ("__" in path and not field.is_relation)):
             continue
-        expression = actor_scoped_relation_expression(queryset, path)
+        expression = actor_scoped_relation_expression(queryset, path, render=render)
         if is_to_one_relation(field):
             assert isinstance(field, (models.ForeignObject, ForeignObjectRel))
             target = field.target_field
@@ -1155,9 +1172,17 @@ def _declared_aliases(
     return aliases, filters
 
 
+@dataclass(frozen=True)
+class HasuraFilterExpression:
+    """A model-owned computed filter that adapts operands without changing its comparison type."""
+
+    expression: Callable[[models.QuerySet[Any]], BaseExpression]
+    decode_operand: Callable[[Any], Any]
+
+
 def _declared_filter_expressions(
     model: type[models.Model],
-) -> dict[str, Callable[[models.QuerySet[Any]], BaseExpression]]:
+) -> dict[str, Callable[[models.QuerySet[Any]], BaseExpression] | HasuraFilterExpression]:
     """Collect model-owned ``hasura_filter_expressions`` from the model and its extension bases.
 
     Each mapping names filter-only predicates as providers taking the target
@@ -1165,11 +1190,12 @@ def _declared_filter_expressions(
     ``{"requested_by_viewer": requested_by_viewer}`` on an intake base composed
     onto ``projects.Task``. A provider may read the queryset's actor; it owns its
     access rule, because unlike ``hasura_aliases`` its subqueries are not path-
-    checked. Duplicate MRO declarations fail rather than letting one extension
-    replace another's predicate.
+    checked. A :class:`HasuraFilterExpression` can also adapt operands for the
+    native comparison derived from its output field. Duplicate MRO declarations
+    fail rather than letting one extension replace another's predicate.
     """
 
-    expressions: dict[str, Callable[[models.QuerySet[Any]], BaseExpression]] = {}
+    expressions: dict[str, Callable[[models.QuerySet[Any]], BaseExpression] | HasuraFilterExpression] = {}
     for cls in reversed(model.__mro__):
         declaration = cls.__dict__.get("hasura_filter_expressions", {})
         if not isinstance(declaration, Mapping):
@@ -1177,7 +1203,11 @@ def _declared_filter_expressions(
         for name, provider in declaration.items():
             if name in expressions:
                 raise ImproperlyConfigured(f"{model._meta.label} declares duplicate filter expression {name!r}.")
-            if not callable(provider):
+            if isinstance(provider, HasuraFilterExpression):
+                valid = callable(provider.expression) and callable(provider.decode_operand)
+            else:
+                valid = callable(provider)
+            if not valid:
                 raise ImproperlyConfigured(
                     f"{model._meta.label} filter expression {name!r} must be a provider taking the target queryset."
                 )
@@ -1232,9 +1262,14 @@ def with_filter_aliases[M: models.Model](queryset: models.QuerySet[M]) -> models
     return queryset.alias(**projected) if projected else queryset
 
 
-def _scalar_alias_expression(queryset: models.QuerySet[Any], expression: Combinable) -> models.Subquery:
+def _scalar_alias_expression(queryset: models.QuerySet[Any], expression: Combinable) -> Combinable:
     """Keep an unused alias's related joins out of its containing row query."""
 
+    column = expression.expression if isinstance(expression, models.ExpressionWrapper) else expression
+    if isinstance(column, models.F) and column.name in {
+        field.attname for field in queryset.model._meta.local_concrete_fields
+    }:
+        return expression
     source = _composition_queryset(queryset.model).order_by().filter(pk=models.OuterRef("pk"))
     return models.Subquery(source.annotate(_angee_scalar=expression).values("_angee_scalar")[:1])
 
@@ -1288,6 +1323,16 @@ def _relation_group_key_encoders(
     return encoders
 
 
+@dataclass
+class _FilterKeys:
+    in_: models.QuerySet[Any]
+
+
+@dataclass
+class _FilterMembership:
+    pk: _FilterKeys
+
+
 class _FilterInputExtension(FieldExtension):
     """Bridge input donors and safe SQL aliases to Hasura's dataclass visitor.
 
@@ -1296,9 +1341,15 @@ class _FilterInputExtension(FieldExtension):
     Public inputs retain their native names; only the runtime visitor keys move.
     """
 
-    def __init__(self, base: type, donor: type | None, aliases: Mapping[str, str]) -> None:
+    def __init__(
+        self, base: type, donor: type | None, aliases: Mapping[str, str],
+        *, predicates: Mapping[str, Callable[[Any], models.Q]] | None = None,
+        model: type[models.Model] | None = None,
+    ) -> None:
         self.base = base
         self.aliases = aliases
+        self.predicates = predicates or {}
+        self.model = model
         self.combined = (
             base
             if donor is None
@@ -1333,12 +1384,26 @@ class _FilterInputExtension(FieldExtension):
 
     def _value(self, value: Any) -> Any:
         if isinstance(value, self.base):
-            return self.mapped(
-                **{
-                    self.aliases.get(field.name, field.name): self._value(getattr(value, field.name, strawberry.UNSET))
-                    for field in dataclasses.fields(self.combined)
-                }
-            )
+            fields = {
+                self.aliases.get(field.name, field.name): self._value(getattr(value, field.name, strawberry.UNSET))
+                for field in dataclasses.fields(self.combined)
+            }
+            for name, predicate in self.predicates.items():
+                comparison = fields.get(name, strawberry.UNSET)
+                if comparison is None or comparison is strawberry.UNSET:
+                    continue
+                assert self.model is not None
+                # Native Hasura still walks every Boolean/operator expression.
+                # A model-owned predicate becomes structural key membership;
+                # the outer queryset retains its actor and optimizer scope.
+                keys = self.model._base_manager.filter(predicate(comparison)).order_by().values("pk")
+                fields[name] = strawberry.UNSET
+                conjunction = fields.get("and_")
+                fields["and_"] = [
+                    *(conjunction if isinstance(conjunction, list) else []),
+                    _FilterMembership(_FilterKeys(keys)),
+                ]
+            return self.mapped(**fields)
         if isinstance(value, list):
             return [self._value(item) for item in value]
         return value
@@ -1363,12 +1428,17 @@ def row_annotations(
 
     A field that declares an ``annotate`` hint reads its value from the row the
     optimizer annotated; a row loaded without it (a mutation payload) is annotated
-    here through ``queryset`` filtered to its primary key, one query for every
-    missing name. A row ``queryset`` cannot see yields no value for those names.
+    here through ``queryset`` filtered to its primary key, one query for all
+    missing names. Values may be zero-argument factories: only missing values
+    build expressions, whose permission scopes can themselves issue SQL.
+    A row ``queryset`` cannot see yields no value for those names.
     """
 
     values = {name: vars(row)[name] for name in annotations if name in vars(row)}
-    missing = {name: expression for name, expression in annotations.items() if name not in values}
+    missing = {
+        name: expression() if callable(expression) else expression
+        for name, expression in annotations.items() if name not in values
+    }
     if missing:
         values.update(queryset.filter(pk=row.pk).annotate(**missing).values(*missing).first() or {})
     return values
@@ -1697,6 +1767,7 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
     name: str | None = None,
     filterable: Sequence[str],
     filter_expressions: Mapping[str, BaseExpression | Callable[[models.QuerySet[Any]], BaseExpression]] | None = None,
+    filter_predicates: Mapping[str, Callable[[Any], models.Q]] | None = None,
     record_ref_filters: tuple[str, str] | None = None,
     record_ref_requires_read: bool = False,
     sortable: Sequence[str],
@@ -1741,6 +1812,12 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
     ``public_id_fields``. Those fields supply the native input/filter decoders;
     explicit ``field_id_decode`` entries override their scalar conversion.
 
+    ``filter_predicates`` routes a declared field's native comparison input to
+    its model-owned predicate, as structural primary-key membership. Providers
+    compose Hasura's ``comparison_to_q`` and own operand decoding. Nested Boolean
+    operators, aggregates and stored filters use the same native input visitor;
+    the outer resource's read scope remains authoritative.
+
     An update input always carries the model's create-only implementation selectors
     (:func:`_with_create_only_selectors`); the model's save refuses a change to one except
     while its stored key is not registered, and the resource metadata publishes them.
@@ -1781,9 +1858,10 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
 
     ``record_representation`` selects the readable String field generic record
     and relation surfaces use as their human label after final GraphQL naming.
-    ``record_search_fields`` declares the readable filterable String fields relation
-    pickers search together; resources that omit it retain the standard single
-    representation-field search.
+    ``record_search_fields`` declares readable filterable String paths for list
+    search and relation pickers. Nested to-one paths use the resource's native
+    filter names and emit canonical query paths. Resources that omit it retain
+    the standard single representation-field search.
     ``context_fields`` declares the readable fields whose native widgets render
     the compact record-header facts line.
 
@@ -1843,7 +1921,15 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
     declared_expressions = _declared_filter_expressions(model)
     if collisions := expressions.keys() & declared_expressions.keys():
         raise ImproperlyConfigured(f"{model._meta.label} declares duplicate filter expressions: {sorted(collisions)}.")
-    expressions.update(declared_expressions)
+    expression_decoders = {
+        name: provider.decode_operand
+        for name, provider in declared_expressions.items()
+        if isinstance(provider, HasuraFilterExpression)
+    }
+    expressions.update({
+        name: provider.expression if isinstance(provider, HasuraFilterExpression) else provider
+        for name, provider in declared_expressions.items()
+    })
     if record_ref_requires_read and record_ref_filters is None:
         raise ImproperlyConfigured("A record-reference read guard requires record-reference filters.")
     if record_ref_filters is not None:
@@ -1939,7 +2025,7 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
             queryset = with_record_reference_access(queryset)
         return with_filter_aliases(queryset)
 
-    def prepare_filters(queryset: models.QuerySet[Any], predicate: models.Q) -> models.QuerySet[Any]:
+    def prepare_filter_aliases(queryset: models.QuerySet[Any], predicate: models.Q) -> models.QuerySet[Any]:
         """Build only expressions referenced by the native, resolved predicate."""
         selected = predicate.referenced_base_fields
         aliases: dict[str, BaseExpression] = {}
@@ -1956,6 +2042,18 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
                 )
             aliases[name] = expression
         return queryset.alias(**aliases) if aliases else queryset
+
+    def prepare_filters(queryset: models.QuerySet[Any], predicate: models.Q) -> models.QuerySet[Any]:
+        """Hide trash by default; explicit trash facets require each row's delete permission."""
+
+        if issubclass(model, TrashMixin):
+            if TRASH_FLAG_FIELD not in predicate.referenced_base_fields:
+                queryset = queryset.untrashed()
+            else:
+                queryset = queryset.filter(
+                    models.Q(**{TRASH_FLAG_FIELD: False}) | models.Q(permission_expression(queryset, "delete")),
+                )
+        return prepare_filter_aliases(queryset, predicate)
 
     def read_queryset(info: strawberry.Info) -> models.QuerySet[Any]:
         return prepare_queryset(read_source(info))
@@ -2024,6 +2122,9 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
             if field_id_decode is not None and path in field_id_decode
         },
     }
+    if collisions := field_id_decode.keys() & expression_decoders.keys():
+        raise ImproperlyConfigured(f"{model._meta.label} declares duplicate filter decoders: {sorted(collisions)}.")
+    field_decoders = {**field_id_decode, **expression_decoders}
     active_json_paths = dict(json_paths or {})
     filter_lookups = resource_filter_lookups(model, model_filters)
     group_fields: dict[str, GroupField] | None = None
@@ -2048,7 +2149,7 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
                 batch.where,
                 id_column=id_column,
                 id_decode=id_decode,
-                field_decoders=field_id_decode,
+                field_decoders=field_decoders,
                 lookups=filter_lookups,
             )
             queryset = filter_queryset(read_queryset(batch.info), predicate, prepare_queryset=prepare_filters)
@@ -2063,7 +2164,8 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
             queryset = apply_ordering(queryset, order_by, id_column=id_column, sortable_aliases=sortable_aliases)
             partition = _group_partition(model, drills, [group.key for group in batch.groups])
             # A drill through a declared filter expression reads that expression's alias.
-            queryset = prepare_filters(queryset, partition.predicate)
+            queryset = prepare_filter_aliases(queryset, partition.predicate)
+            queryset = _relation_scalar_queryset(queryset, (drill.field for drill in drills), render=True)
             return _first_rows_per_group(
                 queryset,
                 partition,
@@ -2098,7 +2200,7 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
         update_arguments={"expected_revision": int | None}
         if update and issubclass(model, OptimisticLockMixin)
         else None,
-        field_id_decode=field_id_decode,
+        field_id_decode=field_decoders,
         get_queryset=read_queryset,
         get_aggregate_queryset=aggregate_source,
         prepare_filter_queryset=prepare_filters,
@@ -2133,6 +2235,7 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
             if graphql_field.python_name in wire_names:
                 graphql_field.graphql_name = wire_names[graphql_field.python_name]
     adapter = None
+    donor = None
     non_null_filter_fields: tuple[str, ...] = ()
     if expressions:
         assert resource.filter_type is not None
@@ -2164,7 +2267,12 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
         )
         donor = strawberry.input(donor, name=filter_name, extend=True)
         resource.types.append(donor)
-        adapter = _FilterInputExtension(resource.filter_type, donor, {})
+    if filter_predicates:
+        if unknown := filter_predicates.keys() - set(model_filters):
+            raise ImproperlyConfigured(f"Filter predicates must name declared model filters: {sorted(unknown)}.")
+    if expressions or filter_predicates:
+        assert resource.filter_type is not None
+        adapter = _FilterInputExtension(resource.filter_type, donor, {}, predicates=filter_predicates, model=model)
         for graphql_field in get_object_definition(resource.query, strict=True).fields:
             if any(argument.python_name == "where" for argument in graphql_field.arguments):
                 graphql_field.extensions.insert(0, adapter)
@@ -2219,7 +2327,7 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
             # queryset's actor and are resolved afresh when the filter is used.
             field_decoders={
                 name: decoder
-                for name, decoder in field_id_decode.items()
+                for name, decoder in field_decoders.items()
                 if not isinstance(decoder, _RelationIDDecoder)
             },
             lookups=filter_lookups,
@@ -2232,7 +2340,7 @@ def hasura_model_resource(  # noqa: PLR0913 - mirrors the upstream declarative b
                     relation_filter.prepare_queryset(queryset, where),
                     id_column=id_column,
                     id_decode=id_decode,
-                    field_decoders=field_id_decode,
+                    field_decoders=field_decoders,
                     lookups=filter_lookups,
                 )
             return filter_queryset(prepare_queryset(queryset), active, prepare_queryset=prepare_filters)

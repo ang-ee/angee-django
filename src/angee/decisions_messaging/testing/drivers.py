@@ -5,8 +5,9 @@ from __future__ import annotations
 from typing import Any
 
 from django.apps import apps
-from django.contrib.auth import get_user_model
 from rebac import system_context
+
+from angee.iam.testing import create_user
 
 MAIL_ADDONS = ("brandkit", "messaging_templates", "decisions_messaging")
 """The addons whose install tiers decision mail reads: the brand kit, the template library and this addon's rows."""
@@ -16,7 +17,7 @@ def addressed_user(username: str, **fields: Any) -> Any:
     """An active person with an address at ``example.test``, through the user manager's own factory."""
 
     fields.setdefault("email", f"{username}@example.test")
-    return get_user_model().objects.create_user(username=username, password=username, **fields)
+    return create_user(username=username, password=username, **fields)
 
 
 def load_mail_templates() -> None:

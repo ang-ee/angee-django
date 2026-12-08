@@ -11,23 +11,33 @@ from unittest.mock import patch
 
 from django.apps import apps
 from django.conf import settings
-from rebac import system_context
+from rebac import SubjectRef, system_context
 
 from angee.base.testing.signals import observe as observe
-from angee.jobs.testing import capture_task_sends as capture_tasks  # noqa: F401 -- historical context manager
-from angee.workflows import tasks
-from angee.workflows.runner import runner
+from angee.workflows.execution import executor
 from angee.workflows.states import StepRunStatus
 from angee.workflows.steps import Step
 
 
-def deliver_decision_wakes(sent: Sequence[tuple[str, dict[str, Any]]], decision_id: int) -> list[int]:
-    """Replay captured decision-wake sends through the real Celery task body."""
-    delivered = []
-    for name, envelope in sent:
-        if name == "workflows.wake_decisions" and envelope["kwargs"].get("decision_id") == decision_id:
-            delivered.append(tasks.wake_decisions.apply(kwargs=envelope["kwargs"], throw=True).get())
-    return delivered
+def __getattr__(name: str) -> Any:
+    if name in {"capture_tasks", "deliver_decision_wakes"}:
+        from angee.workflows_celery import testing
+
+        return getattr(testing, name)
+    raise AttributeError(name)
+
+
+def replay_decision_wakes(deliveries: Sequence[tuple[str, tuple[int | str, ...]]], decision_id: int) -> list[int]:
+    """Replay only committed fake-scheduler wakes for the requested decision."""
+    return [
+        executor.wake_decisions(decision_id)
+        for delivery in deliveries if delivery == ("wake_decisions", (decision_id,))
+    ]
+
+
+def replay_cancel(run_id: int, actor: str | None) -> None:
+    """Replay a captured user or trusted lifecycle cancellation through the executor."""
+    executor.cancel(run_id, actor=SubjectRef.parse(actor) if actor is not None else None)
 
 
 @contextmanager
@@ -104,8 +114,8 @@ def run_until(run: Any, *, node: str | None = None, max_steps: int = 100) -> Any
     """Execute ready rows until terminal or before the requested node executes.
 
     A waiting run with no ready row returns to the caller, which controls time
-    and calls the production tick when appropriate. The worker delivers answered-
-    decision wakes; tests replay captured sends with ``deliver_decision_wakes``.
+    and calls the production tick when appropriate. Tests replay committed
+    decision wakes with ``replay_decision_wakes``.
     It inspects the run elevated, including a run that ``start_run`` bound to its starter.
     """
 
@@ -119,7 +129,7 @@ def run_until(run: Any, *, node: str | None = None, max_steps: int = 100) -> Any
         if not ready or any(step_run.node_key == node for step_run in ready):
             return run
         for step_run in ready:
-            runner.execute(step_run.pk)
+            executor.execute(step_run.pk)
     raise AssertionError(f"Workflow did not settle after {max_steps} iterations.")
 
 
@@ -143,7 +153,7 @@ class RunFactory:
         run_until(run, node=node)
         step_run = run.step_runs.system_context(reason="workflows.testing inspect target").get(node_key=node)
         if step_run.status != status and step_run.status == StepRunStatus.READY:
-            runner.execute(step_run.pk)
+            executor.execute(step_run.pk)
             with system_context(reason="workflows.testing inspect settlement"):
                 step_run.refresh_from_db()
                 run.refresh_from_db()

@@ -22,8 +22,8 @@ Page = apps.get_model("knowledge", "Page")
 class SearchVaultTests(TransactionTestCase):
     def setUp(self):
         with system_context(reason="knowledge search participants"):
-            self.owner = get_user_model().objects.create_user(username="search-owner")
-            self.reader = get_user_model().objects.create_user(username="search-reader")
+            self.owner = get_user_model().objects.create_user(username="search-owner", audience="member")
+            self.reader = get_user_model().objects.create_user(username="search-reader", audience="member")
         with actor_context(self.owner):
             self.first = Vault.objects.create_for(self.owner, name="A lexical")
             self.second = Vault.objects.create_for(self.owner, name="B lexical")
@@ -74,6 +74,19 @@ class SearchVaultTests(TransactionTestCase):
             self.assertEqual([row.pk for row in Vault.objects.search_pages("Needle")],
                              [self.b.pk, self.d.pk, self.c.pk])
 
+    def test_lexical_queryset_pages_beyond_the_ranked_search_cap(self):
+        with actor_context(self.owner):
+            for index in range(104):
+                Page.objects.create_in(self.second, title=f"Needle {index:03d}")
+        with actor_context(self.reader):
+            vaults = Vault.objects.untrashed().scoped().filter(retrieval_class=LexicalRetrievalBackend.key)
+            matches = LexicalRetrievalBackend.matching_pages(vaults, "Needle")
+            self.assertEqual(matches.count(), 106)
+            self.assertEqual([page.title for page in matches[99:103]], [
+                "Needle 099", "Needle 100", "Needle 101", "Needle 102",
+            ])
+            self.assertEqual([page.pk for page in matches[104:]], [self.a.pk, self.b.pk])
+
     def test_tools_list_readable_vaults_and_execute_global_and_single_vault_searches(self):
         server = FastMCP(name="knowledge-search")
         register(server)
@@ -88,3 +101,32 @@ class SearchVaultTests(TransactionTestCase):
                              [self.a.sqid, self.b.sqid, self.d.sqid])
             result = async_to_sync(tools["search_pages"].run)({"vault": self.third.sqid, "query": "Needle"})
             self.assertEqual([row["sqid"] for row in result.structured_content["result"]], [self.d.sqid, self.c.sqid])
+
+    def test_vault_discovery_can_reach_beyond_the_cross_vault_search_budget(self):
+        with system_context(reason="test MCP vault discovery"):
+            Vault.objects.bulk_create([
+                Vault(owner=self.reader, name=f"M vault {index:03d}") for index in reversed(range(100))
+            ])
+            Vault.objects.create(owner=self.owner, name="M vault 100 hidden")
+        with actor_context(self.reader):
+            last = Vault.objects.create_for(self.reader, name="Z vault")
+            target = Page.objects.create_in(last, title="Only here")
+        server = FastMCP(name="knowledge-vault-pages")
+        register(server)
+        tools = {tool.name: tool for tool in async_to_sync(server.list_tools)()}
+        with actor_context(self.reader):
+            list_vaults = async_to_sync(tools["list_vaults"].run)
+            pages = [
+                list_vaults({"limit": 50, "offset": offset}).structured_content["result"]
+                for offset in (0, 50, 100)
+            ]
+            self.assertEqual([len(page) for page in pages], [50, 50, 4])
+            self.assertEqual(len({row["sqid"] for page in pages for row in page}), 104)
+            last_page = pages[-1]
+            self.assertEqual(
+                [row["name"] for row in last_page], ["M vault 097", "M vault 098", "M vault 099", "Z vault"],
+            )
+            search = async_to_sync(tools["search_passages"].run)
+            self.assertEqual(search({"query": "Only here"}).structured_content["hits"], [])
+            hits = search({"vault": last_page[-1]["sqid"], "query": "Only here"}).structured_content["hits"]
+            self.assertEqual([hit["page"]["sqid"] for hit in hits], [target.sqid])

@@ -7,6 +7,7 @@ from pydantic import MISSING, BaseModel, ConfigDict, Field, model_validator
 
 from angee.workflows.states import ERROR_OUTCOME, Outcome, WaitingKind
 from angee.workflows.steps import EmptyOutput, Settlement, Step
+from angee.workflows.values import DONE_OUTCOME, MAP_FAILED_OUTCOME
 
 
 class MapInput(BaseModel):
@@ -22,6 +23,10 @@ class MapItem[O](BaseModel):
     Consumers declare ``list[MapItem[TheirOutput]]`` as their input or a field of
     it. Exactly one of output/error is present, and failed items use ``error``
     as their outcome. The absent alternative is omitted from serialized JSON.
+    ``transient`` is present, and true, on a failed item whose step ran out of
+    attempts on a failure it may retry (a timeout, a lock it could not take, a
+    deadlock): the same item run again later may succeed, where any other
+    failure says something about the item.
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -29,6 +34,7 @@ class MapItem[O](BaseModel):
     outcome: Outcome
     output: O | MISSING = MISSING  # type: ignore[valid-type]
     error: str | MISSING = MISSING  # type: ignore[valid-type]
+    transient: bool | MISSING = MISSING  # type: ignore[valid-type]
 
     @model_validator(mode="after")
     def check_result(self) -> Self:
@@ -37,6 +43,8 @@ class MapItem[O](BaseModel):
             raise ValueError("A map item requires exactly one of output and error.")
         if self.error is not MISSING and self.outcome != ERROR_OUTCOME:
             raise ValueError("A failed map item requires the error outcome.")
+        if self.transient is not MISSING and (self.error is MISSING or self.transient is not True):
+            raise ValueError("Only a failed map item is transient, and it says so with true.")
         return self
 
 
@@ -58,7 +66,7 @@ class Map(Step[MapInput, list[MapItem[Any]], None]):
 
     key = "map"
     label = "Map"
-    outcomes = {"done": "Done", "failed": "Failed"}
+    outcomes = {DONE_OUTCOME: "Done", MAP_FAILED_OUTCOME: "Failed"}
 
     @classmethod
     def output_schema_for(cls, body_step: type[Step]) -> dict[str, Any]:
@@ -75,5 +83,5 @@ class Map(Step[MapInput, list[MapItem[Any]], None]):
         """Wait for bodies or return ordered typed evidence."""
         items = ctx.step_run.map_rows().collect_map(len(ctx.input.items))
         return _MapWait() if items is None else self.done(
-            items, outcome="failed" if any("error" in item for item in items) else "done",
+            items, outcome=MAP_FAILED_OUTCOME if any("error" in item for item in items) else DONE_OUTCOME,
         )

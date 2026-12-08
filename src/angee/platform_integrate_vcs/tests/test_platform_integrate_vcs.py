@@ -236,8 +236,8 @@ def test_source_coordinate_change_during_metadata_read_cannot_publish(catalog_so
     before, timestamp = snapshot(), source.last_synced_at
     if field == "repository_id":
         with system_context(reason="tests.catalogue.replace_repository"):
-            value = Repository.objects.create(vcs_bridge=source.repository.vcs_bridge, name="other", org="tests",
-                                               remote=source.repository.remote).pk
+            value = Repository.objects.add(source.repository.vcs_bridge, RepoDescriptor(name="other", org="tests",
+                                               remote=source.repository.remote)).pk
     original, changed = catalog.wheel_metadata, False
     def read(*args, **kwargs):
         nonlocal changed

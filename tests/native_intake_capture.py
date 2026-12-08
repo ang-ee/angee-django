@@ -13,6 +13,7 @@ from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.db import IntegrityError, connection, connections, models, transaction
+from django.db.migrations.state import ProjectState
 from django.test import TransactionTestCase
 from django.test.utils import CaptureQueriesContext
 from graphql import GraphQLInputObjectType, concat_ast, get_named_type, validate
@@ -147,6 +148,62 @@ class FormCaptureTests(TransactionTestCase):
         ChannelIntakeCaptureTests.setUp(self)
         # A received response enqueues its delivery after commit; the tests deliver it themselves.
         self.enterContext(patch.object(celery_app, "send_task"))
+
+    def test_channel_member_domains_classify_only_new_accounts(self):
+        channel = self.webform(domains=("*",))
+        with system_context(reason="test.intake.member_domains"):
+            channel.intake_member_domains = ["example.com"]
+            channel.save(update_fields=["intake_member_domains"])
+        self.submit(channel)
+        user = get_user_model()._base_manager.get(email="alex@example.com")
+        self.assertEqual(user.audience, "member")
+        self.assertEqual(channel.requester_audience("stranger@elsewhere.test"), "guest")
+        with system_context(reason="test.intake.member_domains.clear"):
+            channel.intake_member_domains = []
+            channel.save(update_fields=["intake_member_domains"])
+        self.submit(channel, "another-response")
+        user.refresh_from_db()
+        self.assertEqual(user.audience, "member")
+
+    def test_every_requester_creation_path_uses_the_channels_explicit_member_domains(self):
+        for path in ("capture", "provide_requester_account", "apply_access_answer"):
+            for domains, audience in (([], "guest"), (["example.com"], "member"), (["elsewhere.test"], "guest")):
+                with self.subTest(path=path, domains=domains):
+                    channel = self.webform(domains=("*",) if path == "capture" else ())
+                    with system_context(reason="test.intake.member_domains"):
+                        channel.intake_member_domains = domains
+                        channel.save(update_fields=["intake_member_domains"])
+                    address = f"{path}-{audience}-{len(domains)}@example.com"
+                    message = self.submit(channel, answers={**FORM_ANSWERS, "email": address})
+                    need = self.Need._base_manager.get(source_message=message)
+                    if path != "capture":
+                        self.assertFalse(get_user_model()._base_manager.filter(email=address).exists())
+                        with actor_context(self.actor):
+                            if path == "provide_requester_account":
+                                need.provide_requester_account(reason="test.intake.requester")
+                            else:
+                                decision = need.access_decision
+                                # The decision owner's receiver invokes apply_access_answer.
+                                with system_context(reason="test.intake.decider"):
+                                    self.actor.audience = "member"
+                                    self.actor.save(update_fields=["audience"])
+                                grant_role(actor=self.actor, role="angee/role:admin")
+                                decision.decide(actor=self.actor, revision=decision.revision, chosen=["intake.approve"])
+                    account = get_user_model()._base_manager.get(email=address)
+                    self.assertEqual(account.audience, audience)
+                    self.assertFalse(account.has_usable_password())
+
+    def test_old_channel_field_set_can_insert_after_code_rollback(self):
+        state = ProjectState.from_apps(apps)
+        state.remove_field("messaging", "channel", "intake_member_domains")
+        legacy = state.apps.get_model("messaging", "Channel")
+        values = {
+            field.attname: getattr(self.channel, field.attname)
+            for field in legacy._meta.concrete_fields if not field.primary_key
+        }
+        old = legacy(**values)
+        old.save()
+        self.assertEqual(apps.get_model("messaging", "Channel")._base_manager.get(pk=old.pk).intake_member_domains, [])
 
     def webform(self, *, domains=()):
         """A webform channel with an intake queue, and the published form that posts on it."""
@@ -309,7 +366,9 @@ class IntakeAccessCase(TransactionTestCase):
             self.owner = self.User.objects.create_user(username="request-owner", email="owner@example.com")
             self.writer = self.User.objects.create_user(username="request-writer", email="writer@example.com")
             self.reader = self.User.objects.create_user(username="request-reader", email="reader@example.com")
-            self.admin = self.User.objects.create_user(username="request-admin", email="admin@example.com")
+            self.admin = self.User.objects.create_user(
+                username="request-admin", email="admin@example.com", audience="member",
+            )
             grant_role(actor=self.admin, role="angee/role:admin")
             self.queue = apps.get_model("work", "Queue").objects.personal_for(self.owner, provision=True)
 
@@ -431,6 +490,7 @@ class NeedAccessDecisionTests(IntakeAccessCase):
         with self.assertRaises(StaleRevisionError):
             need.decide_access("intake.approve", expected_revision=before)
         account = need.decide_access("intake.approve", expected_revision=before + 1)
+        self.assertEqual(account.audience, "guest")
         self.assertEqual(need.revision, before + 2)
         self.assertEqual(need.access_verdict, ["intake.approve"])
         denied.refresh_from_db()

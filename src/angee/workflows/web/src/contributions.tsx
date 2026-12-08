@@ -25,7 +25,7 @@ export function DecisionRunOrigin() {
   if (!steps.length) return null;
   return <span>{t("origin.askedIn")} {steps.map((step, index) => <span key={step.id}>{index ? "; " : ""}
     <NavLink variant="inline" href={href("workflows.runs.record", { id: step.run.id })}>{step.run.version?.workflow?.display_name ?? step.run.display_name}</NavLink>
-    {" · "}{step.is_mapped ? t("timeline.mappedStep", { label: step.node_label, index: step.map_index + 1 }) : step.node_label}
+    {" · "}{step.label}
   </span>)}</span>;
 }
 

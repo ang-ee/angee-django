@@ -29,8 +29,12 @@ class WorkCampaignTests(TransactionTestCase):
         self.Stage = apps.get_model("work", "Stage")
         self.Relation = apps.get_model("projects", "TaskRelation")
         with system_context(reason="test.work.composed.setup"):
-            self.actor = get_user_model().objects.create_user(username="work-operator", password=None)
-            self.outsider = get_user_model().objects.create_user(username="work-outsider", password=None)
+            self.actor = get_user_model().objects.create_user(
+                username="work-operator", password=None, audience="member",
+            )
+            self.outsider = get_user_model().objects.create_user(
+                username="work-outsider", password=None, audience="member",
+            )
             grant(actor=self.actor, role="angee/role:admin")
             self.queue = self.Queue.objects.create(key="WORK", name="Work", slug="work", triage_enabled=True)
 
@@ -50,7 +54,7 @@ class WorkCampaignTests(TransactionTestCase):
 
     def test_task_tools_write_replay_complete_and_report_refusals_as_an_ordinary_user(self):
         with system_context(reason="test.work.mcp.caller"):
-            caller = get_user_model().objects.create_user(username="work-mcp-caller", password=None)
+            caller = get_user_model().objects.create_user(username="work-mcp-caller", password=None, audience="member")
         self.assertFalse(caller.is_staff)
         self.assertFalse(caller.is_superuser)
 
@@ -179,8 +183,8 @@ class WorkCampaignTests(TransactionTestCase):
 
     def test_task_permission_scopes_follow_queue_membership(self):
         task = self.task()
-        with system_context(reason="test.work.scope.roster"):
-            member = get_user_model().objects.create_user(username="work-member", password=None)
+        with system_context(reason="fixtures.load"):
+            member = get_user_model().objects.create_user(username="work-member", password=None, audience="member")
             person = apps.get_model("parties", "Person").objects.for_user(member)
             apps.get_model("spaces", "Membership").objects.create(
                 group=self.queue, party=person, role="member", is_confirmed=True,
@@ -251,18 +255,26 @@ class WorkCampaignTests(TransactionTestCase):
         for stage_input in stage_inputs:
             self.assertTrue({"description", "fold", "rotting_days"} <= set(stage_input.fields))
 
-    def test_project_reader_cannot_resolve_an_unreadable_team_relation(self):
+    def test_project_reader_sees_only_redacted_identity_for_an_unreadable_team(self):
         schema = GraphQLSchemas.from_discovery().build("public")
         with actor_context(self.actor):
             team = apps.get_model("spaces", "Group").objects.create(name="Private team", slug="private-team")
             project = apps.get_model("projects", "Project").objects.create(title="Shared project", team=team)
-            write_relationships([RelationshipTuple(to_object_ref(project), "reader", to_subject_ref(self.outsider))])
+            write_relationships([RelationshipTuple(to_object_ref(project), "viewer", to_subject_ref(self.outsider))])
         self.assertTrue(project.with_actor(self.outsider).has_access("read"))
         self.assertFalse(team.with_actor(self.outsider).has_access("read"))
         data = self.execute(
-            schema, f'query {{ projects_by_pk(id: "{project.sqid}") {{ id team {{ id }} }} }}', {}, self.outsider,
+            schema,
+            f'query {{ projects_by_pk(id: "{project.sqid}") {{'
+            ' id team { id name display_name redacted_fields } } }',
+            {}, self.outsider,
         )
-        self.assertEqual(data["projects_by_pk"], {"id": project.sqid, "team": None})
+        self.assertEqual(data["projects_by_pk"]["id"], project.sqid)
+        reference = data["projects_by_pk"]["team"]
+        self.assertEqual(reference["id"], team.sqid)
+        self.assertIsNone(reference["name"])
+        self.assertIn("name", reference["redacted_fields"])
+        self.assertEqual(reference["display_name"], f"spaces.Group {team.sqid}")
 
     def test_resource_loader_authors_all_stages_and_preserves_rule_flags_on_replay(self):
         addon = apps.get_app_config("work")

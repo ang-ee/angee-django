@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from typing import Any, cast
 
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.core.validators import RegexValidator
 from django.db import models, transaction
 from rebac import RebacMixin, app_settings, current_actor, is_anonymous_actor, to_subject_ref
@@ -21,7 +21,9 @@ from rebac.resources import model_resource_type
 
 from angee.base.managers import AngeeManager
 from angee.base.models.base import AngeeDataModel
+from angee.base.models.identity import instance_from_public_id
 from angee.base.models.ownership import OwnerMixin
+from angee.base.permissions import require_rebac_queryset
 from angee.base.querysets import AngeeQuerySet
 from angee.decisions.mixins import DecisionTargetMixin
 
@@ -38,7 +40,8 @@ class ProposalTarget(DecisionTargetMixin, OwnerMixin, AngeeDataModel):
     parent = models.ForeignKey("scopedemo.ProposalTarget", null=True, blank=True, on_delete=models.SET_NULL)
     locked_value = models.CharField(max_length=20, editable=False, default="fixed")
     confirmed = models.BooleanField(default=False)
-    decision_methods = ("confirm", "requires_input")
+    decision_methods = ("confirm", "requires_input", "adopt")
+    decision_guards = {"adopt": "check_adopt"}
 
     def confirm(self):
         self.confirmed = True
@@ -46,6 +49,17 @@ class ProposalTarget(DecisionTargetMixin, OwnerMixin, AngeeDataModel):
 
     def requires_input(self, value):
         """An invalid declaration used to prove ask-time signature validation."""
+
+    def adopt(self, parent):
+        """Move under the named target. It does not ask its guard, so a test sees who does."""
+        self.parent = instance_from_public_id(type(self), parent, queryset=type(self).system_queryset())
+        self.save(update_fields=["parent"])
+
+    def check_adopt(self, parent):
+        """Refuse a caller who may not write the target named as the new parent."""
+        writable = require_rebac_queryset(type(self), actor=current_actor()).with_action("write")
+        if instance_from_public_id(type(self), parent, queryset=writable) is None:
+            raise PermissionDenied("You may not put a target under that one.")
 
     class Meta:
         rebac_resource_type = "scopedemo/proposal_target"
@@ -161,6 +175,13 @@ class ScopedDoc(ScopeScopedMixin, AngeeDataModel):
         app_label = "scopedemo"
         db_table = "test_scopedemo_doc"
         rebac_resource_type = "scopedemo/doc"
+
+
+class ScopedDocChild(ScopedDoc):
+    """An MTI leaf whose write follows its stored parent."""
+
+    class Meta:
+        rebac_resource_type = "scopedemo/doc_child"
 
 
 class FactoryDocQuerySet(AngeeQuerySet["FactoryDoc"]):

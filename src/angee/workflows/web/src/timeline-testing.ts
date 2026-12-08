@@ -20,7 +20,7 @@ export function timelineFixture(state: TimelineState = "decision"): TimelineSele
     key, label, rank, plan, body_key: null, step_label: label, outcomes: [], item_counts: [], item_attempts: 0,
     step_run_id: plan === "certain" || plan === "optional" ? null : `wsr_${key}`,
     step_run: plan === "certain" || plan === "optional" ? null : {
-      id: `wsr_${key}`, status: plan === "done" ? "SUCCEEDED" : "WAITING", hold: plan === "done" ? null : "decision",
+      id: `wsr_${key}`, label, status: plan === "done" ? "SUCCEEDED" : "WAITING", hold: plan === "done" ? null : "decision",
       outcome: plan === "done" ? "done" : "", outcome_label: plan === "done" ? "Done" : "", failure_reason: null,
       wait_reason: "", notes: [], attempt: 1, page_index: 0, map_total: 0, map_settled: 0,
       created_at: at, updated_at: at, can_retry: false, requires_duplicate_acknowledgement: false,
@@ -33,7 +33,7 @@ export function timelineFixture(state: TimelineState = "decision"): TimelineSele
   review.decision = decision;
   review.records = [{ id: "wsrec_7", label: "Review notes", operation: "read", record_model: "notes.Note", record_id: "nte_7" }];
   const run: Run = {
-    id: "wfr_review", display_name: "Record review", status: "WAITING", hold: "decision", origin: "MANUAL", outcome_label: "", failure_reason: null,
+    id: "wfr_review", display_name: "Record review", status: "WAITING", hold: "decision", origin: "MANUAL", outcome_label: "", summary: "", failure_reason: null,
     version: { workflow: { display_name: "Record review" } },
     created_at: at, finished_at: null, stopped_at: null, output: {}, can_cancel: true, run_as: { display_name: "River" },
     subject_model: null, subject_id: null,

@@ -8,14 +8,14 @@ The tests name those boundaries explicitly instead of removing the run lock.
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import timedelta
-from threading import Barrier, Event, Lock, local
+from threading import Barrier, Event, local
 from time import monotonic, sleep
 
 import psycopg
 import pytest
 from django.apps import apps
 from django.core.exceptions import ValidationError
-from django.db import OperationalError, close_old_connections, connection, connections, transaction
+from django.db import OperationalError, connection, transaction
 from django.db.models import F
 from django.db.models.functions import Now
 from rebac import actor_context, system_context
@@ -23,16 +23,15 @@ from rebac import actor_context, system_context
 from angee.base.models.identity import public_id_of
 from angee.decisions.contracts import DecisionProposal, DecisionRequest
 from angee.iam.testing import create_user
-from angee.jobs.enqueue import celery_app
 from angee.knowledge.testing import vault_for
-from angee.workflows import tasks as workflow_tasks
 from angee.workflows.decision_steps import DecisionStep
 from angee.workflows.definition import Definition
 from angee.workflows.managers import StepAttemptQuerySet, StepRunQuerySet, WorkflowRunQuerySet
 from angee.workflows.runner import runner
 from angee.workflows.states import RunStatus, StepRunStatus
 from angee.workflows.steps import Retryable, RetryPolicy, StepMode
-from angee.workflows.testing.drivers import decide, deliver_decision_wakes, load_workflow, run_until
+from angee.workflows.testing.concurrency import fanout, in_connection, row
+from angee.workflows.testing.drivers import decide, load_workflow, replay_decision_wakes, run_until
 from angee.workflows.testing.steps import Echo, document
 
 Decision = apps.get_model("decisions", "Decision")
@@ -49,21 +48,6 @@ pytestmark = [
         reason="Real PostgreSQL row locks are required.",
     ),
 ]
-
-
-def in_connection(fn, *args):
-    """Run a worker on its own connection and close it even after a failed assertion."""
-    close_old_connections()
-    try:
-        return fn(*args)
-    finally:
-        connections.close_all()
-
-
-def row(run, key=None):
-    """Read one durable step without changing the ambient worker principal."""
-    query = StepRun.system_queryset().filter(run=run)
-    return query.get(node_key=key) if key else query.get()
 
 
 def test_same_request_key_concurrent_starts_return_one_run(execution):
@@ -153,7 +137,7 @@ def test_concurrent_answer_continuations_admit_only_one_replacement_question(exe
     step = row(run)
     first = Decision.system_queryset().get(pk=step.decision_id)
     decide(first, actor=actor, chosen=["approve"])
-    assert deliver_decision_wakes(sent, first.pk) == [1]
+    assert replay_decision_wakes(sent, first.pk) == [1]
     with ThreadPoolExecutor(max_workers=2) as pool:
         first_delivery = pool.submit(in_connection, runner.execute, step.pk)
         assert entered.wait(10)
@@ -170,109 +154,9 @@ def test_concurrent_answer_continuations_admit_only_one_replacement_question(exe
     assert row(run).status == StepRunStatus.WAITING
     assert run in first.requesting_records()
     decide(second, actor=actor, chosen=["approve"])
-    assert deliver_decision_wakes(sent, second.pk) == [1]
+    assert replay_decision_wakes(sent, second.pk) == [1]
     run_until(run)
     assert run.status == RunStatus.SUCCEEDED and run.output == {"prior": ["approve"]}
-
-
-def fanout(actor, key):
-    """Admit two ready branches converging on an explicitly bound join."""
-    workflow = load_workflow(
-        {
-            "nodes": {
-                "entry": {"step": "echo", "next": {"done": ["left", "right"]}},
-                "left": {"step": "echo", "next": {"done": "join"}},
-                "right": {"step": "echo", "next": {"done": "join"}},
-                "join": {"step": "echo", "join": "all", "input": {"from": "left"}},
-            },
-            "results": [{"from": "join"}],
-        },
-        key=key,
-        actor=actor,
-    )
-    run = WorkflowRun.objects.start(workflow, actor=actor, input={"value": 12})
-    assert runner.execute(row(run).pk)
-    return run
-
-
-def test_t2_serialized_branch_settlements_plan_one_join(execution, register_step):
-    """Deliver overlapping branches and consume only their actual commit messages."""
-    actor, sent = execution
-    run = fanout(actor, "join")
-    sent.clear()
-    entered, release = Event(), Event()
-
-    class BlockingBranch(Echo):
-        def run(self, ctx):
-            if ctx.step_run.node_key == "left":
-                entered.set()
-                assert release.wait(10)
-            return ctx.done(ctx.input)
-
-    register_step(BlockingBranch)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        first = pool.submit(in_connection, runner.execute, row(run, "left").pk)
-        assert entered.wait(10)
-        try:
-            second = pool.submit(in_connection, runner.execute, row(run, "right").pk)
-            assert second.result(timeout=5) is False
-            assert sent == []
-        finally:
-            release.set()
-        assert first.result(timeout=10)
-    # No table scan drives recovery: only messages sent by committed advances.
-    delivered = 0
-    handlers = {task.name: task for task in (workflow_tasks.execute, workflow_tasks.wake_run)}
-    while delivered < len(sent):
-        assert delivered < 20, "Unexpected redispatch loop."
-        name, envelope = sent[delivered]
-        handlers[name](**envelope["kwargs"])
-        delivered += 1
-    assert row(run, "join").pk in [envelope["kwargs"]["step_run_id"] for name, envelope in sent
-                                   if name == "workflows.execute"]
-    assert row(run, "join").status == StepRunStatus.SUCCEEDED
-    assert StepRun.system_queryset().filter(run=run, node_key="join").count() == 1
-    assert StepAttempt.system_queryset().filter(step_run__run=run, step_run__node_key="join").count() == 1
-    assert WorkflowRun.system_queryset().get(pk=run.pk).status == RunStatus.SUCCEEDED
-
-
-def test_t15_busy_branch_is_dispatched_on_holder_commit_without_tick(execution, register_step, monkeypatch):
-    """A busy sibling gets a fresh commit-time send from its successful lock holder."""
-    actor, _ = execution
-    run = fanout(actor, "prompt_branch")
-    left, right = row(run, "left"), row(run, "right")
-    entered, release = Event(), Event()
-    sends, mutex = [], Lock()
-
-    def send(name, **kwargs):
-        with mutex:
-            sends.append(kwargs["kwargs"]["step_run_id"])
-
-    class BlockingBranch(Echo):
-        def run(self, ctx):
-            if ctx.step_run.node_key == "left":
-                entered.set()
-                assert release.wait(10)
-            return ctx.done(ctx.input)
-
-    monkeypatch.setattr(celery_app, "send_task", send)
-    register_step(BlockingBranch)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        first = pool.submit(in_connection, runner.execute, left.pk)
-        assert entered.wait(10)
-        try:
-            dropped = pool.submit(in_connection, runner.execute, right.pk)
-            assert dropped.result(timeout=5) is False
-            assert sends == []
-        finally:
-            release.set()
-        assert first.result(timeout=10)
-        assert right.pk in sends, "Holder commit must restore the busy branch's delivery."
-        second = pool.submit(in_connection, runner.execute, right.pk)
-        assert second.result(timeout=5)
-    assert row(run, "right").status == StepRunStatus.SUCCEEDED
-    assert row(run, "right").dispatches == 0
-    assert row(run, "join").status == StepRunStatus.READY
 
 
 def test_t7_reentrant_fence_fault_rolls_back_database_body(execution, register_step):
@@ -287,7 +171,8 @@ def test_t7_reentrant_fence_fault_rolls_back_database_body(execution, register_s
         def run(self, ctx):
             Workflow.objects.filter(pk=workflow.pk).update(name="Uncommitted domain write")
             with system_context(reason="test.inject_stale_fence"):
-                StepRun.objects.filter(pk=ctx.step_run.pk).update(attempt=F("attempt") + 1)
+                with system_context(reason="fixtures.load"):
+                    StepRun.objects.filter(pk=ctx.step_run.pk).update(attempt=F("attempt") + 1)
             entered.set()
             assert release.wait(10)
             return ctx.done(ctx.input)
@@ -314,65 +199,10 @@ def test_t7_reentrant_fence_fault_rolls_back_database_body(execution, register_s
     assert not StepAttempt.system_queryset().filter(step_run__run=run).exists()
 
 
-@pytest.mark.parametrize("first_holder", ["worker", "tick"])
-def test_t16_redispatch_and_settlement_follow_both_lock_orders(execution, register_step, monkeypatch, first_holder):
-    """Both candidate orders skip a busy run and commit without a lock inversion."""
-    actor, sent = execution
-    workflow = load_workflow(document("entry"), key="tick_race", actor=actor)
-    run = WorkflowRun.objects.start(workflow, actor=actor)
-    step_run = row(run)
-    with system_context(reason="test.old_delivery"):
-        StepRun.objects.filter(pk=step_run.pk).update(dispatched_at=Now() - timedelta(seconds=61))
-    entered, release = Event(), Event()
-    role = local()
-    original_hold = WorkflowRunQuerySet.lock_run
-
-    @contextmanager
-    def lock_run(self, run_id, *, skip_locked=False, **kwargs):
-        with original_hold(self, run_id, skip_locked=skip_locked, **kwargs) as held:
-            if getattr(role, "tick", False) and held is not None:
-                entered.set()
-                assert release.wait(10)
-            yield held
-
-    def tick():
-        role.tick = True
-        return runner.redispatch()
-
-    class BlockingWorker(Echo):
-        def run(self, ctx):
-            if first_holder == "worker":
-                entered.set()
-                assert release.wait(10)
-            return ctx.done(ctx.input)
-
-    register_step(BlockingWorker)
-    monkeypatch.setattr(WorkflowRunQuerySet, "lock_run", lock_run)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        action = tick if first_holder == "tick" else lambda: runner.execute(step_run.pk)
-        first = pool.submit(in_connection, action)
-        assert entered.wait(10)
-        try:
-            if first_holder == "worker":
-                assert StepRun.system_queryset().filter(pk=step_run.pk, status="ready").exists()
-                assert pool.submit(in_connection, runner.redispatch).result(timeout=5) == 0
-            else:
-                assert pool.submit(in_connection, runner.execute, step_run.pk).result(timeout=5) is False
-        finally:
-            release.set()
-        assert first.result(timeout=10)
-    if first_holder == "tick":
-        assert sent[-1][1]["kwargs"]["step_run_id"] == step_run.pk
-        assert runner.execute(step_run.pk)
-    assert runner.redispatch() == 0
-    assert row(run).status == StepRunStatus.SUCCEEDED and row(run).dispatches == 0
-    assert WorkflowRun.system_queryset().get(pk=run.pk).status == RunStatus.SUCCEEDED
-
-
 def test_t13_plain_orm_query_is_scoped_to_actor(execution):
     """Plain ORM reads inside the body inherit the run principal and hide foreign rows."""
     admin, _ = execution
-    actor, outsider = create_user("reader"), create_user("other")
+    actor, outsider = create_user("reader", audience="member"), create_user("other", audience="member")
     own = vault_for(actor, name="Visible")
     hidden = vault_for(outsider, name="Hidden")
     workflow = load_workflow(document("entry", step="visible"), key="scope", actor=admin)
@@ -419,53 +249,6 @@ def test_statement_timeout_rolls_back_body_and_restores_connection(execution, re
     assert row(run).status == StepRunStatus.FAILED
     assert "statement timeout" in StepAttempt.system_queryset().get(step_run__run=run).error
     assert Workflow.system_queryset().get(pk=workflow.pk).name != "Must roll back"
-
-
-def test_t15_duplicate_delivery_holder_restores_busy_sibling(execution, monkeypatch):
-    """A duplicate that became stale before locking still restores a busy sibling."""
-    actor, sent = execution
-    run = fanout(actor, "duplicate_holder")
-    left, right = row(run, "left"), row(run, "right")
-    pending, allow_lock, locked, release = Event(), Event(), Event(), Event()
-    role = local()
-    original_hold = WorkflowRunQuerySet.lock_run
-
-    @contextmanager
-    def lock_run(self, run_id, *, skip_locked=False, **kwargs):
-        duplicate = getattr(role, "duplicate", False)
-        if duplicate:
-            pending.set()
-            assert allow_lock.wait(10)
-        with original_hold(self, run_id, skip_locked=skip_locked, **kwargs) as held:
-            if duplicate:
-                assert held is not None
-                locked.set()
-                assert release.wait(10)
-            yield held
-
-    def duplicate():
-        role.duplicate = True
-        return runner.execute(left.pk)
-
-    monkeypatch.setattr(WorkflowRunQuerySet, "lock_run", lock_run)
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        stale = pool.submit(in_connection, duplicate)
-        assert pending.wait(10)
-        assert runner.execute(left.pk)
-        sent.clear()
-        allow_lock.set()
-        assert locked.wait(10)
-        try:
-            assert pool.submit(in_connection, runner.execute, right.pk).result(timeout=5) is False
-            assert sent == []
-        finally:
-            release.set()
-        assert stale.result(timeout=10) is False
-    assert right.pk in [envelope["kwargs"]["step_run_id"] for _, envelope in sent]
-    assert runner.execute(right.pk)
-    assert row(run, "right").status == StepRunStatus.SUCCEEDED
-    assert row(run, "right").dispatches == 0
-    assert StepAttempt.system_queryset().filter(step_run=left).count() == 1
 
 
 def cancel_while_database_body_runs(workflow, run, actor, monkeypatch, register_step):
@@ -556,7 +339,7 @@ def test_t20b_cancel_racing_final_body_preserves_success(execution, register_ste
 def test_t21_non_admin_run_as_cannot_load_another_actors_record(execution, register_step):
     """The context loader denies a foreign row under the retained run_as principal."""
     admin, _ = execution
-    actor, other = create_user("run_as_reader"), create_user("foreign_owner")
+    actor, other = create_user("run_as_reader", audience="member"), create_user("foreign_owner", audience="member")
     own, hidden = vault_for(actor, name="Own"), vault_for(other, name="Foreign")
     workflow = load_workflow(document("entry"), key="explicit_scope", actor=admin)
     with actor_context(admin):
@@ -600,41 +383,6 @@ def test_t19_database_result_error_preserves_final_body(execution, register_step
     assert Workflow.system_queryset().get(pk=workflow.pk).name == "Retained final write"
 
 
-def test_commit_dispatch_skips_a_ready_row_locked_by_another_claim(execution):
-    """A commit-time send never waits for another holder's step-row transaction."""
-    actor, sent = execution
-    workflow = load_workflow(document("entry"), key="dispatch_locked_row", actor=actor)
-    run = WorkflowRun.objects.start(workflow, actor=actor)
-    step_run = row(run)
-    sent.clear()
-    locked, release = Event(), Event()
-
-    def claim_lock():
-        with transaction.atomic(), system_context(reason="test.concurrent_claim"):
-            StepRun.objects.filter(pk=step_run.pk).lock_if_supported().get()
-            locked.set()
-            assert release.wait(10)
-
-    def dispatch():
-        with WorkflowRun.objects.lock_run(run.pk):
-            pass
-
-    with ThreadPoolExecutor(max_workers=2) as pool:
-        claimant = pool.submit(in_connection, claim_lock)
-        assert locked.wait(5)
-        try:
-            sender = pool.submit(in_connection, dispatch)
-            sender.result(timeout=5)
-            assert sent == []
-            assert row(run).dispatched_at == step_run.dispatched_at
-        finally:
-            release.set()
-        claimant.result(timeout=5)
-    dispatch()
-    assert len(sent) == 1
-    assert row(run).dispatched_at > step_run.dispatched_at
-
-
 class WorkerDied(BaseException):
     """Simulate abrupt worker loss outside the runner's ordinary failure handler."""
 
@@ -642,7 +390,8 @@ class WorkerDied(BaseException):
 def expire_attempt(step_run):
     """Fault-inject elapsed database time on a genuinely claimed running row."""
     with system_context(reason="test expired IO deadline"):
-        StepRun.objects.filter(pk=step_run.pk).update(deadline_at=Now() - timedelta(seconds=1))
+        with system_context(reason="fixtures.load"):
+            StepRun.objects.filter(pk=step_run.pk).update(deadline_at=Now() - timedelta(seconds=1))
 
 
 @pytest.mark.parametrize("effect_idempotent", [None, False, True])
@@ -729,30 +478,6 @@ def test_t4_marked_transient_failure_requires_acknowledged_redelivery(execution,
         StepRun.objects.retry_step(step_run, actor=actor, accept_duplicate=True)
         assert pool.submit(in_connection, runner.execute, step_run.pk).result(timeout=10)
     assert StepAttempt.system_queryset().get(step_run=step_run, number=2).acknowledged_by_id == actor.pk
-    assert WorkflowRun.system_queryset().get(pk=run.pk).status == RunStatus.SUCCEEDED
-
-
-def test_t5_broker_failure_keeps_a_durable_ready_row(execution, monkeypatch, caplog):
-    """An enqueue failure commits admission and tick delivers its retained outbox row."""
-    actor, sent = execution
-    workflow = load_workflow(document("entry"), key="broker_recovery", actor=actor)
-
-    def unavailable(*args, **kwargs):
-        raise RuntimeError("Broker unavailable")
-
-    with monkeypatch.context() as patch:
-        patch.setattr(celery_app, "send_task", unavailable)
-        WorkflowRun.objects.start(workflow, actor=actor)
-    assert "Broker unavailable" in caplog.text
-    run = WorkflowRun.system_queryset().get(version__workflow=workflow)
-    step_run = row(run)
-    assert step_run.status == StepRunStatus.READY and step_run.attempt == 0
-    with system_context(reason="test missed broker delivery"):
-        StepRun.objects.filter(pk=step_run.pk).update(dispatched_at=Now() - timedelta(seconds=61))
-    with ThreadPoolExecutor(max_workers=1) as pool:
-        assert pool.submit(in_connection, runner.redispatch).result(timeout=10) == 1
-        assert sent[-1][1]["kwargs"]["step_run_id"] == step_run.pk
-        assert pool.submit(in_connection, runner.execute, step_run.pk).result(timeout=10)
     assert WorkflowRun.system_queryset().get(pk=run.pk).status == RunStatus.SUCCEEDED
 
 
@@ -844,7 +569,8 @@ def test_t8_reaper_and_begin_effect_share_the_step_fence(execution, register_ste
         try:
             if first_holder == "effect":
                 with system_context(reason="test imminent effect marker deadline"):
-                    StepRun.objects.filter(pk=step_run.pk).update(deadline_at=Now() + timedelta(seconds=2))
+                    with system_context(reason="fixtures.load"):
+                        StepRun.objects.filter(pk=step_run.pk).update(deadline_at=Now() + timedelta(seconds=2))
                 begin.set()
                 assert locked.wait(10)
                 limit = monotonic() + 5
@@ -958,7 +684,8 @@ def test_t16_io_reap_and_settlement_follow_both_run_lock_orders(execution, regis
         try:
             if first_holder == "settlement":
                 with system_context(reason="test imminent IO settlement deadline"):
-                    StepRun.objects.filter(pk=step_run.pk).update(deadline_at=Now() + timedelta(seconds=2))
+                    with system_context(reason="fixtures.load"):
+                        StepRun.objects.filter(pk=step_run.pk).update(deadline_at=Now() + timedelta(seconds=2))
                 return_body.set()
                 assert locked.wait(10)
                 limit = monotonic() + 5
@@ -1065,6 +792,6 @@ def test_io_settlement_stops_at_deadline_when_step_row_stays_locked(execution, r
         holder.result(timeout=5)
         assert pool.submit(in_connection, runner.reap).result(timeout=5) == 1
     assert bodies == [1]
-    assert row(run).output == {"error": "The attempt deadline expired."}
+    assert row(run).output == {"error": "The attempt deadline expired.", "transient": True}
     assert row(run).status == StepRunStatus.FAILED
     assert StepAttempt.system_queryset().get(step_run=step_run).result == "timed_out"

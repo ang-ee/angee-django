@@ -1,44 +1,25 @@
-// Authorization schema for the local-scope create-gate demo (test-only).
 // @rebac_package: scopedemo
 // @rebac_package_version: 0.1.0
-// @rebac_schema_revision: 9
+// @rebac_schema_revision: 11
+use typechecking
 
-definition scopedemo/proposal_target {
-    relation owner: auth/user // rebac:field=owner
-    relation admin: angee/role // rebac:const=admin
-    permission create = authenticated
-    permission read = owner + admin->member
-    permission write = owner + admin->member
-    permission delete = owner + admin->member
-    permission transfer = owner + admin->member
-    permission write__owner = transfer
-}
-
-definition scopedemo/scope {
-    relation parent:        scopedemo/scope // rebac:field=parent
-    relation direct_member: auth/user | auth/group#member
-    relation admin:         angee/role // rebac:const=admin
-
-    permission member = direct_member + parent->member
-
-    permission create = admin->member
-    permission read   = member + admin->member
-    permission write  = admin->member
-    permission delete = admin->member
-}
-
-// A locally scoped document whose `create` rides `scope->member` — the arm that
-// fail-closes unless the pre-save candidate gate is evaluated against the
-// scope the row defaults from the actor's sole membership. This is the framework
-// regression handle for that gate.
 definition scopedemo/doc {
+    relation admin: angee/role // rebac:const=admin
     relation scope: scopedemo/scope // rebac:field=scope
-    relation admin: angee/role      // rebac:const=admin
 
-    permission create = scope->member + admin->member
-    permission read   = scope->member + admin->member
-    permission write  = scope->member + admin->member
-    permission delete = scope->member + admin->member
+    permission comment = read
+    permission create = (scope->member + admin->member)
+    permission delete = (scope->member + admin->member)
+    permission manage = write
+    permission read = (scope->member + admin->member)
+    permission write = (scope->member + admin->member)
+}
+
+definition scopedemo/doc_child {
+    relation parent: scopedemo/doc // rebac:field=scopeddoc_ptr
+
+    permission read = parent->read
+    permission write = parent->write
 }
 
 definition scopedemo/factory_doc {
@@ -48,34 +29,59 @@ definition scopedemo/factory_doc {
     permission read = scope->member
 }
 
+definition scopedemo/native_attachment_target {
+}
+
 definition scopedemo/projection_doc {
     relation siblings: scopedemo/projection_doc // rebac:field=parent__children
 
-    permission create = authenticated - siblings->read
+    permission create = (authenticated - siblings->read)
     permission read = authenticated
 }
 
-definition scopedemo/shared_doc {
-    relation shared: scopedemo/shared_doc // rebac:const={"target_id":"shared","filters":{"is_shared":true}}
+definition scopedemo/proposal_target {
+    relation admin: angee/role // rebac:const=admin
+    relation owner: auth/user // rebac:field=owner
 
-    permission shared_reader = authenticated
-    permission create = shared->shared_reader
-    permission read = shared->shared_reader
+    permission comment = read
+    permission create = authenticated
+    permission delete = (owner + admin->member)
+    permission manage = (owner + admin->member)
+    permission read = (owner + admin->member)
+    permission write = (owner + admin->member)
+    permission write__owner = manage
 }
 
-// Only a platform admin creates; anyone signed in reads, so a refused member
-// could otherwise meet a stored row in the insert's uniqueness check. Anyone
-// signed in writes a stored row, but only an admin writes its code, so a partial
-// save decides differently from a full one.
+definition scopedemo/scope {
+    relation admin: angee/role // rebac:const=admin
+    relation direct_member: auth/group#member | auth/user
+    relation parent: scopedemo/scope // rebac:field=parent
+
+    permission comment = read
+    permission create = admin->member
+    permission delete = admin->member
+    permission manage = write
+    permission member = (direct_member + parent->member)
+    permission read = (member + admin->member)
+    permission write = admin->member
+}
+
+definition scopedemo/shared_doc {
+    relation shared: scopedemo/shared_doc // rebac:const={"filters":{"is_shared":true},"target_id":"shared"}
+
+    permission create = shared->shared_reader
+    permission read = shared->shared_reader
+    permission shared_reader = authenticated
+}
+
 definition scopedemo/validated_doc {
     relation admin: angee/role // rebac:const=admin
 
-    permission create      = admin->member
-    permission read        = authenticated
-    permission write       = authenticated
+    permission comment = read
+    permission create = admin->member
+    permission delete = admin->member
+    permission manage = write
+    permission read = authenticated
+    permission write = authenticated
     permission write__code = admin->member
-    permission delete      = admin->member
 }
-
-// An identity-only target for the native file-attachment lock fixture.
-definition scopedemo/native_attachment_target {}

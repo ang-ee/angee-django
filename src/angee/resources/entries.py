@@ -444,9 +444,10 @@ class ResourceEntry:
     def read_grant_rows(self) -> tuple[GrantRow, ...]:
         """Return parsed grant rows for a ``kind = "grants"`` entry.
 
-        A grant file is a flat list of ``{resource, relation, subject}`` rows; it
-        declares no model (the loader materializes tuples, not model rows), so a
-        model in the entry or file metadata is a declaration error.
+        A grant file contains ``{resource, relation, subject}`` rows and an optional
+        ``subject_field`` naming a forward relation on the subject xref. It
+        declares no model (the loader materializes tuples, not model rows), so
+        a model in the entry or file metadata is a declaration error.
         """
 
         records, file_model = self._read_records()
@@ -632,6 +633,23 @@ class EntryGraph:
                 indegree[key] += 1
         return self._topological_order(by_key, position, outgoing, indegree)
 
+    def closed(self) -> tuple[ResourceEntry, ...]:
+        """Return the entries whose dependencies, and theirs in turn, are all selected, in their selected order.
+
+        A selection cut out of a larger set leaves out, with this, an entry that
+        leans on something outside the cut; :meth:`ordered` refuses such an entry.
+        """
+
+        by_key, _position, addon_names = self._index_entries()
+        kept = dict(by_key)
+        while leaning := [
+            key for key, entry in kept.items()
+            if any(self._dependency_key(entry, dependency, addon_names) not in kept for dependency in entry.depends_on)
+        ]:
+            for key in leaning:
+                del kept[key]
+        return tuple(kept.values())
+
     def _index_entries(
         self,
     ) -> tuple[dict[EntryKey, ResourceEntry], dict[EntryKey, int], dict[str, str]]:
@@ -709,6 +727,9 @@ class GrantRow:
     index: int
     """1-based position of this row within its source file, for diagnostics."""
 
+    subject_field: str = ""
+    """Optional forward ForeignKey/OneToOneField on the subject xref, such as a service user's ``user`` field."""
+
     @classmethod
     def from_record(
         cls,
@@ -719,11 +740,11 @@ class GrantRow:
     ) -> GrantRow:
         """Return one validated grant row from parsed file data."""
 
-        unknown = sorted(set(record) - set(GRANT_ROW_KEYS))
+        unknown = sorted(set(record) - {*GRANT_ROW_KEYS, "subject_field"})
         if unknown:
             raise ResourceLoadError(
                 f"{entry.display} grant {index}: unknown field(s) {', '.join(unknown)}; "
-                f"expected {', '.join(GRANT_ROW_KEYS)}"
+                f"expected {', '.join(GRANT_ROW_KEYS)} (and optional subject_field)"
             )
         values: dict[str, str] = {}
         for key in GRANT_ROW_KEYS:
@@ -731,7 +752,10 @@ class GrantRow:
             if not isinstance(value, str) or not value.strip():
                 raise ResourceLoadError(f"{entry.display} grant {index}: missing {key}")
             values[key] = value.strip()
-        return cls(entry=entry, index=index, **values)
+        subject_field = record.get("subject_field", "")
+        if not isinstance(subject_field, str) or ("subject_field" in record and not subject_field.strip()):
+            raise ResourceLoadError(f"{entry.display} grant {index}: subject_field must name a forward relation")
+        return cls(entry=entry, index=index, subject_field=subject_field.strip(), **values)
 
 
 @dataclass(slots=True)

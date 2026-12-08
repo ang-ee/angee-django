@@ -4,14 +4,15 @@ from __future__ import annotations
 
 import copy
 from collections import defaultdict
-from collections.abc import Iterable, Mapping
-from contextlib import ExitStack
+from collections.abc import Iterable, Iterator, Mapping
+from contextlib import ExitStack, contextmanager
 from typing import TYPE_CHECKING, Any, Self, overload
 
-from django.apps import apps
+from django.apps import AppConfig, apps
 from django.conf import settings
+from django.core import checks
 from django.core.exceptions import ImproperlyConfigured, ValidationError
-from django.db import IntegrityError, models, transaction
+from django.db import DatabaseError, IntegrityError, connections, models, transaction
 from django_compose.components import installed_components
 from import_export.exceptions import ImportError as ResourceImportError
 from rebac import system_context
@@ -40,10 +41,12 @@ from angee.resources.entries import (
     resource_manifest_for,
     retired_models_for,
 )
-from angee.resources.exceptions import ResourceLoadError
+from angee.resources.exceptions import DatabaseRequired, ResourceLoadError
 from angee.resources.grants import materialize_grant_groups
 from angee.resources.kinds import ResourceEntryKind, ResourceKindDeclarations
 from angee.resources.loader import (
+    AngeeResource,
+    DeclarationReading,
     DryRunRollback,
     build_resource,
     load_scope,
@@ -54,6 +57,34 @@ from angee.resources.widgets import is_xref, resolve_xref, split_xref
 
 if TYPE_CHECKING:
     from angee.resources.models import Resource
+
+
+def check_resource_declarations(
+    app_configs: Iterable[AppConfig] | None = None, **kwargs: Any,
+) -> list[checks.CheckMessage]:
+    """Check the installed addons' declared rows before any load, without the database (tag ``resources``)."""
+
+    del kwargs
+    configs = tuple(app_configs) if app_configs is not None else tuple(apps.get_app_configs())
+    return apps.get_model("resources", "Resource").objects.check_declarations(configs)
+
+
+@contextmanager
+def without_database() -> Iterator[None]:
+    """Refuse every query on every connection with :class:`DatabaseRequired`.
+
+    The ``resources`` declaration check runs its hooks inside it, since it runs
+    before the database is ready, or with none at all.
+    """
+
+    def refuse(execute: Any, sql: Any, params: Any, many: bool, context: Any) -> Any:
+        del execute, params, many, context
+        raise DatabaseRequired(str(sql).split(None, 1)[0] if sql else "a query")
+
+    with ExitStack() as stack:
+        for connection in connections.all():
+            stack.enter_context(connection.execute_wrapper(refuse))
+        yield
 
 
 class ResourceQuerySet[LedgerT: Resource](AngeeQuerySet[LedgerT]):
@@ -147,24 +178,28 @@ class ResourceManager[LedgerT: Resource](_ResourceManagerBase[LedgerT]):
     @overload
     def resolve[TargetT: models.Model](
         self, handle: str, *, model: type[TargetT], addon_aliases: Mapping[str, str] | None = None,
+        queryset: models.QuerySet[TargetT] | None = None,
     ) -> TargetT: ...
 
     @overload
     def resolve(
         self, handle: str, *, model: None = None, addon_aliases: Mapping[str, str] | None = None,
+        queryset: models.QuerySet[Any] | None = None,
     ) -> models.Model: ...
 
     def resolve(
         self, handle: str, *, model: type[models.Model] | None = None, addon_aliases: Mapping[str, str] | None = None,
+        queryset: models.QuerySet[Any] | None = None,
     ) -> models.Model:
         """Resolve a ledger handle under the current actor, optionally checking its type.
 
         ``addon_aliases`` scopes the handle's addon to one load's selection, as
         that load's relation columns are; without it every installed addon is in scope.
+        ``queryset`` retains the caller's target filters and permission action.
         """
 
         aliases = addon_aliases if addon_aliases is not None else self._addon_aliases(apps.get_app_configs())
-        return resolve_xref(handle, self.model, aliases, model=model)
+        return resolve_xref(handle, self.model, aliases, model=model, queryset=queryset)
 
     def resolve_config_references(
         self, value: Any, *, schema: dict[str, Any], addon_aliases: Mapping[str, str] | None = None,
@@ -312,6 +347,43 @@ class ResourceManager[LedgerT: Resource](_ResourceManagerBase[LedgerT]):
                 + sum(len(rows) for rows in kind_declarations.values())
             ),
         )
+
+    def check_declarations(self, addons: Iterable[Any]) -> list[checks.CheckMessage]:
+        """Check every declared row of ``addons`` as its resource class would load it, without the database.
+
+        The reading is a load's over every tier: entries in dependency order, row
+        groups and owner-defined declarations. A declaration that cannot be read is
+        an error; each resource class then checks all its groups at once
+        (:meth:`~angee.resources.loader.AngeeResource.check_declarations`). No
+        query runs: one that is attempted becomes a warning that the load checks it.
+        """
+
+        selected = tuple(addons)
+        try:
+            _entries, row_groups, _grants, kind_declarations = self._groups_for(
+                selected, tiers=self.model.Tier.values,
+            )
+        except (ImproperlyConfigured, ResourceLoadError, ValueError, OSError) as error:
+            return [checks.Error(f"Resource declarations could not be read: {error}", id="resources.E002")]
+        reading = DeclarationReading(row_groups, kind_declarations, self._addon_aliases(selected))
+        by_class: defaultdict[type[AngeeResource], list[ResourceGroup]] = defaultdict(list)
+        for group in row_groups:
+            try:
+                model = group.model
+            except (LookupError, ImproperlyConfigured):
+                continue  # The load reports a model it cannot resolve, with its row.
+            if issubclass(model, ResourceLoadMixin) and model.resource_class is not None:
+                by_class[model.resource_class].append(group)
+        messages: list[checks.CheckMessage] = []
+        for resource_class in sorted(by_class, key=lambda cls: (cls.__module__, cls.__qualname__)):
+            try:
+                with without_database():
+                    messages.extend(resource_class.check_declarations(tuple(by_class[resource_class]), reading))
+            except DatabaseRequired as error:
+                messages.append(error.warning(f"The {resource_class.__qualname__} declarations"))
+            except DatabaseError as error:
+                messages.append(DatabaseRequired(str(error)).warning(f"The {resource_class.__qualname__} declarations"))
+        return messages
 
     def load_addons(
         self,

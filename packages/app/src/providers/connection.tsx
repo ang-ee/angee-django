@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useSyncExternalStore, type ReactNode } from "react";
 import { useQuery, type QueryClient } from "@tanstack/react-query";
 import type { NotificationProvider } from "@refinedev/core";
-import { Dialog } from "@angee/ui";
+import { Button, Dialog, Spinner } from "@angee/ui";
 import { LazyBoundary } from "@angee/ui/fragments/LazyBoundary";
 import { useUiT } from "@angee/ui/i18n";
 import { ContainerOutlet, containerHasContent } from "@angee/ui/lib/container-outlet";
@@ -115,7 +115,15 @@ export function ConnectionBoundary({ connection, queryClient, probe, onRestored,
     if (unavailable) onLost();
   }, [unavailable, onLost]);
 
-  return <>{children}<ConnectionLostDialog open={unavailable} /></>;
+  async function retry(): Promise<void> {
+    // Cancel the native retry delay (or an unresponsive probe) before checking
+    // again. Concurrent clicks join that one query, never a second retry loop.
+    const filter = { queryKey: SERVER_CONNECTION_QUERY_KEY, exact: true };
+    await queryClient.cancelQueries(filter);
+    void queryClient.refetchQueries(filter, { cancelRefetch: false });
+  }
+
+  return <>{children}<ConnectionLostDialog open={unavailable} onRetry={() => { void retry(); }} /></>;
 }
 
 /**
@@ -160,7 +168,7 @@ export function useConnectionNotifications(
  * @kind fragment
  * @owner ConnectionBoundary
  */
-export function ConnectionLostDialog({ open }: { open: boolean }): ReactNode {
+export function ConnectionLostDialog({ open, onRetry }: { open: boolean; onRetry: () => void }): ReactNode {
   const t = useUiT();
   const artwork = useContainer("connection.lost#artwork");
   const help = useContainer("connection.lost#help");
@@ -189,10 +197,10 @@ export function ConnectionLostDialog({ open }: { open: boolean }): ReactNode {
             </div>
             <Dialog.Title className="max-w-2xl text-3xl font-medium tracking-tight sm:text-5xl">{t("connection.title")}</Dialog.Title>
             <Dialog.Description className="mt-5 max-w-md text-base leading-relaxed text-fg-muted">{t("connection.description")}</Dialog.Description>
-            <div role="status" className="mt-8 inline-flex items-center gap-3 rounded-full border border-border-subtle bg-sheet px-5 py-3 text-sm text-fg">
-              <span aria-hidden="true" className="size-2 rounded-full bg-accent motion-safe:animate-pulse" />
+            <Button variant="secondary" size="lg" onClick={onRetry} className="mt-8 gap-3 rounded-full">
+              <Spinner size="md" tone="brand" />
               {t("connection.retrying")}
-            </div>
+            </Button>
             <p className="mt-5 max-w-sm text-xs leading-relaxed text-fg-muted">{t("connection.resume")}</p>
             {containerHasContent(help)
               ? <div className="mt-6 max-w-md text-sm text-fg-muted"><LazyBoundary pending={null}><ContainerOutlet entries={help} /></LazyBoundary></div>

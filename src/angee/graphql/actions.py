@@ -16,6 +16,7 @@ import strawberry
 from django.core.exceptions import NON_FIELD_ERRORS, ImproperlyConfigured, ObjectDoesNotExist, ValidationError
 from django.db import models, transaction
 from rebac import PermissionDenied, RebacMixin, system_context
+from rebac.managers import RebacQuerySet
 from strawberry.scalars import JSON
 from strawberry.utils.str_converters import to_camel_case
 from strawberry_django.auth.utils import get_current_user
@@ -301,6 +302,7 @@ def authorized_permission_target(
     id: PublicID,
     permission: str,
     *,
+    queryset: RebacQuerySet[_ActionTarget] | None = None,
     shape: Callable[[models.QuerySet[_ActionTarget]], models.QuerySet[_ActionTarget]] | None = None,
 ) -> _ActionTarget:
     """Resolve a target through the exact requested permission scope.
@@ -311,7 +313,8 @@ def authorized_permission_target(
     """
 
     user = session_user(info)
-    scoped: models.QuerySet[_ActionTarget] = require_rebac_queryset(model, actor=user).with_action(permission)
+    rows = require_rebac_queryset(model, actor=user) if queryset is None else queryset.with_actor(user)
+    scoped: models.QuerySet[_ActionTarget] = rows.with_action(permission)
     if shape is not None:
         scoped = shape(scoped)
     instance = instance_for_id(model, id, queryset=scoped)

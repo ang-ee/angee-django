@@ -147,9 +147,6 @@ def test_live_references_include_owned_part_callers_and_ignore_nonblocking_histo
         )
         assert has_live_references(party)
         edge.delete()
-        write_relationships([RelationshipTuple(to_object_ref(address), "editor", to_subject_ref(owner))])
-        assert has_live_references(party)
-        assert not has_live_references(party, exclude_relations=("editor",))
 
 
 def test_live_reference_relation_exclusion_keeps_other_mti_shares():

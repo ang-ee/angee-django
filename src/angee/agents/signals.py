@@ -8,7 +8,7 @@ from django.core.exceptions import ValidationError
 from django.db.models.signals import post_delete, pre_delete
 
 from angee.agents.models import ACTIVE_TURN_DELETE_MESSAGE, Agent, AgentSession, AgentTurn
-from angee.base.signals import connect_for_models
+from angee.base.signals import connect_for_models, publish_change, record_access_granted, record_access_revoked
 
 
 def connect() -> None:
@@ -30,6 +30,17 @@ def connect() -> None:
         post_delete, deactivate_agent_service_user, applies=lambda model: issubclass(model, Agent),
         dispatch_uid="angee.agents.agent.service_user.deactivate",
     )
+    for signal, action in ((record_access_granted, "grant"), (record_access_revoked, "revoke")):
+        connect_for_models(
+            signal, publish_session_access, applies=lambda model: issubclass(model, AgentSession),
+            dispatch_uid=f"angee.agents.session.access.{action}",
+        )
+
+
+def publish_session_access(sender: Any, instance: AgentSession, **kwargs: Any) -> None:
+    """Queue an empty session change on commit when a direct grant changes."""
+
+    publish_change(instance, action="update", update_fields=())
 
 
 def refuse_agent_delete(sender: Any, instance: Agent, *, origin: Any, **kwargs: Any) -> None:

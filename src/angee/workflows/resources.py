@@ -2,17 +2,31 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+import json
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass
 from typing import Any
 
 from django.apps import apps
+from django.core import checks
+from django.core.exceptions import ImproperlyConfigured, ValidationError
+from django.db.models.fields import NOT_PROVIDED
 from import_export import fields, widgets
 from pydantic import ValidationError as PydanticValidationError
 
-from angee.resources.exceptions import ResourceLoadError
+from angee.base.fields.text import ModelLabelField
+from angee.resources.entries import ResourceGroup
+from angee.resources.exceptions import DatabaseRequired, ResourceLoadError
 from angee.resources.kinds import ResourceEntryKind
-from angee.resources.loader import AngeeResource
-from angee.workflows.definition import SourcedWorkflowExtension, WorkflowExtension
+from angee.resources.loader import AngeeResource, DeclarationReading
+from angee.resources.widgets import is_xref
+from angee.workflows.definition import (
+    Definition,
+    Issue,
+    SourcedWorkflowExtension,
+    WorkflowExtension,
+    resolve_await_contracts,
+)
 
 WORKFLOW_EXTENSION_KIND = "workflows.workflowextension"
 """Install resource kind for additive workflow graph fragments."""
@@ -100,6 +114,63 @@ class WorkflowDefinitionResource(AngeeResource):
             if isinstance(item, SourcedWorkflowExtension) and item.extension.extends == key
         )
 
+    @classmethod
+    def check_declarations(
+        cls, groups: Sequence[ResourceGroup], reading: DeclarationReading,
+    ) -> list[checks.CheckMessage]:
+        """Check each declared workflow as its install would publish it, without the database.
+
+        An install composes the workflow's extensions from the same load, fills each
+        await from the expected workflow's published contract and runs
+        ``Definition.check`` with its subject model; here the contract comes from the
+        expected workflow's own declaration in the reading. A workflow awaiting one
+        the reading does not declare, or naming a configuration row it does not
+        declare, is left to the load with a warning. Operator-kept configuration is
+        not read: an install falls back to the declaration as written, which is
+        what this checks. A row declared unpublished is checked only as far as its
+        install goes, composing its extensions.
+        """
+
+        extensions = tuple(
+            item for item in reading.kind_declarations.get(WORKFLOW_EXTENSION_KIND, ())
+            if isinstance(item, SourcedWorkflowExtension)
+        )
+        messages: list[checks.CheckMessage] = []
+        declared: list[_Declared] = []
+        composed: dict[str, Any] = {}
+        for group in groups:
+            for xref, row in zip(group.dataset["_xref"], group.dataset.dict, strict=True):
+                key = _given(row, "key")
+                where = f"Workflow {key!r} ({group.entry.display}, row {xref!r})"
+                draft = _given(row, "draft")
+                try:
+                    document = Definition.model_validate(
+                        json.loads(draft) if isinstance(draft, str) else draft,
+                    ).with_extensions(
+                        [item for item in extensions if item.extension.extends == key],
+                    ).model_dump(mode="json", by_alias=True)
+                except PydanticValidationError as error:
+                    messages.extend(_refusals(where, group, Definition.parse_issues(error)))
+                    continue
+                except (ValueError, ImproperlyConfigured, ValidationError) as error:
+                    messages.append(checks.Error(f"{where}: {error}", obj=group.model, id="workflows.E003"))
+                    continue
+                if isinstance(key, str):
+                    composed[key] = document
+                publish = _given(row, "publish")
+                if publish is None or widgets.BooleanWidget().clean(publish):
+                    declared.append(_Declared(group, where, document, _given(row, "subject_model") or ""))
+
+        def contract(expects: str) -> dict[str, dict[str, Any]] | None:
+            return Definition.model_validate(composed[expects]).output_schemas if expects in composed else None
+
+        for item in declared:
+            try:
+                messages.extend(item.refusals(reading, composed, contract))
+            except DatabaseRequired as error:
+                messages.append(error.warning(item.where))
+        return messages
+
     def _row_content_hash(self, row: Mapping[str, Any]) -> str:
         """Include matching contribution declarations in the base row ledger hash."""
 
@@ -155,3 +226,89 @@ class TriggerResource(AngeeResource):
         else:
             instance.enabled, instance.disabled_reason = False, ""
         super().before_save_instance(instance, row, **kwargs)
+
+
+@dataclass(frozen=True)
+class _Declared:
+    """One declared, published workflow row, composed with its extensions."""
+
+    group: ResourceGroup
+    where: str
+    document: Any
+    subject_model: str
+
+    def refusals(
+        self, reading: DeclarationReading, composed: Mapping[str, Any],
+        contract: Callable[[str], dict[str, dict[str, Any]] | None],
+    ) -> list[checks.CheckMessage]:
+        """Refuse the row as its publication would, or leave what needs the database to the load."""
+
+        definition = Definition.model_validate(self.document)
+        unknown = sorted({
+            expects for _, node, _ in definition.declarations()
+            if node.step == "await_run" and isinstance(expects := node.config.get("expects"), str)
+            and expects and expects not in composed
+        })
+        if unknown:
+            return [checks.Warning(
+                f"{self.where} awaits {', '.join(map(repr, unknown))}, which these addons do not declare; "
+                "the load checks it against the published workflow.",
+                obj=self.group.model, id="workflows.W001",
+            )]
+        undeclared = sorted({
+            item for _, _, relation, item in definition.config_references()
+            if isinstance(item, str) and is_xref(item) and not _declares(reading, item, relation)
+        })
+        if undeclared:
+            return [checks.Warning(
+                f"{self.where} names {', '.join(map(repr, undeclared))}, which these addons do not declare; "
+                "the load resolves it.",
+                obj=self.group.model, id="workflows.W002",
+            )]
+        issues = resolve_await_contracts(list(definition.declarations()), contract)
+        try:
+            subject_model = ModelLabelField.normalize(self.subject_model) if self.subject_model else ""
+        except ValidationError:
+            return [checks.Error(
+                f"{self.where}: Unknown subject model {self.subject_model!r}.",
+                obj=self.group.model, id="workflows.E003",
+            )]
+        _checked, checked_issues = Definition.check(
+            definition.model_dump(mode="json", by_alias=True), subject_model=subject_model,
+        )
+        return _refusals(self.where, self.group, [*checked_issues, *issues])
+
+
+def _given(row: Mapping[str, Any], name: str) -> Any:
+    """A row's value for ``name``, or ``None`` when its file leaves the column out."""
+
+    value = row.get(name)
+    return None if value is NOT_PROVIDED else value
+
+
+def _declares(reading: DeclarationReading, handle: str, relation: Mapping[str, Any]) -> bool:
+    """Whether the reading declares the row a configuration relation names."""
+
+    try:
+        model = ModelLabelField.get_model(relation["resource"])
+    except (LookupError, ValueError, ValidationError, ImproperlyConfigured):
+        return False
+    return reading.declares(handle, model)
+
+
+def _refusals(where: str, group: ResourceGroup, issues: Sequence[Issue]) -> list[checks.CheckMessage]:
+    """One error per issue, in the loader's words and at its place."""
+
+    refusals: list[checks.CheckMessage] = []
+    for issue in issues:
+        place = ".".join(str(part) for part in issue.path)
+        node = f"node {issue.node!r} " if issue.node else ""
+        hint = (
+            f"Register the step key in ANGEE_WORKFLOW_STEP_CLASSES from the autoconfig of "
+            f"{group.entry.addon.name}, which declares this workflow, or of an addon it requires."
+            if issue.code == "unknown_step" else None
+        )
+        refusals.append(checks.Error(
+            f"{where}: {node}{place}: {issue.message}", hint=hint, obj=group.model, id="workflows.E003",
+        ))
+    return refusals

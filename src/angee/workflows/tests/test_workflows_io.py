@@ -5,7 +5,6 @@ from contextlib import contextmanager
 from datetime import timedelta
 
 import pytest
-from celery.exceptions import SoftTimeLimitExceeded
 from django.apps import apps
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import DataError, OperationalError, connection, transaction
@@ -19,7 +18,8 @@ from angee.knowledge.testing import vault_for
 from angee.workflows import models as models_module
 from angee.workflows.managers import StepRunQuerySet
 from angee.workflows.runner import runner
-from angee.workflows.states import RunStatus, StepRunStatus
+from angee.workflows.scheduling import ExecutionLimits
+from angee.workflows.states import RunStatus, StepRunStatus, WaitingKind
 from angee.workflows.steps import Retryable, RetryPolicy, StepMode, Superseded
 from angee.workflows.testing.drivers import load_workflow, observe, register_steps, run_until
 from angee.workflows.testing.steps import Echo, document
@@ -102,7 +102,7 @@ def test_io_claim_publication_failure_does_not_become_a_step_failure(execution, 
 def test_io_body_is_outside_transactions_and_scoped_to_its_actor(execution, register_step):
     """The committed claim supplies a non-admin principal to ordinary ORM reads."""
     admin, _ = execution
-    actor, outsider = create_user("io_reader"), create_user("io_outsider")
+    actor, outsider = create_user("io_reader", audience="member"), create_user("io_outsider", audience="member")
     own, hidden = vault_for(actor), vault_for(outsider)
 
     class ScopedIO(Echo):
@@ -119,7 +119,7 @@ def test_io_body_is_outside_transactions_and_scoped_to_its_actor(execution, regi
 
     register_step(ScopedIO)
     workflow = load_workflow(document("entry"), key="scoped_io", actor=admin)
-    workflow.grant_record_access("starter", actor)
+    workflow.grant_record_access("commenter", actor)
     run = WorkflowRun.objects.start(workflow, actor=actor)
     assert runner.execute(step_row(run).pk)
     assert WorkflowRun.system_queryset().get(pk=run.pk).output == {"value": 1}
@@ -145,6 +145,43 @@ def test_a_step_body_reads_inside_one_evaluator_scope(execution, register_step, 
     with evaluator_scope() as held:
         assert runner.execute(step_row(WorkflowRun.objects.start(workflow, actor=actor)).pk)
     assert seen[1] is held
+
+
+@pytest.mark.skipif(connection.vendor != "postgresql", reason="PostgreSQL owns per-statement and lock timeouts")
+def test_a_database_body_waits_for_a_row_lock_only_as_long_as_its_step_says(execution, register_step):
+    """Read the actual session settings in DATABASE bodies and after settlement."""
+    actor, _ = execution
+    observed = []
+
+    def timeouts():
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT current_setting('statement_timeout'), current_setting('lock_timeout')")
+            return cursor.fetchone()
+
+    baseline = timeouts()
+    statement_seconds = 11 if baseline[0] != "11s" else 12
+    lock_seconds = 5 if baseline[1] != "5s" else 6
+
+    class Observed(Echo):
+        timeout = timedelta(seconds=statement_seconds)
+
+        def run(self, ctx):
+            observed.append(timeouts())
+            return ctx.done(ctx.input)
+
+    class Brisk(Observed):
+        lock_timeout = timedelta(seconds=lock_seconds)
+
+    for name, step in (("declared", Brisk), ("undeclared", Observed)):
+        register_step(step)
+        workflow = load_workflow(document("entry"), key=f"lock_timeout_{name}", actor=actor)
+        run = WorkflowRun.objects.start(workflow, actor=actor)
+        assert runner.execute(step_row(run).pk)
+        assert step_row(run).status == StepRunStatus.SUCCEEDED
+        assert timeouts() == baseline
+
+    statement_limit = f"{statement_seconds}s"
+    assert observed == [(statement_limit, f"{lock_seconds}s"), (statement_limit, baseline[1])]
 
 
 def test_io_refuses_an_enclosing_transaction(execution, register_step):
@@ -179,7 +216,8 @@ def test_heartbeat_extends_deadline_and_effect_marker_is_written_once(execution,
         def run(self, ctx):
             old_deadline = ctx.step_run.deadline_at
             with system_context(reason="test shorten live IO deadline"):
-                StepRun.objects.filter(pk=ctx.step_run.pk).update(deadline_at=Now() + timedelta(seconds=1))
+                with system_context(reason="fixtures.load"):
+                    StepRun.objects.filter(pk=ctx.step_run.pk).update(deadline_at=Now() + timedelta(seconds=1))
             ctx.heartbeat()
             assert ctx.step_run.deadline_at >= old_deadline
             ctx.begin_effect()
@@ -356,7 +394,7 @@ def test_operator_retry_records_duplicate_acceptance_on_only_the_new_attempt(exe
     step_run = step_row(run)
     with pytest.raises(WorkerLost):
         runner.execute(step_run.pk)
-    with system_context(reason="test expired unsafe IO attempt"):
+    with system_context(reason="fixtures.load"):
         StepRun.objects.filter(pk=step_run.pk).update(deadline_at=Now() - timedelta(seconds=1))
     assert runner.reap() == 1
     waiting = step_row(run)
@@ -364,7 +402,9 @@ def test_operator_retry_records_duplicate_acceptance_on_only_the_new_attempt(exe
     with pytest.raises(ValidationError, match="duplicate"):
         StepRun.objects.retry_step(waiting, actor=actor)
     with pytest.raises(PermissionDenied):
-        StepRun.objects.retry_step(waiting, actor=create_user("retry_outsider"), accept_duplicate=True)
+        StepRun.objects.retry_step(
+            waiting, actor=create_user("retry_outsider", audience="member"), accept_duplicate=True
+        )
     with system_context(reason="test duplicate acknowledgement needs attribution"):
         with pytest.raises(PermissionDenied, match="requires an actor"):
             StepRun.objects.retry_step(waiting, accept_duplicate=True)
@@ -419,19 +459,20 @@ def test_operator_cannot_retry_a_routed_failure(execution, register_step):
         StepRun.objects.retry_step(failed, actor=actor)
 
 
-def test_operator_wait_can_retry_even_when_the_node_declares_an_error_edge(execution, settings):
+def test_legacy_delivery_incident_can_retry_even_with_an_error_edge(execution):
     """Infrastructure waits never took the error edge and remain retryable in place."""
     actor, _ = execution
-    settings.ANGEE_WORKFLOW_MAX_DISPATCHES = 1
     workflow = load_workflow({"nodes": {
         "entry": {"step": "echo", "next": {"error": "recover"}},
         "recover": {"step": "echo", "input": {"value": {"value": 1}}},
     }}, key="unrouted_operator_wait", actor=actor)
     run = WorkflowRun.objects.start(workflow, actor=actor)
     row = step_row(run)
-    with system_context(reason="test operator wait after lost delivery"):
-        StepRun.objects.filter(pk=row.pk).update(dispatched_at=Now() - timedelta(seconds=61))
-    assert runner.redispatch() == 1
+    with WorkflowRun.objects.lock_run(run.pk) as locked, system_context(reason="fixtures.load"):
+        StepRun.objects.filter(pk=row.pk).to_waiting(
+            kind=WaitingKind.ERROR, reason="Task delivery exhausted its retry allowance.",
+        )
+        runner.advance(locked)
     assert step_row(run).waiting_kind == "error"
 
     ready = StepRun.objects.retry_step(row, actor=actor)
@@ -446,7 +487,10 @@ def test_operator_wait_can_retry_even_when_the_node_declares_an_error_edge(execu
 def test_artifact_requires_record_read_access_and_retains_shared_reference(execution, register_step, readable):
     """Attaching evidence grants no access to an otherwise private target record."""
     admin, _ = execution
-    actor, outsider = create_user("artifact_reader"), create_user("artifact_owner")
+    actor, outsider = (
+        create_user("artifact_reader", audience="member"),
+        create_user("artifact_owner", audience="member"),
+    )
     record = vault_for(actor if readable else outsider)
 
     class ArtifactIO(Echo):
@@ -458,7 +502,7 @@ def test_artifact_requires_record_read_access_and_retains_shared_reference(execu
 
     register_step(ArtifactIO)
     workflow = load_workflow(document("entry"), key="io_artifact", actor=admin)
-    workflow.grant_record_access("starter", actor)
+    workflow.grant_record_access("commenter", actor)
     run = WorkflowRun.objects.start(workflow, actor=actor)
     assert runner.execute(step_row(run).pk)
     artifacts = StepRecord.objects.with_actor(actor).filter(step_run__run=run)
@@ -527,25 +571,6 @@ def test_io_settlement_retries_database_failure_without_repeating_body(execution
     assert StepAttempt.system_queryset().filter(step_run__run=run).count() == 1
 
 
-def test_io_soft_limit_records_a_timed_out_attempt(execution, register_step):
-    """The worker's soft time limit keeps its real cause on the attempt."""
-    actor, _ = execution
-
-    class LimitedIO(Echo):
-        mode = StepMode.IO
-
-        def run(self, ctx):
-            raise SoftTimeLimitExceeded()
-
-    register_step(LimitedIO)
-    workflow = load_workflow(document("entry"), key="io_soft_limit", actor=actor)
-    run = WorkflowRun.objects.start(workflow, actor=actor)
-    assert runner.execute(step_row(run).pk)
-    attempt = StepAttempt.system_queryset().get(step_run__run=run)
-    assert attempt.result == "timed_out" and "SoftTimeLimitExceeded" in attempt.stacktrace
-    assert WorkflowRun.system_queryset().get(pk=run.pk).error == ""
-
-
 def test_reaper_retains_missing_implementation_cause_and_requests_operator_help(execution):
     """An expired claim whose class disappeared cannot remain running indefinitely."""
     actor, _ = execution
@@ -563,7 +588,7 @@ def test_reaper_retains_missing_implementation_cause_and_requests_operator_help(
         step_run = step_row(run)
         with pytest.raises(WorkerLost):
             runner.execute(step_run.pk)
-    with system_context(reason="test expired removed implementation"):
+    with system_context(reason="fixtures.load"):
         StepRun.objects.filter(pk=step_run.pk).update(deadline_at=Now() - timedelta(seconds=1))
 
     assert runner.reap() == 1
@@ -578,8 +603,8 @@ def test_reaper_retains_missing_implementation_cause_and_requests_operator_help(
     assert retained.status == RunStatus.WAITING and retained.error == ""
 
 
-def test_soft_limit_during_settlement_lock_wait_is_recorded_as_timeout(execution, register_step, monkeypatch):
-    """The soft limit is handled while waiting for the result lock as well as inside the body."""
+def test_explicit_limit_during_io_settlement_lock_wait_is_recorded_as_timeout(execution, register_step, monkeypatch):
+    """A timeout from the supplied limits survives a rollback while waiting for the result lock."""
     actor, _ = execution
     original = StepRunQuerySet.settle
     lock_run = WorkflowRun.objects.lock_run
@@ -602,7 +627,7 @@ def test_soft_limit_during_settlement_lock_wait_is_recorded_as_timeout(execution
     def interrupted_hold(run_id, **kwargs):
         waits.append(run_id)
         if len(waits) == 2:
-            raise SoftTimeLimitExceeded()  # the worker's soft limit fires while waiting for the run lock
+            raise TimeoutError("Interrupted while waiting for the run lock.")
         with lock_run(run_id, **kwargs) as run:
             yield run
 
@@ -612,11 +637,12 @@ def test_soft_limit_during_settlement_lock_wait_is_recorded_as_timeout(execution
     workflow = load_workflow(document("entry"), key="settlement_soft_limit", actor=actor)
     run = WorkflowRun.objects.start(workflow, actor=actor)
 
-    assert runner.execute(step_row(run).pk)
+    limits = ExecutionLimits(timedelta(minutes=10), timedelta(minutes=8), (TimeoutError,))
+    assert runner.execute(step_row(run).pk, limits=limits)
 
     assert bodies == [1] and len(settlements) == 2
     attempt = StepAttempt.system_queryset().get(step_run__run=run)
-    assert attempt.result == "timed_out" and "SoftTimeLimitExceeded" in attempt.stacktrace
+    assert attempt.result == "timed_out" and "TimeoutError" in attempt.stacktrace
     assert step_row(run).status == StepRunStatus.FAILED
 
 
@@ -681,7 +707,7 @@ def test_failed_fork_preserves_open_siblings_until_retry(execution, register_ste
     terminal = WorkflowRun.system_queryset().get(pk=run.pk)
     assert terminal.status == RunStatus.FAILED
     assert sent[deliveries_before_failure:] == [
-        ("workflows.wake_run", {"kwargs": {"run_id": run.pk}, "queue": None, "expires": None}),
+        ("wake_run", (run.pk,)),
     ]
     assert runner.execute(sibling.pk) is False
     assert runner.tick() == {
@@ -800,8 +826,8 @@ def test_operator_retry_plans_the_preserved_siblings_successor(execution, regist
         },
         "results": [{"from": "after"}],
     }, key="operator_retry_successor", actor=actor)
-    operator = create_user("successor_operator")
-    workflow.with_actor(actor).grant_record_access("operator", operator)
+    operator = create_user("successor_operator", audience="member")
+    workflow.with_actor(actor).grant_record_access("editor", operator)
     run = run_factory(workflow, actor=actor).at("sibling")
     assert runner.execute(StepRun.system_queryset().get(run=run, node_key="sibling").pk)
     assert not StepRun.system_queryset().filter(run=run, node_key="after").exists()

@@ -19,7 +19,7 @@ Decision = apps.get_model("decisions", "Decision")
 @pytest.fixture
 def inbox(db):
     requester, reviewer, outsider = (
-        create_user(name) for name in ("inbox-requester", "inbox-reviewer", "inbox-outsider")
+        create_user(name, audience="member") for name in ("inbox-requester", "inbox-reviewer", "inbox-outsider")
     )
     subject = vault_for(requester)
     write_relationships([RelationshipTuple(to_object_ref(subject), "viewer", to_subject_ref(reviewer))])
@@ -55,7 +55,7 @@ def test_inbox_scope_and_permission_field(inbox, viewer):
     else:
         row = data["decisions"][0]
         assert row["id"] == decision.sqid and row["is_open"] and row["verdict"] is None
-        assert ("act" in row["permissions"]) is (viewer == 1)
+        assert ("write" in row["permissions"]) is (viewer == 1)
         assert row["records"] == [{"record_id": subject.sqid}]
 
 

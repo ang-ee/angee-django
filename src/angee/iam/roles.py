@@ -4,18 +4,21 @@ from __future__ import annotations
 
 import base64
 import json
-from collections.abc import Iterable
-from contextlib import ExitStack
+from collections.abc import Iterable, Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from typing import Any, cast
 
 from django.apps import apps
 from django.contrib.auth import get_user_model
-from django.db import transaction
-from django.db.models import QuerySet, Subquery
+from django.core.exceptions import ImproperlyConfigured, ValidationError
+from django.db import models, router, transaction
+from django.db.models import Q, QuerySet, Subquery
+from django.db.models.functions import Cast
 from pydantic import BaseModel
 from rebac import (
     ObjectRef,
+    RelationshipTuple,
     SubjectRef,
     app_settings,
     check_new,
@@ -27,12 +30,16 @@ from rebac import (
     user_subject_type,
 )
 from rebac import backend as rebac_backend
-from rebac.memberships import grant as grant_membership
-from rebac.memberships import revoke as revoke_membership
+from rebac.clock import application_now
 from rebac.models import active_relationship_model
-from rebac.models.relationship import RelationshipQuerySet, RelationshipRegistryQuerySet
-from rebac.resources import model_for_resource_type, model_resource_type
-from rebac.roles import ROLE_EFFECTIVE_MEMBER, ROLE_INCLUDES_RELATION, ROLE_RELATION, ROLE_TYPE_SUFFIX, is_role_type
+from rebac.models.relationship import (
+    Relationship,
+    RelationshipQuerySet,
+    RelationshipRegistry,
+    RelationshipRegistryQuerySet,
+)
+from rebac.resources import model_for_resource_type, model_resource_type, resource_id_attr, stores_rows
+from rebac.roles import ROLE_INCLUDES_RELATION, ROLE_RELATION, ROLE_TYPE_SUFFIX, is_role_type
 from rebac.schema import (
     Definition,
     Schema,
@@ -43,14 +50,17 @@ from rebac.schema import (
     relation_is_writable,
 )
 
+from angee.base.grants import write_grants
 from angee.base.identity import canonical_subject_ref, public_subject_ref
 from angee.base.models.identity import public_id_for
+from angee.base.permissions import require_rebac_queryset
 from angee.iam.identity import group_subject_type, user_label
 
 IAM_OVERVIEW_DEFAULT_PEEK_LIMIT = 6
 IAM_OVERVIEW_MAX_PEEK_LIMIT = 100
 PERMISSION_HUB_LIST_CAP = 1000
-PRIVILEGED_PERMISSION_NAMES = frozenset({"admin", "create", "write", "delete"})
+PRINCIPAL_GRANT_PAGE_SIZE = 50
+PRIVILEGED_PERMISSION_NAMES = frozenset({"manage", "create", "write", "delete"})
 PROTECTED_ACCOUNTS = ObjectRef("iam/protected", "main")
 """IAM's Zed set of elevated accounts; consumers union their elevated roles into its ``member``."""
 
@@ -70,13 +80,87 @@ def platform_admin_holders() -> frozenset[str] | None:
     """
 
     role = platform_admin_role()
-    return _user_holders(role, ROLE_EFFECTIVE_MEMBER) if role is not None else frozenset()
+    return _user_holders(role, ROLE_RELATION) if role is not None else frozenset()
 
 
 def protected_account_holders() -> frozenset[str] | None:
     """Return the user ids reaching ``iam/protected:main#member``; ``None`` when every user does."""
 
     return _user_holders(PROTECTED_ACCOUNTS, "member")
+
+
+def member_only_roles() -> tuple[tuple[ObjectRef, str], ...]:
+    """IAM's mandatory platform role plus the composed user's additional role scopes."""
+
+    role = platform_admin_role()
+    mandatory = ((role, ROLE_RELATION),) if role is not None else ()
+    return (*mandatory, *get_user_model().extra_member_only_roles())
+
+
+def require_guest_eligible(user_ids: Iterable[Any]) -> None:
+    """Refuse demotion or a grant that leaves a guest holding a member-only role.
+
+    Native permission checks own effective reach, including group membership and
+    included roles. A fresh evaluator observes the just-written tuples.
+    """
+
+    ids = {str(pk) for pk in user_ids}
+    if not ids:
+        return
+    with evaluator_scope():
+        for role, permission in member_only_roles():
+            for user_id in sorted(ids):
+                if rebac_backend().check_access(
+                    subject=SubjectRef.of(user_subject_type(), user_id), resource=role, action=permission,
+                ).allowed:
+                    raise ValidationError({
+                        "audience": f"A guest cannot hold {role}#{permission}; account id: {user_id}.",
+                    })
+
+
+@contextmanager
+def guard_guest_grants(grants: tuple[RelationshipTuple, ...], *, using: str) -> Iterator[None]:
+    """Lock only affected subjects, then check their guest members' resulting reach.
+
+    A direct user subject locks that account even while it is a member, serializing
+    with demotion. A group or included-role subject uses native subject lookup and
+    locks only its guests. Unrelated inconsistent guests never block this write.
+    Revocation alone cannot add membership in these positive role scopes.
+    """
+
+    scopes = {resource for resource, _permission in member_only_roles()}
+    user_type = user_subject_type()
+    direct: set[str] = set()
+    inherited: set[str] = set()
+    for grant in grants:
+        if not (
+            grant.resource in scopes
+            or grant.relation in {ROLE_RELATION, ROLE_INCLUDES_RELATION}
+            and (is_role_type(grant.resource.resource_type) or grant.resource.resource_type == group_subject_type())
+        ):
+            continue
+        subject = grant.subject
+        if subject.subject_type == user_type and subject.subject_id != "*":
+            direct.add(subject.subject_id)
+        elif is_role_type(subject.subject_type) or subject.subject_type == group_subject_type():
+            holders = _user_holders(
+                subject.object, subject.optional_relation or ROLE_RELATION,
+            )
+            if holders is None:
+                raise ValidationError("Member-only role grants require named account subjects.")
+            inherited.update(holders)
+    if not direct and not inherited:
+        yield
+        return
+    model = get_user_model()
+    if router.db_for_write(model) != using:
+        raise ImproperlyConfigured("Account and grant writes must use the same database for the audience guard.")
+    users = model._base_manager.using(using).filter(
+        Q(pk__in=direct) | Q(pk__in=inherited, audience="guest"),
+    ).order_by("pk").select_for_update().values_list("pk", "audience")
+    guests = [pk for pk, audience in users if audience == "guest"]
+    yield
+    require_guest_eligible(guests)
 
 
 def _user_holders(resource: ObjectRef, action: str) -> frozenset[str] | None:
@@ -106,7 +190,7 @@ def subject_has_role(subject: SubjectRef | None, role: ObjectRef) -> bool:
         rebac_backend()
         .check_access(
             subject=subject,
-            action=ROLE_EFFECTIVE_MEMBER,
+            action=ROLE_RELATION,
             resource=role,
         )
         .allowed
@@ -331,6 +415,14 @@ class PrincipalAccessInfo:
 
 
 @dataclass(frozen=True, slots=True)
+class PrincipalGrantPage:
+    """A page of visible, stored record-grant evidence for a principal."""
+
+    grants: list[IAMPrincipalGrantRow]
+    next_offset: int | None
+
+
+@dataclass(frozen=True, slots=True)
 class _BindingEvidence:
     """A stored binding and whether it names the inspected subject directly."""
 
@@ -500,12 +592,13 @@ def grant_role(
     """Grant one declared role to one existing supported IAM subject."""
 
     with transaction.atomic():
-        grant_membership(
+        write_grants(origin="iam.role.grant", grants=[RelationshipTuple(
             subject=validate_subject(subject),
-            container=validate_role(role, grantable=True),
+            resource=validate_role(role, grantable=True),
+            relation=ROLE_RELATION,
             caveat_name=caveat_name,
-            caveat_context=caveat_context,
-        )
+            caveat_context=dict(caveat_context or {}),
+        )])
 
 
 def revoke_role(*, subject: str, role: str, caveat_name: str = "") -> bool:
@@ -513,11 +606,12 @@ def revoke_role(*, subject: str, role: str, caveat_name: str = "") -> bool:
 
     with transaction.atomic():
         return bool(
-            revoke_membership(
+            write_grants(origin="iam.role.revoke", revocations=[RelationshipTuple(
                 subject=validate_subject(subject, require_existing=False),
-                container=validate_role(role),
+                resource=validate_role(role),
+                relation=ROLE_RELATION,
                 caveat_name=caveat_name,
-            )
+            )])
         )
 
 
@@ -674,7 +768,9 @@ def principal_access(subject: SubjectRef) -> PrincipalAccessInfo:
     schema = rebac_backend().schema()
     evidence = _principal_binding_evidence(subject)
     roles = _principal_roles(evidence, schema=schema)
-    grants = _principal_grants(evidence)
+    grants = sorted(
+        _principal_grants(evidence), key=lambda row: (row.resource_type, row.resource_id, row.relation, row.source),
+    )
     permissions = _principal_permissions(grants, roles, schema=schema)
     return PrincipalAccessInfo(
         subject=str(public_subject_ref(subject)),
@@ -684,39 +780,102 @@ def principal_access(subject: SubjectRef) -> PrincipalAccessInfo:
     )
 
 
-def _principal_binding_evidence(subject: SubjectRef) -> list[_BindingEvidence]:
-    """Return direct bindings plus bindings inherited through direct groups."""
+def principal_record_grants(subject: SubjectRef, *, viewer: models.Model, offset: int = 0) -> PrincipalGrantPage:
+    """Page live direct and direct-group record bindings visible to the viewer.
 
-    manager = active_relationship_model().objects
-    direct_rows = list(
-        manager.filter(
-            subject_type=subject.subject_type,
-            subject_id=subject.subject_id,
-            optional_subject_relation=subject.optional_relation,
-        ).order_by_resource()[:PERMISSION_HUB_LIST_CAP]
+    The caller authorizes inspecting the principal. Only model-backed targets
+    and source groups the viewer can read contribute rows or page boundaries.
+    This is stored evidence; policy-derived and nested-group access are outside
+    its scope.
+    """
+
+    offset = max(0, offset)
+    live = Q(expires_at__isnull=True) | Q(expires_at__gt=application_now())
+    direct = _principal_direct_bindings(subject).filter(live)
+    inherited = _principal_group_bindings(subject, direct, viewer=viewer).filter(live)
+    # Both branches use the same configured relationship store.
+    combined = cast(QuerySet[Any], direct) | inherited
+    rows = cast(RelationshipQuerySet | RelationshipRegistryQuerySet, combined)
+    resource_types = rows.wire_projection().order_by("resource_type").values_list("resource_type", flat=True).distinct()
+    policy = rebac_backend().schema()
+    visible = Q(pk__in=[])
+    for resource_type in resource_types:
+        model = model_for_resource_type(resource_type)
+        if (
+            model is not None
+            and stores_rows(model)
+            and not is_role_type(resource_type)
+            and policy.get_permission(resource_type, "read") is not None
+        ):
+            visible |= Q(resource_type=resource_type, resource_id__in=_visible_binding_ids(model, viewer))
+
+    page_size = PRINCIPAL_GRANT_PAGE_SIZE
+    page: list[Relationship | RelationshipRegistry] = list(
+        rows.filter(visible).order_by_resource()[offset : offset + page_size + 1],
     )
-    evidence = [_BindingEvidence(row=row, direct=True) for row in direct_rows]
+    evidence = [
+        _BindingEvidence(row=row, direct=row.subject_type == subject.subject_type)
+        for row in page[:page_size]
+    ]
+    return PrincipalGrantPage(
+        grants=_principal_grants(evidence, viewer=viewer),
+        next_offset=offset + page_size if len(page) > page_size else None,
+    )
+
+
+def _principal_direct_bindings(subject: SubjectRef) -> RelationshipQuerySet | RelationshipRegistryQuerySet:
+    """Select native bindings naming this exact subject."""
+
+    return active_relationship_model().objects.for_subject(
+        subject.subject_type, subject.subject_id, subject.optional_relation,
+    )
+
+
+def _principal_group_bindings(
+    subject: SubjectRef,
+    direct: RelationshipQuerySet | RelationshipRegistryQuerySet,
+    *,
+    viewer: models.Model | None = None,
+) -> RelationshipQuerySet | RelationshipRegistryQuerySet:
+    """Select bindings inherited through the direct memberships in this scope."""
+
+    rows = active_relationship_model().objects.all()
     if subject.subject_type != user_subject_type() or subject.optional_relation:
-        return evidence
+        return rows.none()
 
-    group_ids = sorted(
-        {
-            str(row.resource_id)
-            for row in direct_rows
-            if str(row.resource_type) == group_subject_type() and str(row.relation) == ROLE_RELATION
-        }
+    group_type = group_subject_type()
+    memberships = rows.filter(
+        pk__in=Subquery(direct.values("pk")), resource_type=group_type, relation=ROLE_RELATION,
     )
-    if not group_ids:
-        return evidence
-    remaining = PERMISSION_HUB_LIST_CAP - len(direct_rows)
-    if remaining <= 0:
-        return evidence
-    inherited_rows = manager.filter(
-        subject_type=group_subject_type(),
-        subject_id__in=group_ids,
+    if viewer is not None:
+        memberships = memberships.filter(
+            resource_id__in=_visible_binding_ids(apps.get_model("iam", "Group"), viewer),
+        )
+    return rows.filter(
+        subject_type=group_type,
+        subject_id__in=Subquery(memberships.order_by().values("resource_id")),
         optional_subject_relation=ROLE_RELATION,
-    ).order_by_resource()[:remaining]
-    evidence.extend(_BindingEvidence(row=row, direct=False) for row in inherited_rows)
+    )
+
+
+def _visible_binding_ids(model: type[models.Model], viewer: models.Model) -> Subquery:
+    """Project a model's native REBAC identities through the exact Read scope."""
+
+    scoped = require_rebac_queryset(model, actor=viewer).with_action("read").scoped()
+    return Subquery(scoped.order_by().annotate(
+        binding_id=Cast(resource_id_attr(model), output_field=models.CharField()),
+    ).values("binding_id"))
+
+
+def _principal_binding_evidence(subject: SubjectRef) -> list[_BindingEvidence]:
+    """Return the administrative report's bounded direct and direct-group evidence."""
+
+    direct = _principal_direct_bindings(subject).order_by_resource()[:PERMISSION_HUB_LIST_CAP]
+    evidence = [_BindingEvidence(row=row, direct=True) for row in direct]
+    remaining = PERMISSION_HUB_LIST_CAP - len(evidence)
+    if remaining:
+        inherited = _principal_group_bindings(subject, direct).order_by_resource()[:remaining]
+        evidence.extend(_BindingEvidence(row=row, direct=False) for row in inherited)
     return evidence
 
 
@@ -813,8 +972,10 @@ def _principal_roles(
     return result
 
 
-def _principal_grants(evidence: list[_BindingEvidence]) -> list[IAMPrincipalGrantRow]:
-    """Project every non-role relationship path with batched target labels."""
+def _principal_grants(
+    evidence: list[_BindingEvidence], *, viewer: models.Model | None = None,
+) -> list[IAMPrincipalGrantRow]:
+    """Project non-role binding evidence and batch its readable source labels."""
 
     selected = [item for item in evidence if not is_role_type(str(item.row.resource_type))]
     targets = _binding_targets(item.row for item in selected)
@@ -826,7 +987,12 @@ def _principal_grants(evidence: list[_BindingEvidence]) -> list[IAMPrincipalGran
         )
         for item in selected
     ]
-    labels = {ref: str(instance) for ref, instance in resolve_subjects(source_refs).items()}
+    public_sources = {ref: public_subject_ref(ref) for ref in source_refs}
+    labels = (
+        assignment_subject_labels(map(str, public_sources.values()), actor=viewer)
+        if viewer is not None
+        else {str(public_sources[ref]): str(instance) for ref, instance in resolve_subjects(source_refs).items()}
+    )
     result: list[IAMPrincipalGrantRow] = []
     for item, source_ref in zip(selected, source_refs, strict=True):
         row = item.row
@@ -834,15 +1000,17 @@ def _principal_grants(evidence: list[_BindingEvidence]) -> list[IAMPrincipalGran
         resource_id = str(row.resource_id)
         target_model, target_id = targets[(resource_type, resource_id)]
         public_resource = public_subject_ref(SubjectRef.of(resource_type, resource_id))
-        public_source = public_subject_ref(source_ref)
+        public_source = public_sources[source_ref]
+        grant_resource_id = public_resource.subject_id if viewer is not None else resource_id
+        grant_subject_id = public_source.subject_id if viewer is not None else source_ref.subject_id
         result.append(
             IAMPrincipalGrantRow(
                 id=grant_public_id(
                     resource_type=resource_type,
-                    resource_id=resource_id,
+                    resource_id=grant_resource_id,
                     relation=str(row.relation),
                     subject_type=source_ref.subject_type,
-                    subject_id=source_ref.subject_id,
+                    subject_id=grant_subject_id,
                     optional_subject_relation=source_ref.optional_relation,
                     caveat_name=str(row.caveat_name),
                 ),
@@ -851,14 +1019,14 @@ def _principal_grants(evidence: list[_BindingEvidence]) -> list[IAMPrincipalGran
                 resource_id=public_resource.subject_id,
                 relation=str(row.relation),
                 source=str(public_source),
-                source_label=labels.get(source_ref) or str(public_source),
+                source_label=labels.get(str(public_source)) or str(public_source),
                 direct=item.direct,
                 caveat_name=str(row.caveat_name),
                 target_model=target_model,
                 target_id=target_id,
             )
         )
-    return sorted(result, key=lambda row: (row.resource_type, row.resource_id, row.relation, row.source))
+    return result
 
 
 def _principal_permissions(
