@@ -17,7 +17,6 @@ from django.db import DatabaseError, models, router, transaction
 from django.db.models.fields.json import KeyTextTransform, KeyTransform
 from django.db.models.functions import Coalesce, Concat, Length, Now, Substr
 from django.db.models.lookups import IsNull
-from django.utils import timezone
 from django.utils.functional import cached_property
 from django_compose.models import Composable
 from rebac import system_context, to_subject_ref
@@ -380,15 +379,15 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
         return self.records.all().change_related_records()
 
     def __str__(self) -> str:
-        """Identify an execution by its workflow and start time."""
+        """Name an execution by its workflow.
+
+        The name carries no start time: the server has no reader time zone, and a
+        time rendered here disagreed with the page's own ``created_at``, which the
+        client formats in the reader's zone.
+        """
         if self.version_id is None:
             return str(self._meta.verbose_name)
-        name = self.workflow_name
-        # In the reader's active time zone, as every other time on the page is; the stored instant is UTC.
-        started = (
-            timezone.localtime(self.created_at).strftime("%Y-%m-%d %H:%M") if self.created_at else "not started"
-        )
-        return f"{name} · {started}"
+        return self.workflow_name
 
     @property
     def workflow_name(self) -> str:
