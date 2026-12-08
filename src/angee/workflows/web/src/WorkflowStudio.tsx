@@ -3,8 +3,8 @@ import * as v from "valibot";
 import { publicGraphQLErrorsFromUnknown, useAuthoredMutation, useAuthoredQuery, stableSerialize } from "@angee/refine";
 import type { DocumentType } from "@angee/gql/console";
 import {
-  ActionFormProvider, ActionMenu, ActionTrigger, Alert, Button, Chip, Code, Collapsible, Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, DescriptorFieldList, Dialog, ErrorBanner, FieldValue, GraphEditor,
-  JsonValueSchema, LoadingPanel, MetaGrid, MetaSection, PaneToolbar, PrimaryPanePublisher, RailPanel, RecordIssues, SectionEyebrow, Select, applyFormErrors, titleCase, createKeyedEntry,
+  ActionFormProvider, ActionMenu, ActionTrigger, Alert, Button, Chip, Code, Collapsible, Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, DescriptorFieldList, Dialog, ErrorBanner, FieldValue, Glyph, GraphEditor,
+  JsonValueSchema, LoadingPanel, MetaGrid, MetaSection, PaneToolbar, PrimaryPanePublisher, RailPanel, RecordIssues, SectionEyebrow, Select, applyFormErrors, createKeyedEntry,
   placeGraphNodeBeside,
   deserializeFormSpec, errorMessage, formSubmitError, savedFormSubmitResult, useActionForm, useAppRuntime, useConfirm, useWatch, useFormState, useChatter, useChatterContent, useFormHistory,
   pathnameChanges, useRuntimeViewAs, useUnsavedChangesNavigationGuard,
@@ -351,7 +351,8 @@ function StepPalette({ choices, used, where, disabled, add }: {
     const grouped = new Map<string, Choice[]>();
     for (const choice of choices) {
       if (choice.internal) continue;
-      const heading = choice.category ? titleCase(choice.category) : t("studio.otherSteps");
+      // The server names each category for readers (the addon's verbose name).
+      const heading = choice.category || t("studio.otherSteps");
       grouped.set(heading, [...grouped.get(heading) ?? [], choice]);
     }
     return [...grouped].sort(([a], [b]) => a.localeCompare(b));
@@ -366,7 +367,7 @@ function StepPalette({ choices, used, where, disabled, add }: {
           disabled={disabled} onSelect={() => add(choice)}>
           {/* Names only; the highlighted step shows its summary. */}
           <span className="grid min-w-0 flex-1 gap-0.5">
-            <span className="flex items-center gap-2">{choice.label}
+            <span className="flex items-center gap-2"><Glyph name={choice.icon} fallbackName="versions" className="size-4 shrink-0 text-fg-muted" />{choice.label}
               {used.has(choice.key) ? <Chip tone="muted">{t("studio.inUse")}</Chip> : null}</span>
             {choice.summary ? <span className="hidden text-12 text-fg-muted [[data-selected=true]_&]:block">{choice.summary}</span> : null}
           </span>

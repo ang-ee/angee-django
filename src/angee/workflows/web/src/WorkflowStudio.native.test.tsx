@@ -549,6 +549,8 @@ test("the steps panel marks steps in use, counts each group and says where a ste
   fireEvent.click(await screen.findByRole("menuitem", { name: "Insert a step here" }));
   const dialog = await screen.findByRole("dialog");
   expect(within(dialog).getByText("Adds after Entry › Done")).toBeTruthy();
-  expect(within(dialog).getByText("Other steps (1)")).toBeTruthy();
+  // The server's category reads as given; the step shows its declared glyph.
+  expect(within(dialog).getByText("Core steps (1)")).toBeTruthy();
   expect(within(dialog).getByText("in use")).toBeTruthy();
+  expect(within(dialog).getByRole("option", { name: /Echo/ }).querySelector("svg.glyph")).toBeTruthy();
 });
