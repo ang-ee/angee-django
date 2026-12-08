@@ -3,7 +3,7 @@ _meta:
 rows:
   - xref: mvp_architecture
     fields:
-      round: proposals.mvp_bakeoff
+      call: proposals.mvp_call
       key: architecture
       name: Architecture
       hint: Describe the service boundaries and the smallest durable platform shape.
@@ -12,7 +12,7 @@ rows:
       updated_by: iam.user_admin
   - xref: mvp_delivery
     fields:
-      round: proposals.mvp_bakeoff
+      call: proposals.mvp_call
       key: delivery
       name: Delivery plan
       hint: Explain the MVP sequence, risks, and validation checkpoints.
@@ -21,7 +21,7 @@ rows:
       updated_by: iam.user_admin
   - xref: mvp_integrations
     fields:
-      round: proposals.mvp_bakeoff
+      call: proposals.mvp_call
       key: integrations
       name: Integrations
       hint: Name required bridges and how failures remain recoverable.

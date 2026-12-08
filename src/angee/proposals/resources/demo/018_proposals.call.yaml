@@ -1,0 +1,10 @@
+_meta:
+  model: proposals.Call
+rows:
+  - xref: mvp_call
+    fields:
+      name: Neighborhood services MVP bake-off
+      body: Pick the smallest durable platform for neighborhood services.
+      owner: iam.user_admin
+      created_by: iam.user_admin
+      updated_by: iam.user_admin
