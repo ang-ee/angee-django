@@ -215,6 +215,17 @@ test("initial fit waits for native measurement and does not depend on edges", ()
   expect(reactFlowMock.fitView).toHaveBeenCalledOnce();
 });
 
+test("edges are steps by default and curve with an arrow in their stroke when their style asks", () => {
+  reactFlowMock.initialized = true;
+  reactFlowMock.handlesReady = true;
+  const view = render(<GraphView nodes={nodes} edges={edges} nodeStyles={nodeStyles} />);
+  const flowEdge = () => (reactFlowMock.lastProps?.edges as Array<{ type: string; markerEnd: { color: string } }>)[0]!;
+  expect(flowEdge().type).toBe("smoothstep");
+  view.rerender(<GraphView nodes={nodes} edges={edges} nodeStyles={nodeStyles} defaultEdgeStyle={{ curve: "bezier", stroke: "var(--brand)" }} />);
+  expect(flowEdge().type).toBe("default");
+  expect(flowEdge().markerEnd.color).toBe("var(--brand)");
+});
+
 test("topology, outcome, and layout updates preserve the viewport until a fit is requested", () => {
   const props = { nodes, edges, nodeStyles };
   const view = render(<GraphView {...props} />);

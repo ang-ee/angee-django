@@ -89,3 +89,18 @@ test("horizontal outcomes sit on the trailing edge and update on direction chang
   expect(screen.getByLabelText("Done").className).toContain("react-flow__handle-bottom");
   expect(screen.getByLabelText("Input").className).toContain("react-flow__handle-top");
 });
+
+test("a routed port is filled and an unrouted one hollow; status carries its tone's icon", () => {
+  const nodes = [{ id: "a", kind: "node", title: "Alpha", ports: [{ id: "done", label: "Done" }, { id: "empty", label: "Empty" }] },
+    { id: "b", kind: "node", title: "Beta" }];
+  const props = { nodes, nodeStyles: { node: graphNodeStyle("gray", "neutral") }, layout: { rankdir: "LR" as const } };
+  const view = render(<GraphView {...props} edges={[{ id: "a-b", source: "a", sourceHandle: "done", target: "b", kind: "flow" }]}
+    status={{ a: { label: "Failed", tone: "danger" } }} />, { wrapper: Provider });
+  expect(screen.getByLabelText("Done").getAttribute("data-routed")).toBe("true");
+  expect(screen.getByLabelText("Done").style.background).toBe("var(--text-muted)");
+  expect(screen.getByLabelText("Empty").getAttribute("data-routed")).toBeNull();
+  expect(screen.getByLabelText("Empty").style.background).toBe("var(--surface-sheet)");
+  expect(screen.getByText("Failed").parentElement?.querySelector("svg, .glyph")).toBeTruthy();
+  view.rerender(<GraphView {...props} edges={[]} />);
+  expect(screen.getByLabelText("Done").getAttribute("data-routed")).toBeNull();
+});
