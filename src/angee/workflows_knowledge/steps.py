@@ -147,9 +147,13 @@ class ReadKnowledgePage(Step[None, ReadPageOutput, ReadPageConfig]):
 
 
 class FilePageText(BaseModel):
-    """Producer-independent text ready to file as one Markdown page."""
+    """The ``text`` of any producer's answer, filed as one Markdown page.
 
-    model_config = ConfigDict(extra="forbid")
+    Other fields of the producer's output are ignored, so a writer's output binds
+    here directly; this addon never imports an agent adapter's output type.
+    """
+
+    model_config = ConfigDict(extra="ignore")
     text: str
 
     @field_validator("text")
@@ -160,17 +164,6 @@ class FilePageText(BaseModel):
         if not value.strip():
             raise ValueError("Page text must not be blank.")
         return value
-
-
-class SelectFilePageText(Step[FilePageText, FilePageText, None]):
-    """Project any producer's successful text to the filing addon's own shape."""
-
-    key = "knowledge_file_page_text"
-    label = "Select page text"
-    mode = StepMode.DATABASE
-
-    def run(self, ctx: Any) -> Settlement:
-        return ctx.done(ctx.input)
 
 
 class FilePagesInput(BaseModel):
