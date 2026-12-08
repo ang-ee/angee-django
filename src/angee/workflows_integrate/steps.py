@@ -116,6 +116,7 @@ class StreamStage(Step[StreamStageInput, StreamStageOutput, None]):
 
     key = "integrate_stream"
     label = "Advance sync stream"
+    summary = "Fetch the next pages of an integration's sync stream."
     mode = StepMode.IO
     effect_idempotent = True
     retry = RetryPolicy(max_attempts=3)
@@ -183,6 +184,7 @@ class Rescan(Step[CoverageInput, StreamStageOutput, RescanConfig]):
 
     key = "integrate_rescan"
     label = "Recheck sync coverage"
+    summary = "Recheck an integration's sync coverage and retry what is due."
     mode = StepMode.IO
     effect_idempotent = True
     retry = RetryPolicy(max_attempts=3)
@@ -237,6 +239,7 @@ class ConflictReview(DecisionStep[CoverageInput, StreamStageOutput, None]):
 
     key = "integrate_conflicts"
     label = "Review sync conflicts"
+    summary = "Ask a person to review sync conflicts."
 
     def ask(self, ctx: StepContext) -> Settlement:
         streams = ctx.input.current_streams(_bridge_subject(ctx))

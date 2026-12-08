@@ -72,6 +72,7 @@ class HttpFetch(Step[FeedSource, FeedItems, FetchConfig]):
 
     key = "http_fetch"
     label = "Fetch feed"
+    summary = "Fetch one JSON or RSS feed over HTTPS and return its items."
     mode = StepMode.IO
     timeout = timedelta(seconds=30)
     effect_idempotent = True
@@ -199,6 +200,7 @@ class FeedSourcesFromMarkdown(Step[BriefInput, Brief, None]):
 
     key = "feed_sources_from_markdown"
     label = "Read sources table"
+    summary = "Read the sources table and focus text from a brief page."
 
     def run(self, ctx: Any) -> Settlement:
         lines = ctx.input.body.splitlines()
@@ -260,6 +262,7 @@ class DedupeItems(Step[DedupeInput, FeedItems, DedupeConfig]):
 
     key = "dedupe_items"
     label = "Merge and dedupe items"
+    summary = "Merge fetched item lists, remove duplicates and keep the newest."
     outcomes = {"done": "Items ready", "empty": "No items"}
 
     def run(self, ctx: Any) -> Settlement:

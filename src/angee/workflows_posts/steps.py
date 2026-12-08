@@ -20,6 +20,7 @@ class CheckReplied(Step[Any, None, None]):
 
     key = "check_replied"
     label = "Check for a reply"
+    summary = "Check whether a post already has a reply."
     subject = "messaging.Message"
     mode = StepMode.DATABASE
     outcomes = {"replied": "Already answered", "open": "Reply needed"}
@@ -48,6 +49,7 @@ class ScheduleReply(Step[ConversationOutput, ReplyOutput, None]):
 
     key = "schedule_reply"
     label = "Schedule reply"
+    summary = "Schedule the prepared answer as a reply, once per run."
     subject = "messaging.Message"
     mode = StepMode.DATABASE
     outcomes = {"scheduled": "Reply prepared", "replied": "Already answered"}

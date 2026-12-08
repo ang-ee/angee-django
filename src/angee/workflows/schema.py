@@ -914,6 +914,11 @@ class WorkflowStepChoice(ImplChoice):
 
     internal: bool
     outcomes: JSON
+    input_schema: JSON | None = strawberry.field(description="Accepted input; null when only a configured node knows it.")
+    output_schema: JSON | None = strawberry.field(description="Produced output; null when only a configured node knows it.")
+    schema_depends_on_config: bool = strawberry.field(
+        description="True when a node's config changes its input or output; ask a configured node for the exact contract.",
+    )
 
     @classmethod
     def from_step(cls, step: type[Step]) -> WorkflowStepChoice:
@@ -922,7 +927,12 @@ class WorkflowStepChoice(ImplChoice):
         outcomes, _ = Definition.node_outcomes(
             step.key, Body(step=step.key, config=choice.defaults.get("config", {})), [], implementation=step,
         )
-        return cls.from_choice(choice, internal=step.internal, outcomes=outcomes)
+        return cls.from_choice(
+            choice, internal=step.internal, outcomes=outcomes,
+            input_schema=step.unconfigured_schema("input_schema"),
+            output_schema=step.unconfigured_schema("output_schema"),
+            schema_depends_on_config=step.schema_depends_on_config(),
+        )
 
 
 @strawberry.input
