@@ -23,7 +23,9 @@ live in code docstrings.
   **Upgrade:** archive the database and quiesce web and workers. Copy, in order
   and each after the host's explicit previous leaf: the `r1_schema` templates for
   storage, messaging (after storage's), posts, projects, tags and proposals; the
-  `r1_cutover` templates for storage, projects and proposals; then the eight
+  `r1_cutover` templates for storage, projects and proposals, each of storage's
+  and proposals' followed by its `r1_cutover_schema` (the schema step runs in its
+  own transaction after the data step commits); then the eight
   `parent_link` templates as below. Then run `makemigrations`, which authors the
   rest (audience, role deletions, workflow columns), and `migrate`. Each cutover
   refuses, naming the rows, data R1 has no equivalent for: file attachments,
