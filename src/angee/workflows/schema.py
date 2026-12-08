@@ -258,6 +258,9 @@ class StepNoteType:
 
     tone: str
     message: str
+    attempt: int | None = None
+    kind: str = ""
+    data: JSON | None = None
 
 
 @strawberry_django.type(StepRun)

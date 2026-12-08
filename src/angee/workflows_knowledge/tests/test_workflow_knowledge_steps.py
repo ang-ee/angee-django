@@ -417,6 +417,7 @@ def test_installed_call_grant_lets_a_nonadministrator_reach_no_answer_without_a_
     assert plan.notes == [{
         "tone": "warning",
         "message": "Agent is not running — provision it first. The fallback was used.",
+        "attempt": 1,
     }]
     assert not Page.system_queryset().filter(vault=source_vault, title__startswith="Question:").exists()
 
@@ -664,6 +665,7 @@ def test_contribution_grants_source_read_then_the_editor_accepts_and_owns_the_co
             "People who can write 'Shared handbook' can now read and clone all of "
             '"Contributor\'s vault".'
         ),
+        "attempt": 1,
     }]
 
 
