@@ -64,8 +64,14 @@ rows:
                   Write a self-contained knowledge page titled "{input[title]}".
                   {input[instruction]} Find supporting pages with search_pages,
                   read the ones you rely on with read_page, and answer with the
-                  page's Markdown only.
+                  page's Markdown in `markdown`.
                 grounding: {search: [search_pages], fetch: [read_page]}
+                output:
+                  type: object
+                  properties:
+                    markdown: {type: string, minLength: 1, description: The page's Markdown, with no remarks to the reader.}
+                  required: [markdown]
+                  additionalProperties: false
             next: {done: draft}
 
           draft:
