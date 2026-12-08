@@ -40,6 +40,10 @@ live in code docstrings.
 - `angee.workflows`: **Run graph routes count their items.** A taken edge reads
   `WorkflowRunGraphEdge.item_count` and labels the route ("30 items").
 
+- `angee.workflows`: **A failed run closes as handled.** `can_cancel` still
+  settles a failed run's error hold; on a failed run the action reads "Close as
+  handled", while a running run keeps "Stop and do it manually".
+
 - `angee.workflows_*`: **Every step type names an icon.** `Step.icon` defaults
   to the workflows glyph (`versions`); steps declare a base-registry glyph where
   one fits (`agent`, `filter`, `link`, …), as other implementations do.
