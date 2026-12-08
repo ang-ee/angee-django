@@ -73,6 +73,10 @@ def forwards(apps: StateApps, schema_editor: BaseDatabaseSchemaEditor) -> None:
     # its related lookups use historical models whose ordering names a field
     # (sqid) that migration state does not carry.
     chatter._raw_delete(alias)
+    # Fire the deferred foreign-key checks now: on PostgreSQL the AddField
+    # indexes are created after this step, and an ALTER cannot meet pending
+    # trigger events from these updates in the same transaction.
+    schema_editor.connection.check_constraints()
 
 
 def backwards(apps: StateApps, schema_editor: BaseDatabaseSchemaEditor) -> None:
@@ -127,6 +131,7 @@ def backwards(apps: StateApps, schema_editor: BaseDatabaseSchemaEditor) -> None:
                 thread_id=thread.pk,
                 attachment_id__isnull=True,
             ).update(attachment_id=edge_id)
+    schema_editor.connection.check_constraints()
 
 
 class Migration(migrations.Migration):
