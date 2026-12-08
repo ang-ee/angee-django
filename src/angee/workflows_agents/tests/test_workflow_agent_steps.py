@@ -91,3 +91,6 @@ def test_a_conversation_with_an_output_schema_carries_the_answer_object(
     assert (run.status, step.status) == (status, "succeeded" if answer else "failed")
     if answer is not None:
         assert step.output["output"] == answer
+    # Whatever the outcome, the finished run closed the conversation it started.
+    session.refresh_from_db()
+    assert session.status == "closed"

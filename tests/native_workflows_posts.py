@@ -225,14 +225,9 @@ class CommentReplyTests(TransactionTestCase):
                     "step": "start_conversation",
                     "input": {"from": "input", "project": True},
                     "config": config if grounding is None else {**config, "grounding": grounding},
-                    "next": {"done": "schedule", "no_reply": "close"},
+                    "next": {"done": "schedule"},
                 },
-                "schedule": {
-                    "step": "schedule_reply",
-                    "input": {"from": "converse"},
-                    "next": {"scheduled": "close", "replied": "close"},
-                },
-                "close": {"step": "close_conversation", "input": {"from": "converse"}},
+                "schedule": {"step": "schedule_reply", "input": {"from": "converse"}},
             },
             "results": [
                 {"from": "check", "when": ["replied"]},

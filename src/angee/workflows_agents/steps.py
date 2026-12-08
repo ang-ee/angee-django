@@ -395,20 +395,6 @@ def require_run_turn(ctx: Any, identity: ConversationIdentity) -> Any:
     return turn
 
 
-class CloseConversation(Step[ConversationOutput, ConversationOutput, None]):
-    """Close a completed workflow conversation through ``AgentSession.close``."""
-
-    key = "close_conversation"
-    label = "Close conversation"
-    summary = "Close a conversation this run started, so no one can post in it."
-
-    def run(self, ctx: Any) -> Settlement:
-        turn = require_run_turn(ctx, ctx.input)
-        turn.session.close(actor=ctx.actor)
-        ctx.record(turn.session, "Closed conversation", operation="changed")
-        return ctx.done(ctx.input)
-
-
 class AgentCallConfig(AgentPromptConfig):
     """Select an agent, plain format text, the object schema of its answer and the answer used without one."""
 
