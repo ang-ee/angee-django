@@ -2016,3 +2016,16 @@ def test_a_release_whose_registry_lacks_a_key_reads_and_saves_its_rows_and_refus
         with override_settings(ANGEE_TEST_IMPLS=both):
             current = NewRelease.objects.get(pk=written.pk)
             assert (current.label, current.get_adapter_impl()) == ("renamed", _RefinedImpl)
+
+
+def test_a_choice_without_a_category_is_grouped_under_its_addon():
+    from angee.base.implementations import ImplBase
+
+    class Uncategorised(ImplBase):
+        registry_setting = "UNUSED"
+        key = "uncategorised"
+
+    Uncategorised.__module__ = "angee.workflows.steps"
+    assert Uncategorised.choice().category == apps.get_app_config("workflows").verbose_name
+    Uncategorised.category = "Flow"
+    assert Uncategorised.choice().category == "Flow"
