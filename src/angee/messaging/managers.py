@@ -4935,16 +4935,53 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
         """Compare and set a source message's thread without rebuilding its content.
 
         Both saved threads and the non-local envelope must belong to the admitted
-        channel. The message lock fences stale corrections; native saves retain
-        changeset/history and both thread counters are recomputed in that transaction.
+        channel. File occurrences are locked before the message, then rebound through
+        storage without changing shared originals. Native saves retain changeset/history
+        and both thread counters are recomputed in that transaction.
         This source-ingestion command grants no caller authority of its own.
         """
+        with transaction.atomic():
+            message, files = self._lock_source_message(message)
+            return self._correct_source_thread(
+                message, channel=channel, expected_thread=expected_thread, thread=thread, locked_files=files,
+            )
+
+    def _lock_source_message(self, message: MessageT) -> tuple[MessageT, frozenset[Any]]:
+        """Lock existing byte occurrences before their envelope, inside the caller's transaction.
+
+        Storage selects shared content, including existing destination occurrences.
+        Recheck the message's file set after waiting; never acquire a new carrier lock
+        behind the message lock if a concurrent part writer changed that set.
+        """
+
+        parts = apps.get_model("messaging", "Part")._base_manager.filter(message_id=message.pk)
+        uses = parts.exclude(file_id=None).order_by().values_list("file_id", flat=True)
+        source_files = frozenset(uses)
+        locked_files = source_files
+        if source_files:
+            files = apps.get_model("storage", "File").objects.including_trashed().sudo(
+                reason="messaging.message.lock_content",
+            )
+            locked_files |= frozenset(
+                files.with_same_content(files.filter(pk__in=source_files)).values_list("pk", flat=True),
+            )
+        lock_content_files(using=self.db, file_ids=locked_files)
+        message = self.model._base_manager.select_for_update(of=("self",)).select_related("thread").get(pk=message.pk)
+        if frozenset(uses.all()) != source_files:
+            raise ValueError("Source message files changed while acquiring its lock; retry the source write.")
+        return message, locked_files
+
+    def _correct_source_thread(
+        self, message: MessageT, *, channel: Channel, expected_thread: Thread, thread: Thread,
+        locked_files: frozenset[Any],
+    ) -> MessageT:
+        """Admit and correct an envelope whose files and message the source writer locked."""
+
         thread_model = apps.get_model("messaging", "Thread")
         if any(not isinstance(candidate, thread_model) or candidate.pk is None
                for candidate in (expected_thread, thread)):
             raise ValueError("Source thread correction requires saved previous and explicit target threads.")
         with transaction.atomic():
-            message = self.model._base_manager.select_for_update(of=("self",)).get(pk=message.pk)
             if message.channel_id != channel.pk or message.thread_id != expected_thread.pk:
                 raise ValueError("Source message thread changed after the correction was prepared.")
             if message.is_locally_written:
@@ -4956,9 +4993,12 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                 raise ValueError("Source thread correction must stay within its admitted channel.")
             if message.thread_id == thread.pk:
                 return message
+            # Keep explicitly pinned actors, but discard stale parent/permission inputs.
+            expected_thread.refresh_from_db()
+            thread.refresh_from_db()
             expected_thread.require_access("share")
             thread.require_access("write")
-            self._bind_source_thread(message, thread)
+            self._bind_source_thread(message, thread, locked_files=locked_files)
             reply_to = message.reply_to
             if reply_to is not None and reply_to.thread_id != thread.pk:
                 message.reply_to = None
@@ -4967,7 +5007,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
             self._recount_thread(thread)
             return message
 
-    def _bind_source_thread(self, message: MessageT, thread: Any) -> None:
+    def _bind_source_thread(self, message: MessageT, thread: Any, *, locked_files: frozenset[Any]) -> None:
         """Move an admitted source envelope and its owned parents in one transaction."""
 
         if system_write_reason(self.get_queryset()) is None:
@@ -4985,10 +5025,36 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                 )
             )
             with system_context(reason="messaging.message.correct_source_thread"):
+                parent_changed = (message.parent_content_type_id, message.parent_object_id) != (
+                    target.content_type.pk, target.object_id,
+                )
                 message.thread = thread
                 message.parent_content_type, message.parent_object_id = target.content_type, target.object_id
-                message.save(update_fields=("thread", "parent_content_type", "parent_object_id", "updated_at"))
-                for name, relation in (("Part", "message"), ("Reaction", "message"), ("Recipient", "message"),
+                parts = apps.get_model("messaging", "Part")._base_manager.filter(message=message)
+                byte_parts = (
+                    list(parts.exclude(file_id=None).select_related("file").order_by("file_id", "pk"))
+                    if parent_changed else []
+                )
+                with lock_binding_targets([message.parent], using=message._state.db) as parents:
+                    parent = parents[0]
+                    if byte_parts:
+                        files = apps.get_model("storage", "File").objects.including_trashed()
+                        destinations = files.with_same_content(
+                            files.filter(pk__in={part.file_id for part in byte_parts}),
+                        ).for_parent(parent)
+                        if set(destinations.values_list("pk", flat=True)) - locked_files:
+                            raise ValueError(
+                                "File occurrences changed while acquiring the parent lock; retry the source write.",
+                            )
+                    message.save(update_fields=("thread", "parent_content_type", "parent_object_id", "updated_at"))
+                    if byte_parts:
+                        for part in byte_parts:
+                            part.file = part.file.occurrence(parent)
+                            part.parent_content_type, part.parent_object_id = target.content_type, target.object_id
+                            part.save(update_fields=("file", "parent_content_type", "parent_object_id", "updated_at"))
+                        parts = parts.filter(file_id=None)
+                    parts.order_by("pk").update(**target.lookups(parts.model, "parent"))
+                for name, relation in (("Reaction", "message"), ("Recipient", "message"),
                                        ("MessageEdge", "src")):
                     child = apps.get_model("messaging", name)
                     values = target.lookups(child, "parent")
@@ -5192,10 +5258,10 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
             if after_landing is not None:
                 after_landing(prior)
             return prior, ()
-        # Lock Message before any thread resolution, but only for a mutation.
+        # Lock carriers before Message, and Message before any thread resolution.
+        locked_files: frozenset[Any] = frozenset()
         if prior is not None:
-            # Lock only the message row: the thread is a nullable (outer) join.
-            prior = self.model._base_manager.select_for_update(of=("self",)).select_related("thread").get(pk=prior.pk)
+            prior, locked_files = self._lock_source_message(prior)
         source_thread_changed = (
             expected_thread is not None and prior is not None and prior.thread_id != explicit_thread.pk
         )
@@ -5216,9 +5282,10 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
             except IntegrityError:
                 prior = _external_id_annotated(self.model._base_manager).filter(
                     _external_id_q(parsed.external_id), channel=channel,
-                ).select_for_update(of=("self",)).select_related("thread").first()
+                ).first()
                 if prior is None:
                     raise
+                prior, locked_files = self._lock_source_message(prior)
                 created = False
         # Both a prior row and a raced reservation are locked here. Preserve a
         # different observation before it can resolve threads, handles or parts.
@@ -5226,6 +5293,11 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
             if after_landing is not None:
                 after_landing(prior)
             return prior, ()
+        if expected_thread is not None:
+            prior = self._correct_source_thread(
+                prior, channel=channel, expected_thread=expected_thread, thread=explicit_thread,
+                locked_files=locked_files,
+            )
         authored_message = prior if prior is not None and prior.is_locally_written else None
         if authored_message is not None:
             thread = authored_message.thread
@@ -5266,9 +5338,6 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
             # the re-sync backfills the pointer once its reply_to exists (this is how a
             # resumed backup import heals reply order across batches).
             message = authored_message or self.model._base_manager.select_related("thread").get(pk=prior.pk)
-            if expected_thread is not None:
-                message = self.correct_source_thread(message, channel=channel, expected_thread=expected_thread,
-                                                     thread=explicit_thread)
             if authored_message is None and parsed.in_reply_to and prior.reply_to_id is None:
                 reply_to = self._resolve_reply_parent(parsed, channel=channel, explicit_thread=explicit_thread)
                 if reply_to is not None:
@@ -5317,7 +5386,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
             channel.require_access("write")
             if thread is not None:
                 thread.require_access("write")
-            self._bind_source_thread(message, thread)
+            self._bind_source_thread(message, thread, locked_files=locked_files)
             for field, value in defaults.items():
                 setattr(message, field, value)
             message.sudo(reason="messaging.message.rethread").save()
@@ -5350,7 +5419,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                     channel.require_access("write")
                 if thread is not None:
                     thread.require_access("write")
-                self._bind_source_thread(message, thread)
+                self._bind_source_thread(message, thread, locked_files=locked_files)
             for field, value in defaults.items():
                 setattr(message, field, value)
             if defaults["thread_id"] != prior.thread_id:
@@ -5399,9 +5468,9 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                 message, ((handle, role, "", None) for handle, role in recipients), created_by_id=created_by_id,
             )
             handles = [*([] if sender is None else [sender]), *(handle for handle, _role in recipients)]
-        if expected_thread is not None:
-            message = self.correct_source_thread(message, channel=channel, expected_thread=expected_thread,
-                                                 thread=explicit_thread)
+        if source_thread_changed:
+            # Correction preceded the content edit; include its final sent time in the counter projection.
+            self._recount_thread(thread)
         # Reconcile the denormalised thread counters. The winning thread gains the
         # message whenever it is a fresh row or a re-sync re-resolved an existing message
         # onto a *different* thread (e.g. a References reply_to that only just landed). The
