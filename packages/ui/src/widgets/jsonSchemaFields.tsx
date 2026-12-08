@@ -3,6 +3,7 @@ import { useEffect, useState, type ReactElement } from "react";
 import { useUiT } from "../i18n";
 import { Button } from "../ui/button";
 import { Checkbox } from "../ui/checkbox";
+import { Code } from "../ui/code";
 import { Input } from "../ui/input";
 import { Select } from "../ui/select";
 import { jsonWidget } from "./json";
@@ -132,9 +133,24 @@ function SchemaFieldsEdit(props: WidgetRenderProps<unknown>): ReactElement {
   </div>;
 }
 
+/** The fields read as name, type and whether each is required; any other shape reads as JSON. */
+function SchemaFieldsRead(props: WidgetRenderProps<unknown>): ReactElement {
+  const t = useUiT();
+  const rows = schemaFieldRows(props.value);
+  if (rows === null) return <jsonWidget.read {...props} />;
+  if (rows.length === 0) return <p className="text-13 text-fg-muted">{t("schemaFields.empty")}</p>;
+  return <ul className="grid gap-1 text-13">
+    {rows.map((row) => <li key={row.name} className="flex min-w-0 flex-wrap items-baseline gap-x-2">
+      <Code>{row.name}</Code>
+      <span className="text-fg-muted">{t(row.type === "custom" ? "schemaFields.type.customRead" : TYPE_LABELS[row.type])}</span>
+      {row.required ? <span className="text-fg-muted">{t("schemaFields.required")}</span> : null}
+    </li>)}
+  </ul>;
+}
+
 /** An object JSON schema edited as a list of fields (name, type, required), with raw JSON for any other shape. */
 export const jsonSchemaFieldsWidget = {
   edit: SchemaFieldsEdit,
-  read: jsonWidget.read,
+  read: SchemaFieldsRead,
   cell: jsonWidget.cell,
 } satisfies WidgetDefinition<unknown>;
