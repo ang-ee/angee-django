@@ -25,6 +25,7 @@ export const enWorkflowsMessages = {
   "timeline.doneSteps_other": "Show {count} steps done",
   "timeline.stop": "Stop and do it manually",
   "timeline.openRun": "Open run",
+  "timeline.attempt": "Attempt {number}",
   "timeline.emptySelection": "No visible open decisions or held runs.",
   "timeline.empty": "No visible workflow history or decisions.",
   "timeline.history": "Runs that worked on this record, oldest first.",

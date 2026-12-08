@@ -274,7 +274,7 @@ class StepNoteType:
 
     tone: str
     message: str
-    attempt: int | None = None
+    attempt: int
     kind: str = ""
     data: JSON | None = None
 
