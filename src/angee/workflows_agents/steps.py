@@ -250,6 +250,11 @@ class StartConversation(NamedInputs, Step[ConversationInput, ConversationOutput,
                 agent=agent, context=context, actor=ctx.actor,
             ):
                 raise ValidationError("The retained turn belongs to a different conversation.")
+            if turn.status not in ACTIVE_TURN_STATUSES:
+                # Each call the settled turn made, by tool name and state only, never its arguments or output.
+                for tool, status in turn.tool_progress(actor=ctx.actor):
+                    ctx.note(f"Called {tool}: {status}.", tone="warning" if status == "failed" else "info",
+                             kind="tool_call", data={"tool": tool, "status": status})
             if turn.status == TurnStatus.COMPLETED and turn.text.strip():
                 ungrounded = ctx.config.grounding.unmet(turn.tool_progress(actor=ctx.actor))
             retry = ctx.step_run.retries > retained.retry and (
