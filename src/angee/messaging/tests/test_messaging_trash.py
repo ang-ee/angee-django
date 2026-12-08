@@ -104,12 +104,11 @@ def discussion(comment_record: Any) -> Any:
     return case
 
 
-def test_moderator_trash_removes_a_comment_from_every_reader_surface(discussion: Any) -> None:
+def test_moderator_trash_removes_a_comment_from_active_reader_surfaces(discussion: Any) -> None:
     case = discussion
     before = _thread(case, case.peer)
     assert _comments(before) == ["Off topic remark", "Useful remark"]
     unread = _unread(case)
-    grant(case.removed, "reader", case.peer)
     with actor_context(case.peer):
         assert Message.objects.filter(pk=case.removed.pk).exists()
 
@@ -126,7 +125,7 @@ def test_moderator_trash_removes_a_comment_from_every_reader_surface(discussion:
         assert thread["removed_message_count"] is None
         assert _thread(case, reader, search="Off topic")["messages"] == []
         with actor_context(reader):
-            assert not Message.objects.filter(pk=case.removed.pk).exists()
+            assert not Message.objects.untrashed().filter(pk=case.removed.pk).exists()
         removed = result_data(execute_schema(_schema(), REMOVED, {"id": case.record.sqid}, user=reader))
         assert removed["record_removed_messages"]["error_code"] == "PERMISSION_DENIED"
         assert removed["record_removed_messages"]["messages"] == []
@@ -185,7 +184,7 @@ def test_a_declared_moderation_permission_narrows_moderation_below_write(
     """A record naming a narrower ``thread_moderate_access`` takes moderation from its writers."""
 
     case = discussion
-    monkeypatch.setattr(ChatterDoc, "thread_moderate_access", "post")
+    monkeypatch.setattr(ChatterDoc, "thread_moderate_access", "comment")
     manager = make_user("comment-manager")
     grant(case.record, "manager", manager)
     with actor_context(case.writer):
@@ -238,7 +237,7 @@ def test_restore_never_regrants_access_revoked_while_trashed(discussion: Any) ->
     assert _run(RESTORE, case, case.writer, message=case.removed)["error"] is None
     assert _thread(case, case.peer)["error_code"] == "NOT_FOUND"
     with actor_context(case.peer):
-        assert not Message.objects.filter(pk=case.removed.pk).exists()
+        assert not Message.objects.untrashed().filter(pk=case.removed.pk).exists()
     assert _comments(_thread(case, case.author)) == ["Off topic remark", "Useful remark"]
 
 
@@ -256,7 +255,7 @@ def test_shared_verbs_trash_inbox_messages_but_never_record_chatter(discussion: 
     trashed = result_data(execute_schema(schema, SHARED_TRASH, {"id": inbox.sqid}, user=owner))
     assert trashed == {"trash_record": {"ok": True}}
     with actor_context(owner):
-        assert not Message.objects.filter(pk=inbox.pk).exists()
+        assert not Message.objects.untrashed().filter(pk=inbox.pk).exists()
     with actor_context(admin):
         assert Message.objects.filter(pk=inbox.pk, is_trashed=True).exists()
     restored = result_data(execute_schema(schema, SHARED_RESTORE, {"id": inbox.sqid}, user=owner))

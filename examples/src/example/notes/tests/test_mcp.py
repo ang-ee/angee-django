@@ -256,7 +256,7 @@ class AgentNotesMCPServerTests(MCPStreamableHTTPMixin, TransactionTestCase):
         mcp_app.cache_clear()
         call_command("rebac", "sync", verbosity=0)
         call_command("resources", "load", include_demo=True, allow_non_dev=True, verbosity=0)
-        with system_context(reason="test-agent-mcp-setup"):
+        with system_context(reason="fixtures.load"):
             owner = User.objects.get(username="alice")
             credential = Credential.objects.create_local_credential(
                 owner,

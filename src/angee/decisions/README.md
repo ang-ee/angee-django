@@ -8,27 +8,25 @@ verdict with who stopped it; no verdict is the sole open-state rule.
 
 `Decision.objects.ask(DecisionRequest(...), actor=actor)` admits one question.
 Requests declare `kind`, saved `records`, `proposal`, and optional `assignees`,
-`requester`, `context`, `due_at` and `remind_after`. Assignees default to `()` and requester to `None`.
+`requester`, `context`, `due_at` and `remind_after`. Assignees default to `()` and requester to `None`. Ordinary admission preserves native ownership. Workflow admission passes
+`ownerless=True`: a run actor receives no implicit owner or answer authority.
+Replacing an ownerless question preserves that choice.
 When supplied, assignees must be active and at least one must be permitted to
-answer. The composed `act` permission governs answers, including an owning
-addon's `owner_eligible` contribution. Without such a contribution or named
-assignees, only active administrators may answer. Admission requires at least
-one standing reader. The asking actor, requester and assignees must each have
-standing read access to every concern and context reference. Named system work
-may supply temporary `evidence_readers` to `ask` or `supersede` when all three are
-absent. They prove standing read at admission and gain no role or attribution on
-the question.
-Admission creates no grants. Concern links use canonical model identities.
-An owning addon may declare
-`RetainedGenericRelation("decisions.DecisionRecord", related_query_name=...)` on the
-canonical concerned model and contribute typed `owner_eligible` and `read_granted` arms
-through that query path. Deleting the source preserves these retained links.
-`decisions/decision#read_granted` is the assignees, the requester and administrators,
-and `read` derives from it. A consumer whose outside audience reads the question asked
-of them, such as a represented party's admitted user, unions that arm into
-`read_granted` from its own `permissions.extends.zed`; it reaches the question and its
-concern links and nothing else; the answer's referenced records still show only to
-their own readers.
+answer. Answers use the closed `write` permission. The interim policy derives
+question access from its owner, assignees, requester, explicit grants and platform
+administrator; concern links are references and do not lend authority. Existing admission and assignment
+validation remains in the decision owner. Area packages must adapt producers
+that relied on the retired concern-based access scheme.
+
+A consumer may contribute assignment fields through `Decision.assignee_fields()`
+and admission values through `Decision.prepare_request()`; their contracts and
+declaration check live on [Decision](models.py). Preparation runs in the ask's
+transaction before its system scope, so contributor scope is retained before
+assignee eligibility is checked. `assigned_people` selects the retained relation
+by immutable kind; queries, evidence, replacement requests, timeline and the public
+GraphQL `assignees` projection use that same owner. Unclaimed kinds keep the
+framework's ordinary requester and assignee grants. The generic composed consumer
+in `tests/decisioncontrib` exercises these seams without a product dependency.
 
 An admitted question sends `decision_asked` inside the ask's transaction, after
 decisions' own system work: receivers hold only the caller's authority, a receiver
@@ -37,7 +35,7 @@ replacement inside its own `decisions.supersede` system context, so that replace
 receivers run elevated; a receiver reads under an authority it names, never the
 ambient one. A receiver with an external effect schedules it after commit.
 `Decision.objects.deciders()` maps each question to the active people it can be put
-to, in primary-key order: those who may both answer (`act`) and read it, service
+to, in primary-key order: those who may both answer (`write`) and read it, service
 users and inactive accounts left out. `Decision.objects.put_to(person)` is the same
 rule read from the person's side: the open questions that can be put to them. A
 person is among an open question's deciders exactly when the question is put to
@@ -55,8 +53,7 @@ permissions of retained assignees on addressed questions and uses reverse
 permission lookup on default questions. `put_to` uses a few statements across
 open questions. `Decision.objects.administrators()` and `for_administrator(person)` are
 one more rule read from both sides: the platform administrators among a question's
-deciders, so an administrator is never put a question they cannot answer (an owner's
-`owner_managed` takes the administrator arm's `act` away).
+deciders, so an administrator is never put a question they cannot answer.
 `decision.concern_labels(reader)` is the labels of the concerned records `reader`
 reads, and `decision.requester_name(reader)` the requester's name as `reader` reads
 that user; the console's `concerns_label` and a message sent to a person both read

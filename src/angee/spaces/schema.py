@@ -8,11 +8,13 @@ import strawberry
 import strawberry_django
 from django.apps import apps
 from django.db.models import QuerySet
+from rebac import system_context
 from strawberry import auto
 
 from angee.graphql.actions import authorized_action_target, authorized_permission_target
 from angee.graphql.capabilities import permissions_field
 from angee.graphql.data.hasura import AngeeHasuraWriteBackend, hasura_model_resource, public_pk_decoder
+from angee.graphql.deletion import DeletePreview, delete_by_public_id
 from angee.graphql.ids import require_instance_for_id
 from angee.graphql.node import NODE_DISPLAY_NAME_DESCRIPTION, AngeeNode
 from angee.graphql.relations import actor_scoped_to_many, actor_scoped_to_one
@@ -44,7 +46,7 @@ class SpaceGroupType(AngeeNode):
     visibility: auto
     created_at: auto
     updated_at: auto
-    permissions = permissions_field(("write", "manage_roster"))
+    permissions = permissions_field(("write", 'manage'))
 
     parent: SpaceGroupType | None = actor_scoped_to_one("parent")
     owner: UserType | None = actor_scoped_to_one("owner")
@@ -60,7 +62,7 @@ class SpaceGroupType(AngeeNode):
 class SpaceMembershipType(AngeeNode):
     """GraphQL projection of one role-bearing group roster row."""
 
-    permissions = permissions_field(("write", "write__role", "delete", "set_notifications"))
+    permissions = permissions_field(("write", "write__role", "delete"))
     group: SpaceGroupType | None = actor_scoped_to_one("group")
     role: auto
     confidence: auto
@@ -170,7 +172,7 @@ class SpacesMembershipMutation:
     ) -> SpaceMembershipType:
         """Let the roster holder choose its own team notification preference."""
 
-        membership = authorized_permission_target(info, Membership, id, "set_notifications")
+        membership = authorized_permission_target(info, Membership, id, "read")
         membership.set_notifications(policy, subtype_keys)
         return cast(SpaceMembershipType, membership)
 
@@ -194,6 +196,26 @@ _GROUP_RESOURCE = hasura_model_resource(
     field_id_decode={"parent": public_pk_decoder(Group)},
     write_backend=AngeeHasuraWriteBackend(Group, public_id_fields=("parent",)),
 )
+class MembershipWriteBackend(AngeeHasuraWriteBackend):
+    """Keep console admission under the actor and roster persistence audited."""
+
+    def _require_create(self, info: strawberry.Info, values: dict[str, Any]) -> None:
+        self.model(**values).require_access("create")
+
+    def _create_decided(self, info: strawberry.Info, values: dict[str, Any]) -> Any:
+        with system_context(reason="spaces.membership.create"):
+            return super()._create_decided(info, values)
+
+    def _update_row(self, info: strawberry.Info, instance: Any, data: dict[str, Any]) -> Any:
+        return instance.set_role(data.get("role", instance.role))
+
+    def delete_preview(self, info: strawberry.Info, pk: str, *, confirm: bool) -> DeletePreview:
+        return delete_by_public_id(
+            self.model, str(pk), confirm=confirm, queryset=self.write_target_queryset(),
+            before_delete=lambda instance: instance.sudo(reason="spaces.membership.delete"),
+        )
+
+
 _MEMBERSHIP_RESOURCE = hasura_model_resource(
     SpaceMembershipType,
     model=Membership,
@@ -217,7 +239,7 @@ _MEMBERSHIP_RESOURCE = hasura_model_resource(
         "group": public_pk_decoder(Group),
         "party": public_pk_decoder(Party),
     },
-    write_backend=AngeeHasuraWriteBackend(
+    write_backend=MembershipWriteBackend(
         Membership,
         public_id_fields=("group", "party"),
     ),

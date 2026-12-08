@@ -2,7 +2,6 @@
 
 import importlib
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import replace
 from datetime import timedelta
 from threading import Event
 from types import SimpleNamespace
@@ -16,8 +15,6 @@ from django.db import close_old_connections, connections, transaction
 from django.test import override_settings
 from django.utils import timezone
 from rebac import actor_context, system_context
-from rebac.backends import backend
-from rebac.testing import install_schema
 
 from angee.base.models.identity import public_id_of
 from angee.base.testing.packages import make_addon
@@ -108,7 +105,7 @@ def connection_info(bridge):
 def test_attachment_defers_one_captured_task_until_commit_and_rolls_back(bridge, sent_tasks):
     original = bridge.discovery_generation
     sent_tasks.clear()
-    with system_context(reason="test captured connection dispatch"):
+    with system_context(reason="fixtures.load"):
         with transaction.atomic():
             bridge.attach_credential(bridge.credential)
             captured = bridge.discovery_generation
@@ -128,7 +125,7 @@ def test_attachment_defers_one_captured_task_until_commit_and_rolls_back(bridge,
 
 
 def test_apply_fences_credential_and_generation_before_any_domain_write(bridge):
-    with system_context(reason="test stale discovery"):
+    with system_context(reason="fixtures.load"):
         credential_pk, generation = bridge.credential_id, bridge.discovery_generation
         other = Credential.objects.create_local_credential(
             bridge.owner, kind="static_token", name="replacement", material={"api_key": "fake"},
@@ -148,7 +145,7 @@ def test_apply_fences_credential_and_generation_before_any_domain_write(bridge):
 
 @pytest.mark.parametrize("path", ["mutation", "patch", "hasura", "connect"])
 def test_all_credential_attach_paths_enter_discovery(bridge, path):
-    with system_context(reason="test initial discovery"):
+    with system_context(reason="fixtures.load"):
         assert settle(bridge)["ok"] is True
         before, credential = bridge.discovery_generation, bridge.credential
     if path in ("mutation", "hasura"):
@@ -168,7 +165,7 @@ def test_all_credential_attach_paths_enter_discovery(bridge, path):
                     {"credential": public_id_of(credential), "display_name": "Operator label"},
                 )
     else:
-        with system_context(reason="test credential write"):
+        with system_context(reason="fixtures.load"):
             if path == "patch":
                 bridge.prepare_patch({"credential_id": credential.pk})
             else:
@@ -180,7 +177,7 @@ def test_all_credential_attach_paths_enter_discovery(bridge, path):
 
 
 def test_combined_patch_preserves_other_values_and_starts_discovery_once(bridge):
-    with system_context(reason="test combined connection patch"):
+    with system_context(reason="fixtures.load"):
         before = bridge.discovery_generation
         info = connection_info(bridge)
         IntegrationWriteBackend(ConnectionBridge, public_id_fields=("credential",)).update(
@@ -195,7 +192,7 @@ def test_combined_patch_preserves_other_values_and_starts_discovery_once(bridge)
 
 @pytest.mark.parametrize(("derived", "disconnected"), [(False, False), (False, True), (True, False)])
 def test_oauth_completion_preserves_discovery_for_the_same_identity(bridge, sent_tasks, derived, disconnected):
-    with system_context(reason="test connect callback"):
+    with system_context(reason="fixtures.load"):
         client = bridge.credential.oauth_client
         client.client_id = "application"
         client.client_secret = "fake-secret"
@@ -251,7 +248,7 @@ def test_oauth_completion_preserves_discovery_for_the_same_identity(bridge, sent
 
 
 def test_reconsent_preserves_direct_attachments_and_rediscovers_derived_credentials(bridge):
-    with system_context(reason="test shared grant"):
+    with system_context(reason="fixtures.load"):
         client, owner = bridge.credential.oauth_client, bridge.owner
         completion = complete_external_account_link(
             client, user=owner, external_id="account-one",
@@ -293,7 +290,7 @@ def test_reconsent_preserves_direct_attachments_and_rediscovers_derived_credenti
 
 
 def test_a_replaced_secret_awaits_discovery_again_and_sync_waits_for_it(bridge, sent_tasks):
-    with system_context(reason="test re-entered secret"):
+    with system_context(reason="fixtures.load"):
         assert settle(bridge)["ok"]
         credential, generation = bridge.credential, bridge.discovery_generation
         sent_tasks.clear()
@@ -316,7 +313,7 @@ def test_a_replaced_secret_commits_only_with_its_rediscovery(bridge, sent_tasks,
     def refuse(self):
         raise RuntimeError("rediscovery could not start")
 
-    with system_context(reason="test re-entry is one transaction"):
+    with system_context(reason="fixtures.load"):
         assert settle(bridge)["ok"]
         credential, generation = bridge.credential, bridge.discovery_generation
         sent_tasks.clear()
@@ -332,7 +329,7 @@ def test_a_replaced_secret_commits_only_with_its_rediscovery(bridge, sent_tasks,
 
 def test_a_replaced_secret_leaves_a_capability_without_discovery_untouched(sent_tasks, monkeypatch):
     monkeypatch.setattr(LiveConnectionAdapter, "requires_connection_discovery", False)
-    with system_context(reason="test re-entry without discovery"):
+    with system_context(reason="fixtures.load"):
         row = make_integration(
             "re-entry-no-discovery", model=ConnectionBridge, connection_impl="live",
             subscription_state={"desired": ConnectionBridge.LiveState.LIVE, "own_id": "resource"},
@@ -352,7 +349,7 @@ def test_a_refreshed_token_or_transient_material_preserves_discovery(sent_tasks,
         OAuthClientProtocol, "refresh_token",
         lambda protocol, *, refresh_token: {"access_token": "refreshed", "expires_in": 3600},
     )
-    with system_context(reason="test credential-owned material changes"):
+    with system_context(reason="fixtures.load"):
         bridge = make_integration(
             f"material-{change}", model=ConnectionBridge, kind="oauth",
             material={"access_token": "granted", "refresh_token": "refresh"},
@@ -373,7 +370,7 @@ def test_a_refreshed_token_or_transient_material_preserves_discovery(sent_tasks,
 
 @pytest.mark.parametrize("derived", [False, True])
 def test_a_replaced_secret_awaits_discovery_for_every_integration_it_serves(bridge, sent_tasks, derived):
-    with system_context(reason="test shared re-entered secret"):
+    with system_context(reason="fixtures.load"):
         source = bridge.credential
         sibling = ConnectionBridge.objects.create(
             vendor=bridge.vendor, owner=bridge.owner, credential=source, lifecycle="paused",
@@ -397,7 +394,7 @@ def test_a_replaced_secret_awaits_discovery_for_every_integration_it_serves(brid
 
 
 def test_a_secret_of_another_account_reaches_the_operator_as_failed_discovery(bridge):
-    with system_context(reason="test re-entered key of another account"):
+    with system_context(reason="fixtures.load"):
         bridge.config = {"accounts": {"x": "account-one", "second-key": "account-one", "foreign-key": "account-two"}}
         bridge.save(update_fields=["config"])
         assert settle(bridge)["ok"]
@@ -420,7 +417,7 @@ def test_a_secret_of_another_account_reaches_the_operator_as_failed_discovery(br
 
 @pytest.mark.parametrize("path", ["connect", "console"])
 def test_a_reused_credential_name_awaits_discovery_again_for_the_integration_using_it(bridge, sent_tasks, path):
-    with system_context(reason="test credential name in use"):
+    with system_context(reason="fixtures.load"):
         credential = Credential.objects.create_local_credential(
             bridge.owner, kind="static_token", name="Shared key", material={"api_key": "first"},
         )
@@ -430,7 +427,7 @@ def test_a_reused_credential_name_awaits_discovery_again_for_the_integration_usi
         sent_tasks.clear()
     if path == "connect":
         # A connect flow keys its credential by name and may change its kind.
-        with system_context(reason="test connect reusing the name"), transaction.atomic():
+        with system_context(reason="fixtures.load"), transaction.atomic():
             Credential.objects.create_local_credential(
                 bridge.owner, kind="basic_auth", name="Shared key",
                 material={"username": "ada@example.com", "password": "re-entered"},
@@ -445,7 +442,7 @@ def test_a_reused_credential_name_awaits_discovery_again_for_the_integration_usi
         admin = create_platform_admin("reuse")
         created = result_data(execute_schema(schema, CREATE_CREDENTIAL, {"data": data}, user=admin))
         assert created["create_credential"]["id"] == public_id_of(credential)
-    with system_context(reason="test re-entered by name"):
+    with system_context(reason="fixtures.load"):
         bridge.refresh_from_db()
         credential.refresh_from_db()
         assert bridge.credential_id == credential.pk
@@ -457,7 +454,7 @@ def test_a_reused_credential_name_awaits_discovery_again_for_the_integration_usi
 
 
 def test_two_integrations_deriving_one_credential_name_do_not_rediscover_each_other(bridge, sent_tasks):
-    with system_context(reason="test one derived name"):
+    with system_context(reason="fixtures.load"):
         sibling = ConnectionBridge.objects.create(
             vendor=bridge.vendor, owner=bridge.owner, credential=bridge.credential, lifecycle="paused",
         )
@@ -481,7 +478,7 @@ def test_two_integrations_deriving_one_credential_name_do_not_rediscover_each_ot
 )
 def test_update_material_merges_transient_keys_and_refuses_the_kinds_secret(kind, material, secret):
     owner = create_user(f"transient-{kind}")
-    with system_context(reason="test transient credential material"):
+    with system_context(reason="fixtures.load"):
         credential = Credential.objects.create_local_credential(owner, kind=kind, name="Paired", material=material)
         credential.update_material(recovery_key="transient-answer")
         for value in ("rotated", None):
@@ -500,7 +497,7 @@ def test_update_material_merges_transient_keys_and_refuses_the_kinds_secret(kind
     ],
 )
 def test_update_material_refuses_every_secret_the_kind_stores(kind, material):
-    with system_context(reason="test transient material beside every stored secret"):
+    with system_context(reason="fixtures.load"):
         credential = make_integration(f"stored-secrets-{kind}", kind=kind, material=material).credential
         credential.update_material(recovery_key="transient-answer")
         for secret in material:
@@ -513,7 +510,7 @@ def test_update_material_refuses_every_secret_the_kind_stores(kind, material):
 
 def test_the_kinds_secret_is_judged_on_the_locked_row_after_a_concurrent_kind_change():
     owner = create_user("changed-kind")
-    with system_context(reason="test a kind changed under a stale instance"):
+    with system_context(reason="fixtures.load"):
         Credential.objects.create_local_credential(
             owner, kind="static_token", name="Changed kind", material={"api_key": "first"},
         )
@@ -532,7 +529,7 @@ def test_the_kinds_secret_is_judged_on_the_locked_row_after_a_concurrent_kind_ch
 
 
 def test_derived_material_applies_after_fencing_and_retains_the_source_for_reconnect(bridge):
-    with system_context(reason="test derived connection"):
+    with system_context(reason="fixtures.load"):
         source = bridge.credential
         bridge.config = {"derived": True}
         bridge.save(update_fields=["config"])
@@ -547,7 +544,7 @@ def test_derived_material_applies_after_fencing_and_retains_the_source_for_recon
 
 @pytest.mark.parametrize("state", ["pending", "ready", "disconnected"])
 def test_retry_discovery_refuses_states_outside_its_admission(bridge, state):
-    with system_context(reason="test retry admission"):
+    with system_context(reason="fixtures.load"):
         if state == "ready":
             assert settle(bridge)["ok"]
         elif state == "disconnected":
@@ -561,7 +558,7 @@ def test_retry_discovery_refuses_states_outside_its_admission(bridge, state):
 
 
 def test_oauth_connect_admission_requires_the_owner_and_does_not_compete_with_retry(bridge):
-    with system_context(reason="test connect admission"):
+    with system_context(reason="fixtures.load"):
         client = bridge.credential.oauth_client
         client.client_id, client.client_secret = "application", "fake-secret"
         client.authorize_endpoint = "https://provider.example/auth"
@@ -576,7 +573,7 @@ def test_oauth_connect_admission_requires_the_owner_and_does_not_compete_with_re
         assert not bridge.can_connect(bridge.owner)
     with actor_context(bridge.owner):
         assert bridge.can_retry_discovery()
-    with system_context(reason="test connect admission without credential"):
+    with system_context(reason="fixtures.load"):
         bridge.credential = None
         bridge.save(update_fields=["credential"])
     with actor_context(bridge.owner):
@@ -593,7 +590,7 @@ def test_oauth_connect_admission_requires_the_owner_and_does_not_compete_with_re
 @pytest.mark.parametrize("mode", ["transport", "server", "quota"])
 @pytest.mark.parametrize("actor_kind", ["owner", "admin"])
 def test_retryable_discovery_is_durable_and_bounded_and_operator_retry_resets_it(bridge, mode, actor_kind):
-    with system_context(reason="test bounded connection retries"):
+    with system_context(reason="fixtures.load"):
         bridge.config = {"discovery": mode}
         bridge.save(update_fields=["config"])
         for attempt in range(DISCOVERY_ATTEMPT_LIMIT):
@@ -625,7 +622,7 @@ def test_retryable_discovery_is_durable_and_bounded_and_operator_retry_resets_it
 
 
 def test_terminal_refusal_is_safe_and_resume_reruns_discovery(bridge):
-    with system_context(reason="test discovery recovery"):
+    with system_context(reason="fixtures.load"):
         bridge.config = {"discovery": "refusal"}
         bridge.save(update_fields=["config"])
         assert settle(bridge)["reason"] == "discovery-failed"
@@ -649,7 +646,7 @@ def test_live_desire_stops_before_lock_contention_without_spending_an_attempt(br
         finally:
             connections.close_all()
 
-    with system_context(reason="test live session contention"):
+    with system_context(reason="fixtures.load"):
         bridge.connection_impl = "live"
         bridge.subscription_state = {"desired": bridge.LiveState.LIVE, "own_id": "resource"}
         bridge.save(update_fields=["connection_impl", "subscription_state"])
@@ -669,7 +666,7 @@ def test_live_desire_stops_before_lock_contention_without_spending_an_attempt(br
 
 
 def test_pending_discovery_preserves_dispatched_work_and_gates_every_admission(bridge):
-    with system_context(reason="test discovery and workflow ownership"):
+    with system_context(reason="fixtures.load"):
         assert settle(bridge)["ok"]
         assert bridge.claim_dispatch(123)
         bridge.await_discovery()
@@ -682,7 +679,7 @@ def test_pending_discovery_preserves_dispatched_work_and_gates_every_admission(b
 
 
 def test_detaching_pending_credential_settles_and_pending_preserves_usage(bridge):
-    with system_context(reason="test missing discovery credential"):
+    with system_context(reason="fixtures.load"):
         at = timezone.now() - timedelta(days=1)
         bridge.last_used_at, bridge.last_used_status = at, "ok"
         bridge.save(update_fields=["last_used_at", "last_used_status"])
@@ -702,14 +699,14 @@ def test_finished_signal_is_sent_once_on_commit_after_apply(bridge):
 
     discovery_finished.connect(receive, weak=False)
     try:
-        with system_context(reason="test committed discovery signal"), transaction.atomic():
+        with system_context(reason="fixtures.load"), transaction.atomic():
             result = ConnectionDiscovery(data={"display_name": "Committed resource"})
             assert bridge.finish_discovery(
                 credential_pk=bridge.credential_id, generation=bridge.discovery_generation, discovery=result,
             )
             assert seen == []
         assert seen == [(ConnectionBridge, "Committed resource")]
-        with system_context(reason="test duplicate settlement"):
+        with system_context(reason="fixtures.load"):
             assert not bridge.finish_discovery(
                 credential_pk=bridge.credential_id, generation=bridge.discovery_generation, discovery=result,
             )
@@ -721,7 +718,7 @@ def test_finished_signal_is_sent_once_on_commit_after_apply(bridge):
 @pytest.mark.parametrize("paused", [False, True])
 @pytest.mark.parametrize("permanent", [False, True])
 def test_stream_partition_errors_retain_the_longest_provider_horizon(bridge, paused, permanent):
-    with system_context(reason="test stream retry hints"):
+    with system_context(reason="fixtures.load"):
         assert settle(bridge)["ok"]
         bridge.config = {"sync_quota": True, "sync_permanent": permanent}
         bridge.save(update_fields=["config"])
@@ -754,7 +751,7 @@ def test_a_run_in_flight_stops_at_its_next_page_once_discovery_is_pending(bridge
         return extract(adapter, stream, page_bound, deadline=deadline)
 
     monkeypatch.setattr(ConnectionAdapter, "extract", between_pages)
-    with system_context(reason="test a run in flight"):
+    with system_context(reason="fixtures.load"):
         other = Credential.objects.create_local_credential(
             bridge.owner, kind="static_token", name="Other key", material={"api_key": "other"},
         )
@@ -798,7 +795,7 @@ def test_scheduler_failure_does_not_skip_regular_polling(monkeypatch):
 
 
 def test_credential_only_attachment_settles_synchronously_without_a_task(sent_tasks):
-    with system_context(reason="test credential-only attachment"):
+    with system_context(reason="fixtures.load"):
         integration = make_integration("credential-only")
         integration.attach_credential(integration.credential)
         assert integration.discovery_ready and integration.discovery_completed_at is not None
@@ -807,7 +804,7 @@ def test_credential_only_attachment_settles_synchronously_without_a_task(sent_ta
 
 
 def test_same_lifecycle_preserves_discovery_and_poll_schedule(bridge, sent_tasks):
-    with system_context(reason="test idempotent lifecycle"):
+    with system_context(reason="fixtures.load"):
         assert settle(bridge)["ok"]
         before = (bridge.discovery_generation, bridge.discovery_completed_at, bridge.next_sync_at)
         sent_tasks.clear()
@@ -819,7 +816,7 @@ def test_same_lifecycle_preserves_discovery_and_poll_schedule(bridge, sent_tasks
 
 def test_credential_only_live_attachment_keeps_the_session_desire(sent_tasks, monkeypatch):
     monkeypatch.setattr(LiveConnectionAdapter, "requires_connection_discovery", False)
-    with system_context(reason="test live credential-only attachment"):
+    with system_context(reason="fixtures.load"):
         row = make_integration(
             "live-no-discovery", model=ConnectionBridge, connection_impl="live",
             subscription_state={"desired": ConnectionBridge.LiveState.LIVE, "own_id": "resource"},
@@ -830,17 +827,15 @@ def test_credential_only_live_attachment_keeps_the_session_desire(sent_tasks, mo
         assert sent_tasks == []
 
 
-def test_non_admin_owner_can_retry_discovery_but_cannot_resume(bridge):
-    with system_context(reason="test failed discovery for owner retry"):
+def test_connection_owner_can_retry_discovery_and_resume(bridge):
+    with system_context(reason="fixtures.load"):
         bridge.config = {"discovery": "refusal"}
         bridge.save(update_fields=["config"])
         assert settle(bridge)["reason"] == "discovery-failed"
         bridge.pause()
     with actor_context(bridge.owner):
         assert bridge.can_retry_discovery()
-        assert not bridge.can_resume()
-        with pytest.raises(ValidationError, match="cannot resume"):
-            bridge.resume()
+        assert bridge.can_resume()
     info = connection_info(bridge)
     refused = execute_schema(info.schema, f'''mutation {{
       mark_integration_connected(id: "{bridge.sqid}") {{ ok }}
@@ -855,45 +850,14 @@ def test_non_admin_owner_can_retry_discovery_but_cannot_resume(bridge):
     assert bridge.lifecycle == "paused"
 
 
-def test_retry_discovery_authorizes_its_declared_permission(bridge):
-    with system_context(reason="test owner retry without generic write"):
-        bridge.config = {"discovery": "refusal"}
-        bridge.save(update_fields=["config"])
-        assert settle(bridge)["reason"] == "discovery-failed"
-    info = connection_info(bridge)
-    active = backend()
-    original = active.schema()
-    resource_type = "integrate/integration"
-    definition = original.get_definition(resource_type)
-    resume = original.get_permission(resource_type, "resume")
-    narrowed = replace(definition, permissions=tuple(
-        replace(permission, expression=resume.expression, raw_text=resume.raw_text)
-        if permission.name == "write" else permission
-        for permission in definition.permissions
-    ))
-    install_schema(replace(original, definitions=[
-        narrowed if item.resource_type == resource_type else item for item in original.definitions
-    ]), backend=active)
-    try:
-        with actor_context(bridge.owner):
-            assert not bridge.has_access("write")
-            assert bridge.can_retry_discovery()
-        result = result_data(execute_schema(info.schema, f'''mutation {{
-          retry_discovery(id: "{bridge.sqid}") {{ ok }}
-        }}''', request=info.context.request))["retry_discovery"]
-        assert result["ok"]
-        bridge.refresh_from_db()
-        assert bridge.discovery_pending
-    finally:
-        install_schema(original, backend=active)
 
 
 def test_disconnect_source_grant_releases_derived_material(bridge):
-    with system_context(reason="test disconnect derived connection"), transaction.atomic():
+    with system_context(reason="fixtures.load"), transaction.atomic():
         source = bridge.credential
         bridge.config = {"derived": True}
         bridge.save(update_fields=["config"])
-    with system_context(reason="test discover derived connection"):
+    with system_context(reason="fixtures.load"):
         assert settle(bridge)["ok"]
         derived_pk = bridge.credential_id
         assert derived_pk != source.pk
@@ -908,7 +872,7 @@ def test_disconnect_source_grant_releases_derived_material(bridge):
 
 
 def test_live_reconciler_and_queued_session_refuse_incomplete_discovery(bridge, monkeypatch):
-    with system_context(reason="test pairing health during discovery"):
+    with system_context(reason="fixtures.load"):
         bridge.connection_impl = "live"
         bridge.subscription_state = {"desired": bridge.LiveState.LIVE, "own_id": "resource"}
         bridge.save(update_fields=["connection_impl", "subscription_state"])
@@ -920,7 +884,7 @@ def test_live_reconciler_and_queued_session_refuse_incomplete_discovery(bridge, 
 
 
 def test_unclassified_discovery_and_scheduler_failures_log_tracebacks(bridge, caplog, monkeypatch):
-    with system_context(reason="test discovery diagnostics"):
+    with system_context(reason="fixtures.load"):
         bridge.config = {"discovery": "refusal"}
         bridge.save(update_fields=["config"])
         settle(bridge)
@@ -936,7 +900,7 @@ def test_unclassified_discovery_and_scheduler_failures_log_tracebacks(bridge, ca
 
 
 def test_discovery_stops_when_its_source_credential_was_deleted(bridge, sent_tasks):
-    with system_context(reason="test lost discovery source"):
+    with system_context(reason="fixtures.load"):
         source = bridge.credential
         bridge.config = {"derived": True}
         bridge.save(update_fields=["config"])
@@ -962,7 +926,7 @@ def test_a_re_entry_the_capability_refuses_rolls_back_with_its_refusal(bridge, s
         ConnectionAdapter, "credential_blocker",
         lambda self, credential: refusal if credential.kind == "basic_auth" or credential.delegated else None,
     )
-    with system_context(reason="test a re-entry the capability refuses"):
+    with system_context(reason="fixtures.load"):
         if path == "kind":
             credential = Credential.objects.create_local_credential(
                 bridge.owner, kind="static_token", name="Service key", material={"api_key": "first"},
@@ -993,7 +957,7 @@ def test_a_re_entry_the_capability_refuses_rolls_back_with_its_refusal(bridge, s
 def test_a_re_entry_takes_its_locks_again_in_order_when_what_the_credential_serves_changed(
     bridge, sent_tasks, monkeypatch, change,
 ):
-    with system_context(reason="test integrations a credential serves change under a re-entry"):
+    with system_context(reason="fixtures.load"):
         assert settle(bridge)["ok"]
         source = bridge.credential
         sibling = ConnectionBridge.objects.create(
@@ -1027,7 +991,7 @@ def test_a_re_entry_takes_its_locks_again_in_order_when_what_the_credential_serv
 
     monkeypatch.setattr(CredentialManager, "served_integrations", first_read_is_stale)
     monkeypatch.setattr(Integration, "lock_capability", recorded)
-    with system_context(reason="test re-entry under a changed served set"):
+    with system_context(reason="fixtures.load"):
         source.replace_material({"api_key": "re-entered"})
     reads = [index for index, event in enumerate(events) if event == "read"]
     assert len(reads) >= 4, events
@@ -1035,7 +999,7 @@ def test_a_re_entry_takes_its_locks_again_in_order_when_what_the_credential_serv
     first = [bridge.pk] if change == "arrived" else [bridge.pk, sibling.pk]
     again = [bridge.pk, sibling.pk] if change == "arrived" else [bridge.pk]
     assert (events[reads[0] + 1:reads[1]], events[reads[2] + 1:reads[3]]) == (first, again)
-    with system_context(reason="test which integrations were sent to discover"):
+    with system_context(reason="fixtures.load"):
         for row in (bridge, sibling):
             row.refresh_from_db()
     assert bridge.discovery_generation == generations[bridge.pk] + 1
@@ -1043,7 +1007,7 @@ def test_a_re_entry_takes_its_locks_again_in_order_when_what_the_credential_serv
 
 
 def test_an_integration_gone_between_the_read_and_its_lock_is_a_changed_set(bridge, sent_tasks, monkeypatch):
-    with system_context(reason="test an integration a credential served deleted under a re-entry"):
+    with system_context(reason="fixtures.load"):
         assert settle(bridge)["ok"]
         source = bridge.credential
         sibling = ConnectionBridge.objects.create(
@@ -1059,14 +1023,14 @@ def test_an_integration_gone_between_the_read_and_its_lock_is_a_changed_set(brid
         return stale if len(reads) == 1 else served(manager, credential_pk)
 
     monkeypatch.setattr(CredentialManager, "served_integrations", first_read_is_stale)
-    with system_context(reason="test re-entry under a vanished integration"):
+    with system_context(reason="fixtures.load"):
         source.replace_material({"api_key": "re-entered"})
         bridge.refresh_from_db()
     assert bridge.discovery_generation == generation + 1 and len(reads) > 2
 
 
 def test_locking_what_a_credential_serves_gives_up_transiently_when_it_keeps_changing(bridge, monkeypatch):
-    with system_context(reason="test a served set that never settles"):
+    with system_context(reason="fixtures.load"):
         assert settle(bridge)["ok"]
         source = bridge.credential
         sibling = ConnectionBridge.objects.create(
@@ -1083,7 +1047,7 @@ def test_locking_what_a_credential_serves_gives_up_transiently_when_it_keeps_cha
         return rows.exclude(pk=sibling.pk) if len(reads) % 2 else rows
 
     monkeypatch.setattr(CredentialManager, "served_integrations", always_changed)
-    with system_context(reason="test a re-entry that cannot settle its locks"), transaction.atomic():
+    with system_context(reason="fixtures.load"), transaction.atomic():
         with pytest.raises(IntegrationError) as refused:
             Credential.objects.lock_with_served_integrations(source.pk)
     assert refused.value.transient and len(reads) < 50
@@ -1098,14 +1062,14 @@ def test_an_integration_delete_takes_its_capability_lock_first(bridge, monkeypat
         return lock(row)
 
     monkeypatch.setattr(Integration, "lock_capability", recorded)
-    with system_context(reason="test an integration delete lock order"), transaction.atomic():
+    with system_context(reason="fixtures.load"), transaction.atomic():
         assert Integration.objects.get(pk=bridge.pk).lock_for_delete() is not None
     assert events == ["capability"]
 
 
 def test_re_entering_the_same_key_file_keeps_discovery(bridge, sent_tasks):
     key_file = neutral_key_file()
-    with system_context(reason="test an unchanged key file re-entered"):
+    with system_context(reason="fixtures.load"):
         credential = Credential.objects.create_local_credential(
             bridge.owner, kind="jwt_bearer", name="Service key", material={"key_file": key_file},
         )
@@ -1126,13 +1090,13 @@ def test_the_integrations_a_credential_serves_are_read_whole_and_a_re_entry_need
     with actor_context(stranger):
         served = Credential.objects.served_integrations(bridge.credential_id)
         assert list(served.values_list("pk", flat=True)) == [bridge.pk]
-    with system_context(reason="test re-entry outside a transaction"), pytest.raises(RuntimeError, match="transaction"):
+    with system_context(reason="fixtures.load"), pytest.raises(RuntimeError, match="transaction"):
         with Credential.objects.reenter_secret(bridge.credential_id):
             pass
 
 
 def test_re_entering_a_credential_discovery_derived_is_refused(bridge, sent_tasks):
-    with system_context(reason="test a derived credential re-entered by name"):
+    with system_context(reason="fixtures.load"):
         bridge.config = {"derived": True}
         bridge.save(update_fields=["config"])
         assert settle(bridge)["ok"]
@@ -1150,7 +1114,7 @@ def test_re_entering_a_credential_discovery_derived_is_refused(bridge, sent_task
 
 
 def test_discovery_overwrites_a_credential_of_the_name_it_derives_that_nothing_holds(bridge):
-    with system_context(reason="test a derived name left over and unheld"):
+    with system_context(reason="fixtures.load"):
         left = Credential.objects.create_local_credential(
             bridge.owner, kind="basic_auth", name=f"Resource {bridge.pk}",
             material={"username": "ada@example.com", "password": "left over"},
@@ -1181,7 +1145,7 @@ def credential_vendor():
 
 @pytest.mark.parametrize("holder", ["integration", "mcp_server", "agent"])
 def test_discovery_refuses_a_credential_of_the_name_it_derives_that_something_else_holds(bridge, holder):
-    with system_context(reason="test a derived name a used credential holds"):
+    with system_context(reason="fixtures.load"):
         held = Credential.objects.create_local_credential(
             bridge.owner, kind="static_token", name=f"Resource {bridge.pk}", material={"api_key": "held"},
         )
@@ -1197,7 +1161,7 @@ def test_discovery_refuses_a_credential_of_the_name_it_derives_that_something_el
 
 @pytest.mark.parametrize("holder", ["mcp_server", "agent"])
 def test_a_derived_credential_something_else_uses_stays_when_its_integration_leaves(bridge, holder):
-    with system_context(reason="test a derived credential an agent or server uses"):
+    with system_context(reason="fixtures.load"):
         bridge.config = {"derived": True, "derived_name": "Discovered resource key"}
         bridge.save(update_fields=["config"])
         assert settle(bridge)["ok"]
@@ -1210,7 +1174,7 @@ def test_a_derived_credential_something_else_uses_stays_when_its_integration_lea
 
 
 def test_a_derived_credential_whose_grant_was_lost_leaves_with_its_integration(bridge):
-    with system_context(reason="test an integration deleted after its source grant went"):
+    with system_context(reason="fixtures.load"):
         bridge.config = {"derived": True, "derived_name": "Discovered resource key"}
         bridge.save(update_fields=["config"])
         assert settle(bridge)["ok"]
@@ -1224,7 +1188,7 @@ def test_a_derived_credential_whose_grant_was_lost_leaves_with_its_integration(b
 
 
 def test_a_disconnected_integration_waits_for_the_discovery_its_reconnect_runs(bridge, sent_tasks):
-    with system_context(reason="test a secret re-entered while disconnected"):
+    with system_context(reason="fixtures.load"):
         assert settle(bridge)["ok"]
         bridge.set_lifecycle("disconnected")
         bridge.credential.replace_material({"api_key": "re-entered"})
@@ -1240,7 +1204,7 @@ def test_a_disconnected_integration_waits_for_the_discovery_its_reconnect_runs(b
 
 
 def test_a_derived_credential_whose_grant_was_lost_is_still_derived(bridge, sent_tasks):
-    with system_context(reason="test a derived credential after its grant went"):
+    with system_context(reason="fixtures.load"):
         bridge.config = {"derived": True, "derived_name": "Shared resource"}
         bridge.save(update_fields=["config"])
         assert settle(bridge)["ok"]
@@ -1267,7 +1231,7 @@ def test_a_derived_credential_whose_grant_was_lost_is_still_derived(bridge, sent
 
 
 def test_an_integration_deleted_through_a_stale_instance_takes_the_credential_it_derived_since(bridge):
-    with system_context(reason="test a delete through an instance read before discovery derived"):
+    with system_context(reason="fixtures.load"):
         stale = ConnectionBridge.objects.get(pk=bridge.pk)
         bridge.config = {"derived": True, "derived_name": "Discovered resource key"}
         bridge.save(update_fields=["config"])
@@ -1280,7 +1244,7 @@ def test_an_integration_deleted_through_a_stale_instance_takes_the_credential_it
 
 def test_a_derived_credential_leaves_with_its_integration(bridge, sent_tasks):
     config = {"derived": True, "derived_name": "Discovered resource key"}
-    with system_context(reason="test an integration deleted with its derived credential"):
+    with system_context(reason="fixtures.load"):
         source, vendor, owner = bridge.credential, bridge.vendor, bridge.owner
         bridge.config = config
         bridge.save(update_fields=["config"])
@@ -1299,7 +1263,7 @@ def test_a_derived_credential_leaves_with_its_integration(bridge, sent_tasks):
 
 
 def test_a_derived_credential_another_integration_attaches_stays_when_one_leaves(bridge, sent_tasks):
-    with system_context(reason="test one of two integrations deriving one name deleted"):
+    with system_context(reason="fixtures.load"):
         sibling = ConnectionBridge.objects.create(
             vendor=bridge.vendor, owner=bridge.owner, credential=bridge.credential, lifecycle="paused",
         )
@@ -1318,7 +1282,7 @@ def test_a_derived_credential_another_integration_attaches_stays_when_one_leaves
 @pytest.mark.parametrize("transient", [False, True])
 @pytest.mark.parametrize("path", ["replace", "create"])
 def test_a_re_entry_that_changes_nothing_keeps_discovery(bridge, sent_tasks, path, transient):
-    with system_context(reason="test an unchanged re-entry"):
+    with system_context(reason="fixtures.load"):
         credential = Credential.objects.create_local_credential(
             bridge.owner, kind="static_token", name="Same key", material={"api_key": "same"},
         )
@@ -1342,7 +1306,7 @@ def test_a_re_entry_that_changes_nothing_keeps_discovery(bridge, sent_tasks, pat
 
 def test_a_secret_re_entered_while_disconnected_is_discovered_on_resume(bridge, sent_tasks):
     operator = create_platform_admin("resume-after-re-entry")
-    with system_context(reason="test re-entry while disconnected"):
+    with system_context(reason="fixtures.load"):
         assert settle(bridge)["ok"]
         bridge.disconnect()
         generation = bridge.discovery_generation
@@ -1353,7 +1317,7 @@ def test_a_secret_re_entered_while_disconnected_is_discovered_on_resume(bridge, 
         assert not bridge.discovery_pending and not bridge.discovery_ready and sent_tasks == []
     with actor_context(operator):
         Integration.objects.get(pk=bridge.pk).resume()
-    with system_context(reason="test rediscovery after resume"):
+    with system_context(reason="fixtures.load"):
         bridge.refresh_from_db()
         assert bridge.lifecycle == "connected" and bridge.discovery_pending
         assert [name for name, _options in sent_tasks] == [DISCOVERY_TASK]

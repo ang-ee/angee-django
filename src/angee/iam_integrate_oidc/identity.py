@@ -268,7 +268,8 @@ class OidcIdentityResolver:
         try:
             with transaction.atomic():
                 return manager.create_user_from_seed(
-                    email or f"oidc-{sub}", fallback="oidc-user", email=email, **user_fields,
+                    email or f"oidc-{sub}", fallback="oidc-user", email=email,
+                    audience=self.oauth_client.login_audience, **user_fields,
                 )
         except ValidationError as error:
             if "email" not in getattr(error, "error_dict", {}):

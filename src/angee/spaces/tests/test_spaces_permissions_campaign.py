@@ -29,14 +29,12 @@ def test_the_policy_decides_every_spaces_permission(roster):
 
     actors, rows = roster.actors, roster.rows
     channel = make_integration("spaces-policy", model=Channel, backend_class="manual", team=roster.group)
-    with system_context(reason="spaces policy world"):
+    with system_context(reason="fixtures.load"):
         public = Group.objects.create(name="Public", visibility="public")
         ownerless = Group.objects.create(name="Ownerless")
-        Membership.objects.create(
+        ownerless_membership = Membership.objects.create(
             group=ownerless, party=roster.people["moderator"], role="moderator", is_confirmed=True,
         )
-        thread = Thread.objects.create(modality=Thread.Modality.GROUP)
-        thread.groups.add(roster.group)
         channel_thread = Thread.objects.create(channel=channel)
         message = Message.objects.create(channel=channel, thread=channel_thread)
         vault = Vault.objects.create(name="Handbook", team=roster.group)
@@ -44,46 +42,39 @@ def test_the_policy_decides_every_spaces_permission(roster):
     seats = {**actors, "anonymous": AnonymousUser(), "channel_owner": channel.owner}
 
     group, member_row, owner_row = roster.group, rows["member"], rows["owner"]
-    roster_writers = "owner moderator column_owner administrator"
+    managers = "owner column_owner administrator"
+    writers = "owner moderator column_owner administrator"
+    commenters = "owner moderator member column_owner administrator"
+    readers = "owner moderator member viewer column_owner administrator"
     cells = seat_cells(
         seats.__getitem__,
-        # spaces/group
-        (group, "shared_reader", "outsider", "anonymous"),
         (group, "create", "outsider", "anonymous"),
-        (group, "read", "owner moderator member viewer column_owner administrator",
-         "pending dismissed outsider anonymous"),
+        (group, "read", readers, "pending dismissed outsider anonymous"),
         (public, "read", "outsider", "anonymous"),
-        (group, "post", "owner moderator member column_owner administrator", "viewer pending outsider"),
-        (group, "write", roster_writers, "member viewer"),
-        (group, "delete", "owner column_owner administrator", "moderator"),
-        (group, "transfer", "column_owner administrator", "owner"),
-        (group, "write__owner", "column_owner administrator", "owner"),
-        (group, "manage_roster", "owner column_owner administrator", "moderator dismissed"),
+        *((group, action, commenters, "viewer pending outsider") for action in ("comment", "member")),
+        (group, "write", writers, "member viewer"),
+        *((group, action, managers, "moderator dismissed") for action in (
+            "delete", "manage", "share", "write__owner", "write__company", "write__company_visible",
+        )),
         (ownerless, "write", "moderator administrator", "outsider"),
-        (ownerless, "manage_roster", "administrator", "moderator"),
-        # spaces/membership: moderators manage member and viewer rows, never owner rows
-        *((member_row, action, roster_writers, "member viewer") for action in ("create", "write", "delete")),
-        *((owner_row, action, "owner column_owner administrator", "moderator")
-          for action in ("create", "write", "delete")),
-        (member_row, "read", "viewer column_owner administrator", "pending outsider"),
-        (member_row, "write__role", "owner column_owner administrator", "moderator"),
-        (member_row, "write__group", "administrator", "owner column_owner"),
-        (member_row, "set_notifications", "member", "moderator owner column_owner administrator"),
-        (rows["viewer"], "set_notifications", "viewer", "member"),
-        (rows["pending"], "set_notifications", "", "pending"),
-        (rows["dismissed"], "set_notifications", "", "dismissed"),
-        # extension arms: group threads, team channels, team vaults
-        (thread, "read_granted", "viewer", "outsider"),
-        (thread, "read", "viewer", "outsider pending"),
-        (thread, "write", "member", "viewer"),
+        (ownerless, "manage", "administrator", "moderator"),
+        *((row, action, managers, "moderator member viewer")
+          for row in (member_row, owner_row) for action in ("create", "delete", "manage")),
+        *((row, "write", writers, "member viewer") for row in (member_row, owner_row)),
+        (member_row, "read", readers, "pending outsider"),
+        (member_row, "comment", commenters, "viewer outsider"),
+        *((member_row, action, managers, "moderator member viewer") for action in (
+            "write__role", "write__confidence", "write__is_confirmed", "write__is_dismissed",
+            "write__notification_policy", "write__subtype_keys",
+        )),
         (integration, "read", "member", "viewer"),
         (integration, "write", "moderator", "member"),
-        (integration, "delete", "moderator", "member"),
+        (integration, "delete", "channel_owner administrator", "owner moderator member"),
         (channel, "write__team", "channel_owner administrator", "owner moderator column_owner"),
         (channel_thread, "read", "member", "viewer"),
         (message, "read", "member", "viewer"),
-        (vault, "read_granted", "member", "viewer"),
-        (vault, "write_granted", "moderator", "member"),
+        (vault, "read", "member", "viewer"),
+        (vault, "write", "moderator", "member"),
         (vault, "write__team", "administrator", "owner moderator"),
     )
     declared = SchemaPermission.objects.filter(definition__resource_type__in=("spaces/group", "spaces/membership"))
@@ -93,8 +84,7 @@ def test_the_policy_decides_every_spaces_permission(roster):
         checks=cells,
         accessible=(
             (actors["outsider"], "read", Group, (public,)),
-            (actors["moderator"], "write", Membership, (member_row, rows["viewer"])),
-            (actors["viewer"], "read", Thread, (thread,)),
+            (actors["moderator"], "write", Membership, (*rows.values(), ownerless_membership)),
             (actors["viewer"], "read", Vault, ()),
         ),
     )
@@ -113,33 +103,31 @@ def test_roster_graphql_returns_role_choices_and_row_permissions(roster, spaces_
         variables = {"group": roster.group.sqid}
         data = result_data(execute_schema(spaces_console, document, variables, user=roster.actors[seat]))
         group = data["space_groups_by_pk"]
-        expected_roles = list(ROLES) if seat in MANAGERS else ["member", "viewer"] if seat == "moderator" else []
+        expected_roles = list(ROLES) if seat in MANAGERS else []
         assert group["membership_roles"] == [role.upper() for role in expected_roles]
         assert set(group["permissions"]) == (
-            {"manage_roster", "write"} if seat in MANAGERS else {"write"} if seat == "moderator" else set()
+            {"manage", "write"} if seat in MANAGERS else {"write"} if seat == "moderator" else set()
         )
         rows = {row["id"]: set(row["permissions"]) for row in data["space_memberships"]}
         for target, membership in roster.rows.items():
             expected = set()
             if seat in MANAGERS:
                 expected.update(("write", "write__role", "delete"))
-            elif seat == "moderator" and target in {"member", "viewer"}:
-                expected.update(("write", "delete"))
-            if seat == target:
-                expected.add("set_notifications")
+            elif seat == "moderator":
+                expected.add("write")
             assert rows[membership.sqid] == expected, (seat, target)
 
 
-def test_review_flags_require_row_write(roster):
-    """Confirm and dismiss check the target row: managers any role, moderators members and viewers only."""
+def test_review_flags_require_manage(roster):
+    """Confirm and dismiss require the managed flag permission on every roster role."""
 
     for seat, role, allowed in (
-        ("column_owner", "owner", True), ("moderator", "member", True),
+        ("column_owner", "owner", True), ("moderator", "member", False),
         ("moderator", "owner", False), ("outsider", "member", False),
     ):
         actor = roster.actors[seat]
         for verb in ("confirm", "dismiss"):
-            with system_context(reason="review target"):
+            with system_context(reason="fixtures.load"):
                 row = Membership.objects.create(
                     group=roster.group, party=target_party(f"review-{seat}-{role}-{verb}"), role=role,
                 )
@@ -154,31 +142,28 @@ def test_review_flags_require_row_write(roster):
             assert stored.is_dismissed == (allowed and verb == "dismiss"), (seat, role, verb)
 
 
-def test_moderator_reconfirms_same_row_without_role_write_and_cannot_promote(roster):
+def test_moderator_cannot_reconfirm_or_change_roster_roles(roster):
     actor = roster.actors["moderator"]
-    with system_context(reason="dismiss member"):
+    with system_context(reason="fixtures.load"):
         row = roster.rows["member"]
         row.dismiss()
     with actor_context(actor):
-        confirmed = Membership.objects.add_confirmed(group=roster.group, party=roster.people["member"], role="member")
-        assert confirmed.pk == row.pk
-        assert confirmed.is_confirmed and not confirmed.is_dismissed
-        for role in ("owner", "moderator", "viewer"):
+        for role in ROLES:
             with pytest.raises(PermissionDenied), transaction.atomic():
                 Membership.objects.add_confirmed(group=roster.group, party=roster.people["member"], role=role)
     stored = Membership._base_manager.get(pk=row.pk)
-    assert stored.role == "member"
+    assert stored.role == "member" and stored.is_dismissed
     assert Membership._base_manager.filter(group=roster.group, party=roster.people["member"]).count() == 1
 
 
 @pytest.mark.parametrize("operation", ("add", "insert", "confirm", "dismiss", "update", "delete"))
 def test_graphql_roster_mutations_enforce_the_seat_and_target_role(roster, spaces_console, operation):
-    """Each roster write admits a manager, a moderator only below its rank, and refuses an outsider
-    exactly as it refuses a missing row."""
+    """Each roster write admits a manager and refuses a moderator or outsider.
+    Unreadable and missing rows remain indistinguishable."""
 
     missing_id = None
     if operation in {"update", "delete"}:
-        with system_context(reason="GraphQL missing target"):
+        with system_context(reason="fixtures.load"):
             missing = Membership.objects.create(
                 group=roster.group, party=target_party("graphql-missing-target"), role="member",
             )
@@ -186,13 +171,13 @@ def test_graphql_roster_mutations_enforce_the_seat_and_target_role(roster, space
             missing.delete()
     for seat, role, allowed in (
         ("column_owner", "owner", True),
-        ("moderator", "member", operation != "update"),
+        ("moderator", "member", False),
         ("moderator", "owner", False),
         ("outsider", "member", False),
     ):
         actor = roster.actors[seat]
         party = target_party(f"graphql-{seat}-{role}", (actor,))
-        with system_context(reason="GraphQL target"):
+        with system_context(reason="fixtures.load"):
             row = None if operation in {"add", "insert"} else Membership.objects.create(
                 group=roster.group, party=party, role=role,
             )
@@ -247,10 +232,10 @@ def test_clearing_column_ownership_preserves_attribution_and_roster_owner(roster
     assert stored.created_by_id == creator.pk
     assert_decisions(checks=[
         (actor, permission, stored, allowed)
-        for permission in ("read", "post", "write", "delete", "transfer", "manage_roster")
+        for permission in ("read", "comment", "write", "delete", "manage", "share")
         for actor, allowed in (
             (creator, False),
             (roster.actors["administrator"], True),
-            (roster.actors["owner"], permission != "transfer"),
+            (roster.actors["owner"], True),
         )
     ])

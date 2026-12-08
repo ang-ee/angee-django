@@ -126,19 +126,6 @@ def permissions_extension_addon(tmp_path: Path, text: str, name: str = "contrib"
     return permission_addon(tmp_path, name, "permissions.extends.zed", text)
 
 
-def installed_permission_addons(tmp_path: Path, app_configs: Iterable[AppConfig]) -> list[SimpleNamespace]:
-    """Copy the host's effective schemas as test-owned base declarations."""
-
-    declarations = []
-    for config in app_configs:
-        if (path := resolve_schema_path(config)) is None:
-            continue
-        addon = permission_addon(tmp_path, config.label, "permissions.zed", path.read_text(encoding="utf-8"))
-        addon.name = config.name
-        declarations.append(addon)
-    return declarations
-
-
 @pytest.fixture
 def explicit_grants(db: None, settings: Any) -> None:
     """Exercise declared role checks even when an operator is a superuser."""

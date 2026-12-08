@@ -586,7 +586,7 @@ def test_ws_queries_refresh_identity_eligibility_and_timeline_admission() -> Non
 
     users = get_user_model()
     user = users.objects.create_user(
-        username="websocket-identity", first_name="WebSocket", last_name="Reader",
+        username="websocket-identity", first_name="WebSocket", last_name="Reader", audience="member",
     )
     target = create_platform_admin("websocket-target", first_name="First", last_name="Label")
     with system_context(reason="test.websocket.timeline_subject"):

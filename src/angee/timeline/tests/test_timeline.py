@@ -62,7 +62,7 @@ def test_cursor_round_trips_and_orders_the_page_totally() -> None:
 def test_kinds_resolve_once_each_in_sequence_order() -> None:
     assert [kind.id for kind in timeline_kinds()] == [
         "workflows.run", "decisions.decision", "decisions.reminder", "provenance.change", "messaging.comment",
-        "projects.task", "messaging.conversation",
+        "projects.activity", "messaging.conversation",
     ]
 
 
@@ -89,7 +89,7 @@ def test_union_pages_sources_and_counts_the_whole_scope() -> None:
     with open_changeset(fresh=True, change_reason="vault"):
         vault = vault_for(owner)
     with actor_context(owner):
-        apps.get_model("projects", "Task").objects.schedule(vault.with_actor(owner), title="Follow up")
+        apps.get_model("projects", "Activity").objects.schedule(vault.with_actor(owner), title="Follow up")
     for name in ("First edit", "Second edit"):
         with actor_context(owner), open_changeset(fresh=True, change_reason=name):
             vault.name = name
@@ -105,13 +105,13 @@ def test_union_pages_sources_and_counts_the_whole_scope() -> None:
     assert f'"{apps.get_model("workflows", "WorkflowRun")._meta.db_table}"' not in statements[0]
     page = data["timeline"]
     assert [kind["id"] for kind in page["kinds"]] == [
-        "workflows.run", "decisions.decision", "decisions.reminder", "provenance.change", "projects.task",
+        "workflows.run", "decisions.decision", "decisions.reminder", "provenance.change", "projects.activity",
         "messaging.conversation",
     ]
     counts = {kind["id"]: kind["count"] for kind in page["kinds"]}
     assert counts["provenance.change"] >= 3
     assert counts["workflows.run"] == 0
-    assert counts["projects.task"] == 1
+    assert counts["projects.activity"] == 1
     assert page["entries"][0]["detail"] == "Second edit"
     assert page["entries"][0]["children"] == []
     assert page["needs_me"] == data["timeline_attention"] == 1
@@ -137,7 +137,7 @@ def test_member_reading_by_grant_pays_a_fixed_rail_cost(record_property) -> None
         vault = vault_for(owner)
     with actor_context(owner):
         vault.with_actor(owner).grant_record_access("viewer", member)
-        apps.get_model("projects", "Task").objects.schedule(vault.with_actor(owner), title="Follow up")
+        apps.get_model("projects", "Activity").objects.schedule(vault.with_actor(owner), title="Follow up")
     schema = addon_schema(timeline_schema.schemas, "console")
     variables = {"model": vault._meta.label, "id": public_id_of(vault)}
 
@@ -153,7 +153,7 @@ def test_member_reading_by_grant_pays_a_fixed_rail_cost(record_property) -> None
     few = edit_then_read(range(2))
     record_property("few_statements", few.statements)
     counts = {kind["id"]: kind["count"] for kind in few.data["timeline"]["kinds"]}
-    assert counts["provenance.change"] >= 3 and counts["projects.task"] == 1
+    assert counts["provenance.change"] >= 3 and counts["projects.activity"] == 1
     assert few.data["timeline"]["entries"][0]["detail"] == "Edit 1"
     assert few.data["timeline"]["needs_me"] == few.data["timeline_attention"] == 0
     many = edit_then_read(range(2, 10))

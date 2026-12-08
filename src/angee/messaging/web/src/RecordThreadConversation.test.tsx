@@ -79,7 +79,7 @@ import { RecordThreadStream } from "./RecordThreadStream";
 
 function part(id: string, text: string): RecordMessageRow["parts"][number] {
   return { id, name: "body", type: "text/plain", position: 0, role: "BODY", disposition: "INLINE", cid: "",
-    parent: null, fragment: { id: `frag-${id}`, text }, file: null };
+    parent_part: null, fragment: { id: `frag-${id}`, text }, file: null };
 }
 
 function message(overrides: Partial<RecordMessageRow> = {}): RecordMessageRow {
@@ -99,7 +99,7 @@ function message(overrides: Partial<RecordMessageRow> = {}): RecordMessageRow {
     is_reply: false,
     edited_at: null,
     sender: { id: "hdl_1", display_name: "Grace Hopper", value: "grace@example.com" },
-    parent: null,
+    reply_to: null,
     subtype: null,
     sent_at: "2026-07-06T00:00:00Z",
     created_at: "2026-07-06T00:00:00Z",
@@ -203,11 +203,11 @@ describe("RecordThreadConversation", () => {
     expect(screen.queryByRole("button", { name: "Note" })).toBeNull();
   });
 
-  test("a late reply retains its parent quote after another entry", () => {
+  test("a late reply retains its reply_to quote after another entry", () => {
     mocks.threadData = threadPayload([
       message({ id: "a", preview: "First entry", parts: [part("part-3", "First entry")] }),
       message({ id: "b", preview: "Second entry", parts: [part("part-4", "Second entry")] }),
-      message({ id: "reply", is_reply: true, parent: { id: "a", preview: "First entry", message_type: "COMMENT", subtype: null } as never,
+      message({ id: "reply", is_reply: true, reply_to: { id: "a", preview: "First entry", message_type: "COMMENT", subtype: null } as never,
         preview: "A late reply", parts: [part("part-5", "A late reply")] }),
     ]);
     render(<RecordThreadConversation modelLabel="projects.Task" recordId="task_1" stream={{}} />);

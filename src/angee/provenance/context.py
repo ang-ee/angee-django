@@ -363,9 +363,10 @@ def changeset(
 
 @dataclass
 class _WriteGroup:
-    """Pending batch snapshots consumed once by each row's matching native receiver."""
+    """Coordinate bulk snapshots with rows still owned by a native save's receiver."""
 
     seen: set[tuple[str, object, str]] = field(default_factory=set)
+    saving: set[tuple[str, object]] = field(default_factory=set)
 
 
 _current_write_group: ContextVar[_WriteGroup | None] = ContextVar("angee_write_group", default=None)

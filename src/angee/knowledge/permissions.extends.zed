@@ -1,55 +1,112 @@
-// Knowledge-owned arms contributed to upstream resource definitions.
 // @rebac_package: knowledge
-// @rebac_schema_revision: 9
+// @rebac_schema_revision: 11
+use typechecking
 
-// A party is bindable: its readers read a binding to it and its writers write one.
-// Parties cannot name knowledge (knowledge depends on messaging, which depends on
-// parties), so knowledge declares the record owner's arm here, as a record owner
-// above it declares its own.
-definition knowledge/record_binding {
-    relation party: parties/party // rebac:field=target
+definition messaging/message {
+    relation parent__knowledge_page: knowledge/page // rebac:field=parent
 
-    permission target_read = party->read
-    permission target_write = party->write
+    permission comment = parent__knowledge_page->comment
+    permission create = parent__knowledge_page->comment
+    permission delete = parent__knowledge_page->write
+    permission manage = parent__knowledge_page->manage
+    permission read = parent__knowledge_page->read
+    permission write = parent__knowledge_page->write
 }
 
-// Pages carry tags: adding or removing one needs write on the page, and a page's
-// tags are visible to its readers.
-definition tags/tag_assignment {
-    relation page: knowledge/page // rebac:field=target
+definition messaging/message_edge {
+    relation parent__knowledge_page: knowledge/page // rebac:field=parent
 
-    permission target_read = page->read
-    permission target_write = page->write
+    permission comment = parent__knowledge_page->comment
+    permission create = parent__knowledge_page->manage
+    permission delete = parent__knowledge_page->manage
+    permission manage = parent__knowledge_page->manage
+    permission read = parent__knowledge_page->read
+    permission write = parent__knowledge_page->write
 }
 
-// A page's chatter uses the page's own read policy; related conversations keep
-// their independent channel audience.
-definition messaging/thread_attachment {
-    relation knowledge_page: knowledge/page // rebac:field=target
-    permission target_write = knowledge_page->write
+definition messaging/part {
+    relation parent__knowledge_page: knowledge/page // rebac:field=parent
+
+    permission comment = parent__knowledge_page->comment
+    permission create = parent__knowledge_page->manage
+    permission delete = parent__knowledge_page->manage
+    permission manage = parent__knowledge_page->manage
+    permission read = parent__knowledge_page->read
+    permission write = parent__knowledge_page->write
+}
+
+definition messaging/reaction {
+    relation parent__knowledge_page: knowledge/page // rebac:field=parent
+
+    permission comment = parent__knowledge_page->comment
+    permission create = parent__knowledge_page->comment
+    permission delete = parent__knowledge_page->write
+    permission manage = parent__knowledge_page->manage
+    permission read = parent__knowledge_page->read
+    permission write = parent__knowledge_page->write
+}
+
+definition messaging/recipient {
+    relation parent__knowledge_page: knowledge/page // rebac:field=parent
+
+    permission comment = parent__knowledge_page->comment
+    permission create = parent__knowledge_page->manage
+    permission delete = parent__knowledge_page->manage
+    permission manage = parent__knowledge_page->manage
+    permission read = parent__knowledge_page->read
+    permission write = parent__knowledge_page->write
 }
 
 definition messaging/thread {
-    relation record_page: knowledge/page // rebac:field={"path":"attachments__knowledge_page","filters":{"attachments__role":"chatter"}}
-    permission chatter_read = record_page->read
+    relation parent__knowledge_page: knowledge/page // rebac:field=parent
+
+    permission comment = parent__knowledge_page->comment
+    permission create = parent__knowledge_page->comment
+    permission manage = parent__knowledge_page->manage
+    permission read = parent__knowledge_page->read
+    permission write = parent__knowledge_page->write
 }
 
-// The people vault takes parties' roles by grant rows its install tier writes
-// (resources/install/020_knowledge.vault_grants.yaml). Each relation is named for
-// the parties role it holds (`parties/role:<name>#member`), a stored grant on this
-// one vault where parties' own relations are constants over every party: a contact reader reads it,
-// a contact manager writes it, a contact admin also removes its pages, never the
-// vault, whose removal `Vault.objects.for_resource` would then refuse everyone. One
-// line a deployment's architect may flip: `delete` in place of `page_delete` lets a
-// contact admin remove the vault.
-// Share and transfer stay with its owner and platform admins.
-definition knowledge/vault {
-    relation contact_reader: parties/role#member
-    relation contact_manager: parties/role#member
-    relation contact_admin: parties/role#member
+definition messaging/thread_attachment {
+    relation parent__knowledge_page: knowledge/page // rebac:field=parent
 
-    permission read_granted = contact_reader + contact_manager + contact_admin
-    permission write_granted = contact_manager + contact_admin
-    // While the vault itself is trashed, its own removers alone reach its pages.
-    permission page_delete = contact_admin - withheld
+    permission comment = parent__knowledge_page->comment
+    permission create = parent__knowledge_page->write
+    permission delete = parent__knowledge_page->write
+    permission manage = parent__knowledge_page->manage
+    permission read = parent__knowledge_page->read
+    permission write = parent__knowledge_page->write
+}
+
+definition messaging/thread_follower {
+    relation parent__knowledge_page: knowledge/page // rebac:field=parent
+
+    permission comment = parent__knowledge_page->comment
+    permission create = parent__knowledge_page->comment
+    permission delete = parent__knowledge_page->write
+    permission manage = parent__knowledge_page->manage
+    permission read = parent__knowledge_page->read
+    permission write = parent__knowledge_page->write
+}
+
+definition storage/file {
+    relation parent__knowledge_page: knowledge/page // rebac:field=parent
+
+    permission comment = parent__knowledge_page->comment
+    permission create = parent__knowledge_page->write
+    permission manage = parent__knowledge_page->manage
+    permission read = parent__knowledge_page->read
+    permission write = parent__knowledge_page->write
+}
+
+definition tags/tag_assignment {
+    relation parent__knowledge_page: knowledge/page // rebac:field=parent
+    relation parent__knowledge_vault: knowledge/vault // rebac:field=parent
+
+    permission comment = (parent__knowledge_page->comment + parent__knowledge_vault->comment)
+    permission create = (parent__knowledge_page->write + parent__knowledge_vault->write)
+    permission delete = (parent__knowledge_page->write + parent__knowledge_vault->write)
+    permission manage = (parent__knowledge_page->manage + parent__knowledge_vault->manage)
+    permission read = (parent__knowledge_page->read + parent__knowledge_vault->read)
+    permission write = (parent__knowledge_page->write + parent__knowledge_vault->write)
 }

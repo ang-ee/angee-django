@@ -75,7 +75,8 @@ actor and creates no grants. An unavailable answerer fails application.
 
 The default continuation emits the decision public identity and chosen keys.
 `ctx.decision(id)` loads a retained decision from this run with normal read scope.
-Run operators inherit decision read through the step link, without answer grants.
+A step link grants no decision access. Participants and explicit decision grants
+own decision reads and answers.
 Pruning releases the step link and retains the question and verdict.
 
 `ctx.record(record, operation="read", label="")` stages one `StepRecord` for a
@@ -159,16 +160,13 @@ record a run only read, including one its input names, stops nothing.
 `stopped_at` closes an error hold and its future plan while preserving the
 run's terminal failure audit; its steps cannot be retried after stopping.
 
-The [`permission schema`](permissions.zed) lets starters discover and read the
-workflows they may start, without editing them. Run readers see the pinned topology
-and actor-readable execution summaries without requiring workflow or version read access.
-Run actors can cancel and
-reprocess their own runs, from the start or from a step. Monitoring other runs and reading unpublished drafts
-requires workflow monitoring access, including read-only Studio inspection. Draft edits and
-publication require workflow write access. Execution rows and record links are engine-owned;
-the console exposes execution reads, monitor-readable draft authoring metadata,
-and writer-only save and publish operations, alongside explicit operator actions through the
-shared GraphQL resource and action owners.
+The [`permission schema`](permissions.zed) admits starts at workflow `comment`.
+Runs, versions and execution rows inherit their workflow's read and write
+permissions. Cancel, retry and reprocess require workflow `write`; starting a
+run grants no additional authority. Unpublished drafts, draft revisions and
+layout also require `write`. Execution rows and record links remain system
+written even when their workflow grants an actor `write`; the console dispatches
+operations through the engine's authorized action owners.
 
 Record verbs include **Run workflow**, which offers published, startable workflows
 for the record's model or canonical MTI ancestor, collects required definition

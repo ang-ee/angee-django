@@ -70,7 +70,7 @@ def test_specialist_listing_is_paged_and_call_scoped(tools: dict[str, Tool]) -> 
     container = ready_agent(owner, "Container", runtime_class="claude_code", service="specialist")
     caller = home.user
     for granted in (home, first, second, container):
-        granted.with_actor(owner).grant_record_access("caller", caller)
+        granted.with_actor(owner).grant_record_access("commenter", caller)
 
     page = payload(call(tools, caller, "list_agents", limit=1))
     assert page == {
@@ -88,7 +88,7 @@ def test_specialist_listing_is_paged_and_call_scoped(tools: dict[str, Tool]) -> 
         with pytest.raises(ToolError, match="permission"):
             call(tools, caller, "message_agent", agent_id=str(target.sqid), text="Message", idempotency_key="denied")
 
-    first.with_actor(owner).revoke_record_access("caller", caller)
+    first.with_actor(owner).revoke_record_access("commenter", caller)
     assert payload(call(tools, caller, "list_agents")) == {
         "agents": [{"agent_id": str(second.sqid), "name": "Payroll"}], "next_offset": None,
     }
@@ -103,7 +103,7 @@ def test_exact_retry_recovers_a_committed_turn_after_failed_broker_delivery(
     owner = create_user("specialist-broker-owner")
     caller = ready_agent(owner, "Caller").user
     target = ready_agent(owner, "Specialist")
-    target.with_actor(owner).grant_record_access("caller", caller)
+    target.with_actor(owner).grant_record_access("commenter", caller)
     arguments = {"agent_id": str(target.sqid), "text": "Committed prompt", "idempotency_key": "retry-message"}
 
     with capture_task_sends(error=RuntimeError("Broker unavailable")) as failed:
@@ -143,10 +143,10 @@ def test_message_and_read_exact_turn_under_the_right_principals(
     ]
     hidden = ready_agent(owner, "Private evidence")
     caller = parent.user
-    target.with_actor(owner).grant_record_access("caller", caller)
+    target.with_actor(owner).grant_record_access("commenter", caller)
     for record in visible:
-        record.with_actor(owner).grant_record_access("reader", caller)
-    hidden.with_actor(owner).grant_record_access("reader", target.user)
+        record.with_actor(owner).grant_record_access("viewer", caller)
+    hidden.with_actor(owner).grant_record_access("viewer", target.user)
 
     arguments = {"agent_id": str(target.sqid), "text": "Private prompt", "idempotency_key": "first"}
     receipt = payload(call(tools, caller, "message_agent", **arguments))
@@ -158,7 +158,7 @@ def test_message_and_read_exact_turn_under_the_right_principals(
         assert child is not None and child.user_id == caller.pk and child.agent_id == target.pk
         turn = child.turns.from_public_id(receipt["turn_id"])
         assert turn is not None and turn.created_by_id == caller.pk
-        child.grant_record_access("reader", owner)
+        child.grant_record_access("viewer", owner)
     assert [name for name, _options in capture_tasks] == ["agents.run_session"]
 
     handle = {key: receipt[key] for key in ("session_id", "turn_id")}
@@ -212,7 +212,7 @@ def test_message_and_read_exact_turn_under_the_right_principals(
     assert rest["next_offset"] is None
     assert rest["references"] == [session_link, source_links[AGENT_RESULT_REFERENCE_LIMIT]]
     assert rest["next_reference_offset"] is None
-    visible[0].with_actor(owner).revoke_record_access("reader", caller)
+    visible[0].with_actor(owner).revoke_record_access("viewer", caller)
     refreshed = payload(call(tools, caller, "read_agent_result", **handle))
     assert refreshed["references"] == [session_link, *source_links[1:-1]]
     assert refreshed["next_reference_offset"] is None
@@ -227,7 +227,7 @@ def test_message_and_read_exact_turn_under_the_right_principals(
     with pytest.raises(ToolError, match="permission"):
         call(tools, owner, "message_agent", **{**arguments, "session_id": receipt["session_id"]})
 
-    target.with_actor(owner).revoke_record_access("caller", caller)
+    target.with_actor(owner).revoke_record_access("commenter", caller)
     with pytest.raises(ToolError, match="permission"):
         call(tools, caller, "message_agent", **{**arguments, "session_id": receipt["session_id"]})
     assert payload(call(tools, caller, "read_agent_result", **handle))["status"] == "completed"

@@ -1,9 +1,17 @@
-// The test chatter record lends its readers and writers task subject access.
 // @rebac_package: projects_test_chatter
-// @rebac_schema_revision: 1
+// @rebac_schema_revision: 5
+use typechecking
 
-definition projects/task {
-    relation subject_chatter_doc: chatterdemo/doc // rebac:field=subject
-    permission subject_read = subject_chatter_doc->read
-    permission subject_write = subject_chatter_doc->write
+definition projects/activity {
+    relation parent__chatterdemo_doc: chatterdemo/doc // rebac:field=parent
+
+    // Document write deliberately does not imply document comment. The full
+    // activity comment inherits write; retain that arm in its native twin.
+    permission comment__direct = parent__chatterdemo_doc->write
+    permission comment = parent__chatterdemo_doc->comment
+    permission create = parent__chatterdemo_doc->comment
+    permission delete = parent__chatterdemo_doc->write
+    permission manage = parent__chatterdemo_doc->manage
+    permission read = parent__chatterdemo_doc->read
+    permission write = parent__chatterdemo_doc->write + (assignee & parent__chatterdemo_doc->read)
 }

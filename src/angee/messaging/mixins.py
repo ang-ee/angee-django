@@ -36,6 +36,7 @@ from rebac.resources import model_resource_type
 from angee.base.exceptions import DomainError
 from angee.base.fields.relations import RetainedGenericRelation
 from angee.base.models.identity import instance_from_public_id
+from angee.base.models.trash import TrashMixin
 from angee.base.permissions import actor_user_id
 from angee.base.refs import generic_pointer_model
 from angee.messaging.evidence import authenticated_author_id
@@ -219,7 +220,7 @@ class ThreadedModelMixin(models.Model):
             _record_attached=True,
         )
 
-    thread_post_access: ClassVar[str] = "write"
+    thread_post_access: ClassVar[str] = "comment"
     """Record permission required to post a chatter message."""
 
     thread_moderate_access: ClassVar[str] = "write"
@@ -352,7 +353,7 @@ class ThreadedModelMixin(models.Model):
         autofollow_recipients: bool = False,
         message_type: Message.MessageKind | None = None,
         subtype_key: str = "comment",
-        parent: Message | None = None,
+        reply_to: Message | None = None,
         idempotency_key: str | None = None,
         idempotency_actor: SubjectRef | None = None,
     ) -> Message:
@@ -372,7 +373,7 @@ class ThreadedModelMixin(models.Model):
             autofollow_recipients=autofollow_recipients,
             message_type=message_type,
             subtype_key=subtype_key,
-            parent=parent,
+            reply_to=reply_to,
             autofollow_author=self.thread_autofollow_author,
             authored_user=authored_user,
             idempotency_key=idempotency_key,
@@ -386,7 +387,7 @@ class ThreadedModelMixin(models.Model):
         subtype_key: str = "note",
         message_type: Message.MessageKind | None = None,
         attachments: tuple[models.Model, ...] = (),
-        parent: Message | None = None,
+        reply_to: Message | None = None,
         idempotency_key: str | None = None,
         idempotency_actor: SubjectRef | None = None,
     ) -> Message:
@@ -403,7 +404,7 @@ class ThreadedModelMixin(models.Model):
             attachments=attachments,
             message_type=message_type or message_model.MessageKind.NOTIFICATION,
             subtype_key=subtype_key,
-            parent=parent,
+            reply_to=reply_to,
             recipient_user_ids=(),
             autofollow_recipients=False,
             autofollow_author=False,
@@ -475,14 +476,16 @@ class ThreadedModelMixin(models.Model):
         """Return the newest trashed chatter messages and their count, for moderators only."""
 
         self._require_moderation("Listing removed")
-        return apps.get_model("messaging", "Message").objects.for_record(self, role=role, limit=limit, trashed=True)
+        return apps.get_model("messaging", "Message").objects.including_trashed().for_record(
+            self, role=role, limit=limit, trashed=True,
+        )
 
     def record_message(self, message_id: str, *, role: str = "chatter", trashed: bool = False) -> Message:
         """Return one message of this record's thread; a trashed one only for moderators."""
 
         if trashed:
             self._require_moderation("Restoring")
-        message = apps.get_model("messaging", "Message").objects.in_record(
+        message = apps.get_model("messaging", "Message").objects.including_trashed().in_record(
             self, message_id, role=role, trashed=trashed,
         )
         if message is None:
@@ -558,7 +561,7 @@ class ThreadedModelMixin(models.Model):
         attachments: tuple[models.Model, ...],
         message_type: Message.MessageKind | None,
         subtype_key: str,
-        parent: Message | None,
+        reply_to: Message | None,
         recipient_user_ids: tuple[Any, ...],
         autofollow_recipients: bool,
         autofollow_author: bool,
@@ -589,7 +592,7 @@ class ThreadedModelMixin(models.Model):
             attachments=attachments,
             message_type=message_type,
             subtype_key=subtype_key,
-            parent=parent,
+            reply_to=reply_to,
             recipient_user_ids=recipient_user_ids,
             autofollow_author=autofollow_author,
             autofollow_recipients=autofollow_recipients,
@@ -604,7 +607,7 @@ class ThreadedModelMixin(models.Model):
         attachments: tuple[models.Model, ...] = (),
         message_type: Message.MessageKind | None,
         subtype_key: str,
-        parent: Message | None = None,
+        reply_to: Message | None = None,
         recipient_user_ids: tuple[Any, ...] = (),
         autofollow_author: bool = False,
         autofollow_recipients: bool = False,
@@ -623,17 +626,33 @@ class ThreadedModelMixin(models.Model):
         """
 
         return self._write_thread_post(
-            body=body, attachments=attachments, message_type=message_type, subtype_key=subtype_key,
-            parent=parent, recipient_user_ids=recipient_user_ids, autofollow_author=autofollow_author,
-            autofollow_recipients=autofollow_recipients, idempotency_key=idempotency_key,
-            idempotency_actor=idempotency_actor, original_author_id=None,
+            body=body,
+            attachments=attachments,
+            message_type=message_type,
+            subtype_key=subtype_key,
+            reply_to=reply_to,
+            recipient_user_ids=recipient_user_ids,
+            autofollow_author=autofollow_author,
+            autofollow_recipients=autofollow_recipients,
+            idempotency_key=idempotency_key,
+            idempotency_actor=idempotency_actor,
+            original_author_id=None,
         )
 
     def _write_thread_post(
-        self, *, body: str, attachments: tuple[models.Model, ...], message_type: Message.MessageKind | None,
-        subtype_key: str, parent: Message | None, recipient_user_ids: tuple[Any, ...],
-        autofollow_author: bool, autofollow_recipients: bool, idempotency_key: str | None,
-        idempotency_actor: SubjectRef | None, original_author_id: Any,
+        self,
+        *,
+        body: str,
+        attachments: tuple[models.Model, ...],
+        message_type: Message.MessageKind | None,
+        subtype_key: str,
+        reply_to: Message | None,
+        recipient_user_ids: tuple[Any, ...],
+        autofollow_author: bool,
+        autofollow_recipients: bool,
+        idempotency_key: str | None,
+        idempotency_actor: SubjectRef | None,
+        original_author_id: Any,
     ) -> Message:
         """Share the chatter write after the caller established its author or system intent."""
         with transaction.atomic():
@@ -656,7 +675,7 @@ class ThreadedModelMixin(models.Model):
                     attachments=attachments,
                     message_type=message_type,
                     subtype_key=subtype_key,
-                    parent=parent,
+                    reply_to=reply_to,
                     recipient_user_ids=recipient_user_ids,
                     autofollow_author=autofollow_author,
                     autofollow_recipients=autofollow_recipients,
@@ -674,7 +693,7 @@ class ThreadedModelMixin(models.Model):
         attachments: tuple[models.Model, ...],
         message_type: Message.MessageKind | None,
         subtype_key: str,
-        parent: Message | None,
+        reply_to: Message | None,
         recipient_user_ids: tuple[Any, ...],
         autofollow_author: bool,
         autofollow_recipients: bool,
@@ -696,7 +715,7 @@ class ThreadedModelMixin(models.Model):
             message_type=message_type,
             subtype_key=subtype_key,
             subtype_model_label=record._meta.label,
-            parent=parent,
+            reply_to=reply_to,
             recipient_user_ids=recipient_user_ids,
             autofollow_author=autofollow_author,
             autofollow_recipients=autofollow_recipients,
@@ -926,13 +945,17 @@ class ThreadedModelMixin(models.Model):
         return actor_user_id(to_subject_ref(user)) in self.thread_reader_ids((user,))
 
     def thread_reader_ids(self, accounts: Iterable[models.Model | SubjectRef]) -> set[Any]:
-        """Return the accounts that hold this record's read permission.
+        """Return delivery recipients holding read on a record outside the trash.
 
         The permission backend decides the whole audience in one bulk check:
         each item pins its account even under system-context fan-out, and no
         relationship or visibility rule is reconstructed here.
         """
 
+        if isinstance(self, TrashMixin) and not (
+            self.trash_model().system_queryset().untrashed().filter(pk=self.pk).exists()
+        ):
+            return set()
         subjects = (to_subject_ref(account) for account in accounts)
         account_subjects = {actor_user_id(subject): subject for subject in subjects}
         account_subjects.pop(None, None)

@@ -8,12 +8,14 @@ from typing import Any, cast
 import strawberry
 import strawberry_django
 from django.apps import apps
+from django.contrib.auth import get_user_model
 from django.db import models
 from rebac import generic_target
 from rebac.graphql.strawberry_django import optimize
 from strawberry import auto
 from strawberry.scalars import JSON
 from strawberry_django.auth.utils import get_current_user
+from strawberry_django_hasura.filtering import comparison_to_q
 
 from angee.base.pagination import clamp_page_size
 from angee.graphql.actions import ActionResult, action_guard, authorized_permission_target
@@ -51,6 +53,19 @@ def _contexts(info: strawberry.Info) -> models.Prefetch:
     return Decision.contexts_prefetch(get_current_user(info))
 
 
+def _assigned_people(field: str, info: strawberry.Info) -> models.Prefetch:
+    users = get_user_model().objects.with_actor(get_current_user(info))
+    return models.Prefetch(field, queryset=optimize(users, info))
+
+
+def _assignment_predicate(comparison: Any) -> models.Q:
+    """Keep native relation operators and public identities on each kind's assignment field."""
+    condition = models.Q(pk__in=[])
+    for field, scope in Decision.assignee_scopes().items():
+        condition |= scope & comparison_to_q(field, comparison, decode=public_pk_decoder(get_user_model()))
+    return condition
+
+
 @strawberry_django.type(DecisionRecord)
 class DecisionRecordType(RecordReferenceNode):
     decision: DecisionType = actor_scoped_to_one("decision")
@@ -71,7 +86,6 @@ class DecisionType(AngeeNode):
     kind: auto
     kind_label: str = strawberry_django.field(only=["kind"])
     requester: UserType | None = actor_scoped_to_one("requester")
-    assignees: list[UserType] = actor_scoped_to_many("assignees")
     proposal: JSON
     records: list[DecisionRecordType] = actor_scoped_to_many("records")
     verdict: JSON | None
@@ -91,7 +105,15 @@ class DecisionType(AngeeNode):
     display_name: str = strawberry_django.field(resolver=AngeeNode.display_name, only=["kind"])
     is_open: bool = strawberry_django.field(only=["verdict"])
     is_overdue: bool = strawberry_django.field(only=["verdict", "due_at"])
-    permissions = permissions_field(("act",))
+    permissions = permissions_field(("write",))
+
+    @strawberry_django.field(
+        only=["kind"],
+        prefetch_related=[partial(_assigned_people, field) for field in Decision.assignee_scopes()],
+    )
+    def assignees(self) -> list[UserType]:
+        """The people this question names, read through its assignment owner's prefetched relation."""
+        return list(cast(Any, self).assigned_people.all())
 
     @strawberry_django.field(only=["context"], prefetch_related=[_contexts])
     def context(self, info: strawberry.Info) -> JSON:
@@ -122,10 +144,11 @@ _DECISIONS = hasura_model_resource(
     sortable=["id", "created_at", "due_at"], aggregatable=["id"], groupable=["kind"],
     insert=False, update=False, delete=False,
     field_id_decode={"assignees": public_pk_decoder(Decision._meta.get_field("assignees").related_model)},
+    filter_predicates={"assignees": _assignment_predicate},
     filter_expressions={
         "is_open": Decision.objects.open_expression(),
         "is_overdue": Decision.objects.overdue_expression(),
-        "can_act": partial(permission_expression, name="act"),
+        "can_act": partial(permission_expression, name="write"),
     },
 )
 _RECORDS = hasura_model_resource(
@@ -159,7 +182,7 @@ class DecisionMutation:
         self, info: strawberry.Info, id: PublicID, chosen: list[str], revision: int, values: JSON | None = None,
         on_behalf_of: JSON | None = None, evidence: JSON | None = None, note: str = "",
     ) -> DecideResult:
-        decision = authorized_permission_target(info, Decision, id, "act")
+        decision = authorized_permission_target(info, Decision, id, "write")
         actor = get_current_user(info)
         answered = decision.decide(
             actor=actor, revision=revision, chosen=chosen, values=values,

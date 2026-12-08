@@ -22,7 +22,7 @@ export function useRoleGrantActions(): readonly RowActionDeclaration<IAMGrant>[]
     id: "revoke-role",
     label: t("revoke"),
     document: IamRevokeRole,
-    variables: (row: IAMGrant) => ({ subject: row.subject, role: row.role }),
+    variables: (row: IAMGrant) => ({ subject: row.subject, role: row.role, caveat_name: row.caveat_name }),
     succeeded: (result) => result?.revoke_role === true,
     invalidateModels: IAM_ROLE_MUTATION_INVALIDATES,
     confirm: {

@@ -162,7 +162,7 @@ class _ProjectRecordMapping(FieldMapping):
         urls = dict.fromkeys(url for url in (link.source_url, values["url"]) if url)
         links = apps.get_model("projects", "Link").objects
         for url in urls:
-            links.upsert(target=target, url=url, preserve_existing=True, created_by=owner)
+            links.upsert(parent=target, url=url, preserve_existing=True, created_by=owner)
         if values["tags"]:
             tags = apps.get_model("tags", "TagAssignment").objects
             resource_type = model_resource_type(model)

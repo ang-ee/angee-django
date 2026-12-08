@@ -20,7 +20,6 @@ from angee.proposals.testing.campaign import campaign_schema as campaign_schema
 Answer = apps.get_model("proposals", "Answer")
 Drive = apps.get_model("storage", "Drive")
 File = apps.get_model("storage", "File")
-FileAttachment = apps.get_model("storage", "FileAttachment")
 Person = apps.get_model("parties", "Person")
 Project = apps.get_model("projects", "Project")
 Proposal = apps.get_model("proposals", "Proposal")
@@ -39,7 +38,7 @@ def assert_read(row: Any, actor: Any, expected: bool) -> None:
 
 
 def test_scoped_managers_and_point_checks_admit_each_seat_its_rows(campaign: ProposalCampaign) -> None:
-    """Queryset scope and ``has_access`` enforce the table; a project editor's proposal-viewer grant widens both."""
+    """Queryset scope and ``has_access`` enforce the table; a round manager's viewer grant widens both."""
 
     c = campaign
     round = c.round()
@@ -49,9 +48,9 @@ def test_scoped_managers_and_point_checks_admit_each_seat_its_rows(campaign: Pro
     for actor, rows in ((responder, {own, own_answer}), (viewer, set()), (outsider, set())):
         for row in (own, other, own_answer, other_answer):
             assert_read(row, actor, row in rows)
-    owner = c.person("project-owner")
+    owner = c.person("facilitator")
     with actor_context(owner):
-        as_actor(round.project, owner).grant_record_access("proposal_viewer", viewer)
+        as_actor(round, owner).grant_record_access("viewer", viewer)
     for row in (own, other, own_answer, other_answer):
         assert_read(row, viewer, True)
     assert not as_actor(own, viewer).has_access("read__cost")
@@ -68,15 +67,15 @@ def test_inserts_authorize_the_seat_before_creating_proposals_answers_or_shared_
     c.admit(round, "peer")
     manager, responder, peer = c.person("facilitator"), c.person("responder"), c.person("peer")
     with system_context(reason="tests.proposals.insert.topic"):
-        topics = [Topic.objects.create(round=round, key=f"t{index}", name="Topic") for index in range(3)]
+        topics = [Topic.objects.create(call=round.call, key=f"t{index}", name="Topic") for index in range(3)]
     with actor_context(peer), pytest.raises(PermissionDenied):
         Proposal.objects.insert(Proposal(round=round, responder=c.person("newcomer")))
     with actor_context(peer), pytest.raises(PermissionDenied):
         Answer.objects.insert(Answer(proposal=proposal, topic=topics[0], visibility="responder"))
     with actor_context(responder), pytest.raises(PermissionDenied, match="manager"):
-        Answer(proposal=proposal, topic=topics[0], shared_with_responders=True).sudo(reason="tests.insert").save()
-    with actor_context(responder), pytest.raises(PermissionDenied, match="manager"):
-        Task(project=proposal.track, title="Shared", shared_with_responders=True).sudo(reason="tests.insert").save()
+        Answer(proposal=proposal, topic=topics[0], shared_with_responders=True).save()
+    with actor_context(responder), pytest.raises(PermissionDenied):
+        Task(project=proposal.track, title="Shared", shared_with_responders=True).save()
     assert not Answer._base_manager.filter(proposal=proposal).exists()
     with actor_context(responder):
         narrowed = Answer.objects.insert(Answer(proposal=proposal, topic=topics[1], visibility="responder"))
@@ -87,17 +86,18 @@ def test_inserts_authorize_the_seat_before_creating_proposals_answers_or_shared_
     assert Answer._base_manager.get(pk=shared.pk).shared_with_responders
     c.open(round)
     assert_read(narrowed, peer, False)
-    assert_read(shared, peer, True)
+    assert_read(shared, peer, False)
+    assert_read(shared, manager, True)
 
 
-def test_subscription_gate_drops_sealed_answer_events_and_redacts_disclosed_offer_fields(
+def test_subscription_gate_keeps_narrowed_answers_private_under_explicit_round_shares(
     campaign: ProposalCampaign,
 ) -> None:
     c = campaign
     round = c.round()
     proposal = c.admit(round, "responder")
     c.admit(round, "peer")
-    answer = c.answer(proposal, visibility="sealed")
+    answer = c.answer(proposal, visibility="responder")
     peer = c.person("peer")
     answer_gate = ChangeReadGate(Answer, to_subject_ref(peer))
     proposal_gate = ChangeReadGate(Proposal, to_subject_ref(peer))
@@ -125,70 +125,59 @@ def test_subscription_gate_drops_sealed_answer_events_and_redacts_disclosed_offe
         assert answer_gate.filter(answer_change) is None
         assert proposal_gate.filter(proposal_change) is None
     c.open(round)
+    grant(round, "viewer", peer)
     with actor_context(peer):
         assert answer_gate.filter(answer_change) is None
         event = proposal_gate.filter(proposal_change)
         assert event is not None
-        assert event.changed_values == {"state": "draft"}
-        assert set(event.changed_fields or ()) == {"state"}
+        assert event.changed_values == proposal_change.changed_values
+        assert set(event.changed_fields or ()) == set(proposal_change.changed_fields or ())
 
 
-def test_admitting_a_following_responder_grants_read_and_follow_together(campaign: ProposalCampaign) -> None:
-    """The role owner's opt-in admission writes both facts atomically."""
+def test_following_admission_requires_separate_round_read_authority(campaign: ProposalCampaign) -> None:
+    """A responder shell grants no round read; a refused follow rolls admission back."""
 
     c = campaign
     round = c.round()
     responder = c.person("new-responder")
     manager = c.person("facilitator")
     with actor_context(manager):
+        with pytest.raises(PermissionDenied):
+            as_actor(round, manager).admit(responder, follow=True)
+        assert not Proposal._base_manager.filter(round=round, responder=responder).exists()
+        as_actor(round, manager).grant_record_access("viewer", responder)
         as_actor(round, manager).admit(responder, follow=True)
     assert_read(round, responder, True)
     assert round.message_is_follower(user=responder)
 
 
-def test_retirement_cleans_peers_tracks_and_withholds_group_shared_round_content(campaign: ProposalCampaign) -> None:
-    """Removing a seat deletes its build grants, reports shared audiences, ends its follow and replays as a no-op."""
-
+def test_retirement_removes_direct_and_track_group_access_but_preserves_unrelated_shares(
+    campaign: ProposalCampaign,
+) -> None:
     c = campaign
     round = c.round()
     own = c.admit(round, "responder", track=True)
     peer = c.admit(round, "peer", track=True)
     retiring, manager = c.person("responder"), c.person("facilitator")
-    own_question = c.ask(round)
-    shared_question = c.ask(round, seat="peer")
-    with actor_context(manager):
-        assigned = as_actor(round, manager).ask("Assigned question", "Reply", recipient=retiring)
-    answer = c.answer(peer, visibility="sealed")
-    with system_context(reason="tests.proposals.campaign.retirement"):
+    grant(round, "viewer", retiring)
+    grant(peer, "viewer", retiring)
+    with system_context(reason="fixtures.load"):
         round.message_subscribe(user=retiring)
         group = apps.get_model("iam", "Group").objects.create(name=f"{c.prefix}-reviewers")
         peer_task = Task.objects.create(project=peer.track, title="Peer work")
-        # Legacy ownership and assignment are deliberately seeded below owning-container defaults.
         Task._base_manager.filter(pk=peer_task.pk).update(owner=retiring, assignee=retiring)
         drive = Drive._base_manager.get(project_bindings__project_id=peer.track_id)
-        own_drive = Drive._base_manager.get(project_bindings__project_id=own.track_id)
-        file = File.objects.create(drive=drive, filename="Review.txt", storage_path="review.txt", content_hash="a" * 64)
+        file = File.objects.create(drive=drive, filename="Review.txt", content_hash="a" * 64)
         ordinary = Task.objects.create(project=round.project, title="Unrelated work")
     grant(group, "member", retiring)
     grant(group, "member", c.person("other-member"))
-    wildcard = SubjectRef.of("auth/user", "*")
-    grant(own_drive, "viewer", wildcard)
     subject = SubjectRef.of("auth/group", str(group.pk), "member")
-    for row, relation in ((round, "reader"), (peer, "reader"), (answer, "reader"), (own_question, "reader")):
-        grant(row, relation, subject)
-        grant(row, relation, retiring)
-    track_rows = (
-        (own.track, "reader"),
-        (peer.track, "editor"),
-        (peer_task, "reader"),
-        (drive, "viewer"),
-        (file, "viewer"),
-    )
+    track_rows = ((own.track, "viewer"), (peer.track, "editor"), (peer_task, "viewer"),
+                  (drive, "viewer"), (file, "viewer"))
     for row, relation in track_rows:
         grant(row, relation, subject)
         grant(row, relation, retiring)
-    grant(round.project, "reader", retiring)
-    assert_read(answer, retiring, True)
+    grant(round.project, "viewer", retiring)
     with actor_context(manager):
         with pytest.raises(ValidationError, match="not admitted"):
             as_actor(round, manager).remove_responder(c.person("outsider"))
@@ -198,76 +187,43 @@ def test_retirement_cleans_peers_tracks_and_withholds_group_shared_round_content
         assert (f"{row._meta.rebac_resource_type}:{row.pk}", relation, str(subject)) in removed
         assert_read(row, retiring, False)
         assert_read(row, c.person("other-member"), False)
-    for row in (round, own, peer, answer, own_question, shared_question, assigned):
+    for row in (round, own, peer):
         assert_read(row, retiring, False)
-    assert any(row["resource"] == f"proposals/answer:{answer.pk}" for row in report["reported"])
-    # A wildcard audience is reported, never deleted: it was not this seat's grant.
-    assert {"resource": f"storage/drive:{own_drive.pk}", "relation": "viewer", "subject": str(wildcard)} in report[
-        "reported"
-    ]
-    assert_read(own_drive, c.person("outsider"), True)
     assert not round.message_is_follower(user=retiring)
-    assert_read(answer, c.person("other-member"), True)
     assert_read(round.project, retiring, True)
     assert_read(ordinary, retiring, True)
     stored = Task._base_manager.get(pk=peer_task.pk)
     assert stored.owner_id is None and stored.assignee_id is None
-    assert Task._base_manager.get(pk=assigned.pk).assignee_id is None
-    assert Task._base_manager.get(pk=own_question.pk).clarification_asker_id == retiring.pk
     with actor_context(manager):
         assert as_actor(round, manager).remove_responder(retiring) == {"removed": [], "reported": []}
         with pytest.raises(ValidationError, match="retired"):
             as_actor(round, manager).admit(retiring)
 
 
-def test_live_responder_share_follows_the_current_roster_and_responders_may_only_clear_it(
-    campaign: ProposalCampaign,
-) -> None:
+def test_legacy_responder_flags_do_not_grant_access_or_materialize_membership(campaign: ProposalCampaign) -> None:
     c = campaign
     round = c.round()
     proposal = c.admit(round, "responder", track=True)
     c.admit(round, "peer")
-    answer = c.answer(proposal, visibility="responder")
-    with system_context(reason="tests.proposals.campaign.shared_task"):
-        task = Task.objects.create(project=proposal.track, title="Private detail", visibility="restricted")
-        inherited = Task.objects.create(project=proposal.track, title="Own inherited detail")
-        drive = Drive.objects.get(project_bindings__project_id=proposal.track_id)
-        document = File.objects.create(
-            drive=drive,
-            filename="Private.txt",
-            content_hash="c" * 64,
-            storage_path="private.txt",
-            visibility="record",
-        )
-        FileAttachment.objects.attach(document, task)
-    manager, responder = c.person("facilitator"), c.person("responder")
+    manager = c.person("facilitator")
+    answer = c.answer(proposal)
+    with system_context(reason="fixtures.load"):
+        task = Task.objects.create(project=proposal.track, title="Private detail", owner=manager)
     before = active_relationship_model().objects.count()
-    items = ((task, manager), (inherited, responder), (answer, responder))
-    with actor_context(manager):
-        for item, _clearer in items:
-            as_actor(item, manager).set_responder_share(True, expected_revision=item.revision)
-    assert active_relationship_model().objects.count() == before
+    for row in (task, answer):
+        with actor_context(manager):
+            as_actor(row, manager).set_responder_share(True)
+        assert_read(row, manager, True)
+        assert_read(row, c.person("peer"), False)
     c.admit(round, "late")
-    for seat in ("peer", "late"):
-        assert_read(document, c.person(seat), True)
-    for item, _clearer in items:
-        for seat in ("peer", "late"):
-            assert_read(item, c.person(seat), True)
-        with actor_context(responder), pytest.raises(PermissionDenied):
-            as_actor(item, responder).set_responder_share(True)
-    with actor_context(manager):
-        as_actor(round, manager).remove_responder(c.person("peer"))
-    assert_read(document, c.person("peer"), False)
-    for item, clearer in items:
-        assert_read(item, c.person("peer"), False)
-        assert_read(item, c.person("late"), True)
-        with actor_context(clearer):
-            as_actor(item, clearer).set_responder_share(False)
-        assert_read(item, c.person("late"), False)
-    assert_read(document, c.person("late"), False)
+    for row in (task, answer):
+        assert_read(row, c.person("late"), False)
+        with actor_context(c.person("peer")), pytest.raises(PermissionDenied):
+            as_actor(row, c.person("peer")).set_responder_share(True)
+    assert active_relationship_model().objects.count() == before
 
 
-def test_answer_audience_narrows_for_its_responder_and_widens_only_for_managers(campaign: ProposalCampaign) -> None:
+def test_answer_audience_requires_manage_and_responder_owns_its_ladder(campaign: ProposalCampaign) -> None:
     c = campaign
     round = c.round()
     answer = c.answer(c.admit(round, "responder"))
@@ -275,14 +231,11 @@ def test_answer_audience_narrows_for_its_responder_and_widens_only_for_managers(
     manager, responder, peer = c.person("facilitator"), c.person("responder"), c.person("peer")
     with actor_context(peer), pytest.raises(PermissionDenied):
         as_actor(answer, peer).set_visibility("sealed")
-    with actor_context(responder):
-        as_actor(answer, responder).set_visibility("responder")
-        with pytest.raises(PermissionDenied):
-            as_actor(answer, responder).set_visibility("round")
-        as_actor(answer, responder).set_visibility("sealed")
-        with pytest.raises(PermissionDenied):
-            as_actor(answer, responder).set_visibility("responder")
-    assert_read(answer, responder, False)
+    for value in ("responder", "round", "sealed", "responder"):
+        with actor_context(responder):
+            as_actor(answer, responder).set_visibility(value)
+        assert_read(answer, responder, True)
+        assert_read(answer, peer, False)
     with actor_context(manager):
         as_actor(answer, manager).set_visibility("round")
     assert Answer._base_manager.get(pk=answer.pk).visibility == "round"
@@ -296,14 +249,15 @@ def test_named_task_and_document_shares_do_not_expand_to_the_track_or_late_respo
     proposal = c.admit(round, "responder", track=True)
     c.admit(round, "peer")
     with system_context(reason="tests.proposals.campaign.named_items"):
-        task = Task.objects.create(project=proposal.track, title="One private item", visibility="restricted")
+        task = Task.objects.create(project=proposal.track, title="One private item", visibility="restricted",
+                                   owner=c.person("facilitator"))
         drive = Drive.objects.get(project_bindings__project=proposal.track)
         file = File.objects.create(
-            drive=drive, filename="Details.txt", storage_path="details.txt", content_hash="d" * 64, visibility="record"
+            drive=drive, filename="Details.txt", storage_path="details.txt", content_hash="d" * 64, parent=task
         )
-        FileAttachment.objects.attach(file, task)
+        file.occurrence(task)
     manager, responder, peer = c.person("facilitator"), c.person("responder"), c.person("peer")
-    for row, relation in ((task, "reader"), (file, "viewer")):
+    for row, relation in ((task, "viewer"), (file, "viewer")):
         with actor_context(manager):
             as_actor(row, manager).grant_record_access(relation, peer)
         with actor_context(responder), pytest.raises(PermissionDenied):
@@ -314,7 +268,7 @@ def test_named_task_and_document_shares_do_not_expand_to_the_track_or_late_respo
         assert_read(row, peer, True)
         assert_read(row, c.person("late"), False)
     with actor_context(manager):
-        as_actor(task, manager).revoke_record_access("reader", peer)
+        as_actor(task, manager).revoke_record_access("viewer", peer)
     assert_read(task, peer, False)
     assert_read(file, peer, True)
     with actor_context(manager):
@@ -334,12 +288,17 @@ def test_requester_ceiling_refuses_every_build_share_without_writing_a_tuple(cam
     round = c.round(requester_party=party)
     proposal = c.admit(round, "responder", track=True)
     answer = c.answer(proposal)
+    with pytest.raises(ValueError, match="grantable"):
+        answer.grant_record_access("viewer", requester)
     with system_context(reason="tests.proposals.campaign.ceiling_content"):
         task = Task.objects.create(project=proposal.track, title="Track task")
         drive = Drive.objects.get(project_bindings__project_id=proposal.track_id)
         file = File.objects.create(drive=drive, filename="Build.txt", storage_path="build.txt", content_hash="b" * 64)
-    before = active_relationship_model().objects.count()
     manager = c.person("facilitator")
+    # Exercise the holder ceiling after independently granting the container ladder.
+    grant(proposal.track, "manager", manager)
+    grant(drive, "manager", manager)
+    before = active_relationship_model().objects.count()
     with actor_context(manager):
         for subject in (
             to_subject_ref(requester),
@@ -347,10 +306,9 @@ def test_requester_ceiling_refuses_every_build_share_without_writing_a_tuple(cam
             SubjectRef.of("auth/user", "*"),
         ):
             for row, relation in (
-                (proposal, "reader"),
-                (answer, "reader"),
-                (proposal.track, "reader"),
-                (task, "reader"),
+                (proposal, "viewer"),
+                (proposal.track, "viewer"),
+                (task, "viewer"),
                 (drive, "viewer"),
                 (drive, "editor"),
                 (file, "viewer"),
@@ -374,8 +332,9 @@ def test_task_holder_ceiling_asks_the_round_only_for_track_items(
     proposal = c.admit(round, "responder", track=True)
     c.admit(round, "asker")
     with system_context(reason="tests.proposals.ceiling.track_task"):
-        track_task = Task.objects.create(project=proposal.track, title="Build detail")
-    question = c.ask(round, seat="asker")
+        track_task = Task.objects.create(project=proposal.track, title="Build detail", owner=c.person("facilitator"))
+    with system_context(reason="tests.proposals.ordinary_task"):
+        ordinary = Task.objects.create(project=round.project, title="Ordinary task", owner=c.person("facilitator"))
 
     def forbidden(self: Any, relation: str, subject: Any) -> None:
         pytest.fail("A task outside a track must not consult its project's holder policy.")
@@ -384,12 +343,10 @@ def test_task_holder_ceiling_asks_the_round_only_for_track_items(
     manager = c.person("facilitator")
     with actor_context(manager):
         with pytest.raises(RecordAccessSubjectRefused):
-            as_actor(track_task, manager).grant_record_access("reader", requester)
-        passed = as_actor(round, manager).pass_clarification(question, c.person("responder"))
-        as_actor(question, manager).grant_record_access("reader", requester)
-    assert passed.assignee_id == c.person("responder").pk
+            as_actor(track_task, manager).grant_record_access("viewer", requester)
+        as_actor(ordinary, manager).grant_record_access("viewer", requester)
     assert_read(track_task, requester, False)
-    assert_read(question, requester, True)
+    assert_read(ordinary, requester, True)
 
 
 def test_requester_cannot_enter_through_admission_shell_insert_or_reassignment(campaign: ProposalCampaign) -> None:

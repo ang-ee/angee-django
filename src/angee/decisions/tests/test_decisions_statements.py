@@ -20,7 +20,11 @@ Decision = apps.get_model("decisions", "Decision")
 def people(db: None) -> tuple[Any, Any, Any]:
     """Who asks, and two reviewers who are no administrators."""
     del db
-    return create_platform_admin("statement-asker"), create_user("first-reviewer"), create_user("second-reviewer")
+    return (
+        create_platform_admin("statement-asker"),
+        create_user("first-reviewer", audience="member"),
+        create_user("second-reviewer", audience="member"),
+    )
 
 
 def _grant(record: Any, relation: str, *users: Any) -> None:

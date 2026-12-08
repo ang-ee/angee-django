@@ -64,7 +64,7 @@ class MboxImportTests(TransactionTestCase):
             side_effect=AssertionError("An offline archive must not connect to IMAP"),
         ))
         with system_context(reason="mbox fixtures"):
-            self.actor = get_user_model().objects.create_user(username="archive-owner")
+            self.actor = get_user_model().objects.create_user(username="archive-owner", audience="member")
             grant_role(actor=self.actor, role="angee/role:admin")
             backend = apps.get_model("storage.Backend").objects.create(
                 slug="local", label="Local", backend_class="local",

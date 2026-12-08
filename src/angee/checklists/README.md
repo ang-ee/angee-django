@@ -44,9 +44,13 @@ The owning addon declares the type's relation in its `permissions.extends.zed`:
 
 ```zed
 definition checklists/result {
-    relation inspection: inspections/inspection // rebac:field=record
-    permission target_read  = inspection->read
-    permission target_write = inspection->write
+    relation parent__inspections_inspection: inspections/inspection // rebac:field=parent
+    permission read = parent__inspections_inspection->read
+    permission comment = parent__inspections_inspection->comment
+    permission write = parent__inspections_inspection->write
+    permission manage = parent__inspections_inspection->manage
+    permission create = parent__inspections_inspection->manage
+    permission delete = parent__inspections_inspection->manage
 }
 ```
 
@@ -66,16 +70,28 @@ inspection.checklist_record("owner", ChecklistStatus.PASSED, "Owner confirmed.",
 and `not_checked`, which is the absence of a result rather than one. It stores
 the record's current token and links each evidence record. Hold the record's
 row lock from the check's reads until recording, so a concurrent edit cannot
-be stamped as checked content. The result's `create` requires the type's
-`target_write`. Evidence must be readable by the recording actor, and its type
-declared by the recording addon:
+be stamped as checked content. The result's `create` follows the owning type's
+declared gate. Evidence must have a canonical identity and be readable by the
+recording actor. Its retained link binds the checked record as `parent`; the
+source evidence remains its separate `record` reference. Declare the checked
+type's parent-backed permissions:
 
 ```zed
 definition checklists/evidence {
-    relation step: jobs/step // rebac:field=record
-    permission record_read = step->read
+    relation parent__inspections_inspection: inspections/inspection // rebac:field=parent
+    permission read = parent__inspections_inspection->read
+    permission comment = parent__inspections_inspection->comment
+    permission write = parent__inspections_inspection->write
+    permission manage = parent__inspections_inspection->manage
+    permission create = parent__inspections_inspection->manage
+    permission delete = parent__inspections_inspection->manage
 }
 ```
+
+The recorder writes admitted results and evidence through its own audited
+system reasons. Both parents are binding keys: ordinary saves, raw saves and
+collection writes cannot rebind them. A result stores its canonical checked
+record in `parent_content_type` and `parent_object_id`.
 
 For a complete evaluation, capture `checklist_revision()` in the same snapshot
 as the inputs. Publish one `ChecklistFinding` per declared item with
@@ -122,10 +138,10 @@ announcement that may have been lost. Nothing is read when no receiver listens
 for the record's model.
 
 Deleting an evidence record deletes every result it supports, even one with
-other links: the result's read depended on all of them, so it must not become
-readable to more people. Its item reads `not_checked` again. Deleting the
+other links: a result must not outlive its supporting evidence. Its item reads
+`not_checked` again. Deleting the
 checked record deletes its results. Both run through the owner's delete verbs
-(`delete_supported_by` and `delete_for_record`) under a named system context,
+(`delete_supported_by` and `delete_for_record`) through their audited querysets,
 so whoever may delete the record needs no authority on its results. They delete
 through Django's collector: the links follow through their foreign key, and
 every delete receiver runs (REBAC cleanup, record-edge policy, the change event
@@ -133,10 +149,10 @@ and the checked record's timeline refresh).
 
 ## Read
 
-A result shows when its record is readable (the type's `target_read`) and
-every evidence link is readable to the reader, signed in or anonymous
-(`checklists/result#read`). The latest result per item wins. An unreadable
-latest result shows nothing, never an older readable one.
+A result shows when its declared `checklists/result#read` admits the reader.
+Evidence links follow their checked parent; displaying a cited source still
+requires that source's own read permission. The latest result per item wins.
+An unreadable latest result shows nothing, never an older readable one.
 
 `ChecklistStatuses` is the one status rule, in SQL:
 - An item with no shown result is `not_checked`.
@@ -160,10 +176,26 @@ results to finish. A consumer that needs "the process is done" gates on that
 process (a run, a verb), not on the checklist.
 
 The record's token is computed once per row; each item reads its latest row and
-checks that the reader holds `checklists/result#read` on it. The rule states no
-part of `read` itself: the whole permission is the REBAC library's to compile,
-so an override of the policy is followed as it stands, and the library keeps
-its own rule for what it may assume about a permission that `read` excludes.
+checks that the reader holds `checklists/result#read` on it. A materialized page
+binds results to its canonical parent type and record ids through
+`ParentAccessMixin` and `for_parents(model, record_ids)`. Those ids are a bound, not
+authorization: one native actor-scoped parent read admits them before the status
+and latest-result projections share the admitted result scope. The scope lives
+only for that assessment fetch. Native audit writes remain enabled.
+
+The page captures its content tokens in one separate actor-scoped read and
+supplies those values to the assessment SQL. Its other read-only projections
+reuse the same tokens through `ChecklistAssessment.revision`; they do not embed
+the token expression again. These are page input snapshots, not mutation
+guards. Single-record assessments, filters and mutation checks keep the token
+expression in their own statement, and recording retains its lock and fresh
+revision check.
+
+Checklist results use bounded parent admission only; ordinary result queries and
+mutations retain native REBAC checks. The parent owner verifies the declared read
+decomposition using native schema introspection and evaluation. Stricter authored
+rules and effective policy overrides fall back to native full result admission.
+The complete permission therefore remains authoritative.
 
 The reader's result scope is built once as the statement compiles, inside the
 policy snapshot REBAC pins for the fetch of a scoped queryset, so it reads no
@@ -186,7 +218,7 @@ These readers share the rule:
   completion test as one statement over many records. A system caller reads it
   under a named system context, whoever could read the results.
 - `ChecklistNode`, a donor for the type's node. It reads status and latest
-  evidence in one statement for the materialized page. An empty page issues
+  evidence in one statement after bounded parent admission for the materialized page. An empty page issues
   no assessment statement and its root query carries no assessment expression.
   What a row shows beside its statuses is read once for the page too, and only
   when the query selects it: the labels of the records its results cite
@@ -195,18 +227,20 @@ These readers share the rule:
   page asks of `ChecklistMixin.checklist_waiting_page(records, actor=...)`. A
   model that can read the waits of many records together overrides that
   classmethod; the default asks each record's `checklist_waiting`. A list that
-  selects statuses alone costs the one assessment statement.
+  selects statuses alone costs one token read, one parent read and one assessment statement,
+  plus native admission audits. Other page consumers call
+  `_remember_checklist_page` on the same listed instances. A second call for
+  those rows and reader reuses the assessment within the current native
+  evaluator scope; a new GraphQL operation assesses again. Without an active
+  evaluator, a remembered assessment is never reused.
 
 A consumer's gate reads `ChecklistAssessment.blocking_unmet`, for example a
 decision's `validate_verdict`.
 
 A recorded result publishes `checklistResultChanged` to readers holding its
-record's `target_read`. The event names only the record, never the result, so a
-result its evidence hides still refreshes the record's reads. A deletion has no
-row left to evaluate `target_read` on, so it reaches the readers of the record
-references it names: for a type whose `target_read` is narrower than its
-record's read, a deletion event can reach a reader a creation event did not,
-carrying nothing but the record reference.
+`read`. The event names only the record, never the result. A deletion has no
+result left to authorize, so the readable record references it names decide
+delivery. It carries nothing but the record reference.
 
 Merging a checked record keeps its results on the merged record. The survivor's
 statuses read only its own results, since its content token differs and a
@@ -224,7 +258,7 @@ status, strongest first. A round of one result reads as that result, with its
 detail. Every earlier result, of this round and of earlier ones, folds under the
 line as a count.
 
-Each result is still authorized on its own. A result hidden by its evidence is
+Each result is still authorized on its own. A result outside the reader's scope is
 left out of the reader's count, while an older readable result of the same item
 counts in its place, unlike the status rule, which shows only the latest. The
 status words are `ChecklistStatus`'s labels, the same a reader meets on the

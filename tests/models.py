@@ -1,13 +1,14 @@
-"""Shared concrete models registered during the test app's model-loading phase."""
+"""Concrete shared test graph, registered during Django model population."""
 
 from __future__ import annotations
 
-from rebac import ObjectRef, to_object_ref
+from rebac import to_object_ref
 
-from angee.agents.testing import models as agents_models  # noqa: F401
+from angee.agents.testing import models as agents_models  # noqa: F401 -- register concrete source-test models during Django population
+from angee.brandkit.testing import models as brandkit_models  # noqa: F401 -- register source-test models
 from angee.dashboards.models import Dashboard as AbstractDashboard
 from angee.dashboards.models import DashboardWidget as AbstractDashboardWidget
-from angee.decisions.testing import models as decisions_models  # noqa: F401
+from angee.decisions.testing import models as decisions_models  # noqa: F401 -- register concrete source-test models during Django population
 from angee.iam_integrate_oidc.models import CredentialOidc as AbstractCredentialOidc
 from angee.iam_integrate_oidc.models import OAuthClientOidc as AbstractOAuthClientOidc
 from angee.integrate.models import Credential as AbstractCredential
@@ -25,27 +26,31 @@ from angee.knowledge.models import MarkdownPage as AbstractMarkdownPage
 from angee.knowledge.models import Page as AbstractPage
 from angee.knowledge.models import RecordBinding as AbstractRecordBinding
 from angee.knowledge.models import Vault as AbstractVault
-from angee.knowledge.models import VaultContribution as AbstractVaultContribution
 from angee.knowledge_integrate_notion.models import NotionConnection as AbstractNotionConnection
+from angee.messaging.testing import models as messaging_models  # noqa: F401 -- register concrete source-test models during Django population
 from angee.messaging.testing.models import Channel
+from angee.messaging_templates.testing import models as messaging_templates_models  # noqa: F401 -- register source-test models
+from angee.portfolio.testing import models as portfolio_models  # noqa: F401 -- register source-test models
 from angee.posts.models import Feed as AbstractFeed
 from angee.posts.models import FeedFollow as AbstractFeedFollow
 from angee.posts.models import PostMetrics as AbstractPostMetrics
 from angee.posts.models import Quota as AbstractQuota
 from angee.projects.models import DriveProjects, FolderProjects, VaultProjects
+from angee.projects.testing import models as projects_models  # noqa: F401 -- register source-test models
 from angee.proposals.models import DriveProposalAccess, FileProposalAccess
 from angee.spaces.models import VaultSpace
 from angee.storage.models import Backend as AbstractStorageBackend
+from angee.storage.models import Blob as AbstractBlob
 from angee.storage.models import Drive as AbstractDrive
 from angee.storage.models import File as AbstractFile
-from angee.storage.models import FileAttachment as AbstractFileAttachment
 from angee.storage.models import Folder as AbstractFolder
 from angee.storage.models import MimeType as AbstractMimeType
-from angee.storage.models import StorageRole as AbstractStorageRole
+from angee.tags.testing import models as tags_models  # noqa: F401 -- register source-test models
 from angee.workflows.triggers import RecordChangedOptIn, TriggerGrantTarget
 from tests import (
     extraction_models,  # noqa: F401 -- register shared FK targets before database setup
-)
+    proposals_models,  # noqa: F401 -- register source-test models
+)  # noqa: F401 -- register concrete source-test models during Django population
 
 
 class OAuthClient(AbstractOAuthClientOidc, AbstractOAuthClient):
@@ -120,14 +125,11 @@ class Vault(RecordChangedOptIn, VaultSpace, VaultProjects, AbstractVault):
 
     @classmethod
     def record_changed_grant_targets(cls, trigger):
-        """The test source delegates its global role from workflow writers."""
-        return (
-            TriggerGrantTarget(
-                ObjectRef("knowledge/role", "vault_viewer"),
-                "member",
-                "write",
-                to_object_ref(trigger.workflow),
-            ),
+        """The source delegates viewer shares on the workflow owner's existing vaults."""
+        owner = trigger.workflow.owner
+        return tuple(
+            TriggerGrantTarget(to_object_ref(vault), "viewer", "share")
+            for vault in cls.objects.with_actor(owner).filter(owner=owner).order_by("pk")
         )
 
     class Meta(AbstractVault.Meta):
@@ -140,16 +142,6 @@ class Vault(RecordChangedOptIn, VaultSpace, VaultProjects, AbstractVault):
         rebac_resource_type = "knowledge/vault"
 
 
-class VaultContribution(AbstractVaultContribution):
-    """Concrete two-ended knowledge vault edge used by source-addon tests."""
-
-    class Meta(AbstractVaultContribution.Meta):
-        """Django model options for the canonical test contribution edge."""
-
-        abstract = False
-        app_label = "knowledge"
-        db_table = "test_knowledge_vault_contribution"
-        rebac_resource_type = "knowledge/vault_contribution"
 
 
 class Page(RecordChangedOptIn, AbstractPage):
@@ -157,15 +149,8 @@ class Page(RecordChangedOptIn, AbstractPage):
 
     @classmethod
     def record_changed_grant_targets(cls, trigger):
-        """Page read follows the vault permission boundary in this fixture."""
-        return (
-            TriggerGrantTarget(
-                ObjectRef("knowledge/role", "vault_viewer"),
-                "member",
-                "write",
-                to_object_ref(trigger.workflow),
-            ),
-        )
+        """Pages inherit the same explicit vault shares as their source."""
+        return Vault.record_changed_grant_targets(trigger)
 
     class Meta(AbstractPage.Meta):
         """Django model options for the canonical test page."""
@@ -346,6 +331,15 @@ class MimeType(AbstractMimeType):
         db_table = "test_storage_mimetype"
 
 
+class Blob(AbstractBlob):
+    """Concrete byte identity for the source suite's file foreign key."""
+
+    class Meta(AbstractBlob.Meta):
+        abstract = False
+        app_label = "storage"
+        db_table = "test_storage_blob"
+
+
 class File(FileProposalAccess, AbstractFile):
     """Concrete storage file used by source-addon tests."""
 
@@ -360,56 +354,12 @@ class File(FileProposalAccess, AbstractFile):
         rebac_resource_type = "storage/file"
 
 
-class FileAttachment(AbstractFileAttachment):
-    """Concrete polymorphic file edge used by storage tests."""
-
-    class Meta(AbstractFileAttachment.Meta):
-        """Django model options for the canonical test file attachment."""
-
-        abstract = False
-        app_label = "storage"
-        db_table = "test_storage_file_attachment"
-        rebac_resource_type = "storage/file_attachment"
-
-
-class StorageRole(AbstractStorageRole):
-    """Concrete table-less REBAC anchor for the ``storage/role`` namespace.
-
-    The composer emits this anchor in the runtime; the bare test env must
-    register it too so the const-backed ``admin`` arm of ``storage/role`` (reached
-    for a non-member through ``storage/backend``/``storage/drive``'s
-    ``manager->effective_member``) resolves to a deny instead of raising
-    ``SchemaError``. ``managed = False`` — never a table, only a type anchor.
-    """
-
-    class Meta(AbstractStorageRole.Meta):
-        """Django model options for the canonical test storage role anchor."""
-
-        abstract = False
-        managed = False
-        app_label = "storage"
-        rebac_resource_type = "storage/role"
-
-
-# Register the projects concretes only after their storage FK targets above.
-# Proposal concretes depend on the project graph and register their role anchor.
-# Every installed backing needs its concrete model before native database setup.
-# The brand kit's logos point at the storage File registered above.
-from angee.brandkit.testing import models as brandkit_models  # noqa: E402, F401
-from angee.messaging_templates.testing import models as messaging_templates_models  # noqa: E402, F401
-from angee.portfolio.testing import models as portfolio_models  # noqa: E402, F401
-from angee.projects.testing import models as projects_models  # noqa: E402, F401
-from angee.sequence.testing import models as sequence_models  # noqa: E402, F401
-from angee.tags.testing import models as tags_models  # noqa: E402, F401
-from tests import proposals_models  # noqa: E402, F401
-
-
 class Feed(AbstractFeed, Channel):
     """Concrete public-content feed used by posts tests.
 
     A ``messaging.Channel`` child, folded the way the composer emits
-    ``Feed(AbstractFeed, Channel)``. Django registers it before
-    ``angee.posts.schema`` binds its console types through ``apps.get_model``.
+    ``Feed(AbstractFeed, Channel)``. Lives in conftest (like ``VcsBridge``) because
+    ``angee.posts.schema`` binds its console types at import time via ``apps.get_model``.
     """
 
     class Meta(AbstractFeed.Meta):

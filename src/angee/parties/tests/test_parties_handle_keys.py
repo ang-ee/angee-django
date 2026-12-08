@@ -558,7 +558,7 @@ def test_a_provision_with_a_row_it_cannot_save_writes_the_count_and_goes_on_to_i
     ]
     reported = output.getvalue().splitlines()
     assert reported[0] == "Saved the keys of 2 handle(s) again."
-    assert [line.split(" ", 1)[0] for line in reported[1:]] == ["Saved", "Stated", "Granted", "Moved"]
+    assert [line.split(" ", 1)[0] for line in reported[1:]] == ["Saved", "Stated", "Moved"]
     assert [_keyed(handle)[1] for handle in stale] == [Handle.NORMALIZATION_VERSION, 0, Handle.NORMALIZATION_VERSION]
 
 
@@ -988,7 +988,7 @@ def test_two_live_handles_of_one_address_fold_into_the_older_and_what_refers_to_
     """The repair keeps one live handle per address: correspondence stays where it was, a contact's claim moves."""
 
     older, newer = _spelled(owner, "Ada@Example.test", "ada@example.test")
-    with system_context(reason="tests.parties.handle_keys.fold"):
+    with system_context(reason="fixtures.load"):
         ada, again = (Person.objects.create(display_name=name, created_by=owner) for name in ("Ada", "Ada again"))
         Party.objects.assert_handle(ada, older, asserted_by=owner)
         Party.objects.assert_handle(again, newer, asserted_by=owner)
@@ -1005,7 +1005,7 @@ def test_two_live_handles_of_one_address_fold_into_the_older_and_what_refers_to_
     assert _live("ADA@example.test") == [older.pk]
     assert _stored(older) == ("ada@example.test", Handle.NORMALIZATION_VERSION, None)
     assert _stored(newer) == ("ada@example.test", Handle.NORMALIZATION_VERSION, older.pk)
-    with system_context(reason="tests.parties.handle_keys.fold"):
+    with system_context(reason="fixtures.load"):
         assert Message._base_manager.get(pk=message.pk).sender_id == newer.pk
         assert Recipient._base_manager.get(pk=recipient.pk).handle_id == newer.pk
         assert Reaction._base_manager.get(pk=reaction.pk).handle_id == older.pk

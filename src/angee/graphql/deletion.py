@@ -285,7 +285,7 @@ class DeletePreview:
                 if model is root_model or count <= 0:
                     continue
                 merged[model] = merged.get(model, 0) + count
-            groups = {model: _PreviewRows(total_count=count) for model, count in merged.items()}
+            groups = {model: _PreviewRows(total_count=count, visible_count=count) for model, count in merged.items()}
             deleted_counts = _deleted_counts(target, groups)
             for parent_model in target._meta.parents:
                 deleted_counts[parent_model] = deleted_counts.get(parent_model, 0) + 1
@@ -319,7 +319,14 @@ class DeletePreview:
             if isinstance(error, ProtectedError)
             else error.restricted_objects
         )
-        return cls.from_blockers(target, protected)
+        preview = cls.from_blockers(target, protected)
+        if not preview.blocked:
+            # A receiver may have created the retaining row in the transaction
+            # that just rolled back. No stored row remains to authorize a label
+            # or count; keep the refusal visible without disclosing its details.
+            preview.has_blockers = True
+            preview.refusals = ["Deletion was refused by a related record; nothing was deleted."]
+        return preview
 
     @classmethod
     def from_blockers(cls, target: models.Model, blockers: Iterable[models.Model]) -> DeletePreview:

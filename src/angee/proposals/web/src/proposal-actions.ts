@@ -56,7 +56,7 @@ export function useProposalCeremonyActions(): readonly ActionDescriptor[] {
         icon: "proposals-withdraw",
         danger: true,
         run: withdrawRun,
-        visibleWhen: (record) => holdsPermission(record, "withdraw") && proposalState(record) === "submitted",
+        visibleWhen: (record) => holdsPermission(record, "write") && proposalState(record) === "submitted",
       },
       {
         id: "create-proposal-track",
@@ -70,7 +70,7 @@ export function useProposalCeremonyActions(): readonly ActionDescriptor[] {
         label: t("proposal.action.publishTrack"),
         icon: "proposals-publish",
         run: publishTrackRun,
-        visibleWhen: (record) => holdsPermission(record, "publish") && record.track != null,
+        visibleWhen: (record) => holdsPermission(record, "write") && record.track != null,
       },
     ],
     [createTrackRun, publishTrackRun, submitRun, t, withdrawRun],

@@ -157,9 +157,9 @@ def child_graph(execution, register_step):
             nodes["finish"] = {"step": Finish.key}
         parent_workflow = load_workflow({"nodes": nodes}, key=f"parent-{len(admitted)}", actor=actor)
         if run_actor is not None:
-            parent_workflow.with_actor(actor).grant_record_access("starter", run_actor)
+            parent_workflow.with_actor(actor).grant_record_access("commenter", run_actor)
             if grant_child:
-                child_workflow.with_actor(actor).grant_record_access("starter", run_actor)
+                child_workflow.with_actor(actor).grant_record_access("commenter", run_actor)
         runs = apps.get_model("workflows", "WorkflowRun").objects
         parent = runs.start(parent_workflow, actor=run_actor or actor, input={"value": 7})
         return parent, child_workflow
@@ -176,12 +176,10 @@ class MapEcho(Step[None, None, None]):
         return ctx.done(ctx.input)
 
 
-
 @pytest.fixture
 def map_steps(register_step):
     """Restore the registered fixture body after each test and worker."""
     register_step(MapEcho)
-
 
 
 def map_document(body=MapEcho.key, *, routed=False, body_input=None):
@@ -197,14 +195,12 @@ def map_document(body=MapEcho.key, *, routed=False, body_input=None):
     return {"nodes": nodes, "results": [{"from": "collect" if routed else "items"}]}
 
 
-
 def start_map(actor, items, **kwargs):
     """Reach the real map wait, before any of its body rows execute."""
     workflow = load_workflow(map_document(**kwargs), actor=actor)
     run = start_run(workflow, actor=actor, input={"items": items})
     run_until(run, node="items.body")
     return run, apps.get_model("workflows", "StepRun").system_queryset().get(run=run, node_key="items")
-
 
 
 def body_rows(run):

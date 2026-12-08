@@ -46,6 +46,7 @@ from angee.base.models.identity import SqidMixin
 from angee.base.models.locks import OptimisticLockMixin
 from angee.base.models.merge_references import MergeContractMixin
 from angee.base.models.persistence import PersistenceMixin
+from angee.base.models.rules import system_write_reason
 from angee.base.models.timestamps import TimestampMixin, update_fields_with_auto_now
 from angee.base.models.trash import TrashMixin, TrashQuerySet
 from angee.base.permissions import instance_actor, reader_queryset, require_rebac_queryset
@@ -364,6 +365,16 @@ class StatementManager[T: Statement](_StatementManagerBase[T]):
             raise PermissionDenied("Only the source may change its statement stance.")
         return source
 
+    def authorize_statement(self, subject: Any, source: SubjectRef, *, link: Any = None) -> None:
+        """Admit through the declared evidence link, or the subject's ordinary write scope."""
+
+        if link is None:
+            subject.require_statement_write(source)
+        elif not self.model.statement_link:
+            raise ValidationError("This statement declaration has no link model.")
+        else:
+            link.authorize_statement(subject, source)
+
     def _admit(
         self,
         subject: Any,
@@ -396,7 +407,7 @@ class StatementManager[T: Statement](_StatementManagerBase[T]):
             # A preferred statement is a standing decision: a person's, or seeded install
             # data's (a keep-separate recorded without a person, by ruling).
             raise PermissionDenied("Only person and seed sources may assert preferred statements.")
-        subject.require_statement_write(source)
+        self.authorize_statement(subject, source, link=link)
         if set(values) - set(declaration.fields) or (snak != self.model.StatementSnak.VALUE and values):
             raise ValidationError("Only value snaks carry the declared aspect's values.")
         refs = validate_value(list[EvidenceReference], list(evidence), field="evidence")
@@ -414,14 +425,7 @@ class StatementManager[T: Statement](_StatementManagerBase[T]):
             basis_hash=basis_hash,
         )
         if self.model.statement_link:
-            if (
-                link is not None
-                and not type(link).objects.with_actor(source).with_action("read").filter(pk=link.pk).exists()
-            ):
-                raise PermissionDenied("The asserting source requires read on the link.")
             defaults["link"] = link
-        elif link is not None:
-            raise ValidationError("This statement declaration has no link model.")
         return source, members, defaults
 
     def _transition(
@@ -474,7 +478,13 @@ class StatementManager[T: Statement](_StatementManagerBase[T]):
             with transaction.atomic():
                 subject = self.model.statement_subject_model._base_manager.get(pk=subject_id)
                 subject = most_derived_concrete(subject).lock_subject()
-                subject.require_statement_write(source)
+                for statement_batch in by_key(rows.filter(subject=subject), subject_keys):
+                    if self.model.statement_link:
+                        statement_batch = statement_batch.select_related("link")
+                    for statement in statement_batch:
+                        self.authorize_statement(
+                            subject, source, link=statement.link if self.model.statement_link else None,
+                        )
                 with system_context(reason="statements.transition"):
                     groups: dict[tuple[Any, ...], dict[str, Any]] = {}
                     for statement_batch in by_key(rows.filter(subject=subject), subject_keys):
@@ -665,10 +675,12 @@ class StatementPairManager[T: StatementPair](_StatementPairManagerBase[T]):
         if not all(isinstance(row, model) and row.pk is not None for row in (left, right)) or left.pk == right.pk:
             raise ValidationError("A pair requires two distinct persisted endpoints of its declared model.")
         actor = instance_actor(left)
-        for endpoint in (left, right):
-            visible = require_rebac_queryset(model, actor=actor).with_action("read")
-            if not visible.filter(pk=endpoint.pk).exists():
-                raise PermissionDenied("A pair requires read on both endpoints.")
+        _, elevated = left.effective_actor(strict=True)
+        if not (elevated and actor is None) and not StatementSourceMixin.is_trusted_system_source(actor):
+            for endpoint in (left, right):
+                visible = require_rebac_queryset(model, actor=actor).with_action("read")
+                if not visible.filter(pk=endpoint.pk).exists():
+                    raise PermissionDenied("A pair requires read on both endpoints.")
         ordered = sorted((left, right), key=lambda endpoint: endpoint.pk)
         with transaction.atomic():
             cast(type[StatementsMixin], model).lock_subjects(ordered)
@@ -676,9 +688,13 @@ class StatementPairManager[T: StatementPair](_StatementPairManagerBase[T]):
                 left_id=ordered[0].pk,
                 right_id=ordered[1].pk,
             )
-            pair.with_actor(actor)
+            if elevated:
+                pair.sudo(reason=system_write_reason(left))
+            else:
+                pair.with_actor(actor)
             if pair.is_trashed:
-                pair.require_statement_write(actor)
+                if actor is not None or not elevated:
+                    pair.require_statement_write(actor)
                 with system_context(reason="statements.pair.restore"):
                     pair.restore()
         return pair
@@ -778,6 +794,15 @@ class StatementSourceMixin(models.Model):
         except model.DoesNotExist, TypeError, ValueError, ImproperlyConfigured, ValidationError:
             return None
 
+    @classmethod
+    def is_trusted_system_source(cls, subject: Any) -> bool:
+        """Trust a known non-person principal only inside audited system work."""
+
+        if not is_sudo() or subject is None:
+            return False
+        kind = cls.source_kind_for(subject)
+        return kind is not None and kind != SourceKind.PERSON
+
 
 class StatementLinkMixin(models.Model):
     """Contract of the model a ``StatementRecords(link=…)`` declaration names.
@@ -800,6 +825,18 @@ class StatementLinkMixin(models.Model):
 
     class Meta:
         abstract = True
+
+    def require_statement_source(self, source: SubjectRef) -> None:
+        """Require the asserting principal to read the link it cites."""
+
+        if not require_rebac_queryset(type(self), actor=source).filter(pk=self.pk).exists():
+            raise PermissionDenied("The asserting source requires read on the link.")
+
+    def authorize_statement(self, subject: Any, source: SubjectRef) -> None:
+        """Ordinary evidence links require subject write and link read by the source."""
+
+        subject.require_statement_write(source)
+        self.require_statement_source(source)
 
     @property
     def authoritative(self) -> bool:
@@ -921,6 +958,15 @@ class StatementsMixin(PersistenceMixin, HistoryDocumentMixin):
 
     class Meta:
         abstract = True
+
+    def statement_link_targets(self) -> tuple[models.Model, ...]:
+        """The records an import link may target to state this subject.
+
+        Dependent aspect owners may return their persisted parent. This lends
+        no read or write authority and must never trust an unsaved binding.
+        """
+
+        return (self,)
 
     @classmethod
     def canonical_statement_condition(cls) -> Q:
@@ -1126,14 +1172,17 @@ class StatementsMixin(PersistenceMixin, HistoryDocumentMixin):
         for subject in sorted(subjects, key=lambda row: row.pk):
             subject.lock_subject()
 
-    def require_statement_write(self, actor: SubjectRef | None) -> None:
-        """Admit assertions through the subject's native REBAC write scope."""
+    def require_statement_write(self, actor: SubjectRef | None, *, including_trashed: bool = False) -> None:
+        """Admit people through REBAC and non-person sources through trusted system work."""
 
+        if StatementSourceMixin.is_trusted_system_source(actor):
+            return
         rows = (
-            require_rebac_queryset(type(self), actor=actor)
-            .filter(pk=self.pk)
-            .with_action(self.statement_write_permission)
+            reader_queryset(type(self)._default_manager.including_trashed(), actor)
+            if including_trashed and isinstance(self, TrashMixin)
+            else require_rebac_queryset(type(self), actor=actor)
         )
+        rows = rows.filter(pk=self.pk).with_action(self.statement_write_permission)
         if not rows.exists():
             raise PermissionDenied("The asserting source requires write on the subject.")
 
@@ -1219,7 +1268,7 @@ class StatementHistory(ModelHistory):
     def authorize_revert(self, first: Any, last: Any, previous: Any, actor: Any) -> None:
         if not is_sudo():
             for subject in self.subjects(first, last, previous):
-                subject.require_statement_write(to_subject_ref(actor))
+                subject.require_statement_write(to_subject_ref(actor), including_trashed=True)
 
     def revert_order(self, first: Any, last: Any, previous: Any) -> tuple[Any, ...]:
         return (1, previous is None, first._meta.label_lower, first.id)
@@ -1275,7 +1324,7 @@ class StatementPairHistory(ModelHistory):
 
     def authorize_revert(self, first: Any, last: Any, previous: Any, actor: Any) -> None:
         if not is_sudo():
-            (previous or last).instance.require_statement_write(to_subject_ref(actor))
+            (previous or last).instance.require_statement_write(to_subject_ref(actor), including_trashed=True)
 
 
 class Statement(MergeContractMixin, HistoryMixin, ChangesetHistory, SqidMixin, TimestampMixin, RebacMixin):
@@ -1663,9 +1712,9 @@ class StatementPair(
         base_manager_name = "_angee_base"
         rebac_resource_type = None
 
-    def require_statement_write(self, actor: SubjectRef | None) -> None:
+    def require_statement_write(self, actor: SubjectRef | None, *, including_trashed: bool = False) -> None:
         for endpoint in (self.left, self.right):
-            endpoint.require_statement_write(actor)
+            endpoint.require_statement_write(actor, including_trashed=including_trashed)
 
     def lock_subject(self, members: Mapping[str, Any] | None = None) -> Any:
         """Lock both endpoint owners in one pass (``lock_subjects``) before their retained pair."""

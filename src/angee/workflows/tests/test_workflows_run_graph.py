@@ -9,6 +9,7 @@ from django.db import connection
 from django.db.models.functions import Now
 from django.test.utils import CaptureQueriesContext
 from pydantic import BaseModel
+from rebac import system_context
 
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema
@@ -110,25 +111,6 @@ def test_fork_join_graph_keeps_pinned_labels_ports_and_taken_edges(schema, execu
     assert sum(edge["taken"] for edge in read_graph(schema, run, actor)["graph"]["edges"]) == 4
 
 
-def test_run_reader_gets_graph_without_workflow_or_version_read(schema, execution):
-    actor, _ = execution
-    reader, outsider = create_user("graph-reader"), create_user("graph-outsider")
-    workflow = load_workflow({"nodes": {"entry": {"step": "reject", "label": "Retained failure"}}}, actor=actor)
-    run = start_run(workflow, actor=actor)
-    run.with_actor(actor).grant_record_access("reader", reader)
-    run_until(run)
-    visible = read_graph(schema, run, reader)
-    assert visible["version"] is None
-    node = graph_nodes(visible)[0]
-    assert node["label"] == "Retained failure"
-    assert node["step_run"]["failure_reason"] == "Rejected by the fixture."
-    assert StepRun.system_queryset().get(run=run).failure_reason == run.failure_reason
-    assert read_graph(schema, run, outsider) is None
-    assert result_data(execute_schema(schema, "{ workflow { id } workflowversion { id } }", user=reader)) == {
-        "workflow": [], "workflowversion": [],
-    }
-
-
 def test_map_graph_counts_all_items_and_attempts_at_constant_query_cost(schema, execution, settings):
     actor, _ = execution
     settings.ANGEE_WORKFLOW_MAP_CONCURRENCY = 1
@@ -172,25 +154,8 @@ def test_graph_requires_a_reader_and_uses_actor_scoped_step_resources(schema, ex
     result = execute_schema(schema, document, {"id": run.sqid}, user=actor)
     assert result.errors is None
     assert result.data["workflowrun_by_pk"]["graph_step_runs"][0]["attempts"] == []
-    hidden = execute_schema(schema, document, {"id": run.sqid}, user=create_user("graph-outsider"))
+    hidden = execute_schema(schema, document, {"id": run.sqid}, user=create_user("graph-outsider", audience="member"))
     assert hidden.errors is None and hidden.data["workflowrun_by_pk"] is None
-
-
-def test_run_list_graphs_leave_out_only_a_run_the_reader_lost(execution):
-    """A run lost between the list read and the graph read gets no graph; the others still do."""
-    actor, _ = execution
-    reader = create_user("graph-list-reader")
-    workflow = load_workflow({"nodes": {"entry": {"step": "echo"}}}, actor=actor)
-    kept, lost = start_run(workflow, actor=actor), start_run(workflow, actor=actor)
-    for run in (kept, lost):
-        run.with_actor(actor).grant_record_access("reader", reader)
-    listed = {run.pk: run for run in WorkflowRun.objects.with_actor(reader).filter(pk__in=[kept.pk, lost.pk])}
-    assert set(listed) == {kept.pk, lost.pk}
-    lost.with_actor(actor).revoke_record_access("reader", reader)
-    graphs = WorkflowRun.graphs_for(list(listed.values()), reader)
-    assert set(graphs) == {kept.pk}
-    assert [node.node.key for node in graphs[kept.pk].nodes] == ["entry"]
-    assert listed[lost.pk].graph(reader) is None
 
 
 def test_graph_survives_removing_a_published_step_implementation(schema, execution, settings):
@@ -231,7 +196,8 @@ def test_removed_step_answers_the_fail_closed_effect_default(schema, execution, 
     run = start_run(load_workflow({"nodes": {"entry": {"step": IdempotentEcho.key}}}, actor=actor), actor=actor)
     step = StepRun.system_queryset().get(run=run, node_key="entry")
     assert runner.execute(step.pk)
-    StepAttempt.system_queryset().filter(step_run=step).update(effect_started_at=Now())
+    with system_context(reason="fixtures.load"):
+        StepAttempt.objects.system_context(reason="fixtures.load").filter(step_run=step).update(effect_started_at=Now())
     query = """query($id: String!) { workflowrun_by_pk(id: $id) {
       graph_step_runs { requires_duplicate_acknowledgement }
     } }"""
@@ -246,7 +212,7 @@ def test_removed_step_answers_the_fail_closed_effect_default(schema, execution, 
     without_step(settings, IdempotentEcho.key)
     assert acknowledgement() is True
     assert StepRun.system_queryset().get(pk=step.pk).requires_duplicate_acknowledgement
-    outsider = create_user("effect-marker-outsider")
+    outsider = create_user("effect-marker-outsider", audience="member")
     assert StepRun.system_queryset().get(pk=step.pk).with_actor(outsider).requires_duplicate_acknowledgement
 
 
@@ -357,7 +323,7 @@ def test_run_failure_reason_prefers_output_then_first_retained_failed_error(exec
     assert run.failure_reason == "Run failure"
     run.output = {}
     assert run.failure_reason == "Second failure"
-    assert run.with_actor(create_user("failure-reason-outsider")).failure_reason == "Second failure"
+    assert run.with_actor(create_user("failure-reason-outsider", audience="member")).failure_reason == "Second failure"
     run.outcome = "done"
     assert run.failure_reason is None
 
@@ -415,7 +381,7 @@ def chain(step, count, *, outcome="done"):
 def test_drill_in_step_permission_queries_are_bounded(schema, execution):
     """One run write check and one effect read serve every node of a drill-in."""
     admin, _ = execution
-    starter = create_user("drill-in-starter")
+    starter = create_user("drill-in-starter", audience="member")
     record = vault_for(starter)
     query = """query($records: [TimelineRecordInput!]!) {
       record_timeline(records: $records, run_limit: 1) { records { runs {
@@ -434,7 +400,7 @@ def test_drill_in_step_permission_queries_are_bounded(schema, execution):
         document = chain("echo", count)
         document["nodes"][f"node_{count - 1}"]["step"] = "reject"
         workflow = load_workflow(document, key=f"drill-in-{count}", actor=admin)
-        workflow.with_actor(admin).grant_record_access("starter", starter)
+        workflow.with_actor(admin).grant_record_access("commenter", starter)
         run = start_run(workflow, actor=starter, subject=record)
         run_until(run)
         with CaptureQueriesContext(connection) as queries:
@@ -442,25 +408,28 @@ def test_drill_in_step_permission_queries_are_bounded(schema, execution):
                 {"model": record._meta.label, "id": record.sqid},
             ]}, user=starter))["record_timeline"]["records"][0]["runs"][0]
         counts.append(len(queries))
-        assert [node["step_run"]["can_retry"] for node in graph_nodes(data)] == [*([False] * (count - 1)), True]
+        assert [node["step_run"]["can_retry"] for node in graph_nodes(data)] == [False] * count
         assert not any(node["step_run"]["requires_duplicate_acknowledgement"] for node in graph_nodes(data))
         last_run = run
     assert counts[0] == counts[1], counts
     assert last_run is not None
-    reader = create_user("drill-in-reader")
-    last_run.with_actor(starter).grant_record_access("reader", reader)
+    reader = create_user("drill-in-reader", audience="member")
+    with system_context(reason="fixtures.load"):
+        last_run.version.workflow.system_grant_record_access('viewer', reader)
     denied = result_data(execute_schema(schema, """query($id: String!) {
       workflowrun_by_pk(id: $id) { graph_step_runs { can_retry } }
     }""", {"id": last_run.sqid}, user=reader))["workflowrun_by_pk"]
     assert [step["can_retry"] for step in denied["graph_step_runs"]] == [False] * 6
-    operator = create_user("drill-in-operator")
-    last_run.with_actor(starter).grant_record_access("operator", operator)
+    operator = create_user("drill-in-operator", audience="member")
+    with system_context(reason="fixtures.load"):
+        last_run.version.workflow.system_grant_record_access("editor", operator)
     assert last_run.can_cancel(operator)
     graph = last_run.graph(operator)
     assert graph is not None
     failed = graph.nodes[-1].step_run
     assert failed is not None and failed.can_retry(operator)
-    last_run.with_actor(starter).revoke_record_access("operator", operator)
+    with system_context(reason="fixtures.load"):
+        last_run.version.workflow.system_revoke_record_access("editor", operator)
     # The graph read remembered only the graph, so the read row asks the write policy again.
     assert not last_run.can_cancel(operator)
     # The batch's answers belong to the run rows it read; a fresh read asks the policy again.
@@ -474,7 +443,7 @@ def test_drill_in_step_permission_queries_are_bounded(schema, execution):
 def test_drill_in_record_reference_queries_are_bounded(schema, execution, register_step):
     """Step evidence carries its batched target-read answer for every node and item."""
     admin, _ = execution
-    starter = create_user("drill-record-starter")
+    starter = create_user("drill-record-starter", audience="member")
     subject = vault_for(starter)
 
     class RecordEcho(Echo):
@@ -505,7 +474,7 @@ def test_drill_in_record_reference_queries_are_bounded(schema, execution, regist
     for count, record_count in ((2, 1), (2, 2), (6, 2)):
         RecordEcho.include_subject = record_count == 2
         workflow = load_workflow(chain(RecordEcho.key, count), key=f"drill-record-{count}-{record_count}", actor=admin)
-        workflow.with_actor(admin).grant_record_access("starter", starter)
+        workflow.with_actor(admin).grant_record_access("commenter", starter)
         run = start_run(workflow, actor=starter, subject=subject)
         run_until(run)
         with CaptureQueriesContext(connection) as queries:

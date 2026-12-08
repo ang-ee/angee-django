@@ -1,4 +1,5 @@
 rows:
   - resource: workflows_knowledge.knowledge_writer
-    relation: workflow_caller
+    relation: commenter
     subject: workflows_knowledge.knowledge_research
+    subject_field: user

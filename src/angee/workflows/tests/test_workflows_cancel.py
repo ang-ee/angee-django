@@ -4,7 +4,7 @@ import pytest
 from django.apps import apps
 from django.core.exceptions import PermissionDenied
 from django.db import IntegrityError, connection, transaction
-from rebac import to_subject_ref
+from rebac import system_context, to_subject_ref
 
 from angee.iam.testing import create_user
 from angee.workflows.managers import WorkflowRunManager
@@ -135,6 +135,29 @@ def test_cancellation_waits_for_commit_and_duplicate_delivery_changes_nothing(ta
     assert target.finished_at == finished_at
 
 
+@pytest.mark.django_db(transaction=True)
+def test_system_cancellation_remains_deferred_without_lending_actor_write(target, execution):
+    _actor, sent = execution
+    with transaction.atomic(), system_context(reason="workflows.deleted_record"):
+        retained = WorkflowRun.objects.get(pk=target.pk)
+        retained.cancel_on_commit(None)
+        assert cancellations(sent) == []
+    assert cancellations(sent) == [(target.pk, None)]
+    target.refresh_from_db()
+    assert target.status == "running"
+    replay_cancel(*cancellations(sent)[0])
+    target.refresh_from_db()
+    assert target.status == "canceled"
+
+
+def test_actorless_cancellation_without_system_authority_is_denied(target, execution):
+    _actor, sent = execution
+    unbound = WorkflowRun(pk=target.pk)
+    with pytest.raises(PermissionDenied, match="requires an actor"):
+        unbound.cancel_on_commit(None)
+    assert cancellations(sent) == []
+
+
 def test_cleanup_receiver_keeps_native_sender_duplicate_and_disconnect_behavior(target):
     observed = []
 
@@ -201,16 +224,20 @@ def test_outer_rollback_discards_cancellation(target, execution):
 @pytest.mark.django_db(transaction=True)
 def test_cancellation_rechecks_the_original_requesters_permission(target, execution):
     actor, sent = execution
-    viewer = create_user("cancel-viewer")
-    target.with_actor(actor).grant_record_access("reader", viewer)
+    viewer = create_user("cancel-viewer", audience="member")
+    with system_context(reason="fixtures.load"):
+        target.version.workflow.system_grant_record_access('viewer', viewer)
     with pytest.raises(PermissionDenied):
         target.cancel_on_commit(viewer)
     assert cancellations(sent) == []
 
-    target.with_actor(actor).grant_record_access("operator", viewer)
+    with system_context(reason="fixtures.load"):
+
+        target.version.workflow.system_grant_record_access("editor", viewer)
     target.cancel_on_commit(viewer)
     assert cancellations(sent)[0][1] == str(to_subject_ref(viewer))
-    target.with_actor(actor).revoke_record_access("operator", viewer)
+    with system_context(reason="fixtures.load"):
+        target.version.workflow.system_revoke_record_access("editor", viewer)
     with pytest.raises(PermissionDenied):
         replay_cancel(*cancellations(sent)[0])
     target.refresh_from_db()

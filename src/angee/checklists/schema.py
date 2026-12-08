@@ -199,11 +199,10 @@ def _assessment_prefetch(info: strawberry.Info) -> models.Prefetch:
 class ChecklistResultChangeGate(ChangeReadGate):
     """Admit a result's change to its record's readers, naming only the record.
 
-    A reader holding the record's ``target_read`` learns that its checklist
-    changed even when the result's evidence hides the result itself: the event
-    carries no result identity or values, only the record references the reader
-    may read. A deleted result has no row left to check; its record references
-    decide.
+    A reader holding the result's ``read`` learns that its checklist changed.
+    The event carries no result identity or values, only the record references
+    the reader may read. A deleted result has no row left to check; its record
+    references decide.
     """
 
     def filter(self, payload: Mapping[str, Any] | ChangePayload) -> ChangeEvent | None:
@@ -211,7 +210,7 @@ class ChecklistResultChangeGate(ChangeReadGate):
         if change.action != "delete":
             assert self.resource_type is not None
             resource = ObjectRef(self.resource_type, change.resource_identifier)
-            held = check_field_access(self.active_backend, subject=self.actor, action="target_read", resource=resource)
+            held = check_field_access(self.active_backend, subject=self.actor, action='read', resource=resource)
             if not held.allowed:
                 return None
         change = self._filter_related_records(change)

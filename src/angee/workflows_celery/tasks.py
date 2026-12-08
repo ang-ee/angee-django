@@ -35,9 +35,9 @@ def wake_decisions(decision_id: int) -> int:
 
 
 @shared_task(name=CANCEL_TASK)
-def cancel(run_id: int, actor: str) -> None:
-    """Cancel outside the requesting transaction, retaining its permission scope."""
-    executor.cancel(run_id, actor=SubjectRef.parse(actor))
+def cancel(run_id: int, actor: str | None) -> None:
+    """Deliver user or trusted lifecycle cancellation outside the requesting transaction."""
+    executor.cancel(run_id, actor=SubjectRef.parse(actor) if actor is not None else None)
 
 
 @shared_task(name=WAKE_RECORDS_TASK)

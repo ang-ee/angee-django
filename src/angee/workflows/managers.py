@@ -94,7 +94,6 @@ _held_runs: ContextVar[dict[int, dict[int, str]] | None] = ContextVar("workflows
 _BLOCK_ACTION: TypeAdapter[NodeKey] = TypeAdapter(NodeKey)
 
 
-
 @dataclass(frozen=True)
 class DraftSave:
     """A conditional draft save and its complete validation diagnostics."""
@@ -896,7 +895,7 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
         then readies the node and every other row that runs again.
         """
 
-        actor = workflow.require_access("start", actor)
+        actor = workflow.require_access('comment', actor)
         if actor is None:
             raise PermissionDenied("A run requires an actor.")
         if from_node is not None and reprocess_of is None:
@@ -920,7 +919,7 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
             if parent_step is not None:
                 if parent is None:
                     raise ValidationError("The parent run no longer exists.")
-                parent.require_access("write", actor)
+                parent.require_access("comment", actor)
                 if request_key is None:
                     request_key = f"child:{parent_step.sqid}:{parent_step.page_index}"
             workflow.refresh_from_db()
@@ -1354,7 +1353,10 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
             rows = rows.filter(dispatched_at__lte=Now() - age)
             values["dispatched_at"] = Now()
         locked = rows.lock_if_supported(of=("self",), no_key=True, skip_locked=True)
-        return rows.filter(pk__in=locked.order_by().values("pk")).update(**values) == 1
+        with system_context(reason="workflows.delivery.reserve"):
+            return rows.sudo(reason="workflows.delivery.reserve").filter(
+                pk__in=locked.order_by().values("pk"),
+            ).update(**values) == 1
 
     @staticmethod
     def _new_ready_stamp() -> Greatest:
@@ -1364,8 +1366,13 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
     def return_delivery(self, step_run_id: int, *, wait: timedelta) -> None:
         """Mark a used-up copy under a bounded step lock so it can be sent again."""
         try:
-            with transaction.atomic(), database_timeout(wait, setting="lock_timeout"), transaction.atomic():
-                self.filter(pk=step_run_id, status=StepRunStatus.READY).update(
+            with (
+                system_context(reason="workflows.delivery.return_delivery"),
+                transaction.atomic(), database_timeout(wait, setting="lock_timeout"), transaction.atomic(),
+            ):
+                self.sudo(reason="workflows.delivery.return_delivery").filter(
+                    pk=step_run_id, status=StepRunStatus.READY,
+                ).update(
                     dispatched_at=self._new_ready_stamp(), dispatches=0,
                 )
         except OperationalError as error:

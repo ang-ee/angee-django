@@ -73,11 +73,13 @@ config = IAMConfig('angee.iam', angee.iam)
 calls = []
 context = SimpleNamespace(database='default', call=lambda *args, **kwargs: calls.append((args, kwargs)))
 config.compose_provision(context)
-assert calls == []
+guard = (('check',), {'deploy': True, 'tags': ['database'], 'databases': ['default']})
+assert calls == [guard]
+calls.clear()
 settings.ANGEE_BOOTSTRAP_ADMIN_PASSWORD = 'explicit-secret'
 config.compose_provision(context)
 # The command writes through the default manager on the one database.
-assert calls == [(('bootstrap_admin',), {})]
+assert calls == [guard, (('bootstrap_admin',), {})]
 '''
     result = subprocess.run(
         [sys.executable, '-c', script], cwd=os.getcwd(),

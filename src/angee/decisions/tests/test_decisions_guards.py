@@ -16,7 +16,7 @@ from angee.iam.testing import create_user
 
 def test_a_guard_is_asked_as_the_named_actor_with_the_calls_own_arguments(db: None) -> None:
     del db
-    owner, other = create_user("guard-owner"), create_user("guard-other")
+    owner, other = create_user("guard-owner", audience="member"), create_user("guard-other", audience="member")
     with actor_context(owner):
         target, own = ProposalTarget.objects.create(name="Target"), ProposalTarget.objects.create(name="Own")
     with actor_context(other):

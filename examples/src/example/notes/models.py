@@ -30,7 +30,7 @@ class Note(RecordChangedOptIn, OwnerMixin, AuditMixin, ThreadedModelMixin, Histo
     def record_changed_grant_targets(cls, trigger: Any) -> tuple[TriggerGrantTarget, ...]:
         """Let this workflow principal publish notes through the example's role."""
         return (TriggerGrantTarget(
-            ObjectRef("notes/role", "trigger_editor"), "member", "effective_member",
+            ObjectRef("notes/role", "trigger_editor"), "member", "member",
             ObjectRef("angee/role", "admin"),
         ),)
 
@@ -56,7 +56,12 @@ class Note(RecordChangedOptIn, OwnerMixin, AuditMixin, ThreadedModelMixin, Histo
     reviewer = models.ForeignKey(
         settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
     )
-    file_attachments = GenericRelation("storage.FileAttachment", related_query_name="note")
+    files = GenericRelation(
+        "storage.File",
+        content_type_field="parent_content_type",
+        object_id_field="parent_object_id",
+        related_query_name="note",
+    )
 
     class Meta:
         """Django model options."""

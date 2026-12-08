@@ -310,11 +310,13 @@ class WorkflowExecutor:
         candidates = self.step_model.objects.answered_decisions(decision_id=decision_id)
         return self._each_candidate(candidates, self.step_model.wake)
 
-    def cancel(self, run_id: int, *, actor: SubjectRef) -> None:
-        """Apply deferred cancellation as the requesting actor if the run remains."""
-        run = self.run_model.system_queryset().filter(pk=run_id).first()
-        if run is not None:
-            self.run_model.objects.cancel(run, actor=actor, timeout=None)
+    def cancel(self, run_id: int, *, actor: SubjectRef | None) -> None:
+        """Deliver an admitted user request or trusted lifecycle cancellation."""
+        scope = system_context(reason="workflows.cancel") if actor is None else nullcontext()
+        with scope:
+            run = self.run_model.system_queryset().filter(pk=run_id).first()
+            if run is not None:
+                self.run_model.objects.cancel(run, actor=actor, timeout=None)
 
     def wake_records(self, *, content_type_id: int | None = None, object_id: Any = None) -> int:
         """Share after-commit delivery and pending-watch tick recovery with every wake kind."""

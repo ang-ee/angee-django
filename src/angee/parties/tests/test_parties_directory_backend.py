@@ -9,13 +9,11 @@ three-way classifier.
 
 from __future__ import annotations
 
-import json
-import re
 from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
+from contextvars import Context
 from dataclasses import dataclass, field, replace
 from datetime import date
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -36,7 +34,6 @@ from rebac import (
 from rebac.actors import to_subject_ref
 from rebac.roles import grant as grant_role
 
-from angee import parties as parties_package
 from angee.base.models.identity import public_id_of
 from angee.base.testing.locks import submit, wait_for_lock
 from angee.integrate.states import LinkStatus, StreamDirection, StreamKind
@@ -238,6 +235,40 @@ def _asserted(party_id: Any, link: Any) -> Any:
 
 def _failures(pull: Pull) -> list[Any]:
     return [failure for link in RecordLink.objects.filter(stream=pull.stream) for failure in link.failures()]
+
+
+def test_source_admission_requires_system_work_and_its_own_link(pull: Pull) -> None:
+    """An importer cannot cite another source's link, or carry its system admission into actor work."""
+
+    pull.sync()
+    link = pull.link("ada")
+    source = link.asserting_source()
+    left = Party.objects.get(pk=link.target_object_id)
+    right = Party.objects.get(pk=pull.link("grace").target_object_id)
+    stranger = _user("statement-stranger")
+    other_source = to_subject_ref(make_integration("statement-other", model=Directory))
+
+    left.require_statement_write(source)
+    link.authorize_statement(left, source)
+    Party.same_as.model.objects.for_pair(left.with_actor(source), right)
+    with pytest.raises(PermissionDenied):
+        link.authorize_statement(left, other_source)
+    with pytest.raises(PermissionDenied):
+        link.authorize_statement(right, source)
+    with pytest.raises(PermissionDenied):
+        left.require_statement_write(stranger)
+    with pytest.raises(PermissionDenied):
+        Party.same_as.model.objects.for_pair(left.with_actor(stranger), right)
+
+    def without_system() -> None:
+        with pytest.raises(PermissionDenied):
+            left.require_statement_write(source)
+        with pytest.raises(PermissionDenied):
+            link.authorize_statement(left, source)
+        with pytest.raises(PermissionDenied):
+            Party.same_as.model.objects.for_pair(left.with_actor(source), right)
+
+    Context().run(without_system)
 
 
 def test_a_second_sync_of_an_unchanged_source_applies_nothing(pull: Pull) -> None:
@@ -669,7 +700,7 @@ def test_contact_ingest_never_rebinds_a_link(pull: Pull) -> None:
 
 
 def _user(username: str) -> Any:
-    return get_user_model().objects.create_user(username=username)
+    return get_user_model().objects.create_user(audience="member", username=username)
 
 
 def _phone_holder(creator: Any, number: str = "+44 20 7946 0000") -> tuple[Any, Any]:
@@ -766,7 +797,7 @@ def test_by_default_a_contact_only_claims_each_address_someone_else_is_linked_to
     claimed = Handle.objects.upsert(platform="email", value="ada@home.example", created_by_id=pull.directory.owner_id)
     rule = Party.objects.rule_source("display_name")
     Party.objects.assert_handle(claimant, claimed, asserted_by=rule, confidence=Party.CLAIM_CONFIDENCE)
-    account = get_user_model().objects.create_user(username="ada-signin", email="ada@example.com")
+    account = get_user_model().objects.create_user(audience="member", username="ada-signin", email="ada@example.com")
     signer = Person.objects.create(display_name="Ada (account)", created_by=pull.directory.owner, user=account)
     addresses = ("ada@example.com", "ada@work.example", "ada@home.example")
     pull.source.put("ada", replace(_ADA, emails=tuple((address, "home", False) for address in addresses)))
@@ -814,31 +845,15 @@ def test_a_pull_only_contact_adopts_the_person_its_email_names_when_the_owner_ow
     assert Person.objects.get(pk=person.pk).notes == "Edited at the source."
 
 
-@pytest.mark.usefixtures("adoption")
-def test_a_directory_whose_owner_manages_contacts_adopts_a_person_they_neither_own_nor_edit(pull: Pull) -> None:
-    """The owner's ``adopt`` on the person admits it (``adoption_blocker``), and the contact manager role lends it."""
-
-    with system_context(reason="tests.directory.adoption.contact_manager"):
-        grant_role(actor=pull.directory.owner, role="parties/role:contact_manager")
-        person = _existing(_user("someone-else"))[0]
-    assert person.owner_id != pull.directory.owner.pk
-
-    pull.sync()
-
-    assert pull.link("ada").target_object_id == str(person.pk)
 
 
 @pytest.mark.usefixtures("adoption")
-def test_a_platform_admin_owner_adopts_only_once_the_platform_admins_are_granted_a_contact_role(pull: Pull) -> None:
-    """The documented condition: a role's members may be a userset, and granting the platform admins' set
-    (``angee/role:admin#member``) onto the contact manager role makes every platform admin a member, so every
-    directory, whose owner is a platform admin, adopts the people it names. Without that grant a platform-admin
-    owner adopts nobody it neither owns nor edits (``_refused_admin_owner``)."""
+def test_a_platform_admin_owner_can_adopt_unowned_contacts(pull: Pull) -> None:
+    """Platform administration supplies the manage tier used by adoption."""
 
     with system_context(reason="tests.directory.adoption.admin_set"):
         grant_role(actor=pull.directory.owner, role="angee/role:admin")
         person = _existing(_user("someone-else"))[0]
-        grant_role(actor=SubjectRef.of("angee/role", "admin", "member"), role="parties/role:contact_manager")
 
     pull.sync()
 
@@ -913,7 +928,7 @@ def test_contact_ingest_binds_an_existing_person_new_to_its_link_only_as_an_adop
 def test_an_address_an_account_signs_in_with_adopts_nobody(pull: Pull) -> None:
     """Its holder is no account's own person and the owner owns them, yet the address is an account's: no adoption."""
 
-    get_user_model().objects.create_user(username="ada-signin", email="ada@example.com")
+    get_user_model().objects.create_user(audience="member", username="ada-signin", email="ada@example.com")
     person, handle = _existing(pull.directory.owner)
 
     pull.sync()
@@ -982,7 +997,7 @@ def _refused_account_holder(pull: Pull) -> Any:
 def _refused_account_basis(pull: Pull) -> Any:
     """The address is only an account's: its person holds no handle of it, though the owner writes them."""
 
-    account = get_user_model().objects.create_user(username="ada-signin", email="ada@example.com")
+    account = get_user_model().objects.create_user(audience="member", username="ada-signin", email="ada@example.com")
     return Person.objects.create(display_name="Ada (account)", created_by=pull.directory.owner, user=account)
 
 
@@ -994,13 +1009,6 @@ def _refused_linked(pull: Pull) -> Any:
     return person
 
 
-def _refused_admin_owner(pull: Pull) -> Any:
-    """The owner is a platform admin, whose admin arm writes every person, but neither owns nor edits this one."""
-
-    grant_role(actor=pull.directory.owner, role="angee/role:admin")
-    person = _existing(_user("someone-else"))[0]
-    assert Person.objects.get(pk=person.pk).with_actor(pull.directory.owner).has_access("write")
-    return person
 
 
 def _refused_write_back(pull: Pull) -> Any:
@@ -1032,7 +1040,6 @@ def _refused_other_stream(pull: Pull) -> Any:
         _refused_account_holder,
         _refused_account_basis,
         _refused_linked,
-        _refused_admin_owner,
         _refused_write_back,
         _refused_other_stream,
     ],
@@ -1089,7 +1096,7 @@ def test_merging_a_proposed_pair_withdraws_it_and_the_same_as_reconciler_leaves_
     """
 
     owner = pull.directory.owner
-    person = _refused_admin_owner(pull)
+    person = _refused_write_back(pull)
     pull.sync()
     minted = pull.link("ada").target_object_id
     handle = Handle.objects.get(platform="email", normalized_value="ada@example.com")
@@ -1132,7 +1139,7 @@ def test_an_address_pair_the_directory_rule_proposed_before_stays_in_review_unti
     """
 
     owner = pull.directory.owner
-    person = _refused_admin_owner(pull)
+    person = _refused_write_back(pull)
     pull.sync()
     ada = pull.link("ada")
     minted = Person.objects.get(pk=ada.target_object_id)
@@ -1393,7 +1400,7 @@ def test_a_contact_returning_from_a_tombstone_is_admitted_again(pull: Pull) -> N
 def test_an_address_an_account_signs_in_with_adopts_nobody_without_the_handle_that_found_them(pull: Pull) -> None:
     """A caller binding the person directly passes no handle; the contact's own addresses still refuse it."""
 
-    get_user_model().objects.create_user(username="ada-signin", email="ada@example.com")
+    get_user_model().objects.create_user(audience="member", username="ada-signin", email="ada@example.com")
     person, _handle = _existing(pull.directory.owner)
     link = RecordLink.objects.observe(pull.stream, "downstream")
 
@@ -1407,7 +1414,7 @@ def test_an_address_an_account_signs_in_with_adopts_nobody_without_the_handle_th
 def test_an_address_an_account_signs_in_with_in_another_spelling_adopts_nobody(pull: Pull) -> None:
     """The handle that found the person spells the account's address the provider's other way; it is the same one."""
 
-    get_user_model().objects.create_user(username="ada-signin", email="ada.lovelace@gmail.com")
+    get_user_model().objects.create_user(audience="member", username="ada-signin", email="ada.lovelace@gmail.com")
     person, handle = _existing(pull.directory.owner, email="adalovelace@gmail.com")
     pull.source.put("ada", replace(_ADA, emails=(("ada.lovelace@gmail.com", "home", True),)))
 
@@ -1424,7 +1431,7 @@ def test_an_address_an_account_signs_in_with_in_another_spelling_adopts_nobody(p
 def test_an_address_an_account_signs_in_with_in_a_spelling_no_handle_holds_adopts_nobody(pull: Pull) -> None:
     """The account spells it the provider's other way, which neither the contact nor any handle does: still the same."""
 
-    get_user_model().objects.create_user(username="ada-signin", email="ada.lovelace@gmail.com")
+    get_user_model().objects.create_user(audience="member", username="ada-signin", email="ada.lovelace@gmail.com")
     person, _handle = _existing(pull.directory.owner, email="adalovelace@gmail.com")
     pull.source.put("ada", replace(_ADA, emails=(("adalovelace@gmail.com", "home", True),)))
 
@@ -1435,20 +1442,12 @@ def test_an_address_an_account_signs_in_with_in_a_spelling_no_handle_holds_adopt
     assert _claim_confidences(ada.target_object_id, "adalovelace@gmail.com") == [Party.CLAIM_CONFIDENCE]
 
 
-def test_the_schema_reads_claims_at_the_models_review_confidence() -> None:
-    """The handle's stating-directory filter copies a number the model owns; they must stay one number."""
-
-    zed = (Path(parties_package.__file__).parent / "permissions.zed").read_text()
-    declaration = r"relation stating_directory: parties/directory // rebac:field=(\{.*partystatement.*\})"
-    (declared,) = re.findall(declaration, zed)
-    assert json.loads(declared)["filters"]["partystatement__confidence__gte"] == Party.REVIEW_CONFIDENCE
-    assert Party.CLAIM_CONFIDENCE < Party.REVIEW_CONFIDENCE
 
 
 def test_an_address_an_account_without_a_person_signs_in_with_stays_a_claim(pull: Pull) -> None:
     """The lookup names nobody by it, yet it is the account's: the contact only claims it, record after record."""
 
-    account = get_user_model().objects.create_user(username="ada-signin", email="ada@example.com")
+    account = get_user_model().objects.create_user(audience="member", username="ada-signin", email="ada@example.com")
     assert not Person._base_manager.filter(user=account).exists()
 
     pull.sync()
@@ -1617,7 +1616,7 @@ def test_an_account_adopting_a_pages_candidate_waits_for_the_page(pull: Pull) ->
     """``for_user(adopt=)`` locks the person row with its party row, which the page holds, so no verdict goes stale."""
 
     person, _handle = _existing(pull.directory.owner)
-    account = get_user_model().objects.create_user(username="ada-account")
+    account = get_user_model().objects.create_user(audience="member", username="ada-account")
 
     def adopt() -> Any:
         with system_context(reason="tests.directory_page.account"):
@@ -1839,7 +1838,7 @@ def test_confirming_a_claim_needs_write_on_the_person_who_holds_the_address(pull
     assert _held_by("ada@example.com") == person.pk
 
     with system_context(reason="tests.directory_claim.editor"):
-        claimant = to_object_ref(Person._base_manager.get(pk=minted))
+        claimant = to_object_ref(Party._base_manager.get(pk=minted))
         write_relationships([RelationshipTuple(claimant, "editor", to_subject_ref(holder_owner))])
     claim.with_actor(holder_owner).confirm()
     assert _held_by("ada@example.com") == int(minted)
@@ -1899,7 +1898,7 @@ def test_confirming_a_claim_needs_write_on_a_trashed_holder_of_the_address(pull:
 def test_confirming_a_claim_of_an_accounts_sign_in_address_needs_write_on_the_accounts_person(pull: Pull) -> None:
     """Nobody holds the handle, yet the address is the account's: its person, whom the account owns, must agree."""
 
-    account = get_user_model().objects.create_user(username="ada-signin", email="ada@example.com")
+    account = get_user_model().objects.create_user(audience="member", username="ada-signin", email="ada@example.com")
     with system_context(reason="tests.directory_claim.account"):
         Person.objects.for_user(account)
     pull.sync()
@@ -1924,7 +1923,7 @@ def test_taking_control_of_an_address_someone_else_holds_leaves_a_claim_unless_i
     """
 
     person, handle = _existing(_user("someone-else"))
-    taker = get_user_model().objects.create_user(username="taker", email="taker@example.com")
+    taker = get_user_model().objects.create_user(audience="member", username="taker", email="taker@example.com")
     with system_context(reason="tests.directory_claim.taker"):
         taker_person = Person.objects.for_user(taker)
 
@@ -1943,7 +1942,7 @@ def test_taking_control_of_an_address_someone_else_holds_leaves_a_claim_unless_i
     free.refresh_from_db()
     assert (free.party_id, free.controller_id) == (taker_person.pk, taker.pk)
     # An account's sign-in address is its own: the account takes it whoever holds it.
-    account = get_user_model().objects.create_user(username="ada-signin", email="ada@example.com")
+    account = get_user_model().objects.create_user(audience="member", username="ada-signin", email="ada@example.com")
     Handle.objects.claim_control(account, platform="email", value="ada@example.com")
     handle.refresh_from_db()
     assert (handle.party_id, handle.controller_id) == (Person.objects.get(user=account).pk, account.pk)
@@ -1999,25 +1998,10 @@ def test_reverting_a_dismissal_after_someone_took_the_address_in_another_letter_
     assert (handle.party_id, handle.value) == (person.pk, "ada@example.com")
 
 
-def test_a_directorys_contact_reader_reads_no_handle_its_contact_only_claims(pull: Pull) -> None:
-    """A claim below review confidence lends the directory's contact readers nothing on the holder's handle."""
-
-    person, handle = _existing(_user("someone-else"))
-    pull.sync()
-    reader = _user("contacts-reader")
-    with system_context(reason="tests.directory_claim.reader"):
-        shared = RelationshipTuple(to_object_ref(pull.directory), "contact_reader", to_subject_ref(reader))
-        write_relationships([shared])
-    grace = Handle.objects.get(platform="email", value="grace@example.com")
-
-    readable = set(Handle.objects.with_actor(reader).filter(pk__in=[handle.pk, grace.pk]).values_list("pk", flat=True))
-
-    assert Party.objects.with_actor(reader).filter(pk=pull.link("ada").target_object_id).exists()
-    assert readable == {grace.pk}
 
 
-def _granted_editor(pull: Pull, *, group: bool) -> Any:
-    """A person another user owns, whose party names the directory's owner an editor, directly or through a group."""
+def _granted_manager(pull: Pull, *, group: bool) -> Any:
+    """A person another user owns, whose party names the directory's owner a manager, directly or through a group."""
 
     person = _existing(_user("someone-else"))[0]
     subject = to_subject_ref(pull.directory.owner)
@@ -2027,16 +2011,16 @@ def _granted_editor(pull: Pull, *, group: bool) -> Any:
             editors.add_member(str(subject))
             subject = SubjectRef.of("auth/group", str(editors.pk), "member")
         party = to_object_ref(Party._base_manager.get(pk=person.pk))
-        write_relationships([RelationshipTuple(party, "editor", subject)])
+        write_relationships([RelationshipTuple(party, "manager", subject)])
     return person
 
 
 @pytest.mark.parametrize("group", [False, True])
 @pytest.mark.usefixtures("adoption")
-def test_an_editor_of_the_persons_party_adopts_them(pull: Pull, group: bool) -> None:
+def test_a_manager_of_the_persons_party_adopts_them(pull: Pull, group: bool) -> None:
     """Editors are granted on the party; ``adopt`` follows them there, a user's grant and a group's alike."""
 
-    person = _granted_editor(pull, group=group)
+    person = _granted_manager(pull, group=group)
 
     pull.sync()
 

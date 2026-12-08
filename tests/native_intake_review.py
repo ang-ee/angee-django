@@ -106,6 +106,7 @@ class RequesterReplyTests(TransactionTestCase):
                 username="booking-requester",
                 email=REQUESTER,
                 reason="tests.intake.review.requester",
+                audience="guest",
             )
             party = apps.get_model("parties", "Party").objects.for_user(requester)
             handle = apps.get_model("parties", "Handle").objects.upsert(
@@ -199,6 +200,7 @@ class RequesterDomainTests(TransactionTestCase):
         self.submit(channel)
         self.submit(channel, "form-2")
         user = get_user_model()._base_manager.get(email="alex@example.com")
+        self.assertEqual(user.audience, "guest")
         self.assertFalse(user.has_usable_password())
         needs = list(self.Need._base_manager.order_by("pk"))
         self.assertEqual(len(needs), 2)
@@ -287,6 +289,7 @@ class ClarifyTests(IntakeAccessCase):
         task = self.clarify(need, reply_by=reply_by)
 
         account = self.User._base_manager.get(email=REQUESTER)
+        self.assertEqual(account.audience, "guest")
         self.assertFalse(account.has_usable_password())
         need.refresh_from_db()
         self.assertEqual((need.requester_account_id(), need.admitted_user_id), (account.pk, None))
@@ -296,7 +299,7 @@ class ClarifyTests(IntakeAccessCase):
 
         # The worker's delivery of the question, as messaging queued it.
         question = apps.get_model("messaging", "Message")._base_manager.get(direction="outbound")
-        self.assertEqual((question.parent_id, question.thread_id), (request.pk, request.thread_id))
+        self.assertEqual((question.reply_to_id, question.thread_id), (request.pk, request.thread_id))
         self.assertTrue(deliver_message(question._meta.label_lower, question.pk, question.external_id)["delivered"])
         (sent,) = mail.outbox
         wire = sent.message()
@@ -308,7 +311,7 @@ class ClarifyTests(IntakeAccessCase):
         # The requester answers the question they received, under a subject of their own.
         with woken() as events:
             answer = email(channel, "answer@example.test", subject="Dates", in_reply_to=question.external_id)
-        self.assertEqual((answer.thread_id, answer.parent_id), (request.thread_id, question.pk))
+        self.assertEqual((answer.thread_id, answer.reply_to_id), (request.thread_id, question.pk))
         self.assertEqual(events, [(task.pk, "reply", answer.pk)])
         self.assertEqual(self.Need._base_manager.count(), 1)
 
@@ -325,6 +328,7 @@ class ClarifyTests(IntakeAccessCase):
         self.assertEqual((need.reply_to_addresses(), need.requester_address()), ((REQUESTER,), REQUESTER))
         task = self.clarify(need)
         account = self.User._base_manager.get(email=REQUESTER)
+        self.assertEqual(account.audience, "guest")
         self.assertFalse(self.User._base_manager.filter(email="relay@example.test").exists())
         self.assertEqual(task.snoozed_awaiting_id, account.pk)
 
@@ -591,8 +595,8 @@ class ClarifyTests(IntakeAccessCase):
                         [SimpleNamespace(source_message=source)], actor=user,
                     )
                     try:
-                        message_model.objects.compose(parent=source, text="Which dates?", actor=user)
-                    except (PermissionDenied, ValidationError):
+                        message_model.objects.compose(reply_to=source, text="Which dates?", actor=user)
+                    except PermissionDenied, ValidationError:
                         composed = False
                     else:
                         composed = True

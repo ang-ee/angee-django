@@ -72,8 +72,14 @@ class ChecklistResultKind(TimelineKind):
     def queryset(self, record: Any, actor: Any) -> models.QuerySet:
         # Each row's round as its reader reads it, newest first. Only a selected line's is ever computed.
         round_ = self._readable(record, actor).filter(revision=models.OuterRef("revision")).order_by(*LATEST_ORDER)
-        return self._readable(record, actor).select_related("created_by", "content_type").annotate(
-            _round=JSONArraySubquery(round_.values(_item=JSONObject(key=models.F("key"), status=models.F("status")))),
+        return (
+            self._readable(record, actor)
+            .select_related("created_by", "parent_content_type")
+            .annotate(
+                _round=JSONArraySubquery(
+                    round_.values(_item=JSONObject(key=models.F("key"), status=models.F("status")))
+                ),
+            )
         )
 
     def fold(self, record: Any) -> tuple[Any, Any]:
@@ -86,7 +92,7 @@ class ChecklistResultKind(TimelineKind):
         labels: dict[Any, dict[str, str]] = {}
         result = {}
         for row in rows:
-            names = labels.setdefault(row.content_type_id, _labels(row.content_type.model_class()))
+            names = labels.setdefault(row.parent_content_type_id, _labels(row.parent_content_type.model_class()))
             # The newest result per check: an earlier one of the same round was replaced.
             latest: dict[str, str] = {}
             for item in getattr(row, "_round", None) or [{"key": row.key, "status": row.status}]:
@@ -107,8 +113,8 @@ class ChecklistResultKind(TimelineKind):
         return result
 
     def records(self, row: Any) -> Iterable[RecordIdentity]:
-        if (model := row.content_type.model_class()) is not None:
-            yield model, row.object_id
+        if (model := ContentType.objects.get_for_id(row.parent_content_type_id).model_class()) is not None:
+            yield model, row.parent_object_id
 
 
 def timeline_kinds() -> tuple[TimelineKind, ...]:

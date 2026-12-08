@@ -11,7 +11,7 @@ from rebac import system_context
 from angee.workflows import subjects
 from angee.workflows.signals import run_state_changed
 from angee.workflows.states import RunStatus, StepRunStatus
-from angee.workflows.testing.drivers import load_workflow, replay_cancel, run_until
+from angee.workflows.testing.drivers import load_workflow, run_until
 from angee.workflows.testing.steps import Echo, document
 
 RunSubjectRecord = apps.get_model("workflows_testing", "RunSubjectRecord")
@@ -155,13 +155,14 @@ def test_retry_readmits_and_refusal_keeps_run_and_step_failed(execution, subject
 
 
 @pytest.mark.django_db(transaction=True)
-def test_deleted_subject_stops_its_run(execution, subject):
+def test_deleted_subject_stops_its_run(execution, subject, django_capture_on_commit_callbacks):
     actor, sent = execution
     run = WorkflowRun.objects.start(workflow_for(actor), actor=actor, subject=subject)
-    RunSubjectRecord.system_queryset().filter(pk=subject.pk).delete()
-
-    payload = next(payload for name, payload in sent if name == "cancel")
-    replay_cancel(*payload)
+    with django_capture_on_commit_callbacks(execute=True):
+        RunSubjectRecord.system_queryset().filter(pk=subject.pk).delete()
+    assert ("cancel", (run.pk, None)) in sent
+    with system_context(reason="tests.workflows.delivered_cancel"):
+        WorkflowRun.objects.cancel(run, actor=None)
 
     run.refresh_from_db()
     assert run.status == RunStatus.CANCELED

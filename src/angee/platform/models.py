@@ -34,7 +34,6 @@ from rebac import system_context
 from angee.base.fields.state import StateField
 from angee.base.managers import AngeeManager
 from angee.base.models.base import AngeeModel
-from angee.base.models.roles import role_anchor
 from angee.base.models.timestamps import update_fields_with_auto_now
 from angee.base.serialization import canonical_json_sha256
 from angee.platform import composed
@@ -628,6 +627,7 @@ class Addon(AngeeModel, concrete=True):
         )
         ordering = ("name",)
         rebac_resource_type = "platform/addon"
+        rebac_display_fields = ('id',)
 
     def __str__(self) -> str:
         """Return the addon name for Django displays."""
@@ -663,7 +663,12 @@ class Addon(AngeeModel, concrete=True):
         }
 
 
-PlatformExplorer = role_anchor(
-    "platform/explorer",
-    doc="Table-less REBAC type anchor for the platform introspection surface.",
-)
+class PlatformExplorer(AngeeModel, concrete=True):
+    """Table-less REBAC type anchor for the platform introspection surface."""
+
+
+    class Meta:
+        abstract = True
+        managed = False
+        rebac_resource_type = "platform/explorer"
+        rebac_display_fields = ('id',)

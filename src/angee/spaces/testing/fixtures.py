@@ -28,7 +28,7 @@ def roster(db):
         actors[seat], people[seat] = _person_for(f"campaign-{seat}")
     actors["administrator"] = create_platform_admin("campaign-admin")
     rows = {}
-    with system_context(reason="spaces campaign roster setup"):
+    with system_context(reason="fixtures.load"):
         group = Group.objects.create(name="Team", owner=actors["column_owner"], created_by=actors["column_owner"])
         for seat in (*ROLES, "pending", "dismissed"):
             rows[seat] = Membership.objects.create(
@@ -50,5 +50,5 @@ def target_party(name, actors=()):
     with system_context(reason="spaces campaign target identity"):
         person = Person.objects.for_user(user)
         for actor in actors:
-            Party.objects.get(pk=person.pk).grant_record_access("reader", actor)
+            Party.objects.get(pk=person.pk).grant_record_access("viewer", actor)
     return person

@@ -97,7 +97,7 @@ def execute(
         subject_model=step.subject or "",
     )
     if workflow_owner is not None:
-        workflow.with_actor(workflow_owner).grant_record_access("starter", actor)
+        workflow.with_actor(workflow_owner).grant_record_access("commenter", actor)
     run = WorkflowRun.objects.start(workflow, actor=actor, input=input, subject=subject)
     run_until(run)
     return WorkflowRun.system_queryset().get(pk=run.pk)
@@ -135,7 +135,7 @@ def contribution_workflow(admin: Any, starter: Any, *, key: str = "test-knowledg
         actor=admin,
         subject_model="knowledge.Page",
     )
-    workflow.with_actor(admin).grant_record_access("starter", starter)
+    workflow.with_actor(admin).grant_record_access("commenter", starter)
     return workflow
 
 
@@ -143,7 +143,7 @@ def contribution_workflow(admin: Any, starter: Any, *, key: str = "test-knowledg
 def contribution_world(execution: Any) -> SimpleNamespace:
     admin, deliveries = execution
     contributor, destination_owner, editor, viewer = (
-        create_user(name)
+        create_user(name, audience="member")
         for name in (
             "contribution-contributor",
             "contribution-destination-owner",
@@ -173,7 +173,7 @@ def contribution_world(execution: Any) -> SimpleNamespace:
             title="Accepted pages",
             kind=Page.PageKind.FOLDER,
         )
-    _grant(destination_vault, "contributor", contributor)
+    _grant(destination_vault, "commenter", contributor)
     _grant(destination_vault, "editor", editor)
     _grant(destination_vault, "viewer", viewer)
     workflow = contribution_workflow(admin, contributor)
@@ -307,11 +307,11 @@ def test_shipped_workflows_start_on_the_console_base_page_subject(
     }
 
 
-def test_installed_call_grant_lets_a_nonadministrator_reach_no_answer_without_a_model(
+def test_human_starter_requires_the_agent_comment_permission(
     installed_workflows: tuple[Any, dict[str, Any]],
 ) -> None:
     administrator, workflows = installed_workflows
-    starter = create_user("installed-knowledge-workflow-starter")
+    starter = create_user("installed-knowledge-workflow-starter", audience="member")
     with actor_context(starter):
         source_vault = Vault.objects.create_for(starter, name="Starter source")
         subject = Page.objects.create_in(source_vault, title="Question", body="What should we know?")
@@ -322,7 +322,7 @@ def test_installed_call_grant_lets_a_nonadministrator_reach_no_answer_without_a_
             kind=Page.PageKind.FOLDER,
         )
     workflow = workflows["knowledge_research"]
-    workflow.with_actor(administrator).grant_record_access("starter", starter)
+    workflow.with_actor(administrator).grant_record_access("commenter", starter)
 
     run = WorkflowRun.objects.start(
         workflow,
@@ -332,6 +332,15 @@ def test_installed_call_grant_lets_a_nonadministrator_reach_no_answer_without_a_
     )
     run_until(run)
 
+    run.refresh_from_db()
+    assert run.status == "failed"
+    with actor_context(administrator):
+        writer = apps.get_model("resources", "Resource").objects.resolve("workflows_knowledge.knowledge_writer")
+    writer.with_actor(administrator).grant_record_access("commenter", starter)
+    run = WorkflowRun.objects.start(
+        workflow, actor=starter, subject=subject, input={"destination": public_id_of(destination)},
+    )
+    run_until(run)
     assert_succeeded(run)
     run.refresh_from_db()
     assert (run.outcome, run.outcome_reads_as, run.output) == (
@@ -523,6 +532,26 @@ def test_file_pages_refuses_a_composed_title_over_the_page_limit(
     assert not Page.system_queryset().filter(vault=vault, title__startswith="x").exists()
 
 
+@pytest.mark.parametrize("standing", [False, True])
+@pytest.mark.parametrize("end", ["cancel", "delete"])
+def test_contribution_shares_end_with_the_run_and_do_not_follow_later_writers(contribution_world, standing, end):
+    world = contribution_world
+    if standing:
+        world.source_vault.with_actor(world.contributor).grant_record_access("viewer", world.editor)
+    run, _step, _decision = start_contribution(world)
+    late = create_user("late-contribution-editor")
+    world.destination_vault.with_actor(world.destination_owner).grant_record_access("editor", late)
+    assert MarkdownPage.objects.with_actor(world.editor).filter(pk=world.source.pk).exists()
+    assert not MarkdownPage.objects.with_actor(late).filter(pk=world.source.pk).exists()
+    if end == "cancel":
+        WorkflowRun.objects.cancel(run, actor=world.admin)
+        run.refresh_from_db()
+        assert run.status == "canceled"
+    else:
+        run.with_actor(world.admin).delete()
+    assert MarkdownPage.objects.with_actor(world.editor).filter(pk=world.source.pk).exists() is standing
+
+
 def test_contribution_grants_source_read_then_the_editor_accepts_and_owns_the_copy(
     contribution_world: SimpleNamespace,
 ) -> None:
@@ -542,7 +571,7 @@ def test_contribution_grants_source_read_then_the_editor_accepts_and_owns_the_co
     assert [(fact.value, fact.evidence[0].id) for fact in context.facts] == [
         (world.source.title, public_id_of(world.source))
     ]
-    assert not decision.with_actor(world.contributor).has_access("act")
+    assert not decision.with_actor(world.contributor).has_access("write")
     assert not Decision.objects.with_actor(world.viewer).filter(pk=decision.pk).exists()
     with pytest.raises(PermissionDenied):
         decide(decision, actor=world.contributor, chosen=["accept"])
@@ -588,7 +617,7 @@ def test_contribution_grants_source_read_then_the_editor_accepts_and_owns_the_co
     assert step.notes == [{
         "tone": "info",
         "message": (
-            "People who can write 'Shared handbook' can now read and clone all of "
+            "Current writers of 'Shared handbook' received viewer shares on "
             '"Contributor\'s vault".'
         ),
     }]
@@ -613,7 +642,7 @@ def test_declined_contribution_creates_no_copy_and_reads_as_neutral(
     )
     assert Page.system_queryset().filter(vault=world.destination_vault).count() == before
     assert not StepRecord.system_queryset().filter(step_run=step, operation="created").exists()
-    assert MarkdownPage.objects.with_actor(world.editor).filter(pk=world.source.pk).exists()
+    assert not MarkdownPage.objects.with_actor(world.editor).filter(pk=world.source.pk).exists()
 
 
 def test_withdrawn_contribution_creates_no_copy_and_reads_as_declined(
@@ -665,7 +694,7 @@ def test_contribution_from_two_vaults_links_and_copies_both_in_input_order(
         actor=world.admin,
         subject_model="knowledge.Page",
     )
-    workflow.with_actor(world.admin).grant_record_access("starter", world.contributor)
+    workflow.with_actor(world.admin).grant_record_access("commenter", world.contributor)
     run = WorkflowRun.objects.start(
         workflow,
         actor=world.contributor,
@@ -708,7 +737,7 @@ def test_acceptance_survives_when_the_run_actor_can_no_longer_read_the_copies(
     decide(decision, actor=world.editor, chosen=["accept"])
     with actor_context(world.destination_owner):
         world.destination_vault.with_actor(world.destination_owner).revoke_record_access(
-            "contributor",
+            'commenter',
             world.contributor,
         )
     assert replay_decision_wakes(world.deliveries, decision.pk) == [1]
@@ -724,9 +753,9 @@ def test_contribution_preflight_refuses_an_actor_who_cannot_share_the_source_vau
     contribution_world: SimpleNamespace,
 ) -> None:
     world = contribution_world
-    source_editor = create_user("contribution-source-editor")
+    source_editor = create_user("contribution-source-editor", audience="member")
     _grant(world.source_vault, "editor", source_editor)
-    _grant(world.destination_vault, "contributor", source_editor)
+    _grant(world.destination_vault, "commenter", source_editor)
 
     run = execute(
         CheckKnowledgeContribution,
@@ -843,10 +872,10 @@ def test_taken_destination_title_is_refused_before_a_question_is_opened(
     assert run.status == "failed"
     assert run.failure_reason == "A page titled 'Contributed page' already exists in this vault."
     assert not StepRun.system_queryset().filter(run=run, decision__isnull=False).exists()
-    assert MarkdownPage.objects.with_actor(world.editor).filter(pk=world.source.pk).exists()
+    assert not MarkdownPage.objects.with_actor(world.editor).filter(pk=world.source.pk).exists()
 
 
-def test_destination_writer_arm_does_not_apply_to_another_decision_kind(
+def test_destination_writers_do_not_gain_unassigned_decisions(
     contribution_world: SimpleNamespace,
 ) -> None:
     world = contribution_world
@@ -863,40 +892,8 @@ def test_destination_writer_arm_does_not_apply_to_another_decision_kind(
     )
 
     assert not question.with_actor(world.editor).has_access("read")
-    assert not question.with_actor(world.editor).has_access("act")
+    assert not question.with_actor(world.editor).has_access("write")
     assert not Decision.objects.put_to(world.editor).filter(pk=question.pk).exists()
-
-
-def test_team_vault_writer_appears_in_the_contribution_inbox_and_deciders(execution: Any) -> None:
-    admin, _deliveries = execution
-    writer = create_user("team-contribution-writer")
-    with system_context(reason="test.workflows_knowledge.team_destination"):
-        person = Person.objects.for_user(writer)
-        group = Group.objects.create(name="Contribution editors", owner=admin, created_by=admin)
-        Membership.objects.create(
-            group=group,
-            party=person,
-            role=Membership.MembershipRole.MODERATOR,
-            is_confirmed=True,
-        )
-        vault = Vault.objects.create(name="Team knowledge", team=group, owner=admin, created_by=admin)
-    with actor_context(writer):
-        destination = Page.objects.create_in(vault, title="Contributions", kind=Page.PageKind.FOLDER)
-    question = Decision.objects.ask(
-        DecisionRequest(
-            kind="knowledge_contribution",
-            records=(destination,),
-            proposal=DecisionProposal(
-                alternatives=[{"key": "accept", "label": "Accept", "outcome": "accepted"}]
-            ),
-        ),
-        actor=admin,
-    )
-
-    assert question.with_actor(writer).has_access("read")
-    assert question.with_actor(writer).has_access("act")
-    assert Decision.objects.put_to(writer).filter(pk=question.pk).exists()
-    assert writer in Decision.system_queryset().filter(pk=question.pk).deciders()[question.pk]
 
 
 def test_both_shipped_workflow_definitions_have_no_issues_with_the_real_steps() -> None:

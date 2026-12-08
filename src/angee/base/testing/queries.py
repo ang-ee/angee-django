@@ -5,14 +5,26 @@ sqlparse lexer rather than grouping the full syntax tree: permission plans can
 exceed the parser's grouping limits. This module imports before Django setup.
 """
 
+from collections import Counter
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Any
 
 from django.db import NotSupportedError, connection
-from sqlparse.lexer import tokenize
-from sqlparse.tokens import DML, Comment, Punctuation, Whitespace
+from sqlparse import keywords
+from sqlparse.lexer import Lexer
+from sqlparse.tokens import DML, Comment, Punctuation, String, Whitespace
+
+# Django's SQLite and PostgreSQL SQL uses standard quoted strings. A bare
+# backslash does not escape a quote (SQLite emits ESCAPE '\' for LIKE).
+# PostgreSQL's explicit E strings retain their native backslash escapes.
+_STATEMENT_LEXER = Lexer()
+_STATEMENT_LEXER.default_initialization()
+_STATEMENT_LEXER.set_SQL_REGEX([
+    (r"(?:E'(?:''|\\.|[^'])*'|'(?:''|[^'])*')", token) if token is String.Single else (pattern, token)
+    for pattern, token in keywords.SQL_REGEX
+])
 
 # What stands before the parenthesis that opens a compound outer statement:
 # nothing, the end of the last CTE, or a cursor declaration's FOR. A CTE's body
@@ -32,7 +44,7 @@ def statement_body(sql: str) -> str:
     returned from its first member's verb, so it is classified by that member.
     """
 
-    tokens = tokenize(sql)
+    tokens = _STATEMENT_LEXER.get_tokens(sql)
     depth = 0
     # Inside the parentheses that open a compound outer statement.
     compound = False
@@ -69,6 +81,50 @@ def is_rebac_revision_read(sql: str) -> bool:
     """Identify revision witnesses without excluding fenced permission reads."""
 
     return statement_startswith(sql, 'SELECT "rebac_schemageneration"."revision"')
+
+
+def assert_flat_list_queries(
+    read: Callable[..., Any],
+    *,
+    root: str,
+    selection: str,
+    make_rows: Callable[[int], Any],
+    actor: Any,
+    arguments: str = "",
+) -> tuple[Any, Any]:
+    """Assert a real GraphQL list uses equal SQL counts for 2 and 12 rows.
+
+    ``read`` is ``measure_graphql_document`` bound to the caller's real schema
+    with ``functools.partial``. The GraphQL addon owns execution; this foundation
+    helper owns the comparison. ``make_rows(12)`` seeds outside measurement.
+    ``arguments`` adds literal filters/order to ``limit`` and ``offset``.
+    Each page gets a warm request. Exact cardinalities prevent an empty or
+    redacted list from passing. Returned reads expose the answers for assertions.
+    Failures include the extra captured, parameterized SQL statements.
+    """
+
+    make_rows(12)
+    document = (
+        f"query ListQueryCount($limit: Int!) {{ {root}(limit: $limit, offset: 0"
+        f"{', ' + arguments if arguments else ''}) {{ {selection} }} }}"
+    )
+    reads = []
+    for size in (2, 12):
+        read(document, {"limit": size}, actor=actor)
+        measured = read(document, {"limit": size}, actor=actor)
+        assert len(measured.data[root]) == size, (
+            f"{root}: expected {size} rows, received {len(measured.data[root])}; the fixture must fill both pages."
+        )
+        reads.append(measured)
+    small, large = reads
+    delta = large.statements - small.statements
+    extra = Counter(large.sql) - Counter(small.sql)
+    assert delta == 0, (
+        f"{root} {{ {selection} }}: 2 rows={small.statements} queries; 12 rows={large.statements} queries; "
+        f"delta={delta}; queries/row={delta / 10:g}.\nExtra SQL:\n"
+        + "\n".join(f"{count}x {sql}" for sql, count in extra.items())
+    )
+    return small, large
 
 
 @dataclass(frozen=True)

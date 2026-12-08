@@ -419,7 +419,7 @@ def test_the_repair_moves_each_party_back_to_its_sources_earliest_creation_time_
     Party._base_manager.filter(pk__in=people.values()).update(created_at=imported)
     # Mary's record was stored before a contact carried its creation time.
     stored = hubspot.link(mary).source_payload
-    RecordLink._base_manager.filter(pk=hubspot.link(mary).pk).update(
+    RecordLink.objects.sudo(reason="fixtures.load").filter(pk=hubspot.link(mary).pk).update(
         source_payload={name: value for name, value in stored.items() if name != CREATED_AT}
     )
     # A person merged Ada's contact into a person of their own, made here after the import.
@@ -464,7 +464,7 @@ def read_before_creation_times(hubspot: HubSpot, keys: list[str]) -> tuple[list[
     Party._base_manager.filter(pk__in=people).update(created_at=imported)
     for key in keys:
         link = hubspot.link(key)
-        RecordLink._base_manager.filter(pk=link.pk).update(
+        RecordLink.objects.sudo(reason="fixtures.load").filter(pk=link.pk).update(
             source_payload={name: value for name, value in link.source_payload.items() if name != CREATED_AT}
         )
     return people, imported

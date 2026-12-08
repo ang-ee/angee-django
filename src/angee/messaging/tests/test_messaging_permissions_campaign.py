@@ -2,31 +2,23 @@
 
 import pytest
 from django.apps import apps
-from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser
-from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
 from django.db import transaction
 from rebac import (
-    ObjectRef,
     PermissionDenied,
-    RelationshipTuple,
     actor_context,
-    delete_relationship,
+    generic_target,
     system_context,
     to_object_ref,
     to_subject_ref,
-    write_relationships,
 )
-from rebac.testing import assert_decisions
 
 from angee.base.models.identity import public_id_of
-from angee.base.testing.permissions import seat_cells
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema
 from angee.iam.testing import create_platform_admin
 from angee.messaging.testing.campaign import grant, make_user
-from angee.messaging.testing.chatter.models import ChatterDoc
 from angee.provenance import schema as provenance_schema
 
 Backend = apps.get_model("storage", "Backend")
@@ -53,7 +45,9 @@ Vendor = apps.get_model("integrate", "Vendor")
 def assert_access(row, actor, action, allowed):
     """Object checks and SQL scopes must agree on the same row."""
     assert row.with_actor(actor).has_access(action) is allowed, (row._meta.label, actor.username, action)
-    assert type(row).objects.with_actor(actor).with_action(action).scoped().filter(pk=row.pk).exists() is allowed
+    assert type(row).objects.including_trashed().with_actor(actor).with_action(action).scoped().filter(
+        pk=row.pk,
+    ).exists() is allowed
 
 
 SENDER_HISTORY = "query SenderHistory($model: String!, $id: ID!) { history(model: $model, id: $id) { total } }"
@@ -85,7 +79,7 @@ def test_message_reader_sees_the_sender_envelope_never_the_directory_handle(db):
         )
         tag = Tag.objects.create(name="Operator note")
         (edge,) = TagAssignment.objects.attach("parties/handle", sender.sqid, [tag.sqid])
-    channel.with_actor(owner).grant_record_access("reader", reader)
+    channel.integration_ptr.with_actor(owner).grant_record_access("viewer", reader)
     assert_access(message, reader, "read", True)
     assert message.source_header_values("from", actor=reader) == ("Sender <sender@example.test>",)
     # The envelope belongs to the message; the Handle row and everything gated by
@@ -96,190 +90,105 @@ def test_message_reader_sees_the_sender_envelope_never_the_directory_handle(db):
     assert _handle_history(reader, sender) is None
     assert_access(party, reader, "read", False)
 
-    channel.with_actor(owner).revoke_record_access("reader", reader)
+    channel.integration_ptr.with_actor(owner).revoke_record_access("viewer", reader)
     with pytest.raises(PermissionDenied):
         message.source_header_values("from", actor=reader)
 
-    # Directory access is its own explicit grant on the Handle, never the message's.
-    sender.with_actor(owner).grant_record_access("reader", reader)
+    # Directory access follows the party, independently of message access.
+    party.with_actor(owner).grant_record_access("viewer", reader)
     assert_access(sender, reader, "read", True)
     assert_access(sender, reader, "write", False)
     assert TagAssignment.objects.with_actor(reader).filter(pk=edge.pk).exists()
     assert _handle_history(reader, sender) is not None
-    assert_access(party, reader, "read", False)
+    assert_access(party, reader, "read", True)
     assert_access(message, reader, "read", False)
 
 
-def test_the_policy_decides_every_messaging_permission(db):
-    """One world, every messaging permission and extension arm with an allow and a deny, and its read scopes."""
+@pytest.mark.parametrize("channel_home", [False, True])
+def test_the_policy_decides_every_messaging_permission(db, channel_home):
+    """The closed ladder follows each root; personal receipts remain owner-only."""
 
-    seats = {name: make_user(name) for name in (
-        "channel-reader", "replier", "annotator", "blind-annotator", "thread-owner", "thread-editor",
-        "thread-reader", "message-reader", "message-editor", "both-reader", "follower",
-        "recipient", "starrer", "author", "file-owner", "record-reader", "outsider",
-    )}
-    with system_context(reason="test.messaging.policy.service"):
-        seats["channel-owner"] = get_user_model().objects.create_user(username="policy-channel-owner", kind="service")
-    seats.update(admin=create_platform_admin("messaging-policy-admin"), anonymous=AnonymousUser())
-    author = seats["author"]
-    with system_context(reason="test.messaging.policy.world"):
-        vendor = Vendor.objects.create(slug="messaging-policy", display_name="Policy")
-        channel = Channel.objects.create(vendor=vendor, owner=seats["channel-owner"], backend_class="manual")
-        channel_thread = Thread.objects.create(channel=channel, created_by=author)
-        channel_message = Message.objects.create(channel=channel, thread=channel_thread, created_by=author)
-        trashed = Message.objects.create(channel=channel, thread=channel_thread, is_trashed=True)
-        thread = Thread.objects.create(owner=seats["thread-owner"], created_by=seats["thread-owner"])
-        message = Message.objects.create(thread=thread, created_by=author)
+    owner = make_user("policy-owner")
+    roles = ("viewer", "commenter", "editor", "manager")
+    seats = {role: make_user(f"policy-{role}") for role in (*roles, "outsider")}
+    seats.update(owner=owner, admin=create_platform_admin("policy-admin"), anonymous=AnonymousUser())
+    with system_context(reason="fixtures.load"):
+        vendor = Vendor.objects.create(slug="policy", display_name="Policy")
+        channel = Channel.objects.create(vendor=vendor, owner=owner, backend_class="manual")
+        thread = Thread.objects.create(channel=channel) if channel_home else Thread.objects.create(owner=owner)
+        message = Message.objects.create(thread=thread)
+        trashed = Message.objects.create(thread=thread, is_trashed=True)
         handle = Handle.objects.create(platform="email", value="policy@example.test")
-        party = Party.objects.for_user(seats["follower"])
-        backend_row = Backend.objects.create(slug="messaging-policy", label="Policy", backend_class="local")
-        drive = Drive.objects.create(backend=backend_row, slug="messaging-policy", name="Policy")
-        source_file = File.objects.create(drive=drive, filename="s.txt", content_hash="a" * 64,
-                                          owner=seats["file-owner"], visibility="record")
-        part_file = File.objects.create(drive=drive, filename="p.txt", content_hash="b" * 64,
-                                        owner=seats["file-owner"], visibility="record")
+        party = Party.objects.for_user(owner)
+        part = Part.objects.create(message=message, type="text/plain")
+        recipient = Recipient.objects.create(message=message, handle=handle)
+        reaction = Reaction.objects.create(message=message, handle=handle, reaction="ok")
+        edge = MessageEdge.objects.create(src=message, dst=trashed, kind="quote")
+        follower = ThreadFollower.objects.create(thread=thread, party=party)
         source = ThreadAttachment.objects.create(
-            thread=thread, role="source", content_type=ContentType.objects.get_for_model(File),
-            object_id=source_file.pk,
+            thread=thread, role="source", **generic_target(party).lookups(ThreadAttachment, "target"),
         )
-        follower = ThreadFollower.objects.create(thread=thread, party=party, created_by=author)
-        notification = ThreadNotification.objects.create(
-            thread=thread, message=message, user=seats["recipient"], created_by=author,
-        )
-        part = Part.objects.create(message=message, position=0, file=part_file, created_by=author)
-        edge = MessageEdge.objects.create(src=channel_message, dst=message, kind="quote", created_by=author)
-        recipient_row = Recipient.objects.create(message=channel_message, handle=handle)
-        reaction = Reaction.objects.create(message=message, handle=handle, reaction="ok", created_by=author)
-        star = MessageStar.objects.create(message=message, user=seats["starrer"], created_by=author)
-        thread_tag, message_tag = (
-            TagAssignment.objects.create(
-                tag=Tag.objects.create(name=f"Policy {row._meta.model_name}"),
-                content_type=ContentType.objects.get_for_model(row), object_id=row.pk,
-            )
-            for row in (thread, message)
-        )
-        record = ChatterDoc.objects.create(title="Record")
-        chatter = ThreadAttachment.objects.ensure_for_record(record).thread
-        record_source = ThreadAttachment.objects.ensure_for_record(
-            ChatterDoc.objects.create(title="Source"), role="source",
-        ).thread
-    for row, relation, seat in (
-        (channel, "reader", "channel-reader"), (channel, "replier", "replier"), (channel, "annotator", "annotator"),
-        (channel, "reader", "annotator"), (channel, "annotator", "blind-annotator"),
-        (thread, "editor", "thread-editor"), (thread, "reader", "thread-reader"),
-        (message, "reader", "message-reader"), (message, "editor", "message-editor"),
-        (channel_message, "reader", "both-reader"), (message, "reader", "both-reader"),
-        (record, "reader", "record-reader"),
-    ):
-        grant(row, relation, seats[seat])
-    # Identity resolution runs as a provenance seed, never as a user.
-    with system_context(reason="test.messaging.policy.identity"):
-        seats["identity"] = to_subject_ref(apps.get_model("provenance", "Seed").objects.create(key="messaging-policy"))
-        write_relationships([RelationshipTuple(
-            ObjectRef("provenance/role", "messaging_identity_source"), "member", seats["identity"],
-        )])
+        notice = ThreadNotification.objects.create(thread=thread, message=message, user=owner)
+        star = MessageStar.objects.create(message=message, user=owner)
+    root = channel.integration_ptr if channel_home else thread
+    for role in roles:
+        grant(root, role, seats[role])
+    for seat, actor in seats.items():
+        level = roles.index(seat) + 1 if seat in roles else (4 if seat in {"owner", "admin"} else 0)
+        for row in (message, trashed, part, recipient, reaction, edge, follower, source, thread):
+            for permission, required in (("read", 1), ("comment", 2), ("write", 3), ("manage", 4)):
+                assert_access(row, actor, permission, level >= required)
+        for row, create_level, delete_level in (
+            (message, 2, 3), (part, 4, 4), (recipient, 4, 4),
+            (reaction, 2, 3), (edge, 4, 4), (follower, 2, 3), (source, 3, 3),
+        ):
+            assert_access(row, actor, "create", level >= create_level)
+            assert_access(row, actor, "delete", level >= delete_level)
+        assert_access(thread, actor, "share", level >= 4)
+        assert_access(thread, actor, "delete", level >= 4)
+        for row in (notice, star):
+            for permission in ("read", "comment", "write", "manage", "create", "delete"):
+                assert_access(row, actor, permission, seat in {"owner", "admin"})
 
-    cells = seat_cells(
-        seats.__getitem__,
-        # messaging/channel, owned by a service account
-        (channel, "create", "admin", "channel-owner"),
-        (channel, "read", "channel-owner channel-reader replier admin", "outsider"),
-        (channel, "reply", "channel-owner replier", "channel-reader"),
-        (channel, "write", "channel-owner", "replier annotator"),
-        (channel, "annotate", "channel-owner annotator", "channel-reader"),
-        (channel, "delete", "channel-owner", "replier"),
-        (channel, "write__owner", "channel-owner", "replier"),
-        # messaging/thread, channel-bound and personal
-        (thread, "create", "outsider", "anonymous"),
-        (thread, "identity_source", "identity", "outsider"),
-        (channel_thread, "read_granted", "channel-owner channel-reader", "outsider"),
-        (thread, "read_granted", "thread-owner thread-editor thread-reader identity admin", "outsider author"),
-        (thread, "read_inbox", "thread-reader", "outsider"),
-        (thread, "read", "thread-reader", "outsider anonymous"),
-        (chatter, "read", "record-reader", "outsider"),
-        (chatter, "chatter_read", "record-reader", "outsider"),
-        (record_source, "read", "", "outsider"),
-        (chatter, "write", "", "record-reader"),
-        (channel_thread, "write", "channel-owner", "channel-reader"),
-        (thread, "write", "thread-owner thread-editor identity", "thread-reader"),
-        (channel_thread, "annotate_granted", "annotator blind-annotator", "channel-reader"),
-        (channel_thread, "annotate", "annotator", "blind-annotator"),
-        (thread, "share", "thread-owner thread-editor", "thread-reader"),
-        (thread, "delete", "thread-owner", "thread-editor"),
-        (channel_thread, "delete", "channel-owner", "channel-reader author"),
-        (thread, "transfer", "thread-owner admin", "thread-editor"),
-        (thread, "write__owner", "thread-owner", "thread-editor"),
-        # messaging/message, with a trashed channel message
-        (channel_message, "create", "channel-owner admin", "replier channel-reader outsider anonymous"),
-        (message, "create", "admin", "thread-owner thread-editor outsider"),
-        (message, "identity_source", "identity", "outsider"),
-        (trashed, "conceal", "outsider", "anonymous"),
-        (trashed, "withheld", "outsider", "anonymous"),
-        (message, "withheld", "", "outsider"),
-        (channel_message, "read_granted", "channel-reader", "outsider"),
-        (message, "read_granted", "message-reader", "thread-reader"),
-        (trashed, "withheld_keeper", "channel-owner identity", "channel-reader"),
-        (trashed, "read", "channel-owner admin", "channel-reader"),
-        (message, "read", "thread-reader message-reader", "outsider author"),
-        (message, "read_inbox", "thread-reader", "outsider"),
-        (channel_message, "send_held", "channel-owner", "replier"),
-        (message, "write", "thread-editor message-editor", "thread-reader author"),
-        (message, "annotate", "thread-editor", "thread-reader"),
-        (message, "delete", "thread-owner message-editor", "thread-reader"),
-        # dependents follow their parents, never their creator
-        (source, "target_write", "file-owner", "thread-owner"),
-        (source, "retains", "outsider", "anonymous"),
-        (source, "create", "file-owner", "thread-owner"),
-        (source, "read", "thread-reader", "outsider author"),
-        (source, "write", "thread-editor", "thread-reader"),
-        (source, "delete", "thread-editor file-owner", "thread-reader"),
-        (follower, "create", "outsider", "anonymous"),
-        (follower, "read", "follower thread-reader", "outsider author"),
-        (follower, "write", "follower thread-editor", "thread-reader"),
-        (follower, "delete", "follower thread-editor", "thread-reader"),
-        (notification, "read_inbox", "recipient", "thread-reader"),
-        (notification, "create", "outsider", "anonymous"),
-        (notification, "read", "recipient thread-reader", "outsider author"),
-        (notification, "write", "recipient", "thread-owner"),
-        (notification, "delete", "recipient", "thread-owner"),
-        (part, "create", "thread-editor message-editor admin", "outsider thread-reader anonymous"),
-        (part, "read_inbox", "thread-reader", "outsider"),
-        (part, "read", "thread-reader", "outsider author"),
-        (part, "write", "thread-editor", "thread-reader"),
-        (part, "delete", "thread-owner", "thread-editor"),
-        (edge, "create", "outsider", "anonymous"),
-        (edge, "read", "both-reader", "channel-owner thread-owner author"),
-        (edge, "write", "admin", "channel-owner thread-owner"),
-        (edge, "delete", "channel-owner thread-owner", "both-reader"),
-        (recipient_row, "create", "channel-owner admin", "outsider thread-editor anonymous"),
-        (recipient_row, "read", "channel-reader", "outsider thread-reader"),
-        (recipient_row, "write", "channel-owner", "thread-editor"),
-        (recipient_row, "delete", "channel-owner", "thread-owner"),
-        (reaction, "create", "outsider", "anonymous"),
-        (reaction, "read", "thread-reader", "outsider author"),
-        (reaction, "write", "thread-editor", "thread-reader"),
-        (reaction, "delete", "thread-owner", "thread-editor"),
-        (star, "create", "outsider", "anonymous"),
-        (star, "read", "starrer thread-reader", "outsider author"),
-        (star, "write", "starrer", "thread-owner"),
-        (star, "delete", "starrer", "thread-owner"),
-        # extension arms on parties, files and tags
-        (party, "read_granted", "thread-reader", "outsider"),
-        (part_file, "read", "thread-reader file-owner", "outsider"),
-        (thread_tag, "target_read", "thread-reader", "outsider"),
-        (thread_tag, "target_write", "thread-editor", "thread-reader"),
-        (message_tag, "target_read", "message-reader", "outsider"),
-        (message_tag, "target_write", "thread-editor", "message-reader"),
+
+@pytest.mark.parametrize("channel_home", [False, True])
+def test_message_edge_delete_requires_its_parent_manager_not_destination_authority(db, channel_home):
+    """Edge delete authority follows its root; endpoint deletion owns derived cleanup."""
+
+    owner, destination_owner, editor = (
+        make_user(f"edge-delete-{name}") for name in ("owner", "destination-owner", "editor")
     )
-    assert_decisions(
-        checks=cells,
-        accessible=(
-            (seats["channel-reader"], "read", Message, (channel_message,)),
-            (seats["thread-reader"], "read", Thread, (thread,)),
-            (seats["recipient"], "read_inbox", ThreadNotification, (notification,)),
-            (seats["author"], "read", Message, ()),
-        ),
-    )
+    with system_context(reason="fixtures.load"):
+        vendor = Vendor.objects.create(slug="edge-delete", display_name="Edge deletion")
+        channel = Channel.objects.create(vendor=vendor, owner=owner, backend_class="manual")
+        source_thread = Thread.objects.create(channel=channel) if channel_home else Thread.objects.create(owner=owner)
+        destination_thread = Thread.objects.create(owner=destination_owner)
+        source = Message.objects.create(thread=source_thread)
+        destination = Message.objects.create(thread=destination_thread)
+        edge = MessageEdge.objects.create(src=source, dst=destination, kind="quote")
+    root = channel.integration_ptr if channel_home else source_thread
+    grant(root, "viewer", destination_owner)
+    grant(root, "editor", editor)
+    assert_access(destination, destination_owner, "delete", True)
+    for user in (destination_owner, editor):
+        assert_access(edge, user, "read", True)
+        assert_access(edge, user, "delete", False)
+        with pytest.raises(PermissionDenied, match="cannot delete") as refused:
+            edge.with_actor(user).delete()
+        assert (refused.value.actor, refused.value.action, refused.value.resource) == (
+            to_subject_ref(user), "delete", to_object_ref(edge),
+        )
+        with pytest.raises(PermissionDenied, match="requires an audited system scope"):
+            MessageEdge.objects.with_actor(user).filter(pk=edge.pk).delete()
+        assert MessageEdge._base_manager.filter(pk=edge.pk).exists()
+    assert_access(edge, owner, "delete", True)
+    with pytest.raises(PermissionDenied, match="requires an audited system scope"):
+        edge.with_actor(owner).delete()
+    source_id = source.pk
+    source.with_actor(owner).delete()
+    assert not MessageEdge._base_manager.filter(pk=edge.pk).exists()
+    assert not Message._base_manager.filter(pk=source_id).exists()
+    assert Message._base_manager.filter(pk=destination.pk).exists()
 
 
 def test_channel_thread_is_ownerless_and_channel_transfer_moves_delete_access(db):
@@ -306,45 +215,6 @@ def test_channel_thread_is_ownerless_and_channel_transfer_moves_delete_access(db
     assert not Thread._base_manager.filter(pk=thread.pk).exists()
 
 
-def test_a_record_chatter_thread_lends_its_creator_nothing_beyond_the_record(db):
-    """Record chatter has no owner: its creator reaches it, its parts and their files only while reading the record."""
-    creator, poster = make_user("chatter-creator"), make_user("chatter-poster")
-    with actor_context(creator):
-        record = ChatterDoc.objects.create(title="Hiring")
-    manager = RelationshipTuple(resource=to_object_ref(record), relation="manager", subject=to_subject_ref(creator))
-    with system_context(reason="test.messaging.chatter-creator.grant"):
-        write_relationships([manager])
-    with actor_context(creator):
-        thread = record.message_thread()
-    with system_context(reason="test.messaging.chatter-creator.world"):
-        backend_row = Backend.objects.create(slug="chatter-creator", label="Chatter", backend_class="local")
-        drive = Drive.objects.create(backend=backend_row, slug="chatter-creator", name="Chatter")
-        cv = File.objects.create(
-            drive=drive, filename="cv.pdf", content_hash="c" * 64, owner=poster, upload_state="ready",
-        )
-        message = Message.objects.create(thread=thread, created_by=poster)
-        part = Part.objects.create(message=message, position=0, file=cv, created_by=poster)
-        standalone = Thread.objects.create(owner=creator, created_by=creator)
-    assert (thread.owner_id, thread.created_by_id) == (None, creator.pk)
-    for row in (thread, message, part, cv):
-        assert_access(row, creator, "read", True)
-    with system_context(reason="test.messaging.chatter-creator.leaves"):
-        delete_relationship(manager)
-    for row in (thread, message, part, cv):
-        assert_access(row, creator, "read", False)
-    for action in ("write", "share", "delete", "transfer"):
-        assert_access(thread, creator, action, False)
-    for action in ("read", "share", "transfer"):
-        assert_access(standalone, creator, action, True)
-
-    # A chatter thread still owned from before is released on its next attachment.
-    with system_context(reason="test.messaging.chatter-creator.legacy"):
-        Thread._base_manager.filter(pk=thread.pk).update(owner=creator)
-    assert_access(thread, creator, "read", True)
-    with system_context(reason="test.messaging.chatter-creator.heal"):
-        ThreadAttachment.objects.ensure_for_record(record)
-    assert Thread._base_manager.get(pk=thread.pk).owner_id is None
-    assert_access(thread, creator, "read", False)
 
 
 def test_channel_identity_creation_rolls_back_as_one_transaction(db):

@@ -343,7 +343,7 @@ class SessionAgent(ABC):
                 return
             if session_id not in self.attachments:
                 inspection = await self._db(
-                    lambda: session.with_actor(self.user).has_access("inspect"), thread_sensitive=False,
+                    lambda: session.with_actor(self.user).has_access('manage'), thread_sensitive=False,
                 )
                 self.attachments[session_id] = _Attachment(session, inspection)
             await self._restore(session_id, self._turn_batches(session_id), replay=replay)
@@ -493,7 +493,7 @@ class SessionAgent(ABC):
             visible = await self._db(
                 lambda: dict(
                     self._sessions().filter(pk__in=candidates.values()).annotate(
-                        inspection=permission_expression(self.session_model, "inspect", actor=self.user),
+                        inspection=permission_expression(self.session_model, 'manage', actor=self.user),
                     ).values_list("pk", "inspection")
                 ),
                 thread_sensitive=False,

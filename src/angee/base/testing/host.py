@@ -55,6 +55,8 @@ TEST_HOST_SETTINGS: Mapping[str, Any] = {
     "ANGEE_MONEY_REFERENCE_CURRENCY": "USD",
     "ANGEE_GRAPHQL_ALLOW_INMEMORY_CHANNEL_LAYER": True,
     "ANGEE_GRAPHQL_WARM_READ_SCOPES": False,
+    # Audit contracts exercise the engine's explicit bypass-audit opt-in.
+    "REBAC_AUDIT_BYPASSES": True,
 }
 
 

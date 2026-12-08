@@ -10,7 +10,7 @@ from django.core.mail import send_mail
 from django.db.models.deletion import ProtectedError
 from django.utils import timezone
 from graphql import GraphQLError
-from rebac import actor_context, system_context
+from rebac import PermissionDenied, actor_context, system_context, to_subject_ref
 
 from angee.graphql.testing.documents import execute_schema, graphql_request, result_data
 from angee.iam.testing import create_platform_admin
@@ -19,7 +19,7 @@ from angee.jobs.enqueue import celery_app
 from angee.messaging.backends import ParsedHandle, ParsedMessage, ParsedPart, ParsedRecipient
 from angee.messaging.inbox import InboxCoverage, InboxSearch
 from angee.messaging.inbox_transcript import InboxTranscript
-from angee.messaging.source_copies import observe_email_identity
+from angee.messaging.source_copies import SOURCE_IDENTITY_RULE, observe_email_identity
 from angee.messaging.testing.campaign import grant, make_user
 from angee.messaging.testing.chatter.models import ChatterDoc
 from angee.messaging.testing.schemas import nexus_console_schema as _schema
@@ -36,13 +36,27 @@ ThreadFollower = apps.get_model("messaging", "ThreadFollower")
 ThreadNotification = apps.get_model("messaging", "ThreadNotification")
 
 
+def test_machine_statement_authority_requires_system_work_and_does_not_widen_people(channel):
+    _ingest([_parsed("system-statement-authority@example.com")], channel=channel)
+    outsider = make_user("statement-outsider")
+    with system_context(reason="test.messaging.statement_authority"):
+        message = Message._base_manager.get(channel=channel)
+        source = apps.get_model("provenance", "Rule").objects.get(key=SOURCE_IDENTITY_RULE)
+    with actor_context(source), pytest.raises(PermissionDenied):
+        message.require_statement_write(to_subject_ref(source))
+    with system_context(reason="test.messaging.statement_authority"):
+        message.require_statement_write(to_subject_ref(source))
+        with pytest.raises(PermissionDenied):
+            message.require_statement_write(to_subject_ref(outsider))
+
+
 @pytest.fixture
 def retained_feed_copy(channel):
     other = make_integration("copy-anchor", model=Channel, backend_class="manual")
     _ingest([_parsed("anchor@example.com")], channel=channel)
     _ingest([_parsed("anchor@example.com")], channel=other)
     left, right = Message._base_manager.filter(external_id="anchor@example.com").order_by("pk")
-    grant(channel, "reader", other.owner)
+    grant(channel.integration_ptr, "viewer", other.owner)
     return left, right, other.owner
 
 
@@ -91,8 +105,10 @@ def test_copy_anchor_cannot_widen_current_search_thread_or_read_scope(retained_f
     if change in ("move", "trash"):
         with system_context(reason="test retained copy scope changes"):
             if change == "move":
-                outside = Thread._base_manager.create(channel=channel, platform="email")
-                Message._base_manager.filter(pk=right.pk).update(thread=outside)
+                outside = Thread._base_manager.create(channel=right.channel, platform="email")
+                Message.objects.correct_source_thread(
+                    right, channel=right.channel, expected_thread=right.thread, thread=outside,
+                )
             else:
                 Message._base_manager.filter(pk=right.pk).update(is_trashed=True)
     actor = channel.owner if change == "unreadable" else reader
@@ -153,7 +169,7 @@ def test_email_copies_fold_into_the_oldest_and_a_reader_without_it_still_reads_t
     with actor_context(other.owner):
         # The survivor is out of reach, so the copy reads as the message.
         assert list(Message.objects.inbox().canonical().values_list("pk", flat=True)) == [right.pk]
-    grant(channel, "reader", other.owner)
+    grant(channel.integration_ptr, "viewer", other.owner)
     with actor_context(other.owner):
         assert list(Message.objects.inbox().canonical().values_list("pk", flat=True)) == [left.pk]
         local = Message.objects.inbox().filter(channel=other).canonical()
@@ -360,7 +376,7 @@ def test_channel_thread_identity_accepts_both_native_foreign_key_forms(channel):
 
 def test_subscribe_reuses_effective_retained_follow_and_receipt(db):
     with system_context(reason="retained follow preferences"):
-        watcher = get_user_model().objects.create_user(username="retained-follow-watcher")
+        watcher = get_user_model().objects.create_user(audience="member", username="retained-follow-watcher")
         old = ThreadedTicket.objects.create(title="Original followed record")
         first = old.message_post("Already read")
         follow = old.message_subscribe(user=watcher, notification_policy="email", subtype_keys=("comment",))
@@ -399,7 +415,7 @@ def test_retired_host_deletion_retains_follow_and_notification_bookkeeping(
     db, bulk, missing_survivor,
 ):
     with system_context(reason="retired chatter host deletion"):
-        watcher = get_user_model().objects.create_user(username="retained-deletion-watcher")
+        watcher = get_user_model().objects.create_user(audience="member", username="retained-deletion-watcher")
         old = ThreadedTicket.objects.create(title="Retired record")
         first = old.message_post("Already read before merge")
         follow = old.message_subscribe(user=watcher, subtype_keys=("comment",))

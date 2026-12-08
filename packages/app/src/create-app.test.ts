@@ -1690,7 +1690,7 @@ describe("createApp resource route index", () => {
         ...testDataResource("notes.Note"),
         resourceType: "notes/note",
         canonicalLabel: "parties.Party",
-        recordEdges: ["storage.FileAttachment"],
+        recordEdges: ["storage.File"],
         history: true,
       },
     ]);
@@ -1699,7 +1699,7 @@ describe("createApp resource route index", () => {
 
     try {
       await waitFor(() => {
-        expect(host.textContent).toContain("notes/note notes/note notes.Note parties.Party storage.FileAttachment true id notes.comments");
+        expect(host.textContent).toContain("notes/note notes/note notes.Note parties.Party storage.File true id notes.comments");
       });
     } finally {
       root.unmount();

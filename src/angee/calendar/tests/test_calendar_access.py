@@ -1,10 +1,8 @@
 """Who may do what with a calendar: the decision table, then each enforcement point.
 
-``calendar/calendar`` is the access root. Its holder (the user of the person whose
-calendar it is), its creator and its ``editor`` grantees write it; ``reader``
-grantees read it; ``free_busy`` grantees see its busy time only. Event details
-follow the event's visibility. The company arm is a consumer's and is proved on a
-host that composes it.
+``calendar/calendar`` is the access root. Its owner and managers share it;
+editors write it and viewers read it. Private events require write on the calendar.
+The company arm is a consumer's and is proved on a host that composes it.
 """
 
 from __future__ import annotations
@@ -19,14 +17,12 @@ from django.apps import apps
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
-from rebac import PermissionDenied, actor_context, system_context, to_subject_ref
+from rebac import PermissionDenied, actor_context, system_context
 from rebac.testing import assert_decisions
 
 from angee.base.testing.permissions import seat_cells
 from angee.calendar import schema as calendar_schema
 from angee.calendar.models import OVERLAP_MESSAGE, EventTransparency, EventVisibility
-from angee.calendar.schema import FreeBusyChangeReadGate
-from angee.graphql.events import ChangePayload
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema
 from angee.iam.testing import create_platform_admin, create_user
@@ -38,7 +34,7 @@ Handle = apps.get_model("parties", "Handle")
 Organization = apps.get_model("parties", "Organization")
 Person = apps.get_model("parties", "Person")
 
-SEATS = ("holder", "reader", "editor", "viewer", "stranger", "admin")
+SEATS = ("holder", "reader", "editor", "stranger", "admin")
 
 
 def _utc(day: int, hour: int, minute: int = 0) -> datetime:
@@ -47,13 +43,13 @@ def _utc(day: int, hour: int, minute: int = 0) -> datetime:
 
 @pytest.fixture
 def world(db: None) -> SimpleNamespace:
-    """The holder's calendar shared as reader, editor and free/busy, with one event per visibility."""
+    """An owned calendar shared with a viewer and editor, with one event per visibility."""
 
     del db
     with system_context(reason="tests.calendar.access.setup"):
         actors = {seat: create_user(f"cal_{seat}") for seat in SEATS if seat != "admin"}
         person = Person.objects.for_user(actors["holder"])
-        # A calendar created as system work has no owner: its holder alone holds it.
+        # A system-created calendar gives its holder an explicit editor share.
         held = Calendar.objects.create(party=person, name="Held")
     with actor_context(actors["holder"]):
         calendar = Calendar.objects.create(party=person, name="Holder")
@@ -75,8 +71,9 @@ def world(db: None) -> SimpleNamespace:
         )
     actors["admin"] = create_platform_admin("cal_admin")
     shared = _as(actors["holder"], calendar)
-    for relation, seat in (("reader", "reader"), ("editor", "editor"), ("free_busy", "viewer")):
+    for relation, seat in (("viewer", "reader"), ("editor", "editor")):
         shared.grant_record_access(relation, actors[seat])
+    _as(actors["admin"], held).grant_record_access("editor", actors["holder"])
     return SimpleNamespace(calendar=calendar, held=held, free=free, attendee=attendee, **actors, **events)
 
 
@@ -91,53 +88,34 @@ def test_the_calendar_decision_table(world: SimpleNamespace) -> None:
     w = world
     actor = lambda seat: getattr(w, seat)  # noqa: E731
     rows = [
-        (w.calendar, "read", "holder reader editor admin", "viewer stranger"),
-        (w.calendar, "see_busy", "holder reader editor viewer admin", "stranger"),
-        (w.calendar, "write", "holder editor admin", "reader viewer stranger"),
+        (w.calendar, "read", "holder reader editor admin", "stranger"),
+        (w.calendar, "write", "holder editor admin", "reader stranger"),
         # The holder created this calendar, so it is also its owner.
-        (w.calendar, "share", "holder editor admin", "reader viewer stranger"),
-        (w.calendar, "delete", "holder admin", "reader editor viewer stranger"),
-        (w.calendar, "transfer", "holder admin", "reader editor viewer stranger"),
-        # An ownerless calendar (system work created it): its holder still writes, deletes and shares it.
-        (w.held, "write", "holder admin", "reader editor viewer stranger"),
-        (w.held, "share", "holder admin", "reader editor viewer stranger"),
-        (w.held, "transfer", "admin", "holder reader editor viewer stranger"),
-        (w.default, "read", "holder reader editor admin", "viewer stranger"),
-        (w.private, "read", "holder editor admin", "reader viewer stranger"),
-        (w.public, "read", "holder reader editor viewer admin", "stranger"),
-        (w.default, "see_busy", "holder reader editor viewer admin", "stranger"),
-        (w.default, "write", "holder editor admin", "reader viewer stranger"),
-        (w.attendee, "read", "holder reader editor admin", "viewer stranger"),
-        (w.attendee, "write", "holder editor admin", "reader viewer stranger"),
-        # An event's readers read its attendees' addresses; nobody else was granted this one.
-        (w.attendee.handle, "read", "holder reader editor admin", "viewer stranger"),
+        (w.calendar, "share", "holder admin", "reader editor stranger"),
+        (w.calendar, "delete", "holder admin", "reader editor stranger"),
+        (w.calendar, "manage", "holder admin", "reader editor stranger"),
+        # The holder's editor share writes without management authority.
+        (w.held, "write", "holder admin", "reader editor stranger"),
+        (w.held, "share", "admin", "holder reader editor stranger"),
+        (w.held, "manage", "admin", "holder reader editor stranger"),
+        (w.default, "read", "holder reader editor admin", "stranger"),
+        (w.private, "read", "holder editor admin", "reader stranger"),
+        (w.public, "read", "holder reader editor admin", "stranger"),
+        (w.default, "write", "holder editor admin", "reader stranger"),
+        (w.attendee, "read", "holder reader editor admin", "stranger"),
+        (w.attendee, "write", "holder editor admin", "reader stranger"),
+        # An attendee does not lend access to its contact.
+        (w.attendee.handle, "read", "admin", "holder reader editor stranger"),
     ]
 
     assert_decisions(
         checks=seat_cells(actor, *rows),
         accessible=[
             (w.reader, "read", CalendarEvent, {w.default, w.public, w.free}),
-            (w.viewer, "read", CalendarEvent, {w.public}),
-            (w.viewer, "see_busy", CalendarEvent, {w.default, w.private, w.public, w.free}),
-            (w.stranger, "see_busy", CalendarEvent, set()),
         ],
     )
 
 
-def test_a_free_busy_viewer_reads_no_event_row_and_sees_redacted_busy_time(world: SimpleNamespace) -> None:
-    w = world
-
-    rows = list(CalendarEvent.objects.with_actor(w.viewer).filter(calendar=w.calendar))
-    occurrences = CalendarEvent.objects.with_actor(w.viewer).occurrences(_utc(13, 0), _utc(14, 0))
-
-    assert rows == [w.public]
-    # Default and private events are busy time; the public one reads in full; free time never shows.
-    assert [(o.event_sqid, o.title, o.redacted, o.editable) for o in occurrences] == [
-        (w.default.sqid, "", True, False),
-        (w.private.sqid, "", True, False),
-        (w.public.sqid, "public meeting", False, False),
-    ]
-    assert CalendarEvent.objects.with_actor(w.stranger).occurrences(_utc(13, 0), _utc(14, 0)) == []
 
 
 def test_the_creator_owns_a_calendar_and_ownership_transfers(db: None) -> None:
@@ -158,13 +136,14 @@ def test_the_creator_owns_a_calendar_and_ownership_transfers(db: None) -> None:
     assert_decisions(
         checks=[
             (successor, "share", calendar, True),
-            (successor, "transfer", calendar, True),
+            (successor, "manage", calendar, True),
             (founder, "read", calendar, False),
         ],
     )
-    # Only whoever may edit the party gives it a calendar.
-    with actor_context(outsider), pytest.raises(PermissionDenied):
-        Calendar.objects.create(party=organization, name="Not mine")
+    # Members may create a calendar; its party does not lend access to it.
+    with actor_context(outsider):
+        other = Calendar.objects.create(party=organization, name="Separate")
+    assert not other.with_actor(founder).has_access("read")
 
 
 _OCCURRENCES = """
@@ -186,44 +165,21 @@ def _console() -> Any:
     return addon_schema(calendar_schema.schemas, "console")
 
 
-def test_event_occurrences_redacts_for_a_free_busy_viewer_and_drags_only_for_writers(world: SimpleNamespace) -> None:
+def test_event_occurrences_are_read_scoped_and_draggable_only_for_writers(world: SimpleNamespace) -> None:
     w = world
     window = {"start": _utc(13, 0).isoformat(), "end": _utc(14, 0).isoformat()}
 
     def read(seat: str) -> list[dict[str, Any]]:
         return result_data(execute_schema(_console(), _OCCURRENCES, window, user=getattr(w, seat)))["event_occurrences"]
 
-    assert [(row["title"], row["redacted"], row["calendar"], row["editable"]) for row in read("viewer")] == [
-        ("", True, w.calendar.sqid, False),
-        ("", True, w.calendar.sqid, False),
-        ("public meeting", False, w.calendar.sqid, False),
-    ]
+    assert read("stranger") == []
+    assert {row["title"] for row in read("reader")} == {"default meeting", "public meeting", "Lunch"}
+    assert not any(row["redacted"] for row in read("reader"))
     # Readers see the default, free and public events in full and drag none; writers drag them all.
     assert {row["editable"] for row in read("reader")} == {False}
     assert {row["editable"] for row in read("editor")} == {True}
 
 
-def test_free_busy_viewers_learn_only_that_busy_time_changed(world: SimpleNamespace) -> None:
-    w = world
-    with system_context(reason="tests.calendar.access.change"):
-        payload = ChangePayload.from_instance(w.default, action="update", update_fields=("title",))
-
-    def delivered(seat: str) -> Any:
-        return FreeBusyChangeReadGate(CalendarEvent, to_subject_ref(getattr(w, seat))).filter(payload)
-
-    assert delivered("reader").changed_fields == ["title"]
-    bare = delivered("viewer")
-    assert (bare.id, bare.changed_fields, bare.changed_values) == (w.default.sqid, None, None)
-    assert delivered("stranger") is None
-    # A free event is never busy time: free/busy viewers never hear of it.
-    with system_context(reason="tests.calendar.access.change"):
-        payload = ChangePayload.from_instance(w.free, action="update", update_fields=("title",))
-    assert delivered("viewer") is None
-    assert delivered("reader") is not None
-    # Turning an event free takes a busy block away, so that change still reaches them.
-    with system_context(reason="tests.calendar.access.change"):
-        payload = ChangePayload.from_instance(w.free, action="update", update_fields=("transparency",))
-    assert delivered("viewer").changed_fields is None
 
 
 _INSERT_OVERRIDE = """
@@ -329,10 +285,12 @@ def test_reschedule_event_moves_only_what_the_actor_may_write(
     assert event.start == (_utc(21, 9) if moved else _utc(20, 9))
 
 
-def test_sharing_is_managed_by_writers_only(world: SimpleNamespace) -> None:
+def test_sharing_requires_management(world: SimpleNamespace) -> None:
     w = world
 
-    _as(w.editor, w.calendar).grant_record_access("reader", w.stranger)
+    with pytest.raises(PermissionDenied):
+        _as(w.editor, w.calendar).grant_record_access("viewer", w.stranger)
+    _as(w.holder, w.calendar).grant_record_access("viewer", w.stranger)
     with pytest.raises(PermissionDenied):
         _as(w.reader, w.calendar).grant_record_access("editor", w.reader)
 
@@ -564,7 +522,7 @@ def test_a_list_reads_each_events_effective_timezone_in_its_own_query(world: Sim
     four, rows = read("title effective_timezone")
     assert {row["effective_timezone"] for row in rows} == {"America/Chicago"}
     with system_context(reason="tests.calendar.access.setup"):
-        tokyo = Calendar.objects.create(party=w.calendar.party, name="Tokyo", timezone="Asia/Tokyo")
+        tokyo = Calendar.objects.create(party=w.calendar.party, owner=w.holder, name="Tokyo", timezone="Asia/Tokyo")
         for index in range(6):
             CalendarEvent.objects.create(
                 calendar=tokyo if index % 2 else w.calendar, title=f"Extra {index}",
@@ -577,40 +535,6 @@ def test_a_list_reads_each_events_effective_timezone_in_its_own_query(world: Sim
     assert sorted(row["effective_timezone"] for row in rows) == sorted(
         ["America/Chicago"] * 6 + ["Asia/Tokyo"] * 3 + ["Europe/Berlin"]
     )
-
-
-_REDACTED_ZONES = """
-query ($start: DateTime!, $end: DateTime!) {
-  event_occurrences(window_start: $start, window_end: $end) { event_sqid redacted effective_timezone }
-}
-"""
-
-
-def test_a_redacted_timed_occurrence_carries_its_calendars_zone_and_an_all_day_one_its_own(
-    world: SimpleNamespace,
-) -> None:
-    """A free/busy viewer learns no event's own zone from its instants; an all-day one keeps it to lie on its days."""
-
-    w = world
-    with system_context(reason="tests.calendar.access.setup"):
-        w.calendar.timezone = "Europe/Berlin"
-        w.calendar.save(update_fields=["timezone", "updated_at"])
-        timed = CalendarEvent.objects.create(
-            calendar=w.calendar, title="Flight", timezone="Asia/Tokyo", start=_utc(22, 9), end=_utc(22, 10),
-        )
-        all_day = CalendarEvent.objects.create(
-            calendar=w.calendar, title="Retreat", timezone="Asia/Tokyo", all_day=True,
-            start=datetime(2026, 7, 23, tzinfo=ZoneInfo("Asia/Tokyo")),
-            end=datetime(2026, 7, 24, tzinfo=ZoneInfo("Asia/Tokyo")),
-        )
-    variables = {"start": _utc(22, 0).isoformat(), "end": _utc(24, 0).isoformat()}
-
-    def zones(seat: str) -> dict[str, tuple[bool, str]]:
-        read = result_data(execute_schema(_console(), _REDACTED_ZONES, variables, user=getattr(w, seat)))
-        return {row["event_sqid"]: (row["redacted"], row["effective_timezone"]) for row in read["event_occurrences"]}
-
-    assert zones("viewer") == {timed.sqid: (True, "Europe/Berlin"), all_day.sqid: (True, "Asia/Tokyo")}
-    assert zones("reader") == {timed.sqid: (False, "Asia/Tokyo"), all_day.sqid: (False, "Asia/Tokyo")}
 
 
 _UPDATE_ZONE = """

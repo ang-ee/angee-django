@@ -73,6 +73,7 @@ describe("IAM grants page", () => {
     expect(revoke?.variables(row)).toEqual({
       subject: "auth/user:1",
       role: "angee/role:writer",
+      caveat_name: "business-hours",
     });
     expect(revoke?.succeeded({ revoke_role: true })).toBe(true);
     expect(revoke?.succeeded({ revoke_role: false })).toBe(false);

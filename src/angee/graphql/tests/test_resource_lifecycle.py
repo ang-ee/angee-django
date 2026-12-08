@@ -19,6 +19,7 @@ from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema
 from angee.iam.testing import create_user
 from angee.parties.managers import PartyQuerySet
+from graphql import get_named_type
 
 Organization = apps.get_model("parties", "Organization")
 Party = apps.get_model("parties", "Party")
@@ -42,7 +43,8 @@ def test_addon_resources_expose_inherited_trash_flags(addon, labels, schema_name
         assert flags[0].trashable and not flags[0].archivable
         assert "is_trashed" not in resource.create_fields
         assert "is_trashed" not in resource.update_fields
-        assert str(schema._schema.get_type(resource.type_names.node).fields["is_trashed"].type) == "Boolean!"
+        flag = schema._schema.get_type(resource.type_names.node).fields["is_trashed"]
+        assert str(get_named_type(flag.type)) == "Boolean"
 
 
 @strawberry_django.type(Drive)

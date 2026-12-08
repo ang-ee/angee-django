@@ -26,7 +26,7 @@ from copy import copy, deepcopy
 from dataclasses import replace
 from datetime import datetime, timedelta
 from enum import StrEnum
-from itertools import batched
+from itertools import batched, groupby
 from typing import TYPE_CHECKING, Any, ClassVar, Self, cast
 from urllib.parse import urlsplit, urlunsplit
 
@@ -51,7 +51,7 @@ from django.db.models import (
     Value,
     When,
 )
-from django.db.models.functions import Cast, Concat, JSONObject, NullIf
+from django.db.models.functions import Cast, Coalesce, Concat, JSONObject, NullIf
 from django.utils import timezone
 from django.utils.crypto import salted_hmac
 from django.views.decorators.debug import sensitive_variables
@@ -73,7 +73,14 @@ from angee.base.fields.implementation import ImplClassField
 from angee.base.fields.state import StateField
 from angee.base.fields.text import DiagnosticTextField
 from angee.base.lineage import concrete_child, concrete_child_accessor, concrete_child_models
-from angee.base.locks import LockKey, record_lock_key, task_lock, task_lock_is_held, task_locks_are_cross_process
+from angee.base.locks import (
+    LockKey,
+    record_lock_key,
+    task_lock,
+    task_lock_is_held,
+    task_locks_are_cross_process,
+    task_locks_held,
+)
 from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeDataModel, AngeeModel, record_display_label
 from angee.base.models.implementations import ImplDefaultsMixin
@@ -81,8 +88,10 @@ from angee.base.models.locks import ImmutableFieldsMixin
 from angee.base.models.merge_references import ForeignKeyReference, MergePolicy, references
 from angee.base.models.ownership import OwnerMixin, OwnerQuerySet
 from angee.base.models.refs import RecordRefMixin
+from angee.base.models.rules import system_write_reason
 from angee.base.models.transitions import StateTransitions, save_state, transition
-from angee.base.permissions import actor_user_id, instance_actor, require_save_allowed
+from angee.base.permissions import actor_user_id, instance_actor, require_rebac_queryset, require_save_allowed
+from angee.base.prefetch import ReaderBatch, ReaderMemo
 from angee.base.querysets import row_lock_queryset
 from angee.base.refs import generic_pointer_model, generic_pointer_target
 from angee.base.serialization import canonical_json, canonical_json_sha256, json_equal
@@ -457,6 +466,7 @@ class OAuthClient(ImplementationChoicesMixin, ImplDefaultsMixin, AuditMixin, Ang
         abstract = True
         ordering = ("slug", "environment")
         rebac_resource_type = "integrate/oauth_client"
+        rebac_display_fields = ('id',)
         constraints = (
             models.UniqueConstraint(
                 fields=("slug", "environment"),
@@ -1824,7 +1834,7 @@ class Credential(AuditMixin, AngeeDataModel, concrete=True):
         own admission, such as the IMAP connection's credential edit.
         """
 
-        self.require_access("replace_secret")
+        self.require_access('manage')
         if confirmed is not True:
             raise ValidationError({"confirmed": "Confirm replacing this credential's secret."})
         if not self.replacement_fields:
@@ -2264,6 +2274,7 @@ class Vendor(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=True):
         abstract = True
         ordering = ("slug",)
         rebac_resource_type = "integrate/vendor"
+        rebac_display_fields = ('id',)
 
     def __str__(self) -> str:
         """Return the display label used by Django surfaces."""
@@ -2547,7 +2558,7 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
     install is inserted with ``save(ownerless=True)`` and keeps no owner.
     """
 
-    rebac_grantable = {"reader": "write"}
+    rebac_grantable = {'viewer': 'share', 'commenter': 'share', 'editor': 'share', 'manager': 'share'}
     integration_create_mode: ClassVar[IntegrationCreateMode | None] = None
 
     Lifecycle = IntegrationLifecycle
@@ -3080,10 +3091,10 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
         """Operator Resume reuses an attached grant and never substitutes for consent."""
 
         return (
-            "resume"
+            "write"
             in held_permissions(
                 self,
-                ("resume",),
+                ('write',),
                 model=apps.get_model("integrate", "Integration"),
             )
             and not self.is_reconnect_required
@@ -3097,10 +3108,10 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
         """Retry only failed, settled discovery with an attached healthy grant."""
 
         return (
-            "retry_discovery"
+            "write"
             in held_permissions(
                 self,
-                ("retry_discovery",),
+                ('write',),
                 model=apps.get_model("integrate", "Integration"),
             )
             and self.lifecycle
@@ -3258,6 +3269,41 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
         self.refresh_from_db(fields=["credential"])
         return cast(Credential | None, self.credential)
 
+    _capabilities = ReaderBatch("prepare_capabilities")
+    _capability_answers = ReaderMemo("_integration_capabilities")
+
+    def capability_models(self) -> tuple[type[Integration], ...]:
+        """Candidate types in the same precedence used by detail and page reads."""
+
+        declared = self.declared_concrete_model()
+        if declared is not None and declared is not type(self) and issubclass(declared, type(self)):
+            return (declared,)
+        return type(self).concrete_child_models()
+
+    @classmethod
+    def prepare_capabilities(cls, integrations: Sequence[Integration], actor: Any) -> None:
+        """Read the concrete capability once per candidate type, through the reader."""
+
+        candidates = {row.pk: row.capability_models() for row in integrations}
+        models_to_read = {model for choices in candidates.values() for model in choices}
+        children = {
+            model: model.objects.with_actor(actor).filter(
+                pk__in=[pk for pk, choices in candidates.items() if model in choices],
+            ).in_bulk()
+            for model in sorted(models_to_read, key=lambda model: model._meta.label_lower)
+        }
+        for row in integrations:
+            child = next((children[model][row.pk] for model in candidates[row.pk] if row.pk in children[model]), row)
+            cls._capability_answers.remember(row, "capability", actor, child)
+
+    @classmethod
+    def capabilities_prefetch(cls, actor: Any) -> Prefetch:
+        """Prime only actor-readable capabilities; no integrity or elevated reads."""
+
+        return Prefetch(
+            "_capabilities", queryset=require_rebac_queryset(cls, actor=actor), to_attr="_capabilities_read",
+        )
+
     def concrete_capability(self) -> Self:
         """Return the installed concrete child row for this integration, or itself.
 
@@ -3271,11 +3317,10 @@ class Integration(StatementSourceMixin, ImplDefaultsMixin, OwnerMixin, AngeeData
             # An unsaved row (``IntegrationManager.build``) has no stored children to find.
             return self
         actor, unscoped = self.effective_actor(strict=True)
-        declared = self.declared_concrete_model()
-        if declared is not None and declared is not type(self) and issubclass(declared, type(self)):
-            child = self._concrete_child(declared, actor=actor, authorized=not unscoped)
-            return child if child is not None else self
-        for child_model in type(self).concrete_child_models():
+        remembered = self._capability_answers.get(self, "capability", actor)
+        if remembered is not None:
+            return remembered
+        for child_model in self.capability_models():
             child = self._concrete_child(child_model, actor=actor, authorized=not unscoped)
             if child is not None:
                 return child
@@ -4387,6 +4432,30 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
 
         return self.sync_is_locked()
 
+    _sync_locks = ReaderBatch("prepare_sync_locks")
+    _sync_lock_answers = ReaderMemo("_integration_sync_locks")
+
+    @classmethod
+    def prepare_sync_locks(cls, bridges: list[Any], actor: Any) -> None:
+        """Snapshot the listed bridges' sync locks once for this reader."""
+        keys = {bridge.pk: bridge.sync_lock_key() for bridge in bridges}
+        held = task_locks_held(keys.values())
+        for bridge in bridges:
+            cls._sync_lock_answers.remember(bridge, "held", actor, keys[bridge.pk] in held)
+
+    @staticmethod
+    def sync_locks_prefetch(actor: Any) -> models.Prefetch:
+        """Use the shared integration queryset to carry the batch reader."""
+        return models.Prefetch(
+            "_sync_locks", queryset=require_rebac_queryset(apps.get_model("integrate", "Integration"), actor=actor),
+            to_attr="_read_sync_locks",
+        )
+
+    def is_syncing_for(self, actor: Any) -> bool:
+        """Return the reader's page snapshot, or probe this bridge on a standalone read."""
+        answer = self._sync_lock_answers.get(self, "held", actor)
+        return self.is_syncing if answer is None else answer
+
     def live_account_lock_key(self, impl_key: str, external_id: str) -> LockKey:
         """Return the cross-worker lock for one backend-normalized account id."""
 
@@ -4487,8 +4556,8 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
             row.update_live_state(identity_key=identity_key, drop_identity=True, desired=desired)
         self.refresh_from_db()
 
-    def live_pairing(self, impl: Any) -> Any:
-        """Project pairing state from durable row facts and backend identity formatting."""
+    def live_pairing(self, impl: Any, *, include_duplicate: bool = True) -> PairingProjection:
+        """Project pairing from durable row facts; detail reads also resolve a duplicate account's row."""
 
         progress: Mapping[str, Any] = self.sync_progress if isinstance(self.sync_progress, Mapping) else {}
         details_value = progress.get("details")
@@ -4514,7 +4583,7 @@ class Bridge(Composable, metaclass=RebacModelBase, demands="integrate.Integratio
         else:
             state = PairingState.STARTING
         duplicate = None
-        if own_id and state is PairingState.DUPLICATE_ACCOUNT:
+        if include_duplicate and own_id and state is PairingState.DUPLICATE_ACCOUNT:
             duplicate = self.live_account_owners(
                 impl.key,
                 own_id,
@@ -6197,6 +6266,7 @@ class RecordLinkQuerySet[RecordLinkT: RecordLink](AngeeHistoryQuerySet[RecordLin
                 "stream_id",
                 "parent_id",
                 "external_key",
+                "pinned",
                 "status",
                 "inbound",
                 "outbox_state",
@@ -6214,27 +6284,47 @@ class RecordLinkQuerySet[RecordLinkT: RecordLink](AngeeHistoryQuerySet[RecordLin
             for row in link.failures(open_only=True)
         )
 
-    def rescan(self, *, limit: int, due_by: datetime | None = None) -> tuple[SyncFailure, ...]:
-        """Bound inbound failures due by ``due_by`` (now) after excluding every conflicted aggregate."""
+    def rescan(
+        self, *, limit: int, due_by: datetime | None = None, exclude_ids: Collection[str] = (),
+    ) -> tuple[SyncFailure, ...]:
+        """Bound unpinned inbound failures due by ``due_by`` (now), excluding conflicted aggregates.
+
+        A pinned root also withholds its children. Read in aggregate order so a
+        child's conflict is checked before admitting its parent, then stop once
+        the bound is met instead of projecting every open failure. Pinned children
+        still contribute conflicts, even though their own failures cannot retry.
+        Excluded failure IDs do not consume the bound; their aggregate's conflicts
+        still withhold every retry, including failures not yet selected.
+        """
         if limit < 1:
             raise ValueError("A failure rescan limit must be positive.")
-        links = self.with_open_failures().select_related("stream")
+        links = (
+            self.with_open_failures()
+            .filter(Q(pinned=False) | Q(parent__isnull=False))
+            .exclude(parent__pinned=True)
+            .select_related("stream")
+            .order_by(Coalesce("parent_id", "pk"), "pk")
+        )
         due_by = due_by or timezone.now()
-        conflicts = set()
         candidates = []
-        for link in links.iterator(chunk_size=500):
-            aggregate = link.parent_id or link.pk
-            failures = link.failures(open_only=True)
-            if any(row.kind == SyncFailureKind.CONFLICT for row in failures):
-                conflicts.add(aggregate)
-            for row in failures:
-                if (
-                    row.slot is not None
-                    and row.kind != SyncFailureKind.REMOTE_REJECTED
-                    and (row.retry_at is None or row.retry_at <= due_by)
-                ):
-                    candidates.append((aggregate, row))
-        return tuple(row for aggregate, row in candidates if aggregate not in conflicts)[:limit]
+        for _root, aggregate in groupby(links.iterator(chunk_size=500), key=lambda link: link.parent_id or link.pk):
+            failures = [(link, link.failures(open_only=True)) for link in aggregate]
+            if any(row.kind == SyncFailureKind.CONFLICT for _link, rows in failures for row in rows):
+                continue
+            for link, rows in failures:
+                if link.pinned:
+                    continue
+                for row in rows:
+                    if (
+                        row.slot is not None
+                        and row.id not in exclude_ids
+                        and row.kind != SyncFailureKind.REMOTE_REJECTED
+                        and (row.retry_at is None or row.retry_at <= due_by)
+                    ):
+                        candidates.append(row)
+                        if len(candidates) == limit:
+                            return tuple(candidates)
+        return tuple(candidates)
 
 
 _RecordLinkManagerBase = AngeeHistoryManager.from_queryset(RecordLinkQuerySet)
@@ -6577,7 +6667,10 @@ class RecordLinkManager[RecordLinkT: RecordLink](_RecordLinkManagerBase[RecordLi
         if not connection.in_atomic_block or not is_sudo():
             raise PermissionDenied("Target binding requires the trusted application transaction.")
         self._set_target(link, target)
-        link.save_without_historical_record(update_fields=("target_content_type", "target_object_id"))
+        with system_context(reason="integrate.record.bind_target"):
+            copy(link).sudo(reason="integrate.record.bind_target").save_without_historical_record(
+                update_fields=("target_content_type", "target_object_id")
+            )
 
     def revalidate(self, link: Any, *, target: Any = UNSET) -> Any:
         """Restore a verified identity without advancing its application base.
@@ -6585,6 +6678,8 @@ class RecordLinkManager[RecordLinkT: RecordLink](_RecordLinkManagerBase[RecordLi
         A link already current on the same target is left unsaved: the delivery's
         observation recorded it, and a save would repeat that snapshot in history.
         """
+        if not connection.in_atomic_block or not is_sudo():
+            raise PermissionDenied("Revalidation requires the trusted application transaction.")
         fields = ("target_content_type_id", "target_object_id", "status", "tombstoned_at")
         locked = self.lock_if_supported().get(pk=link.pk)
         before = [getattr(locked, name) for name in fields]
@@ -6594,9 +6689,12 @@ class RecordLinkManager[RecordLinkT: RecordLink](_RecordLinkManagerBase[RecordLi
         locked.tombstoned_at = None
         locked.update_sync_status()
         if [getattr(locked, name) for name in fields] != before:
-            locked.save(
-                update_fields=["target_content_type", "target_object_id", "status", "tombstoned_at", "updated_at"]
-            )
+            with system_context(reason="integrate.record.revalidate"):
+                writer = copy(locked).sudo(reason="integrate.record.revalidate")
+                writer.save(
+                    update_fields=["target_content_type", "target_object_id", "status", "tombstoned_at", "updated_at"]
+                )
+                locked.updated_at = writer.updated_at
         self._set_target(link, locked.target if target is UNSET else target)
         for name in fields:
             setattr(link, name, getattr(locked, name))
@@ -6673,6 +6771,29 @@ class RecordLink(
     or failed write; a null outbox state means no write is pending.
     """
 
+    system_written = ('create', 'update', 'delete')
+    system_write_reasons = (
+        "integrate.record.observe",
+        "integrate.record.bind_target",
+        "integrate.record.revalidate",
+        "integrate.record.release_targets",
+        "integrate.record.settle",
+        "integrate.record.promote",
+        "integrate.record.mark_absent",
+        "integrate.record.tombstone",
+        "integrate.record.failure",
+        "integrate.record.pin",
+        "integrate.record.resolve_conflict",
+        "integrate.link_evidence_move",
+        "integrate.stream.bump_generation",
+        "integrate.stream.advance",
+        "integrate.stream.cycle",
+        "integrate.stream.push",
+        "integrate.stream.reconcile",
+        "integrate.run_bridge_session",
+        "merge",
+    )
+
     # A link's history is sync evidence read through its target: no timeline of its own.
     timeline_subject = False
     history = ModelHistory(inherit=True, excluded_fields=("local_version",))
@@ -6684,6 +6805,39 @@ class RecordLink(
     stream = models.ForeignKey("integrate.SyncStream", on_delete=models.PROTECT, related_name="links")
 
     presentation_related: ClassVar[tuple[str, ...]] = ("stream__integration",)
+
+    def statement_target_keys(self) -> set[tuple[int, str]]:
+        """Canonical targets this persisted receipt can substantiate.
+
+        Protocol addons may add targets from their own retained associations.
+        The statement writer always calls this on a freshly loaded receipt.
+        """
+
+        if self.target_content_type_id is None:
+            return set()
+        return {(self.target_content_type_id, self.target_object_id)}
+
+    def authorize_statement(self, subject: Any, source: SubjectRef) -> None:
+        """An audited import may assert only through its own persisted target link.
+
+        This grants no row read/write access to an integration principal. Human
+        assertions keep the ordinary subject-write and evidence-read checks.
+        """
+
+        if StatementSourceMixin.is_trusted_system_source(source):
+            stored = type(self)._base_manager.select_related("stream__integration").get(pk=self.pk)
+            targets = {
+                (content_type.pk, str(object_id))
+                for content_type, object_id in map(generic_pointer_target, subject.statement_link_targets())
+            }
+            if (
+                source == to_subject_ref(stored.stream.integration)
+                and str(source) == stored.asserted_by
+                and bool(stored.statement_target_keys() & targets)
+            ):
+                return
+            raise PermissionDenied("An import must cite its own persisted link to the asserted subject.")
+        super().authorize_statement(subject, source)
 
     @property
     def statement_source_label(self) -> str:
@@ -6874,11 +7028,17 @@ class RecordLink(
                 self.status = LinkStatus.CURRENT if self.applied_base_id else LinkStatus.OBSERVED
 
     def on_sync_state_saved(self, locked: Self) -> None:
+        """Record an authorized failure decision under the integration writer."""
+
         locked.update_sync_status()
-        fields = ["inbound", "outbox_state", "outbox_retry_at", "outbox_last_error", "status"]
-        locked.save(update_fields=[*fields, "updated_at"])
+        fields = ["inbound", "outbox_state", "outbox_retry_at", "outbox_last_error", "status", "updated_at"]
+        if system_write_reason(locked) is None:
+            locked.require_access("write", instance_actor(self))
+        with system_context(reason="integrate.record.failure"):
+            writer = copy(locked).sudo(reason="integrate.record.failure")
+            writer.save(update_fields=fields)
         for name in fields:
-            setattr(self, name, getattr(locked, name))
+            setattr(self, name, getattr(writer, name))
 
     def record_failure(
         self,
@@ -7085,7 +7245,11 @@ class RecordLink(
         with exempt_from_discovery(), transaction.atomic():
             locked = self._lock_sync_state()
             locked.pinned = pinned
-            locked.save(update_fields=["pinned", "updated_at"])
+            fields = ["pinned", "updated_at"]
+            if system_write_reason(locked) is None:
+                locked.require_access("write", instance_actor(self))
+            with system_context(reason="integrate.record.pin"):
+                locked.sudo(reason="integrate.record.pin").save(update_fields=fields)
             self.pinned = pinned
 
     @property

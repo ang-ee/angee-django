@@ -26,6 +26,11 @@ class PartyAspectMixin(StatementsMixin):
     class Meta:
         abstract = True
 
+    def statement_link_targets(self) -> tuple[models.Model, ...]:
+        """Addresses and relationships are aspects of their persisted party."""
+
+        return (type(self)._base_manager.select_related("party").get(pk=self.pk).party,)
+
     def lock_subject(self, members: Mapping[str, Any] | None = None) -> Any:
         """Lock the owning Party before this dependent aspect subject."""
 

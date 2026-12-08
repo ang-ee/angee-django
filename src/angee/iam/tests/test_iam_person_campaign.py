@@ -86,7 +86,12 @@ def test_receiver_failure_rolls_back_account_and_parties_link(iam_admin, person_
     try:
         with pytest.raises(RuntimeError, match="receiver failed"):
             if system:
-                User.objects.create_person_as_system("rollback", "rollback@example.com", reason="test.ingress")
+                User.objects.create_person_as_system(
+                    "rollback",
+                    "rollback@example.com",
+                    reason="test.ingress",
+                    audience="guest",
+                )
             else:
                 with actor_context(iam_admin):
                     User.objects.create_person("rollback", "rollback@example.com")
@@ -109,7 +114,12 @@ def test_outer_transaction_rollback_removes_account_and_person(iam_admin):
 def test_system_creation_has_no_actor_logs_named_reason_and_emits_once(iam_admin, person_events, caplog):
     assert current_actor() is None
     with caplog.at_level(logging.INFO, logger="angee.iam.models"):
-        user = User.objects.create_person_as_system("ingress", " INGRESS@example.com ", reason="test.channel.capture")
+        user = User.objects.create_person_as_system(
+            "ingress",
+            " INGRESS@example.com ",
+            reason="test.channel.capture",
+            audience="guest",
+        )
     assert user.actor() is None
     assert not user.is_sudo()
     assert (user.kind, user.is_active, user.is_staff, user.is_superuser) == ("person", True, False, False)
@@ -118,7 +128,12 @@ def test_system_creation_has_no_actor_logs_named_reason_and_emits_once(iam_admin
     assert Person._base_manager.filter(user=user).count() == 1
     assert "test.channel.capture" in caplog.text
     with pytest.raises(AccountExists, match="^ACCOUNT_EXISTS$"):
-        User.objects.create_person_as_system("duplicate", user.email, reason="test.channel.capture")
+        User.objects.create_person_as_system(
+            "duplicate",
+            user.email,
+            reason="test.channel.capture",
+            audience="guest",
+        )
     assert len(person_events) == 1
 
 
@@ -129,7 +144,11 @@ def test_system_creation_adopts_the_identity_the_ingress_resolved(iam_admin, per
         contact = Person._base_manager.create(display_name="Imported Contact")
     before = Person._base_manager.count()
     user = User.objects.create_person_as_system(
-        "imported", "imported@example.com", reason="test.channel.capture", identity=contact
+        "imported",
+        "imported@example.com",
+        reason="test.channel.capture",
+        identity=contact,
+        audience="guest",
     )
     assert Person._base_manager.count() == before
     adopted = Person._base_manager.get(user=user)
@@ -157,9 +176,13 @@ def test_an_adopted_persons_stated_name_stays_with_its_source(iam_admin, monkeyp
     with system_context(reason="test.imported.contact"):
         contact = Person._base_manager.create(display_name="Ada Source")
     user = User.objects.create_person_as_system(
-        "ada", "ada@example.com", reason="test.channel.capture", identity=contact
+        "ada",
+        "ada@example.com",
+        reason="test.channel.capture",
+        identity=contact,
+        audience="guest",
     )
-    with system_context(reason="test.imported.contact.statement"):
+    with system_context(reason="fixtures.load"):
         vendor = apps.get_model("integrate", "Vendor").objects.create(slug="adopt-source", display_name="Adopt")
         channel = apps.get_model("messaging", "Channel").objects.create(
             vendor=vendor, owner=iam_admin, backend_class="manual", lifecycle=IntegrationLifecycle.CONNECTED,
@@ -173,7 +196,9 @@ def test_an_adopted_persons_stated_name_stays_with_its_source(iam_admin, monkeyp
         apps.get_model("integrate", "RecordLink").objects.bind_target(link, contact)
         party = apps.get_model("parties", "Party")._base_manager.get(pk=contact.pk)
         party.statements_for("identity").set(
-            aspect="identity", values={"display_name": "Ada Source"}, asserted_by=channel.integration_ptr, link=link,
+            aspect="identity", values={"display_name": "Ada Source"},
+            asserted_by=user if kind == "person" else channel.integration_ptr,
+            link=None if kind == "person" else link,
         )
         user.first_name, user.last_name = "Ada", "Renamed"
         user.save(update_fields=["first_name", "last_name"])
@@ -183,10 +208,21 @@ def test_an_adopted_persons_stated_name_stays_with_its_source(iam_admin, monkeyp
 def test_system_creation_refuses_an_identity_another_account_holds(iam_admin):
     """Adoption never moves a Person between accounts; the refused account rolls back with it."""
 
-    holder = User.objects.create_person_as_system("holder", "holder@example.com", reason="test.channel.capture")
+    holder = User.objects.create_person_as_system(
+        "holder",
+        "holder@example.com",
+        reason="test.channel.capture",
+        audience="guest",
+    )
     held = Person._base_manager.get(user=holder)
     with pytest.raises(ValidationError, match="already have other identities"):
-        User.objects.create_person_as_system("taker", "taker@example.com", reason="test.channel.capture", identity=held)
+        User.objects.create_person_as_system(
+            "taker",
+            "taker@example.com",
+            reason="test.channel.capture",
+            identity=held,
+            audience="guest",
+        )
     assert not User._base_manager.filter(username="taker").exists()
     assert Person._base_manager.get(pk=held.pk).user_id == holder.pk
 
@@ -194,7 +230,12 @@ def test_system_creation_refuses_an_identity_another_account_holds(iam_admin):
 @pytest.mark.parametrize("reason", ["", " \t\n"])
 def test_system_creation_requires_a_named_reason(iam_admin, person_events, reason):
     with pytest.raises(ValueError, match="named reason"):
-        User.objects.create_person_as_system("unnamed", "unnamed@example.com", reason=reason)
+        User.objects.create_person_as_system(
+            "unnamed",
+            "unnamed@example.com",
+            reason=reason,
+            audience="guest",
+        )
     assert not User._base_manager.filter(username="unnamed").exists()
     assert person_events == []
 
@@ -202,7 +243,12 @@ def test_system_creation_requires_a_named_reason(iam_admin, person_events, reaso
 @pytest.mark.parametrize("email", ["", " \t\n", "invalid"])
 def test_system_creation_requires_a_valid_nonempty_email(iam_admin, person_events, email):
     with pytest.raises(ValidationError):
-        User.objects.create_person_as_system("invalid-system", email, reason="test.ingress")
+        User.objects.create_person_as_system(
+            "invalid-system",
+            email,
+            reason="test.ingress",
+            audience="guest",
+        )
     assert not User._base_manager.filter(username="invalid-system").exists()
     assert person_events == []
 

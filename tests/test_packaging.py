@@ -247,7 +247,7 @@ StepAttempt = apps.get_model("workflows", "StepAttempt")
 with changeset(fresh=True, process=True):
     load_statement_sources()
     with system_context(reason="package smoke actor"):
-        actor = get_user_model().objects.create_user(username="workflow-package-smoke")
+        actor = get_user_model().objects.create_user(username="workflow-package-smoke", audience="member")
         grant(actor=actor, role="angee/role:admin")
     workflow = Workflow.objects.install_definition(
         key="package-smoke", name="Package smoke", actor=actor, publish=True,

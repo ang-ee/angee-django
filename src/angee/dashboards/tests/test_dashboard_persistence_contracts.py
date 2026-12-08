@@ -79,7 +79,7 @@ def test_snapshot_update_bumps_once_and_missing_or_stale_expectation_keeps_conte
 
 def test_reset_rejects_stale_revision_before_deleting_the_scoped_dashboard():
     owner = create_user("owner")
-    with system_context(reason="test.dashboard.scoped"):
+    with system_context(reason="fixtures.load"):
         row = DashboardTarget.objects.create(owner=owner, scope="addon", scope_key="demo", name="Scoped")
         row.save()
     with actor_context(owner):
@@ -93,7 +93,7 @@ def test_reset_rejects_stale_revision_before_deleting_the_scoped_dashboard():
 
 def test_reset_refuses_a_personal_dashboard_and_another_owner():
     owner, other = create_user("owner"), create_user("other")
-    with system_context(reason="test.dashboard.scoped"):
+    with system_context(reason="fixtures.load"):
         scoped = DashboardTarget.objects.create(owner=owner, scope="addon", scope_key="demo", name="Scoped")
     with actor_context(owner):
         personal = DashboardTarget.objects.create_personal(owner, name="Mine", idempotency_key="mine")
@@ -179,7 +179,7 @@ def test_copy_requires_a_readable_source_and_rolls_back_an_invalid_snapshot(monk
 
 def test_catalogue_lists_personal_owned_and_installed_dashboards():
     owner, other = create_user("catalogue-owner"), create_user("catalogue-other")
-    with system_context(reason="test.dashboard.catalogue"):
+    with system_context(reason="fixtures.load"):
         owned = DashboardTarget.objects.create(owner=owner, scope="addon", scope_key="owned", name="Owned")
         baseline = DashboardTarget.objects.create(
             owner=None, is_baseline=True, scope="addon", scope_key="base", name="Base"

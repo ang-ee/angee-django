@@ -756,7 +756,7 @@ def test_view_identity_and_agent_tool_access_are_independent(
             owner=poster if poster_kind != "admin" and poster_can_read else stranger,
         )
         if not poster_can_read:
-            record.system_grant_record_access("reader", principal)
+            record.system_grant_record_access("viewer", principal)
     with actor_context(poster):
         assert Agent.objects.filter(pk=record.pk).exists() == poster_can_read
     with actor_context(owner):
@@ -764,7 +764,7 @@ def test_view_identity_and_agent_tool_access_are_independent(
             assert not Agent.objects.filter(pk=record.pk).exists()
         session = AgentSession.objects.start(agent, user=owner, context={})
         if poster_kind == "deleted_contributor":
-            session.grant_record_access("contributor", poster)
+            session.grant_record_access("commenter", poster)
         turn = session.post(
             "Read the attached record.",
             context={"kind": "record", "type": "agents/agent", "sqid": str(record.sqid)},

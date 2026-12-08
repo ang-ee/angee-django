@@ -14,22 +14,22 @@ an uncategorised tag stays valid, and deleting a category leaves its tags
 uncategorised. `attention` stays a per-tag flag: a list that opts into the
 attention column shows the record's attention tags beside its open decisions.
 
-Tags and categories are reference vocabulary. Every signed-in actor reads them;
-platform admins and members of `tags/role:tags_admin` curate them
-([permissions](permissions.zed): `tags/tag`, `tags/tag_category`). A category
+Tags and categories are reference vocabulary. Workspace members read them;
+platform administrators curate them ([permissions](permissions.zed)). A category
 narrows no model: every taggable type can carry any category's tags.
 
 ## Taggable types
 
-A taggable type is declared by its owner, never by this addon. The owning addon
-depends on `angee.tags`, composes `TaggedModel` on the topmost REBAC-typed model,
-declares the type's `target`-backed relation on `tags/tag_assignment` in its
-`permissions.extends.zed`, composes `TaggedNode` on its console node and
-`tags_input_extensions` on its console inputs ([schema](schema.py)), and places
-the `tags` field on its form and list. `TagAssignment.check` (`tags.E001` to
-`tags.E003`) fails startup when the composed models and the declared relations
-differ. Adding or removing a tag needs the record owner's declared tag authority;
-an edge is read by whoever reads both the tag and the record.
+The owning addon composes `TaggedModel` on its topmost REBAC-typed model,
+`TaggedNode` on its console node, and `tags_input_extensions` on its console
+inputs ([schema](schema.py)). `TagAssignment.check` (`tags.E001`) verifies that
+edges and the deletion collector use that canonical target.
+
+`TaggedModel.tag_parent()` names the record's authority: the record itself by
+default, or the existing owner selected by `tag_parent_field`. The addon declares
+that root's backing in `permissions.extends.zed`. Assignments take read and write
+from the root; references to the tag and target retain their own field gates.
+The input consumer writes tags in the record's transaction.
 
 ## The maximum per record
 

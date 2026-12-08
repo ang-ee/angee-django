@@ -24,7 +24,6 @@ from django.utils.text import capfirst
 from rebac import (
     ObjectRef,
     RelationshipTuple,
-    SubjectRef,
     actor_context,
     evaluator_scope,
     generic_target,
@@ -36,7 +35,6 @@ from rebac import (
 )
 from rebac.actors import is_sudo
 from rebac.backends import backend
-from rebac.relationships import delete_relationship, write_relationships
 from rebac.resources import model_for_resource_type
 from rebac.roles import is_role_type
 from rebac.schema import FieldBinding
@@ -44,6 +42,7 @@ from rebac.schema import FieldBinding
 from angee.base.exceptions import exception_text
 from angee.base.fields.implementation import ImplClassField
 from angee.base.fields.text import ModelLabelField
+from angee.base.grants import write_grants
 from angee.base.implementations import ImplBase, resolve_all_impl_classes
 from angee.base.managers import AngeeManager
 from angee.base.models.base import record_display_label
@@ -643,14 +642,14 @@ class TriggerManager[T: Trigger](_TriggerManagerBase[T]):
 
         with system_context(reason="workflows.trigger_grants"):
             if new:
-                write_relationships([
+                write_grants(origin="workflows.trigger_grants", grants=[
                     RelationshipTuple(resource=target.resource, relation=target.relation, subject=subject)
                     for target in sorted(new, key=order)
                 ])
             for target in sorted(old - new - retained, key=order):
-                delete_relationship(RelationshipTuple(
+                write_grants(origin="workflows.trigger_grants", revocations=[RelationshipTuple(
                     resource=target.resource, relation=target.relation, subject=subject,
-                ))
+                )])
             stored = [target.stored() for target in sorted(new, key=order)]
             self.model.system_queryset().filter(pk=trigger.pk).update(granted_targets=stored)
             trigger.granted_targets = stored
@@ -689,12 +688,7 @@ class TriggerManager[T: Trigger](_TriggerManagerBase[T]):
         resource = to_object_ref(trigger.workflow)
         readers: list[str] = []
         for subject_type, label in ((user_subject_type(), "User"), (group_subject_type(), "Group")):
-            refs = (
-                ref for ref in backend().lookup_subjects(
-                    resource=resource, action="monitor", subject_type=subject_type,
-                )
-                if isinstance(ref, SubjectRef)
-            )
+            refs = backend().lookup_subjects(resource=resource, action='read', subject_type=subject_type)
             with system_context(reason="workflows.enable_preview readers"):
                 resolved = resolve_subjects(refs)
             readers.extend(f"{label}: {user_label(row) if subject_type == user_subject_type() else row}"
@@ -796,6 +790,7 @@ class TriggerManager[T: Trigger](_TriggerManagerBase[T]):
         if is_sudo():
             return Context().run(self.admit, event)
         events = apps.get_model("workflows", "TriggerEvent")
+        admissions = events.objects.system_context(reason="workflows.admit")
         with transaction.atomic():
             event = events.system_queryset().filter(pk=event.pk).select_related(
                 "record_content_type", "trigger",
@@ -811,7 +806,7 @@ class TriggerManager[T: Trigger](_TriggerManagerBase[T]):
                        .lock_if_supported(no_key=True, skip_locked=True).first())
             if trigger is None or not trigger.enabled:
                 return False
-            current = (events.objects.system_context(reason="workflows.admit").pending().filter(pk=event.pk)
+            current = (admissions.pending().filter(pk=event.pk)
                        .lock_if_supported(no_key=True, skip_locked=True).first())
             if current is None:
                 return False
@@ -822,7 +817,7 @@ class TriggerManager[T: Trigger](_TriggerManagerBase[T]):
                 if self.lock_grants(trigger.workflow_id, skip_locked=True) is None:
                     return False
                 self._disable(trigger, reason)
-                events.system_queryset().filter(pk=current.pk).update(
+                admissions.filter(pk=current.pk).update(
                     evaluated_at=F("changed_at"), rejection=reason,
                 )
                 return False
@@ -862,12 +857,12 @@ class TriggerManager[T: Trigger](_TriggerManagerBase[T]):
                 if self.lock_grants(trigger.workflow_id, skip_locked=True) is None:
                     return False
                 self._disable(trigger, reason)
-                events.system_queryset().filter(pk=current.pk).update(
+                admissions.filter(pk=current.pk).update(
                     evaluated_at=F("changed_at"), rejection=reason,
                 )
                 return False
             except (ValidationError, PermissionDenied, CreationKeyConflict) as error:
-                events.system_queryset().filter(pk=current.pk).update(
+                admissions.filter(pk=current.pk).update(
                     evaluated_at=F("changed_at"), rejection=exception_text(error),
                 )
                 return False
@@ -877,7 +872,7 @@ class TriggerManager[T: Trigger](_TriggerManagerBase[T]):
             except Exception:
                 logger.exception("Workflow trigger admission failed for event %s.", current.pk)
                 return False
-            events.system_queryset().filter(pk=current.pk).update(
+            admissions.filter(pk=current.pk).update(
                 evaluated_at=F("changed_at"), admitted_at=Now(), rejection="",
             )
             return True

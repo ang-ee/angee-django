@@ -31,7 +31,7 @@ export interface ThreadReplyProps {
   /** The conversation the box writes in: its draft (`replyScope`) whichever of its emails it answers. */
   threadId: string;
   /** The email answered; the answer goes on its thread, to its Reply-To, from its channel. */
-  parent: ThreadTranscriptRow;
+  replyTo: ThreadTranscriptRow;
   /** Which route moves abandon the unsent text: those ask first, every other move keeps it. */
   leaves: (move: UnsavedChangesMove) => boolean;
   /** The answer was written: the box closes and the transcript shows its end. */
@@ -53,7 +53,7 @@ export interface ThreadReplyProps {
  * lands after the box went away by `useLateAnswerReport`. Under a preview the box is read-only and
  * sends nothing.
  */
-export function ThreadReply({ id, threadId, parent, leaves, onSent, onShowLatest, onClose }: ThreadReplyProps): React.ReactElement {
+export function ThreadReply({ id, threadId, replyTo, leaves, onSent, onShowLatest, onClose }: ThreadReplyProps): React.ReactElement {
   const t = useMessagingT();
   const uiT = useUiT();
   const toast = useToast();
@@ -76,7 +76,7 @@ export function ThreadReply({ id, threadId, parent, leaves, onSent, onShowLatest
   // An answer that lands after the box went away (the person left while it sent) is still reported.
   const mounted = React.useRef(true);
   React.useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
-  const author = senderDisplayName(parent.sender, t("message.author"));
+  const author = senderDisplayName(replyTo.sender, t("message.author"));
   useIdempotencyDraftOwner(readOnly ? null : scope, `the reply box of conversation ${threadId}`);
   const requestLeave = useUnsavedChangesNavigationGuard({
     isDirty: text.trim() !== "" || sending,
@@ -85,7 +85,7 @@ export function ThreadReply({ id, threadId, parent, leaves, onSent, onShowLatest
     leaves,
     pendingNow: () => sendingRef.current,
   });
-  React.useEffect(() => { inputRef.current?.focus(); }, [parent.id]);
+  React.useEffect(() => { inputRef.current?.focus(); }, [replyTo.id]);
   // A draft given up with nothing possibly written ends; one whose answer was lost keeps its key.
   React.useEffect(() => () => keys.discard(scope), [keys, scope]);
 
@@ -96,7 +96,7 @@ export function ThreadReply({ id, threadId, parent, leaves, onSent, onShowLatest
     setSending(true);
     try {
       const data = await keys.send(scope, (idempotencyKey) => compose(
-        { parent: parent.id, text: body, queued: true, idempotency_key: idempotencyKey }, SURFACE_RENDERS_FAILURE,
+        { reply_to: replyTo.id, text: body, queued: true, idempotency_key: idempotencyKey }, SURFACE_RENDERS_FAILURE,
       ), composeOutcome);
       const outcome = await settle(async () => extractActionOutcome(data, "compose_message"));
       if (outcome?.ok && mounted.current) {
@@ -137,12 +137,12 @@ export function ThreadReply({ id, threadId, parent, leaves, onSent, onShowLatest
         submitKey="mod-enter"
         prompt={t("compose.replyPrompt")}
         submitLabel={t(sending ? "compose.sending" : "compose.send")}
-        readerLine={parent.channel?.display_name ? t("compose.sentFrom", { channel: parent.channel.display_name }) : undefined}
+        readerLine={replyTo.channel?.display_name ? t("compose.sentFrom", { channel: replyTo.channel.display_name }) : undefined}
         inputRef={inputRef}
         before={<>
           {readOnly ? <Banner tone="warning">{uiT("viewAs.readOnly")}</Banner> : null}
           <p role="status" className={textRoleVariants({ role: "caption" })}>{note}</p>
-          <div id={quoteId}><MessageReplyQuote message={parent} onClear={() => void cancel()} /></div>
+          <div id={quoteId}><MessageReplyQuote message={replyTo} onClear={() => void cancel()} /></div>
         </>}
       />
     </section>

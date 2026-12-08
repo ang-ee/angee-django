@@ -27,7 +27,7 @@ StepRun = apps.get_model("workflows", "StepRun")
 
 @pytest.fixture
 def people(db):
-    requester, reviewer = (create_user(name) for name in ("rm-requester", "rm-reviewer"))
+    requester, reviewer = (create_user(name, audience="member") for name in ("rm-requester", "rm-reviewer"))
     subject = vault_for(requester, name="Catering order")
     write_relationships([RelationshipTuple(to_object_ref(subject), "viewer", to_subject_ref(reviewer))])
     return requester, reviewer, subject

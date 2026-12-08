@@ -47,7 +47,7 @@ def test_blocking_finds_open_subject_and_recorded_runs(execution) -> None:
     """Pinned policy covers a run subject and every retained ``ctx.record`` target."""
 
     actor, _sent = execution
-    other = create_user("workflow-block-other")
+    other = create_user("workflow-block-other", audience="member")
     model_label = actor._meta.label
 
     subject_workflow = load_workflow(
@@ -60,10 +60,10 @@ def test_blocking_finds_open_subject_and_recorded_runs(execution) -> None:
     )
     recorded_run = WorkflowRun.objects.start(recorded_workflow, actor=actor, subject=other)
     target = generic_target(actor)
-    with system_context(reason="workflow blocking retained-record fixture"):
+    with system_context(reason="fixtures.load"):
         StepRecord.objects.create(
             run=recorded_run,
-            step_run=StepRun.system_queryset().get(run=recorded_run),
+            step_run=StepRun.objects.system_context(reason="fixtures.load").get(run=recorded_run),
             content_type=target.content_type,
             object_id=target.object_id,
         )

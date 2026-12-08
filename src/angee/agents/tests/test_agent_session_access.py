@@ -59,12 +59,12 @@ def test_session_access_binds_the_exact_conversation_and_separates_inventory(db:
     session = _make_session(owner, "First assistant")
     other = _make_session(owner, "Second assistant")
     with actor_context(owner):
-        session.grant_record_access("reader", participant)
-        session.grant_record_access("reader", editor)
+        session.grant_record_access("viewer", participant)
+        session.grant_record_access("viewer", editor)
         session.agent.grant_record_access("editor", editor)
-        other.agent.grant_record_access("reader", session.agent.principal_subject())
-        other.agent.grant_record_access("reader", participant)
-        other.agent.grant_record_access("reader", editor)
+        other.agent.grant_record_access("viewer", session.agent.principal_subject())
+        other.agent.grant_record_access("viewer", participant)
+        other.agent.grant_record_access("viewer", editor)
     with system_context(reason="test retained service user with only a private sign-in identity"):
         service_user = session.agent.user
         service_user.first_name = ""
@@ -94,7 +94,7 @@ def test_session_access_binds_the_exact_conversation_and_separates_inventory(db:
 def test_view_read_changes_with_native_parent_grant_and_revocation(db: None, settings: Any) -> None:
     owner = User.objects.create_user(username="access-model-owner")
     session = _make_session(owner, "Inference model assistant")
-    with system_context(reason="test inherited view read fixtures"):
+    with system_context(reason="fixtures.load"):
         provider = make_provider("access-inherited", owner=owner)
         model = InferenceModel.objects.create(provider=provider, name="Selected model")
     schema = console_schema()
@@ -102,7 +102,7 @@ def test_view_read_changes_with_native_parent_grant_and_revocation(db: None, set
     assert _access(schema, session, owner, view)["current_view"] == "DENIED"
 
     with actor_context(owner):
-        provider.integration_ptr.grant_record_access("reader", session.agent.principal_subject())
+        provider.integration_ptr.grant_record_access("viewer", session.agent.principal_subject())
     assert _access(schema, session, owner, view)["current_view"] == "READABLE"
     settings.ANGEE_AGENT_PROTECTED_VIEW_RESOURCES = ["agents/inference_model"]
     assert _access(schema, session, owner, view)["current_view"] == "RESTRICTED"
@@ -110,14 +110,14 @@ def test_view_read_changes_with_native_parent_grant_and_revocation(db: None, set
 
     settings.ANGEE_AGENT_PROTECTED_VIEW_RESOURCES = []
     with actor_context(owner):
-        provider.integration_ptr.revoke_record_access("reader", session.agent.principal_subject())
+        provider.integration_ptr.revoke_record_access("viewer", session.agent.principal_subject())
     assert _access(schema, session, owner, view)["current_view"] == "DENIED"
 
 
 def test_protected_view_uses_the_sessions_effective_model(db: None, settings: Any) -> None:
     admin = create_platform_admin("access-deployment-admin")
     provider = make_provider("access-deployment", backend_class="ollama", credential=None)
-    with system_context(reason="test approved deployment fixtures"):
+    with system_context(reason="fixtures.load"):
         default = InferenceModel.objects.create(provider=provider, name="Default deployment")
         selected = InferenceModel.objects.create(provider=provider, name="Selected deployment")
         agent = Agent.objects.create(
@@ -128,7 +128,7 @@ def test_protected_view_uses_the_sessions_effective_model(db: None, settings: An
             model=default,
         )
         target = Agent.objects.create(name="Protected access target", owner=admin)
-        target.system_grant_record_access("reader", agent.principal_subject())
+        target.system_grant_record_access("viewer", agent.principal_subject())
         default_deployment = default.deployment_identity()
         selected_deployment = selected.deployment_identity()
     settings.ANGEE_AGENT_PROTECTED_VIEW_RESOURCES = ["agents/agent"]
@@ -152,8 +152,8 @@ def test_view_selection_with_an_unavailable_record_discloses_no_principal_verdic
         granted = Agent.objects.create(name="Shared target", owner=owner)
         withheld = Agent.objects.create(name="Unshared target", owner=owner)
         hidden = Agent.objects.create(name="Hidden target", owner=other)
-        granted.system_grant_record_access("reader", session.agent.principal_subject())
-        hidden.system_grant_record_access("reader", session.agent.principal_subject())
+        granted.system_grant_record_access("viewer", session.agent.principal_subject())
+        hidden.system_grant_record_access("viewer", session.agent.principal_subject())
 
     schema = console_schema()
     view = {"kind": "list", "type": "agents/agent"}
@@ -197,10 +197,10 @@ def test_agent_grant_pages_exclude_hidden_targets_and_source_groups(
             grant_membership(container=visible_group, subject=owner)
             grant_membership(container=visible_group, subject=subject)
             grant_membership(container=hidden_group, subject=subject)
-            direct.system_grant_record_access("reader", subject)
-            hidden.system_grant_record_access("reader", subject)
-            group_visible.system_grant_record_access("reader", visible_group)
-            hidden_source.system_grant_record_access("reader", hidden_group)
+            direct.system_grant_record_access("viewer", subject)
+            hidden.system_grant_record_access("viewer", subject)
+            group_visible.system_grant_record_access("viewer", visible_group)
+            hidden_source.system_grant_record_access("viewer", hidden_group)
 
         schema = console_schema()
         all_rows = []

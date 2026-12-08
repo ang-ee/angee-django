@@ -21,7 +21,7 @@ export function useMergeIntoAction(): ActionDescriptor {
   return React.useMemo<ActionDescriptor>(() => ({
     id: "merge-into",
     label: t("person.action.merge"),
-    permission: "merge_away",
+    permission: "delete",
     args: [{
       name: "otherParty",
       argKind: "relation",

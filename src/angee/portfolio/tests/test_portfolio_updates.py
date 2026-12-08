@@ -36,7 +36,7 @@ def reportable(db: None) -> dict[str, Any]:
     del db
     manager, reader = create_user("report-manager"), create_user("report-reader")
     write_relationships([
-        RelationshipTuple(ObjectRef("portfolio/role", "portfolio_admin"), "member", to_subject_ref(manager)),
+        RelationshipTuple(ObjectRef("angee/role", "admin"), "member", to_subject_ref(manager)),
     ])
     with system_context(reason="test.updates.seed"):
         initiative = Initiative.objects.create(name="Strategic")
@@ -47,15 +47,15 @@ def reportable(db: None) -> dict[str, Any]:
 def test_report_requires_write_on_the_target_and_denormalizes_health(reportable: dict[str, Any]) -> None:
     manager, reader, initiative = reportable["manager"], reportable["reader"], reportable["initiative"]
     with actor_context(manager):
-        report = Update.objects.report(target=initiative, health="at_risk", body="Slipping")
+        report = Update.objects.report(parent=initiative, health="at_risk", body="Slipping")
         assert report.actor() is not None
     initiative.refresh_from_db()
     assert (initiative.health, initiative.health_updated_at) == ("at_risk", report.updated_at)
     assert initiative.with_actor(reader).has_access("read")
     with actor_context(reader), pytest.raises(PermissionDenied):
-        Update.objects.report(target=initiative, health="on_track")
+        Update.objects.report(parent=initiative, health="on_track")
     with actor_context(reader), CaptureQueriesContext(connection) as queries:
-        rows = list(Update.objects.filter(**generic_target(initiative).lookups(Update, "target")))
+        rows = list(Update.objects.filter(**generic_target(initiative).lookups(Update, "parent")))
     assert [row.pk for row in rows] == [report.pk]
     assert sum(Update._meta.db_table in query["sql"] for query in queries.captured_queries) == 1
     with actor_context(reader), pytest.raises(PermissionDenied):
@@ -63,7 +63,7 @@ def test_report_requires_write_on_the_target_and_denormalizes_health(reportable:
     with actor_context(manager):
         report.body = "Recovered"
         report.save(update_fields=("body", "updated_at"))
-        report.target = reportable["product"]
+        report.parent = reportable["product"]
         with pytest.raises(ValidationError, match="may target only"):
             report.save()
         Update.objects.get(pk=report.pk).delete()
@@ -75,13 +75,13 @@ def test_report_refuses_phasal_and_undeclared_targets(reportable: dict[str, Any]
     manager, product = reportable["manager"], reportable["product"]
     with actor_context(manager):
         with pytest.raises(ValidationError, match="may target only"):
-            Update.objects.report(target=product, health="on_track")
+            Update.objects.report(parent=product, health="on_track")
         with pytest.raises(ValidationError, match="may target only"):
-            Update.objects.create(target=product, health="on_track")
+            Update.objects.create(parent=product, health="on_track")
     with system_context(reason="test.updates.system"):
         # System writes still enter declared edges; the phasal product has no arm either way.
-        row = Update.objects.create(target=reportable["initiative"], health="on_track", body="Seeded")
-        assert row.content_type == generic_target(reportable["initiative"]).content_type
+        row = Update.objects.create(parent=reportable["initiative"], health="on_track", body="Seeded")
+        assert row.parent_content_type == generic_target(reportable["initiative"]).content_type
         assert Update.objects.count() == 1
 
 
@@ -106,8 +106,8 @@ def test_partial_save_and_collector_delete_project_persisted_health(reportable: 
 
     initiative = reportable["initiative"]
     with actor_context(reportable["manager"]):
-        first = Update.objects.report(target=initiative, health="on_track")
-        second = Update.objects.report(target=initiative, health="at_risk")
+        first = Update.objects.report(parent=initiative, health="on_track")
+        second = Update.objects.report(parent=initiative, health="at_risk")
         second.health = "off_track"
         second.body = "Body only"
         second.save(update_fields=("body", "updated_at"))
@@ -124,11 +124,11 @@ def test_partial_save_and_collector_delete_project_persisted_health(reportable: 
 
 def test_bulk_projection_writes_require_the_report_owner(reportable: dict[str, Any]) -> None:
     with actor_context(reportable["manager"]):
-        report = Update.objects.report(target=reportable["initiative"], health="on_track", body="Kept")
+        report = Update.objects.report(parent=reportable["initiative"], health="on_track", body="Kept")
         with pytest.raises(ValidationError, match="instance save"):
             Update.objects.filter(pk=report.pk).update(health="off_track")
         with pytest.raises(ValidationError, match="instance save"):
-            Update.objects.bulk_create([Update(target=reportable["initiative"], health="off_track")])
+            Update.objects.bulk_create([Update(parent=reportable["initiative"], health="off_track")])
         assert Update.objects.filter(pk=report.pk).update(body="Edited") == 1
     reportable["initiative"].refresh_from_db()
     assert reportable["initiative"].health == "on_track"
@@ -138,12 +138,12 @@ def test_report_target_is_write_once(reportable: dict[str, Any]) -> None:
     with system_context(reason="test.updates.other_target"):
         moved_to = Initiative.objects.create(name="Other")
     with actor_context(reportable["manager"]):
-        report = Update.objects.report(target=reportable["initiative"], health="on_track")
-        report.target = moved_to
+        report = Update.objects.report(parent=reportable["initiative"], health="on_track")
+        report.parent = moved_to
         with pytest.raises(ValidationError) as refused:
             report.save()
-    assert set(refused.value.message_dict) == {"object_id"}
-    assert Update._base_manager.get(pk=report.pk).object_id == reportable["initiative"].pk
+    assert set(refused.value.message_dict) == {"parent_object_id"}
+    assert Update._base_manager.get(pk=report.pk).parent_object_id == reportable["initiative"].pk
 
 
 def test_report_refuses_a_reader_before_the_report_is_validated(
@@ -155,16 +155,16 @@ def test_report_refuses_a_reader_before_the_report_is_validated(
     monkeypatch.setattr(Update._meta.get_field("body"), "validators", [spy])
 
     with actor_context(reportable["reader"]), pytest.raises(PermissionDenied):
-        Update.objects.report(target=reportable["initiative"], health="on_track", body="Refused")
+        Update.objects.report(parent=reportable["initiative"], health="on_track", body="Refused")
 
     spy.assert_not_called()
     assert not Update._base_manager.exists()
 
 
-def test_promotion_refuses_a_project_writer_before_the_product_is_validated(
+def test_promotion_validates_products_created_by_workspace_members(
     reportable: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A project writer without the portfolio role gets the product save's refusal; its validators never run."""
+    """Workspace members can promote their project; invalid product data is still refused."""
 
     writer = create_user("promotion-writer")
     with actor_context(writer):
@@ -172,8 +172,8 @@ def test_promotion_refuses_a_project_writer_before_the_product_is_validated(
     spy = Mock(side_effect=ValidationError("Not a name.", code="invalid"))
     monkeypatch.setattr(Product._meta.get_field("name"), "validators", [spy])
 
-    with actor_context(writer), pytest.raises(PermissionDenied):
+    with actor_context(writer), pytest.raises(ValidationError, match="Not a name"):
         Product.objects.from_project(project)
 
-    spy.assert_not_called()
+    spy.assert_called_once()
     assert not Product._base_manager.filter(originated_from_id=project.pk).exists()

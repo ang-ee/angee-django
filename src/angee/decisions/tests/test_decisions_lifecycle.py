@@ -11,7 +11,6 @@ from django.db import IntegrityError, transaction
 from pydantic import ValidationError as ContractError
 from rebac import (
     RelationshipTuple,
-    WildcardSubject,
     current_actor,
     delete_relationship,
     system_context,
@@ -23,7 +22,6 @@ from rebac.actors import is_sudo
 
 import angee.decisions
 from angee.base.models.locks import StaleRevisionError
-from angee.decisions import managers
 from angee.decisions.contracts import DecisionProposal, DecisionRequest
 from angee.decisions.signals import decision_answered, decision_asked
 from angee.iam.testing import create_platform_admin, create_user
@@ -35,7 +33,7 @@ Decision = apps.get_model("decisions", "Decision")
 @pytest.fixture
 def people(db):
     requester, reviewer, other, outsider = (
-        create_user(name) for name in ("requester", "reviewer", "other", "outsider")
+        create_user(name, audience="member") for name in ("requester", "reviewer", "other", "outsider")
     )
     subject = vault_for(requester, name="Document notes")
     write_relationships(
@@ -85,11 +83,11 @@ def test_ask_announces_the_admitted_question_once_without_authority_from_decisio
     assert asked == [(question.pk, None, False)]
 
 
-def test_a_refused_ask_announces_nothing(people, asked):
+def test_self_assigned_question_is_admitted_and_announced(people, asked):
     requester, *_ = people
-    with pytest.raises(ValidationError, match="At least one assignee must be allowed to answer"):
-        Decision.objects.ask(request_for(people, assignees=(requester,)), actor=requester)
-    assert asked == [] and not Decision.system_queryset().exists()
+    question = Decision.objects.ask(request_for(people, assignees=(requester,)), actor=requester)
+    assert asked == [(question.pk, None, False)]
+    assert question.with_actor(requester).has_access("write")
 
 
 def test_an_asked_receiver_error_rolls_the_admission_back(people):
@@ -123,7 +121,7 @@ def test_deciders_are_the_active_people_who_may_read_and_answer_each_question(pe
     write_relationships([RelationshipTuple(to_object_ref(subject), "viewer", to_subject_ref(service))])
     assigned = Decision.objects.ask(request_for(people, assignees=(reviewer, service)), actor=requester)
     unassigned = Decision.objects.ask(request_for(people, assignees=()), actor=requester)
-    assert assigned.with_actor(service).has_access("act")
+    assert assigned.with_actor(service).has_access("write")
     rows = Decision.system_queryset().filter(pk__in=(assigned.pk, unassigned.pk))
     assert rows.deciders() == {assigned.pk: [reviewer, admin], unassigned.pk: [admin]}
     with system_context(reason="test.deciders.inactive"):
@@ -148,24 +146,6 @@ def test_deciders_and_put_to_are_one_rule_read_from_each_side(people):
         get_user_model().objects.filter(pk=reviewer.pk).update(is_active=False)
     assert sides() == ([admin], [admin])
     assert not Decision.system_queryset().put_to(None).exists()
-
-
-@pytest.mark.parametrize("wildcard_action", ["act", "read"])
-@pytest.mark.parametrize("excluded", [False, True])
-def test_deciders_keep_named_people_when_lookup_includes_a_wildcard(people, monkeypatch, wildcard_action, excluded):
-    requester, reviewer, *_rest = people
-    question = Decision.objects.ask(request_for(people, assigned_only=False), actor=requester)
-    rows = Decision.system_queryset().filter(pk=question.pk)
-    store = managers.backend()
-    subject = to_subject_ref(reviewer)
-
-    def subjects(**kwargs):
-        if kwargs["action"] == wildcard_action:
-            return (WildcardSubject(kwargs["subject_type"], frozenset({subject}) if excluded else frozenset()),)
-        return (subject,)
-
-    monkeypatch.setattr(store, "lookup_subjects", subjects)
-    assert rows.deciders() == {question.pk: [] if excluded else [reviewer]}
 
 
 def test_administrators_and_for_administrator_are_one_rule_read_from_each_side(people):
@@ -236,10 +216,10 @@ def test_waiting_on_requires_act_open_and_own_or_no_assignment(people):
     closed = Decision.objects.ask(request_for(people), actor=requester)
     closed.decide(actor=reviewer, chosen=["complete"])
     assert assigned.with_actor(requester).has_access("read")
-    assert not assigned.with_actor(requester).has_access("act")
-    assert assigned.with_actor(admin).has_access("act")
+    assert assigned.with_actor(requester).has_access("write")
+    assert assigned.with_actor(admin).has_access("write")
     for actor, expected in (
-        (requester, set()), (reviewer, {assigned.pk}), (other, set()),
+        (requester, {assigned.pk}), (reviewer, {assigned.pk}), (other, set()),
         (outsider, set()), (admin, {unassigned.pk}),
     ):
         rows = Decision.objects.with_actor(actor).waiting_on(actor)
@@ -425,11 +405,11 @@ def test_two_assignees_still_answer_one_question(people):
     assert Decision.system_queryset().get(pk=question.pk).answered_by_id == reviewer.pk
 
 
-def test_named_assignee_who_cannot_answer_rolls_back_admission(people):
+def test_assignee_authority_allows_a_requester_to_answer(people):
     requester, *_ = people
-    with pytest.raises(ValidationError, match="At least one assignee must be allowed to answer"):
-        Decision.objects.ask(request_for(people, assignees=(requester,)), actor=requester)
-    assert not Decision.system_queryset().exists()
+    question = Decision.objects.ask(request_for(people, assignees=(requester,)), actor=requester)
+    question.decide(actor=requester, chosen=["complete"])
+    assert Decision.system_queryset().get(pk=question.pk).answered_by_id == requester.pk
 
 
 def test_inactive_assignee_is_not_admitted(people):

@@ -1,13 +1,13 @@
 """Canonical concrete tags models for the bare-Django test runtime.
 
-Permission queries resolve the tag assignment backings. The shared test app
-registers one concrete model per resource type before Django's ready hooks.
+Permission queries resolve the tag assignment backings, so register the models
+during Django model population, before permission signals connect. One concrete model per
+resource type.
 """
 
 from angee.tags.models import Tag as AbstractTag
 from angee.tags.models import TagAssignment as AbstractTagAssignment
 from angee.tags.models import TagCategory as AbstractTagCategory
-from angee.tags.models import TagRole as AbstractTagRole
 from angee.tags.testing.consumer.models import TagConsumerFields
 
 
@@ -53,20 +53,3 @@ class TagAssignment(AbstractTagAssignment):
 
 
 
-class TagRole(AbstractTagRole):
-    """Concrete table-less REBAC anchor for the ``tags/role`` namespace.
-
-    The composer emits this anchor in the runtime; the bare test env must
-    register it too so the const-backed ``admin`` arm of ``tags/role`` (reached
-    on every actor-scoped ``tags/tag`` read through
-    ``manager->effective_member``) resolves to a deny instead of raising
-    ``SchemaError``. ``managed = False`` — never a table, only a type anchor.
-    """
-
-    class Meta(AbstractTagRole.Meta):
-        """Django model options for the canonical test tags role anchor."""
-
-        abstract = False
-        managed = False
-        app_label = "tags"
-        rebac_resource_type = "tags/role"

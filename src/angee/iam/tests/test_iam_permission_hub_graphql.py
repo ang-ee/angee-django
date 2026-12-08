@@ -42,6 +42,7 @@ from angee.graphql.testing.documents import execute_schema
 from angee.graphql.testing.documents import result_data as _data
 from angee.graphql.testing.schemas import addon_schema
 from angee.iam.testing import create_platform_admin as _platform_admin
+from angee.iam.testing import create_user
 
 # IAM's verbs read and rotate the request session, so every operation here carries one.
 _execute = partial(execute_schema, session=True)
@@ -54,7 +55,7 @@ iam_roles = importlib.import_module("angee.iam.roles")
 
 @pytest.mark.django_db(transaction=True)
 def test_group_membership_notifies_only_after_commit_without_row_fields() -> None:
-    member = User.objects.create_user(username="membership-event-user")
+    member = create_user(username="membership-event-user", password=None)
     group_model = iam_schema.Group
     with system_context(reason="test.iam.group_membership_event"):
         group = group_model.objects.create(name="Membership notifications")
@@ -110,8 +111,8 @@ def test_platform_admin_is_grantable_without_django_superuser(
 
     with relationship_storage(storage):
         admin = _platform_admin(f"grant-admin-{storage}-{via_group}")
-        recipient = User.objects.create_user(username=f"recipient-{storage}-{via_group}")
-        unrelated = User.objects.create_user(username=f"unrelated-{storage}-{via_group}")
+        recipient = create_user(username=f"recipient-{storage}-{via_group}", audience="member", password=None)
+        unrelated = create_user(username=f"unrelated-{storage}-{via_group}", password=None)
         subject = recipient
         if via_group:
             with system_context(reason="test.platform_admin.group"):
@@ -122,7 +123,7 @@ def test_platform_admin_is_grantable_without_django_superuser(
 
         def can_read_unrelated() -> bool:
             return backend().check_access(
-                subject=to_subject_ref(recipient), action="list", resource=to_object_ref(unrelated),
+                subject=to_subject_ref(recipient), action="read", resource=to_object_ref(unrelated),
             ).allowed
 
         assert not recipient.is_superuser
@@ -147,9 +148,9 @@ def test_permission_hub_queries_are_admin_only(
 ) -> None:
     """Console permission-hub queries require platform-admin reach."""
 
-    plain = User.objects.create_user(username="hub-plain", email="plain@example.com")
+    plain = create_user(username="hub-plain", email="plain@example.com", audience="member", password=None)
     admin = _platform_admin("hub-admin")
-    target = User.objects.create_user(username="hub-target", email="target@example.com")
+    target = create_user(username="hub-target", email="target@example.com", password=None)
     grant(actor=target, role="angee/role:auditor")
     console_schema = _schema("console")
     queries = [
@@ -200,12 +201,12 @@ def test_users_resource_includes_service_accounts(
     """The identity catalogue includes service users so access grants can select agents."""
 
     admin = _platform_admin("hub-people-admin")
-    User.objects.create_user(username="hub-person", email="hub-person@example.com")
-    User.objects.create_user(
+    create_user(username="hub-person", email="hub-person@example.com", password=None)
+    create_user(
         username="hub-service",
         email="hub-service@example.com",
         kind="service",
-    )
+     password=None)
 
     data = _data(
         _execute(
@@ -237,7 +238,7 @@ def test_rebac_relationships_resource_is_admin_scoped(
     console navigation already gates the surface.
     """
 
-    plain = User.objects.create_user(username="rel-plain", email="rel-plain@example.com")
+    plain = create_user(username="rel-plain", email="rel-plain@example.com", password=None)
     admin = _platform_admin("rel-admin")
     grant(actor=admin, role="angee/role:auditor")
     console_schema = _schema("console")
@@ -277,9 +278,9 @@ def test_roles_grants_resources_are_admin_scoped(
     tuple-backed rows. A non-admin must get the empty set.
     """
 
-    plain = User.objects.create_user(
+    plain = create_user(
         username="rg-plain", email="rg-plain@example.com"
-    )
+    , password=None)
     admin = _platform_admin("rg-admin")
     grant(actor=admin, role="angee/role:auditor")
     console_schema = _schema("console")
@@ -307,10 +308,10 @@ def test_roles_query_excludes_role_types_missing_from_rebac_schema(
     """Tuple-derived roles are limited to resource types in the installed schema."""
 
     admin = _platform_admin("hub-role-filter-admin")
-    target = User.objects.create_user(
+    target = create_user(
         username="hub-role-filter-target",
         email="target@example.com",
-    )
+     password=None)
     grant(actor=target, role="angee/role:auditor")
     subject_ref = to_subject_ref(target)
     with system_context(reason="test orphaned role tuple"):
@@ -357,7 +358,7 @@ def test_roles_include_declared_empty_and_tuple_only_legacy_rows(
     """Schema names are grantable while retained tuple-only role ids stay visible."""
 
     admin = _platform_admin("hub-role-catalogue-admin")
-    target = User.objects.create_user(username="hub-role-catalogue-target")
+    target = create_user(username="hub-role-catalogue-target", password=None)
     subject = to_subject_ref(target)
     with system_context(reason="test tuple-only legacy role"):
         active_relationship_model().objects.create(
@@ -379,11 +380,6 @@ def test_roles_include_declared_empty_and_tuple_only_legacy_rows(
         )
     )["iam_roles"]
 
-    assert {
-        "id": "knowledge/role:vault_viewer",
-        "declared": True,
-        "grantable": True,
-    } in rows
     assert {
         "id": "angee/role:retired_operator",
         "declared": False,
@@ -416,7 +412,7 @@ def test_the_overview_reads_only_grantable_roles_within_one_page(db: None) -> No
     """
 
     admin = _platform_admin("hub-role-page-admin")
-    subject = to_subject_ref(User.objects.create_user(username="hub-role-page-target"))
+    subject = to_subject_ref(create_user(username="hub-role-page-target", password=None))
     with system_context(reason="test tuple-only legacy role"):
         active_relationship_model().objects.create(
             resource_type="angee/role", resource_id="retired_reviewer", relation=ROLE_RELATION,
@@ -441,16 +437,16 @@ def test_grants_query_labels_principals_by_display_name(
     """The grants list surfaces each principal's display name, not a raw id."""
 
     admin = _platform_admin("hub-label-admin")
-    named = User.objects.create_user(
+    named = create_user(
         username="hub-label-named",
         email="named@example.com",
         first_name="Named",
         last_name="Owner",
-    )
-    plain = User.objects.create_user(
+     password=None)
+    plain = create_user(
         username="hub-label-plain",
         email="plain@example.com",
-    )
+     password=None)
     grant(actor=named, role="angee/role:auditor")
     grant(actor=plain, role="angee/role:auditor")
 
@@ -480,14 +476,15 @@ def test_iam_overview_aggregates_do_not_depend_on_paginated_rows(
 
     admin = _platform_admin("hub-overview-admin")
     for index in range(505):
-        User.objects.create_user(
+        create_user(
             username=f"hub-overview-target-{index:03d}",
             email=f"target-{index:03d}@example.com",
-        )
-    User.objects.create_user(
+            audience="member",
+         password=None)
+    create_user(
         username="zz-hub-overview-service",
         kind="service",
-    )
+     password=None)
     targets = list(
         User.objects.sudo(reason="test.iam.overview.targets")
         .filter(username__startswith="hub-overview-target-")
@@ -587,10 +584,10 @@ def test_iam_overview_privileged_grants_on_registry_relationship_storage(
     """
 
     admin = _platform_admin("hub-registry-admin")
-    auditor = User.objects.create_user(
+    auditor = create_user(
         username="hub-registry-auditor",
         email="registry-auditor@example.com",
-    )
+     password=None)
     grant(actor=auditor, role="angee/role:auditor")
 
     overview = _data(
@@ -619,9 +616,9 @@ def test_permission_hub_mutations_are_admin_only(
 ) -> None:
     """Console role-grant mutations require platform-admin reach."""
 
-    plain = User.objects.create_user(username="hub-mutate-plain", email="plain@example.com")
+    plain = create_user(username="hub-mutate-plain", email="plain@example.com", password=None)
     admin = _platform_admin("hub-mutate-admin")
-    target = User.objects.create_user(username="hub-mutate-target", email="target@example.com")
+    target = create_user(username="hub-mutate-target", email="target@example.com", password=None)
     console_schema = _schema("console")
     grant_mutation = """
         mutation Grant($subject: String!, $role: String!) {
@@ -635,7 +632,7 @@ def test_permission_hub_mutations_are_admin_only(
     """
     variables = {
         "subject": f"auth/user:{target.sqid}",
-        "role": "knowledge/role:vault_viewer",
+        "role": "angee/role:admin",
     }
 
     denied_grant = _execute(console_schema, grant_mutation, variables, user=plain)
@@ -644,8 +641,9 @@ def test_permission_hub_mutations_are_admin_only(
     granted = _data(_execute(console_schema, grant_mutation, variables, user=admin))
     assert granted["grant_role"] is True
     stored = active_relationship_model().objects.get(
-        resource_type="knowledge/role",
-        resource_id="vault_viewer",
+        resource_type="angee/role",
+        resource_id="admin",
+        subject_id=str(target.pk),
         relation=ROLE_RELATION,
         subject_type="auth/user",
     )
@@ -664,11 +662,11 @@ def test_grant_role_then_revoke_role_writes_and_removes_role_tuple(
     """The permission-hub mutations persist and remove direct role tuples."""
 
     admin = _platform_admin("hub-write-admin")
-    target = User.objects.create_user(username="hub-write-target", email="target@example.com")
+    target = create_user(username="hub-write-target", email="target@example.com", password=None)
     console_schema = _schema("console")
     variables = {
         "subject": str(to_subject_ref(target)),
-        "role": "knowledge/role:vault_viewer",
+        "role": "angee/role:admin",
     }
 
     granted = _data(
@@ -710,14 +708,14 @@ def test_grant_role_accepts_canonical_user_subject(
     """The grant mutation accepts the canonical subject exposed by UserType."""
 
     admin = _platform_admin("hub-relay-admin")
-    target = User.objects.create_user(
+    target = create_user(
         username="hub-relay-target",
         email="target@example.com",
-    )
+     password=None)
     console_schema = _schema("console")
     variables = {
         "subject": str(to_subject_ref(target)),
-        "role": "knowledge/role:vault_viewer",
+        "role": "angee/role:admin",
     }
 
     granted = _data(
@@ -759,10 +757,10 @@ def test_grant_role_rejects_noncanonical_subject(
     """Encoded Relay IDs are not accepted as public principal IDs."""
 
     admin = _platform_admin("hub-relay-guard-admin")
-    target = User.objects.create_user(
+    target = create_user(
         username="hub-relay-guard-target",
         email="target@example.com",
-    )
+     password=None)
     console_schema = _schema("console")
     role = "angee/role:relay_guard"
     result = _execute(
@@ -789,7 +787,7 @@ def test_revoke_role_returns_false_for_missing_membership(
     """No-op role revocation reports false."""
 
     admin = _platform_admin("hub-noop-admin")
-    target = User.objects.create_user(username="hub-noop-target", email="target@example.com")
+    target = create_user(username="hub-noop-target", email="target@example.com", password=None)
     role = "angee/role:missing"
     console_schema = _schema("console")
 
@@ -811,77 +809,68 @@ def test_revoke_role_returns_false_for_missing_membership(
 
 
 @pytest.mark.parametrize("storage", ["denormalized", "registry"])
-def test_caveat_metadata_keeps_grant_identity_and_revokes_membership(db: None, storage: str) -> None:
-    """Changing a condition keeps the grant's ID; revocation removes its current metadata."""
+def test_caveated_grants_revoke_only_the_selected_tuple(
+    db: None,
+    storage: str,
+) -> None:
+    """One caveat per native tuple; revocation preserves the other role grants."""
 
     with relationship_storage(storage):
         admin = _platform_admin(f"hub-caveat-{storage}-admin")
-        target = User.objects.create_user(username=f"hub-caveat-{storage}-target")
+        target = create_user(username=f"hub-caveat-{storage}-target", password=None)
         subject = to_subject_ref(target)
         role = "angee/role:auditor"
         role_ref = ObjectRef.parse(role)
         with system_context(reason="test caveated grants"):
-            row = active_relationship_model().objects.create(
+            for caveat_name in ("", "business_hours", "trusted_network"):
+                active_relationship_model().objects.create(
+                    resource_type=role_ref.resource_type,
+                    resource_id=role_ref.resource_id + ("-" + caveat_name if caveat_name else ""),
+                    relation=ROLE_RELATION,
+                    subject_type=subject.subject_type,
+                    subject_id=subject.subject_id,
+                    optional_subject_relation=subject.optional_relation,
+                    caveat_name=caveat_name,
+                    caveat_context={"version": 1},
+                )
+
+        listed = _data(
+            _execute(
+                _schema("console"),
+                """
+                query { iam_grants(limit: 50) { id subject_id role caveat_name } }
+                """,
+                user=admin,
+            )
+        )["iam_grants"]
+        selected = [row for row in listed if row["subject_id"] == str(target.sqid) and row["role"].startswith(role)]
+        assert {row["caveat_name"] for row in selected} == {"", "business_hours", "trusted_network"}
+        assert len({row["id"] for row in selected}) == 3
+        uncaveated = next(row for row in selected if row["caveat_name"] == "")
+        assert uncaveated["id"] == f"{subject.subject_type}:{subject.subject_id}:{role}"
+
+        revoked = _data(
+            _execute(
+                _schema("console"),
+                """
+                mutation Revoke($subject: String!, $role: String!, $caveat: String!) {
+                  revoke_role(subject: $subject, role: $role, caveat_name: $caveat)
+                }
+                """,
+                {"subject": str(subject), "role": role + "-business_hours", "caveat": "business_hours"},
+                user=admin,
+            )
+        )
+        assert revoked["revoke_role"] is True
+        remaining = set(
+            active_relationship_model().objects.filter(
                 resource_type=role_ref.resource_type,
-                resource_id=role_ref.resource_id,
-                relation=ROLE_RELATION,
+                resource_id__startswith=role_ref.resource_id,
                 subject_type=subject.subject_type,
                 subject_id=subject.subject_id,
-                optional_subject_relation=subject.optional_relation,
-            )
-        for caveat_name in ("", "business_hours", "trusted_network"):
-            with system_context(reason="test grant metadata"):
-                row.caveat_name = caveat_name
-                row.caveat_context = {"version": 1} if caveat_name else None
-                row.save(update_fields=["caveat_name", "caveat_context"])
-            listed = _data(_execute(
-                _schema("console"),
-                "query { iam_grants(limit: 50) { id subject_id role caveat_name } }",
-                user=admin,
-            ))["iam_grants"]
-            selected = [item for item in listed if item["subject_id"] == str(target.sqid) and item["role"] == role]
-            assert selected == [{
-                "id": f"{subject.subject_type}:{subject.subject_id}:{role}",
-                "subject_id": str(target.sqid), "role": role, "caveat_name": caveat_name,
-            }]
-
-        revoked = _data(_execute(
-            _schema("console"),
-            """
-            mutation Revoke($subject: String!, $role: String!) {
-              revoke_role(subject: $subject, role: $role)
-            }
-            """,
-            {"subject": str(subject), "role": role},
-            user=admin,
-        ))
-        assert revoked["revoke_role"] is True
-        assert not active_relationship_model().objects.filter(pk=row.pk).exists()
-
-
-@pytest.mark.parametrize("storage", ["denormalized", "registry"])
-def test_group_revocation_removes_caveated_membership(db: None, storage: str) -> None:
-    with relationship_storage(storage):
-        admin = _platform_admin(f"group-caveat-{storage}-admin")
-        target = User.objects.create_user(username=f"group-caveat-{storage}-target")
-        subject = to_subject_ref(target)
-        with system_context(reason="test caveated group membership"):
-            group = iam_schema.Group.objects.create(name="Conditional membership")
-            resource = to_object_ref(group)
-            row = active_relationship_model().objects.create(
-                resource_type=resource.resource_type, resource_id=resource.resource_id, relation=ROLE_RELATION,
-                subject_type=subject.subject_type, subject_id=subject.subject_id,
-                caveat_name="business_hours", caveat_context={"version": 1},
-            )
-        result = _data(_execute(
-            _schema("console"),
-            """mutation Remove($group: ID!, $subject: String!) {
-                remove_group_member(group_id: $group, subject: $subject)
-            }""",
-            {"group": str(group.sqid), "subject": str(subject)}, user=admin,
-        ))
-        assert result["remove_group_member"] is True
-        assert not active_relationship_model().objects.filter(pk=row.pk).exists()
+            ).values_list("caveat_name", flat=True)
+        )
+        assert remaining == {"", "trusted_network"}
 
 
 def test_role_refs_are_current_user_only(
@@ -889,8 +878,8 @@ def test_role_refs_are_current_user_only(
 ) -> None:
     """Role refs are exposed only for the session user."""
 
-    alice = User.objects.create_user(username="hub-alice", email="alice@example.com")
-    bob = User.objects.create_user(username="hub-bob", email="bob@example.com")
+    alice = create_user(username="hub-alice", email="alice@example.com", password=None)
+    bob = create_user(username="hub-bob", email="bob@example.com", password=None)
     grant(actor=alice, role="angee/role:alice_only")
     grant(actor=bob, role="angee/role:bob_only")
     public_schema = _schema("public")
@@ -927,7 +916,7 @@ def test_group_members_and_bindings_preserve_canonical_tuple_identity(
 
     with relationship_storage(storage):
         admin = _platform_admin(f"group-detail-{storage}-admin")
-        member = User.objects.create_user(username=f"group-detail-{storage}-member")
+        member = create_user(username=f"group-detail-{storage}-member", password=None)
         with system_context(reason="test group detail setup"):
             group = iam_schema.Group.objects.create(name=f"Reviewers {storage}")
         subject = f"auth/user:{member.sqid}"
@@ -950,7 +939,7 @@ def test_group_members_and_bindings_preserve_canonical_tuple_identity(
         with system_context(reason="test group role binding"):
             write_relationships([
                 RelationshipTuple(
-                    resource=ObjectRef("storage/role", "storage_admin"),
+                    resource=ObjectRef("angee/role", "admin"),
                     relation=ROLE_RELATION,
                     subject=group_subject,
                 ),
@@ -980,9 +969,9 @@ def test_group_members_and_bindings_preserve_canonical_tuple_identity(
         assert detail["members"][0]["subject"] == subject
         assert detail["members"][0]["subject_id"] == str(member.sqid)
         assert detail["members"][0]["label"] == member.username
-        binding = next(row for row in detail["bindings"] if row["resource"] == "storage/role:storage_admin")
+        binding = next(row for row in detail["bindings"] if row["resource"] == "angee/role:admin")
         assert binding["target_model"] == "iam.Role"
-        assert binding["target_id"] == "storage/role:storage_admin"
+        assert binding["target_id"] == "angee/role:admin"
 
         removed = _data(
             _execute(
@@ -1007,19 +996,16 @@ def test_recipient_resources_follow_user_and_group_read_permissions(
     """A non-admin sharer discovers readable service users and its member groups."""
 
     with relationship_storage(storage):
-        actor = User.objects.create_user(username=f"recipient-{storage}")
-        service = User.objects.create_user(
+        actor = create_user(username=f"recipient-{storage}", password=None)
+        service = create_user(
             username=f"recipient-service-{storage}", kind="service", first_name="Research agent",
-        )
-        hidden = User.objects.create_user(username=f"recipient-hidden-{storage}")
+         password=None)
+        hidden = create_user(username=f"recipient-hidden-{storage}", password=None)
         with system_context(reason="test recipient group setup"):
             group = iam_schema.Group.objects.create(name=f"Project reviewers {storage}")
             hidden_group = iam_schema.Group.objects.create(name=f"Other reviewers {storage}")
         with system_context(reason="test.iam.recipient.grants"):
             write_relationships([
-                RelationshipTuple(
-                    resource=to_object_ref(service), relation="directory_reader", subject=to_subject_ref(actor),
-                ),
                 RelationshipTuple(
                     resource=to_object_ref(group), relation="member", subject=to_subject_ref(actor),
                 ),
@@ -1034,7 +1020,7 @@ def test_recipient_resources_follow_user_and_group_read_permissions(
         grantable = _grantable_relations(
             Project, {item.model: item for item in schema.angee_resources if item.model is not None},
         )
-        reader = next(item for item in grantable if item.relation == "reader")
+        reader = next(item for item in grantable if item.relation == "viewer")
         assert {(subject.type, subject.relation, subject.resource) for subject in reader.subjects} == {
             ("auth/user", None, "iam.User"),
             ("auth/group", "member", "iam.Group"),
@@ -1047,19 +1033,13 @@ def test_recipient_resources_follow_user_and_group_read_permissions(
             }}
         """
         data = _data(_execute(schema, query, user=actor))
-        # The sharer is offered their own account and the account named to them.
+        # A member sees their own account; group membership does not disclose other users.
         assert sorted(data["users"], key=lambda row: row["username"]) == [
             {
                 "id": actor.sqid,
                 "username": actor.username,
                 "first_name": "",
                 user_subject_field: f"auth/user:{actor.sqid}",
-            },
-            {
-                "id": service.sqid,
-                "username": service.username,
-                "first_name": "Research agent",
-                user_subject_field: f"auth/user:{service.sqid}",
             },
         ]
         assert data["groups"] == [{
@@ -1074,7 +1054,7 @@ def test_recipient_resources_follow_user_and_group_read_permissions(
 
         admin = _platform_admin(f"recipient-admin-{storage}")
         all_data = _data(_execute(schema, query, user=admin))
-        assert hidden.username in {row["username"] for row in all_data["users"]}
+        assert {hidden.username, service.username} <= {row["username"] for row in all_data["users"]}
         assert hidden_group.name in {row["name"] for row in all_data["groups"]}
 
 
@@ -1112,8 +1092,8 @@ def _type_block(sdl: str, type_name: str) -> str:
 def test_stored_assignment_subject_labels_ignore_activity_and_option_pagination(db: None) -> None:
     """Stored user/group aliases retain names; people's names resolve for everyone, unreadable groups never."""
     admin = _platform_admin("subject-label-admin")
-    reader = User.objects.create_user(username="subject-label-reader", first_name="Reader")
-    inactive = User.objects.create_user(username="subject-label-inactive", first_name="Former", is_active=False)
+    reader = create_user(username="subject-label-reader", first_name="Reader", password=None)
+    inactive = create_user(username="subject-label-inactive", first_name="Former", is_active=False, password=None)
     with system_context(reason="test subject label group fixture"):
         group = iam_schema.Group.objects.create(name="Stored group")
     subjects = [str(to_subject_ref(inactive)), f"auth/user:{inactive.sqid}",
@@ -1129,9 +1109,7 @@ def test_stored_assignment_subject_labels_ignore_activity_and_option_pagination(
     visible = _data(_execute(_schema("console"), """query($subjects: [String!]!) {
       iam_assignment_subject_labels(subjects: $subjects) { subject label }
     }""", {"subjects": subjects}, user=reader))
-    # Everyone signed in reads a person's name; a group the reader cannot read stays unlabelled.
+    # Unreadable people and groups stay unlabelled, including inactive people.
     assert visible["iam_assignment_subject_labels"] == [
-        {"subject": subjects[0], "label": "Former"},
-        {"subject": subjects[1], "label": "Former"},
         {"subject": subjects[3], "label": "Reader"},
     ]

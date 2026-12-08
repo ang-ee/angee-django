@@ -27,6 +27,7 @@ class IAMConfig(AppConfig):
         every provisioning write does.
         """
 
+        context.call('check', deploy=True, tags=[checks.Tags.database], databases=[context.database])
         if any(bootstrap_admin_settings().values()):
             context.call('bootstrap_admin')
 
@@ -38,6 +39,7 @@ class IAMConfig(AppConfig):
         from angee.iam.checks import (
             check_account_actions,
             check_account_disclosures,
+            check_audience_classification,
             check_authentication_backends,
             check_set_password_permissions,
             check_view_as_admin_only,
@@ -49,3 +51,4 @@ class IAMConfig(AppConfig):
         checks.register(check_account_disclosures, checks.Tags.security)
         checks.register(check_account_actions, checks.Tags.security)
         checks.register(check_authentication_backends, checks.Tags.security)
+        checks.register(check_audience_classification, checks.Tags.database, deploy=True)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Collection, Mapping, Sequence
+from inspect import getattr_static
 
 from django.apps import AppConfig, apps
 from django.conf import settings
@@ -10,13 +11,343 @@ from django.core import checks
 from django.db import connections, models
 from django.db.models.functions import Cast
 from rebac.resources import model_resource_type
-from rebac.schema import FieldBinding, PermExpr, Schema
+from rebac.schema import (
+    Definition,
+    FieldBinding,
+    PermArrow,
+    PermBinOp,
+    PermExpr,
+    Permission,
+    PermNil,
+    PermRef,
+    Relation,
+    Schema,
+)
+from rebac.schema.introspection import permission_sources
 from rebac.schema.parser import parse_zed
+from rebac.schema.rendering import render_zed
+from rebac.schema.walker import find_permission
 
 from angee.base.fields.implementation import ImplClassField
 from angee.base.models.ownership import OwnerMixin
+from angee.base.models.parent_access import ParentAccessMixin
 from angee.base.origins import public_origin
-from angee.base.permissions import declared_rebac_definition, declared_rebac_schema, declared_schema_path
+from angee.base.permissions import (
+    declared_rebac_definition,
+    declared_rebac_schema,
+    declared_schema_path,
+    effective_rebac_definition,
+)
+
+CLOSED_PERMISSIONS = frozenset({"read", "comment", "write", "manage", "create", "delete", "share"})
+
+
+def closed_permission_name(name: str) -> bool:
+    """Closed verbs allow their qualified subpermissions and field gates."""
+
+    verb, separator, qualifier = name.partition("__")
+    return verb in CLOSED_PERMISSIONS and (not separator or bool(qualifier))
+
+
+def check_parent_permissions(
+    app_configs: Sequence[AppConfig] | None = None,
+    **kwargs: object,
+) -> list[checks.CheckMessage]:
+    """Wide polymorphic permissions require the shared parent-read owner."""
+
+    del kwargs
+    models_by_type = {
+        model_resource_type(model): model for model in apps.get_models() if model_resource_type(model)
+    }
+    errors: list[checks.CheckMessage] = []
+    for config in app_configs or apps.get_app_configs():
+        schema = declared_rebac_schema(config)
+        if schema is None:
+            continue
+        for definition in schema.definitions:
+            model = models_by_type.get(definition.resource_type)
+            registered = model is not None and issubclass(model, ParentAccessMixin)
+            for permission in definition.permissions:
+                arms = permission_sources(schema, definition.resource_type, permission.name).arrows
+                width = sum(via.startswith("parent__") for via, _target in arms)
+                if width > 6 and not registered:
+                    errors.append(
+                        checks.Error(
+                            f"{definition.resource_type}#{permission.name} expands to {width} parent arms.",
+                            hint="Compose ParentAccessMixin and route production reads through its parent owner.",
+                            obj=model or config,
+                            id="angee.E054",
+                        )
+                    )
+                if registered and not closed_permission_name(permission.name):
+                    errors.append(checks.Error(
+                        f"{definition.resource_type}#{permission.name} is not a closed permission name.",
+                        hint="Use a closed verb or <closed verb>__<qualifier>.",
+                        obj=model, id="angee.E055",
+                    ))
+    return errors
+
+
+def _expanded_permission(definition: Definition, expression: PermExpr, seen: frozenset[str] = frozenset()) -> PermExpr:
+    """Preserve operators that native permission_sources intentionally flattens.
+
+    Dependency reachability alone cannot prove union-arm equivalence: a relation
+    inside an intersection or on an exclusion's right side is not a granting arm.
+    """
+
+    if isinstance(expression, PermRef) and (permission := find_permission(definition, expression.name)) is not None:
+        if expression.name in seen:
+            raise ValueError(f"recursive permission {definition.resource_type}#{expression.name}")
+        return _expanded_permission(definition, permission.expression, seen | {expression.name})
+    if isinstance(expression, PermBinOp):
+        return PermBinOp(
+            expression.op,
+            _expanded_permission(definition, expression.left, seen),
+            _expanded_permission(definition, expression.right, seen),
+        )
+    return expression
+
+
+def _union_leaves(expression: PermExpr) -> frozenset[PermExpr]:
+    """Expand unions through exclusions without dropping their denying operand."""
+
+    if isinstance(expression, PermNil):
+        return frozenset()
+    if isinstance(expression, PermBinOp) and expression.op == "+":
+        return _union_leaves(expression.left) | _union_leaves(expression.right)
+    if isinstance(expression, PermBinOp) and expression.op == "-":
+        # (A + B) - C = (A - C) + (B - C); (A - C) - C = A - C.
+        return frozenset(
+            arm
+            if isinstance(arm, PermBinOp) and arm.op == "-" and arm.right == expression.right
+            else PermBinOp("-", arm, expression.right)
+            for arm in _union_leaves(expression.left)
+        )
+    return frozenset({expression})
+
+
+def _parent_covers_arrow(
+    parent_relations: Mapping[str, Relation],
+    schema: Schema,
+    expression: PermExpr,
+    permission: str | None,
+    *,
+    seen: frozenset[tuple[str, str, str]] = frozenset(),
+) -> bool:
+    """Prove the arrow implies the mapped parent permission, never the reverse."""
+
+    if not isinstance(expression, PermArrow) or permission is None:
+        return False
+    relation = parent_relations.get(expression.via)
+    if relation is None:
+        return False
+    if expression.target == permission:
+        return True
+    for subject in relation.allowed_subjects:
+        target = schema.get_definition(subject.type)
+        implication = (subject.type, expression.target, permission)
+        if target is None or implication in seen:
+            return False
+        target_relations = {relation.name: relation for relation in target.relations}
+        admitting = _union_leaves(_expanded_permission(target, PermRef(permission)))
+        if not all(
+            _parent_arm_covered(target_relations, schema, arm, admitting, seen=seen | {implication})
+            for arm in _union_leaves(_expanded_permission(target, PermRef(expression.target)))
+        ):
+            return False
+    return bool(relation.allowed_subjects)
+
+
+def _parent_arm_covered(
+    parent_relations: Mapping[str, Relation],
+    schema: Schema,
+    expression: PermExpr,
+    arms: Collection[PermExpr],
+    *,
+    seen: frozenset[tuple[str, str, str]] = frozenset(),
+) -> bool:
+    """Prove this union arm implies one of the other admission's arms."""
+
+    if expression in arms or isinstance(expression, PermNil):
+        return True
+    if isinstance(expression, PermArrow):
+        return any(
+            isinstance(arm, PermArrow)
+            and arm.via == expression.via
+            and _parent_covers_arrow(parent_relations, schema, expression, arm.target, seen=seen)
+            for arm in arms
+        )
+    if isinstance(expression, PermBinOp) and expression.op == "&":
+        return PermBinOp("&", expression.right, expression.left) in arms or any(
+            _parent_arm_covered(parent_relations, schema, operand, arms, seen=seen)
+            for operand in (expression.left, expression.right)
+        )
+    return False
+
+
+def check_parent_permission_drift(
+    app_configs: Sequence[AppConfig] | None = None,
+    **kwargs: object,
+) -> list[checks.CheckMessage]:
+    """E056: the composed policy must agree with parent + direct + conditional admission.
+
+    Every mapped verb must be declared. Expand local aliases and unions, ignoring
+    nil. Every policy arm must be covered by the runtime decomposition and every
+    direct, parent and conditional arm must be covered by the policy.
+    Parent arrows use target-permission inclusion;
+    intersections may be bounded by an admitting operand or match a conditional.
+    Compounds in the direct twin are evaluated natively. Filtered parent bindings
+    and unproved shapes fail closed.
+    Read every installed app's composed declaration, even for a selected model app.
+    No policy backend or database is consulted and no active schema is replaced.
+
+    Bounded-only models cannot map direct or conditional arms. Their parent-only
+    mappings are exempt from static coverage only with unchanged runtime guards:
+    uses_parent_permission and bounded_parent_permission_matches retain native
+    admission when the effective policy changes or parent equivalence is unproved.
+    """
+
+    del kwargs
+    schemas = [schema for config in apps.get_app_configs() if (schema := declared_rebac_schema(config)) is not None]
+    schema = Schema(definitions=[definition for schema in schemas for definition in schema.definitions])
+    selected = (
+        apps.get_models() if app_configs is None else [model for config in app_configs for model in config.get_models()]
+    )
+    errors: list[checks.CheckMessage] = []
+    for model in sorted(selected, key=lambda candidate: candidate._meta.label):
+        if model._meta.abstract or not issubclass(model, ParentAccessMixin):
+            continue
+        guarded_bounded = model.parent_bounded_only and all(
+            getattr_static(model, name) is getattr_static(ParentAccessMixin, name)
+            for name in ("uses_parent_permission", "bounded_parent_permission_matches")
+        )
+        definition = effective_rebac_definition(model, schema=schema)
+        parent_relations = {
+            relation.name: relation
+            for relation in (definition.relations if definition is not None else ())
+            if isinstance(relation.backing, FieldBinding) and relation.backing.path == model.parent_field
+        }
+        verbs = set(model.parent_permissions) | set(model.direct_permissions) | set(model.conditional_permissions)
+        for verb in sorted(verbs):
+            if definition is None or find_permission(definition, verb) is None:
+                errors.append(
+                    checks.Error(
+                        f"{model_resource_type(model)}#{verb}: "
+                        "mapped parent verb is not declared in the composed policy.",
+                        hint="Remove the mapping or declare the permission to match the intended policy.",
+                        obj=model,
+                        id="angee.E056",
+                    )
+                )
+                continue
+            if model.parent_bounded_only and (
+                verb in model.direct_permissions or verb in model.conditional_permissions
+            ):
+                errors.append(
+                    checks.Error(
+                        f"{definition.resource_type}#{verb}: bounded-only models cannot use direct_permissions "
+                        "or conditional_permissions mappings.",
+                        hint="Remove these mappings; the bounded runtime guard proves only the parent permission.",
+                        obj=model,
+                        id="angee.E056",
+                    )
+                )
+                continue
+            if guarded_bounded:
+                continue
+            direct_name = model.direct_permissions.get(verb)
+            try:
+                parent_permission = model.parent_permissions.get(verb)
+                conditional = model.conditional_permissions.get(verb)
+                if parent_permission or conditional:
+                    for relation in parent_relations.values():
+                        if isinstance(relation.backing, FieldBinding) and relation.backing.filters:
+                            raise ValueError(f"filtered parent relation {relation.name} is checked without its filters")
+                full = _union_leaves(_expanded_permission(definition, PermRef(verb)))
+                direct = (
+                    _union_leaves(_expanded_permission(definition, PermRef(direct_name)))
+                    if direct_name
+                    else frozenset()
+                )
+                parent = (
+                    frozenset(PermArrow(via, parent_permission) for via in parent_relations)
+                    if parent_permission
+                    else (frozenset())
+                )
+                conditional_arms = (
+                    frozenset(
+                        PermBinOp(
+                            "&",
+                            _expanded_permission(definition, PermRef(conditional[1])),
+                            PermArrow(via, conditional[0]),
+                        )
+                        for via in parent_relations
+                    )
+                    if conditional
+                    else frozenset()
+                )
+                decomposition = direct | parent | conditional_arms
+                missing = {arm for arm in full if not _parent_arm_covered(parent_relations, schema, arm, decomposition)}
+                extra = {arm for arm in decomposition if not _parent_arm_covered(parent_relations, schema, arm, full)}
+            except ValueError as error:
+                errors.append(
+                    checks.Error(
+                        f"{definition.resource_type}#{verb}: cannot prove parent decomposition: {error}.",
+                        obj=model,
+                        id="angee.E056",
+                    )
+                )
+                continue
+            for arms, problem, hint in (
+                (
+                    {arm for arm in missing if not isinstance(arm, PermBinOp)},
+                    "is narrower than the policy; missing arms",
+                    f"extend `{direct_name or verb + '__direct'}` with the same arm and map it in direct_permissions.",
+                ),
+                (
+                    extra & direct,
+                    "could not prove direct admission is within the policy; extra direct arms",
+                    "Remove the extra direct arm or extend the full permission with the same arm.",
+                ),
+                (
+                    extra & parent,
+                    "could not prove parent admission is within the policy; extra parent arms",
+                    "Align parent_permissions with a granting arm for every parent relation.",
+                ),
+                (
+                    extra & conditional_arms,
+                    "could not prove conditional admission is within the policy; extra conditional arms",
+                    "Align conditional_permissions with a granting arm for every parent relation.",
+                ),
+                (
+                    {arm for arm in missing if isinstance(arm, PermBinOp)},
+                    "cannot cover these intersection/exclusion expressions",
+                    "Use a parent-bounded intersection, conditional_permissions, "
+                    "or the same compound in the direct permission.",
+                ),
+            ):
+                if arms:
+                    # Native Zed rendering keeps diagnostics unambiguous without a second expression printer.
+                    rendered = render_zed(
+                        Schema(
+                            definitions=[
+                                Definition(
+                                    definition.resource_type,
+                                    (),
+                                    tuple(Permission(verb, arm) for arm in sorted(arms, key=repr)),
+                                )
+                            ]
+                        )
+                    )
+                    errors.append(
+                        checks.Error(
+                            f"{definition.resource_type}#{verb}: parent decomposition {problem}:\n{rendered.strip()}",
+                            hint=hint,
+                            obj=model,
+                            id="angee.E056",
+                        )
+                    )
+    return errors
 
 
 def check_database_routers(
@@ -242,7 +573,11 @@ def check_ownership(
     app_configs: Sequence[AppConfig] | None = None,
     **kwargs: object,
 ) -> list[checks.CheckMessage]:
-    """Reject models using the reserved owner relation without its model capability."""
+    """Require OwnerMixin for a policy backed by the transferable owner column.
+
+    A policy may also call a live account fact or a domain user relation its
+    owner. Native REBAC checks validate those attribute and field backings.
+    """
 
     del kwargs
     models = (
@@ -256,8 +591,10 @@ def check_ownership(
             if definition is not None
             else None
         )
-        if owner_relation is not None and (
-            not issubclass(model, OwnerMixin) or owner_relation.backing != FieldBinding(path="owner")
+        if (
+            owner_relation is not None
+            and owner_relation.backing == FieldBinding(path="owner")
+            and not issubclass(model, OwnerMixin)
         ):
             errors.append(
                 checks.Error(

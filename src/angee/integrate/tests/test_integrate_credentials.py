@@ -25,7 +25,7 @@ Credential = apps.get_model("integrate", "Credential")
 
 
 def _expired_credential(slug: str, material: dict[str, Any]) -> Any:
-    with system_context(reason="test credential refresh setup"):
+    with system_context(reason="fixtures.load"):
         credential = make_integration(slug, kind="oauth", material=material).credential
         credential.expires_at = timezone.now() - timedelta(minutes=1)
         credential.save(update_fields=["expires_at"])
@@ -52,7 +52,7 @@ def test_refresh_does_not_overwrite_a_reconnected_grant(monkeypatch: pytest.Monk
         return {"access_token": "stale-result", "refresh_token": "stale-rotation"}
 
     monkeypatch.setattr(OAuthClientProtocol, "refresh_token", exchange)
-    with system_context(reason="test refresh fence"):
+    with system_context(reason="fixtures.load"):
         if refused:
             with pytest.raises(IntegrationError):
                 credential.refresh_now()
@@ -67,7 +67,7 @@ def test_refresh_rechecks_freshness_after_another_consumer_won(monkeypatch: pyte
     """A stale caller adopts the persisted token instead of replaying the rotated grant."""
 
     credential = _expired_credential("refresh-reread", {"access_token": "old", "refresh_token": "old-refresh"})
-    with system_context(reason="test refresh freshness reread"):
+    with system_context(reason="fixtures.load"):
         stale = Credential.objects.get(pk=credential.pk)
         Credential.objects.upsert_for_user(
             credential.user,
@@ -81,7 +81,7 @@ def test_refresh_rechecks_freshness_after_another_consumer_won(monkeypatch: pyte
         raise AssertionError("A stale caller must not replay the rotated grant.")
 
     monkeypatch.setattr(OAuthClientProtocol, "refresh_token", no_exchange)
-    with system_context(reason="test refresh freshness adopt"):
+    with system_context(reason="fixtures.load"):
         stale.ensure_fresh()
     assert stale.reveal()["access_token"] == "winner"
 
@@ -90,7 +90,7 @@ def test_refresh_waits_for_the_holder_and_adopts_its_token(monkeypatch: pytest.M
     """A second consumer blocks on the refresh lock, then adopts what the holder persisted."""
 
     credential = _expired_credential("refresh-waits", {"access_token": "old", "refresh_token": "one-time"})
-    with system_context(reason="test refresh contention setup"):
+    with system_context(reason="fixtures.load"):
         stale = Credential.objects.get(pk=credential.pk)
     key = record_lock_key(credential._meta.label_lower, credential.pk, "refresh")
     events: list[str] = []
@@ -112,7 +112,7 @@ def test_refresh_waits_for_the_holder_and_adopts_its_token(monkeypatch: pytest.M
     holder.start()
     try:
         assert holding.wait(timeout=10)
-        with system_context(reason="test refresh contention winner"):
+        with system_context(reason="fixtures.load"):
             Credential.objects.upsert_for_user(
                 credential.user,
                 credential.oauth_client,
@@ -121,7 +121,7 @@ def test_refresh_waits_for_the_holder_and_adopts_its_token(monkeypatch: pytest.M
                 reconnect=False,
             )
         threading.Timer(0.2, persisted.set).start()
-        with system_context(reason="test refresh contention waiter"):
+        with system_context(reason="fixtures.load"):
             stale.ensure_fresh()
         events.append("adopted")
     finally:
@@ -143,7 +143,7 @@ def test_refresh_retains_a_rotated_token_when_only_the_label_changed(monkeypatch
         return {"access_token": "fresh", "refresh_token": "rotated"}
 
     monkeypatch.setattr(OAuthClientProtocol, "refresh_token", exchange)
-    with system_context(reason="test rotated token survives an unrelated edit"):
+    with system_context(reason="fixtures.load"):
         credential.refresh_now()
     assert credential.reveal() == {"access_token": "fresh", "refresh_token": "rotated"}
     assert credential.name == "Renamed during provider exchange"
@@ -156,7 +156,7 @@ def test_a_refresh_that_does_not_rotate_keeps_the_stored_refresh_token(monkeypat
     monkeypatch.setattr(
         OAuthClientProtocol, "refresh_token", lambda protocol, *, refresh_token: {"access_token": "new"},
     )
-    with system_context(reason="test refresh keeps the refresh token"):
+    with system_context(reason="fixtures.load"):
         credential.refresh_now()
     assert credential.reveal() == {"access_token": "new", "refresh_token": "long-lived"}
 
@@ -182,7 +182,7 @@ def test_refresh_refuses_to_run_inside_a_transaction(monkeypatch: pytest.MonkeyP
         raise AssertionError("A refresh inside a transaction must not reach the provider.")
 
     monkeypatch.setattr(OAuthClientProtocol, "refresh_token", no_exchange)
-    with system_context(reason="test refresh inside atomic"), transaction.atomic():
+    with system_context(reason="fixtures.load"), transaction.atomic():
         with pytest.raises(RuntimeError, match="requires autocommit"):
             credential.refresh_now()
 
@@ -207,7 +207,7 @@ def _static_token(owner: Any, path: str, token: str) -> Any:
 )
 def test_a_static_token_is_stored_without_surrounding_whitespace(path: str, typed: str, stored: str) -> None:
     owner = create_user(f"static-token-{path}-{len(typed)}")
-    with system_context(reason="test a pasted static token"):
+    with system_context(reason="fixtures.load"):
         credential = _static_token(owner, path, typed)
         credential.refresh_from_db()
     assert credential.reveal() == {"api_key": stored}
@@ -225,7 +225,7 @@ def test_a_secret_that_is_never_a_header_is_kept_as_entered(path: str, secret: s
     against the handler; the ICS test module is outside this lane.
     """
     owner = create_user(f"kept-secret-{path}-{len(secret)}")
-    with system_context(reason="test a secret kept as a static token"):
+    with system_context(reason="fixtures.load"):
         credential = _static_token(owner, path, f"  {secret}\n")
         credential.refresh_from_db()
     assert credential.reveal() == {"api_key": secret}
@@ -237,7 +237,7 @@ def test_a_secret_that_is_never_a_header_is_kept_as_entered(path: str, secret: s
     "secret", ["https://feeds.example.test/my team.ics", "https://feeds.example.test/kalender/\u00f6ffentlich.ics"],
 )
 def test_a_connection_whose_static_token_is_never_a_header_tests_usable(secret: str) -> None:
-    with system_context(reason="test a feed address kept as a static token"):
+    with system_context(reason="fixtures.load"):
         integration = make_integration(f"feed-address-{len(secret)}")
         integration.credential.replace_material({"api_key": secret})
         integration.refresh_from_db()
@@ -247,7 +247,7 @@ def test_a_connection_whose_static_token_is_never_a_header_tests_usable(secret: 
 @pytest.mark.parametrize("token", ["tok en", "tok\u200ben", "tok\x00en", "t\u00f6ken"])
 def test_a_static_token_a_header_cannot_carry_is_refused_when_the_header_is_built(token: str) -> None:
     owner = create_user(f"unsendable-token-{ord(token[3])}")
-    with system_context(reason="test a stored token no header can carry"):
+    with system_context(reason="fixtures.load"):
         credential = _static_token(owner, "create", token)
         credential.refresh_from_db()
     assert credential.reveal() == {"api_key": token}
@@ -264,7 +264,7 @@ def test_a_static_token_a_header_cannot_carry_is_refused_when_the_header_is_buil
 
 @pytest.mark.parametrize("status", ["revoked", "expired"])
 def test_an_inactive_static_token_produces_no_headers(status: str) -> None:
-    with system_context(reason="test an inactive static token"):
+    with system_context(reason="fixtures.load"):
         credential = make_integration(f"inactive-static-{status}").credential
         assert credential.auth_headers() == {"Authorization": "Bearer x"}
         credential.status = status

@@ -44,6 +44,12 @@ class Tie(AngeeDataModel, concrete=True):
     rebuilds the pairs from the moved handles and drops the retired ones.
     """
 
+    system_written = ('create', 'update', 'delete')
+    system_write_reasons = (
+        "nexus.tasks.recompute_ties",
+        "merge",
+    )
+
     sqid_prefix = "tie_"
     merge_policies: ClassVar[Mapping[str, Any]] = {"party_a": MergePolicy.KEEP, "party_b": MergePolicy.KEEP}
 
@@ -73,7 +79,7 @@ class Tie(AngeeDataModel, concrete=True):
         """Django model options for the derived pair edge."""
 
         abstract = True
-        ordering = ("-gravity", "sqid")
+        ordering = ("sqid",)
         rebac_resource_type = "nexus/tie"
         constraints = (
             models.CheckConstraint(

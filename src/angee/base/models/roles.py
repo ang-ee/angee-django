@@ -25,8 +25,9 @@ def role_anchor(
     addon's ``permissions.zed``) needs a model carrying that ``<ns>/role``
     ``rebac_resource_type`` so the ``rebac.E009`` system check resolves the type;
     the anchor is ``managed = False`` (Django owns no table, there are never any
-    rows) with a text primary key naming its roles, and ``concrete=True`` (the
-    composer materializes it into the generated runtime). One adopter
+    rows) and ``concrete=True`` (the composer materializes it into the generated
+    runtime, exactly like the hand-rolled anchors it replaces). Its text primary
+    key declares the named role's identity to REBAC's native codec. One adopter
     declares its role in one line::
 
         StorageRole = role_anchor("storage/role")

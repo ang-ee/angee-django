@@ -21,6 +21,7 @@ from itertools import batched
 from typing import Any, ClassVar, Self, cast
 
 from django.apps import apps
+from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
@@ -35,9 +36,12 @@ from rebac import (
     current_actor,
     generic_target,
     system_context,
+    to_object_ref,
     to_subject_ref,
+    user_subject_type,
 )
 from rebac.actors import is_sudo
+from rebac.backends import backend
 from rebac.errors import MissingActorError
 from rebac.mixins import RebacModelBase
 from rebac.resources import model_resource_type
@@ -55,7 +59,7 @@ from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.refs import RecordRefMixin
 from angee.base.models.trash import TrashMixin, TrashQuerySet
-from angee.base.permissions import actor_user_id, require_save_allowed, scoped_relation_read
+from angee.base.permissions import actor_user_id, candidate_relationships, require_save_allowed, scoped_relation_read
 from angee.base.querysets import row_lock_paths, row_lock_queryset
 from angee.base.signals import send_created_batch
 from angee.knowledge.markdown import MARKDOWN, wikilink_url
@@ -338,6 +342,14 @@ class VaultManager[VaultT: Vault](_VaultManagerBase[VaultT]):
         return vault.with_actor(actor)
 
 
+@dataclass(frozen=True)
+class ContributionOffer:
+    """The admitted page revisions and named reviewers who received source shares."""
+
+    pages: tuple[ContributionPageRevision, ...]
+    reviewers: tuple[Any, ...]
+
+
 class Vault(OwnerMixin, TrashMixin, HistoryMixin, AngeeDataModel, concrete=True):
     """Top-level page container; the permission and namespace boundary.
 
@@ -345,14 +357,11 @@ class Vault(OwnerMixin, TrashMixin, HistoryMixin, AngeeDataModel, concrete=True)
     flags, so restoring the vault never restores a separately removed page. Ownership can be
     transferred or cleared without changing attribution; deleting a user clears
     ownership and retains their vaults. Whoever may ``share`` the vault manages
-    direct viewer and contributor shares. Vault contributions are separate
-    two-ended edges; editor and role reach stay administrative.
+    direct shares. Contributions grant ordinary viewer shares to the destination's
+    current named writers; later membership changes do not lend source access.
     """
 
-    rebac_grantable = {
-        "viewer": "share",
-        "contributor": "share",
-    }
+    rebac_grantable = {'viewer': 'share', 'commenter': 'share', 'editor': 'share', 'manager': 'share'}
 
     PEOPLE: ClassVar[str] = "knowledge.vault_people"
     """The resource handle of the people vault, provisioned by knowledge's install tier (``for_resource``).
@@ -403,110 +412,18 @@ class Vault(OwnerMixin, TrashMixin, HistoryMixin, AngeeDataModel, concrete=True)
         super().clean()
         self.retrieval.validate_selection(self)
 
+    def contribution_reviewers(self) -> tuple[Any, ...]:
+        """Snapshot active destination writers after admitting a contribution offer."""
 
-class VaultContributionManager[ContributionT: VaultContribution](AngeeHistoryManager[ContributionT]):
-    """Own two-ended vault contribution edges under their native permissions."""
-
-    def offer_many(self, sources: Iterable[Vault], destination: Vault) -> tuple[ContributionT, ...]:
-        """Create every source-to-destination edge atomically in primary-key lock order."""
-
-        actor = current_actor()
-        if actor is None:
-            raise MissingActorError("Offering a vault contribution requires an actor.")
-        proposed = tuple({source.pk: source for source in sources}.values())
-        if destination.pk is None or any(source.pk is None for source in proposed):
-            raise ValidationError("A vault contribution requires saved vaults.")
-        if any(source.pk == destination.pk for source in proposed):
-            raise ValidationError("A vault cannot contribute to itself.")
-        vault_model = self.model._meta.apps.get_model("knowledge", "Vault")
-        wanted = {destination.pk, *(source.pk for source in proposed)}
-        with transaction.atomic():
-            locked = {
-                vault.pk: vault
-                for vault in (
-                    vault_model.objects.with_actor(actor)
-                    .untrashed()
-                    .select_for_update(no_key=True, of=row_lock_paths(vault_model))
-                    .filter(pk__in=wanted)
-                    .order_by("pk")
-                )
-            }
-            if set(locked) != wanted:
-                raise ValidationError("A source or destination vault is unavailable.")
-            locked_destination = locked[destination.pk]
-            try:
-                locked_destination.with_actor(actor).require_access("contribute")
-            except PermissionDenied as error:
-                raise ValidationError("Choose a destination folder you may contribute to.") from error
-            contributions = []
-            for source in proposed:
-                locked_source = locked[source.pk]
-                try:
-                    locked_source.with_actor(actor).require_access("share")
-                except PermissionDenied as error:
-                    raise ValidationError(
-                        f"Sharing {locked_source.name!r} is required before its pages can be contributed."
-                    ) from error
-                contribution, _created = self.get_or_create(
-                    source=locked_source,
-                    destination=locked_destination,
-                )
-                contributions.append(contribution)
-            return tuple(contributions)
-
-    def end(self, *, source: Vault, destination: Vault) -> int:
-        """End one edge through its own two-sided delete permission."""
-
-        deleted, _by_model = self.filter(source=source, destination=destination).delete()
-        return deleted
-
-
-class VaultContribution(HistoryMixin, AuditMixin, AngeeDataModel, concrete=True):
-    """Standing edge that lets a destination's active-person writers read a source vault."""
-
-    history_revert_permission = "delete"
-    sqid_prefix = "vcn_"
-    source = models.ForeignKey(
-        "knowledge.Vault",
-        on_delete=models.CASCADE,
-        related_name="outgoing_contributions",
-    )
-    destination = models.ForeignKey(
-        "knowledge.Vault",
-        on_delete=models.CASCADE,
-        related_name="incoming_contributions",
-    )
-
-    objects = VaultContributionManager()
-
-    class Meta:
-        """Django model options for two-ended vault contributions."""
-
-        abstract = True
-        ordering = ("source", "destination", "sqid")
-        rebac_resource_type = "knowledge/vault_contribution"
-        constraints = (
-            models.UniqueConstraint(
-                fields=("source", "destination"),
-                name="uq_knowledge_vault_contribution_ends",
-            ),
-            models.CheckConstraint(
-                condition=~models.Q(source=models.F("destination")),
-                name="ck_knowledge_vault_contribution_distinct",
-            ),
-        )
-
-    def clean(self) -> None:
-        """Refuse a self-edge before the database constraint does."""
-
-        super().clean()
-        if self.source_id == self.destination_id:
-            raise ValidationError("A vault cannot contribute to itself.")
-
-    def __str__(self) -> str:
-        """Return the two stored endpoints without dereferencing a gated vault."""
-
-        return f"{self.source_id} → {self.destination_id}"
+        self.require_access("comment")
+        identities = {
+            identity for subject in backend().lookup_subjects(
+                resource=to_object_ref(self), action="write", subject_type=user_subject_type(),
+            )
+            if (identity := actor_user_id(subject)) is not None
+        }
+        with system_context(reason="knowledge.contribution.reviewers"):
+            return tuple(get_user_model().objects.active_people().filter(pk__in=identities).order_by("pk"))
 
 
 class PageQuerySet[PageT: Page](HierarchyQuerySet[PageT], TrashQuerySet[PageT], AngeeHistoryQuerySet[PageT]):
@@ -527,7 +444,7 @@ class PageQuerySet[PageT: Page](HierarchyQuerySet[PageT], TrashQuerySet[PageT], 
     def _related_pages(self, *, trashed: bool) -> Self:
         """Scoped pages in one trash state, read through the shared relation policy."""
 
-        pages = cast(Self, scoped_relation_read(self.model, self))
+        pages = cast(Self, scoped_relation_read(self.model.objects.including_trashed(), self))
         return pages.trashed() if trashed else pages.untrashed()
 
 _PageManagerBase = AngeeHistoryManager.from_queryset(PageQuerySet)
@@ -543,12 +460,11 @@ class PageManager[PageT: Page](_PageManagerBase[PageT]):
         when the source says it was written, and the insert keeps it
         (``TimestampMixin.stamp_created_at``); a page made without one stamps
         its insert. The preflight evaluates the schema's
-        ``create = vault->write`` with the relations the new row would carry, so only actors who can write
-        the vault may add pages to it. Without an actor, inside a system
+        create gate using the candidate model's home and lineage. Without an actor, inside a system
         context (an import), the page is system work: no preflight, and no
         author. A parent from another vault is
         refused — the vault is the permission boundary, and a foreign
-        parent would extend ``parent->read``/``parent->write`` across it.
+        parent would extend lineage access across it.
         """
 
         if "copied_from" in fields or "copied_from_id" in fields:
@@ -624,20 +540,6 @@ class PageManager[PageT: Page](_PageManagerBase[PageT]):
         actor = current_actor()
         if actor is None and not is_sudo():
             raise MissingActorError("Creating a knowledge page requires an actor.")
-        relationships = {"vault": (to_subject_ref(vault),)}
-        if parent is not None:
-            relationships["parent"] = (to_subject_ref(parent),)
-        resource_type = model_resource_type(self.model)
-        if actor is not None and (
-            resource_type is None
-            or not check_new(
-                subject=to_subject_ref(actor),
-                action="create",
-                resource_type=resource_type,
-                relationships=relationships,
-            ).allowed
-        ):
-            raise PermissionDenied(f"Denied: {actor} cannot create {resource_type or 'knowledge/page'}")
         kind = fields.pop("kind", self.model.PageKind.NOTE)
         page_model: type[Page] = self.model
         if kind != self.model.PageKind.FOLDER:
@@ -647,9 +549,14 @@ class PageManager[PageT: Page](_PageManagerBase[PageT]):
             fields["kind"] = kind
         if copied_from is not None:
             fields["copied_from"] = copied_from
+        page = page_model(vault=vault, **fields).stamp_created_at(created_at)
+        if actor is not None:
+            candidate = candidate_relationships(page, "create")
+            if candidate is None or not candidate.allows(actor, "create"):
+                raise PermissionDenied(f"Denied: {actor} cannot create {model_resource_type(page_model)}")
         # The create preflight above authorizes this instance. Carry that verdict
         # through native constraint validation as well as persistence.
-        page = page_model(vault=vault, **fields).stamp_created_at(created_at).sudo(reason="knowledge.page.create")
+        page = page.sudo(reason="knowledge.page.create")
         page.full_clean()
         try:
             # A concurrent insert decides the title race. Its savepoint keeps the
@@ -713,28 +620,32 @@ class PageManager[PageT: Page](_PageManagerBase[PageT]):
             message = f"A page titled {title!r} already exists in this vault."
         return ValidationError(message)
 
+    @transaction.atomic
     def offer_contribution(
         self,
         destination: Page,
         pages: Iterable[Page] = (),
         *,
+        grant_origin: str,
         contributing_vaults: Iterable[Vault] = (),
-    ) -> tuple[ContributionPageRevision, ...]:
+    ) -> ContributionOffer:
         """Validate and establish a proposed cross-vault contribution as the current actor.
 
         With pages, this owns every admission rule and returns their native
         optimistic revisions for later acceptance. With no pages it checks only
         the destination and source-vault conditions, so a workflow can
         refuse an inadmissible destination or unshareable source before doing
-        expensive work. Every admitted source gains one idempotent, two-ended
-        vault contribution edge to the destination.
+        expensive work. Each source receives ordinary, idempotent viewer shares
+        for the destination's current writers. The returned reviewers are the
+        exact people shared with, so asking the decision does not re-enumerate them.
         """
 
         actor = current_actor()
         if actor is None:
             raise MissingActorError("Checking a knowledge contribution requires an actor.")
         try:
-            destination.with_actor(actor).require_access("contribute")
+            destination = self.with_actor(actor).lock_if_supported().get(pk=destination.pk)
+            destination.require_access("comment")
         except PermissionDenied as error:
             raise ValidationError("Choose a destination folder you may contribute to.") from error
         if destination.kind != self.model.PageKind.FOLDER:
@@ -774,15 +685,24 @@ class PageManager[PageT: Page](_PageManagerBase[PageT]):
 
         sources = {
             vault.pk: vault
-            for vault in vault_model.objects.with_actor(actor).untrashed().filter(pk__in=source_ids).order_by("pk")
+            for vault in vault_model.objects.with_actor(actor).untrashed().filter(
+                pk__in=source_ids,
+            ).order_by("pk").lock_if_supported()
         }
         if set(sources) != source_ids:
             raise ValidationError("A contributing vault is unavailable.")
+        if destination_vault.pk in source_ids:
+            raise ValidationError("A vault cannot contribute to itself.")
         if checked:
             self.require_titles_available(destination_vault, (item.title for item in checked))
-        edge_model = self.model._meta.apps.get_model("knowledge", "VaultContribution")
-        edge_model.objects.offer_many((sources[source_id] for source_id in sorted(source_ids)), destination_vault)
-        return tuple(checked)
+        for source in sources.values():
+            if not source.has_access("share"):
+                raise ValidationError(f"Sharing {source.name!r} is required before its pages can be contributed.")
+        reviewers = destination_vault.contribution_reviewers()
+        for source in sources.values():
+            for reviewer in reviewers:
+                source.grant_record_access("viewer", reviewer, origin="knowledge.contribution", mark=grant_origin)
+        return ContributionOffer(tuple(checked), reviewers)
 
     def copy_contribution(
         self,
@@ -915,10 +835,12 @@ class Page(
     readers who cannot delete them and leave their titles free meanwhile.
     """
 
-    rebac_grantable = {"viewer": "write"}
+    rebac_grantable = {'viewer': 'share', 'commenter': 'share', 'editor': 'share', 'manager': 'share'}
 
     sqid_prefix = "pg_"
     hierarchy_scope_fields = ("vault",)
+    binding_fields = ("vault_id", "parent_id")
+    binding_move_reasons = ("hierarchy.reparent",)
 
     class PageKind(models.TextChoices):
         """Built-in page kinds.
@@ -1087,10 +1009,13 @@ class RecordBindingQuerySet[BindingT: RecordBinding](AngeeHistoryQuerySet[Bindin
     """Binding selections that keep the selected population and its actor."""
 
     def for_record(self, record: models.Model, *, role: str | None = None) -> Self:
-        """Return the selected bindings on one canonical record."""
+        """Return bindings only while their canonical record is listed for this actor."""
 
         target = generic_target(self.model.require_saved(record, "record"))
-        queryset = self.filter(**target.lookups(self.model, "target")).select_related("page", "vault")
+        records = scoped_relation_read(target.content_type.model_class(), self).filter(pk=target.object_id)
+        queryset = self.filter(
+            models.Exists(records), **target.lookups(self.model, "target"),
+        ).select_related("page", "vault")
         return queryset if role is None else queryset.filter(role=self.model.normalize_role(role))
 
     def pages_for_record(self, record: models.Model, *, role: str | None = None) -> Self:
@@ -1113,8 +1038,7 @@ class RecordBindingManager[BindingT: RecordBinding](_RecordBindingManagerBase[Bi
     """Own polymorphic knowledge-to-record binding writes and reverse reads.
 
     Bindings are stored at :func:`rebac.generic_target` and written under the
-    actor: ``permissions.zed`` requires both ends, through the target relation
-    the record's app declares, for reads in either direction and for writes.
+    actor: ``permissions.zed`` follows the knowledge owner for reads and writes.
     """
 
     DEFAULT_ROLE = "related"
@@ -1299,6 +1223,7 @@ class RecordBindingManager[BindingT: RecordBinding](_RecordBindingManagerBase[Bi
         """
 
         target = self.model.require_saved(target, "target")
+        self.model.validate_target(target)
         with transaction.atomic():
             reference = generic_target(target)
             with system_context(reason="knowledge.record_binding.lock"):
@@ -1325,7 +1250,7 @@ class RecordBindingManager[BindingT: RecordBinding](_RecordBindingManagerBase[Bi
         vault: models.Model | None = None,
         role: str = DEFAULT_ROLE,
     ) -> int:
-        """Delete one role-keyed binding; its ``delete`` requires write on both ends."""
+        """Delete one role-keyed binding with write on its knowledge owner."""
 
         deleted, _by_model = self.filter(**self._key(target, page=page, vault=vault, role=role)).delete()
         return deleted
@@ -1353,13 +1278,12 @@ class RecordBinding(AuditMixin, RecordRefMixin, HistoryMixin, AngeeDataModel, co
     """Role-keyed edge from a knowledge Page/Vault to any REBAC record.
 
     The target is canonicalized to its topmost REBAC-typed MTI ancestor. The
-    edge grants access to neither side. Its REBAC permissions require both the
-    knowledge row and the target, through the relation the target's app
-    declares; a target type without one has unreadable bindings, including for
-    administrators, and cannot be bound under an actor.
+    edge grants access to neither side. Its permissions follow the knowledge
+    row; references to an unreadable target are redacted.
     """
 
     history_revert_permission = "delete"
+    accepts_any_record_target = True
     merge_policy = MergePolicy.MOVE
     on_target_delete = models.CASCADE
     merge_identity = (("page", "content_type", "object_id", "role"), ("vault", "content_type", "object_id", "role"))
@@ -1528,7 +1452,7 @@ class MarkdownPageManager[MarkdownT: MarkdownPage](_MarkdownPageManager[Markdown
 
         copies = []
         with write_group():
-            with system_context(reason="knowledge.vault.clone.markdown"):
+            with system_context(reason="resources.import"):
                 for source in bodies:
                     page = pages[source.pk]
                     body = self.model(
@@ -1539,8 +1463,11 @@ class MarkdownPageManager[MarkdownT: MarkdownPage](_MarkdownPageManager[Markdown
                         body_hash=source.body_hash,
                         word_count=source.word_count,
                     )
-                    body.save_base(raw=True, force_insert=True)
-                    copies.append(body.with_actor(actor))
+                    copies.append(body)
+                with self.model.import_bodies(copies, using=self.db):
+                    for body in copies:
+                        body.save_base(raw=True, force_insert=True)
+                        body.with_actor(actor)
             apps.get_model("knowledge", "Link").objects.rebuild_many(copies)
             send_created_batch(
                 sender=self.model, instances=copies, using=self.db, knowledge_backlinks_rebuilt=True,

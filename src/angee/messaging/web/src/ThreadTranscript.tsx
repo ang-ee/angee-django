@@ -77,7 +77,7 @@ export interface ThreadTranscriptProps {
     children: React.ReactElement,
   ) => React.ReactElement;
   renderMessageActions?: (message: ThreadTranscriptRow) => React.ReactNode;
-  /** Open a quoted parent while preserving the host's navigation context. */
+  /** Open a quoted message while preserving the host's navigation context. */
   onOpenReply?: (message: MessageReplyData) => void;
   /** Open an attachment in the host's preview. Without it, a chip opens the file
    *  URL itself (see `MessagePartsView`). */
@@ -130,8 +130,8 @@ export function ThreadTranscript({
   const [allCopies, setAllCopies] = React.useState(false);
   // The email the reply box answers, kept here, outside the remounted body, so the box and its
   // text survive every anchor and copy-mode move; it belongs to the thread it was opened on.
-  const [target, setTarget] = React.useState<{ threadId: string; parent: ThreadTranscriptRow } | null>(null);
-  const replying = reply && target?.threadId === threadId ? target.parent : null;
+  const [target, setTarget] = React.useState<{ threadId: string; replyTo: ThreadTranscriptRow } | null>(null);
+  const replying = reply && target?.threadId === threadId ? target.replyTo : null;
   // Raised after a send: the body shows its last row (an anchored transcript returns to the latest instead).
   const [revealLatest, setRevealLatest] = React.useState(0);
   // The box each Reply opens and controls.
@@ -180,7 +180,7 @@ export function ThreadTranscript({
         onPreviewFile={onPreviewFile}
         onOpenReply={onOpenReply}
         reply={reply}
-        onReply={(parent) => setTarget({ threadId, parent })}
+        onReply={(replyTo) => setTarget({ threadId, replyTo })}
         replyingTo={replying?.id}
         replyBoxId={replyBoxId}
         revealLatest={revealLatest}
@@ -194,7 +194,7 @@ export function ThreadTranscript({
           key={threadId}
           id={replyBoxId}
           threadId={threadId}
-          parent={replying}
+          replyTo={replying}
           leaves={reply.leaves}
           onShowLatest={showLatest}
           onSent={() => {
@@ -226,7 +226,7 @@ interface TranscriptBodyProps extends ThreadTranscriptProps {
   root: React.RefObject<HTMLDivElement | null>;
   onFocused: () => void;
   /** Dock the reply box on this email. */
-  onReply: (parent: ThreadTranscriptRow) => void;
+  onReply: (reply_to: ThreadTranscriptRow) => void;
   /** The email the reply box answers now, if any. */
   replyingTo?: string;
   /** The reply box's id, which each Reply controls. */
@@ -429,8 +429,8 @@ function TranscriptBody({
                     timezone={timezone}
                     onPreviewFile={onPreviewFile}
                     active={anchor === `message:${message.id}`}
-                    onOpenReply={onOpenReply ?? (onAnchorChange && message.parent?.thread?.id === threadId
-                      ? (parent) => onAnchorChange(`message:${parent.id}`) : undefined)}
+                    onOpenReply={onOpenReply ?? (onAnchorChange && message.reply_to?.thread?.id === threadId
+                      ? (reply_to) => onAnchorChange(`message:${reply_to.id}`) : undefined)}
                     actions={renderMessageActions?.(message)}
                     copies={<MessageSourceCopies messageId={message.id} channelName={message.channel?.display_name}
                       renderActions={renderMessageActions} />}
@@ -597,9 +597,9 @@ function TranscriptMessage({ message, t, status, reply, timezone, onPreviewFile,
       reactions={reactions.length > 0 ? <ReactionBar reactions={reactions} label={t("message.reactions")} /> : undefined}
       actions={replyButton || actions || copies ? <MessageActions className="flex-wrap">{replyButton}{copies}{actions}</MessageActions> : undefined}
     >
-      {message.parent ? <MessageReplyQuote message={message.parent} className="mb-2"
-        href={onOpenReply ? undefined : recordHref("messaging.Message", message.parent.id)}
-        onOpen={onOpenReply ? () => onOpenReply(message.parent!) : undefined} /> : null}
+      {message.reply_to ? <MessageReplyQuote message={message.reply_to} className="mb-2"
+        href={onOpenReply ? undefined : recordHref("messaging.Message", message.reply_to.id)}
+        onOpen={onOpenReply ? () => onOpenReply(message.reply_to!) : undefined} /> : null}
       <MessagePartsView
         parts={message.parts}
         onPreviewFile={

@@ -101,12 +101,12 @@ beforeEach(() => {
 });
 
 describe("ThreadTranscript", () => {
-  test("shows the reply author and opens the quoted parent through the host", () => {
-    const parent = {
+  test("shows the reply author and opens the quoted reply_to through the host", () => {
+    const reply_to = {
       id: "msg_parent", preview: "Meet at Casa Cosecha.", message_type: "COMMENT" as const,
       sender: { ...message().sender!, display_name: "Dane" }, thread: { id: "thr_1", modality: "GROUP" as const },
     };
-    mocks.transcriptRows = [message({ parent })];
+    mocks.transcriptRows = [message({ reply_to })];
     const openReply = vi.fn();
     const changeAnchor = vi.fn();
 
@@ -116,13 +116,13 @@ describe("ThreadTranscript", () => {
     expect(quote.closest("li")?.getAttribute("aria-current")).toBe("true");
     expect(mocks.scrollToIndex).toHaveBeenCalledWith(0, { align: "center" });
     fireEvent.click(quote);
-    expect(openReply).toHaveBeenCalledWith(parent);
+    expect(openReply).toHaveBeenCalledWith(reply_to);
     fireEvent.click(screen.getByRole("button", { name: "Latest messages" }));
     expect(changeAnchor).toHaveBeenCalledWith("");
   });
 
-  test("a quoted parent in the same thread uses the native transcript anchor", () => {
-    mocks.transcriptRows = [message({ parent: {
+  test("a quoted reply_to in the same thread uses the native transcript anchor", () => {
+    mocks.transcriptRows = [message({ reply_to: {
       id: "msg_parent", preview: "Earlier message", message_type: "COMMENT", sender: null, thread: { id: "thr_1", modality: "GROUP" as const },
     } })];
     const changeAnchor = vi.fn();

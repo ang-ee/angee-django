@@ -144,6 +144,22 @@ class _PolicyVersions(InstancePrefetch):
         return versions, lambda version: version.pk, lambda run: run.version_id
 
 
+class _MapSteps(InstancePrefetch):
+    """Read the selected parents' actor-scoped map items through their queryset owner."""
+
+    single = False
+
+    def related(self, instances: list[Any], queryset: models.QuerySet[Any]) -> tuple[Any, Any, Any]:
+        rows = queryset.none()
+        for step in instances:
+            rows |= queryset.for_map(step.run_id, step.node_key)
+        return (
+            rows.order_by("map_index", "pk"),
+            lambda row: (row.run_id, row.node_key),
+            lambda row: (row.run_id, row.node_key + MAP_BODY_SUFFIX),
+        )
+
+
 class _JSONArrayLength(models.Func):
     """Length of a JSON array; other JSON values have no admitted items."""
 
@@ -195,7 +211,7 @@ class Workflow(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, An
     """
 
     resource_class = WorkflowDefinitionResource
-    rebac_grantable = {"editor": "write", "viewer": "write", "starter": "write", "operator": "write"}
+    rebac_grantable = {'viewer': 'share', 'commenter': 'share', 'editor': 'share', 'manager': 'share'}
     sqid_prefix = "wfl_"
     service_user_prefix = "workflow"
 
@@ -282,7 +298,10 @@ class Workflow(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, An
                         )
             super().save(*args, **kwargs)
             if creating or (name_written and previous_name != self.name):
-                self.sync_service_user()
+                user = self.sync_service_user()
+                if creating:
+                    with system_context(reason="workflows.service_user"):
+                        self.system_grant_record_access("commenter", user)
 
     def __str__(self) -> str:
         """Return the authored workflow name."""
@@ -339,7 +358,7 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
     """One actor's execution of one immutable graph against an optional record."""
 
     merge_policy = MergePolicy.KEEP
-    rebac_grantable = {"reader": "write", "operator": "write"}
+    rebac_grantable = {}
     sqid_prefix = "wfr_"
 
     version = models.ForeignKey("workflows.WorkflowVersion", on_delete=models.PROTECT, related_name="runs")
@@ -718,14 +737,13 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
     def cancel_on_commit(self, actor: Any) -> None:
         """Deliver an authorized cancellation after this transaction releases its locks.
 
-        Rollback discards the request. The executor cancels as the same actor,
-        rechecking access and terminal state under the run manager's cancel.
+        Rollback discards the request. User requests retain their actor and recheck
+        access at execution. An actorless audited system scope queues lifecycle
+        cleanup under the executor's own authority.
         Robust delivery failures are logged without interrupting other callbacks.
         """
         actor = self.require_access("write", actor)
-        if actor is None:
-            raise PermissionDenied("Deferred cancellation requires an actor.")
-        get_scheduler().cancel(self.pk, str(to_subject_ref(actor)))
+        get_scheduler().cancel(self.pk, str(to_subject_ref(actor)) if actor is not None else None)
 
     def fail_advance(self, step_run: Any, settlement: AttemptRecord | None, failure: AttemptRecord) -> None:
         """Record an advancement failure the executor classified, each write in its own savepoint.
@@ -962,7 +980,7 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
             return False
         with system_context(reason="workflows.reprocess_policy"):
             workflow = self.policy_version.workflow
-        return bool(workflow.with_actor(actor).has_access("start"))
+        return bool(workflow.with_actor(actor).has_access('comment'))
 
     class Meta:
         """Django options for execution identity and terminal timestamps."""
@@ -1024,6 +1042,33 @@ class StepRun(AngeeDataModel, concrete=True):
 
     ``rank`` stores graph order for query sorting without reparsing the version.
     """
+
+    system_written = ('create', 'update', 'delete')
+    system_write_reasons = (
+        "workflows.start",
+        "workflows.advance",
+        "workflows.claim",
+        "workflows.attempt",
+        "workflows.tick",
+        "workflows.delivery.dispatch",
+        "workflows.delivery.reserve",
+        "workflows.delivery.redispatch",
+        "workflows.delivery.return_delivery",
+        "workflows.lock_run",
+        "workflows.lock_run_tree",
+        "workflows.cancel_abandoned",
+        "workflows.reap_interrupted",
+        "workflows.reprocess",
+        "workflows.retention",
+        "workflows.retry_step",
+        "workflows.record_await",
+        "workflows.deleted_record",
+        "workflows.ask.adopt",
+        "workflows.watch_register",
+        "workflows.watch_wait",
+        "workflows.watch_capture",
+        "merge",
+    )
 
     awaited_run = models.ForeignKey(
         "workflows.WorkflowRun", on_delete=models.PROTECT, null=True, blank=True, related_name="waiters",
@@ -1250,6 +1295,8 @@ class StepRun(AngeeDataModel, concrete=True):
         """Select this map's body rows; ordinary nodes have no matching items."""
         return self.run.step_runs.for_map(self.run_id, self.node_key)
 
+    _map_steps = _MapSteps()
+
     def map_steps_for(self, actor: Any) -> Any:
         """This map's item rows readable by ``actor``; an ordinary node has none and reads nothing."""
         if not self.is_map:
@@ -1462,6 +1509,9 @@ _StepAttemptManager = AngeeHistoryManager.from_queryset(StepAttemptQuerySet)
 class StepAttempt(AngeeDataModel, concrete=True):
     """One committed claim, closed once the attempt finishes."""
 
+    system_written = ('create', 'update', 'delete')
+    system_write_reasons = StepRun.system_write_reasons
+
     sqid_prefix = "wsa_"
 
     step_run = models.ForeignKey("workflows.StepRun", on_delete=models.CASCADE, related_name="attempts")
@@ -1501,6 +1551,9 @@ class StepAttempt(AngeeDataModel, concrete=True):
 class StepRecord(RecordRefMixin, AngeeDataModel, concrete=True):
     """One record used by a step, or supplied by its run's trigger."""
 
+    system_written = ('create', 'update', 'delete')
+    system_write_reasons = StepRun.system_write_reasons
+
     merge_policy = MergePolicy.KEEP
     sqid_prefix = "wsrec_"
 
@@ -1533,6 +1586,9 @@ class StepRecord(RecordRefMixin, AngeeDataModel, concrete=True):
 
 class StepWatch(RecordRefMixin, HistoryMixin, AngeeDataModel, concrete=True):
     """One transactional observation and its durable, coalesced wake obligation."""
+
+    system_written = ('create', 'update', 'delete')
+    system_write_reasons = StepRun.system_write_reasons
 
     merge_policy = MergePolicy.MOVE
     merge_identity = (("step_run", "content_type", "object_id"),)
@@ -1873,6 +1929,19 @@ class TriggerEvent(RecordRefMixin, AngeeDataModel, concrete=True):
     An occurrence row names no record. Only the latest due occurrence awaits
     admission; earlier ones are skipped, never admitted.
     """
+
+    system_written = ('create', 'update', 'delete')
+    system_write_reasons = (
+        "workflows.capture",
+        "workflows.source_dispatch",
+        "workflows.schedule_stop",
+        "workflows.retention",
+        "workflows.disable_trigger",
+        "workflows.admit",
+        "workflows.schedule",
+        "workflows.drain",
+        "workflows.deleted_record",
+    )
 
     merge_policy = MergePolicy.KEEP
     sqid_prefix = "wfe_"

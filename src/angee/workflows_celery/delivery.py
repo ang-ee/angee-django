@@ -25,10 +25,10 @@ DELIVERY_RETURN_WAIT = timedelta(milliseconds=100)
 DELIVERY_BATCH_LIMIT = 1000
 
 
-
 def workflow_queue() -> str | None:
     """The queue every workflow task goes to, so a busy default queue never holds a run back; none uses the default."""
     return getattr(settings, "ANGEE_WORKFLOW_QUEUE", None) or None
+
 
 class CeleryScheduler:
     """Send Celery messages and recover durable READY rows at a bounded rate."""
@@ -80,5 +80,5 @@ class CeleryScheduler:
             queue=workflow_queue(), robust=True,
         )
 
-    def cancel(self, run_id: int, actor: str) -> None:
+    def cancel(self, run_id: int, actor: str | None) -> None:
         enqueue_task(CANCEL_TASK, kwargs={"run_id": run_id, "actor": actor}, robust=True)

@@ -62,7 +62,7 @@ def test_home_requires_call_permission_and_runtime_admission() -> None:
         agent.runtime_status = "running"
         agent.save(update_fields=["owner", "runtime_class", "runtime_status", "updated_at"])
         write_relationships([
-            RelationshipTuple(resource=to_object_ref(agent), relation="caller", subject=to_subject_ref(caller)),
+            RelationshipTuple(resource=to_object_ref(agent), relation="commenter", subject=to_subject_ref(caller)),
         ])
         Agent.objects.create(name="Newer specialist", owner=caller, runtime_class="pydantic", runtime_status="running")
     assert home(caller) == {

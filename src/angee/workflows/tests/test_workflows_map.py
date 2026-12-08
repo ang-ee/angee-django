@@ -252,7 +252,7 @@ def test_map_collection_keeps_attempt_diagnostics_out_of_reader_output(execution
     run, _mapped = start_map(actor, [{"value": 1}], body=Partial.key, routed=True)
     run_until(run)
     body = body_rows(run).get()
-    with system_context(reason="test.map_diagnostic"):
+    with system_context(reason="fixtures.load"):
         StepAttempt.objects.filter(step_run=body).update(
             error="ValueError: Item unavailable.; caused by ProviderError: private body",
         )
@@ -362,14 +362,10 @@ def test_operator_wait_in_a_body_requires_duplicate_acknowledgement(execution, m
     assert StepAttempt.system_queryset().get(step_run=item, number=2).acknowledged_by_id == actor.pk
 
 
-
-
 class ReviewedValue(BaseModel):
     """A successful review output whose field is absent on expiration."""
 
     value: int
-
-
 
 
 def test_map_progress_and_body_identity_are_resource_owned(execution, map_steps, settings):
@@ -398,7 +394,7 @@ def test_map_progress_and_body_identity_are_resource_owned(execution, map_steps,
 @pytest.mark.django_db(transaction=True)
 def test_decision_map_body_has_independent_questions_and_typed_outputs(execution, map_steps, register_step):
     actor, sent = execution
-    reviewer = create_user("map-reviewer")
+    reviewer = create_user("map-reviewer", audience="member")
     reference = vault_for(actor)
     write_relationships([RelationshipTuple(to_object_ref(reference), "viewer", to_subject_ref(reviewer))])
     applied = []

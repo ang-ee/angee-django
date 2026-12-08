@@ -84,6 +84,7 @@ describe("group access tabs", () => {
     }).groups_by_pk.members[0]!)).toEqual({
       group_id: "igr_1",
       subject: "auth/user:9",
+      caveat_name: "office-hours",
     });
   });
 

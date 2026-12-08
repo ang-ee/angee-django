@@ -193,6 +193,7 @@ class PartySearchSource(IndexState, OptInSearchSelection, SearchSourceMixin, Com
 class Passage(RecordRefMixin, AngeeDataModel, concrete=True):
     """Offsets into a canonical source revision. Unchanged evidence retains its ID."""
 
+    accepts_any_record_target = True
     sqid_prefix = "psg_"
     on_target_delete = models.CASCADE
     merge_policy = MergePolicy.KEEP
@@ -218,6 +219,7 @@ class Passage(RecordRefMixin, AngeeDataModel, concrete=True):
         abstract = True
         ordering = ("source_content_type_id", "source_id", "ordinal")
         rebac_resource_type = "knowledge_graph_pgvector/passage"
+        rebac_display_fields = ('id',)
         constraints = (
             models.UniqueConstraint(
                 fields=("source_content_type", "source_id", "ordinal"),
@@ -303,5 +305,6 @@ class PassageEmbedding(AngeeDataModel, concrete=True):
     class Meta:
         abstract = True
         rebac_resource_type = "knowledge_graph_pgvector/passage_embedding"
+        rebac_display_fields = ('id',)
         constraints = (models.UniqueConstraint(fields=("passage", "model"), name="pgv_embedding_passage_model"),)
         indexes = (models.Index(fields=("model", "passage"), name="pgv_embedding_model_passage"),)

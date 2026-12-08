@@ -637,11 +637,14 @@ def test_mcp_reads_conceal_gated_fields_rows_totals_and_group_keys(
                 "id": visible.sqid, "title": None,
                 "scope": {"id": visible_scope.sqid, "name": "Visible scope"},
             },
-            redacted_parent.sqid: {"id": redacted_parent.sqid, "title": None, "scope": None},
+            redacted_parent.sqid: {
+                "id": redacted_parent.sqid, "title": None,
+                "scope": {"id": hidden_scope.sqid, "name": None},
+            },
         }
         assert data["totals"] == {"aggregate": {"count": 2}}
         assert {row["key"]["scope_id"]: row["aggregate"]["count"] for row in data["groups"]} == {
-            visible_scope.sqid: 1, None: 1,
+            visible_scope.sqid: 1, hidden_scope.sqid: 1,
         }
         assert redacted.meta is None
         assert redacted.structured_content is not None

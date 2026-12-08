@@ -22,8 +22,8 @@ Page = apps.get_model("knowledge", "Page")
 class SearchVaultTests(TransactionTestCase):
     def setUp(self):
         with system_context(reason="knowledge search participants"):
-            self.owner = get_user_model().objects.create_user(username="search-owner")
-            self.reader = get_user_model().objects.create_user(username="search-reader")
+            self.owner = get_user_model().objects.create_user(username="search-owner", audience="member")
+            self.reader = get_user_model().objects.create_user(username="search-reader", audience="member")
         with actor_context(self.owner):
             self.first = Vault.objects.create_for(self.owner, name="A lexical")
             self.second = Vault.objects.create_for(self.owner, name="B lexical")

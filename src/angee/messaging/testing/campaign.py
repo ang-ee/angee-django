@@ -17,7 +17,7 @@ __all__ = ["add_member", "audience_record", "comment_record", "fanout", "grant",
 def make_user(name):
     """Create accounts without password hashing or transport work."""
     with system_context(reason="test.messaging.campaign.account"):
-        return get_user_model().objects.create_user(username=f"{name}-{uuid4().hex}")
+        return get_user_model().objects.create_user(username=f"{name}-{uuid4().hex}", audience="member")
 
 
 @pytest.fixture
@@ -46,7 +46,7 @@ def audience_record(db):
 def add_member(case, *, policy="inbox", **values):
     """Use the live spaces roster; no follower mirror is created."""
     Membership = apps.get_model("spaces", "Membership")
-    with system_context(reason="test.messaging.campaign.roster"):
+    with system_context(reason="fixtures.load"):
         return Membership.objects.create(group=case.team, party=case.party, is_confirmed=True,
                                          notification_policy=policy, **values)
 

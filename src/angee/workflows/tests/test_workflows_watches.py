@@ -8,7 +8,7 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.db.models.functions import Now
 from django.test import override_settings
-from rebac import actor_context
+from rebac import actor_context, system_context
 
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema
@@ -37,12 +37,6 @@ def watched_source(execution):
     actor, sent = execution
     record = vault_for(actor, name="Waiting")
     yield actor, sent, record
-
-
-
-
-
-
 
 
 @pytest.mark.django_db(transaction=True)
@@ -235,7 +229,7 @@ def test_record_wait_admission_and_deadline_recovery(watched_source, register_st
 @pytest.mark.parametrize("access", ["readable", "private", "unsaved"])
 def test_registration_requires_the_run_actors_read_permission(watched_source, register_step, access):
     admin, _sent, private = watched_source
-    starter = create_user("watch-starter")
+    starter = create_user("watch-starter", audience="member")
     subject = vault_for(starter, name="First watched record")
     target = (vault_for(starter, name="Second watched record") if access == "readable"
               else private if access == "private" else Vault(name="Unsaved record"))
@@ -250,7 +244,7 @@ def test_registration_requires_the_run_actors_read_permission(watched_source, re
     register_step(Observe)
     workflow = load_workflow(document("entry", step=Observe.key), actor=admin,
                              subject_model=subject._meta.label_lower)
-    workflow.with_actor(admin).grant_record_access("starter", starter)
+    workflow.with_actor(admin).grant_record_access("commenter", starter)
     run = start_run(workflow, actor=starter, subject=subject, input={"value": 7})
     run_until(run)
     if access == "readable":
@@ -272,8 +266,9 @@ def test_watch_resources_follow_run_reads_and_record_reference_owner(
     register_step(Watch)
     run, step = start_watcher(Watch, record, actor)
     run_until(run)
-    reader, stranger = create_user("watch-reader"), create_user("watch-stranger")
-    run.with_actor(actor).grant_record_access("reader", reader)
+    reader, stranger = create_user("watch-reader", audience="member"), create_user("watch-stranger", audience="member")
+    with system_context(reason="fixtures.load"):
+        run.version.workflow.system_grant_record_access('viewer', reader)
     schema = addon_schema(workflow_schema.schemas, "console")
     query = """query($step: String!) {
       stepwatch(where: {step_run: {_eq: $step}}) { record_model record_id }

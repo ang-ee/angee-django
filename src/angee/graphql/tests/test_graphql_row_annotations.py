@@ -32,3 +32,21 @@ def test_an_annotated_row_keeps_its_values_and_a_payload_row_reads_the_missing_o
     assert row_annotations(tag, annotations, Tag.system_queryset()) == {"_seen": 5, "_also": 2}
     payload = Tag.system_queryset().get(pk=tag.pk)
     assert row_annotations(payload, annotations, Tag.system_queryset()) == {"_seen": 1, "_also": 2}
+
+
+def test_annotation_factories_run_only_for_missing_values() -> None:
+    with system_context(reason="test.row_annotations.factories"):
+        tag = Tag.objects.create(name="Lazy annotation", color="")
+    calls = []
+
+    def build():
+        calls.append("built")
+        return Value(7)
+
+    tag._answer = 3
+    with CaptureQueriesContext(connection) as queries:
+        assert row_annotations(tag, {"_answer": build}, Tag.system_queryset()) == {"_answer": 3}
+    assert not queries and not calls
+    del tag._answer
+    assert row_annotations(tag, {"_answer": build}, Tag.system_queryset()) == {"_answer": 7}
+    assert calls == ["built"]

@@ -85,9 +85,9 @@ definition scopedemo/subject_guarded_row {
     permission create = authenticated
     permission write = parent->write
     permission delete = parent->delete
-    permission share = parent->transfer
+    permission share = parent->manage
     permission child_transfer = nil
-    permission write__owner = parent->transfer
+    permission write__owner = parent->manage
 }
 definition scopedemo/subject_guarded_leaf {
     relation parent: scopedemo/subject_guarded_row // rebac:field=subjectguardedrow_ptr
@@ -97,7 +97,7 @@ definition scopedemo/subject_guarded_leaf {
     permission write = parent->write
     permission delete = parent->delete
     permission child_transfer = authenticated
-    permission write__owner = owner_row->transfer
+    permission write__owner = owner_row->manage
 }
 """
 
@@ -127,7 +127,7 @@ def constrained_vault_tables(db):
             permission create = authenticated
             permission write = parent->write
             permission delete = parent->delete
-            permission write__owner = parent->transfer
+            permission write__owner = parent->manage
         }
     """)
     install_schema(

@@ -7,8 +7,11 @@ from copy import deepcopy
 from dataclasses import replace
 from typing import Any, ClassVar, Literal
 
+from django.contrib.contenttypes.fields import GenericForeignKey
+from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
 from django.db import models
+from rebac import GenericTarget, generic_target
 
 from angee.base.fields.implementation import ImplClassField
 from angee.base.fields.state import StateField
@@ -16,6 +19,7 @@ from angee.base.models.append_only import AppendOnlyModel
 from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeDataModel, AngeeModel
 from angee.base.models.derived import DerivedFrom
+from angee.base.models.parent_access import ParentAccessMixin
 from angee.base.refs import RecordRef
 from angee.base.serialization import canonical_json
 from angee.extraction.contracts import (
@@ -58,12 +62,33 @@ class RetainedEvidence(AppendOnlyModel):
 class ExtractionLineage(RetainedEvidence, AngeeModel, concrete=True):
     """Private row locked while allocating a revision and advancing its head."""
 
+    parent_content_type = models.ForeignKey(
+        ContentType,
+        null=True,
+        blank=True,
+        default=None,
+        db_default=None,
+        on_delete=models.PROTECT,
+        related_name="+",
+        editable=False,
+    )
+    parent_object_id = models.PositiveBigIntegerField(
+        null=True,
+        blank=True,
+        default=None,
+        db_default=None,
+        editable=False,
+    )
+    parent = GenericForeignKey("parent_content_type", "parent_object_id")
+    """Canonical authority copied by the retention owner from the extraction target."""
+
     identity = models.CharField(max_length=64, unique=True, editable=False)
     head = models.ForeignKey("extraction.Extraction", null=True, on_delete=models.PROTECT, related_name="+")
     objects = EvidenceManager()
 
     class Meta:
         abstract = True
+        indexes = (models.Index(fields=("parent_content_type", "parent_object_id")),)
 
     def advance_head(self, extraction: Any) -> None:
         """Advance under the retention transaction after checking the lineage."""
@@ -73,11 +98,37 @@ class ExtractionLineage(RetainedEvidence, AngeeModel, concrete=True):
         self.head = extraction
 
 
-class Extraction(RetainedEvidence, AuditMixin, AngeeDataModel, concrete=True):
+class Extraction(ParentAccessMixin, RetainedEvidence, AuditMixin, AngeeDataModel, concrete=True):
     """One immutable schema candidate and the evidence supporting its facts."""
 
+    parent_content_type = models.ForeignKey(
+        ContentType,
+        null=True,
+        blank=True,
+        default=None,
+        db_default=None,
+        on_delete=models.PROTECT,
+        related_name="+",
+        editable=False,
+    )
+    parent_object_id = models.PositiveBigIntegerField(
+        null=True,
+        blank=True,
+        default=None,
+        db_default=None,
+        editable=False,
+    )
+    parent = GenericForeignKey("parent_content_type", "parent_object_id")
+    """Canonical authority copied by the retention owner from the extraction target."""
+
+    system_written = ('create', 'update', 'delete')
+    system_write_reasons = (
+        "retain authorized extraction snapshot",
+        "discard unretained extraction carriers",
+    )
+
     sqid_prefix = "ext_"
-    rebac_grantable = {"viewer": "share"}
+    rebac_grantable = {}
     revision = models.PositiveIntegerField(default=1, editable=False)
     lineage = models.ForeignKey("extraction.ExtractionLineage", on_delete=models.PROTECT, related_name="revisions")
     reuse_key = models.CharField(max_length=64, unique=True, editable=False)
@@ -121,6 +172,18 @@ class Extraction(RetainedEvidence, AuditMixin, AngeeDataModel, concrete=True):
                 name="extraction_one_target",
             ),
         )
+        indexes = (models.Index(fields=("parent_content_type", "parent_object_id")),)
+
+    @staticmethod
+    def target_parent(target: models.Model) -> GenericTarget:
+        """Use the source owner's canonical parent; extraction never invents one."""
+
+        if target._meta.label not in {"storage.File", "messaging.Message"}:
+            raise ValidationError("Extraction targets must be a file or message.")
+        parent = target.parent
+        if parent is None:
+            raise ValidationError("The extraction target has no canonical access parent.")
+        return generic_target(parent, using=target._state.db)
 
     @property
     def target(self) -> Any:
@@ -363,7 +426,7 @@ class Extraction(RetainedEvidence, AuditMixin, AngeeDataModel, concrete=True):
         """Return retained raw carriers without rereading or preparing source bytes."""
         return tuple(
             row.document_part()
-            for row in self.parts.select_related("source", "carrier_file").order_by("position")
+            for row in self.parts.through_parent().select_related("source", "carrier_file").order_by("position")
         )
 
     def authority_carrier_positions(self, current_parts: Iterable[Any]) -> dict[int, int]:
@@ -379,7 +442,7 @@ class Extraction(RetainedEvidence, AuditMixin, AngeeDataModel, concrete=True):
         related = self.parts.model.carrier_identity_related
         return {
             part.position: matches[0]
-            for part in self.parts.select_related(*related).order_by("position")
+            for part in self.parts.through_parent().select_related(*related).order_by("position")
             if len(matches := positions.get(part.carrier_identity, [])) == 1
         }
 
@@ -394,7 +457,7 @@ class Extraction(RetainedEvidence, AuditMixin, AngeeDataModel, concrete=True):
                 file=row.file,
                 message_part=row.message_part,
             )
-            for row in self.sources.order_by("position")
+            for row in self.sources.through_parent().order_by("position")
         )
 
     def require_target(self, target: Any) -> None:
@@ -479,8 +542,33 @@ class Extraction(RetainedEvidence, AuditMixin, AngeeDataModel, concrete=True):
         return FactAuthority.SOURCE if self.claims.get(pointer) else FactAuthority.UNVERIFIED
 
 
-class ExtractionSource(DerivedFrom, concrete=True):
+class ExtractionSource(ParentAccessMixin, DerivedFrom, concrete=True):
     """One derived-from source with retained position, digest and REBAC links."""
+
+    parent_content_type = models.ForeignKey(
+        ContentType,
+        null=True,
+        blank=True,
+        default=None,
+        db_default=None,
+        on_delete=models.PROTECT,
+        related_name="+",
+        editable=False,
+    )
+    parent_object_id = models.PositiveBigIntegerField(
+        null=True,
+        blank=True,
+        default=None,
+        db_default=None,
+        editable=False,
+    )
+    parent = GenericForeignKey("parent_content_type", "parent_object_id")
+    """Canonical authority copied by the retention owner from the extraction target."""
+
+    record_ref_name = "record"
+
+    system_written = ('create', 'update', 'delete')
+    system_write_reasons = Extraction.system_write_reasons
 
     sqid_prefix = "exs_"
     extraction = models.ForeignKey("extraction.Extraction", on_delete=models.PROTECT, related_name="sources")
@@ -511,6 +599,7 @@ class ExtractionSource(DerivedFrom, concrete=True):
                 name="uniq_extraction_source_record",
             ),
         )
+        indexes = (models.Index(fields=("parent_content_type", "parent_object_id")),)
 
     @property
     def reference(self) -> SourceRef:
@@ -525,8 +614,31 @@ class ExtractionSource(DerivedFrom, concrete=True):
         )
 
 
-class ExtractionPage(RetainedEvidence, AngeeDataModel, concrete=True):
+class ExtractionPage(ParentAccessMixin, RetainedEvidence, AngeeDataModel, concrete=True):
     """One ordered page's recognized content and safe provider metadata."""
+
+    parent_content_type = models.ForeignKey(
+        ContentType,
+        null=True,
+        blank=True,
+        default=None,
+        db_default=None,
+        on_delete=models.PROTECT,
+        related_name="+",
+        editable=False,
+    )
+    parent_object_id = models.PositiveBigIntegerField(
+        null=True,
+        blank=True,
+        default=None,
+        db_default=None,
+        editable=False,
+    )
+    parent = GenericForeignKey("parent_content_type", "parent_object_id")
+    """Canonical authority copied by the retention owner from the extraction target."""
+
+    system_written = ('create', 'update', 'delete')
+    system_write_reasons = Extraction.system_write_reasons
 
     sqid_prefix = "exp_"
     extraction = models.ForeignKey("extraction.Extraction", on_delete=models.PROTECT, related_name="pages")
@@ -551,10 +663,34 @@ class ExtractionPage(RetainedEvidence, AngeeDataModel, concrete=True):
             models.UniqueConstraint(fields=("extraction", "position"), name="uniq_extraction_page_position"),
             models.UniqueConstraint(fields=("source", "source_page"), name="uniq_extraction_source_page"),
         )
+        indexes = (models.Index(fields=("parent_content_type", "parent_object_id")),)
 
 
-class ExtractionPart(RetainedEvidence, AngeeDataModel, concrete=True):
+class ExtractionPart(ParentAccessMixin, RetainedEvidence, AngeeDataModel, concrete=True):
     """One immutable text or structured carrier supporting a candidate."""
+
+    parent_content_type = models.ForeignKey(
+        ContentType,
+        null=True,
+        blank=True,
+        default=None,
+        db_default=None,
+        on_delete=models.PROTECT,
+        related_name="+",
+        editable=False,
+    )
+    parent_object_id = models.PositiveBigIntegerField(
+        null=True,
+        blank=True,
+        default=None,
+        db_default=None,
+        editable=False,
+    )
+    parent = GenericForeignKey("parent_content_type", "parent_object_id")
+    """Canonical authority copied by the retention owner from the extraction target."""
+
+    system_written = ('create', 'update', 'delete')
+    system_write_reasons = Extraction.system_write_reasons
 
     sqid_prefix = "exr_"
     extraction = models.ForeignKey("extraction.Extraction", on_delete=models.PROTECT, related_name="parts")
@@ -623,3 +759,4 @@ class ExtractionPart(RetainedEvidence, AngeeDataModel, concrete=True):
         constraints = (
             models.UniqueConstraint(fields=("extraction", "position"), name="uniq_extraction_part_position"),
         )
+        indexes = (models.Index(fields=("parent_content_type", "parent_object_id")),)

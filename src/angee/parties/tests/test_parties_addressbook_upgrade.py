@@ -25,6 +25,7 @@ from django.utils import timezone
 from rebac import system_context
 
 from angee.base.testing.migrations import INITIAL, project_history
+from angee.base.testing.tables import store_column
 from angee.integrate.states import LinkStatus, StreamDirection, StreamKind, StreamState
 from angee.integrate.streams import advance_stream, sync_bridge
 from angee.integrate.testing.http import mock_transport
@@ -99,7 +100,8 @@ def _todays_rows(config: dict[str, Any]) -> dict[str, Any]:
     contacts = advance_stream(SyncStream.objects.current(one, backend.contacts_stream(holder)), backend).stream
     synced = RecordLink.objects.get(stream=contacts, external_key="ada")
     assert (synced.status, synced.target.display_name) == (LinkStatus.CURRENT, "Ada Lovelace")
-    SyncStream._base_manager.filter(pk=contacts.pk).update(container=None, last_reconciled_at=timezone.now())
+    store_column(SyncStream, contacts.pk, "container_id", None)
+    SyncStream._base_manager.filter(pk=contacts.pk).update(last_reconciled_at=timezone.now())
     RecordLink._base_manager.filter(pk=holder.pk).delete()
     SyncStream._base_manager.filter(pk=scaffold.pk).delete()
     for directory, href in ((one, _STALE), (two, _OTHER)):
@@ -126,7 +128,7 @@ def _upgrade_round_trip(caplog: pytest.LogCaptureFixture, config: dict[str, Any]
     server.store(f"{_WIDE}wide.vcf", _card(uid="wide", name="Wide Person"))
     executor = MigrationExecutor(connection)
     migration = addressbook_links.Migration(_NAME, "parties")
-    with system_context(reason="test address-book upgrade"), mock_transport(server.handle_request):
+    with system_context(reason="fixtures.load"), mock_transport(server.handle_request):
         rows = _todays_rows(config)
         before = _legacy_state()
         legacy_columns = True

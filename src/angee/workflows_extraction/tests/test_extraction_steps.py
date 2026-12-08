@@ -18,7 +18,7 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from PIL import Image
 from pydantic_ai.exceptions import ModelHTTPError
-from rebac import actor_context
+from rebac import actor_context, system_context
 
 from angee.agents.backends import InferenceDiagnostic, TransientInferenceError
 from angee.base.schemas.forms import relation_positions
@@ -80,10 +80,6 @@ SCHEMA = {
 }
 
 
-
-
-
-
 @pytest.mark.parametrize("config", [
     {"profile": "none", "schema": SCHEMA},
     {"profile": "missing_profile", "schema": SCHEMA},
@@ -93,8 +89,6 @@ SCHEMA = {
 def test_publication_rejects_invalid_extraction_declarations(config):
     with pytest.raises(ValidationError):
         ProcessEvidenceStep.parse_config(config)
-
-
 
 
 class DeterministicExtraction:
@@ -167,7 +161,8 @@ def step_evidence(execution, drive, monkeypatch):
     monkeypatch.setattr(TextProfile, "mapping_instructions", lambda self, *, config: "Interpret the retained notes.")
     provider = make_integration("extraction-test", model=InferenceProvider, backend_class="manual", name="Test")
     with actor_context(actor):
-        InferenceModel.objects.create(provider=provider, name="deterministic", model_use="multimodal")
+        with system_context(reason="fixtures.load"):
+            InferenceModel.objects.create(provider=provider, name="deterministic", model_use="multimodal")
         file, _created = File.objects.ingest_bytes(b"Retained note", filename="note.txt", drive_id=str(drive.sqid))
     return actor, file
 
@@ -228,6 +223,13 @@ def test_preparation_runs_once_and_retains_native_evidence(step_evidence):
     assert row.result == {"text": "Retained note"}
     with actor_context(actor):
         assert row.sources.count() == row.pages.count() == row.parts.count() == 1
+        retained = (row, *row.sources.all(), *row.pages.all(), *row.parts.all())
+        assert row.lineage.parent == file.parent
+        assert all(record.parent == file.parent for record in retained)
+        reader = get_user_model().objects.create_user(username="file-only-reader")
+        file.with_actor(actor).grant_record_access("viewer", reader)
+    assert file.with_actor(reader).has_access("read")
+    assert all(not record.with_actor(reader).has_access("read") for record in retained)
     assert DeterministicExtraction.calls == ["prepare"]
     assert StepRecord.system_queryset().filter(step_run__run=run).count() == 1
 
@@ -239,7 +241,7 @@ def test_workflow_reader_cannot_obtain_document_text_from_step_rows(step_evidenc
     assert not file.with_actor(reader).has_access("read")
     runs = list(WorkflowRun.system_queryset().all())
     for run in runs:
-        run.with_actor(actor).grant_record_access("reader", reader)
+        run.version.workflow.with_actor(actor).grant_record_access("viewer", reader)
     with actor_context(reader):
         assert WorkflowRun.objects.filter(pk=processed.pk).exists()
         assert StepRun.objects.count() == 2
@@ -393,7 +395,7 @@ def test_native_model_retry_keeps_a_safe_diagnostic_and_preserves_effect_policy(
         assert run.failure_reason == InferenceDiagnostic.REPETITION_LIMIT.message
     else:
         reader = get_user_model().objects.create_user(username="inference-retry-reader")
-        run.with_actor(actor).grant_record_access("reader", reader)
+        run.version.workflow.with_actor(actor).grant_record_access("viewer", reader)
         step = StepRun.objects.with_actor(reader).get(run=run)
         assert step.waiting_kind == "error" and step.requires_duplicate_acknowledgement
         assert step.wait_reason == f"possible duplicate effect: {InferenceDiagnostic.REPETITION_LIMIT.message}"
@@ -443,7 +445,8 @@ def test_unconfigured_inference_routes_to_review_with_reason(step_evidence):
 def test_unusable_inference_model_routes_to_review_with_reason(step_evidence):
     actor, file = step_evidence
     processed = prepare_and_process(actor, file, profile_config={"unresolved_reasons": ["needs_mapping"]})
-    InferenceModel.system_queryset().update(status="retired")
+    with system_context(reason="fixtures.load"):
+        InferenceModel.objects.system_context(reason="fixtures.load").update(status="retired")
     run = execute(InferEvidenceStep, {
         "base_extraction_id": processed.output["extraction_id"], "base_revision": 1,
         "target_model": "storage.File", "target_id": str(file.sqid),
@@ -460,10 +463,12 @@ def test_unusable_retained_recognition_model_routes_to_review(step_evidence):
     )
     retained_model = InferenceModel.system_queryset().get()
     with actor_context(actor):
-        replacement = InferenceModel.objects.create(
-            provider_id=retained_model.provider_id, name="replacement", model_use="multimodal",
-        )
-    InferenceModel.system_queryset().filter(pk=retained_model.pk).update(status="retired")
+        with system_context(reason="fixtures.load"):
+            replacement = InferenceModel.objects.create(
+                provider_id=retained_model.provider_id, name="replacement", model_use="multimodal",
+            )
+    with system_context(reason="fixtures.load"):
+        InferenceModel.objects.system_context(reason="fixtures.load").filter(pk=retained_model.pk).update(status="retired")
     run = execute(InferEvidenceStep, {
         "base_extraction_id": processed.output["extraction_id"], "base_revision": 1,
         "target_model": "storage.File", "target_id": str(file.sqid), "model_id": str(replacement.sqid),

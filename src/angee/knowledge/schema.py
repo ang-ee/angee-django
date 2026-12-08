@@ -30,11 +30,13 @@ from angee.graphql.data.contracts import DataResourceSubtitleMetadata
 from angee.graphql.data.hasura import (
     AngeeHasuraWriteBackend,
     CreationClaim,
+    HierarchyWriteBackend,
     declared_hasura_resource_fields,
     declared_hasura_write_relation_fields,
     hasura_model_resource,
     public_pk_decoder,
 )
+from angee.graphql.field_types import ReferenceDisplayRead
 from angee.graphql.ids import (
     PublicID,
     optional_public_id,
@@ -71,7 +73,6 @@ MarkdownPage = apps.get_model("knowledge", "MarkdownPage")
 strawberry.enum(SectionOp)
 Link = apps.get_model("knowledge", "Link")
 RecordBinding = apps.get_model("knowledge", "RecordBinding")
-VaultContribution = apps.get_model("knowledge", "VaultContribution")
 
 
 @strawberry_django.type(Vault)
@@ -323,14 +324,6 @@ class RecordBindingType(AngeeNode):
         return PublicID(cast(Any, self).record_public_id)
 
 
-@strawberry_django.type(VaultContribution)
-class VaultContributionType(AngeeNode):
-    """A readable two-ended vault contribution."""
-
-    source = public_id_field("source")
-    destination = public_id_field("destination")
-    created_at: auto
-    updated_at: auto
 
 
 @strawberry.input
@@ -386,7 +379,7 @@ def _markdown_write_payload(write: Callable[[], Any]) -> PageBodyPayload:
 class RetrievalHitType:
     """A ranked page with optional passage evidence from its retrieval backend."""
 
-    page: PageType
+    page: PageType = strawberry.field(metadata={ReferenceDisplayRead: True})
     rank: int
     heading_path: list[str]
     start: int | None
@@ -417,15 +410,19 @@ class RetrievalResultType:
         """
 
         raw = info._raw_info
+        selected = Page.objects.filter(pk__in=[hit.page.pk for hit in result.hits])
         for field_name in ("hits", "page"):
             parent = get_named_type(raw.return_type)
             assert isinstance(parent, GraphQLObjectType)
             selections = _get_selections(raw, parent)
             nodes = [node for group in selections.values() for node in group if node.name.value == field_name]
             if not nodes:
-                return cast("RetrievalResultType", result)
+                selected = selected.only("pk")
+                break
             raw = _generate_selection_resolve_info(raw, nodes, parent.fields[field_name].type, parent)
-        pages = {row.pk: row for row in optimize(Page.objects.filter(pk__in=[hit.page.pk for hit in result.hits]), raw)}
+        else:
+            selected = optimize(selected, raw)
+        pages = {row.pk: row for row in selected}
         return cast("RetrievalResultType", replace(result, hits=[
             replace(hit, page=pages[hit.page.pk]) for hit in result.hits if hit.page.pk in pages
         ]))
@@ -446,7 +443,7 @@ class VaultWriteBackend(AngeeHasuraWriteBackend):
         return Vault._default_manager.create_for(user, **fields)
 
 
-class PageWriteBackend(AngeeHasuraWriteBackend):
+class PageWriteBackend(HierarchyWriteBackend):
     """Write semantics for pages: create belongs to the manager factory."""
 
     def _create_row(self, info: strawberry.Info, data: dict[str, Any], *, claim: CreationClaim | None = None) -> Any:
@@ -465,13 +462,6 @@ class PageWriteBackend(AngeeHasuraWriteBackend):
         return Page._default_manager.create_in(vault, parent=parent, **payload)
 
 
-class VaultContributionWriteBackend(AngeeHasuraWriteBackend):
-    """Expose no updates; resolve deletions through the edge's own two-ended authority."""
-
-    def write_target_queryset(self) -> Any:
-        """Use the delete permission because a vault contribution is immutable."""
-
-        return cast(Any, self.model).objects.with_action("delete")
 
 
 _VAULT_EXTENSION_PUBLIC_ID_FIELDS = declared_hasura_write_relation_fields(Vault)
@@ -536,27 +526,6 @@ _PAGE_RESOURCE = hasura_model_resource(
     },
     write_backend=PageWriteBackend(Page, public_id_fields=("parent",)),
     subtitle=DataResourceSubtitleMetadata(word_count="markdown.word_count"),
-)
-_VAULT_CONTRIBUTION_RESOURCE = hasura_model_resource(
-    VaultContributionType,
-    model=VaultContribution,
-    name="vault_contributions",
-    filterable=["id", "source", "destination", "updated_at"],
-    sortable=["created_at", "updated_at"],
-    aggregatable=["id"],
-    groupable=["source", "destination"],
-    insertable=[],
-    updatable=[],
-    insert=False,
-    update=False,
-    field_id_decode={
-        "source": public_pk_decoder(Vault),
-        "destination": public_pk_decoder(Vault),
-    },
-    write_backend=VaultContributionWriteBackend(
-        VaultContribution,
-        public_id_fields=("source", "destination"),
-    ),
 )
 
 
@@ -640,7 +609,9 @@ class KnowledgeQuery:
         # Backends own ranking; the selected Page projection owns native hints.
         selected = optimize(Page.objects.filter(pk__in=[page.pk for page in ranked]), info)
         pages = {page.pk: page for page in selected}
-        return cast("list[PageType]", [pages[page.pk] for page in ranked if page.pk in pages])
+        return cast("list[PageType]", [
+            pages[page.pk] for page in ranked if page.pk in pages
+        ])
 
     @strawberry.field(name="record_knowledge_bindings")
     def record_knowledge_bindings(
@@ -889,18 +860,15 @@ _KNOWLEDGE_SCHEMA_BUCKET = {
         KnowledgeQuery,
         _VAULT_RESOURCE.query,
         _PAGE_RESOURCE.query,
-        _VAULT_CONTRIBUTION_RESOURCE.query,
     ],
     "mutation": [
         KnowledgeMutation,
         _VAULT_RESOURCE.mutation,
         _PAGE_RESOURCE.mutation,
-        _VAULT_CONTRIBUTION_RESOURCE.mutation,
     ],
     "types": [
         VaultType,
         PageType,
-        VaultContributionType,
         RecordBindingType,
         RecordBindingInput,
         MarkdownPageType,
@@ -909,7 +877,6 @@ _KNOWLEDGE_SCHEMA_BUCKET = {
         PageBodyPayload,
         *_VAULT_RESOURCE.types,
         *_PAGE_RESOURCE.types,
-        *_VAULT_CONTRIBUTION_RESOURCE.types,
     ],
 }
 
@@ -934,7 +901,6 @@ schemas = {
             changes(Page, field="pageChanged"),
             changes(MarkdownPage, field="markdownPageChanged"),
             changes(RecordBinding, field="knowledgeRecordBindingChanged"),
-            changes(VaultContribution, field="knowledgeVaultContributionChanged"),
         ],
         "type_extensions": [PageTags],
         "input_extensions": tags_input_extensions(_PAGE_RESOURCE),

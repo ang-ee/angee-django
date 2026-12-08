@@ -1,22 +1,24 @@
 // @rebac_package: parties
-// @rebac_schema_revision: 5
+// @rebac_schema_revision: 7
+use typechecking
 
-// A member's colleagues include the active people whose identity they read:
-// every record owner's identity arm on parties/person (thread followers, task
-// requesters and the like) offers that person in pickers too.
-definition auth/user {
-    relation person: parties/person // rebac:field={"path":"person","filters":{"is_active":true}}
+definition storage/file {
+    relation parent__parties_party: parties/party // rebac:field=parent
 
-    permission colleague = person->read
+    permission comment = parent__parties_party->comment
+    permission create = parent__parties_party->write
+    permission manage = parent__parties_party->manage
+    permission read = parent__parties_party->read
+    permission write = parent__parties_party->write
 }
 
-// Parties carry tags at the party, whichever kind a person or organization is,
-// and handles carry their own: adding or removing one needs write on the party
-// or handle, and its tags are visible to the record's readers.
 definition tags/tag_assignment {
-    relation party: parties/party // rebac:field=target
-    relation handle: parties/handle // rebac:field=target
+    relation parent__parties_party: parties/party // rebac:field=parent
 
-    permission target_read = party->read + handle->read
-    permission target_write = party->write + handle->write
+    permission comment = parent__parties_party->comment
+    permission create = parent__parties_party->write
+    permission delete = parent__parties_party->write
+    permission manage = parent__parties_party->manage
+    permission read = parent__parties_party->read
+    permission write = parent__parties_party->write
 }

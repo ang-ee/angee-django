@@ -25,7 +25,7 @@ from django.db.models.expressions import Combinable
 from django.utils import timezone
 from django_choices_field import IntegerChoicesField
 from django_compose.models import Composable
-from rebac import PermissionDenied, current_actor, system_context
+from rebac import PermissionDenied, current_actor, system_context, to_subject_ref
 from rebac.actors import is_sudo
 from rebac.mixins import RebacModelBase
 
@@ -37,7 +37,7 @@ from angee.base.models.locks import ImmutableFieldsMixin, RowLockMixin, RowLockQ
 from angee.base.models.stages import Stage as StagePrimitive
 from angee.base.models.stages import StagedModelMixin
 from angee.base.models.transitions import StateTransitions, StateTransitionsMixin
-from angee.base.permissions import actor_user_id, instance_actor
+from angee.base.permissions import actor_user_id, instance_actor, reader_queryset
 from angee.base.querysets import AngeeQuerySet
 from angee.projects.models import Task as ProjectTask
 from angee.projects.models import TaskManager as ProjectTaskManager
@@ -97,7 +97,7 @@ class QueueManager[QueueT: Queue](GroupManager[QueueT]):
         return self.provision_personal(user)
 
     def provision_personal(self, user: User) -> QueueT:
-        """Idempotently create one private owner-rostered queue for ``user``."""
+        """Idempotently provision ``user``'s private queue; return it unpinned and non-elevated."""
 
         slug = self.personal_slug(user)
         key = self.personal_key(user)
@@ -128,7 +128,7 @@ class QueueManager[QueueT: Queue](GroupManager[QueueT]):
                     if queue is None:
                         raise
             self._ensure_personal_membership(queue, user)
-            return queue
+            return self.model._base_manager.using(self.db).get(pk=queue.pk)
 
     def _ensure_personal_membership(self, queue: models.Model, user: models.Model) -> None:
         """Ensure the personal queue's inherited Group roster names its owner."""
@@ -974,7 +974,7 @@ class TaskWorkQuerySet[TaskT: TaskWork](ProjectTaskQuerySet[TaskT]):
     def removed_for(self, actor: Any, *, queue: Any = None, parent: Any = None) -> Self:
         """Select shared trash the actor may restore, excluding merge redirects, latest removal first."""
 
-        rows = self.with_actor(actor).with_action("restore").scoped().trashed().filter(merged_into__isnull=True)
+        rows = self.with_actor(actor).with_action("delete").scoped().trashed().filter(merged_into__isnull=True)
         if queue is not None:
             rows = rows.filter(queue=queue)
         if parent is not None:
@@ -1063,7 +1063,7 @@ class TaskWorkManager[TaskT: TaskWork](_TaskWorkManagerBase[TaskT]):
         created_by_id: Any = None,
         values: dict[str, Any] | None = None,
     ) -> TaskT:
-        """Capture one ownerless task into ``queue``'s triage stage; only a trusted system context may."""
+        """Capture ownerless triage work in a trusted system scope; return it unpinned and non-elevated."""
 
         if not self.effective_actor(strict=True)[1]:
             raise PermissionDenied("System admission is required to capture ownerless triage work.")
@@ -1088,7 +1088,7 @@ class TaskWorkManager[TaskT: TaskWork](_TaskWorkManagerBase[TaskT]):
             with system_context(reason="work.task.capture_triage"):
                 task.full_clean(validate_unique=False, validate_constraints=False)
             task.sudo(reason="work.task.capture_triage").save(ownerless=True, admitted_stage=triage)
-        return task
+        return self.model._base_manager.using(self.db).get(pk=task.pk)
 
 
 class TaskWork(StagedModelMixin[Stage], StateTransitionsMixin, Composable, extends="projects.Task"):
@@ -1354,8 +1354,6 @@ class TaskWork(StagedModelMixin[Stage], StateTransitionsMixin, Composable, exten
             )
             self.stage = stage
             self.save(update_fields=("stage", "updated_at"))
-            if self.status == self.TaskStatus.DONE:  # survivorship may re-apply a source's stance in the save
-                self.post_completion(feedback)
             return self
 
     @transaction.atomic
@@ -1509,7 +1507,7 @@ class TaskWork(StagedModelMixin[Stage], StateTransitionsMixin, Composable, exten
     def restore(self, *, expected_revision: int | None = None) -> Any:
         """Restore the task from shared trash."""
 
-        self._require_work_action(expected_revision, permission="restore")
+        self._require_work_action(expected_revision, permission="delete")
         super().restore()
         return self
 
@@ -1701,8 +1699,13 @@ class TaskWork(StagedModelMixin[Stage], StateTransitionsMixin, Composable, exten
 
         if self.queue_id is None or self.number is None:
             return None
-        queue = self.queue
-        return f"{queue.key}-{self.number}" if queue is not None else None
+        actor = instance_actor(self)
+        if actor is not None and vars(self).get("_work_queue_actor") == str(to_subject_ref(actor)):
+            key = self._work_queue_key
+        else:
+            queues = reader_queryset(type(self)._meta.get_field("queue").related_model, actor)
+            key = queues.filter(pk=self.queue_id).values_list("key", flat=True).first()
+        return f"{key}-{self.number}" if key is not None else None
 
     def validate_cycle_scope(self) -> None:
         """Reject a cycle outside the task's queue."""

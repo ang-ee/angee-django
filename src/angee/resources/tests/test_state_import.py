@@ -310,7 +310,7 @@ def test_demo_agent_seed_reload_preserves_provisioned_state(tmp_path: Path, monk
     aliases = {config.label: config.name for config in apps.get_app_configs()}
     aliases[owner.label] = owner.name
 
-    with system_context(reason="test resources agent seed replay"):
+    with system_context(reason="fixtures.load"):
         user = get_user_model().objects.create_user(username="demo-state-owner")
         provider = make_integration("state-provider", model=InferenceProvider, backend_class="manual")
         inference_model = InferenceModel.objects.create(provider=provider, name="Seed model")

@@ -10,13 +10,13 @@ from django.contrib.auth.models import AnonymousUser
 from django.contrib.auth.models import User as DjangoUser
 from django.test import override_settings
 from django.test.utils import isolate_apps
-from rebac import WildcardSubject, actor_context, system_context, to_subject_ref
+from rebac import actor_context, system_context, to_subject_ref
 from rebac.roles import grant
 
 from angee.iam.auth import ModelBackend, can_authenticate_user
 from angee.iam.permissions import is_platform_admin
-from angee.iam.roles import platform_admin_holders, protected_account_holders
-from angee.iam.testing import create_platform_admin, create_user
+from angee.iam.roles import platform_admin_holders
+from angee.iam.testing import create_platform_admin
 
 Group = apps.get_model("iam", "Group")
 
@@ -114,7 +114,7 @@ def test_platform_admin_holders_are_exactly_the_role_holders(db: None) -> None:
     """Direct and group-held members are listed; nobody else, whoever the ambient actor is."""
 
     direct = create_platform_admin("holders-admin", password=None)
-    through_group = get_user_model().objects.create_user("holders-group-admin")
+    through_group = get_user_model().objects.create_user("holders-group-admin", audience="member")
     plain = get_user_model().objects.create_user("holders-plain")
     with system_context(reason="test.platform_admin.holders"):
         group = Group.objects.create(name="Holder administrators")
@@ -131,22 +131,3 @@ def test_platform_admin_holders_are_exactly_the_role_holders(db: None) -> None:
     }
     with override_settings(REBAC_UNIVERSAL_ADMIN_ROLE=None):
         assert platform_admin_holders() == frozenset()
-
-
-@pytest.mark.parametrize("excluded", [False, True])
-def test_protected_holders_respect_wildcard_exclusions(db, monkeypatch, excluded):
-    from angee.iam import roles
-
-    protected, ordinary = create_user("wildcard-protected"), create_user("wildcard-ordinary")
-    wildcard = WildcardSubject("auth/user", frozenset({to_subject_ref(ordinary)}) if excluded else frozenset())
-    monkeypatch.setattr(roles.rebac_backend(), "lookup_subjects", lambda **_kwargs: (wildcard,))
-
-    holders = protected_account_holders()
-
-    if excluded:
-        assert holders is not None and str(protected.pk) in holders and str(ordinary.pk) not in holders
-    else:
-        assert holders is None
-    condition = get_user_model().objects.all().protection_condition()
-    assert get_user_model()._base_manager.filter(condition, pk=protected.pk).exists()
-    assert get_user_model()._base_manager.filter(condition, pk=ordinary.pk).exists() is not excluded

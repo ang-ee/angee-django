@@ -14,10 +14,24 @@ from rebac import system_context
 from angee.base.querysets import by_key, row_lock_queryset
 from angee.messaging.constants import ORIGINAL_AUTHOR_WRITE_REASON
 
-PART_CONTENT_FIELDS = frozenset({
-    "message", "message_id", "parent", "parent_id", "position", "type", "disposition",
-    "role", "cid", "name", "fragment", "fragment_id", "file", "file_id",
-})
+PART_CONTENT_FIELDS = frozenset(
+    {
+        "message",
+        "message_id",
+        "parent_part",
+        "parent_part_id",
+        "position",
+        "type",
+        "disposition",
+        "role",
+        "cid",
+        "name",
+        "fragment",
+        "fragment_id",
+        "file",
+        "file_id",
+    }
+)
 
 
 _new_message: ContextVar[Any] = ContextVar("messaging_new_content", default=None)
@@ -45,10 +59,10 @@ def lock_content_files(*, using: str, file_ids: Iterable[Any]) -> None:
         list(files.filter(pk__in=ids).lock_if_supported(no_key=True).order_by("pk").values_list("pk", flat=True))
 
 
-def part_parent_messages(*, using: str, parent_ids: Iterable[Any]) -> dict[Any, Any]:
+def part_parent_messages(*, using: str, parent_part_ids: Iterable[Any]) -> dict[Any, Any]:
     """Read the owning Message of each referenced Part parent."""
 
-    ids = sorted({key for key in parent_ids if key is not None})
+    ids = sorted({key for key in parent_part_ids if key is not None})
     if not ids:
         return {}
     parts = apps.get_model("messaging", "Part")._base_manager.using(using)
@@ -85,11 +99,14 @@ def clear_locked_author_proof(*, using: str, proved: tuple[Any, ...]) -> None:
 
 
 def invalidate_author_proof(
-    *, using: str, message_ids: Iterable[Any], parent_ids: Iterable[Any] = (),
+    *,
+    using: str,
+    message_ids: Iterable[Any],
+    parent_part_ids: Iterable[Any] = (),
 ) -> None:
     """Clear current proof while holding the affected Message rows in key order."""
 
-    parents = part_parent_messages(using=using, parent_ids=parent_ids)
+    parents = part_parent_messages(using=using, parent_part_ids=parent_part_ids)
     proved = lock_content_messages(using=using, message_ids=(*message_ids, *parents.values()))
     clear_locked_author_proof(using=using, proved=proved)
 

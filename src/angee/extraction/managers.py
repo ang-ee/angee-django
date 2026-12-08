@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict
 from typing import TYPE_CHECKING, Any
@@ -16,6 +16,7 @@ from rebac import generic_target, system_context, to_subject_ref
 from angee.base.managers import AngeeManager
 from angee.base.models.append_only import AppendOnlyQuerySet
 from angee.base.models.identity import public_id_of
+from angee.base.models.rules import lock_binding_targets
 from angee.base.permissions import actor_user_id
 from angee.base.querysets import AngeeQuerySet
 from angee.base.refs import RecordRef
@@ -288,7 +289,7 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
             ]
         page_values = []
         file_model = self.model._meta.apps.get_model("storage.File")
-        readable_files = file_model.objects.with_actor(actor).with_action("read")
+        readable_files = file_model.objects.through_parent(actor=actor)
         for page in pages:
             carrier = None
             if page.image_file_id:
@@ -331,6 +332,7 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
         outcome["request_digest"] = request_digest
         reuse_key = canonical_json_sha256({"lineage": lineage_identity, "request": request_key})
         values = dict(
+            **self.model.target_parent(target).lookups(self.model, "parent"),
             lineage_identity=lineage_identity,
             reuse_key=reuse_key,
             outcome=outcome,
@@ -459,19 +461,30 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
     ) -> Any:
         """Allocate one revision under the lineage lock from carriers verified beforehand.
 
-        Locks are taken in one order: the lineage row; then, for a revision
+        Locks are taken in one order: the target, then the lineage row; then, for a revision
         without a base, its source and carrier ``storage.File`` rows together in
         one key-ordered read; then its source message parts. Under those locks the
         sources must still carry their retained digests and each verified carrier
         must still be the READY, untrashed bytes it read.
         """
         lineage_model = self.model._meta.apps.get_model("extraction.ExtractionLineage")
-        with transaction.atomic(), system_context(reason="retain authorized extraction snapshot"):
+        target = values["file"] if values["file"] is not None else values["message"]
+        with (
+            transaction.atomic(),
+            lock_binding_targets([target]) as locked,
+            system_context(reason="retain authorized extraction snapshot"),
+        ):
+            parent = self.model.target_parent(locked[0])
+            if any(values[name] != value for name, value in parent.lookups(self.model, "parent").items()):
+                raise StaleExtraction("The extraction target changed authority during carrier preparation.")
             lineage = lineage_model.objects.filter(identity=values["lineage_identity"]).first()
             if lineage is None:
                 try:
                     with transaction.atomic():
-                        lineage = lineage_model(identity=values["lineage_identity"])
+                        lineage = lineage_model(
+                            identity=values["lineage_identity"],
+                            **parent.lookups(lineage_model, "parent"),
+                        )
                         lineage.retain()
                 except IntegrityError:
                     lineage = lineage_model.objects.get(identity=values["lineage_identity"])
@@ -648,8 +661,12 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
     ) -> None:
         registry = self.model._meta.apps
         source_model = registry.get_model("extraction.ExtractionSource")
+        parent = generic_target(extraction.parent)
         retained = source_model._base_manager.owner_bulk_create(
-            [source_model(extraction=extraction, **value) for value in sources]
+            [
+                source_model(extraction=extraction, **parent.lookups(source_model, "parent"), **value)
+                for value in sources
+            ]
         )
         by_position = {row.position: row for row in retained}
         if base is not None:
@@ -679,7 +696,13 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
                     values["metadata"] = values["metadata"] or {}
                     values.pop("value")
                 children.append(
-                    child_model(extraction=extraction, source=by_position[source_position], position=position, **values)
+                    child_model(
+                        extraction=extraction,
+                        source=by_position[source_position],
+                        position=position,
+                        **parent.lookups(child_model, "parent"),
+                        **values,
+                    )
                 )
             child_model._base_manager.owner_bulk_create(children)
 
@@ -754,13 +777,41 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
         except self.model.MultipleObjectsReturned:
             candidates = tuple(public_id_of(self._readable_attempt(row, actor)) for row in rows.order_by("pk"))
             raise ExtractionSourceAmbiguity(candidates) from None
-        return self._current_view(head, actor=actor)
+        return self.current_for_attempt(head, profile=profile, schema=schema, actor=actor)
 
     def current_for_attempt(
         self, anchor: ExtractionT, *, profile: str, schema: dict[str, Any], actor: Any,
     ) -> CurrentExtraction[ExtractionT]:
         """Read the pinned current attempt from its immutable public anchor."""
-        return self._current_for_attempt(anchor, profile=profile, schema=schema, actor=actor, lock=False)
+        result = self._current_for_attempts((anchor.pk,), profile=profile, schema=schema, actor=actor)[anchor.pk]
+        if isinstance(result, (PermissionDenied, ValidationError)):
+            raise result
+        return result
+
+    def current_for_attempts(
+        self, attempt_ids: Iterable[int], *, profile: str, schema: dict[str, Any], actor: Any,
+    ) -> dict[int, CurrentExtraction[ExtractionT]]:
+        """Read a page's pinned evidence, keyed by integer database primary keys.
+
+        Strings (including public IDs), booleans and other non-integers raise
+        ValidationError. Uses three actor-scoped evidence queries and one
+        identity-integrity query, independent of page size or revision count.
+        Missing/unreadable attempts and attempts whose current
+        view fails contract or authority validation are omitted, just as a
+        caller of :meth:`current_for_attempt` would discard PermissionDenied or
+        ValidationError. No older readable head or anchor is substituted. The
+        returned rows belong to this reader; nothing is cached on input rows.
+        """
+        attempt_ids = tuple(attempt_ids)
+        if any(type(key) is not int for key in attempt_ids):
+            raise ValidationError("Attempt IDs must be integer database primary keys.")
+        return {
+            key: value
+            for key, value in self._current_for_attempts(
+                attempt_ids, profile=profile, schema=schema, actor=actor,
+            ).items()
+            if isinstance(value, CurrentExtraction)
+        }
 
     @contextmanager
     def lock_current_for_attempt(
@@ -772,15 +823,98 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
         caller's enclosing transaction keeps the lock after the context exits.
         """
         with transaction.atomic():
-            yield self._current_for_attempt(anchor, profile=profile, schema=schema, actor=actor, lock=True)
+            self._readable_attempt(anchor, actor)
+            with system_context(reason="lock extraction lineage"):
+                lineage = self.model._meta.apps.get_model("extraction.ExtractionLineage")
+                lineage.objects.lock_if_supported().get(pk=anchor.lineage_id)
+            # Resolve the head after acquiring the lock: retention may have
+            # advanced it while this statement was waiting. Reads stay scoped.
+            yield self.current_for_attempt(anchor, profile=profile, schema=schema, actor=actor)
 
-    def _current_for_attempt(
-        self, anchor: ExtractionT, *, profile: str, schema: dict[str, Any], actor: Any, lock: bool,
-    ) -> CurrentExtraction[ExtractionT]:
-        self._readable_attempt(anchor, actor)
-        if str(anchor.profile) != profile or anchor.schema_digest != canonical_json_sha256(schema):
-            raise ValidationError("The extraction anchor has a different evidence contract.")
-        return self._current_view(self._lineage_head(anchor, lock=lock), actor=actor)
+    def _current_for_attempts(
+        self, attempt_ids: Iterable[Any], *, profile: str, schema: dict[str, Any], actor: Any,
+    ) -> dict[Any, CurrentExtraction[ExtractionT] | PermissionDenied | ValidationError]:
+        answers: dict[Any, CurrentExtraction[ExtractionT] | PermissionDenied | ValidationError] = {
+            key: PermissionDenied("Read access to retained evidence and its target is required.")
+            for key in attempt_ids
+        }
+        if actor is None or not answers:
+            return answers
+        digest = canonical_json_sha256(schema)
+        readable = self.get_queryset().with_actor(actor)
+        # The lineage owner validates the head's contract before checking its
+        # readability. Project only those structural facts, never its evidence.
+        anchors = list(readable.filter(pk__in=answers).annotate(
+            _current_head_id=models.F("lineage__head_id"),
+            _current_head_lineage_id=models.F("lineage__head__lineage_id"),
+            _current_head_profile=models.F("lineage__head__profile"),
+            _current_head_schema_digest=models.F("lineage__head__schema_digest"),
+        ))
+        heads = {
+            row.pk: row
+            for row in readable.filter(pk__in={row._current_head_id for row in anchors}).annotate(
+                # Choose the actual first revision, then authorize that exact
+                # row below. Taking the first *readable* revision could replace
+                # an unreadable anchor and silently change the pinned history.
+                _contract_anchor_revision=models.Min(
+                    "lineage__revisions__revision",
+                    filter=models.Q(
+                        lineage__revisions__profile=models.F("profile"),
+                        lineage__revisions__schema_digest=models.F("schema_digest"),
+                    ),
+                ),
+            )
+        }
+        required = models.Q(pk__in=[])
+        authority_required = models.Q(pk__in=[])
+        for head in heads.values():
+            revisions = [head._contract_anchor_revision]
+            if correspondence := head.outcome.get("identity_correspondence"):
+                revision = correspondence.get("last_known_revision")
+                revisions.append(revision)
+                authority_required |= models.Q(lineage_id=head.lineage_id, revision=revision)
+            required |= models.Q(lineage_id=head.lineage_id, revision__in=revisions)
+        retained = {
+            (row.lineage_id, row.revision): row
+            for row in readable.filter(required, profile=profile, schema_digest=digest)
+        }
+        # Match _identity_authority's validation-before-read order, including
+        # invalid hidden revisions. These structural rows are never returned;
+        # only the independently actor-scoped retained rows can supply evidence.
+        authorities = {
+            (row.lineage_id, row.revision): row
+            for row in self.model._base_manager.filter(
+                authority_required, profile=profile, schema_digest=digest,
+            ).only("lineage_id", "revision", "document_map", "outcome")
+        }
+        for anchor in anchors:
+            try:
+                if str(anchor.profile) != profile or anchor.schema_digest != digest:
+                    raise ValidationError("The extraction anchor has a different evidence contract.")
+                self._require_head_contract(
+                    anchor, lineage_id=anchor._current_head_lineage_id,
+                    profile=anchor._current_head_profile, schema_digest=anchor._current_head_schema_digest,
+                )
+                head = heads.get(anchor._current_head_id)
+                if head is None:
+                    raise PermissionDenied("Read access to retained evidence and its target is required.")
+                first = retained.get((head.lineage_id, head._contract_anchor_revision))
+                if first is None:
+                    raise PermissionDenied("Read access to the retained evidence anchor is required.")
+                authority = self._identity_authority(head, revisions=authorities)
+                if authority is not None and authority.pk != head.pk:
+                    authority = retained.get((authority.lineage_id, authority.revision))
+                    if authority is None:
+                        raise PermissionDenied("Read access to the retained identity authority is required.")
+                answers[anchor.pk] = CurrentExtraction(
+                    anchor=first,
+                    attempt=head,
+                    current_documents=head.current_document_refs,
+                    identity_authority=authority,
+                )
+            except (PermissionDenied, ValidationError) as error:
+                answers[anchor.pk] = error
+        return answers
 
     def current_revision_expression(self, relation: str) -> models.Subquery:
         """The current revision of a public retained Extraction relation, for input freshness SQL."""
@@ -795,37 +929,35 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
     @staticmethod
     def _readable_attempt(attempt: ExtractionT, actor: Any) -> ExtractionT:
         bound = attempt.with_actor(actor) if actor is not None else None
-        if bound is None or not bound.has_access("read__result"):
+        if bound is None or not bound.has_access('read'):
             raise PermissionDenied("Read access to retained evidence and its target is required.")
         return bound
-
-    def _current_view(self, head: ExtractionT, *, actor: Any) -> CurrentExtraction[ExtractionT]:
-        head = self._readable_attempt(head, actor)
-        anchor = self.model._base_manager.filter(
-            lineage_id=head.lineage_id, profile=head.profile, schema_digest=head.schema_digest,
-        ).order_by("revision").first()
-        if anchor is None:
-            raise ValidationError("The retained evidence anchor is unavailable.")
-        authority = self._identity_authority(head)
-        return CurrentExtraction(
-            anchor=self._readable_attempt(anchor, actor),
-            attempt=head,
-            current_documents=head.current_document_refs,
-            identity_authority=self._readable_attempt(authority, actor) if authority is not None else None,
-        )
 
     def inference_current_head(self, base: ExtractionT, *, actor: Any) -> ExtractionT:
         """Return this lineage's current actor-readable evidence with exactly the base contract."""
         self._readable_attempt(base, actor)
-        return self._readable_attempt(self._lineage_head(base, lock=False), actor)
+        return self._readable_attempt(self._lineage_head(base), actor)
 
-    def _lineage_head(self, base: ExtractionT, *, lock: bool) -> ExtractionT:
+    @staticmethod
+    def _require_head_contract(
+        base: ExtractionT, *, lineage_id: Any, profile: Any, schema_digest: str | None,
+    ) -> None:
+        """Validate structural facts before authorizing access to the head's evidence."""
+        if (
+            lineage_id != base.lineage_id
+            or schema_digest != base.schema_digest or str(profile) != str(base.profile)
+        ):
+            raise ValidationError("The current evidence contract differs from the base.")
+
+    def _lineage_head(self, base: ExtractionT) -> ExtractionT:
         with system_context(reason="resolve extraction lineage head"):
             lineage = self.model._meta.apps.get_model("extraction.ExtractionLineage").objects
-            rows = lineage.lock_if_supported() if lock else lineage
-            head = self._retained_head(rows.get(pk=base.lineage_id).head_id)
-        if head is None or head.schema_digest != base.schema_digest or str(head.profile) != str(base.profile):
+            head = self._retained_head(lineage.get(pk=base.lineage_id).head_id)
+        if head is None:
             raise ValidationError("The current evidence contract differs from the base.")
+        self._require_head_contract(
+            base, lineage_id=head.lineage_id, profile=head.profile, schema_digest=head.schema_digest,
+        )
         return head
 
     def _retained_head(self, head_id: Any) -> ExtractionT | None:
@@ -849,19 +981,24 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
             raise PermissionDenied("Read access to retained evidence and its sources is required.")
         return row
 
-    def _identity_authority(self, attempt: ExtractionT) -> ExtractionT | None:
+    def _identity_authority(
+        self, attempt: ExtractionT, *, revisions: Mapping[tuple[Any, int], ExtractionT] | None = None,
+    ) -> ExtractionT | None:
         """Resolve the retained attempt whose values own these document identities."""
         if not attempt.document_map:
             return None
         correspondence = attempt.outcome.get("identity_correspondence")
         if not correspondence:
             return attempt
-        authority = self.model._base_manager.filter(
-            lineage_id=attempt.lineage_id,
-            revision=correspondence.get("last_known_revision"),
-            profile=attempt.profile,
-            schema_digest=attempt.schema_digest,
-        ).first()
+        if revisions is None:
+            authority = self.model._base_manager.filter(
+                lineage_id=attempt.lineage_id,
+                revision=correspondence.get("last_known_revision"),
+                profile=attempt.profile,
+                schema_digest=attempt.schema_digest,
+            ).first()
+        else:
+            authority = revisions.get((attempt.lineage_id, correspondence.get("last_known_revision")))
         if (
             authority is None or authority.document_map != attempt.document_map
             or public_id_of(authority) != correspondence.get("expected_base_id")

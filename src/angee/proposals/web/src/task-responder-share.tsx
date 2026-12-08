@@ -20,7 +20,7 @@ export function TaskResponderShareAction(): ReactElement | null {
     label: t(shared ? "task.action.unshare" : "task.action.share"),
     placement: "toolbar",
     visibleWhen: (row: Row) => Boolean((row.project as { source_proposal?: unknown } | null)?.source_proposal)
-      && holdsPermission(row, shared ? "narrow" : "widen"),
+      && holdsPermission(row, "manage"),
     run: async (context) => {
       const id = context.record?.id;
       if (typeof id !== "string") return;

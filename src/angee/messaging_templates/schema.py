@@ -144,7 +144,7 @@ class MessageTemplateType(AngeeNode):
     is_baseline: auto
     created_at: auto
     updated_at: auto
-    permissions = permissions_field(("delete", "preview", "write"))
+    permissions = permissions_field(("delete", "write"))
 
     @strawberry_django.field(only=["kind"])
     def carries_message_fields(parent: strawberry.Parent[MessageTemplateModel]) -> bool:
@@ -163,7 +163,7 @@ class MessageTemplateType(AngeeNode):
         return list(parent.key_must_print)
 
     @strawberry_django.field(
-        only=["kind", "key"], prefetch_related=[_backlinks_prefetch], extensions=[PermissionsExtension(("preview",))],
+        only=["kind", "key"], prefetch_related=[_backlinks_prefetch], extensions=[PermissionsExtension(("write",))],
     )
     def backlinks(
         parent: strawberry.Parent[MessageTemplateModel], info: strawberry.Info,
@@ -175,7 +175,7 @@ class MessageTemplateType(AngeeNode):
         but every read checks each row that holds a listed block's or part's name.
         """
 
-        if "preview" not in held_permissions(parent, ("preview",)):
+        if "write" not in held_permissions(parent, ("write",)):
             return None
         answer = prefetched(parent, _BACKLINKS, lambda: _backlinks_prefetch(info))
         return cast("list[MessageTemplateType]", answer[1] if answer is not None else [])
@@ -204,7 +204,10 @@ class MessageTemplateType(AngeeNode):
 
         return parent.overrides_default
 
-    @strawberry_django.field(only=["kind", "key", "language", "is_baseline"])
+    @strawberry_django.field(
+        only=["kind", "key", "language", "is_baseline"],
+        description="Per-record override admission for a detail form; evaluates create permission for each row.",
+    )
     def can_override(parent: strawberry.Parent[MessageTemplateModel]) -> bool:
         """Whether ``override_message_template`` admits the reader on this row: what the verb asks first.
 
@@ -236,7 +239,7 @@ class MessageTemplateType(AngeeNode):
     @strawberry_django.field(
         only=["kind"],
         annotate={"_is_effective": lambda info: _row_fact("is_effective")},
-        extensions=[PermissionsExtension(("preview",))],
+        extensions=[PermissionsExtension(("write",))],
     )
     def can_send_test(parent: strawberry.Parent[MessageTemplateModel]) -> bool:
         """Whether ``send_message_template_test`` admits the reader on this row: what the verb asks first.

@@ -138,8 +138,8 @@ export const IamRebacSchema = graphql(`
 export const IAM_ROLE_MUTATION_INVALIDATES = ["iam.Grant", "iam.Relationship", "iam.Group", "iam.Role"] as const;
 
 export const IamRevokeRole = graphql(`
-  mutation IamRevokeRole($subject: String!, $role: String!) {
-    revoke_role(subject: $subject, role: $role)
+  mutation IamRevokeRole($subject: String!, $role: String!, $caveat_name: String! = "") {
+    revoke_role(subject: $subject, role: $role, caveat_name: $caveat_name)
   }
 `);
 
@@ -207,8 +207,8 @@ export const IamAddGroupMember = graphql(`
 `);
 
 export const IamRemoveGroupMember = graphql(`
-  mutation IamRemoveGroupMember($group_id: ID!, $subject: String!) {
-    remove_group_member(group_id: $group_id, subject: $subject)
+  mutation IamRemoveGroupMember($group_id: ID!, $subject: String!, $caveat_name: String! = "") {
+    remove_group_member(group_id: $group_id, subject: $subject, caveat_name: $caveat_name)
   }
 `);
 

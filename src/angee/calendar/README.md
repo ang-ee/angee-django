@@ -46,9 +46,8 @@ cancelled master hides its moved instances too.
   occurrence.
 - **Transparency** is `busy` or `free`; a free event never conflicts and never shows
   as busy time.
-- **Visibility** is `default` (the calendar's readers read it), `public` (its
-  free/busy viewers read it too) or `private` (only its writers read it), as
-  Google Calendar's event `visibility` means them. An override inserted without
+- **Visibility** is `default` or `public` (the calendar's readers read it),
+  or `private` (only its writers read it). An override inserted without
   a visibility or transparency takes its master's; a value the input or a sync
   supplies is kept.
 - **Time zone:** an event may name its own zone (`timezone`), as RFC 5545's
@@ -99,10 +98,8 @@ expanded server-side in each event's effective zone.
   truncated. An event's moments, and every occurrence's end, stay within the
   dates the calendar can reach; a row a read still cannot expand is skipped, never
   failing the read.
-- **Live updates:** `changes(CalendarEvent)` sends readers the change as usual, and
-  sends free/busy viewers only that an event's busy time changed, so they refetch
-  the redacted occurrences. A free event reaches them only through a partial save
-  that names its transparency.
+- **Live updates:** `changes(CalendarEvent)` uses the shared change read gate;
+  only readers of the event receive its changes.
 
 ## Overlap
 
@@ -236,22 +233,13 @@ connect-with-account action (Google's does).
 
 ## Access
 
-A calendar is the access root of its events.
-
-- The calendar's **owner** (its creator by default, transferable) reads, writes,
-  shares and deletes it, and transfers it.
-- The **holder** (the user of the person whose calendar it is) reads, writes,
-  shares and deletes it, even when system work created it.
-- **Sharing** grants `reader`, `editor` or `free_busy` through the generic
-  record-access surface; the owner, the holder and editors share. A `free_busy` grantee reads
-  no event: the occurrence read shows them busy time only, without title or
-  details, and nothing for free events.
-- An event's readers read its attendees' addresses.
-- **Platform admins** reach every calendar.
-- **Consumers** widen `read_granted`, `write`, `share`, `delete` and `transfer` from
-  their own `permissions.extends.zed`, as a company scope does.
-- **Writable calendars:** the `calendars` resource filters on `writable` (the
-  viewer's `write`), which is what an event may be added to.
+The interim calendar policy uses `read`, `comment`, `write`, `manage`, `create`,
+`delete` and `share`. The calendar owner and platform administrators manage it;
+sharing offers `viewer`, `commenter`, `editor` and `manager`. Events and attendees
+follow their stored calendar root. Occurrence lookup uses `read`; the separate
+free/busy permission is retired. A bridge contributes only the typed root/home
+arms its dependency closure owns. The calendars resource's `writable` filter
+continues to follow `write`.
 
 ## Web
 

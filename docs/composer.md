@@ -230,10 +230,25 @@ reverse callables and a `Migration` whose operations use them, with a documented
 placeholder dependency list and never `__latest__`. The project copies the module
 into `runtime/<app_label>/migrations/`, replaces the placeholders with its own
 explicit leaves and keeps the bytes; its history stays its own. django-compose 0.1
-has no automatic runtime-migration seam, so hosts copy templates by hand, as the
-release's CHANGELOG entry directs. The addon keeps a template until the
-CHANGELOG's stated upgrade cutoff. Fresh installations need only their applicable
+has no automatic template-discovery seam, so hosts normally copy templates by
+hand, as the release's CHANGELOG entry directs. IAM's R1 audience upgrade instead
+extends Django's native migration-file writer to insert its required RunPython
+after AddField or CreateModel; it retains the compiler's autodetector, adoption
+and drop guard. The addon keeps a template until the CHANGELOG's stated upgrade
+cutoff. Fresh installations need only their applicable
 initialization, not completed upgrades from older deployments.
+
+The access-parent rename ships `parent_link.py` templates in messaging,
+storage, posts, projects, tags, extraction, checklists and portfolio. Existing
+hosts must copy each applicable template and pin its placeholder dependency
+before automatic migration authoring resumes; then run `makemigrations --check`
+and migrate. The templates rename live and historical columns in place, update
+Django's index/constraint state through `SeparateDatabaseAndState`, and use
+`RenameIndex` for the new index names. PostgreSQL keeps the existing tables and
+indexes, including the two unique constraints. SQLite recreates named indexes
+and the two tables whose unique constraints change names. A drop-and-add field
+autodetection is not this upgrade: retain the drop guard and follow the
+[CHANGELOG copy step](../CHANGELOG.md).
 
 The django-compose 0.1 migration cutoff removes transition discovery, baseline
 assertions and adoption. Remove `COMPOSE_TRANSITION_SOURCE` from project settings

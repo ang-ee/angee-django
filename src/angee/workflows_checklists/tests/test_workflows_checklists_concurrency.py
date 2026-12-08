@@ -169,7 +169,7 @@ def _a_question_asked_on_a_basis_then_another_change(world: Any) -> tuple[Any, A
 def test_an_answer_given_while_its_run_is_being_cancelled_is_refused(world: Any) -> None:
     survey, run, decision = _a_question_asked_on_a_basis_then_another_change(world)
     # Without checker access, refresh withdraws the question rather than handing it to a successor.
-    target, checker = to_object_ref(survey), to_subject_ref(world.workflow).object
+    target, checker = to_object_ref(survey), to_subject_ref(world.workflow.user).object
     delete_relationships(RelationshipFilter(
         resource_type=target.resource_type, resource_id=target.resource_id, relation="checker",
         subject_type=checker.resource_type, subject_id=checker.resource_id,
@@ -214,7 +214,7 @@ def test_an_answer_given_while_its_run_is_being_cancelled_is_refused(world: Any)
 def test_a_refresh_leaves_a_run_whose_question_is_being_answered(world: Any) -> None:
     survey, run, decision = _a_question_asked_on_a_basis_then_another_change(world)
     # Without checker access, ending the old run must withdraw its question.
-    delete_relationship(RelationshipTuple(to_object_ref(survey), "checker", to_subject_ref(world.workflow)))
+    delete_relationship(RelationshipTuple(to_object_ref(survey), "checker", to_subject_ref(world.workflow.user)))
     held, release = Event(), Event()
 
     def hold() -> None:

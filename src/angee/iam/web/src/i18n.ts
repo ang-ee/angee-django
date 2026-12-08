@@ -170,11 +170,16 @@ export const enIamMessages: Record<string, string> = {
   "schema.noRelations": "No relations.",
   "schema.noPermissions": "No permissions.",
   "schema.resourceDetail": "{relations} relations / {permissions} permissions",
-  "schema.subjectCount_one": "{count} subject",
-  "schema.subjectCount_other": "{count} subjects",
+  "schema.targetKind": "type",
+  "schema.targetDetail": "via {relations}",
+  "schema.parentTitle": "Parent",
+  "schema.relationKind": "relation",
+  "schema.anySubject": "Any {label}",
+  "schema.caveatedSubject": "{label} if {caveat}",
+  "schema.parentTypes_one": "parent__* · {count} type",
+  "schema.parentTypes_other": "parent__* · {count} types",
   "schema.conditionCount_one": "{count} condition",
   "schema.conditionCount_other": "{count} conditions",
-  "schema.edge.contains": "contains",
 };
 
 // A translator bound to the `iam` namespace: resolves against the host runtime's

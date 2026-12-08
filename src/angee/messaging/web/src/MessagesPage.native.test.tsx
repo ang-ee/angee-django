@@ -42,7 +42,7 @@ const resource = testDataResource("messaging.Message", {
   typeNames: { filter: "MessageBoolExp", order: "MessageOrderBy" },
 });
 const { Provider, clearClients } = createUiTestProviders({
-  resources: [resource, testDataResource("messaging.Thread"), testDataResource("messaging.Part")], apiUrl: "test://messages",
+  resources: [resource, testDataResource("messaging.Thread")], apiUrl: "test://messages",
   queryClientConfig: { defaultOptions: { queries: { retry: false, staleTime: Infinity } } },
 });
 afterEach(() => { cleanup(); clearClients(); });
@@ -284,7 +284,7 @@ test("while the action limit loads both verbs are busy, with no reason copy", as
 
 test.each([false, true])("a Message record reads like an email, offers shared moderation unless readOnly=%s, and stars for its reader", async (readOnly) => {
   const message = {
-    id: "msg-1", platform: null, thread: null, parent: null, channel: { id: "channel", display_name: "AP mailbox" },
+    id: "msg-1", platform: null, thread: null, reply_to: null, channel: { id: "channel", display_name: "AP mailbox" },
     title: "Invoice 42", preview: "Please find the invoice attached.", starred: false, sender: SENDER,
     sent_at: "2026-10-01T09:00:00Z", created_at: "2026-10-01T09:00:01Z",
     recipients: [{ id: "rcp-2", role: "TO", handle: { display_name: "Accounts", value: "ap@example.test" } }],

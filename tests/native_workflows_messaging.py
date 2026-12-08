@@ -75,11 +75,11 @@ class MessageTriggerTests(TransactionTestCase):
         self.enterContext(override_settings(ANGEE_WORKFLOW_SCHEDULER="angee.workflows.testing.scheduling.FakeScheduler"))
         self.enterContext(register_steps(AcceptMessage, WatchMessage))
         call_command("rebac", "sync", verbosity=0)
-        with system_context(reason="message source fixtures"):
-            self.admin = get_user_model().objects.create_user(username="message-trigger-admin")
+        with system_context(reason="fixtures.load"):
+            self.admin = get_user_model().objects.create_user(username="message-trigger-admin", audience="member")
             grant_role(actor=self.admin, role="angee/role:admin")
-            self.owner = get_user_model().objects.create_user(username="message-trigger-owner")
-            self.other = get_user_model().objects.create_user(username="message-trigger-other")
+            self.owner = get_user_model().objects.create_user(username="message-trigger-owner", audience="member")
+            self.other = get_user_model().objects.create_user(username="message-trigger-other", audience="member")
         self.workflow = load_workflow(
             {"nodes": {"accept": {"step": AcceptMessage.key}}, "results": [{"from": "accept"}]},
             key="message-admission", name="Message review", actor=self.admin, subject_model="messaging.Message",
@@ -88,7 +88,7 @@ class MessageTriggerTests(TransactionTestCase):
 
     def make_channel(self, key, *, backend_class="manual"):
         """Create the native channel connection without external transport."""
-        with system_context(reason="message source channel"):
+        with system_context(reason="fixtures.load"):
             vendor = apps.get_model("integrate.Vendor").objects.create(slug=key, display_name=key)
             return Channel.objects.create(
                 vendor=vendor, owner=self.owner, backend_class=backend_class, lifecycle="connected",
@@ -109,7 +109,7 @@ class MessageTriggerTests(TransactionTestCase):
             external_id=key, platform="email", subject="Review requested",
             body=ParsedPart(type="text/plain", role="body", text="Ready for review."),
         )
-        with system_context(reason="message source ingest"):
+        with system_context(reason="fixtures.load"):
             return Message.objects.ingest([parsed], channel=self.channel, **kwargs)[0]
 
     def test_scope_records_only_matching_enabled_triggers(self):
@@ -131,12 +131,12 @@ class MessageTriggerTests(TransactionTestCase):
         grants = trigger.granted_relationships(actor=self.admin)
         self.assertEqual(len(grants), 1)
         self.assertEqual((grants[0].resource_type, grants[0].resource_id, grants[0].relation), (
-            "messaging/channel", str(self.channel.pk), "reader",
+            "integrate/integration", str(self.channel.pk), "viewer",
         ))
         message = self.ingest()
         self.assertTrue(Message.objects.with_actor(self.workflow.user).filter(pk=message.pk).exists())
         self.assertTrue(self.channel.with_actor(self.workflow.user).has_access("read"))
-        self.assertFalse(self.channel.integration_ptr.with_actor(self.workflow.user).has_access("read"))
+        self.assertTrue(self.channel.integration_ptr.with_actor(self.workflow.user).has_access("read"))
         Trigger.objects.disable(trigger, actor=self.admin)
         trigger.refresh_from_db()
         self.assertFalse(trigger.enabled)
@@ -164,8 +164,8 @@ class MessageTriggerTests(TransactionTestCase):
                 )
             self.assertIsNone(result.errors, result.errors)
             self.assertEqual(result.data["trigger_by_pk"]["grants"], [{
-                "resource_type": "messaging/channel", "resource_id": str(self.channel.pk),
-                "relation": "reader", "target_label": label,
+                "resource_type": "integrate/integration", "resource_id": str(self.channel.pk),
+                "relation": "viewer", "target_label": label,
             }])
 
     def test_non_admin_enable_requires_channel_read(self):
@@ -183,7 +183,7 @@ class MessageTriggerTests(TransactionTestCase):
     def test_channel_reader_cannot_delegate_source_access(self):
         """Reading a channel does not authorize granting its reader tuple."""
         self.workflow.with_actor(self.admin).grant_record_access("editor", self.other)
-        self.channel.with_actor(self.owner).grant_record_access("reader", self.other)
+        self.channel.integration_ptr.with_actor(self.owner).grant_record_access("viewer", self.other)
         trigger = self.trigger(enabled=False)
         with self.assertRaisesMessage(PermissionDenied, "cannot grant"):
             Trigger.objects.enable(trigger, actor=self.other)
@@ -191,8 +191,8 @@ class MessageTriggerTests(TransactionTestCase):
         granted = Trigger.objects.enable(trigger, actor=self.admin)
         with self.assertRaisesMessage(PermissionDenied, "cannot grant"):
             Trigger.objects.revoke_grant(
-                granted, actor=self.other, resource_type="messaging/channel",
-                resource_id=str(self.channel.pk), relation="reader",
+                granted, actor=self.other, resource_type="integrate/integration",
+                resource_id=str(self.channel.pk), relation="viewer",
             )
         self.assertTrue(Trigger.system_queryset().get(pk=trigger.pk).enabled)
 
@@ -221,7 +221,7 @@ class MessageTriggerTests(TransactionTestCase):
         self.workflow.with_actor(self.admin).grant_record_access("editor", self.owner)
         self.trigger(actor=self.owner)
         message = self.ingest()
-        with system_context(reason="message source transfer channel"):
+        with system_context(reason="fixtures.load"):
             self.channel.owner = self.other
             self.channel.save(update_fields=("owner",))
         # Attribution does not retain read access after channel ownership moves.
@@ -281,22 +281,22 @@ class MessageTriggerTests(TransactionTestCase):
         trigger.channel_id = stored.channel_id
         self.assertFalse(trigger.changes_rule_of(stored))
 
-    def test_admission_rechecks_current_message_channel(self):
-        """Moving a pending message cannot bypass its trigger's authored scope."""
+    def test_message_channel_binding_cannot_bypass_trigger_scope(self):
+        """A pending message cannot move out of its declared channel binding."""
         trigger = self.trigger()
         message = self.ingest()
-        with system_context(reason="message source move"):
+        with system_context(reason="fixtures.load"), self.assertRaisesRegex(ValidationError, "binding changes"):
             Message.objects.filter(pk=message.pk).update(channel=self.make_channel("moved-channel"))
         event = TriggerEvent.system_queryset().get()
-        self.assertFalse(Trigger.objects.admit(event))
+        self.assertTrue(Trigger.objects.admit(event))
         event.refresh_from_db()
-        self.assertIn("channel", event.rejection.lower())
+        self.assertEqual(event.rejection, "")
         trigger.refresh_from_db()
         self.assertTrue(trigger.enabled)
         later = self.ingest("message-after-rejection")
         later_event = TriggerEvent.system_queryset().get(record_object_id=later.pk)
         self.assertTrue(Trigger.objects.admit(later_event))
-        self.assertEqual(WorkflowRun.system_queryset().count(), 1)
+        self.assertEqual(WorkflowRun.system_queryset().count(), 2)
 
     def test_protection_and_preview_name_the_retaining_trigger(self):
         """Disabled scopes retain their channel; names respect trigger visibility."""
@@ -344,7 +344,7 @@ class MessageTriggerTests(TransactionTestCase):
         self.trigger()
         message = self.ingest()
         changed = TriggerEvent.system_queryset().get().changed_at
-        with system_context(reason="message source explicit write"), transaction.atomic():
+        with system_context(reason="fixtures.load"), transaction.atomic():
             Message.objects.filter(pk=message.pk).update(status="failed")
             message.refresh_from_db()
             message_ingested.send(sender=Message, instance=message)
@@ -358,7 +358,7 @@ class MessageTriggerTests(TransactionTestCase):
             {"nodes": {"observe": {"step": WatchMessage.key}}, "results": [{"from": "observe"}]},
             key="message-watch", actor=self.admin, subject_model="messaging.Message",
         )
-        workflow.with_actor(self.admin).grant_record_access("starter", self.owner)
+        workflow.with_actor(self.admin).grant_record_access("commenter", self.owner)
         run = WorkflowRun.objects.start(workflow, actor=self.owner, subject=message)
         run_until(run)
         step = StepRun.system_queryset().get(run=run)
@@ -408,7 +408,7 @@ class MessageTriggerTests(TransactionTestCase):
 
         with (
             patch.object(AngeeQuerySet, "select_for_update", count_lock),
-            patch.object(StepWatch.objects, "record_change") as observed,
+            patch.object(StepWatch.objects, "record_changes") as observed,
         ):
             self.ingest()
         # Source capture requests a no-key lock. Part writes check the original author's proof under a full lock.
@@ -476,7 +476,7 @@ class MessageTriggerTests(TransactionTestCase):
                 context_value=SimpleNamespace(request=SimpleNamespace(user=self.other)),
             )
         self.assertIsNone(hidden.errors, hidden.errors)
-        self.assertEqual(hidden.data["trigger_by_pk"], {"id": trigger_id, "channel": None})
+        self.assertEqual(hidden.data["trigger_by_pk"], {"id": trigger_id, "channel": {"id": self.channel.sqid}})
         Trigger.objects.enable(trigger, actor=self.admin)
         message = self.ingest()
         self.assertEqual(Trigger.objects.drain(), 1)

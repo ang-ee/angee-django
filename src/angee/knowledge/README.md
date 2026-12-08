@@ -27,32 +27,17 @@ lexical backends return page-only hits.
 
 ## Vault roles and contributions
 
-Vault access has four direct roles. Page reads and writes inherit from the
-vault; creating a page still requires vault `write`, never a folder-local grant.
+Vaults declare viewer, commenter, editor and manager shares. Pages inherit the
+vault's read/comment/write/manage ladder; creating a page requires vault write.
+Contribution requires comment on a live destination and share on every source.
 
-| Role | Read | Contribute pages for review | Write and create pages |
-|---|---:|---:|---:|
-| Owner | Yes | Yes | Yes |
-| Editor | Yes | Yes | Yes |
-| Contributor | Yes | Yes | No |
-| Viewer | Yes | No | No |
-
-`contributor` is a share-managed relation for a user or a group's members.
-`contribute` is `(contributor - withheld) + write` on a vault and inherits to
-its pages. An owner retains `contribute` on the trashed vault through `write`,
-but the page permission subtracts the vault's `withheld`: nobody contributes a
-page while its vault is trashed.
-
-A **vault contribution** is a two-ended edge from a source vault to a
-destination vault. Every current and future active person who can write that
-destination may then read and clone the whole source vault, not only the pages
-named in a contribution. Service users do not gain that access. The edge is
-standing: a decline does not remove it, and a person removed from the source
-vault keeps reading while they still write the destination. Creating it
-requires `share` on the source and `contribute` on the live destination. A
-source sharer or destination writer can end it. Both sides can list readable
-edges through the knowledge GraphQL resource; no console screen manages them
-yet.
+An offer grants explicit viewer shares on each source vault to the destination's
+current active human writers, by name, and names those people as reviewers.
+Future destination writers gain no source access. The shared grant writer marks
+the shares for the contribution's workflow run. Ending that run releases its
+origins without removing standing grants or another active contribution's share.
+The source manager may revoke a share at any time through ordinary sharing.
+There is no separate contribution resource or vault-to-vault audience relation.
 
 An accepted copy stores its source in the nullable `Page.copied_from` field.
 Readers who can also read that source see “copied from <title>” in the page
@@ -168,29 +153,12 @@ merge reversal.
 
 ## The people vault
 
-Knowledge's install tier provisions one vault for people, `Vault.PEOPLE`
-(`knowledge.vault_people`, resolved by `Vault.objects.for_resource`). It is
-unowned: platform admins administer it (read, write, delete, share and
-transfer), and knowledge's own vault roles reach it as they reach every vault: a
-`vault_viewer` reads it, a `vault_editor` writes it, a `vault_admin` or
-`knowledge_admin` also deletes it; a platform admin may transfer it to a person,
-who then owns it. Parties' roles reach it by grant rows its install tier writes
-beside it (`install/020_knowledge.vault_grants.yaml`), each on the vault relation
-named for the parties role it holds: a contact reader reads it
-(`contact_reader`), a contact manager writes it (`contact_manager`), a contact
-admin also removes its pages (`contact_admin`,
-through `knowledge/vault#page_delete`, which also keeps a trashed page readable
-to restore it, and lends nothing while the vault itself is trashed) but never
-the vault, whose removal would refuse every importer its `for_resource`
-(`delete` in place of `page_delete` in the extension, one line a deployment's
-architect may flip, lets a contact admin remove the vault); share and
-transfer stay with its owner and platform admins. A deployment may grant more
-with a vault's ordinary grants: an operator shares `viewer` or `contributor`
-with a user or a group's members. Vault contribution edges use their own
-two-ended resource rather than the vault's share surface; `editor` remains
-administrative through the Permissions Hub or a consumer addon's
-`kind = "grants"` install resource (`{resource: knowledge.vault_people,
-relation: editor, subject: <a user's xref, or auth/group:<id>#member>}`).
+Knowledge's install tier provisions the unowned people vault
+(`knowledge.vault_people`). Platform administrators manage it. Its ordinary
+record grants are `viewer`, `commenter`, `editor` and `manager`, delegated through
+`share`. The interim policy has no global contact or vault roles, so install
+resources add no such role grants. Record bindings inherit their page or vault
+root; a party link by itself does not grant access.
 
 A person's pages sit in a folder page bound to their party under the `folder`
 role (`RecordBindingManager.party_folder`); people add pages below it with the

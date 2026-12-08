@@ -1,52 +1,31 @@
 # Record files
 
-Storage contributes a **Files** group in Related on the record routes of types that
-accept attachments: those whose resource metadata lists `storage.FileAttachment`
-in `recordEdges`. `record_files` returns attachments only when the actor can read
-the record and each file. The file keeps its own permissions; attaching it never
-grants file access.
+Storage contributes a **Files** group to records that declare a canonical
+`storage/file.parent` relation in their policy. `record_files` checks record read,
+then lists readable files at that parent. Its `can_upload` projection requires a
+declared File parent and record write.
 
-A record type accepts attachments once its owner declares it on
-`storage/file_attachment` from its `permissions.extends.zed`: one relation backed
-by the edge's `target`, unioned into `target_write`, so attaching requires write
-on the record and an undeclared type is refused. To enable record-scoped uploads
-as well, declare a reverse `GenericRelation` on the canonical, REBAC-typed record
-owner and contribute a matching `read_granted`/`write_granted` arm to
-`storage/file`. The relation path must target that model, and the arm must filter
-`visibility: record`. Storage alone derives `read`, `write` and `share`, which
-withhold a trashed file from everyone who cannot delete it; `storage.E001` refuses
-an arm on those. For example, if `example/record` owns the canonical row:
+`File.parent` is a binding key. New files use their folder, drive, or canonical
+record/message parent. Place files retain their owner; record and message files
+are ownerless, with `created_by` retained as attribution. Storage drives disclose
+through `visibility` (`private`, `workspace`, `signed_in`), gated by drive manage.
+The image drive uses `signed_in` and writes no wildcard grants.
 
-```python
-file_attachments = GenericRelation("storage.FileAttachment", related_query_name="example_record")
-```
+`file.occurrence(record)` requires file read and record
+write. It creates or reuses an occurrence under that record. Another record
+gets another File row sharing the same verified `Blob`, so adding an attachment
+never extends the original file's audience. A draft upload supplies `record`;
+there is no independent per-file visibility setting. `File.move(folder)` moves
+a place occurrence with source manage and destination write; record occurrences
+stay bound to their record. Ordinary saves and collection writers cannot reparent
+files. Purging an occurrence retains shared bytes until their last reference.
 
-```zed
-definition storage/file_attachment {
-    relation record: example/record // rebac:field=target
-    permission target_write = record->write
-}
-
-definition storage/file {
-    relation record: example/record // rebac:field={"path":"attachments__example_record","filters":{"visibility":"record"}}
-    permission read_granted = record->read
-    permission write_granted = record->write
-}
-```
-
-A record-scoped file takes its access from its records. Its drive and folder
-grant nothing, and its owner (the uploader, by default) holds it only while the
-upload is a draft, then manages it only while its records let the owner write it.
-Whoever loses the record therefore loses its record files; besides the records,
-only the file's direct viewers and admins reach it. Widening it back to inherited
-makes its drive, folder and owner count again.
-
-The model owner decides record read/write permissions. Storage checks the
-effective arm before accepting a record upload, `record_files` offers uploads
-(`can_upload`) only where it exists and the actor can write the record, and the
-group uses the existing `file_upload_begin` record target with `visibility: RECORD`. The group is the
-`related#groups/storage.files` child of the framework's Related tab; a product
-narrowing `record#aside` with `only` keeps it by listing `related`.
+Server ingestion also takes `record=...` on `File.objects.ingest_bytes` and
+`ingest_stream`. It checks that record's write permission before entering storage's
+named persistence scope and stores the record as the ownerless file's parent.
+`File.objects.with_same_content(readable_files)` selects readable occurrences by
+verified blob content hash, including across drives. A drive owns its physical
+blob; matching bytes do not transfer permission between occurrences.
 
 Upload lives on the group label through `render(context, label)` and
 `PaneLabelPopover`. The group component owns one `useStorageUpload` instance
@@ -58,7 +37,7 @@ drill-in, with the way back to Links; its link names the file's record page, whi
 modified click follows.
 
 The file page contributes `storage.File#groups/storage.attached-to`. Forward and
-reverse reads share `FileAttachmentType`; the reverse read checks file access and
+reverse reads share `FileType`; `file_occurrences` lists readable files sharing the Blob and
 uses the shared record-reference projection to redact
 unreadable targets. `RecordReferenceRow` resolves metadata-owned labels in one
 bounded cached query per model and follows registered record routes; targets
@@ -96,8 +75,7 @@ For model callers, `File.delete()` moves the file to the trash and `File.purge()
 permanently removes it. Folders retain their resource delete surface.
 
 Folders compose the native hierarchy and transferable ownership, scoped to their
-drive. Files, folders and FileAttachment edges retain changeset history; a merge
-can restore an attachment's former target without moving the file's bytes.
+drive. Files and folders retain changeset history.
 Ready files keep their verified content identity through ordinary model and
 collection writes. Filename and metadata can continue to change. External
 indexing is the native exception for storage that owns a mutable source key.

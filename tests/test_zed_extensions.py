@@ -41,8 +41,7 @@ User = get_user_model()
 
 _BASE = """
 // @rebac_package: base
-// @rebac_schema_revision: 5
-definition auth/user {}
+// @rebac_schema_revision: 4
 definition demo/thing {
     relation owner: auth/user
 
@@ -89,45 +88,6 @@ def test_merge_carries_relation_and_unions_arm(tmp_path: Path) -> None:
     assert not validate_schema(merged["base"])
 
 
-def test_merge_validates_references_across_owning_packages(tmp_path: Path) -> None:
-    base = _base_addon(tmp_path, """
-definition demo/thing {
-    relation group: demo/group
-    permission read = group->member
-}
-""")
-    groups = _addon(tmp_path, "groups", "permissions.zed", """
-definition auth/user {}
-definition demo/group { relation member: auth/user }
-""")
-    fragment = _contrib_addon(tmp_path, "definition demo/thing { permission write = group->member }")
-
-    merged = merged_schemas([base, groups, fragment])
-
-    assert set(merged) == {"base"}
-    assert {definition.resource_type for definition in merged["base"].definitions} == {"demo/thing"}
-    with pytest.raises(SchemaExtensionError, match="demo/group"):
-        merged_schemas([base, fragment])
-
-
-@pytest.mark.parametrize("relation", ["demo/group#member", "demo/group:*"])
-def test_merge_refuses_wildcard_subject_sets_and_arrow_sources(tmp_path: Path, relation: str) -> None:
-    base = _base_addon(tmp_path, """
-definition auth/user {}
-definition demo/group { relation member: auth/user:* }
-definition demo/thing { permission read = nil }
-""")
-    expression = "viewer->member" if relation.endswith(":*") else "viewer"
-    fragment = _contrib_addon(tmp_path, f"""
-definition demo/thing {{
-    relation viewer: {relation}
-    permission read = {expression}
-}}
-""")
-    with pytest.raises(SchemaExtensionError):
-        merged_schemas([base, fragment])
-
-
 def _render_expr_names(permission: object) -> set[str]:
     """Collect the relation/permission names an expression references."""
 
@@ -145,6 +105,41 @@ def _render_expr_names(permission: object) -> set[str]:
         return set()
 
     return walk(permission.expression)
+
+
+@pytest.mark.parametrize("base_read, first_arm, second_arm, expected", [
+    ("nil", "owner", "reviewer", "(owner + reviewer)"),
+    ("owner", "nil", "reviewer", "(owner + reviewer)"),
+    ("nil", "nil", "reviewer", "reviewer"),
+    ("nil", "nil", "nil", "nil"),
+])
+def test_empty_union_arms_disappear_but_unextended_denials_still_compile(
+    tmp_path: Path, base_read: str, first_arm: str, second_arm: str, expected: str,
+) -> None:
+    """Each contribution preserves the union's meaning without nesting an empty base."""
+
+    base = _base_addon(tmp_path, f"""
+        definition demo/thing {{
+            relation owner: auth/user
+            permission read = {base_read}
+            permission write = nil
+        }}
+    """)
+    first = _contrib_addon(
+        tmp_path, f"definition demo/thing {{ permission read = {first_arm} }}", name="contrib_a",
+    )
+    second = _contrib_addon(tmp_path, f"""
+        definition demo/thing {{
+            relation reviewer: auth/user
+            permission read = {second_arm}
+        }}
+    """, name="contrib_b")
+    schema = merged_schemas([second, base, first])["base"]
+    rendered = render_zed("base", schema)
+    assert f"permission read = {expected}\n" in rendered
+    assert "permission write = nil\n" in rendered
+    assert not validate_schema(parse_zed(rendered), allow_undefined_types=True)
+    assert render_zed("base", merged_schemas([first, second, base])["base"]) == rendered
 
 
 def test_missing_target_fails_fast(tmp_path: Path) -> None:
@@ -285,12 +280,6 @@ def test_render_round_trips_a_real_backed_schema() -> None:
     source = Path(apps.get_app_config("scopedemo").path) / "permissions.zed"
     schema = parse_zed(source.read_text(encoding="utf-8"))
     reparsed = parse_zed(render_zed("tests.scopedemo", schema))
-    dependencies = parse_zed("""
-definition auth/user {}
-definition auth/group { relation member: auth/user }
-definition angee/role { relation member: auth/user | auth/group#member }
-""")
-    reparsed.definitions.extend(dependencies.definitions)
     assert not validate_schema(reparsed)
 
     original = schema.get_definition("scopedemo/scope")

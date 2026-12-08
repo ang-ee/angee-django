@@ -153,7 +153,7 @@ def test_enqueued_due_bridges_run_only_due_rows(transactional_db: None) -> None:
 
     del transactional_db
     now = timezone.now()
-    with system_context(reason="test integrate scheduler setup"):
+    with system_context(reason="fixtures.load"):
         due = make_integration(
             "due-only",
             model=SchedulerBridge,
@@ -190,7 +190,7 @@ def test_enqueued_due_bridge_persists_success_telemetry(transactional_db: None) 
 
     del transactional_db
     now = timezone.now()
-    with system_context(reason="test integrate scheduler setup"):
+    with system_context(reason="fixtures.load"):
         bridge = make_integration(
             "success-telemetry",
             model=SchedulerBridge,
@@ -227,7 +227,7 @@ def test_paused_manual_sync_stays_one_shot_and_out_of_periodic_due_scan(
 
     del db
     now = timezone.now()
-    with system_context(reason="test paused one-shot bridge setup"):
+    with system_context(reason="fixtures.load"):
         bridge = make_integration(
             "paused-one-shot",
             model=SchedulerBridge,
@@ -246,7 +246,7 @@ def test_paused_manual_sync_stays_one_shot_and_out_of_periodic_due_scan(
     bridge.refresh_from_db()
     assert bridge.sync_streams.model.objects.current_for_bridge(bridge, "records").get().cursor == {"seen": 3}
     assert bridge.next_sync_at is None
-    with system_context(reason="test paused legacy due marker"):
+    with system_context(reason="fixtures.load"):
         bridge.next_sync_at = now
         bridge.save(update_fields=["next_sync_at", "updated_at"])
         due = SchedulerBridge.objects.due_for_enqueue(
@@ -261,7 +261,7 @@ def test_overall_sync_status_handles_streamless_and_event_connections(db: None) 
     del db
     now = timezone.now()
     status = Bridge.SyncStatus
-    with system_context(reason="test streamless and event sync status"):
+    with system_context(reason="fixtures.load"):
         bridge = make_integration("streamless-status", model=SchedulerBridge)
         assert bridge.sync_status == status.NOT_STARTED
         assert bridge.sync_observed_count is None
@@ -293,7 +293,7 @@ def test_integration_error_reaches_sync_telemetry_verbatim(transactional_db: Non
 
     del transactional_db
     now = timezone.now()
-    with system_context(reason="test integrate scheduler setup"):
+    with system_context(reason="fixtures.load"):
         bridge = make_integration(
             "refused-rollup",
             model=SchedulerBridge,
@@ -317,7 +317,7 @@ def test_enqueued_due_bridge_records_errors_on_integration_runtime_status(transa
 
     del transactional_db
     now = timezone.now()
-    with system_context(reason="test integrate scheduler setup"):
+    with system_context(reason="fixtures.load"):
         bridge = make_integration(
             "error-rollup",
             model=SchedulerBridge,
@@ -352,7 +352,7 @@ def test_enqueued_due_bridge_success_recovers_bridge_and_integration_runtime_sta
 
     del transactional_db
     first_now = timezone.now()
-    with system_context(reason="test integrate scheduler setup"):
+    with system_context(reason="fixtures.load"):
         bridge = make_integration(
             "recovery",
             model=SchedulerBridge,
@@ -370,7 +370,7 @@ def test_enqueued_due_bridge_success_recovers_bridge_and_integration_runtime_sta
     assert integration.runtime_status == IntegrationRuntimeStatus.ERROR
 
     second_now = first_now + timedelta(minutes=1)
-    with system_context(reason="test integrate scheduler setup"):
+    with system_context(reason="fixtures.load"):
         bridge.config = {"items": 5}
         bridge.next_sync_at = second_now
         bridge.save(update_fields=["config", "next_sync_at", "updated_at"])
@@ -397,7 +397,7 @@ def test_bridge_sync_persists_its_progress_report(transactional_db: None) -> Non
 
     del transactional_db
     now = timezone.now()
-    with system_context(reason="test integrate scheduler setup"):
+    with system_context(reason="fixtures.load"):
         bridge = make_integration(
             "progress-payload",
             model=SchedulerBridge,
@@ -424,7 +424,7 @@ def test_declined_sync_run_releases_its_queue_claim(db: None) -> None:
 
     del db
     now = timezone.now()
-    with system_context(reason="test integrate scheduler setup"):
+    with system_context(reason="fixtures.load"):
         bridge = make_integration("declined-run", model=SchedulerBridge)
         bridge.mark_sync_queued(now=now)
 
@@ -433,7 +433,7 @@ def test_declined_sync_run_releases_its_queue_claim(db: None) -> None:
         result = integrate_sync_runner.run_bridge_sync_job(bridge._meta.label_lower, bridge.pk, now.isoformat())
 
     assert result == {"ok": True, "items": 0, "skipped": True}
-    with system_context(reason="test integrate scheduler verify"):
+    with system_context(reason="fixtures.load"):
         bridge.refresh_from_db()
     assert bridge.sync_stage == Bridge.SyncStage.IDLE
 
@@ -451,7 +451,7 @@ class SyncStageMachine(RuleBasedStateMachine):
     def __init__(self) -> None:
         super().__init__()
         self.scope = ExitStack()
-        self.scope.enter_context(system_context(reason="test sync stage machine"))
+        self.scope.enter_context(system_context(reason="fixtures.load"))
         self.scope.enter_context(transaction.atomic())
         self.pk = make_integration("sync-machine", model=SchedulerBridge, poll_interval=60).pk
         self.clock = timezone.now() - timedelta(days=1)
@@ -643,7 +643,7 @@ def test_bridge_is_syncing_uses_live_lock_state(db: None) -> None:
     """The live lock is separate from durable stage telemetry."""
 
     del db
-    with system_context(reason="test integrate scheduler setup"):
+    with system_context(reason="fixtures.load"):
         bridge = make_integration("live-lock", model=SchedulerBridge)
 
     assert bridge.is_syncing is False
@@ -689,7 +689,7 @@ def test_effective_sync_stage_reconciles_stale_records_against_the_lock(db: None
     """
 
     del db
-    with system_context(reason="test integrate scheduler setup"):
+    with system_context(reason="fixtures.load"):
         bridge = make_integration("stale-stage", model=SchedulerBridge)
 
         # The suite's LocalLockBackend is process-local: no reconciliation.
@@ -719,7 +719,7 @@ def test_run_bridge_sync_job_holds_the_live_lock(db: None) -> None:
 
     del db
     now = timezone.now()
-    with system_context(reason="test integrate scheduler setup"):
+    with system_context(reason="fixtures.load"):
         bridge = make_integration(
             "runner-lock",
             model=SchedulerBridge,
@@ -749,7 +749,7 @@ def test_request_sync_marks_queued_and_defers_task(
         enqueued.append((task_name, kwargs))
 
     monkeypatch.setattr("angee.integrate.models.enqueue_task", fake_enqueue_task)
-    with system_context(reason="test integrate scheduler setup"):
+    with system_context(reason="fixtures.load"):
         bridge = make_integration("queued-bridge", model=SchedulerBridge)
 
     assert bridge.request_sync(now=now) is True
@@ -782,7 +782,7 @@ def test_declined_scheduled_admission_waits_for_the_next_interval(
     later = now + timedelta(seconds=120)
     sent: list[dict[str, Any]] = []
     monkeypatch.setattr("angee.integrate.models.enqueue_task", lambda _name, **kwargs: sent.append(kwargs))
-    with system_context(reason="test declined admission setup"):
+    with system_context(reason="fixtures.load"):
         bridge = make_integration(
             "declined-due",
             model=SchedulerBridge,
@@ -820,7 +820,7 @@ def test_request_sync_can_enqueue_duplicate_requests(
         "angee.integrate.models.enqueue_task",
         lambda _task_name, *, kwargs, **_options: enqueued.append(kwargs),
     )
-    with system_context(reason="test integrate scheduler setup"):
+    with system_context(reason="fixtures.load"):
         bridge = make_integration("queued-duplicate", model=SchedulerBridge)
 
     bridge.request_sync(now=now)
@@ -845,7 +845,7 @@ def test_stale_bridge_sync_task_payload_is_skipped(
         "angee.integrate.models.enqueue_task",
         lambda _task_name, *, kwargs, **_options: None,
     )
-    with system_context(reason="test integrate scheduler setup"):
+    with system_context(reason="fixtures.load"):
         bridge = make_integration("queued-stale", model=SchedulerBridge, config={"items": 9})
 
     bridge.request_sync(now=first)
@@ -874,7 +874,7 @@ def test_request_sync_inside_outer_transaction_preserves_caller(
         "angee.jobs.enqueue.celery_app.send_task",
         lambda _task_name, *, kwargs, **_options: enqueued.append(kwargs),
     )
-    with system_context(reason="test integrate scheduler setup"):
+    with system_context(reason="fixtures.load"):
         bridge = make_integration("queued-db-duplicate", model=SchedulerBridge)
 
     with transaction.atomic():
@@ -934,7 +934,7 @@ def test_enqueue_due_bridges_claims_and_queues_rows(
         return True
 
     monkeypatch.setattr(SchedulerBridge, "request_sync", fake_request_sync)
-    with system_context(reason="test integrate scheduler setup"):
+    with system_context(reason="fixtures.load"):
         due = make_integration(
             "queued-due",
             model=SchedulerBridge,
@@ -971,7 +971,7 @@ def test_enqueue_due_bridges_resets_claim_when_dispatch_fails(
         raise RuntimeError("broker down")
 
     monkeypatch.setattr("angee.jobs.enqueue.celery_app.send_task", fail_send_task)
-    with system_context(reason="test integrate scheduler setup"):
+    with system_context(reason="fixtures.load"):
         bridge = make_integration(
             "queued-failure",
             model=SchedulerBridge,
@@ -1022,7 +1022,7 @@ def test_scheduler_claims_a_row_before_running_it(
         observed.append(persisted.next_sync_at)
         return original_sync(self)
 
-    with system_context(reason="test integrate scheduler claim setup"):
+    with system_context(reason="fixtures.load"):
         make_integration(
             "claimed",
             model=SchedulerBridge,
@@ -1042,7 +1042,7 @@ def test_scheduler_claims_a_row_before_running_it(
 def test_scheduled_admission_uses_the_schedulers_single_row_lock(transactional_db, monkeypatch):
     now = timezone.now()
     monkeypatch.setattr("angee.integrate.models.enqueue_task", lambda *args, **kwargs: None)
-    with system_context(reason="test.scheduler.single_lock"):
+    with system_context(reason="fixtures.load"):
         bridge = make_integration("single-admission-lock", model=SchedulerBridge, next_sync_at=now)
     with CaptureQueriesContext(connection) as queries:
         assert enqueue_due_bridges(now=now) == {"enqueued": 1, "skipped": 0}
@@ -1059,7 +1059,7 @@ def test_scheduler_skips_row_locked_bridge_and_enqueues_other_due_bridges(transa
     now = timezone.now()
     enqueued = []
     monkeypatch.setattr(SchedulerBridge, "request_sync", lambda self, **kwargs: enqueued.append(self.pk))
-    with system_context(reason="test.scheduler.locked_rows"):
+    with system_context(reason="fixtures.load"):
         locked = make_integration("locked-due", model=SchedulerBridge, next_sync_at=now)
         available = make_integration("available-due", model=SchedulerBridge, next_sync_at=now)
 

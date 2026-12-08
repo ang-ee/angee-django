@@ -4,7 +4,7 @@ import pytest
 from django.apps import apps
 from django.db import IntegrityError, transaction
 from django.utils import timezone
-from rebac import RelationshipTuple, to_object_ref, to_subject_ref, write_relationships
+from rebac import RelationshipTuple, system_context, to_object_ref, to_subject_ref, write_relationships
 
 from angee.decisions.contracts import DecisionProposal, DecisionRequest
 from angee.graphql.testing.documents import execute_schema, result_data
@@ -33,7 +33,9 @@ def schema():
 def test_workflow_and_version_reads_follow_workflow_permission(schema, execution):
     """A starter reads publications, while unrelated identities remain hidden."""
     admin, _sent = execution
-    starter, outsider = (create_user(name) for name in ("publication-starter", "publication-outsider"))
+    starter, outsider = (
+        create_user(name, audience="member") for name in ("publication-starter", "publication-outsider")
+    )
     workflow = load_workflow(
         document("entry"),
         key="visible-publication",
@@ -55,7 +57,7 @@ def test_workflow_and_version_reads_follow_workflow_permission(schema, execution
         actor=admin,
     ).version
     hidden = load_workflow(document("entry"), key="hidden-publication", actor=admin)
-    workflow.with_actor(admin).grant_record_access("starter", starter)
+    workflow.with_actor(admin).grant_record_access("commenter", starter)
     query = """query($id: String!, $key: String!, $model: String!) {
       workflow(where: {key: {_eq: $key}, subject_model: {_eq: $model}}, order_by: {name: asc}) {
         id key name description subject_model published { id number created_at }
@@ -113,15 +115,15 @@ def test_workflow_and_version_reads_follow_workflow_permission(schema, execution
     assert resources["workflows.WorkflowVersion"].query.fields["workflow"].filter is not None
 
 
-def test_run_workflow_facet_and_filter_count_only_the_viewers_execution(schema, execution):
+def test_run_workflow_facet_counts_all_runs_of_readable_workflows(schema, execution):
     """A native workflow relation bucket drills into the starter's own rows."""
     admin, _sent = execution
-    starter, other = (create_user(name) for name in ("facet-starter", "facet-other-starter"))
+    starter, other = (create_user(name, audience="member") for name in ("facet-starter", "facet-other-starter"))
     first = load_workflow(document("entry"), key="first-facet", name="First facet", actor=admin)
     second = load_workflow(document("entry"), key="second-facet", name="Second facet", actor=admin)
     for workflow in (first, second):
         for actor in (starter, other):
-            workflow.with_actor(admin).grant_record_access("starter", actor)
+            workflow.with_actor(admin).grant_record_access("commenter", actor)
     own = [start_run(first, actor=starter), start_run(first, actor=starter), start_run(second, actor=starter)]
     foreign = start_run(first, actor=other)
     query = """query($id: String!) {
@@ -133,15 +135,15 @@ def test_run_workflow_facet_and_filter_count_only_the_viewers_execution(schema, 
       }
     }"""
     visible = result_data(execute_schema(schema, query, {"id": first.sqid}, user=starter))
-    assert {row["id"] for row in visible["workflowrun"]} == {run.sqid for run in own[:2]}
-    assert visible["workflowrun_aggregate"] == {"aggregate": {"count": 3}}
+    assert {row["id"] for row in visible["workflowrun"]} == {run.sqid for run in [*own[:2], foreign]}
+    assert visible["workflowrun_aggregate"] == {"aggregate": {"count": 4}}
     assert {
         (row["key"]["version__workflow_id"], row["key"]["version__workflow__name"]): row["aggregate"]["count"]
         for row in visible["workflowrun_groups"]
-    } == {(first.sqid, first.name): 2, (second.sqid, second.name): 1}
+    } == {(first.sqid, first.name): 3, (second.sqid, second.name): 1}
     other_view = result_data(execute_schema(schema, query, {"id": first.sqid}, user=other))
-    assert other_view["workflowrun"] == [{"id": foreign.sqid}]
-    assert other_view["workflowrun_aggregate"] == {"aggregate": {"count": 1}}
+    assert other_view["workflowrun"] == visible["workflowrun"]
+    assert other_view["workflowrun_aggregate"] == visible["workflowrun_aggregate"]
     resource = next(item for item in schema.angee_resources if item.model_label == "workflows.WorkflowRun")
     axis = resource.query.axes["version.workflow"]
     assert axis.kind == "relation"
@@ -154,10 +156,12 @@ def test_run_workflow_facet_and_filter_count_only_the_viewers_execution(schema, 
 def test_run_subject_filters_use_model_labels_and_public_ids(schema, execution):
     """Exact subject filters compose in list and aggregate reads without widening access."""
     admin, _sent = execution
-    starter, other = (create_user(name) for name in ("subject-filter-starter", "subject-filter-other"))
+    starter, other = (
+        create_user(name, audience="member") for name in ("subject-filter-starter", "subject-filter-other")
+    )
     workflow = load_workflow(document("entry"), actor=admin)
     for actor in (starter, other):
-        workflow.with_actor(admin).grant_record_access("starter", actor)
+        workflow.with_actor(admin).grant_record_access("commenter", actor)
     subjects = [vault_for(starter, name=name) for name in ("First reference", "Second reference")]
     selected = start_run(workflow, actor=starter, subject=subjects[0])
     start_run(workflow, actor=starter, subject=subjects[1])
@@ -174,7 +178,7 @@ def test_run_subject_filters_use_model_labels_and_public_ids(schema, execution):
         "workflowrun_aggregate": {"aggregate": {"count": 1}},
     }
     for actor, filters in (
-        (other, where),
+        (create_user("subject-filter-outsider", audience="member"), where),
         (starter, {**where, "subject_model": {"_eq": "workflows.Workflow"}}),
         (starter, {"subject_id": {"_eq": subjects[0].sqid}, "subject_model": {"_eq": "unknown.Model"}}),
     ):
@@ -207,12 +211,13 @@ def test_run_subject_filters_use_model_labels_and_public_ids(schema, execution):
 def test_run_records_redacts_references_after_source_read_is_revoked(schema, execution):
     """Run readers keep the retained edge but cannot recover a hidden target ID."""
     admin, _sent = execution
-    starter, viewer = (create_user(name) for name in ("records-starter", "records-viewer"))
+    starter, viewer = (create_user(name, audience="member") for name in ("records-starter", "records-viewer"))
     workflow = load_workflow(document("entry"), actor=admin)
-    workflow.with_actor(admin).grant_record_access("starter", starter)
+    workflow.with_actor(admin).grant_record_access("commenter", starter)
     source = vault_for(starter, name="Retained source")
     run = start_run(workflow, actor=starter, subject=source)
-    run.with_actor(starter).grant_record_access("reader", viewer)
+    with system_context(reason="fixtures.load"):
+        run.version.workflow.system_grant_record_access('viewer', viewer)
     query = """query($id: String!) {
       workflowrun_by_pk(id: $id) { id subject_model subject_id records { id record_model record_id } }
     }"""
@@ -243,28 +248,28 @@ def test_run_records_redacts_references_after_source_read_is_revoked(schema, exe
 def test_for_subject_preserves_actor_and_existing_filters(execution):
     """Shared subjects do not turn a starter's query into another starter's runs."""
     admin, _sent = execution
-    starter, other = (create_user(name) for name in ("subject-reader", "subject-other-reader"))
+    starter, other = (create_user(name, audience="member") for name in ("subject-reader", "subject-other-reader"))
     workflow = load_workflow(document("entry"), actor=admin)
     for actor in (starter, other):
-        workflow.with_actor(admin).grant_record_access("starter", actor)
+        workflow.with_actor(admin).grant_record_access("commenter", actor)
     own = start_run(workflow, actor=starter, subject=workflow)
     foreign = start_run(workflow, actor=other, subject=workflow)
     start_run(workflow, actor=starter)
     rows = WorkflowRun.objects.with_actor(starter).for_subject(workflow)
-    assert list(rows.values_list("pk", flat=True)) == [own.pk]
-    assert not rows.filter(pk=foreign.pk).exists()
+    assert list(rows.values_list("pk", flat=True)) == [own.pk, foreign.pk]
+    assert rows.filter(pk=foreign.pk).exists()
     other_rows = WorkflowRun.objects.with_actor(other).for_subject(workflow)
-    assert list(other_rows.values_list("pk", flat=True)) == [foreign.pk]
+    assert list(other_rows.values_list("pk", flat=True)) == [own.pk, foreign.pk]
 
 
 def test_run_origin_groups_and_filters_follow_admission_lineage_and_read_scope(schema, execution):
     """The stored admission fact serves scoped rows, groups and drill-down."""
     admin, _sent = execution
-    starter, other = (create_user(name) for name in ("origin-starter", "origin-other"))
+    starter, other = (create_user(name, audience="member") for name in ("origin-starter", "origin-other"))
     workflow = load_workflow(document("entry"), actor=admin)
     replacements = []
     for actor in (starter, other):
-        workflow.with_actor(admin).grant_record_access("starter", actor)
+        workflow.with_actor(admin).grant_record_access("editor", actor)
         original = start_run(workflow, actor=actor)
         run_until(original)
         replacements.append(WorkflowRun.objects.reprocess(original, actor=actor))
@@ -275,11 +280,11 @@ def test_run_origin_groups_and_filters_follow_admission_lineage_and_read_scope(s
     }"""
     for actor, replacement in zip((starter, other), replacements, strict=True):
         visible = result_data(execute_schema(schema, query, {"origin": "reprocess"}, user=actor))
-        assert visible["workflowrun"] == [{"id": replacement.sqid, "origin": "REPROCESS"}]
-        assert visible["workflowrun_aggregate"] == {"aggregate": {"count": 1}}
+        assert visible["workflowrun"] == [{"id": row.sqid, "origin": "REPROCESS"} for row in replacements]
+        assert visible["workflowrun_aggregate"] == {"aggregate": {"count": 2}}
         assert {row["key"]["origin"]: row["aggregate"]["count"] for row in visible["workflowrun_groups"]} == {
-            "MANUAL": 1,
-            "REPROCESS": 1,
+            "MANUAL": 2,
+            "REPROCESS": 2,
         }
     resource = next(item for item in schema.angee_resources if item.model_label == "workflows.WorkflowRun")
     axis = resource.query.axes["origin"]
@@ -296,14 +301,16 @@ def test_run_origin_groups_and_filters_follow_admission_lineage_and_read_scope(s
     replacement.refresh_from_db()
     assert replacement.origin == "reprocess"
     assert result_data(execute_schema(schema, query, {"origin": "reprocess"}, user=starter))["workflowrun"] == [
-        {"id": replacement.sqid, "origin": "REPROCESS"},
+        {"id": row.sqid, "origin": "REPROCESS"} for row in replacements
     ]
 
 
 def test_step_decisions_exact_filter_combines_with_status(schema, execution, register_step):
     """A review waiter exposes its decisions through the normal step resource."""
     admin, _sent = execution
-    starter, reviewer, other = (create_user(name) for name in ("group-starter", "group-reviewer", "group-other"))
+    starter, reviewer, other = (
+        create_user(name, audience="member") for name in ("group-starter", "group-reviewer", "group-other")
+    )
 
     reference = vault_for(starter)
     write_relationships([RelationshipTuple(to_object_ref(reference), "viewer", to_subject_ref(reviewer))])
@@ -336,7 +343,7 @@ def test_step_decisions_exact_filter_combines_with_status(schema, execution, reg
         actor=admin,
     )
     for actor in (starter, other):
-        workflow.with_actor(admin).grant_record_access("starter", actor)
+        workflow.with_actor(admin).grant_record_access("commenter", actor)
     runs = [start_run(workflow, actor=starter) for _ in range(2)]
     for run in runs:
         run_until(run)

@@ -18,7 +18,7 @@ from angee.timeline.testing import read_timeline, timeline_entries
 
 Decision = apps.get_model('decisions', 'Decision')
 Tag = apps.get_model('tags', 'Tag')
-Task = apps.get_model('projects', 'Task')
+Activity = apps.get_model('projects', 'Activity')
 
 
 @pytest.fixture(autouse=True)
@@ -43,7 +43,7 @@ def people(db):
 def ask(people):
     requester, reviewer, _, subject = people
     return Decision.objects.ask(DecisionRequest(
-        kind="note_review", records=(subject,), assignees=(reviewer,), requester=requester,
+        kind="note_review", records=(subject,), assignees=(reviewer,), requester=requester, assigned_only=True,
         proposal=DecisionProposal(alternatives=[
             {"key": "complete", "label": "Complete", "outcome": "completed"},
             {"key": "decline", "label": "Decline", "outcome": "rejected"},
@@ -109,15 +109,15 @@ def test_record_reader_without_decision_read_sees_no_line_identity_or_count(peop
 
 
 @pytest.mark.parametrize("viewer", ["requester", "reviewer"])
-def test_decision_attention_requires_act_on_readable_questions(people, viewer) -> None:
+def test_decision_attention_requires_write_on_readable_questions(people, viewer) -> None:
     requester, reviewer, _, subject = people
     question = Decision.objects.ask(DecisionRequest(
-        kind="review", records=(subject,), assignees=(requester, reviewer), requester=requester,
+        kind="review", records=(subject,), assignees=(reviewer,), requester=requester,
         proposal=DecisionProposal(alternatives=[{"key": "done", "label": "Done", "outcome": "done"}]),
     ), actor=requester)
     actor = reviewer if viewer == "reviewer" else requester
     assert question.with_actor(actor).has_access("read")
-    assert question.with_actor(actor).has_access("act") is (viewer == "reviewer")
+    assert question.with_actor(actor).has_access("write") is (viewer == "reviewer")
     with actor_context(reviewer):
         timeline = Timeline(subject, actor)
         page = timeline.page()
@@ -219,14 +219,16 @@ def test_union_uses_one_global_order_and_cursor_across_kinds(people, settings, a
     questions = [ask(people) for _ in range(3)]
     hidden = ask((requester, bystander, reviewer, subject))
     with actor_context(requester):
-        tasks = [Task.objects.schedule(subject, title=f"Task {index}", assignee=reviewer if index < 2 else None)
-                 for index in range(3)]
+        activities = [
+            Activity.objects.schedule(subject, title=f"Activity {index}", assignee=reviewer if index < 2 else None)
+            for index in range(3)
+        ]
     at = timezone.now()
     # Freeze only fixture timestamps, including the invisible row. The page must
     # scope before LIMIT and totally order equal times across source tables.
-    for model, rows in ((Decision, [*questions, hidden]), (Task, tasks)):
+    for model, rows in ((Decision, [*questions, hidden]), (Activity, activities)):
         models.QuerySet(model=model).filter(pk__in=[row.pk for row in rows]).update(created_at=at)
-    expected = [public_id_of(row) for row in [*reversed(questions), *reversed(tasks)]]
+    expected = [public_id_of(row) for row in [*reversed(questions), *reversed(activities)]]
     pages, identities, cursor = [], [], None
     while True:
         page = read_timeline(subject, reviewer, limit=2, before=cursor)["timeline"]
@@ -239,8 +241,10 @@ def test_union_uses_one_global_order_and_cursor_across_kinds(people, settings, a
     assert identities == expected
     assert all(page["kinds"] == pages[0]["kinds"] and page["needs_me"] == 5 for page in pages)
     assert {kind["id"]: kind["count"] for kind in pages[0]["kinds"]} == {
-        "decisions.decision": 3, "decisions.reminder": 0, "projects.task": 3,
+        "decisions.decision": 3, "decisions.reminder": 0, "projects.activity": 3,
     }
-    selected = read_timeline(subject, reviewer, kinds=["projects.task"], needsMe=True)["timeline"]
-    assert [line["target_id"] for line in selected["entries"]] == [public_id_of(row) for row in reversed(tasks[:2])]
+    selected = read_timeline(subject, reviewer, kinds=["projects.activity"], needsMe=True)["timeline"]
+    assert [line["target_id"] for line in selected["entries"]] == [
+        public_id_of(row) for row in reversed(activities[:2])
+    ]
     assert selected["kinds"] == pages[0]["kinds"] and selected["needs_me"] == 5

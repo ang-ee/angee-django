@@ -18,6 +18,8 @@ import pytest
         "bound-history",
         "failed-bulk",
         "protected-delete",
+        "post-save-update",
+        "batched-update",
     ],
 )
 def test_native_capture_preserves_history_without_host_imports(tmp_path: Path, operation: str) -> None:
@@ -90,8 +92,10 @@ class RetainedRow(models.Model):
         )
     script = """
 import os
+import sqlite3
 import sys
 from contextlib import nullcontext
+from unittest.mock import patch
 os.environ.pop("DJANGO_SETTINGS_MODULE", None)
 from django.conf import settings
 
@@ -109,6 +113,9 @@ from django.contrib.auth.models import Group, Permission, User
 from django.contrib.contenttypes.models import ContentType
 from django.db import IntegrityError, connection
 from django.db.models.deletion import ProtectedError
+from django.db.models.functions import Lower
+from django.db.models.signals import post_save
+from django.test.utils import CaptureQueriesContext
 from angee.provenance.context import changeset
 from native_capture.models import Changeset, Container, RetainedRow, Row
 
@@ -134,7 +141,39 @@ with connection.schema_editor() as editor:
         editor.create_model(model)
 
 with system_scope, changeset(fresh=True):
-    if sys.argv[1] in {"failed-bulk", "protected-delete"}:
+    if sys.argv[1] == "post-save-update":
+        row = Row.objects.create(value="A")
+
+        def receiver(sender, instance, **kwargs):
+            Row.objects.filter(pk=instance.pk).update(value="from receiver")
+
+        post_save.connect(receiver, sender=Row, weak=False)
+        try:
+            row.value = "B"
+            row.save()
+        finally:
+            post_save.disconnect(receiver, sender=Row)
+        row.refresh_from_db()
+        assert row.value == "from receiver"
+        assert list(row.history.order_by("history_id").values_list("value", flat=True)) == [
+            "A", "B", "from receiver",
+        ]
+    elif sys.argv[1] == "batched-update":
+        Row.objects.bulk_create([Row(value=f"ROW {index}") for index in range(70)])
+        limit = connection.connection.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, 64)
+        try:
+            with patch.object(type(connection.features), "max_query_params", 64):
+                with CaptureQueriesContext(connection) as queries:
+                    assert Row.objects.update(value=Lower("value")) == 70
+        finally:
+            connection.connection.setlimit(sqlite3.SQLITE_LIMIT_VARIABLE_NUMBER, limit)
+        table = connection.ops.quote_name(Row._meta.db_table)
+        assert len([query for query in queries if query["sql"].startswith(f"UPDATE {table} SET ")]) == 2
+        expected = {f"row {index}" for index in range(70)}
+        assert set(Row.objects.values_list("value", flat=True)) == expected
+        assert set(Row.history.filter(history_type="~").values_list("value", flat=True)) == expected
+        assert Row.history.count() == 140
+    elif sys.argv[1] in {"failed-bulk", "protected-delete"}:
         row = Row.objects.create(value="retained")
         RetainedRow.objects.create(row=row)
         before = Changeset.objects.count()

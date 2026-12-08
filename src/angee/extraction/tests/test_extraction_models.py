@@ -54,7 +54,8 @@ def test_extraction_models_and_verbs() -> None:
 
     assert manager_and_queryset_verbs(registered, addon="angee.extraction") == {
         "Extraction.manager": {
-            "authorized_document_sources", "current_for", "current_for_attempt", "current_revision_expression",
+            "authorized_document_sources", "current_for", "current_for_attempt", "current_for_attempts",
+            "current_revision_expression",
             "inference_authority_base", "inference_candidate_selectors", "inference_current_head",
             "lock_current_for_attempt", "prepare_pages", "retain_result", "reused_inference",
         },
@@ -561,43 +562,6 @@ def test_target_reader_inherits_evidence_access_without_becoming_its_creator(evi
         assert not evidence_row.with_actor(outsider).has_access("read")
 
 
-@pytest.mark.parametrize("queryset", [False, True])
-def test_administrator_can_delete_an_extraction_creator_without_changing_evidence(evidence, queryset):
-    retain, _values = evidence
-    author = create_platform_admin("evidence-deleted-author")
-    admin = create_platform_admin("evidence-account-administrator")
-    row = retain(actor=author)
-    retained = (row.result, row.document_map, row.file_id, row.lineage_id)
-    if queryset:
-        get_user_model().objects.with_actor(admin).filter(pk=author.pk).delete()
-    else:
-        author.with_actor(admin).delete()
-    row.refresh_from_db()
-    assert row.created_by_id is None
-    assert (row.result, row.document_map, row.file_id, row.lineage_id) == retained
-    assert row.sources.exists() and row.parts.exists()
-    with pytest.raises(ValidationError):
-        row.with_actor(admin).delete()
-
-
-def test_target_reader_can_read_bound_parts_but_cannot_share(evidence):
-    retain, values = evidence
-    owner = values["actor"]
-    reader = get_user_model().objects.create_user(username="target-only-reader")
-    onward = get_user_model().objects.create_user(username="onward-reader")
-    target = values["target"]
-    row = retain()
-    part = row.parts.get()
-    target.with_actor(owner).grant_record_access("viewer", reader)
-    assert row.with_actor(reader).has_access("read")
-    assert part.with_actor(reader).has_access("read")
-    with actor_context(reader), pytest.raises(PermissionDenied):
-        row.with_actor(reader).grant_record_access("viewer", onward)
-    row.with_actor(owner).grant_record_access("viewer", onward)
-    assert row.with_actor(onward).has_access("read")
-    assert not part.with_actor(onward).has_access("read")
-    target.with_actor(owner).revoke_record_access("viewer", reader)
-    assert not part.with_actor(reader).has_access("read")
 
 
 def test_target_access_uses_protected_field_relation(evidence):
@@ -608,15 +572,6 @@ def test_target_access_uses_protected_field_relation(evidence):
     assert row.with_actor(values["actor"]).has_access("read")
 
 
-def test_source_and_target_reader_cannot_share_an_extraction_onward(evidence):
-    retain, values = evidence
-    row = retain()
-    reader = get_user_model().objects.create_user(username="source-reader")
-    onward = get_user_model().objects.create_user(username="source-onward-reader")
-    values["target"].with_actor(values["actor"]).grant_record_access("viewer", reader)
-    assert row.with_actor(reader).has_access("read")
-    with actor_context(reader), pytest.raises(PermissionDenied):
-        row.with_actor(reader).grant_record_access("viewer", onward)
 
 
 @pytest.mark.parametrize("existing", [False, True])

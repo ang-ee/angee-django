@@ -17,7 +17,7 @@ from angee.base.locks import LockKey
 from angee.base.querysets import row_lock_queryset
 from angee.integrate.constants import RUN_SESSION_TASK, SESSION_START_EXPIRES
 from angee.integrate.discovery import ConnectionDiscovery
-from angee.integrate.live import PairingProjection, SessionLoggedOut
+from angee.integrate.live import PairingProjection, PairingState, SessionLoggedOut
 from angee.jobs.enqueue import enqueue_task
 
 if TYPE_CHECKING:
@@ -472,6 +472,11 @@ class LiveBridgeImpl(BridgeImpl):
         """Project durable identity plus the latest transient pairing report."""
 
         return self.bridge.live_pairing(self)
+
+    def pairing_state(self) -> PairingState:
+        """The same state for list rows, without loading the detail dialog's duplicate-account link."""
+
+        return self.bridge.live_pairing(self, include_duplicate=False).state
 
     def normalize_account_id(self, raw: str) -> str:
         """Return the durable account id stored on ``subscription_state``."""
