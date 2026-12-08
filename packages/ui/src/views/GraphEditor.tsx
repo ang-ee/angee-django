@@ -9,6 +9,7 @@ import {
   GraphView,
   graphNodeStyle,
   type GraphViewConnection,
+  type GraphViewEdgeStyle,
   type GraphViewNode,
   type GraphViewLayout,
   type GraphViewInitialView,
@@ -78,6 +79,8 @@ export interface GraphEditorProps {
 
 const DEFAULT_NODE_STYLE = graphNodeStyle("var(--border-strong)", "neutral", { height: 100 });
 const EMPTY_SELECTION: GraphEditorSelection = { nodes: [], link: null };
+/** Links leave named ports, so they curve from port to input. */
+const EDGE_STYLE: GraphViewEdgeStyle = { curve: "bezier" };
 
 /** Controlled graph editing. Connection policy and every data mutation belong to the caller.
  * @kind surface
@@ -209,6 +212,7 @@ export function GraphEditor({
         nodes={renderedNodes}
         edges={renderedEdges}
         nodeStyles={styles}
+        defaultEdgeStyle={EDGE_STYLE}
         status={status}
         nodesDraggable={!readOnly}
         onNodesSelect={(entries) => select({ nodes: entries.map((node) => node.id) })}

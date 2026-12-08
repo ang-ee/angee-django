@@ -115,6 +115,8 @@ export interface GraphViewEdgeStyle {
   /** Rendered line width; graph consumers can encode edge strength without custom edges. */
   strokeWidth?: number;
   labelColor?: string;
+  /** Bezier curves read as flow between ports; steps suit diagrams. Defaults to step. */
+  curve?: "step" | "bezier";
 }
 
 export interface GraphViewLayout {
@@ -196,6 +198,8 @@ interface GraphViewNodeData<
   label: React.ReactNode;
   style: GraphViewNodeStyle;
   status?: GraphViewStatus;
+  /** Ports with an edge, drawn filled; the others are hollow. */
+  routed: readonly string[];
 }
 
 interface GraphViewEdgeData<
@@ -219,7 +223,9 @@ const DEFAULT_EDGE_STYLE: Required<GraphViewEdgeStyle> = {
   stroke: "var(--border-strong)",
   strokeWidth: 1,
   labelColor: "var(--text-muted)",
+  curve: "step",
 };
+const NO_PORTS: readonly string[] = [];
 const EMPTY_EDGE_STYLES = {} as Readonly<Partial<Record<string, GraphViewEdgeStyle>>>;
 const DEFAULT_FIT_VIEW_OPTIONS: FitViewOptions = { padding: 0.18, minZoom: 0.05 };
 const HANDLE_POSITIONS = {
@@ -364,6 +370,11 @@ function GraphCanvas<
     setPreviousEdgeSet(edgeSet);
     setEdgeSelection({});
   }
+  const routedPorts = React.useMemo(() => {
+    const routed = new Map<string, string[]>();
+    for (const edge of edges) if (edge.sourceHandle) routed.set(edge.source, [...routed.get(edge.source) ?? [], edge.sourceHandle]);
+    return routed;
+  }, [edges]);
   const nodeCache = React.useRef(new Map<string, RenderNode<TNodeKind, TNodeMeta>>());
   const renderNodes = React.useMemo(() => {
     const next = new Map<string, RenderNode<TNodeKind, TNodeMeta>>();
@@ -373,7 +384,9 @@ function GraphCanvas<
       const previous = nodeCache.current.get(node.id);
       const style = resolvedNodeStyles[node.kind];
       const overlay = status?.[node.id];
+      const routed = routedPorts.get(node.id) ?? NO_PORTS;
       if (previous && sameNodeContent(previous.data.node, node)
+        && previous.data.routed.join("\n") === routed.join("\n")
         && previous.data.style === style && sameStatus(previous.data.status, overlay)
         && previous.sourcePosition === HANDLE_POSITIONS[rankdir].source
         && previous.targetPosition === HANDLE_POSITIONS[rankdir].target
@@ -383,7 +396,7 @@ function GraphCanvas<
         return previous;
       }
       const rendered = {
-        ...toReactFlowNode(node, resolvedNodeStyles, HANDLE_POSITIONS[rankdir], overlay, selected),
+        ...toReactFlowNode(node, resolvedNodeStyles, HANDLE_POSITIONS[rankdir], overlay, selected, routed),
         position, measured: measured[node.id],
       };
       next.set(node.id, rendered);
@@ -391,7 +404,7 @@ function GraphCanvas<
     });
     nodeCache.current = next;
     return result;
-  }, [nodes, resolvedNodeStyles, status, selection, dragging, measured, geometryLayout, rankdir]);
+  }, [nodes, resolvedNodeStyles, status, selection, dragging, measured, geometryLayout, rankdir, routedPorts]);
   // Declared handles are authoritative. An impossible link cannot stall other
   // edges or fitting, even if React Flow retains bounds from an older render.
   const invalidEdges = React.useMemo(() => edges.filter((edge) => {
@@ -638,6 +651,7 @@ function toReactFlowNode<
   positions: { source: Position; target: Position },
   status?: GraphViewStatus,
   selected = node.selected,
+  routed: readonly string[] = NO_PORTS,
 ): RenderNode<TKind, TMeta> {
   const style = nodeStyleFor(node.kind, nodeStyles);
   const emphasized = node.highlighted;
@@ -657,6 +671,7 @@ function toReactFlowNode<
       label: <GraphNodeLabel node={node} style={style} status={status} />,
       style,
       status,
+      routed,
     },
     style: {
       width: style.width,
@@ -699,10 +714,10 @@ function toReactFlowEdge<
     target: edge.target,
     sourceHandle: edge.sourceHandle,
     targetHandle: edge.targetHandle,
-    type: "smoothstep",
+    type: style.curve === "bezier" ? "default" : "smoothstep",
     data: { edge },
     label: edge.label,
-    markerEnd: { type: MarkerType.ArrowClosed },
+    markerEnd: { type: MarkerType.ArrowClosed, color: edge.selected ? "var(--brand)" : style.stroke },
     style: {
       stroke: edge.selected ? "var(--brand)" : style.stroke,
       strokeWidth: edge.selected ? Math.max(2, (style.strokeWidth ?? 1) + 1) : style.strokeWidth,
@@ -731,7 +746,7 @@ function GraphNodeLabel<TKind extends string>({
           <span className="min-w-0 truncate">{kindLabel}</span>
         </Chip> : null}
       </div>
-      {status ? <Chip className="absolute -top-3 right-2" tone={status.tone ?? "neutral"}>{status.label}</Chip> : null}
+      {status ? <Chip className="absolute -top-3 right-2" mark="icon" tone={status.tone ?? "neutral"}>{status.label}</Chip> : null}
       {node.code ? (
         <Code truncate tone="muted">
           {node.code}
@@ -770,9 +785,15 @@ function GraphNode({
       {data.node.ports ? <div className={cn("flex gap-1 px-2 pb-2 text-2xs text-fg-muted", horizontal ? "flex-col" : "justify-around")}>
         {data.node.ports.map((port, index, ports) => <span key={port.id} className={horizontal ? cn("relative w-full", sourcePosition === Position.Right ? "text-right" : "text-left") : undefined}>
           {port.label ?? port.id}
-          <Handle id={port.id} type="source" position={sourcePosition} isConnectable={isConnectable} aria-label={port.label ?? port.id} style={horizontal
-            ? { top: "50%", [sourcePosition === Position.Right ? "right" : "left"]: -8 }
-            : { left: ((index + 1) / (ports.length + 1)) * 100 + "%" }} />
+          <Handle id={port.id} type="source" position={sourcePosition} isConnectable={isConnectable} aria-label={port.label ?? port.id}
+            data-routed={data.routed.includes(port.id) || undefined} style={{
+              ...(horizontal
+                ? { top: "50%", [sourcePosition === Position.Right ? "right" : "left"]: -8 }
+                : { left: ((index + 1) / (ports.length + 1)) * 100 + "%" }),
+              // A routed outcome is filled; an unrouted one stays hollow.
+              background: data.routed.includes(port.id) ? "var(--text-muted)" : "var(--surface-sheet)",
+              border: "1px solid var(--text-muted)",
+            }} />
         </span>)}
       </div> : data.style.type !== "output" ? <Handle type="source" position={sourcePosition} isConnectable={isConnectable} aria-label={t("graph.output")} /> : null}
     </>
