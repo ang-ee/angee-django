@@ -233,7 +233,7 @@ export function runGraphFixture(step: StepRun = stepRunFixture()): RunGraphData 
         page_index, map_total, map_settled, created_at, updated_at, deadline_at, wake_at } },
     { key: "finish", label: "Finish review", step_label: "Finish", rank: 1, body_key: null,
       outcomes: [], item_counts: [], item_attempts: 0, step_run_id: null, step_run: null },
-  ], edges: [{ source: "inspect", outcome: "done", target: "finish", taken: false }] };
+  ], edges: [{ source: "inspect", outcome: "done", target: "finish", taken: false, item_count: null }] };
 }
 
 /** The authored read a joined graph fixture answers: a topology naming its steps by id, and the run's step rows. */
@@ -254,6 +254,6 @@ export function mappedRunGraphFixture(): RunGraphData {
   graph.nodes[0] = { ...graph.nodes[0]!, key: "reviews", label: "Review items", step_label: "Map", body_key: "reviews.body",
     item_counts: [{ status: "SUCCEEDED", count: 118 }, { status: "RUNNING", count: 3 }, { status: "FAILED", count: 1 }],
     item_attempts: 141 };
-  graph.edges[0] = { source: "reviews", outcome: "done", target: "finish", taken: false };
+  graph.edges[0] = { source: "reviews", outcome: "done", target: "finish", taken: false, item_count: null };
   return graph;
 }

@@ -95,7 +95,7 @@ export const WorkflowRunGraphDocument = graphql(`
           key label step_label rank body_key outcomes { outcome label }
           item_counts { status count } item_attempts step_run_id
         }
-        edges { source outcome target taken }
+        edges { source outcome target taken item_count }
       }
     }
   }

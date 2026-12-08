@@ -141,6 +141,8 @@ export const enWorkflowsMessages = {
   "run.graphStatusTime": "{status} · {time}",
   "run.graphAttempts_one": "{count} attempt",
   "run.graphAttempts_other": "{count} attempts",
+  "run.graphEdgeItems_one": "{count} item",
+  "run.graphEdgeItems_other": "{count} items",
   "run.status": "Status",
   "run.statusUnavailable": "Run status unavailable",
   "run.eyebrow": "Run",
