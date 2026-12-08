@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import pytest
@@ -16,10 +17,12 @@ from django_compose import provision
 from django_compose.management.commands.provision import Command
 from rebac import schema_changes
 from rebac.backends import reset_backend
-from rebac.checks import check_universal_admin_in_roles
-from rebac.errors import SchemaError
+from rebac.checks import check_schema_sources
 from rebac.models import SchemaPermission, SchemaRelation
+from rebac.schema import PermRef
+from rebac.schema.parser import parse_zed
 
+from angee.base.build import render_zed
 from angee.base.permissions import bind_rebac_schema, declared_schema_path
 from angee.graphql.checks import check_graphql_schemas
 from angee.graphql.schema import GraphQLSchemas, SchemaParts
@@ -63,8 +66,8 @@ def test_provision_sync_replaces_invalid_historical_subject_sets_before_checks()
     """Old permission usersets cannot prevent sync from installing their replacement."""
 
     call_command("rebac", "sync", "--yes", verbosity=0)
-    relation = SchemaRelation.objects.get(definition__resource_type="storage/role", name="includes")
-    relation.allowed_subjects = [{"type": "storage/role", "relation": "effective_member", "wildcard": False}]
+    relation = SchemaRelation.objects.get(definition__resource_type="angee/role", name="member")
+    relation.allowed_subjects = [{"type": "auth/group", "relation": "read", "wildcard": False}]
     relation.save(update_fields=["allowed_subjects"])
     reset_backend()
 
@@ -72,9 +75,9 @@ def test_provision_sync_replaces_invalid_historical_subject_sets_before_checks()
     # concrete model graph in this bare test host.
     with (
         override_settings(REBAC_UNIVERSAL_ADMIN_ROLE="angee/role:admin", ANGEE_REBAC_FORCE_OVERWRITE=True),
-        override_system_checks([check_universal_admin_in_roles]),
+        override_system_checks([check_schema_sources]),
     ):
-        with pytest.raises(SchemaError, match="names a permission"):
+        with pytest.raises(SystemCheckError, match="names a permission"):
             call_command("check", verbosity=0)
         command = Command()
         apps.get_app_config("base").compose_provision(
@@ -98,10 +101,15 @@ def test_provision_applies_a_changed_permission_declaration_without_force(tmp_pa
     assert "writer" in stored.expression
 
     bound = Path(getattr(config, "rebac_schema", None) or declared_schema_path(config))
-    declared = "permission read = reader + writer + admin->member"
-    assert declared in bound.read_text()
+    schema = parse_zed(bound.read_text())
+    definition = schema.get_definition("extcontrib/record")
+    assert definition is not None
+    schema.definitions[schema.definitions.index(definition)] = replace(definition, permissions=tuple(
+        replace(permission, expression=PermRef("reader")) if permission.name == "read" else permission
+        for permission in definition.permissions
+    ))
     changed = tmp_path / "extcontrib.zed"
-    changed.write_text(bound.read_text().replace(declared, "permission read = reader + admin->member", 1))
+    changed.write_text(render_zed("extcontrib", schema))
     bind_rebac_schema(config, changed)
     reset_backend()
 
@@ -113,6 +121,7 @@ def test_provision_applies_a_changed_permission_declaration_without_force(tmp_pa
 
     stored.refresh_from_db()
     assert "writer" not in stored.expression
+    assert stored.expression.strip() == "reader"
 
 
 def test_failing_security_check_stops_provisioning_before_the_permission_sync(

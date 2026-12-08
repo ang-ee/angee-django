@@ -102,11 +102,13 @@ definition inspections/inspection {
 ```
 
 A record that user may not read, or may not record on, is outside its reach
-and is not checked. A refresh asks the checklist owner
-(`ChecklistResult.objects.can_record(record)`) before it starts anything:
-every item of a run would be refused the same way, and so would the result
-that says an item could not be checked. Nothing is started and nothing
-recorded for such a record, its items stay not checked, and a run still open
+and is not checked. Refresh first reads the checklist revision as that user.
+It then starts through `WorkflowRun.objects.start`, allowing the subject's
+`admit_run` hook to grant a temporary writer seat, and checks
+`ChecklistResult.objects.can_record(record)` in the same transaction. A refused
+write rolls back the run, grants, steps and dispatch callbacks. Every actual
+result write still checks create permission. Nothing remains started or
+recorded for a refused record, its items stay not checked, and a run still open
 on it is ended. The refresh task says so in one warning line for its record; a
 sweep says in one line how many records it left out, each time it runs, so a
 forgotten grant does not show as nothing.
@@ -157,6 +159,11 @@ the task:
 3. otherwise starts one run carrying the items whose latest result is not at
    the current token, as the workflow's principal;
 4. asks the checklist owner to announce completion.
+
+Exhausted items are recorded as unresolved inside the same admitted transaction.
+When there are no executable items, native cancellation immediately settles that
+run and its subject hook. The empty run records the admission boundary without
+restarting exhausted items or leaving a temporary writer seat open.
 
 So a repeated call is harmless and an item recorded another way at the current
 token is left out. A record that returns to earlier content is run again once

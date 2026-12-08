@@ -7,15 +7,22 @@ from typing import TypeVar
 from django.db import models
 from rebac.managers import RebacManager
 
+from angee.base.managers import AngeeManager
 from angee.graphql.ids import PublicID, instance_for_id
 
 _ModelT = TypeVar("_ModelT", bound=models.Model)
 
 
 def write_queryset(model: type[_ModelT]) -> models.QuerySet[_ModelT]:
-    """Keep native row authorization while disabling field redaction for writes."""
+    """Resolve explicit write targets, including trash, with native row authorization.
+
+    Lists omit trash; addressed mutations must still reach retained rows for
+    deletion and recovery. Callers retain their own action admission checks.
+    """
 
     manager = model._default_manager
+    if isinstance(manager, AngeeManager):
+        return manager.including_trashed().for_write()
     return manager.for_write() if isinstance(manager, RebacManager) else manager.all()
 
 

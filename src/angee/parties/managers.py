@@ -3102,8 +3102,9 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         if survivor not in {"left", "right"} or action not in {"merge", "keep_separate"}:
             raise ValidationError({"pair": "Unsupported same_as pair operation."})
         with transaction.atomic(), actor_context(actor):
-            left = self.with_actor(actor).from_public_id(left_id)
-            right = self.with_actor(actor).from_public_id(right_id)
+            rows = self.including_trashed().with_actor(actor)
+            left = rows.from_public_id(left_id)
+            right = rows.from_public_id(right_id)
             if left is None or right is None:
                 raise ValidationError({"pair": "Same_as pair references a missing party."})
             if action == "keep_separate":

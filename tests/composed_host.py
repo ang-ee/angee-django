@@ -37,6 +37,20 @@ workflows posts profile's 269 s, so about 700 s on CI. One shard's time varied u
 """
 
 
+def framework_apps() -> list[str]:
+    """Select the framework cohort declared by the meta-distribution, not optional bridges."""
+
+    from django_compose.components import installed_components
+    from packaging.utils import canonicalize_name
+
+    index = installed_components("angee.addons")
+    return sorted(
+        point.name
+        for requirement in index.active_requirements("angee")
+        if (point := index.entry_points.get(canonicalize_name(requirement.name))) is not None
+    )
+
+
 class ComposedTestResult(TextTestResult):
     """Keep each passing test beside the failures, errors and skips unittest already records."""
 
@@ -158,8 +172,8 @@ def boot(
         if test_postgresql else {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}
     )
     index = installed_components("angee.addons")
-    installed_apps = list(root_apps) if root_apps is not None else sorted(
-        name for name in index.providers if include_examples or name.startswith("angee.")
+    installed_apps = list(root_apps) if root_apps is not None else (
+        sorted(index.providers) if include_examples else framework_apps()
     )
     host.write(host_root, installed_apps, database, output_dir=runtime_dir)
     # This process sets Django up on the host it composes, so it takes the host's environment.

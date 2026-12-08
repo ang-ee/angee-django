@@ -45,9 +45,9 @@ class ChangeKind(TimelineKind):
     def eligible(self, model: type[models.Model]) -> bool:
         return issubclass(model, HistoryDocumentMixin) and model.timeline_subject and record_history(model) is not None
 
-    def occurs(self, record: Any) -> bool:
+    def occurrences(self, record: Any) -> models.QuerySet:
         model = apps.get_model("provenance", "Changeset")
-        return model._base_manager.filter(model.objects.closed_for_record_filter(record)).exists()
+        return model._base_manager.filter(model.objects.closed_for_record_filter(record))
 
     def queryset(self, record: Any, actor: Any) -> models.QuerySet:
         model = apps.get_model("provenance", "Changeset")

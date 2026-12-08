@@ -151,9 +151,9 @@ class RunKind(TimelineKind):
     def eligible(self, model: type[models.Model]) -> bool:
         return True
 
-    def occurs(self, record: Any) -> bool:
+    def occurrences(self, record: Any) -> models.QuerySet:
         run = apps.get_model("workflows", "WorkflowRun")
-        return run._base_manager.filter(self._record_filter(record)).exists()
+        return run._base_manager.filter(self._record_filter(record))
 
     def _record_filter(self, record: Any) -> models.Q:
         run = apps.get_model("workflows", "WorkflowRun")

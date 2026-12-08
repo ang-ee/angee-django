@@ -1,0 +1,91 @@
+"""Parent admission is lazy, read-only, and local to the candidate being checked."""
+
+import pytest
+from django.apps import apps
+from django.db import connection, models
+from django.test.utils import CaptureQueriesContext
+from rebac import actor_context, system_context
+from rebac.models import PermissionAuditEvent, SchemaOverride, SchemaPermission
+
+from angee.iam.testing import create_user
+from angee.storage.testing import PNG_BYTES, proxy_upload
+from angee.storage.testing import drive as drive
+
+File = apps.get_model("storage", "File")
+Task = apps.get_model("projects", "Task")
+
+
+@pytest.mark.parametrize("bounded", [False, True])
+def test_parent_read_emits_no_bypass_audit(drive, bounded):
+    file = proxy_upload(drive, PNG_BYTES)
+    before = PermissionAuditEvent.objects.count()
+    with actor_context(drive.alice):
+        rows = File.objects.for_parent(drive) if bounded else File.objects.through_parent()
+        assert list(rows) == [file]
+        assert list(rows.values_list("pk", flat=True)) == [file.pk]
+    assert PermissionAuditEvent.objects.count() == before
+
+
+def test_unbounded_parent_read_does_not_discover_parents_eagerly(drive):
+    file = proxy_upload(drive, PNG_BYTES)
+    with actor_context(drive.alice), CaptureQueriesContext(connection) as queries:
+        rows = File.objects.through_parent()
+    assert not any(f'FROM "{File._meta.db_table}"' in query["sql"] for query in queries)
+    assert list(rows) == [file]
+
+
+@pytest.mark.parametrize("context", [None, {}, {"purpose": "attachment"}])
+def test_unsaved_parent_read_checks_this_candidates_parent(drive, context):
+    proxy_upload(drive, PNG_BYTES)
+    with system_context(reason="tests.parent.candidates"):
+        private = Task.objects.create(title="Private parent")
+    with actor_context(drive.alice):
+        assert File(parent=drive).check_access("read", context=context).allowed
+        assert not File(parent=private).check_access("read", context=context).allowed
+        assert not File().check_access("read", context=context).allowed
+
+
+@pytest.mark.parametrize("mode", ["scalar", "bounded", "unbounded"])
+def test_parent_read_honors_schema_revocation(drive, mode):
+    file = proxy_upload(drive, PNG_BYTES)
+    with actor_context(drive.alice):
+        assert file.has_access("read")
+        target = SchemaPermission.objects.get(definition__resource_type="storage/file", name="read")
+        override = SchemaOverride.objects.create(
+            target=target, kind=SchemaOverride.KIND_TIGHTEN, expression="nil", reason="tests.parent.revocation",
+        )
+        try:
+            if mode == "scalar":
+                assert not file.has_access("read")
+            elif mode == "bounded":
+                assert not File.objects.for_parent(drive).filter(pk=file.pk).exists()
+            else:
+                assert not File.objects.filter(pk=file.pk).exists()
+        finally:
+            override.delete()
+        assert file.has_access("read")
+
+
+@pytest.mark.parametrize("bounded", [False, True])
+def test_parent_values_slices_and_correlations_recheck_relation_revocation(drive, bounded):
+    file = proxy_upload(drive, PNG_BYTES)
+    reader = create_user("parent-page-reader")
+    with system_context(reason="tests.parent.page"):
+        private = Task.objects.create(title="Private attachment parent", owner=drive.alice)
+        hidden = file.occurrence(private)
+        drive.grant_record_access("viewer", reader)
+
+    def read():
+        rows = File.objects.with_actor(reader).order_by("pk")
+        if bounded:
+            rows = rows.for_parents(type(drive), [drive.pk])
+        selected = list(rows[:1].values_list("pk", flat=True))
+        correlated = File._base_manager.filter(pk__in=[file.pk, hidden.pk]).annotate(
+            admitted=models.Exists(rows.filter(pk=models.OuterRef("pk"))),
+        ).order_by("pk").values_list("pk", "admitted")
+        return selected, dict(correlated)
+
+    assert read() == ([file.pk], {file.pk: True, hidden.pk: False})
+    with system_context(reason="tests.parent.revoke"):
+        drive.revoke_record_access("viewer", reader)
+    assert read() == ([], {file.pk: False, hidden.pk: False})

@@ -542,7 +542,11 @@ def test_an_item_that_keeps_running_out_of_attempts_is_recorded_at_the_cap(
     for _ in range(6):
         _refresh(world, survey)
         _execute(world, survey)
-    assert len(_runs(survey)) == 3
+    runs = _runs(survey)
+    assert len(runs) == 4
+    assert all(run.input["items"] for run in runs[:3])
+    assert runs[-1].input == {"items": []}
+    assert runs[-1].status == RunStatus.CANCELED
     assert _results(survey, "title") == [("unresolved", UNCHECKED_DETAIL)]
 
 
@@ -575,8 +579,11 @@ def test_runs_that_end_without_checking_an_item_at_an_unchanged_token_stop_at_th
             if not run.is_terminal:
                 with world.committing(execute=True):
                     WorkflowRun.objects.cancel(run, actor=world.admin)
-    # Two runs ended at this token with nothing checked; a third is not started.
-    assert [run.status for run in _runs(survey)] == [RunStatus.CANCELED] * 2
+    # Two attempts ended without checking; one empty admitted run records and settles the cap.
+    runs = _runs(survey)
+    assert [run.status for run in runs] == [RunStatus.CANCELED] * 3
+    assert all(run.input["items"] for run in runs[:2])
+    assert runs[-1].input == {"items": []}
     assert _results(survey, "title") == _results(survey, "owner") == [("unresolved", UNCHECKED_DETAIL)]
 
     _revise(survey, title="Harbour survey, second edition")
@@ -872,8 +879,8 @@ def test_an_answer_that_sets_a_field_its_giver_may_not_write_is_refused_when_giv
 def test_a_start_that_another_refresh_made_with_other_items_is_taken_as_made(world: Any) -> None:
     survey = world.survey()
     token = _token(survey)
-    refresh_module._start(world.workflow, survey, ["title"], token, after=0)
-    refresh_module._start(world.workflow, survey, ["title", "owner"], token, after=0)
+    refresh_module._start(world.workflow, survey, ["title"], token, unchecked=(), after=0)
+    refresh_module._start(world.workflow, survey, ["title", "owner"], token, unchecked=(), after=0)
     (run,) = _runs(survey)
     assert [item["key"] for item in run.input["items"]] == ["title"]
 
@@ -1303,6 +1310,86 @@ def _said(caplog: pytest.LogCaptureFixture) -> list[str]:
     """What the addon logged, which is never a traceback here."""
     assert all(record.exc_info is None for record in caplog.records)
     return [record.getMessage() for record in caplog.records]
+
+
+def test_refresh_admits_the_subject_before_requiring_result_create(world: Any) -> None:
+    survey = _outside(world, reads=True, grants_write_on_run=True, owner_name="Harbour Board")
+    assert not survey.with_actor(world.workflow.user).has_access("write")
+    _refresh(world, survey)
+    assert len(_runs(survey)) == 1
+    assert survey.with_actor(world.workflow.user).has_access("write")
+    _execute(world, survey)
+    assert _runs(survey)[0].status == RunStatus.SUCCEEDED
+    assert _results(survey, "owner") == [("passed", "Owner on file.")]
+    assert not survey.with_actor(world.workflow.user).has_access("write")
+
+
+def test_refresh_post_admission_denial_rolls_back_grants_work_and_dispatch(world: Any, monkeypatch) -> None:
+    survey = _outside(world, reads=True, grants_write_on_run=True)
+    seen = []
+
+    def denied(manager, record):
+        seen.append(record.with_actor(world.workflow.user).has_access("write"))
+        return False
+
+    monkeypatch.setattr(type(ChecklistResult.objects), "can_record", denied)
+    world.sent.clear()
+    _refresh(world, survey)
+    assert seen == [True]
+    assert not _runs(survey)
+    assert not StepRun._base_manager.exists()
+    assert not apps.get_model("workflows", "StepRecord")._base_manager.exists()
+    assert not world.sent
+    assert not survey.with_actor(world.workflow.user).has_access("write")
+
+
+def test_exhausted_refresh_records_inside_an_admitted_run_and_settles_empty_work(world: Any, settings) -> None:
+    settings.ANGEE_WORKFLOW_CHECKLIST_MAX_ATTEMPTS = 1
+    survey = _outside(world, reads=True, grants_write_on_run=True)
+    first = WorkflowRun.objects.start(
+        world.workflow, actor=world.workflow.user, subject=survey, by_record=True,
+        input={"items": [{"key": key, "revision": _token(survey)} for key in Survey.checklist().keys]},
+    )
+    WorkflowRun.objects.cancel(first, actor=world.admin)
+    assert not survey.with_actor(world.workflow.user).has_access("write")
+    _refresh(world, survey)
+    assert _results(survey, "title") == _results(survey, "owner") == [("unresolved", UNCHECKED_DETAIL)]
+    assert [run.status for run in _runs(survey)] == [RunStatus.CANCELED, RunStatus.CANCELED]
+    assert _runs(survey)[-1].input == {"items": []}
+    assert not StepRun._base_manager.exclude(status__in=StepRunStatus.terminal_values()).exists()
+    assert not survey.with_actor(world.workflow.user).has_access("write")
+    _refresh(world, survey)
+    assert len(_runs(survey)) == 2
+
+
+def test_overlapping_admitted_runs_keep_the_writer_until_the_last_cancellation(world: Any) -> None:
+    survey = _outside(world, reads=True, grants_write_on_run=True)
+    _refresh(world, survey)
+    [first] = _runs(survey)
+    second = WorkflowRun.objects.start(
+        world.workflow, actor=world.workflow.user, subject=survey, by_record=True, input=first.input,
+    )
+    WorkflowRun.objects.cancel(first, actor=world.admin)
+    assert survey.with_actor(world.workflow.user).has_access("write")
+    WorkflowRun.objects.cancel(second, actor=world.admin)
+    assert not survey.with_actor(world.workflow.user).has_access("write")
+
+
+def test_refused_subject_admission_leaves_no_grant_or_run(world: Any) -> None:
+    survey = _outside(world, reads=True, grants_write_on_run=True, refuse_run=True)
+    _refresh(world, survey)
+    assert not _runs(survey)
+    assert not survey.with_actor(world.workflow.user).has_access("write")
+
+
+def test_exact_discard_settles_the_subjects_temporary_writer(world: Any) -> None:
+    survey = _outside(world, reads=True, grants_write_on_run=True)
+    _refresh(world, survey)
+    [run] = _runs(survey)
+    assert survey.with_actor(world.workflow.user).has_access("write")
+    assert WorkflowRun.objects.discard_exact([run.pk], actor=world.admin) == 1
+    assert not survey.with_actor(world.workflow.user).has_access("write")
+    assert Survey._base_manager.filter(pk=survey.pk).exists()
 
 
 @pytest.mark.parametrize("reads", [True, False], ids=["may-read", "may-not-read"])

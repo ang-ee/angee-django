@@ -66,6 +66,7 @@ from rebac import (
     to_subject_ref,
 )
 from rebac.actors import current_sudo_reason
+from rebac.resources import model_resource_type
 
 from angee.base.fields.implementation import ImplClassField
 from angee.base.fields.state import StateField
@@ -776,6 +777,8 @@ class FileQuerySet[FileT: File](
     def for_record(self, record: models.Model) -> Self:
         """Readable live occurrences whose canonical parent is this record."""
 
+        if model_resource_type(generic_target(record).content_type.model_class()) not in self.model.parent_types():
+            return self.none()
         return self.for_parent(record).untrashed()
 
     def with_same_content(self, files: models.QuerySet[Any]) -> Self:
@@ -785,8 +788,8 @@ class FileQuerySet[FileT: File](
         parents never participate in content matching. Drafts have no blob.
         """
 
-        hashes = files.through_parent().exclude(blob=None).order_by().values("blob__content_hash")
-        return self.filter(blob__content_hash__in=hashes).through_parent()
+        hashes = files.scoped().exclude(blob=None).order_by().values("blob__content_hash")
+        return self.filter(blob__content_hash__in=hashes).scoped()
 
     def trash_missing_external(self, drive: Any, present_paths: Collection[str]) -> int:
         """Soft-trash this selection's live rows in ``drive`` whose backend key the external source no longer lists."""

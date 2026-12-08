@@ -946,15 +946,18 @@ data through REBAC, never a queryset bypass.
   channel conversation or a thread without a parent uses the thread itself.
   `Message.reply_to` and `Part.parent_part` are separate structural links.
   Interfaces label the access parent "Related to".
-  [`ParentAccessMixin`](../../src/angee/base/models/parent_access.py) decomposes the full
-  declared rule into actual parent types and native direct arms. `with_actor(...)`
+  [`ParentAccessMixin`](../../src/angee/base/models/parent_access.py) composes native
+  policy and explicit bounded-parent proofs. `with_actor(...)`
   and ambient queryset evaluation use this owner automatically; `for_parent(parent)`
   checks one parent once. SQL subqueries use the shared `scoped()` boundary.
   `through_parent()` makes that admission explicit before embedding a query.
-  Parent-type discovery is eager, while returned rows remain lazy. The named
-  `base.parent.read` scope cannot persist changes; delivered instances retain their
-  reader. Owner write verbs use `parent_write` with an allow-listed persistence
-  reason, after binding a candidate's canonical parent. Keep the full `.zed` rule
+  Unbounded queries use the native policy compiler without discovering parents;
+  bounded proofs retain lazy readable-parent subqueries. Internal read capture
+  writes no bypass audit and the `base.parent.read` scope cannot persist changes;
+  delivered instances retain their reader and batched native field guards. Each fetch shares a
+  native schema-operation scope and retains any caller-owned evaluator. Owner write
+  verbs use `parent_write` with an allow-listed persistence reason, after binding a
+  candidate's canonical parent. Keep the full `.zed` rule
   as the equivalence oracle. More than six `parent__*` arrow arms require
   this owner (`angee.E054`); qualified permission names use `<closed verb>__<qualifier>`.
   Extend a verb and its mapped direct permission together when adding a native
@@ -971,9 +974,9 @@ data through REBAC, never a queryset bypass.
   `bounded_parent_permission_matches` guards; bounded reads fall back to native
   admission when the effective policy changes or parent equivalence is unproved.
   `SchemaOverride` rows are not visible to this database-free system check.
-  Unbounded parent access models also do not consult those rows for the child's verb at
-  runtime, so an override narrowing, for example, `messaging/thread#read` is
-  bypassed by the parent arm.
+  Unbounded queries compile the effective native policy, including runtime
+  `SchemaOverride` rows. The bounded-only runtime guard also refuses permissions
+  present in direct or conditional mappings, even when system checks were not run.
 
 - A `read__<field>`-gated field is never filterable, sortable, groupable, or aggregatable.
   Filter or order on its gate's terms instead: a named filter expression or
@@ -1375,11 +1378,11 @@ through [`ChecklistResultManager.record`](../../src/angee/checklists/managers.py
 A checked record never carries a second status field or a retained review snapshot.
 [`ChecklistStatuses`](../../src/angee/checklists/managers.py) is the one status rule.
 Cells, filters, counts and record projections read it, so a list cell, its filter
-and a dashboard count cannot disagree. A result shows only when its record and
-every evidence link are readable to the reader, signed in or anonymous; deleting
-an evidence record deletes the results it supports. The recording addon declares
-the evidence types it records, and the checklist type's addon declares the type's
-relation ([checklists README](../../src/angee/checklists/README.md)).
+and a dashboard count cannot disagree. Result access follows the checked record;
+private source identities are withheld without hiding a readable finding, for
+signed-in and anonymous readers. Deleting an evidence record deletes the results
+it supports. The checklist type's addon declares its parent relation
+([checklists README](../../src/angee/checklists/README.md)).
 
 [`MergeableMixin`](../../src/angee/base/models/merge.py) owns operational redirects, actor
 admission and the system fold. Models declare domain refusals and carry/retire
@@ -2157,10 +2160,11 @@ open fresh evaluator scopes for authorization and change-feed reads.
   combines their common columns with Django's `union(all=True)` in one
   statement-local `django-cte` relation. Each branch keeps its permissions and
   attention; one statement applies folding, cursors and the page limit and reads
-  every kind's totals and the page's children. Each eligible kind's `occurs(record)`
-  checks the same owner-declared record predicate as its readable queryset through
-  `_base_manager` before the read owner builds any scoped branch: one structural
-  existence query, no REBAC scope or
+  every kind's totals and the page's children. Each eligible kind's `occurrences(record)`
+  declares the same owner-declared record predicate as its readable queryset through
+  `_base_manager`. Before building scoped branches, the reader batches these native
+  `Exists` expressions in one structural query. `occurs(record)` probes one kind
+  through the same queryset. Neither probe adds a REBAC scope or
   system-context audit row. Rows elsewhere in the source table do not admit a
   branch. A positive probe still requires the kind's normal read authorization.
   The kind's `waiting_on(record, actor)` probes structural attention candidates
@@ -2325,6 +2329,11 @@ owns the generic pointer's model contract, accepted targets, merge policy and
 deletion policy. A model with multiple generic pointers names its record edge
 with `record_ref_name`; other pointers retain their own meaning and do not
 replace that edge's projection or deletion policy.
+An open edge that must withhold its source identity even from its own readers declares
+`record_identity_read`. The permission composer emits native field-read gates on
+both pointer columns from installed canonical model types. REBAC owns batched
+redaction and refusal of raw identity projections, filters and aggregates; the
+edge's row policy remains independent of source visibility.
 [`angee.base.refs`](../../src/angee/base/refs.py) owns the underlying pointer
 identities and public reference values. Its public projection uses the minimal
 [`model identity contract`](../../src/angee/base/models/identity.py), without
@@ -2351,7 +2360,9 @@ authority on the edge rows.
 reader's scope. A hidden target yields null identity fields; its model and ID
 must also stay unavailable through resource filters and aggregate counts. Addon
 resources declare their record-reference filter axes through the shared Hasura
-resource owner instead of reimplementing this projection.
+resource owner instead of reimplementing this projection. Reference fields use
+`annotate=RECORD_REFERENCE_READ` to select the node's lazy guard only when the
+reference is requested; unrelated selections perform no target discovery.
 The [record-reference guard owner](../../src/angee/graphql/relations.py) keeps
 declarations and optimizer probes query-free. A used guard may read its represented
 content types in one bounded statement per compile, counted by statement budgets,

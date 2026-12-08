@@ -36,7 +36,6 @@ src/angee/workflows/tests/test_workflows_map_surface.py
 src/angee/workflows/tests/test_workflows_await_definition.py
 src/angee/workflows/tests/test_workflows_children.py
 src/angee/workflows/tests/test_workflows_children_concurrency.py
-src/angee/workflows/tests/test_workflows_children_surface.py
 src/angee/workflows/tests/test_workflows_retention.py
 src/angee/workflows/tests/test_workflows_triggers.py
 src/angee/workflows/tests/test_workflows_triggers_surface.py
@@ -137,7 +136,6 @@ src/angee/messaging/tests/test_messaging_compose_graphql.py::test_a_refused_deli
 src/angee/messaging/tests/test_messaging_compose_console_reads.py::test_sendable_lists_the_channels_composing_admits_for_each_seat
 src/angee/messaging/tests/test_messaging_compose_console_reads.py::test_an_outsider_and_anonymous_read_no_channel_through_the_filter
 src/angee/messaging/tests/test_messaging_compose_console_reads.py::test_each_read_of_sendable_costs_what_reading_the_permissions_costs
-src/angee/messaging/tests/test_messaging_inbox_read.py
 src/angee/messaging/tests/test_inbox_explorer.py
 src/angee/messaging/tests/test_inbox_part_reads.py
 src/angee/graphql/tests/test_group_rows.py
@@ -159,7 +157,6 @@ tests/test_task_locks.py
 tests/test_transitions.py::test_a_guarded_transition_holds_its_row_lock_until_commit
 tests/test_task_rank_allocation.py
 src/angee/projects/tests/test_task_rank_allocation.py
-src/angee/projects/tests/test_projects_record_tasks.py
 src/angee/webforms/tests/test_webforms_concurrency.py
 src/angee/webforms_messaging/tests/test_webforms_messaging_concurrency.py
 src/angee/projects/tests/test_projects_access_projections.py
@@ -175,7 +172,6 @@ src/angee/calendar/tests/test_calendar_access.py
 src/angee/iam/tests/test_iam_people_directory.py
 src/angee/knowledge/tests/test_knowledge_access_campaign.py
 src/angee/messaging/tests/test_messaging_permissions_campaign.py
-src/angee/parties/tests/test_parties_roles.py
 src/angee/projects/tests/test_project_access.py
 src/angee/proposals/tests/test_proposals_access.py
 src/angee/proposals_work/tests/test_proposals_work_access.py
@@ -183,7 +179,6 @@ src/angee/spaces/tests/test_spaces_permissions_campaign.py
 src/angee/storage/tests/test_storage_access_campaign.py
 tests/test_composed_edge_permissions.py
 src/angee/work/tests/test_work_project_team_campaign.py
-src/angee/decisions/tests/test_decisions_read_granted.py
 src/angee/graphql/tests/test_grouping_relation_permissions.py
 tests/test_held_permissions_contract.py
 tests/test_iam_composite_access.py

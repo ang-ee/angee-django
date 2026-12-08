@@ -67,7 +67,7 @@ def test_post_blocked_behind_settlement_sends_exactly_one_wakeup(
 def test_settings_serialize_with_post_and_claim_on_the_session_row(session: AgentSession, winner: str) -> None:
     actor = session.user
     agent = session.agent
-    with system_context(reason="test concurrent session configuration"):
+    with system_context(reason="fixtures.load"):
         server = apps.get_model("agents", "MCPServer").objects.create(
             name="Race tool server", url="https://test.invalid/mcp",
         )

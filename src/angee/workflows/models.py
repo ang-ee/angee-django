@@ -1073,6 +1073,7 @@ class StepRun(AngeeDataModel, concrete=True):
     awaited_run = models.ForeignKey(
         "workflows.WorkflowRun", on_delete=models.PROTECT, null=True, blank=True, related_name="waiters",
     )
+
     decision = models.ForeignKey(
         "decisions.Decision", on_delete=models.PROTECT, null=True, blank=True, editable=False,
         related_name="requesting_steps",
@@ -1109,6 +1110,21 @@ class StepRun(AngeeDataModel, concrete=True):
     notes = models.JSONField(default=list)
 
     objects = StepRunManager()
+
+    @classmethod
+    def validate_persistence_operation(cls, operation: str, reason: str | None) -> None:
+        """Exact discard may only update a step's internal wait edge, never delete a child directly."""
+        if operation == "update" and reason == "workflows.discard":
+            return
+        super().validate_persistence_operation(operation, reason)
+
+    def validate_persistence(self, previous: Any, *, fields: frozenset[str], reason: str | None) -> None:
+        """Limit exact discard to clearing the wait edge selected by its run owner."""
+        if reason == "workflows.discard" and (
+            previous is None or fields != {"awaited_run_id"} or self.awaited_run_id is not None
+        ):
+            raise PermissionDenied("Exact discard only clears admitted internal wait edges.")
+        super().validate_persistence(previous, fields=fields, reason=reason)
 
     @classmethod
     def change_batch_targets(cls, instances: Iterable[Any], *, update_fields: Iterable[str]) -> Iterable[models.Model]:
@@ -1945,6 +1961,7 @@ class TriggerEvent(RecordRefMixin, AngeeDataModel, concrete=True):
 
     merge_policy = MergePolicy.KEEP
     sqid_prefix = "wfe_"
+
     trigger = models.ForeignKey("workflows.Trigger", on_delete=models.PROTECT, related_name="events")
     record_content_type = models.ForeignKey(ContentType, on_delete=models.PROTECT, null=True, blank=True)
     record_object_id = models.PositiveBigIntegerField(null=True, blank=True)
@@ -1958,6 +1975,13 @@ class TriggerEvent(RecordRefMixin, AngeeDataModel, concrete=True):
     """When a later due occurrence superseded this one before admission."""
     rejection = DiagnosticTextField(blank=True, default="")
     objects = TriggerEventManager()
+
+    @classmethod
+    def validate_persistence_operation(cls, operation: str, reason: str | None) -> None:
+        """Only the exact event owner admits removal outside ordinary retention."""
+        if operation == "delete" and reason == "workflows.discard_events":
+            return
+        super().validate_persistence_operation(operation, reason)
 
     def __str__(self) -> str:
         """Use the public ledger identity without resolving its protected record."""

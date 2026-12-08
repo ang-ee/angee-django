@@ -4312,17 +4312,18 @@ def _public_id(sqid: str) -> str:
     return str(sqid)
 
 
-def test_inference_provider_resolver_remains_an_object() -> None:
-    """Computed object projections must not become default relation reads/pickers."""
+def test_inference_provider_projects_its_declared_django_relation() -> None:
+    """The guarded reverse one-to-one keeps Django's relation metadata."""
 
     resources = {item.model_label: item for item in _schema().angee_resources}
     for label, names in {"integrate.Integration": ["inference_provider"]}.items():
         resource = resources[label]
         fields = {field.name: field for field in resource.fields}
         for name in names:
-            assert fields[name].kind == "object"
+            assert fields[name].kind == "relation"
             assert fields[name].scalar is None
-            assert not fields[name].relation_object
-            assert resource.query.fields[name].kind == "object"
-            assert resource.query.fields[name].relation is None
-            assert resource.query.fields[name].row is None
+            assert fields[name].relation_object
+            assert fields[name].relation_model_label == "agents.InferenceProvider"
+            assert resource.query.fields[name].kind == "relation"
+            assert resource.query.fields[name].relation is not None
+            assert resource.query.fields[name].row is not None

@@ -71,7 +71,9 @@ An authoritative source audience correction uses
 `Message.objects.correct_source_thread(message, channel=..., expected_thread=..., thread=...)`.
 The native owner compares the locked previous thread, requires the envelope and
 both threads to belong to that channel, and refuses locally authored messages.
-It preserves content and repairs recipients and both physical thread counters.
+It preserves part identities and MIME content, reuses storage file occurrences
+at the corrected access parent without moving shared originals, and repairs
+recipients and both physical thread counters in the same transaction.
 `ingest(..., explicit_thread=..., expected_thread=...)` composes the same command
 with envelope ingestion; absent the exact precondition, changing an explicit
 source thread remains refused. Historical ingestion suppresses live message

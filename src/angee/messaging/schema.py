@@ -57,6 +57,7 @@ from angee.graphql.ids import PublicID, instance_for_id, require_instance_for_id
 from angee.graphql.node import NODE_DISPLAY_NAME_DESCRIPTION, AngeeNode
 from angee.graphql.related_counts import RelatedCount
 from angee.graphql.relations import (
+    RECORD_REFERENCE_READ,
     RecordPointerType,
     RecordReferenceNode,
     actor_scoped_to_many,
@@ -750,9 +751,11 @@ class ThreadAttachmentType(RecordReferenceNode):
 
     record_model: str | None = strawberry_django.field(
         resolver=RecordReferenceNode.reference_model, only=["content_type_id", "object_id"],
+        annotate=RECORD_REFERENCE_READ,
     )
     record_id: PublicID | None = strawberry_django.field(
         resolver=RecordReferenceNode.reference_id, only=["content_type_id", "object_id"],
+        annotate=RECORD_REFERENCE_READ,
     )
 
 
@@ -1454,7 +1457,9 @@ class MessagingMutation:
     def acknowledge_message_delivery(self, info: strawberry.Info, id: PublicID, expected_revision: int) -> ActionResult:
         """Operator confirmation without another provider effect."""
 
-        row = authorized_permission_target(info, Message, id, Message.delivery_action_permission)
+        row = authorized_permission_target(
+            info, Message, id, Message.delivery_action_permission, queryset=Message.objects.including_trashed(),
+        )
         row.acknowledge_delivery(actor=_request_user(info), expected_revision=expected_revision)
         return ActionResult(ok=True, message="Delivery acknowledged as sent.")
 
@@ -1463,7 +1468,9 @@ class MessagingMutation:
     def retry_message_delivery(self, info: strawberry.Info, id: PublicID, expected_revision: int) -> ActionResult:
         """Explicit retry of FAILED, or acceptance of repeat-effect risk for UNCERTAIN."""
 
-        row = authorized_permission_target(info, Message, id, Message.delivery_action_permission)
+        row = authorized_permission_target(
+            info, Message, id, Message.delivery_action_permission, queryset=Message.objects.including_trashed(),
+        )
         row.retry_delivery(actor=_request_user(info), expected_revision=expected_revision)
         return ActionResult(ok=True, message="Delivery retry queued.")
 
@@ -1769,7 +1776,7 @@ def _thread_inbox_queryset(info: strawberry.Info) -> Any:
     """
 
     del info
-    return Thread.objects.inbox()
+    return Thread.objects.including_trashed().inbox()
 
 
 def _message_inbox_queryset(info: strawberry.Info) -> Any:
@@ -1783,7 +1790,7 @@ def _message_inbox_queryset(info: strawberry.Info) -> Any:
     # The title annotation serves list rows in SQL; Message.title() prefers it,
     # so a title column on the grid costs no per-row probe.
     del info
-    return Message.objects.inbox().with_title_text()
+    return Message.objects.including_trashed().inbox().with_title_text()
 
 
 class _InboxWriteBackend(AngeeHasuraWriteBackend):

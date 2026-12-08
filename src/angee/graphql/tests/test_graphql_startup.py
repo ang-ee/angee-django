@@ -109,6 +109,7 @@ def test_graphql_startup_defers_schema_checks(cold_graphql_addon: Path) -> None:
                 "django.contrib.contenttypes",
                 "django.contrib.auth",
                 "rebac",
+                "angee.base.apps.BaseConfig",
                 "angee.graphql.apps.GraphQLConfig",
                 "cold_graphql_addon.apps.ColdGraphQLAddonConfig",
             ],

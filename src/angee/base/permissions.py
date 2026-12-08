@@ -140,12 +140,8 @@ def reader_queryset(source: type[models.Model] | RebacQuerySet[Any], actor: Any)
     system work; without an ambient actor or system scope, reads fail closed.
     """
 
-    # Test plugins load these declarations before Django's model registry is ready.
-    from angee.base.models.parent_access import ParentAccessMixin
-
     rows = source if isinstance(source, RebacQuerySet) else require_rebac_queryset(source)
-    rows = (rows.with_actor(actor) if actor is not None else rows).with_action("read")
-    return rows.through_parent() if issubclass(rows.model, ParentAccessMixin) else rows
+    return (rows.with_actor(actor) if actor is not None else rows).with_action("read")
 
 
 def relation_read_queryset[M: models.Model](
@@ -382,12 +378,12 @@ class CandidateRelationships:
     relationships: dict[str, tuple[SubjectRef, ...] | None]
     parents: tuple[CandidateRelationships, ...] = ()
 
-    def allows(self, subject: Any, action: str) -> bool:
+    def allows(self, subject: Any, action: str, *, context: dict[str, Any] | None = None) -> bool:
         """Whether ``subject`` may perform ``action`` on the candidate these relations describe."""
 
-        return all(parent.allows(subject, action) for parent in self.parents) and check_new(
+        return all(parent.allows(subject, action, context=context) for parent in self.parents) and check_new(
             subject=to_subject_ref(subject), action=action, resource_type=self.resource_type,
-            relationships=self.relationships,
+            relationships=self.relationships, context=context,
         ).allowed
 
 

@@ -54,6 +54,13 @@ class RetainedEvidence(AppendOnlyModel):
     class Meta:
         abstract = True
 
+    @classmethod
+    def validate_persistence_operation(cls, operation: str, reason: str | None) -> None:
+        """The complete-lineage owner may remove evidence, never rewrite its values."""
+        if operation == "delete" and reason == "extraction.discard":
+            return
+        super().validate_persistence_operation(operation, reason)
+
     def retain(self) -> None:
         """Insert an owner-validated new evidence row, never update a retained row."""
         self._owner_insert()
@@ -548,7 +555,7 @@ class Extraction(ParentAccessMixin, RetainedEvidence, AuditMixin, AngeeDataModel
         return FactAuthority.SOURCE if self.claims.get(pointer) else FactAuthority.UNVERIFIED
 
 
-class ExtractionSource(ParentAccessMixin, DerivedFrom, concrete=True):
+class ExtractionSource(ParentAccessMixin, RetainedEvidence, DerivedFrom, concrete=True):
     """One derived-from source with retained position, digest and REBAC links."""
 
     @classmethod

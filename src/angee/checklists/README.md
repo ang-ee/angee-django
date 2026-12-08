@@ -124,6 +124,15 @@ may read the record's token and record on it, without doing either. A caller
 that evaluates many items asks it first instead of being refused once per
 item.
 
+Reading a finding requires result access through its checked parent. Citation
+identities additionally require read access to each source. Assessment batches
+that source gate across the page and retains result, status, detail, revision and
+time when a citation is hidden. `ChecklistEvidence` also opts into
+`RecordRefMixin.record_identity_read`: native field gates redact both source
+pointer columns on ordinary and reverse-relation reads, including older results.
+Raw identity projections and filters follow native gated-field refusal; use
+`readable(field)` for a nullable SQL projection. Revocation applies on the next read.
+
 ## Completion
 
 A checklist is complete when every declared item's latest result is stamped
@@ -220,15 +229,13 @@ These readers share the rule:
 - `ChecklistNode`, a donor for the type's node. It reads status and latest
   evidence in one statement after bounded parent admission for the materialized page. An empty page issues
   no assessment statement and its root query carries no assessment expression.
-  What a row shows beside its statuses is read once for the page too, and only
-  when the query selects it: the labels of the records its results cite
-  (`items.evidence.label`; a citation's model and id come with the
-  assessment), and what its items wait on (`items.waiting`), which the
-  page asks of `ChecklistMixin.checklist_waiting_page(records, actor=...)`. A
+  Citation identities pass one source-read batch per cited model; labels reuse
+  those admitted records without another query. For selected `items.waiting`, the
+  page calls `ChecklistMixin.checklist_waiting_page(records, actor=...)`. A
   model that can read the waits of many records together overrides that
   classmethod; the default asks each record's `checklist_waiting`. A list that
-  selects statuses alone costs one token read, one parent read and one assessment statement,
-  plus native admission audits. Other page consumers call
+  selects statuses alone costs one token read, one assessment statement and the
+  citation source batches, with no structural-read audit writes. Other page consumers call
   `_remember_checklist_page` on the same listed instances. A second call for
   those rows and reader reuses the assessment within the current native
   evaluator scope; a new GraphQL operation assesses again. Without an active

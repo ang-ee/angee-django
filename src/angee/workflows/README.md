@@ -168,6 +168,26 @@ layout also require `write`. Execution rows and record links remain system
 written even when their workflow grants an actor `write`; the console dispatches
 operations through the engine's authorized action owners.
 
+Operator reset uses `WorkflowRun.objects.discard_exact(run_ids, actor=actor)`.
+The actor must manage every selected run; the exact locked set includes every
+descendant and replacement. Outside waiters, shared questions, live claims and
+retained references refuse the transaction. Eligible waiting work is canceled
+through the native owner, including subject settlement. Root deletion shares
+retention's dependency order and keeps Collector, protected CASCADE admission,
+signals and history intact. Current questions and questions retained by created
+step records are collected before deletion and discarded through the decision
+owner; events use their owner. Unrelated records and workflow definitions survive.
+`TriggerEvent.objects.discard_exact(event_ids, actor=actor)` also admits exact
+pending/recent event teardown and refuses any event a surviving run retains.
+
+Domain reset commands keep their own selection policy and one outer transaction.
+Compose these owners with `Decision.objects.discard_exact`, complete extraction
+lineage discard, `RecordLink.objects.release_targets` for selected locked targets,
+`ChecklistResult.objects.delete_for_record` / `delete_supported_by`, and storage's
+`File.purge`. Statement subjects withdraw through `withdraw_statements`; their
+history continues protecting references. Never delete protected children or use
+Collector directly to bypass an owner.
+
 Record verbs include **Run workflow**, which offers published, startable workflows
 for the record's model or canonical MTI ancestor, collects required definition
 inputs, and calls `start_workflow_run` with a client-generated UUID request key.

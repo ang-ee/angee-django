@@ -74,8 +74,8 @@ catalogue, the subject model and the seams; runtime and vendor addons own their 
    transfer (`Agent` docstring).
 
 3. **Treat the service user as the subject.** `Agent.save` keeps a `kind=service` user in `agent.user`; `principal_subject()` is
-   the actor for turns, tool calls and workflow conversations, with the grants on that user (zed `actor`
-   relation; `tool_grant.selected_agent`). To widen reach, grant the service user (`grant_record_access`, group membership,
+   the actor for turns, tool calls and workflow conversations, with the grants on that user
+   (`tool_grant.assignee` follows `agents__user`). To widen reach, grant the service user (`grant_record_access`, group membership,
    a role), never the owner. **Owner rule:** [REBAC](../../../../../docs/backend/guidelines.md#rebac), "One user identity for
    authorization and attribution"; [Glossary: Agent](../../../../../docs/glossary.md#backend).
 

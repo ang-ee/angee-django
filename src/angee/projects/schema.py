@@ -35,7 +35,12 @@ from angee.graphql.data.hasura import (
 from angee.graphql.ids import PublicID, instance_for_id, optional_public_id
 from angee.graphql.inputs import InputReference, input_values
 from angee.graphql.node import NODE_DISPLAY_NAME_DESCRIPTION, AngeeNode
-from angee.graphql.relations import RecordReferenceNode, actor_scoped_to_many, actor_scoped_to_one
+from angee.graphql.relations import (
+    RECORD_REFERENCE_READ,
+    RecordReferenceNode,
+    actor_scoped_to_many,
+    actor_scoped_to_one,
+)
 from angee.graphql.subscriptions import changes
 from angee.iam.audit import AuthoredRefMixin
 from angee.iam.identity import user_public_id
@@ -590,7 +595,7 @@ class ProjectBindingType(AuthoredRefMixin, RecordReferenceNode):
     updated_at: auto
     project: ProjectType | None = actor_scoped_to_one("project")
 
-    @strawberry.field
+    @strawberry_django.field(annotate=RECORD_REFERENCE_READ, only=["content_type_id", "object_id"])
     def target_type(self) -> str | None:
         """Name the target's resource type only while that target is readable."""
 
@@ -598,6 +603,7 @@ class ProjectBindingType(AuthoredRefMixin, RecordReferenceNode):
 
     target_id: PublicID | None = strawberry_django.field(
         resolver=RecordReferenceNode.reference_id, only=["content_type_id", "object_id"],
+        annotate=RECORD_REFERENCE_READ,
     )
 
 

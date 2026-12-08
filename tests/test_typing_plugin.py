@@ -170,6 +170,8 @@ def test_native_plugin_rejects_invalid_fields_relations_and_manager_methods(tmp_
         "assert_type(Party.objects.get(), Party)\n"
         "assert_type(Party.objects.get_queryset(), PartyQuerySet[Party])\n"
         "assert_type(Party.objects.get_queryset().canonical().with_circle_names().get(), Party)\n"
+        "assert_type(Party.objects.including_trashed().with_circle_names().get(), Party)\n"
+        "assert_type(Party.objects.trashed().with_circle_names().get(), Party)\n"
         "class ChildParty(Party):\n"
         "    class Meta:\n"
         "        abstract = True\n"
