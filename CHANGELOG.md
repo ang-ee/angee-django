@@ -10,6 +10,13 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- `angee.workflows`, `angee.mcp`: **An assistant can author workflow drafts.**
+  MCP tools `list_step_types`, `read_workflow`, `edit_draft` (a whole draft
+  against its revision; returns its issues) and `explain_run`; none publishes.
+  `workflow_step_choices` lists step types in key order and takes optional
+  `offset` and `limit`. Steps declare `grant_targets(config)`; publish refuses
+  a node whose publisher cannot delegate a target (`publisher_access`). An MCP
+  tool refused for a stale revision now says the current revision.
 - `angee.workflows`: **A step's notes belong to the attempt that wrote them.**
   `ctx.note(message, *, tone, kind, data)` notes are kept on `StepAttempt.notes`,
   a failed attempt's too, bounded per attempt; `StepRun.notes` is removed. The

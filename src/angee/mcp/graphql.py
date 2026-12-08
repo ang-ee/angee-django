@@ -200,6 +200,11 @@ def _tool_error(error: Any) -> ToolError:
         return ToolError("This operation requires an authenticated actor.")
     if extensions.get("validationErrors"):
         return ToolError(f"Invalid input: {extensions['validationErrors']}.")
+    if extensions.get("code") == "STALE_REVISION":
+        current = extensions.get("current_revision")
+        if current is None:
+            return ToolError("The record no longer exists.")
+        return ToolError(f"The record changed since it was read: its revision is now {current}. Read it again.")
     return ToolError("The operation could not be completed.")
 
 
