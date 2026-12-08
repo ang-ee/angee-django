@@ -10,6 +10,11 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- `angee.workflows_*`: **Step addons name themselves.** The agents,
+  checklists, extraction, integrate, knowledge, parties and posts workflow
+  addons declare an `AppConfig.verbose_name`, so a step's palette `category`
+  reads "Agents" instead of Django's default "Workflows_Agents".
+
 - `angee.workflows`: **Run graph edges carry an item count.**
   `WorkflowRunGraphEdge.item_count` gives, for a taken edge into a map, the
   items that map admitted; for any other taken edge, the length of the
