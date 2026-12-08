@@ -943,7 +943,12 @@ class Definition(WorkflowGraph[Node]):
         step = self.step(key)
         if step is Map:
             body = map_body_key(key)
-            return Map.output_schema_for(self.step(body), self.node(body).parsed_config)
+            try:
+                config = self.node(body).parsed_config
+            except (ValidationError, PydanticValidationError):
+                # The body reports its own config issue; its items keep the step's unconfigured contract.
+                config = None
+            return Map.output_schema_for(self.step(body), config)
         return step.output_schema(config=self.node(key).parsed_config, outcomes=outcomes)
 
     def node_input_schema(self, key: str) -> dict[str, Any]:
