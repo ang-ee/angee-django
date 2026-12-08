@@ -427,3 +427,43 @@ def test_a_subject_template_in_a_run_without_a_subject_fails_readably(execution:
     assert run.status == RunStatus.FAILED
     assert model.requests == []
     assert "prompt template" in (run.failure_reason or "")
+
+
+def test_named_inputs_take_each_value_from_its_own_source(execution: Any, model: Model, settings: Any) -> None:
+    """Two producers fill two named inputs; the template reads both."""
+    actor, _sent = execution
+    agent = make_agent(actor)
+    settings.ANGEE_INFERENCE_APPROVED_DEPLOYMENTS = {"protected_chat": [agent.model.deployment_identity()]}
+    model.script.append(json.dumps(ANSWER))
+    graph = document(agent)
+    graph["nodes"]["agent"]["config"]["inputs"] = ["text", "focus"]
+    graph["nodes"]["agent"]["config"]["prompt_template"] = "Focus {input[focus]}: {input[text]}"
+    graph["nodes"]["agent"]["input"] = {
+        "text": {"from": "input", "path": ["text"]},
+        "focus": {"value": "tools"},
+    }
+    workflow = load_workflow(graph, key="agent-call-named", actor=actor, subject_model="")
+
+    run = run_until(start_run(workflow, actor=actor, input={"text": "Invented text."}))
+
+    assert run.status == RunStatus.SUCCEEDED
+    [(messages, _info, _acting)] = model.requests
+    [prompt] = [
+        part.content for message in messages if isinstance(message, ModelRequest)
+        for part in message.parts if isinstance(part, UserPromptPart)
+    ]
+    assert prompt == "Focus tools: Invented text."
+
+
+@pytest.mark.parametrize("change", ["undeclared", "missing", "reserved"])
+def test_named_inputs_are_checked_at_publication(execution: Any, model: Model, change: str) -> None:
+    actor, _sent = execution
+    agent = make_agent(actor)
+    graph = document(agent)
+    graph["nodes"]["agent"]["config"]["inputs"] = ["data"] if change == "reserved" else ["text", "focus"]
+    graph["nodes"]["agent"]["input"] = {"text": {"from": "input", "path": ["text"]}}
+    if change == "undeclared":
+        graph["nodes"]["agent"]["input"].update({"focus": {"value": "x"}, "other": {"value": "y"}})
+
+    with pytest.raises(DefinitionInvalid):
+        load_workflow(graph, key=f"agent-call-named-{change}", actor=actor, subject_model="")
