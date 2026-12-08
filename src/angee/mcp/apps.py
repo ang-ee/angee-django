@@ -26,9 +26,11 @@ class MCPConfig(AppConfig):
         global _CHECKS_REGISTERED
         if _CHECKS_REGISTERED:
             return
+        from angee.mcp.checks import check_actor_tool_contracts
         from angee.mcp.resource_tools import check_resource_tool_specs
 
         checks.register(check_settings, checks.Tags.models)
 
         checks.register(check_resource_tool_specs)
+        checks.register(check_actor_tool_contracts)
         _CHECKS_REGISTERED = True

@@ -44,7 +44,8 @@ from angee.provenance.statements import (
 )
 from angee.workflows.runner import runner
 from angee.workflows.steps import Retryable, Wait
-from angee.workflows.testing.drivers import decide, deliver_decision_wakes, load_workflow, run_until
+from angee.workflows.testing.drivers import decide, load_workflow, run_until
+from angee.workflows_celery.testing import deliver_decision_wakes
 from angee.workflows_integrate import steps
 from angee.workflows_integrate.steps import ConflictReview, CoverageInput, Rescan, StreamStage
 
@@ -66,9 +67,9 @@ class WorkerLost(BaseException):
 
 
 @pytest.fixture
-def cycle(execution, register_step, monkeypatch):
+def cycle(celery_execution, register_step, monkeypatch):
     """A real owner-scoped bridge with deterministic bounded transport."""
-    administrator, sent = execution
+    administrator, sent = celery_execution
     bridge = make_integration("workflow-stream", model=SyncCycleTestBridge)
     extracted, applied, rescanned, declared, closed = [], [], [], [], []
     local_keys = set()

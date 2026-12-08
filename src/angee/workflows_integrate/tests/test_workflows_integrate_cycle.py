@@ -21,12 +21,12 @@ from angee.integrate.models import Bridge, IntegrationLifecycle, IntegrationRunt
 from angee.integrate.sync import SyncDispatch
 from angee.integrate.sync_runner import run_bridge_sync_job
 from angee.integrate.testing.records import make_integration
-from angee.workflows import tasks
 from angee.workflows.runner import runner
 from angee.workflows.states import RunStatus, StepRunStatus
 from angee.workflows.steps import StepMode
 from angee.workflows.testing.drivers import load_workflow, run_until
 from angee.workflows.testing.steps import Echo, document
+from angee.workflows_celery import tasks
 from angee.workflows_integrate.steps import StreamStage, StreamStageOutput
 
 StepAttempt = apps.get_model("workflows", "StepAttempt")
@@ -40,9 +40,9 @@ SyncCycleTestBridge = apps.get_model("workflows_integrate_testing", "SyncCycleTe
 
 
 @pytest.fixture
-def cycle_factory(execution):
+def cycle_factory(celery_execution):
     """Install as an administrator and connect a distinct regular owner's bridge."""
-    admin, _sent = execution
+    admin, _sent = celery_execution
 
     def create(declaration=None, *, input=None, connect=True):
         workflow = load_workflow(
@@ -74,10 +74,10 @@ def dispatch(bridge):
 
 @pytest.mark.django_db(transaction=True)
 def test_scheduler_dispatches_once_and_request_replay_keeps_the_original_input(
-    cycle_factory, execution, monkeypatch,
+    cycle_factory, celery_execution, monkeypatch,
 ):
     _workflow, bridge = cycle_factory(input={"value": 7})
-    _admin, sent = execution
+    _admin, sent = celery_execution
     now = timezone.now()
     monkeypatch.setattr(scheduler, "models_with", lambda *, base: (SyncCycleTestBridge,))
     snapshots = []
@@ -218,10 +218,10 @@ def test_queued_sync_releases_its_row_transaction_before_the_sync_body(cycle_fac
 
 
 @pytest.mark.django_db(transaction=True)
-def test_ui_cancel_settles_once_and_repeated_delivery_cannot_overwrite_it(cycle_factory, execution):
+def test_ui_cancel_settles_once_and_repeated_delivery_cannot_overwrite_it(cycle_factory, celery_execution):
     _workflow, bridge = cycle_factory()
     run = dispatch(bridge)
-    _admin, sent = execution
+    _admin, sent = celery_execution
     run.cancel_on_commit(bridge.owner)
     cancellations = [envelope["kwargs"] for name, envelope in sent if name == "workflows.cancel"]
     assert len(cancellations) == 1

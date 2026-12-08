@@ -5,7 +5,9 @@ wait unseen. The bridge sits above [decisions](../decisions/README.md) and
 [message templates](../messaging_templates/README.md); decisions itself stays free
 of messaging. The [models module](models.py) owns the contracts below, and its
 docstrings carry the exact API. "Mailed" means recorded on messaging's system
-channel and queued; delivery follows the commit, on messaging's side.
+channel and queued; delivery follows the commit, on messaging's side. Its native
+requirements enable [Celery reminders](../decisions_celery/README.md) to find
+questions whose reminder is due.
 
 ## What is mailed, and when
 

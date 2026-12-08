@@ -24,7 +24,7 @@ from django.apps import apps
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
-from django.db import models, transaction
+from django.db import IntegrityError, models, transaction
 from django.db.models.signals import post_save
 from django.utils import timezone
 from django_compose.models import Composable
@@ -49,13 +49,14 @@ from angee.base.lineage import concrete_child, concrete_child_accessor, concrete
 from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.hierarchy import HierarchyMixin, HierarchyQuerySet
+from angee.base.models.identity import instances_from_public_ids, public_id_of
 from angee.base.models.locks import OptimisticLockMixin
 from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.refs import RecordRefMixin
 from angee.base.models.trash import TrashMixin, TrashQuerySet
 from angee.base.permissions import actor_user_id, require_save_allowed, scoped_relation_read
-from angee.base.querysets import row_lock_queryset
+from angee.base.querysets import row_lock_paths, row_lock_queryset
 from angee.base.signals import send_created_batch
 from angee.knowledge.markdown import MARKDOWN, wikilink_url
 from angee.knowledge.markdown import parse_wikilinks as parse_wikilinks
@@ -102,6 +103,48 @@ class MarkdownSection:
     heading_path: tuple[str, ...]
     line: int
     end_line: int
+
+
+@dataclass(frozen=True, slots=True)
+class ContributionPageRevision:
+    """Serializable page-owned acceptance token returned by the contribution owner."""
+
+    page: str
+    revision: int
+    title: str
+    source_vault: str
+
+    def as_state(self) -> dict[str, str | int]:
+        """Return the complete state the copy owner accepts later."""
+
+        return {
+            "page": self.page,
+            "revision": self.revision,
+            "title": self.title,
+            "source_vault": self.source_vault,
+        }
+
+    @classmethod
+    def from_state(cls, value: Mapping[str, Any]) -> Self:
+        """Validate retained workflow state at the owner boundary."""
+
+        try:
+            page = value["page"]
+            revision = value["revision"]
+            title = value["title"]
+            source_vault = value["source_vault"]
+        except KeyError as error:
+            raise ValidationError("The retained contribution is incomplete.") from error
+        if (
+            not isinstance(page, str)
+            or not page
+            or not isinstance(revision, int)
+            or not isinstance(title, str)
+            or not isinstance(source_vault, str)
+            or not source_vault
+        ):
+            raise ValidationError("The retained contribution is invalid.")
+        return cls(page=page, revision=revision, title=title, source_vault=source_vault)
 
 
 class VaultQuerySet[VaultT: Vault](TrashQuerySet[VaultT], AngeeHistoryQuerySet[VaultT]):
@@ -302,10 +345,14 @@ class Vault(OwnerMixin, TrashMixin, HistoryMixin, AngeeDataModel, concrete=True)
     flags, so restoring the vault never restores a separately removed page. Ownership can be
     transferred or cleared without changing attribution; deleting a user clears
     ownership and retains their vaults. Whoever may ``share`` the vault manages
-    its direct ``viewer`` shares; editor and role reach stay administrative.
+    direct viewer and contributor shares. Vault contributions are separate
+    two-ended edges; editor and role reach stay administrative.
     """
 
-    rebac_grantable = {"viewer": "share"}
+    rebac_grantable = {
+        "viewer": "share",
+        "contributor": "share",
+    }
 
     PEOPLE: ClassVar[str] = "knowledge.vault_people"
     """The resource handle of the people vault, provisioned by knowledge's install tier (``for_resource``).
@@ -357,6 +404,111 @@ class Vault(OwnerMixin, TrashMixin, HistoryMixin, AngeeDataModel, concrete=True)
         self.retrieval.validate_selection(self)
 
 
+class VaultContributionManager[ContributionT: VaultContribution](AngeeHistoryManager[ContributionT]):
+    """Own two-ended vault contribution edges under their native permissions."""
+
+    def offer_many(self, sources: Iterable[Vault], destination: Vault) -> tuple[ContributionT, ...]:
+        """Create every source-to-destination edge atomically in primary-key lock order."""
+
+        actor = current_actor()
+        if actor is None:
+            raise MissingActorError("Offering a vault contribution requires an actor.")
+        proposed = tuple({source.pk: source for source in sources}.values())
+        if destination.pk is None or any(source.pk is None for source in proposed):
+            raise ValidationError("A vault contribution requires saved vaults.")
+        if any(source.pk == destination.pk for source in proposed):
+            raise ValidationError("A vault cannot contribute to itself.")
+        vault_model = self.model._meta.apps.get_model("knowledge", "Vault")
+        wanted = {destination.pk, *(source.pk for source in proposed)}
+        with transaction.atomic():
+            locked = {
+                vault.pk: vault
+                for vault in (
+                    vault_model.objects.with_actor(actor)
+                    .untrashed()
+                    .select_for_update(no_key=True, of=row_lock_paths(vault_model))
+                    .filter(pk__in=wanted)
+                    .order_by("pk")
+                )
+            }
+            if set(locked) != wanted:
+                raise ValidationError("A source or destination vault is unavailable.")
+            locked_destination = locked[destination.pk]
+            try:
+                locked_destination.with_actor(actor).require_access("contribute")
+            except PermissionDenied as error:
+                raise ValidationError("Choose a destination folder you may contribute to.") from error
+            contributions = []
+            for source in proposed:
+                locked_source = locked[source.pk]
+                try:
+                    locked_source.with_actor(actor).require_access("share")
+                except PermissionDenied as error:
+                    raise ValidationError(
+                        f"Sharing {locked_source.name!r} is required before its pages can be contributed."
+                    ) from error
+                contribution, _created = self.get_or_create(
+                    source=locked_source,
+                    destination=locked_destination,
+                )
+                contributions.append(contribution)
+            return tuple(contributions)
+
+    def end(self, *, source: Vault, destination: Vault) -> int:
+        """End one edge through its own two-sided delete permission."""
+
+        deleted, _by_model = self.filter(source=source, destination=destination).delete()
+        return deleted
+
+
+class VaultContribution(HistoryMixin, AuditMixin, AngeeDataModel, concrete=True):
+    """Standing edge that lets a destination's active-person writers read a source vault."""
+
+    history_revert_permission = "delete"
+    sqid_prefix = "vcn_"
+    source = models.ForeignKey(
+        "knowledge.Vault",
+        on_delete=models.CASCADE,
+        related_name="outgoing_contributions",
+    )
+    destination = models.ForeignKey(
+        "knowledge.Vault",
+        on_delete=models.CASCADE,
+        related_name="incoming_contributions",
+    )
+
+    objects = VaultContributionManager()
+
+    class Meta:
+        """Django model options for two-ended vault contributions."""
+
+        abstract = True
+        ordering = ("source", "destination", "sqid")
+        rebac_resource_type = "knowledge/vault_contribution"
+        constraints = (
+            models.UniqueConstraint(
+                fields=("source", "destination"),
+                name="uq_knowledge_vault_contribution_ends",
+            ),
+            models.CheckConstraint(
+                condition=~models.Q(source=models.F("destination")),
+                name="ck_knowledge_vault_contribution_distinct",
+            ),
+        )
+
+    def clean(self) -> None:
+        """Refuse a self-edge before the database constraint does."""
+
+        super().clean()
+        if self.source_id == self.destination_id:
+            raise ValidationError("A vault cannot contribute to itself.")
+
+    def __str__(self) -> str:
+        """Return the two stored endpoints without dereferencing a gated vault."""
+
+        return f"{self.source_id} → {self.destination_id}"
+
+
 class PageQuerySet[PageT: Page](HierarchyQuerySet[PageT], TrashQuerySet[PageT], AngeeHistoryQuerySet[PageT]):
     """Actor-scoped page reads; ``untrashed()`` is every page's default surface."""
 
@@ -399,6 +551,73 @@ class PageManager[PageT: Page](_PageManagerBase[PageT]):
         parent would extend ``parent->read``/``parent->write`` across it.
         """
 
+        if "copied_from" in fields or "copied_from_id" in fields:
+            raise ValueError("Page copy provenance is set only by the contribution copy owner.")
+        return self._create_in(vault, created_at=created_at, **fields)
+
+    def create_markdown_pages(
+        self,
+        vault: Vault,
+        *,
+        parent: Page | None,
+        pages: Iterable[tuple[str, str]],
+    ) -> tuple[PageT, ...]:
+        """Validate and create one ordered Markdown batch, or create none."""
+
+        actor = current_actor()
+        if actor is None and not is_sudo():
+            raise MissingActorError("Creating knowledge pages requires an actor.")
+        prepared = tuple(pages)
+        vault_model = self.model._meta.apps.get_model("knowledge", "Vault")
+        vault_rows = vault_model.objects.with_actor(actor) if actor is not None else vault_model.system_queryset()
+        page_rows = self.with_actor(actor) if actor is not None else self.all()
+        with transaction.atomic():
+            locked_vault = (
+                vault_rows.untrashed()
+                .select_for_update(no_key=True, of=row_lock_paths(vault_model))
+                .filter(pk=vault.pk)
+                .first()
+            )
+            if locked_vault is None:
+                raise PermissionDenied("The destination vault is absent or inaccessible.")
+            locked_parent = None
+            if parent is not None:
+                locked_parent = (
+                    page_rows.untrashed()
+                    .select_for_update(no_key=True, of=row_lock_paths(self.model))
+                    .filter(pk=parent.pk)
+                    .first()
+                )
+                if locked_parent is None:
+                    raise PermissionDenied("The destination folder is absent or inaccessible.")
+                if locked_parent.kind != self.model.PageKind.FOLDER:
+                    raise ValidationError("Knowledge pages can only be filed in a folder.")
+                if locked_parent.vault_id != locked_vault.pk:
+                    raise ValidationError("The destination folder belongs to another vault.")
+            title_field = self.model._meta.get_field("title")
+            for title, _body in prepared:
+                title_field.clean(title, None)
+            self.require_titles_available(locked_vault, (title for title, _body in prepared))
+            return tuple(
+                self._create_in(
+                    locked_vault,
+                    parent=locked_parent,
+                    title=title,
+                    body=body,
+                )
+                for title, body in prepared
+            )
+
+    def _create_in(
+        self,
+        vault: Any,
+        *,
+        created_at: datetime | None = None,
+        copied_from: Page | None = None,
+        **fields: Any,
+    ) -> PageT:
+        """Persist one page after :meth:`create_in` or the contribution copy verb admits it."""
+
         parent = fields.get("parent")
         if parent is not None and parent.vault_id != vault.pk:
             raise ValueError("Page parent must belong to the same vault.")
@@ -426,13 +645,215 @@ class PageManager[PageT: Page](_PageManagerBase[PageT]):
                 raise ValueError(f"Unsupported page kind: {kind!r}")
             page_model = self.model._meta.apps.get_model("knowledge", "MarkdownPage")
             fields["kind"] = kind
+        if copied_from is not None:
+            fields["copied_from"] = copied_from
         # The create preflight above authorizes this instance. Carry that verdict
         # through native constraint validation as well as persistence.
         page = page_model(vault=vault, **fields).stamp_created_at(created_at).sudo(reason="knowledge.page.create")
         page.full_clean()
-        page.save()
+        try:
+            # A concurrent insert decides the title race. Its savepoint keeps the
+            # caller's contribution/file transaction usable for a readable refusal.
+            with transaction.atomic():
+                page.save()
+        except IntegrityError as error:
+            if self.model._base_manager.filter(
+                vault=vault,
+                title=page.title,
+                is_trashed=False,
+            ).exists():
+                raise self._title_conflict_error() from error
+            raise
         created = self.model._base_manager.get(pk=page.pk)
         return created.with_actor(actor) if actor is not None else created
+
+    def require_titles_available(self, vault: Any, titles: Iterable[str]) -> None:
+        """Refuse duplicate or live, actor-readable titles before a multi-page write.
+
+        The database constraint remains authoritative for races. This preflight
+        gives an actor who reads the vault one page-owned, reader-safe refusal
+        before an orchestrator starts creating a batch.
+        """
+
+        actor = current_actor()
+        if actor is None and not is_sudo():
+            raise MissingActorError("Checking knowledge page titles requires an actor.")
+        ordered = tuple(titles)
+        seen: set[str] = set()
+        repeated = None
+        for title in ordered:
+            if title in seen:
+                repeated = title
+                break
+            seen.add(title)
+        if repeated is not None:
+            raise ValidationError(f"More than one page being added is titled {repeated!r}.")
+        rows = self.with_actor(actor) if actor is not None else self.all()
+        taken = set(
+            rows.untrashed()
+            .filter(vault=vault, title__in=ordered)
+            .values_list("title", flat=True)
+        )
+        if taken:
+            conflict = next(title for title in ordered if title in taken)
+            raise self._title_conflict_error(title=conflict)
+
+    def _title_conflict_error(self, *, title: str | None = None) -> ValidationError:
+        """Return the page title constraint's reader-safe refusal, naming a known conflict."""
+
+        constraint = next(
+            constraint
+            for constraint in self.model._meta.apps.get_model("knowledge", "Page")._meta.constraints
+            if constraint.name == "uniq_knowledge_page_vault_title"
+        )
+        message = constraint.violation_error_message
+        if message is None:
+            raise RuntimeError("The knowledge page title constraint requires a refusal message.")
+        if title is not None:
+            message = f"A page titled {title!r} already exists in this vault."
+        return ValidationError(message)
+
+    def offer_contribution(
+        self,
+        destination: Page,
+        pages: Iterable[Page] = (),
+        *,
+        contributing_vaults: Iterable[Vault] = (),
+    ) -> tuple[ContributionPageRevision, ...]:
+        """Validate and establish a proposed cross-vault contribution as the current actor.
+
+        With pages, this owns every admission rule and returns their native
+        optimistic revisions for later acceptance. With no pages it checks only
+        the destination and source-vault conditions, so a workflow can
+        refuse an inadmissible destination or unshareable source before doing
+        expensive work. Every admitted source gains one idempotent, two-ended
+        vault contribution edge to the destination.
+        """
+
+        actor = current_actor()
+        if actor is None:
+            raise MissingActorError("Checking a knowledge contribution requires an actor.")
+        try:
+            destination.with_actor(actor).require_access("contribute")
+        except PermissionDenied as error:
+            raise ValidationError("Choose a destination folder you may contribute to.") from error
+        if destination.kind != self.model.PageKind.FOLDER:
+            raise ValidationError("Knowledge pages can only be contributed to a folder.")
+
+        vault_model = self.model._meta.apps.get_model("knowledge", "Vault")
+        destination_vault = vault_model.objects.with_actor(actor).filter(pk=destination.vault_id).first()
+        if destination_vault is None:
+            raise ValidationError("The contribution destination vault is unavailable.")
+
+        proposed = tuple(pages)
+        identities = [page.pk for page in proposed]
+        if None in identities or len(identities) != len(set(identities)):
+            raise ValidationError("Contribute each saved page only once.")
+
+        source_ids = {vault.pk for vault in contributing_vaults if vault.pk is not None}
+        checked: list[ContributionPageRevision] = []
+        for page in proposed:
+            try:
+                page.with_actor(actor).require_access("write")
+            except PermissionDenied as error:
+                raise ValidationError(
+                    f"Page {page.public_id!r} must be a writable Markdown page."
+                ) from error
+            markdown = page.require_markdown()
+            if markdown.vault_id == destination.vault_id:
+                raise ValidationError(
+                    f"Page {markdown.title!r} is already in the destination vault and needs no contribution."
+                )
+            source_ids.add(markdown.vault_id)
+            checked.append(ContributionPageRevision(
+                page=public_id_of(markdown),
+                revision=markdown.revision,
+                title=markdown.title,
+                source_vault=vault_model.public_id_from_pk(markdown.vault_id),
+            ))
+
+        sources = {
+            vault.pk: vault
+            for vault in vault_model.objects.with_actor(actor).untrashed().filter(pk__in=source_ids).order_by("pk")
+        }
+        if set(sources) != source_ids:
+            raise ValidationError("A contributing vault is unavailable.")
+        if checked:
+            self.require_titles_available(destination_vault, (item.title for item in checked))
+        edge_model = self.model._meta.apps.get_model("knowledge", "VaultContribution")
+        edge_model.objects.offer_many((sources[source_id] for source_id in sorted(source_ids)), destination_vault)
+        return tuple(checked)
+
+    def copy_contribution(
+        self,
+        destination: Page | str,
+        expected: Iterable[ContributionPageRevision | Mapping[str, Any]],
+    ) -> tuple[PageT, ...]:
+        """Copy unchanged contributed pages into a locked destination folder.
+
+        The current actor is the accepter. One transaction locks every involved
+        page in primary-key order, compares the page-owned revision, and creates
+        ordinary destination pages carrying their nullable ``copied_from`` origin.
+        """
+
+        actor = current_actor()
+        if actor is None:
+            raise MissingActorError("Copying a knowledge contribution requires an actor.")
+        expected_pages = tuple(
+            item if isinstance(item, ContributionPageRevision) else ContributionPageRevision.from_state(item)
+            for item in expected
+        )
+        destination_id = public_id_of(destination) if isinstance(destination, models.Model) else destination
+        wanted = (destination_id, *(item.page for item in expected_pages))
+        with transaction.atomic():
+            locked = instances_from_public_ids(
+                self.model,
+                wanted,
+                queryset=(
+                    self.with_actor(actor)
+                    .untrashed()
+                    .select_for_update(no_key=True, of=row_lock_paths(self.model))
+                    .order_by("pk")
+                ),
+            )
+            locked_destination = locked.get(destination_id)
+            if locked_destination is None:
+                raise PermissionDenied("The destination folder is absent or inaccessible to the answerer.")
+            if locked_destination.kind != self.model.PageKind.FOLDER:
+                raise ValidationError("The contribution destination is no longer a folder.")
+
+            sources = []
+            for item in expected_pages:
+                source = locked.get(item.page)
+                if source is None:
+                    raise PermissionDenied(
+                        f"Contributed page {item.title!r} is absent or inaccessible to the answerer."
+                    )
+                if source.revision != item.revision:
+                    raise ValidationError(
+                        f"Page {item.title!r} changed after the request; contribute it again."
+                    )
+                sources.append(source.require_markdown())
+
+            vault_model = self.model._meta.apps.get_model("knowledge", "Vault")
+            destination_vault = vault_model.objects.with_actor(actor).filter(
+                pk=locked_destination.vault_id
+            ).first()
+            if destination_vault is None:
+                raise PermissionDenied("The destination vault is absent or inaccessible to the answerer.")
+            self.require_titles_available(destination_vault, (source.title for source in sources))
+            return tuple(
+                self._create_in(
+                    destination_vault,
+                    parent=locked_destination,
+                    title=source.title,
+                    icon=source.icon,
+                    body=source.body,
+                    kind=source.kind,
+                    copied_from=source,
+                )
+                for source in sources
+            )
 
     def _copy_tree_in(
         self, vault: Vault, pages: Mapping[Any, Page], *, actor: SubjectRef,
@@ -517,6 +938,15 @@ class Page(
     # A page's subtree is its content: deleting a folder page deletes the pages
     # below it, where the hierarchy's default protects a parent with children.
     parent = models.ForeignKey("self", on_delete=models.CASCADE, null=True, blank=True, related_name="children")
+    copied_from = models.ForeignKey(
+        "self",
+        on_delete=models.SET_NULL,
+        null=True,
+        blank=True,
+        editable=False,
+        related_name="+",
+    )
+    """The source of a contribution copy, cleared whenever that source is deleted."""
     title = models.CharField(max_length=512, db_index=True)
     icon = models.CharField(max_length=64, blank=True, default="")
 
@@ -541,6 +971,19 @@ class Page(
         """Return the page title for Django displays."""
 
         return self.title
+
+    def require_markdown(self) -> MarkdownPage:
+        """Return this page's structural Markdown child or refuse another page kind.
+
+        The caller owns access to the canonical ``Page`` row; the Markdown child
+        delegates its permissions to that parent and adds only the content shape.
+        """
+
+        markdown_model = self._meta.apps.get_model("knowledge", "MarkdownPage")
+        markdown = concrete_child(self, markdown_model)
+        if markdown is None:
+            raise UnsupportedPageKindError("This page is not a Markdown page.")
+        return markdown
 
     @property
     def wikilink_url(self) -> str:
@@ -597,7 +1040,6 @@ class Page(
                 raise ValidationError({"title": "Another page in this vault already uses a restored title."})
             super().restore()
             together.restore()
-
 
 
 class MarkdownImportSource(Composable, models.Model, concrete=True):
@@ -742,11 +1184,7 @@ class RecordBindingManager[BindingT: RecordBinding](_RecordBindingManagerBase[Bi
         with transaction.atomic():
             found = self._oldest_bound_page(party, vault=vault, role=role, page__markdown__isnull=False)
             if found is None:
-                if page_model._base_manager.filter(vault=vault, title=title, is_trashed=False).exists():
-                    raise ValidationError(
-                        {"title": f"Another page of this vault already uses the title {title!r}: give the source's "
-                         "new note a title of its own."}
-                    )
+                page_model.objects.require_titles_available(vault, (title,))
                 folder = self.party_folder(party, vault=vault, title=folder_title)
                 note = page_model.objects.create_in(vault, parent=folder, title=title, body=body, created_at=created_at)
                 self.upsert(target=party, page=note, role=role)
@@ -1031,7 +1469,7 @@ class StaleBodyError(ValueError):
 
 
 class UnsupportedPageKindError(ValueError):
-    """Raised when a body write targets a page without a markdown child."""
+    """Raised when an operation requires a page's absent Markdown child."""
 
 
 class StructuredEditError(ValueError):

@@ -253,7 +253,10 @@ def test_a_sourced_notes_role_is_a_slug_of_its_own_and_its_new_title_must_be_fre
                     body="Text", written=None,
                 )
         Page.objects.create_in(vault, title="Ada Example: remember")
-    with pytest.raises(ValidationError, match="already uses the title"):
+    with pytest.raises(
+        ValidationError,
+        match="A page titled 'Ada Example: remember' already exists in this vault",
+    ):
         _write(person, vault, "Prefers tea.", None)
     assert _notes(person) == []
     assert _write(person, vault, "Prefers tea.", None, title="Ada Example: remember (2)") == "written"

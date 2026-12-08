@@ -61,6 +61,10 @@ def test_the_source_declaration_finalizes_one_table_carrying_every_donor_aspect(
     assert not Claimed.check()
 
 
+def test_fact_authority_values_are_stable() -> None:
+    assert tuple(FactAuthority) == ("source", "correction", "unverified")
+
+
 @pytest.mark.parametrize(
     ("source_kind", "authority"),
     [

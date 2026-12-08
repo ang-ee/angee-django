@@ -16,6 +16,7 @@ import {
   useResourceRecordHrefLookup,
   useRouteHref,
   useRuntimeAuth,
+  useRuntimeRemoteImages,
   useRuntimeViewAs,
   useRuntimeUserPreferences,
   useNamespaceT,
@@ -260,6 +261,24 @@ describe("useRouteHref", () => {
 });
 
 describe("AppRuntimeProvider", () => {
+  test("projects the remote-image value without notifying its consumer about unrelated runtime changes", () => {
+    let renders = 0;
+    function RemoteImagePolicy() {
+      renders += 1;
+      return <output>{String(useRuntimeRemoteImages())}</output>;
+    }
+    const child = <RemoteImagePolicy />;
+    const rendered = render(<AppRuntimeProvider runtime={{ brand: null }}>{child}</AppRuntimeProvider>);
+    expect(renders).toBe(1);
+
+    rendered.rerender(<AppRuntimeProvider runtime={{ brand: { name: "Changed", mark: "changed" } }}>{child}</AppRuntimeProvider>);
+    expect(renders).toBe(1);
+
+    rendered.rerender(<AppRuntimeProvider runtime={{ remoteImages: false }}>{child}</AppRuntimeProvider>);
+    expect(renders).toBe(2);
+    expect(screen.getByText("false")).toBeTruthy();
+  });
+
   test("nested providers overlay dynamic session state without dropping registries", () => {
     function wrapper({ children }: { children: ReactNode }) {
       return (

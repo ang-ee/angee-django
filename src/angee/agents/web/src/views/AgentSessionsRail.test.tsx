@@ -1,14 +1,14 @@
 // @vitest-environment happy-dom
 
-import { fireEvent, render, screen } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 import { describe, expect, test, vi } from "vitest";
 
 import type { AcpSessionNavigation } from "../acp-session";
 import { AgentSessionsRail } from "./AgentSessionsRail";
 
-const now = new Date();
-const yesterday = new Date(now.getTime() - 86_400_000);
-const older = new Date(now.getTime() - 10 * 86_400_000);
+const now = new Date(2026, 6, 15, 12);
+const yesterday = new Date(2026, 6, 14, 12);
+const older = new Date(2026, 6, 5, 12);
 
 function navigation(overrides: Partial<AcpSessionNavigation> = {}): AcpSessionNavigation {
   return {
@@ -26,16 +26,22 @@ function navigation(overrides: Partial<AcpSessionNavigation> = {}): AcpSessionNa
 
 describe("AgentSessionsRail", () => {
   test("groups unsorted rows Today / Yesterday / Older by date, keeps the date accessible and marks the active row", () => {
-    render(<AgentSessionsRail sessions={navigation()} />);
-    const rows = screen.getAllByRole("button").filter((button) => button.textContent !== "New session");
-    expect(rows.map((row) => row.textContent?.split(",")[0])).toEqual(["Today's question", "Yesterday's question", "Untitled session"]);
-    expect(screen.getAllByRole("listitem")).toHaveLength(3);
-    expect(screen.getByText("Today")).toBeTruthy();
-    expect(screen.getByText("Older")).toBeTruthy();
-    const active = screen.getByRole("button", { name: /^Today's question/ });
-    expect(active.getAttribute("aria-current")).toBe("page");
-    expect(active.textContent).toMatch(/\d/);
-    expect(screen.getByRole("button", { name: "New session" })).toBeTruthy();
+    vi.useFakeTimers();
+    vi.setSystemTime(now);
+    try {
+      render(<AgentSessionsRail sessions={navigation()} />);
+      const rows = within(screen.getByRole("list")).getAllByRole("button");
+      expect(rows.map((row) => row.textContent?.split(",")[0])).toEqual(["Today's question", "Yesterday's question", "Untitled session"]);
+      expect(screen.getAllByRole("listitem")).toHaveLength(3);
+      expect(screen.getByText("Today")).toBeTruthy();
+      expect(screen.getByText("Older")).toBeTruthy();
+      const active = screen.getByRole("button", { name: /^Today's question/ });
+      expect(active.getAttribute("aria-current")).toBe("page");
+      expect(active.textContent).toMatch(/\d/);
+      expect(screen.getByRole("button", { name: "New session" })).toBeTruthy();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   test("keeps the list while the selected session reconnects", () => {

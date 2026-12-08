@@ -17,7 +17,7 @@ from angee.knowledge.testing import vault_for
 from angee.workflows import schema as workflow_schema
 from angee.workflows.runner import runner
 from angee.workflows.steps import Step
-from angee.workflows.testing.drivers import decide, deliver_decision_wakes, load_workflow, run_until, start_run
+from angee.workflows.testing.drivers import decide, load_workflow, replay_decision_wakes, run_until, start_run
 from angee.workflows.testing.review import review as review
 from angee.workflows.testing.review import start_review
 from angee.workflows.testing.steps import Echo, Route
@@ -295,7 +295,7 @@ def test_reader_input_sets_aside_only_consumers_an_unregistered_step_owns(execut
 
     class BrokenConsumer(ReaderConsumer):
         @classmethod
-        def input_schema(cls):
+        def input_schema(cls, *, config=None):
             raise ImproperlyConfigured("broken consumer contract")
 
     register_step(BrokenConsumer)
@@ -600,7 +600,7 @@ def test_drill_in_decision_steps_read_their_decisions_once(schema, review):
             run_until(run)
             asked = StepRun.system_queryset().get(run=run, node_key=f"node_{index}").decision
             decide(asked, actor=people[0], chosen=["approve"])
-            assert deliver_decision_wakes(sent, asked.pk) == [1]
+            assert replay_decision_wakes(sent, asked.pk) == [1]
         run_until(run)
         with CaptureQueriesContext(connection) as queries:
             steps = result_data(execute_schema(schema, query, {"id": run.sqid}, user=actor))[

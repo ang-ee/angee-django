@@ -25,7 +25,8 @@ export function PageReferencePreview(): ReactElement {
   const title = stringValue(page?.title) ?? (reference.label || reference.id);
   const body = stringValue(fieldRecord(page, "markdown")?.body);
   const paragraph = firstMarkdownParagraph(body);
-  const Preview = useResolvedWidget("markdown.preview")?.read;
+  const widget = useResolvedWidget("markdown.preview");
+  const Preview = widget?.cell ?? widget?.read;
   return <article className="grid min-w-0 max-w-xl gap-0.5">
     <h3 className="font-medium"><RecordReference {...reference} label={title} /></h3>
     {paragraph ? Preview

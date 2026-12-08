@@ -480,36 +480,72 @@ def test_retried_tool_call_of_a_real_turn_is_saved_failed(db: Any, protected: bo
     """A tool raising ``ModelRetry`` is saved failed and its successful retry completed."""
 
     del db
-    searches: list[str] = []
+    attempts: list[str] = []
 
-    async def web_search(query: str = "a") -> str:
-        searches.append(query)
-        if len(searches) == 1:
-            raise ModelRetry("Search backend offline.")
-        return "Two results."
+    async def retry_probe(value: str = "a") -> str:
+        attempts.append(value)
+        if len(attempts) == 1:
+            raise ModelRetry("Probe temporarily unavailable.")
+        return "Retry succeeded."
 
-    async def fetch_url(url: str = "a") -> str:
-        return "Page text."
+    async def companion_probe(value: str = "a") -> str:
+        return "Companion succeeded."
 
     saved: list[dict[str, Any]] = []
     outcome = async_to_sync(PydanticAISessionRunner()._run_async)(
-        prompt="Search, then fetch.",
+        prompt="Run both probes.",
         history=[],
         deferred=None,
         instructions="",
-        inference_model=TestModel(call_tools=["web_search", "fetch_url"], custom_output_text="done"),
-        toolsets=[FunctionToolset([web_search, fetch_url])],
+        inference_model=TestModel(call_tools=["retry_probe", "companion_probe"], custom_output_text="done"),
+        toolsets=[FunctionToolset([retry_probe, companion_probe])],
         limits=_usage_limits(),
         emit=saved.append,
         deadline=monotonic() + 30,
         bounded=protected,
     )
 
-    assert (outcome.kind, len(searches)) == ("completed", 2)
+    assert (outcome.kind, len(attempts)) == ("completed", 2)
     assert [(call.title, call.status) for call in AgentTurn(updates=saved).tool_calls()] == [
-        ("web_search", "failed"),
-        ("fetch_url", "completed"),
-        ("web_search", "completed"),
+        ("retry_probe", "failed"),
+        ("companion_probe", "completed"),
+        ("retry_probe", "completed"),
+    ]
+
+
+@pytest.mark.parametrize("protected", [False, True])
+def test_exhausted_tool_retry_settles_the_final_call_failed(db: Any, protected: bool) -> None:
+    """The retry-limit exception cannot leave its last persisted call in progress."""
+
+    del db
+    attempts = 0
+
+    async def retry_probe() -> str:
+        nonlocal attempts
+        attempts += 1
+        raise ModelRetry("Public probe refusal.")
+
+    saved: list[dict[str, Any]] = []
+    outcome = async_to_sync(PydanticAISessionRunner()._run_async)(
+        prompt="Run the probe.",
+        history=[],
+        deferred=None,
+        instructions="",
+        inference_model=TestModel(call_tools=["retry_probe"], custom_output_text="unreachable"),
+        toolsets=[FunctionToolset([retry_probe])],
+        limits=_usage_limits(),
+        emit=saved.append,
+        deadline=monotonic() + 30,
+        bounded=protected,
+    )
+
+    assert (outcome.kind, attempts) == ("failed", 2)
+    assert [
+        (call.title, call.status, call.raw_output)
+        for call in AgentTurn(updates=saved).tool_calls()
+    ] == [
+        ("retry_probe", "failed", "Public probe refusal."),
+        ("retry_probe", "failed", "Public probe refusal."),
     ]
 
 

@@ -14,12 +14,12 @@ from angee.jobs.testing import capture_task_sends
 from angee.workflows.runner import runner
 from angee.workflows.states import RunStatus, StepRunStatus, WaitingKind
 from angee.workflows.testing.drivers import (
-    deliver_decision_wakes,
     load_workflow,
     register_steps,
     run_until,
     start_run,
 )
+from angee.workflows_celery.testing import deliver_decision_wakes
 from example.notes.steps import NotePublicationOutput, PublishNote, ReviewNotePublication, ValidateNotePublication
 
 Note = apps.get_model("notes", "Note")

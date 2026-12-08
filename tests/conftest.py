@@ -39,6 +39,7 @@ from angee.knowledge.models import MarkdownPage as AbstractMarkdownPage
 from angee.knowledge.models import Page as AbstractPage
 from angee.knowledge.models import RecordBinding as AbstractRecordBinding
 from angee.knowledge.models import Vault as AbstractVault
+from angee.knowledge.models import VaultContribution as AbstractVaultContribution
 from angee.knowledge.testing import vault_for as vault_for
 from angee.knowledge_integrate_notion.models import NotionConnection as AbstractNotionConnection
 from angee.messaging.testing import models as messaging_models  # noqa: F401 -- register messaging test models
@@ -174,6 +175,18 @@ class Vault(RecordChangedOptIn, VaultSpace, VaultProjects, AbstractVault):
         app_label = "knowledge"
         db_table = "test_knowledge_vault"
         rebac_resource_type = "knowledge/vault"
+
+
+class VaultContribution(AbstractVaultContribution):
+    """Concrete two-ended knowledge vault edge used by source-addon tests."""
+
+    class Meta(AbstractVaultContribution.Meta):
+        """Django model options for the canonical test contribution edge."""
+
+        abstract = False
+        app_label = "knowledge"
+        db_table = "test_knowledge_vault_contribution"
+        rebac_resource_type = "knowledge/vault_contribution"
 
 
 class Page(RecordChangedOptIn, AbstractPage):

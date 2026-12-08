@@ -621,6 +621,7 @@ class Decision(OptimisticLockMixin, AppendOnlyModel, AngeeDataModel, concrete=Tr
 
     def _participants(self, answering: Any) -> tuple[Any, ...]:
         """Read the answerer, active requester and currently eligible addressed participants."""
+        assignees: Iterable[Any]
         if self.assigned_only:
             people = type(self).system_queryset().filter(pk=self.pk).deciders()[self.pk]
             assignees = (person.pk for person in people)

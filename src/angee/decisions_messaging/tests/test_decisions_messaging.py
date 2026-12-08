@@ -35,10 +35,10 @@ from rebac import (
     to_subject_ref,
     write_relationships,
 )
+from rebac.backends import backend
 from rebac.relationships import delete_relationships
 from rebac.types import RelationshipFilter
 
-from angee.decisions import managers as decision_managers
 from angee.decisions.contracts import (
     DecisionContext,
     DecisionFact,
@@ -269,13 +269,17 @@ def test_addressed_mail_and_digest_use_named_people_even_for_administrator_kinds
     addressed = ask(world, world.reviewer, assigned_only=True)
     empty = ask(world, assigned_only=True)
     legacy = ask(world, world.reviewer, world.reader)
-    holders = decision_managers._holders
+    store = backend()
+    lookup_subjects = store.lookup_subjects
+    decision_resources = {to_object_ref(question) for question in (addressed, empty, legacy)}
+    enumerated = set()
 
-    def legacy_holders(question: Any, action: str) -> set[Any]:
-        assert question.pk == legacy.pk
-        return holders(question, action)
+    def track_enumeration(*, resource: Any, **kwargs: Any) -> Any:
+        if resource in decision_resources:
+            enumerated.add(resource)
+        return lookup_subjects(resource=resource, **kwargs)
 
-    monkeypatch.setattr(decision_managers, "_holders", legacy_holders)
+    monkeypatch.setattr(store, "lookup_subjects", track_enumeration)
     assert mail_decision(addressed.pk, "asked") == 1
     assert mail_decision(addressed.pk, "reminder") == 1
     assert mail_decision(empty.pk, "asked") == 0
@@ -292,6 +296,7 @@ def test_addressed_mail_and_digest_use_named_people_even_for_administrator_kinds
     assert link(legacy) in admin_digest and link(addressed) not in admin_digest
     assert admin_digest.count(link(legacy)) == 1
     assert link(empty) not in addressed_digest and link(empty) not in admin_digest
+    assert enumerated == {to_object_ref(legacy)}
 
 
 def test_addressed_notice_rechecks_audience_after_the_recipient_list_is_read(
@@ -1758,6 +1763,11 @@ def test_a_digest_reads_its_questions_labels_contexts_and_askers_in_one_batch_ea
             assert DigestNotice.objects.mail_digests(now=timezone.now() + timedelta(days=2 * day)) == 2
         costs.append(len(captured))
     assert costs[1] == costs[2] == costs[3], costs
+
+
+def test_decision_mail_enables_scheduled_reminders(settings: Any) -> None:
+    assert apps.is_installed("angee.decisions_celery")
+    assert settings.CELERY_BEAT_SCHEDULE["decisions.remind_due"]["task"] == "decisions.remind_due"
 
 
 def test_the_beat_runs_the_digest_task_and_its_timestamp_names_the_day(world: Any, settings: Any) -> None:

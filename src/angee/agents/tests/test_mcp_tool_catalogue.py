@@ -1,6 +1,7 @@
 """The native tool catalogue picker filters through the existing console resource."""
 
 import pytest
+from asgiref.sync import async_to_sync
 from django.apps import apps
 from fastmcp import FastMCP
 from fastmcp.tools import Tool
@@ -32,20 +33,26 @@ def test_native_read_eligible_filter_keeps_only_selectable_catalogue_rows(
     with system_context(reason="test.mcp.catalogue"):
         builtin = MCPServer.objects.builtin(create=True)
         external = MCPServer.objects.create(name="external catalogue")
-        for name, read_only, enabled, approval in (
-            ("read_probe", True, True, False),
-            ("write_probe", False, True, False),
-            ("disabled_probe", True, False, False),
-            ("approval_probe", True, True, True),
+        for name, read_only, open_world, enabled, approval in (
+            ("read_probe", True, False, True, False),
+            ("open_world_probe", True, True, True, False),
+            ("write_probe", False, False, True, False),
+            ("disabled_probe", True, False, False, False),
+            ("approval_probe", True, False, True, True),
         ):
             registry.add_tool(Tool.from_function(
-                probe, name=name, annotations=ToolAnnotations(readOnlyHint=read_only), meta=ACTOR_EXECUTION_META,
+                probe,
+                name=name,
+                annotations=ToolAnnotations(readOnlyHint=read_only, openWorldHint=open_world),
+                meta=ACTOR_EXECUTION_META,
             ))
             MCPTool.objects.create(server=builtin, name=name, enabled=enabled, requires_approval=approval)
         MCPTool.objects.create(server=builtin, name="unregistered_probe")
         MCPTool.objects.create(server=external, name="read_probe")
 
     monkeypatch.setattr(agent_models, "mcp_server", lambda: registry)
+    assert async_to_sync(MCPTool.objects.registered_native_tool)("open_world_probe", restricted=True) is None
+    assert async_to_sync(MCPTool.objects.registered_native_tool)("open_world_probe", restricted=False) is not None
     schema = console_schema()
     assert result_data(execute_schema(schema, NATIVE_READ_TOOLS, user=admin)) == {"mcp_tools": [{"name": "read_probe"}]}
     assert result_data(execute_schema(schema, NATIVE_READ_TOOLS, user=reader)) == {"mcp_tools": []}

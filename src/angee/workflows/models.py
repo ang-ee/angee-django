@@ -718,7 +718,7 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
     def cancel_on_commit(self, actor: Any) -> None:
         """Deliver an authorized cancellation after this transaction releases its locks.
 
-        Rollback discards the request. The task cancels as the same actor,
+        Rollback discards the request. The executor cancels as the same actor,
         rechecking access and terminal state under the run manager's cancel.
         Robust delivery failures are logged without interrupting other callbacks.
         """
