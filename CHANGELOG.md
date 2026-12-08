@@ -10,6 +10,12 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- `angee.workflows`: **Run graph edges carry an item count.**
+  `WorkflowRunGraphEdge.item_count` gives, for a taken edge into a map, the
+  items that map admitted; for any other taken edge, the length of the
+  source's `items` output list. Both are read as row annotations, never the
+  payload; the count is null when the edge was not taken or no list is known.
+
 - `angee.workflows`: **A run's name is its workflow's name.** It no longer
   carries a start time: the server has no reader time zone, so the time in the
   name disagreed with the page's own start time. Read `created_at` for the time.
