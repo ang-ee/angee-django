@@ -111,7 +111,8 @@ def test_read_page_projects_outline_and_backlinks() -> None:
         "backlinks { page title display_text } "
         "} }"
     )
-    markdown = tool.output_schema["properties"]["markdown"]
+    markdown, nullable = tool.output_schema["properties"]["markdown"]["anyOf"]
+    assert nullable == {"type": "null"}
     assert set(markdown["properties"]) == {"body", "body_hash", "word_count", "outline"}
     assert markdown["properties"]["outline"]["items"]["properties"] == {
         "level": {"type": "integer"},
@@ -240,7 +241,9 @@ def test_body_write_tools_project_the_payload(
     assert set(tool.parameters["properties"]) == args
     assert tool.parameters["required"] == required
     assert set(tool.output_schema["properties"]) == {"ok", "error", "error_code", "markdown"}
-    assert tool.output_schema["properties"]["markdown"]["properties"] == {"body_hash": {"type": "string"}}
+    assert tool.output_schema["properties"]["markdown"]["anyOf"] == [
+        {"type": "object", "properties": {"body_hash": {"type": "string"}}}, {"type": "null"},
+    ]
 
 
 @pytest.mark.usefixtures("knowledge_discovery")
