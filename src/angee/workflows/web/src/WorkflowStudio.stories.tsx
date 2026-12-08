@@ -9,6 +9,8 @@ import { runSubjectFixture, workflowResourceFixture } from "./testing";
 
 export default { title: "Workflows/Studio", parameters: { angeeOwnRuntime: true, layout: "fullscreen" }, excludeStories: ["StudioStory"] };
 export const Draft = { render: (_args: unknown, { globals }: { globals: Record<string, unknown> }) => <StudioStory appearance={storyAppearance(globals)} /> };
+/** Select a step: the inspector's Next section routes each outcome; Second reads its input from Entry. */
+export const Linked = { render: (_args: unknown, { globals }: { globals: Record<string, unknown> }) => <StudioStory appearance={storyAppearance(globals)} linked /> };
 export const Conflict = { render: (_args: unknown, { globals }: { globals: Record<string, unknown> }) => <StudioStory appearance={storyAppearance(globals)} conflict /> };
 /** Change the draft (Auto-layout) and press Save draft: the save is refused for the entry step's threshold, the banner says so and takes focus. */
 export const SaveRefused = { render: (_args: unknown, { globals }: { globals: Record<string, unknown> }) => <StudioStory appearance={storyAppearance(globals)} saveInvalid /> };
@@ -21,8 +23,10 @@ const configuration = { type: "object", properties: {
   threshold: { type: "integer", label: "Threshold", defaultValue: 1 },
 }, required: ["target"] };
 const choices = [
-  { key: "echo", label: "Echo", icon: "", category: "", summary: "Return the input unchanged.", defaults: { config: { threshold: 1 } }, config_schema: configuration, internal: false, outcomes: { done: "Done", error: "Error" } },
-  { key: "internal", label: "Internal", icon: "", category: "", summary: "", defaults: {}, config_schema: null, internal: true, outcomes: { done: "Done", error: "Error" } },
+  { key: "echo", label: "Echo", icon: "", category: "", summary: "Return the input unchanged.", defaults: { config: { threshold: 1 } }, config_schema: configuration, internal: false, outcomes: { done: "Done", error: "Error" },
+    output_schema: { type: "object", properties: { data: { type: "string" } }, required: ["data"] }, schema_depends_on_config: false },
+  { key: "internal", label: "Internal", icon: "", category: "", summary: "", defaults: {}, config_schema: null, internal: true, outcomes: { done: "Done", error: "Error" },
+    output_schema: null, schema_depends_on_config: true },
 ];
 
 export function StudioStory({ appearance, conflict = false, invalid = false, unrenderedIssues = false, failLatest = false, readOnly = false, outcomesGate, retained = false, linked = false,
@@ -35,7 +39,7 @@ export function StudioStory({ appearance, conflict = false, invalid = false, unr
     let revision = 1;
     let draft: unknown = { nodes: { entry: { step: "echo", label: "Entry", config: { target: "nte_7", threshold: 1 },
       ...(linked ? { next: { done: "second" } } : {}) },
-      ...(linked ? { second: { step: "echo", label: "Second", config: {} } } : {}) }, results: [{ from: "entry" }],
+      ...(linked ? { second: { step: "echo", label: "Second", config: {}, input: { focus: { from: "entry", path: ["data"] } } } } : {}) }, results: [{ from: "entry" }],
       ...(extended ? { points: { after_entry: { after: "entry" } } } : {}) };
     let layout: unknown = emptyLayout ? {} : { entry: [80, 60] };
     let number = 1;

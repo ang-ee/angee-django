@@ -3,8 +3,9 @@ import * as v from "valibot";
 import { publicGraphQLErrorsFromUnknown, useAuthoredMutation, useAuthoredQuery, stableSerialize } from "@angee/refine";
 import type { DocumentType } from "@angee/gql/console";
 import {
-  ActionFormProvider, Alert, Button, Chip, Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, DescriptorFieldList, Dialog, ErrorBanner, GraphEditor,
-  JsonValueSchema, LoadingPanel, MetaGrid, MetaSection, PaneToolbar, PrimaryPanePublisher, RailPanel, RecordIssues, SectionEyebrow, applyFormErrors, titleCase, createKeyedEntry,
+  ActionFormProvider, ActionMenu, ActionTrigger, Alert, Button, Chip, Code, Collapsible, Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, DescriptorFieldList, Dialog, ErrorBanner, FieldValue, GraphEditor,
+  JsonValueSchema, LoadingPanel, MetaGrid, MetaSection, PaneToolbar, PrimaryPanePublisher, RailPanel, RecordIssues, SectionEyebrow, Select, applyFormErrors, titleCase, createKeyedEntry,
+  placeGraphNodeBeside,
   deserializeFormSpec, errorMessage, formSubmitError, savedFormSubmitResult, useActionForm, useAppRuntime, useConfirm, useWatch, useFormState, useChatter, useChatterContent, useFormHistory,
   pathnameChanges, useRuntimeViewAs, useUnsavedChangesNavigationGuard,
   type FormSpecFieldDescriptor, type GraphEditorLayout, type GraphEditorLink, type GraphEditorSelection, type GraphViewPosition,
@@ -14,7 +15,7 @@ import {
 import { PublishWorkflowDocument, SaveWorkflowDraftDocument, WorkflowStepOutcomesDocument, WorkflowStudioDocument } from "./documents.console";
 import { useWorkflowsT } from "./i18n";
 import { EMPTY_ISSUES, OutcomesProjection, captureStudioIssues, diagnosticErrors, dropStudioIssue, projectStudioIssues, studioSnapshot, studioValues,
-  studioInputSources, studioPointNames, studioPredecessors, studioProblems, studioPublication,
+  studioCanLink, studioInputSources, studioPointNames, studioPredecessors, studioProblems, studioPublication, studioTargets,
   type IssueOrigin, type StudioProblem, type StudioContribution, type StudioIssues, type StudioPublication, type StudioValues, type StudioNode } from "./studio-state";
 
 const MODEL = "workflows.Workflow";
@@ -24,7 +25,12 @@ type Choice = StudioRead["workflow_step_choices"][number];
 type Acknowledgement = DocumentType<typeof SaveWorkflowDraftDocument>["save_workflow_draft"];
 type Form = UseActionFormResult<StudioValues>["form"];
 type Offered = ReadonlyMap<string, Record<string, string>>;
-type AddIntent = { from?: string; port?: string; link?: GraphEditorLink; position?: GraphViewPosition };
+/** Where a new step goes: after a node's port, replacing one target or inserted on a route. */
+type AddIntent = { from?: string; port?: string; replace?: string; link?: GraphEditorLink; position?: GraphViewPosition };
+/** Route one port: drop `previous`, add `to`. */
+type Route = (from: string, port: string, previous?: string, to?: string) => void;
+/** GraphEditor's default node box, used to place a step added from the inspector beside its source. */
+const NODE_SIZE = { width: 188, height: 100 };
 const EMPTY_SELECTION: GraphEditorSelection = { nodes: [], link: null };
 const ConfigDefaults = v.object({ config: v.optional(v.record(v.string(), v.unknown()), {}) });
 const emptyConfigSchema = { type: "object", properties: {} };
@@ -211,9 +217,8 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
       if (origin?.from && origin.port) {
         const parent = values.entries.find((node) => node.clientId === origin.from);
         if (parent) {
-          const targets = parent.value.next[origin.port] ?? [];
-          const list = typeof targets === "string" ? [targets] : targets;
-          parent.value.next[origin.port] = [...list.filter((id) => id !== origin.link?.to), entry.clientId];
+          const list = studioTargets(parent.value.next[origin.port]);
+          parent.value.next[origin.port] = [...list.filter((id) => id !== (origin.link?.to ?? origin.replace)), entry.clientId];
         }
         if (origin.link) {
           const port = Object.keys(v.parse(OutcomesProjection, choice.outcomes)).find((name) => name !== "error");
@@ -224,6 +229,21 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
     });
     setIntent(null);
   }, [intent, update, select]);
+  const route: Route = React.useCallback((from, port, previous, to) => update((values) => {
+    const source = values.entries.find((entry) => entry.clientId === from);
+    if (!source) return;
+    const next = studioTargets(source.value.next[port]).filter((id) => id !== previous && id !== to);
+    if (to) next.push(to);
+    if (next.length) source.value.next[port] = next;
+    else delete source.value.next[port];
+  }), [update]);
+  const beside = React.useCallback((from: string): GraphViewPosition | undefined => {
+    const layout = displayLayout.current ?? {};
+    const anchor = layout[from];
+    if (!anchor) return undefined;
+    const occupied = Object.values(layout).map((position) => ({ ...position, ...NODE_SIZE }));
+    return placeGraphNodeBeside({ ...anchor, ...NODE_SIZE }, NODE_SIZE, occupied, "right", { rankdir: "LR" });
+  }, []);
   const palette = React.useMemo(() => <RailPanel title={t("studio.palette")}>
     <StepPalette choices={initial.workflow_step_choices} disabled={disabled} add={add} />
   </RailPanel>, [initial.workflow_step_choices, disabled, add, t]);
@@ -232,9 +252,9 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
     .flatMap((node) => node.issues.map((issue) => ({ node: node.node, message: issue.message })))), [issues, outcomes.data]);
   const inspector = React.useMemo(() => ({ tabs: [{ id: INSPECTOR_TAB, label: t("studio.inspector"), icon: "settings",
     children: <StudioInspector index={index} form={form} configForm={configForm} choices={initial.workflow_step_choices}
-      offered={offered}
+      offered={offered} route={route} addStep={(next) => setIntent({ ...next, position: next.from ? beside(next.from) : undefined })}
       contribution={contribution} disabled={disabled} start={history.start} commit={commit} />,
-  }] }), [form, index, contribution, configForm, initial.workflow_step_choices, offered, disabled, history.start, commit, t]);
+  }] }), [form, index, contribution, configForm, initial.workflow_step_choices, offered, route, beside, disabled, history.start, commit, t]);
   useChatterContent(active ? inspector : null);
 
   async function discard(): Promise<void> {
@@ -301,7 +321,7 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
       <StudioGraph form={form} choices={initial.workflow_step_choices} ready={Boolean(outcomes.data)} outcomesError={outcomes.error} offered={offered}
         problemIds={problems.flatMap((problem) => problem.node === undefined ? [] : [problem.node])}
         topology={topology} publication={published} selection={selection}
-        select={select} disabled={disabled} update={update} add={setIntent} layoutResolved={layoutResolved} />
+        select={select} disabled={disabled} update={update} route={route} add={setIntent} layoutResolved={layoutResolved} />
     </div>
     <Dialog.Root open={intent !== null} onOpenChange={(open) => { if (!open) setIntent(null); }}>
       <Dialog.Portal><Dialog.Backdrop /><Dialog.Content>
@@ -345,11 +365,12 @@ function StepPalette({ choices, disabled, add }: {
 }
 
 type ConfigForm = (step: string) => { fields: readonly FormSpecFieldDescriptor[]; error?: string };
-function StudioInspector({ index, contribution, form, configForm, choices, offered, disabled, start, commit }: {
+type InspectorActions = { route: Route; addStep: (intent: AddIntent) => void };
+function StudioInspector({ index, contribution, form, configForm, choices, offered, route, addStep, disabled, start, commit }: {
   index: number; contribution?: StudioContribution; form: Form; configForm: ConfigForm; disabled: boolean;
   choices: readonly Choice[]; offered: Offered;
   start: (group: string) => void; commit: (group: string) => void;
-}): React.ReactElement {
+} & InspectorActions): React.ReactElement {
   const state = useFormState({ control: form.control });
   const t = useWorkflowsT();
   return <ActionFormProvider {...form} formState={state}>
@@ -360,30 +381,37 @@ function StudioInspector({ index, contribution, form, configForm, choices, offer
         [t("studio.addon"), contribution.sourceAddon],
         [t("studio.point"), contribution.point],
       ]} /></div> : index < 0 ? null : <NodeInspector index={index} form={form} configForm={configForm} choices={choices} offered={offered}
-        disabled={disabled} start={start} commit={commit} />}
+        route={route} addStep={addStep} disabled={disabled} start={start} commit={commit} />}
     </RailPanel>
   </ActionFormProvider>;
 }
 
-/** One step, read the same way for every type: what it is, what it receives, how it is set, where it leads. */
-function NodeInspector({ index, form, configForm, choices, offered, disabled, start, commit }: {
+/** The config field a step edits its output schema with, when its output comes from its config. */
+const OUTPUT_SCHEMA_WIDGET = "jsonSchemaFields";
+const NO_ROUTE = ":none";
+const ADD_STEP = ":add";
+
+/** One step, read the same way for every type: what it is, how it is set, what it receives and gives, where it leads. */
+function NodeInspector({ index, form, configForm, choices, offered, route, addStep, disabled, start, commit }: {
   index: number; form: Form; configForm: ConfigForm; choices: readonly Choice[]; offered: Offered;
   disabled: boolean;
   start: (group: string) => void; commit: (group: string) => void;
-}): React.ReactElement {
+} & InspectorActions): React.ReactElement {
   const t = useWorkflowsT();
   const entries = useWatch({ control: form.control, compute: (values: StudioValues) => values.entries });
   const entry = entries[index];
   const config = configForm(entry?.value.step ?? "");
   const prefix = `entries.${index}`;
+  const stepLabel = (step: string) => choices.find((choice) => choice.key === step)?.label ?? step;
   const name = (ref: string) => {
     if (ref === "input") return t("studio.runInput");
     if (ref === "item") return t("studio.currentItem");
     const node = entries.find((candidate) => candidate.key === ref || candidate.clientId === ref);
     return node ? node.value.label || node.key : ref;
   };
-  const inputRows = (): readonly (readonly [string, string])[] => {
-    if (!entry) return [];
+  if (!entry) return <></>;
+  const choice = choices.find((candidate) => candidate.key === entry.value.step);
+  const inputRows = (): readonly (readonly [string, React.ReactNode])[] => {
     const sources = studioInputSources(entry.value.input);
     if (sources === undefined) return [[t("studio.inputFrom"), t("studio.inputUnreadable")]];
     if (sources === null) {
@@ -391,36 +419,65 @@ function NodeInspector({ index, form, configForm, choices, offered, disabled, st
       return [[t("studio.inputFrom"), before.length === 0 ? t("studio.runInput")
         : before.length === 1 ? t("studio.previousOutput", { step: name(before[0]!.clientId) }) : t("studio.inputNeedsBinding")]];
     }
+    // Each bound input reads as its source, "node / field", or its fixed value.
     return sources.map((source) => [source.field ?? t("studio.wholeInput"), source.kind === "value"
       ? t("studio.fixedValue", { value: JSON.stringify(source.value) })
-      : [source.sources.map(name).join(t("studio.orSeparator")), ...source.path.map(String)].join(" › ")]);
+      : <span className="flex flex-wrap gap-1">{source.sources.map((from) => <Chip key={from} tone="neutral">
+        {[name(from), source.path.map(String).join(".")].filter(Boolean).join(" / ")}</Chip>)}</span>]);
   };
-  const outcomeRows = Object.entries(offered.get(entry?.clientId ?? "") ?? {}).map(([outcome, label]) => {
-    const targets = entry?.value.next[outcome];
-    const list = targets === undefined ? [] : typeof targets === "string" ? [targets] : targets;
-    return [label, list.length ? list.map(name).join(", ")
-      : outcome === "error" ? t("studio.failsRun") : t("studio.notConnected")] as const;
+  // Output comes from the step type, or from the config field that edits an output schema.
+  const outputField = config.fields.find((field) => field.widget === OUTPUT_SCHEMA_WIDGET);
+  const configured = entry.value.config as Record<string, unknown> | undefined;
+  const output = outputField ? configured?.[outputField.name] : choice?.schema_depends_on_config ? undefined : choice?.output_schema;
+  const links = entries.flatMap((node) => Object.values(node.value.next).flatMap((targets) =>
+    studioTargets(targets).map((to) => ({ from: node.clientId, to: entries.find((other) => other.key === to)?.clientId ?? to }))));
+  const title = (node: StudioValues["entries"][number]) => `${node.value.label || stepLabel(node.value.step)} (${node.key})`;
+  const nextRows = Object.entries(offered.get(entry.clientId) ?? {}).flatMap(([outcome, label]) => {
+    const targets = studioTargets(entry.value.next[outcome]);
+    return (targets.length ? targets : [undefined]).map((target) => ({ id: `${outcome}:${target ?? ""}`, label,
+      value: <span className="flex min-w-0 items-center gap-1">
+        <Select className="min-w-0 flex-1" size="sm" disabled={disabled} aria-label={t("studio.routeTarget", { outcome: label })}
+          value={target ?? NO_ROUTE} options={[
+            ...entries.filter((node) => node.clientId !== entry.clientId).map((node) => ({ value: node.clientId, label: title(node),
+              disabled: node.clientId !== target && !studioCanLink(links, entry.clientId, node.clientId) })),
+            { value: ADD_STEP, label: t("studio.addNewStep") },
+            { value: NO_ROUTE, label: outcome === "error" ? t("studio.endsRun") : t("studio.noRoute") },
+          ]}
+          onValueChange={(value) => value === ADD_STEP ? addStep({ from: entry.clientId, port: outcome, replace: target })
+            : route(entry.clientId, outcome, target, value === NO_ROUTE ? undefined : value)} />
+        <ActionMenu label={null} size="iconSm" align="end" disabled={disabled} aria-label={t("studio.routeActions", { outcome: label })}>
+          <ActionTrigger disabled={!target} onClick={() => target && addStep({ from: entry.clientId, port: outcome,
+            link: { from: entry.clientId, port: outcome, to: target } })}>{t("studio.insertStep")}</ActionTrigger>
+          <ActionTrigger disabled={!target} onClick={() => route(entry.clientId, outcome, target)}>{t("studio.removeRoute")}</ActionTrigger>
+        </ActionMenu>
+      </span> }));
   });
-  const stepType = choices.find((choice) => choice.key === entry?.value.step)?.label ?? entry?.value.step ?? "";
   return <div className="grid gap-4 p-3" onFocusCapture={() => start(prefix)}
     onBlurCapture={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) commit(prefix); }}>
-    <MetaSection title={t("studio.stepSection")}>
-      <MetaGrid rows={[[t("studio.stepType"), stepType]]} />
+    <header className="grid gap-1">
+      <h3 className="text-13 font-semibold text-fg">{entry.value.label || stepLabel(entry.value.step)}</h3>
+      <Code tone="muted">{entry.key}</Code>
+      {choice?.summary ? <p className="text-13 text-fg-muted">{choice.summary}</p> : null}
       <DescriptorFieldList fields={[
         { name: `${prefix}.value.label`, label: t("studio.label"), widget: "text" },
         { name: `${prefix}.key`, label: t("studio.key"), widget: "text" },
       ]} readOnly={disabled} />
-    </MetaSection>
-    <MetaSection title={t("studio.inputSection")}><MetaGrid rows={inputRows()} /></MetaSection>
-    <MetaSection title={t("studio.settingsSection")}>
+    </header>
+    {config.fields.length || config.error ? <MetaSection title={t("studio.settingsSection")}>
       {config.fields.length
         ? <DescriptorFieldList fields={[{ name: `${prefix}.value.config`, label: t("studio.config"), widget: "object", objectTemplate: config.fields }]} readOnly={disabled} />
-        : <p className="text-13 text-fg-muted">{t("studio.noSettings")}</p>}
+        : null}
       {config.error ? <ErrorBanner description={config.error} /> : null}
-    </MetaSection>
-    <MetaSection title={t("studio.outcomesSection")}>
-      {outcomeRows.length ? <MetaGrid rows={outcomeRows} /> : <p className="text-13 text-fg-muted">{t("studio.noOutcomes")}</p>}
-    </MetaSection>
+    </MetaSection> : null}
+    <MetaSection title={t("studio.inputSection")}><MetaGrid rows={inputRows()} /></MetaSection>
+    {output != null ? <section className="grid gap-2">
+      {/* A step type's fixed output is reference: read-only and closed until asked for. */}
+      <Collapsible.Root defaultOpen={Boolean(outputField)}>
+        <SectionEyebrow as="h3"><Collapsible.Trigger><Collapsible.Icon />{t("studio.outputSection")}</Collapsible.Trigger></SectionEyebrow>
+        <Collapsible.Panel><FieldValue value={v.parse(JsonValueSchema, output)} widget={OUTPUT_SCHEMA_WIDGET} /></Collapsible.Panel>
+      </Collapsible.Root>
+    </section> : null}
+    {nextRows.length ? <MetaSection title={t("studio.nextSection")}><MetaGrid rows={nextRows} /></MetaSection> : null}
   </div>;
 }
 
@@ -445,13 +502,13 @@ const StructureProjection = v.array(v.object({
   clientId: v.string(), key: v.string(), step: v.string(), label: v.string(),
   next: v.record(v.string(), v.union([v.string(), v.array(v.string())])),
 }));
-function StudioGraph({ form, choices, ready, outcomesError, offered, problemIds, topology, publication, selection, select, disabled, update, add, layoutResolved }: {
+function StudioGraph({ form, choices, ready, outcomesError, offered, problemIds, topology, publication, selection, select, disabled, update, route, add, layoutResolved }: {
   form: Form; choices: readonly Choice[]; ready: boolean; outcomesError: unknown; offered: Offered; problemIds: readonly string[];
   topology: string; selection: GraphEditorSelection;
   publication: StudioPublication;
   select: (value: GraphEditorSelection) => void; disabled: boolean;
   layoutResolved: (layout: GraphEditorLayout) => void;
-  update: (change: (values: StudioValues) => void) => void; add: (intent: AddIntent) => void;
+  update: (change: (values: StudioValues) => void) => void; route: Route; add: (intent: AddIntent) => void;
 }): React.ReactElement {
   const t = useWorkflowsT();
   const layout = useWatch({ control: form.control, compute: (values: StudioValues) => values.layout });
@@ -466,7 +523,7 @@ function StudioGraph({ form, choices, ready, outcomesError, offered, problemIds,
       ...authored.map((entry) => {
         const publishedNode = publication.nodes[entry.key];
         const contributedRoute = publishedNode !== undefined
-          && Object.values(publishedNode.next).some((targets) => (typeof targets === "string" ? [targets] : targets)
+          && Object.values(publishedNode.next).some((targets) => studioTargets(targets)
             .some((target) => contributionIds.has(target)));
         return {
           ...entry,
@@ -490,41 +547,26 @@ function StudioGraph({ form, choices, ready, outcomesError, offered, problemIds,
           readOnly: entry.sourceAddon !== undefined,
           // An unrouted error ends the run; it gets a port only once the draft routes it.
           ports: Object.entries(offered.get(entry.clientId) ?? {})
-            .filter(([id]) => id !== "error" || routed(entry.next[id]))
+            .filter(([id]) => id !== "error" || studioTargets(entry.next[id]).length > 0)
             .map(([id, label]) => ({ id, label })) };
       }),
       links: entries.flatMap((entry) => Object.entries(entry.next).flatMap(([port, targets]) =>
-        Object.hasOwn(offered.get(entry.clientId) ?? {}, port) ? (typeof targets === "string" ? [targets] : targets)
+        Object.hasOwn(offered.get(entry.clientId) ?? {}, port) ? studioTargets(targets)
           .filter((to) => ids.has(to)).map((to) => ({ from: entry.clientId, port, to })) : [])),
     };
   }, [topology, publication, offered, choices, t]);
   const status = Object.fromEntries(problemIds.map((id) => [id, { label: t("studio.issues"), tone: "danger" as const }]));
-  const canLink = React.useCallback((from: string, _port: string, to: string) => {
-    const visited = new Set<string>();
-    const reaches = (id: string): boolean => id === from || (!visited.has(id) && (visited.add(id), graph.links.some((edge) => edge.from === id && reaches(edge.to))));
-    return !reaches(to);
-  }, [graph.links]);
-  function link(link: GraphEditorLink, remove = false): void {
-    update((values) => {
-      const source = values.entries.find((entry) => entry.clientId === link.from);
-      if (!source) return;
-      const targets = source.value.next[link.port] ?? [];
-      const next = (typeof targets === "string" ? [targets] : targets).filter((id) => id !== link.to);
-      if (!remove) next.push(link.to);
-      if (next.length) source.value.next[link.port] = next;
-      else delete source.value.next[link.port];
-    });
-  }
+  const canLink = React.useCallback((from: string, _port: string, to: string) => studioCanLink(graph.links, from, to), [graph.links]);
   return <div className="flex min-h-0 flex-1 flex-col" data-testid="workflow-studio-canvas">
     {outcomesError ? <ErrorBanner description={errorMessage(outcomesError, t("studio.outcomesFailed"))} /> : null}
     <GraphEditor {...graph} layoutOptions={{ rankdir: "LR" }} initialView={{ minZoom: 0.65, ready }} miniMap connectionList={false} layout={layout} selected={selection} onSelectionChange={select} readOnly={disabled || !ready}
-      className="min-h-0 flex-1" status={status} canLink={canLink} onLink={(value) => link(value)} onUnlink={(value) => link(value, true)}
+      className="min-h-0 flex-1" status={status} canLink={canLink} onLink={(value) => route(value.from, value.port, value.to, value.to)} onUnlink={(value) => route(value.from, value.port, value.to)}
       onLayoutResolved={(value) => layoutResolved(Object.fromEntries(Object.entries(value).filter(([id]) => !contributionIds(publication).has(id))))}
       onLayoutChange={(value) => update((values) => { values.layout = Object.fromEntries(Object.entries(value).filter(([id]) => !contributionIds(publication).has(id))); })}
       onDelete={(ids) => update((values) => {
         values.entries = values.entries.filter((entry) => !ids.includes(entry.clientId));
         for (const entry of values.entries) for (const [port, targets] of Object.entries(entry.value.next)) {
-          const next = (typeof targets === "string" ? [targets] : targets).filter((id) => !ids.includes(id));
+          const next = studioTargets(targets).filter((id) => !ids.includes(id));
           if (next.length) entry.value.next[port] = next;
           else delete entry.value.next[port];
         }
@@ -532,10 +574,6 @@ function StudioGraph({ form, choices, ready, outcomesError, offered, problemIds,
       })} onAddFromPort={(from, port, position) => add({ from, port, position })}
       onInsertOnLink={(value, position) => add({ from: value.from, port: value.port, link: value, position })} />
   </div>;
-}
-
-function routed(targets: StudioNode["next"][string] | undefined): boolean {
-  return targets !== undefined && (typeof targets === "string" || targets.length > 0);
 }
 
 function contributionIds(publication: StudioPublication): ReadonlySet<string> {
