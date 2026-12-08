@@ -44,6 +44,11 @@ live in code docstrings.
   settles a failed run's error hold; on a failed run the action reads "Close as
   handled", while a running run keeps "Stop and do it manually".
 
+- `angee.workflows`: **The run graph's step inspector reads result first.**
+  Selecting a step shows its status, outcome, how long it took and where it
+  went, then its error, its input and output (`StepRunResult`, read only for the
+  selected step), and Retry when `can_retry`; attempts, page and dates follow.
+
 - `angee.workflows_*`: **Every step type names an icon.** `Step.icon` defaults
   to the workflows glyph (`versions`); steps declare a base-registry glyph where
   one fits (`agent`, `filter`, `link`, …), as other implementations do.

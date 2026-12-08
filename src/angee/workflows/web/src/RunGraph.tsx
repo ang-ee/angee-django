@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useMemo } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useAuthoredQuery } from "@angee/refine";
-import { Button, ErrorBanner, GraphView, InlineEmpty, LoadingPanel, MetaGrid, MetaSection, RailPanel, StatusBadge, errorMessage, formatDateTime, routeSearchParam, updateRouteSearch, useAppRuntime, useChatter, useChatterContent, useEnumOptions, useRouteSearch, useStatusTone, type GraphViewNode } from "@angee/ui";
-import { RUN_MODEL, STEP_RUN_MODEL, WorkflowRunGraphDocument } from "./documents.console";
+import { Alert, Button, ErrorBanner, GraphView, InlineEmpty, JsonValueView, LoadingPanel, MetaGrid, MetaSection, RailPanel, RecordActionBar, StatusBadge, errorMessage, formatDateTime, optionToken, routeSearchParam, updateRouteSearch, useAppRuntime, useChatter, useChatterContent, useEnumOptions, useRouteSearch, useStatusTone, type GraphViewNode } from "@angee/ui";
+import { RUN_MODEL, STEP_RUN_MODEL, StepRunResultDocument, WorkflowRunGraphDocument } from "./documents.console";
 import { useWorkflowsT } from "./i18n";
-import { joinStepRuns, projectRunGraph, RUN_GRAPH_EDGE_STYLES, type RunGraphNode } from "./run-graph";
+import { joinStepRuns, projectRunGraph, RUN_GRAPH_EDGE_STYLES, stepDuration, type RunGraphData, type RunGraphNode } from "./run-graph";
 import { StepRuns } from "./StepRuns";
 import { formatStepPage } from "./step-page";
+import { useStepRetryActions } from "./step-retry";
 
 export const RUN_GRAPH_INSPECTOR_TAB = "run-graph-inspector";
 
@@ -36,7 +37,7 @@ export function RunGraph({ runId, active = true }: { runId: string; active?: boo
   const inspector = useMemo(() => active && graph ? { tabs: [{ id: RUN_GRAPH_INSPECTOR_TAB,
     label: t("run.graphInspector"), icon: "info", children:
       <RailPanel title={t("run.graphInspector")} empty={t("run.graphSelectNode")}>
-        {selected ? <RunNodeInspector key={`${runId}:${selected.key}`} runId={runId} node={selected}
+        {selected ? <RunNodeInspector key={`${runId}:${selected.key}`} runId={runId} node={selected} graph={graph}
           detail={projected?.nodes.find((node) => node.id === selected.key)?.detail} /> : null}
       </RailPanel>,
   }] } : null, [active, graph, selected, projected, runId, t]);
@@ -66,18 +67,42 @@ export function RunGraph({ runId, active = true }: { runId: string; active?: boo
   </div>;
 }
 
-function RunNodeInspector({ runId, node, detail }: {
-  runId: string; node: RunGraphNode; detail: GraphViewNode["detail"];
+/** Result first: status, outcome, time and where the step went, then its error, input and output, with Retry; machinery after. */
+function RunNodeInspector({ runId, node, graph, detail }: {
+  runId: string; node: RunGraphNode; graph: RunGraphData; detail: GraphViewNode["detail"];
 }) {
   const t = useWorkflowsT();
+  const { i18n } = useAppRuntime();
   const statuses = useEnumOptions(STEP_RUN_MODEL, "status");
+  const retryActions = useStepRetryActions(true);
   const row = node.step_run;
+  // A map's items each carry their own result; the step list below reads them.
+  const single = row && !node.body_key ? row : null;
+  const result = useAuthoredQuery(StepRunResultDocument, { id: single?.id ?? "" }, {
+    dataProviderName: "console", models: [STEP_RUN_MODEL], records: single ? [{ model: STEP_RUN_MODEL, id: single.id }] : [],
+    enabled: single != null,
+  }).data?.steprun_by_pk;
+  const settled = row && !["ready", "running", "waiting", "skipped"].includes(optionToken(row.status));
+  const took = row && settled ? stepDuration(row, i18n?.language) : undefined;
+  const labels = new Map(graph.nodes.map((other) => [other.key, other.label]));
+  const wentTo = graph.edges.filter((edge) => edge.source === node.key && edge.taken).map((edge) => labels.get(edge.target) ?? edge.target);
   return <>
     <MetaSection title={node.label}>
       <MetaGrid rows={[
-        [t("run.graphStep"), node.step_label],
         [t("run.status"), <StatusBadge value={row?.status ?? "unreached"} options={statuses}>{row ? undefined : t("run.graphPending")}</StatusBadge>],
+        ...(row?.outcome_label ? [[t("run.outcome"), row.outcome_label] as const] : []),
+        ...(took ? [[t("run.graphTook"), took] as const] : []),
+        ...(wentTo.length ? [[t("run.graphWentTo"), wentTo.join(", ")] as const] : []),
         ...(detail ? [[t("run.graphProgress"), detail] as const] : []),
+      ]} />
+    </MetaSection>
+    {row?.failure_reason ? <Alert tone="danger">{row.failure_reason}</Alert> : null}
+    {result ? <RecordActionBar record={result} actions={retryActions} /> : null}
+    {result ? <MetaSection title={t("run.input")}><JsonValueView value={result.input} /></MetaSection> : null}
+    {result ? <MetaSection title={t("run.output")}><JsonValueView value={result.output} /></MetaSection> : null}
+    <MetaSection title={t("run.technical")}>
+      <MetaGrid rows={[
+        [t("run.graphStep"), node.step_label],
         ...(row ? [[t("step.attempts"), row.attempt], [t("step.page"), formatStepPage(row.page_index, t)],
           [t("step.created"), formatDateTime(row.created_at)], [t("step.updated"), formatDateTime(row.updated_at)],
           ...(row.deadline_at ? [[t("step.deadline"), formatDateTime(row.deadline_at)] as const] : []),
