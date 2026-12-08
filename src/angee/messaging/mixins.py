@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any, ClassVar
 
 from django.apps import apps
 from django.contrib.auth import get_user_model
+from django.contrib.contenttypes.fields import GenericRelation
 from django.contrib.contenttypes.models import ContentType
 from django.core import checks
 from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured
@@ -46,7 +47,7 @@ if TYPE_CHECKING:
     from django.contrib.auth.models import AnonymousUser
 
     from angee.messaging.managers import MessageQuerySet, ThreadFollowerQuerySet
-    from angee.messaging.models import Message, Thread, ThreadAttachment, ThreadFollower
+    from angee.messaging.models import Message, Thread, ThreadFollower
 
 
 def _actor_user_id(instance: models.Model) -> Any | None:
@@ -166,8 +167,8 @@ def chatter_record(model_label: str, public_id: str) -> models.Model | None:
         record = instance_from_public_id(model, str(public_id), queryset=model._default_manager.all())
         if record is None:
             return None
-        attachment = record.message_thread_attachment(create=False)
-        return attachment.target if attachment is not None else record
+        thread = record.message_thread(create=False)
+        return thread.parent if thread is not None else record
     except ImproperlyConfigured as error:
         raise ValueError(str(error)) from error
 
@@ -183,7 +184,7 @@ class ThreadedModelMixin(models.Model):
     its topmost REBAC-typed MTI ancestor (:func:`angee.base.refs.generic_pointer_target`)
     — while target-delete policy discovers edges through that same type. Compose the mixin on that same
     topmost REBAC-typed ancestor (``parties.Party``, not ``parties.Person``), so the write
-    content type and the teardown content type match; ``ensure_for_record`` fails fast on a
+    content type and the teardown content type match; ``ensure_chatter`` fails fast on a
     child-composed / ancestor-uncomposed split (the placement invariant in
     :mod:`angee.base.refs`).
     """
@@ -208,12 +209,12 @@ class ThreadedModelMixin(models.Model):
         survivor = thread_model(pk=rows.survivor_id("thread__", ref=models.OuterRef))
         # The thread rows are structural plumbing for an already-authorized
         # record projection.  The message queryset below is the content-bearing
-        # elevated read; auditing this attachment subquery as a second content
+        # elevated read; auditing this thread subquery as a second content
         # read adds a duplicate bypass event every time the expression runs.
         attached = thread_model._base_manager.redirect_group(survivor).filter(
-            attachments__content_type_id=models.Subquery(content_type),
-            attachments__object_id=models.OuterRef("_record_id"),
-            attachments__role=apps.get_model("messaging", "ThreadAttachment").AttachmentRole.CHATTER,
+            parent_content_type_id=models.Subquery(content_type),
+            parent_object_id=models.OuterRef("_record_id"),
+            kind=thread_model.Kind.CHATTER,
         )
         return rows.alias(_record_attached=models.Exists(attached)).filter(
             thread_id__isnull=False,
@@ -238,7 +239,7 @@ class ThreadedModelMixin(models.Model):
     Default ``False`` keeps record chatter isolated to the record-scoped
     ``record_thread`` surface: a threaded record stays silent on the generic
     ``changes`` subscription. A host that opts in (a chat room) stamps the flag
-    onto its chatter thread at attachment (``host_broadcasts_changes``), so its
+    onto its chatter thread at creation (``host_broadcasts_changes``), so its
     members — holding ``messaging/thread.reader`` — receive member-gated
     ``threadChanged`` events while every other record's chatter stays isolated.
     """
@@ -258,26 +259,20 @@ class ThreadedModelMixin(models.Model):
     thread_suggested_recipient_fields: ClassVar[tuple[str, ...]] = ()
     """User FK fields suggested as chatter recipients, like Odoo's ``user_id``."""
 
-    thread_attachments = RetainedGenericRelation(
+    chatter_threads = RetainedGenericRelation(
+        "messaging.Thread",
+        content_type_field="parent_content_type",
+        object_id_field="parent_object_id",
+        related_query_name="%(app_label)s_%(class)s",
+    )
+    """Structural reverse lookup; Thread owns teardown and the parent policy owns access."""
+
+    source_thread_attachments = GenericRelation(
         "messaging.ThreadAttachment",
         content_type_field="content_type",
         object_id_field="object_id",
-        related_query_name="%(app_label)s_%(class)s",
     )
-    """Reverse edge to this row's chatter attachments.
-
-    This retained reverse relation supplies queries without Django collecting the
-    edge itself. ``RecordRefMixin.on_target_delete`` deletes the edge for instance
-    and queryset deletion alike.
-
-    Record owners contribute read access in their ``permissions.extends.zed``:
-    declare a relation on ``messaging/thread`` backed by
-    ``attachments__<app_label>_<model_name>``, filtered by
-    ``attachments__role: chatter``, then add ``<relation>->read`` (or the
-    declared ``thread_read_access``). The filter excludes source evidence edges.
-    Use the canonical MTI ancestor's name. Messaging never imports record owners
-    or copies their relationships into grants.
-    """
+    """Django collects source links with their record, retaining the independent conversation."""
 
     class Meta:
         """Django model options for the thread behavior mixin."""
@@ -328,20 +323,8 @@ class ThreadedModelMixin(models.Model):
     def message_thread(self, *, create: bool = True) -> Thread | None:
         """Return this row's chatter thread, optionally creating it."""
 
-        attachment = self.message_thread_attachment(create=create)
-        return attachment.thread if attachment is not None else None
-
-    def message_thread_attachment(self, *, create: bool = True) -> ThreadAttachment | None:
-        """Return this row's chatter thread attachment, optionally creating it."""
-
-        attachment_model = apps.get_model("messaging", "ThreadAttachment")
-        if create:
-            return attachment_model.objects.ensure_for_record(
-                self,
-                role=apps.get_model("messaging", "ThreadAttachment").AttachmentRole.CHATTER,
-                title=self.message_thread_title(),
-            )
-        return attachment_model.objects.for_record(self, role=attachment_model.AttachmentRole.CHATTER)
+        threads = apps.get_model("messaging", "Thread").objects
+        return threads.ensure_chatter(self, title=self.message_thread_title()) if create else threads.chatter_for(self)
 
     def message_post(
         self,
@@ -412,18 +395,18 @@ class ThreadedModelMixin(models.Model):
             idempotency_actor=idempotency_actor,
         )
 
-    def _require_thread_message(self, message: Message) -> ThreadAttachment:
+    def _require_thread_message(self, message: Message) -> Thread:
         """Require that a message belongs to this record's chatter thread, outside the trash.
 
         A trashed message reads as absent here: only the moderation verbs
         (:meth:`message_removed`, :meth:`removed_message`) reach it.
         """
 
-        attachment = self.message_thread_attachment(create=False)
-        if (attachment is None or message.is_trashed
-                or not attachment.thread.member_threads().filter(pk=message.thread_id).exists()):
+        thread = self.message_thread(create=False)
+        if (thread is None or message.is_trashed
+                or not thread.member_threads().filter(pk=message.thread_id).exists()):
             raise ValueError("Message does not belong to this record thread.")
-        return attachment
+        return thread
 
     def _require_moderation(self, verb: str) -> None:
         """Require the record's moderation authority; authorship never suffices."""
@@ -444,10 +427,10 @@ class ThreadedModelMixin(models.Model):
     def message_unlink(self, message: Message) -> Message:
         """Delete an authored comment or moderate one as a record moderator."""
 
-        attachment = self._require_thread_message(message)
+        thread = self._require_thread_message(message)
         if error := message.delete_error():
             raise ValueError(error)
-        return apps.get_model("messaging", "Message").objects.unlink_from_thread(message, thread=attachment.thread)
+        return apps.get_model("messaging", "Message").objects.unlink_from_thread(message, thread=thread)
 
     def message_trash(self, message: Message, *, reason: str = "") -> Message:
         """Move a comment to the trash as a record moderator, recording an optional reason.
@@ -457,20 +440,20 @@ class ThreadedModelMixin(models.Model):
         comment leaves every chatter read except :meth:`message_removed`.
         """
 
-        attachment = self._require_thread_message(message)
+        thread = self._require_thread_message(message)
         self._require_moderation("Removing")
         return apps.get_model("messaging", "Message").objects.trash_in_thread(
-            message, thread=attachment.thread, reason=reason,
+            message, thread=thread, reason=reason,
         )
 
     def message_restore(self, message: Message) -> Message:
         """Take a trashed comment out of the trash as a record moderator."""
 
         self._require_moderation("Restoring")
-        attachment = self.message_thread_attachment(create=False)
-        if attachment is None or message.thread_id != attachment.thread_id:
+        thread = self.message_thread(create=False)
+        if thread is None or message.thread_id != thread.pk:
             raise ValueError("Message does not belong to this record thread.")
-        return apps.get_model("messaging", "Message").objects.restore_in_thread(message, thread=attachment.thread)
+        return apps.get_model("messaging", "Message").objects.restore_in_thread(message, thread=thread)
 
     def message_removed(self, *, role: str = "chatter", limit: int = 50) -> tuple[list[Any], int]:
         """Return the newest trashed chatter messages and their count, for moderators only."""
@@ -550,9 +533,9 @@ class ThreadedModelMixin(models.Model):
             raise PermissionDenied(
                 f"Marking messages done on {self._meta.label} requires {self.thread_read_access!r} access."
             )
-        attachment = self._require_thread_message(message)
+        thread = self._require_thread_message(message)
         follower_model = apps.get_model("messaging", "ThreadFollower")
-        return int(follower_model.objects.mark_read_up_to(attachment.thread, user=user, message=message))
+        return int(follower_model.objects.mark_read_up_to(thread, user=user, message=message))
 
     def _message_post(
         self,
@@ -658,8 +641,8 @@ class ThreadedModelMixin(models.Model):
         with transaction.atomic():
             bound_actor = self.actor() if isinstance(self, RebacMixin) else None
             scope_actor = idempotency_actor or bound_actor or current_actor()
-            attachment = self.message_thread_attachment(create=True)
-            if attachment is None:
+            thread = self.message_thread(create=True)
+            if thread is None:
                 raise ValueError("Cannot post a message without a thread.")
             message_model = apps.get_model("messaging", "Message")
             # The framework writes on the record's behalf, so the whole pipeline
@@ -670,7 +653,7 @@ class ThreadedModelMixin(models.Model):
             with system_context(reason="messaging.system_post"):
                 return self._system_post_pipeline(
                     message_model,
-                    attachment,
+                    thread,
                     body=body,
                     attachments=attachments,
                     message_type=message_type,
@@ -687,7 +670,7 @@ class ThreadedModelMixin(models.Model):
     def _system_post_pipeline(
         self,
         message_model: type[Message],
-        attachment: ThreadAttachment,
+        thread: Thread,
         *,
         body: str,
         attachments: tuple[models.Model, ...],
@@ -703,13 +686,12 @@ class ThreadedModelMixin(models.Model):
     ) -> Message:
         """Run the elevated system-post write; split out for readability only."""
 
-        record = attachment.require_threaded_target()
+        record = thread.require_threaded_target()
         return message_model.objects._post_to_thread(
-            attachment.thread,
+            thread,
             body=body,
             created_by_id=_actor_user_id(self),
             original_author_id=original_author_id,
-            attachment=attachment,
             record=record,
             attachments=attachments,
             message_type=message_type,
@@ -742,7 +724,7 @@ class ThreadedModelMixin(models.Model):
             self,
             party=party,
             user=user,
-            role=apps.get_model("messaging", "ThreadAttachment").AttachmentRole.CHATTER,
+            role="chatter",
             notification_policy=notification_policy,
             subtype_keys=subtype_keys,
         )
@@ -755,7 +737,7 @@ class ThreadedModelMixin(models.Model):
                 self,
                 party=party,
                 user=user,
-                role=apps.get_model("messaging", "ThreadAttachment").AttachmentRole.CHATTER,
+                role="chatter",
             )
         )
 
@@ -767,7 +749,7 @@ class ThreadedModelMixin(models.Model):
                 self,
                 party=party,
                 user=user,
-                role=apps.get_model("messaging", "ThreadAttachment").AttachmentRole.CHATTER,
+                role="chatter",
             )
         )
 
@@ -776,7 +758,7 @@ class ThreadedModelMixin(models.Model):
 
         follower_model = apps.get_model("messaging", "ThreadFollower")
         return follower_model.objects.for_record(
-            self, role=apps.get_model("messaging", "ThreadAttachment").AttachmentRole.CHATTER,
+            self, role="chatter",
         )
 
     def message_suggested_recipients(
@@ -800,8 +782,7 @@ class ThreadedModelMixin(models.Model):
             raise PermissionDenied(
                 f"Reading message recipients on {self._meta.label} requires {self.thread_read_access!r} access."
             )
-        attachment = self.message_thread_attachment(create=False)
-        thread = attachment.thread if attachment is not None else None
+        thread = self.message_thread(create=False)
         follower_ids = {
             str(user_id)
             for user_id in self.message_followers()
@@ -873,7 +854,7 @@ class ThreadedModelMixin(models.Model):
         """Return the default title text for this row's chatter thread.
 
         Interned as a content-addressed fragment and stamped onto the thread's
-        ``title`` pointer at attachment; override to label the record's room.
+        ``title`` pointer at creation; override to label the record's room.
         """
 
         return str(self)
@@ -892,21 +873,21 @@ class ThreadedModelMixin(models.Model):
                     follower_model.objects.subscribe(
                         self,
                         user=account,
-                        role=apps.get_model("messaging", "ThreadAttachment").AttachmentRole.CHATTER,
+                        role="chatter",
                     )
 
     def require_post(self, *, actor: Any = None) -> ThreadedModelMixin:
         """Return the chatter host a post on this row lands with, once the actor may post there.
 
-        The host is resolved through this row's chatter attachment (a merged
+        The host is resolved through this row's chatter thread (a merged
         record's survivor), and its :attr:`thread_post_access` decides, for
         ``actor`` when given and else for the bound or ambient actor; a refusal
         raises ``PermissionDenied``. The one post gate of a user's chatter post
         and of a message composed on the record.
         """
 
-        attachment = self.message_thread_attachment(create=False)
-        target = attachment.require_threaded_target() if attachment is not None else self
+        thread = self.message_thread(create=False)
+        target = thread.require_threaded_target() if thread is not None else self
         if actor is not None and isinstance(target, RebacMixin):
             target.with_actor(actor)
         if not target.can_post():

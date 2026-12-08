@@ -11,8 +11,8 @@ row; what ``compose_message`` answers each send the stories make, keyed by seat 
 its variables without the key, with the conversation read again after it where it
 wrote; and the message page's row of the failed and the uncertain message per seat.
 The documents are the page's own (``documents.ts``), read from its source. Public ids
-are stable aliases, cursors and feed keys keep their order, and times are fixed, so an
-unchanged server records the same file.
+and permission resource references are stable aliases, cursors and feed keys keep
+their order, and times are fixed, so an unchanged server records the same file.
 
 The test records it afresh and fails when the committed file differs; the recording and
 its check are the SQLite test host's, and the module skips on any other database. Re-record it,
@@ -41,7 +41,7 @@ from django.utils import timezone
 from django_compose.components import enabled_apps
 from graphql import DocumentNode, FragmentDefinitionNode, FragmentSpreadNode, OperationDefinitionNode, print_ast, visit
 from graphql.language import Visitor
-from rebac import system_context
+from rebac import system_context, to_object_ref
 
 from angee.graphql.schema import GraphQLSchemas
 from angee.graphql.testing.documents import authored_documents, execute_schema
@@ -164,7 +164,7 @@ def _answer(result: Any) -> dict[str, Any]:
 
 
 def _aliased(value: Any, ids: dict[str, str]) -> Any:
-    """``value`` with every public id in ``ids`` replaced by its alias, wherever a string holds it, longest first."""
+    """``value`` with every row identity in ``ids`` replaced by its alias, wherever a string holds it, longest first."""
 
     if not ids:
         return value
@@ -373,6 +373,9 @@ def test_the_composer_fixture_is_what_the_server_says(  # noqa: PLR0915 -- one r
     assert {row.thread_id for row in (request, unaddressed, crowded, synced)} == {request.thread_id}
 
     named = {channel.public_id: f"chn_{name}" for name, channel in channels.items()}
+    # Permission refusals carry database resource ids, which vary with preceding tests.
+    named.update({str(ref): f"{ref.resource_type}:chn_{name}"
+                  for name, channel in channels.items() for ref in (to_object_ref(channel),)})
     named.update({request.thread.public_id: "thr_support", sales_request.thread.public_id: "thr_sales"})
     named.update({request.public_id: "msg_request", unaddressed.public_id: "msg_unaddressed",
                   crowded.public_id: "msg_crowded", sales_request.public_id: "msg_sales_request",

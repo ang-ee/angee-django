@@ -11,7 +11,6 @@ from django.test.utils import CaptureQueriesContext
 from rebac import RelationshipTuple, actor_context, system_context, to_object_ref, to_subject_ref, write_relationships
 from rebac.models import PermissionAuditEvent
 
-from angee.base.refs import generic_pointer_target
 from angee.base.testing.queries import statement_startswith
 from angee.decisions.contracts import DecisionProposal, DecisionRequest
 from angee.decisions.timeline import DecisionKind
@@ -221,9 +220,8 @@ def test_correspondence_probe_finds_only_eligible_mail(correspondence, target, m
     elif mail == "trashed":
         message.update(is_trashed=True)
     elif mail == "chatter":
-        content_type, object_id = generic_pointer_target(data.party)
-        apps.get_model("messaging", "ThreadAttachment")._base_manager.create(
-            thread=data.thread, content_type=content_type, object_id=object_id, role="chatter",
+        apps.get_model("messaging", "Thread")._base_manager.create(
+            parent=data.party, kind="chatter", merged_into=data.thread,
         )
     record = data.party if target == "party" else data.circle
     assert_occurs(CorrespondenceKind(), record, mail in ("sent", "received"), None)

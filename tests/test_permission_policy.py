@@ -7,6 +7,7 @@ from types import ModuleType, SimpleNamespace
 
 import pytest
 from django.apps import AppConfig, apps
+from django.contrib.contenttypes.fields import GenericForeignKey
 from django.core import checks
 from django.core.checks.registry import registry
 from django.db import models
@@ -17,8 +18,14 @@ from rebac.schema import parse_zed, render_zed
 
 from angee.base import permissions
 from angee.base.build import extension_source_map
-from angee.base.checks import check_parent_permission_drift, check_parent_permissions, closed_permission_name
+from angee.base.checks import (
+    check_parent_permission_drift,
+    check_parent_permissions,
+    check_parent_record_refs,
+    closed_permission_name,
+)
 from angee.base.models.parent_access import ParentAccessMixin
+from angee.base.models.refs import RecordRefMixin
 from angee.base.permissions import (
     bind_rebac_schema,
     declared_rebac_definition,
@@ -29,6 +36,52 @@ from angee.base.permissions import (
 )
 from angee.base.testing.permissions import bind_test_permissions, permission_addon, permissions_extension_addon
 from angee.graphql.access import is_gated_read_axis
+
+
+@pytest.mark.parametrize("declared, pointer", [(False, None), (True, None), (True, "target"), (True, "parent")])
+def test_generic_parent_requires_record_reference_declaration(declared, pointer):
+    with isolate_apps():
+        class ParentProbe(ParentAccessMixin, RecordRefMixin if declared else models.Model):
+            parent_content_type = models.ForeignKey("contenttypes.ContentType", on_delete=models.PROTECT)
+            parent_object_id = models.PositiveBigIntegerField()
+            parent = GenericForeignKey("parent_content_type", "parent_object_id")
+            record_ref_name = pointer
+
+            class Meta:
+                app_label = "probe"
+
+        findings = check_parent_record_refs([SimpleNamespace(get_models=lambda: [ParentProbe])])
+        assert [item.id for item in findings] == ([] if declared and pointer == "parent" else ["angee.E057"])
+
+
+def test_thread_bound_parent_copy_names_its_source():
+    models = [apps.get_model("messaging", name) for name in ("Thread", "Message", "Part", "ThreadAttachment")]
+    models.append(apps.get_model("posts", "PostMetrics"))
+    assert check_parent_record_refs([SimpleNamespace(get_models=lambda: models)]) == []
+    assert apps.get_model("messaging", "Message").parent_copy_source() == "thread"
+    assert apps.get_model("messaging", "Part").parent_copy_source() == "message__thread"
+    assert apps.get_model("posts", "PostMetrics").parent_copy_source() == "message__thread"
+
+
+def test_framework_generic_parents_declare_lifecycle_or_copy_owner():
+    assert check_parent_record_refs() == []
+
+
+@pytest.mark.parametrize("label, source", [
+    ("tags.TagAssignment", "target"),
+    ("extraction.Extraction", "target"),
+    ("extraction.ExtractionSource", "extraction"),
+    ("extraction.ExtractionPage", "extraction"),
+    ("extraction.ExtractionPart", "extraction"),
+])
+def test_retained_parent_copy_preserves_the_distinct_record_pointer(label, source):
+    model = apps.get_model(label)
+    assert model.parent_copy_source() == source
+    assert check_parent_record_refs([SimpleNamespace(get_models=lambda: [model])]) == []
+    if label == "tags.TagAssignment":
+        assert model.record_ref_name == "target"
+    elif label == "extraction.ExtractionSource":
+        assert model.record_ref_name == "record"
 
 
 @pytest.mark.parametrize("name, allowed", [("read", True), ("read__direct", True), ("write__owner", True),

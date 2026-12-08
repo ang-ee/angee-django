@@ -356,7 +356,7 @@ def test_chatter_fold_keeps_physical_messages_and_current_record_attachment(db):
         assert original.thread_id == old_thread.pk
         assert old_thread.merged_into_id == kept_thread.pk
         assert Message.objects.for_thread(kept_thread).filter(pk=original.pk).exists()
-        assert ThreadAttachment.objects.for_record(old).thread_id == kept_thread.pk
+        assert Thread.objects.chatter_for(old).pk == kept_thread.pk
         assert not Thread.objects.inbox().filter(pk=old_thread.pk).exists()
 
 
@@ -389,7 +389,7 @@ def test_subscribe_reuses_effective_retained_follow_and_receipt(db):
         repeated = kept.message_subscribe(user=watcher)
         assert repeated.pk == follow.pk
         assert repeated.thread_id == old_thread.pk
-        assert repeated.attachment_id == kept.message_thread_attachment().pk
+        assert repeated.attachment_id is None
         assert repeated.notification_policy == "email"
         assert repeated.subtype_keys == ["comment"]
         assert repeated.last_read_message_id == first.pk
@@ -424,14 +424,12 @@ def test_retired_host_deletion_retains_follow_and_notification_bookkeeping(
         notice.read_at = timezone.now()
         notice.save(update_fields=("read_at", "updated_at"))
         acknowledged_at = notice.read_at
-        old_edge = old.message_thread_attachment()
-        old_thread = old_edge.thread
+        old_chatter = old.message_thread()
+        old_thread = old_chatter
         old_pk = old.pk
         kept = ThreadedTicket.objects.create(title="Surviving record")
-        kept_edge = kept.message_thread_attachment()
-        kept_edge.thread.fold([old_thread])
-        if missing_survivor:
-            ThreadAttachment._base_manager.filter(pk=kept_edge.pk).delete()
+        kept_thread = Thread.objects.create() if missing_survivor else kept.message_thread()
+        kept_thread.fold([old_thread])
 
         def delete_old():
             if bulk:
@@ -440,26 +438,25 @@ def test_retired_host_deletion_retains_follow_and_notification_bookkeeping(
                 old.delete()
 
         if missing_survivor:
-            with pytest.raises(ValidationError, match="surviving record attachment"):
+            with pytest.raises(ValidationError, match="surviving record thread"):
                 delete_old()
         else:
             delete_old()
 
         assert ThreadedTicket._base_manager.filter(pk=old_pk).exists() is missing_survivor
-        assert ThreadAttachment._base_manager.filter(pk=old_edge.pk).exists() is missing_survivor
-        expected_edge = old_edge if missing_survivor else kept_edge
+        assert Thread._base_manager.filter(pk=old_thread.pk).exists()
         follow.refresh_from_db()
         notice.refresh_from_db()
         old_thread.refresh_from_db()
         assert follow.thread_id == old_thread.pk
-        assert follow.attachment_id == expected_edge.pk
+        assert follow.attachment_id is None
         assert follow.last_read_message_id == first.pk
         assert follow.notification_policy == "inbox"
         assert follow.subtype_keys == ["comment"]
         assert notice.thread_id == old_thread.pk
-        assert notice.attachment_id == expected_edge.pk
+        assert notice.attachment_id is None
         assert notice.follower_id == follow.pk
         assert notice.message_id == later.pk
         assert notice.read_at == acknowledged_at
-        assert old_thread.merged_into_id == kept_edge.thread_id
+        assert old_thread.merged_into_id == kept_thread.pk
         assert Message._base_manager.filter(pk__in=(first.pk, later.pk), thread_id=old_thread.pk).count() == 2

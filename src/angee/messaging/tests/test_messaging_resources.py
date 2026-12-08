@@ -121,5 +121,5 @@ def test_the_record_owner_refuses_an_author_without_post_access(db: None, tmp_pa
         doc = ChatterDoc.objects.filter(title="Owned document").first()
         assert not Message.objects.filter(created_by__username="chatter-outsider").exists()
         assert doc is None or not Message.objects.filter(
-            thread__attachments__object_id=str(doc.pk), subtype__key="comment",
+            thread__parent_object_id=str(doc.pk), subtype__key="comment",
         ).exists()

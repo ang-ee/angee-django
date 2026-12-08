@@ -14,7 +14,7 @@ from angee.provenance.testing import load_statement_sources
 Task = apps.get_model("projects", "Task")
 Activity = apps.get_model("projects", "Activity")
 ActivityType = apps.get_model("projects", "ActivityType")
-Attachment = apps.get_model("messaging", "ThreadAttachment")
+Thread = apps.get_model("messaging", "Thread")
 Message = apps.get_model("messaging", "Message")
 Follower = apps.get_model("messaging", "ThreadFollower")
 Notification = apps.get_model("messaging", "ThreadNotification")
@@ -82,9 +82,11 @@ def test_activities_schedule_and_log_without_creating_work_tasks() -> None:
                 body='note', message_type=None, subtype_key='note',
                 recipient_user_ids=(reader.pk,), autofollow_author=True, idempotency_key='note')
             assert replay.pk == message.pk
-            attachment = Attachment.objects.for_record(record)
-            assert attachment.record_ref.model_label == ChatterDoc._meta.label
-            assert attachment.record_ref.public_id == record.sqid
+            thread = Thread.objects.chatter_for(record)
+            assert thread.kind == Thread.Kind.CHATTER
+            assert thread.pk == message.thread_id == follower.thread_id
+            assert thread.record_ref.model_label == ChatterDoc._meta.label
+            assert thread.record_ref.public_id == record.sqid
         assert Task._base_manager.count() == 3
         assert Activity._base_manager.count() == 2
         assert Message._base_manager.filter(preview__contains='Call done').exists()

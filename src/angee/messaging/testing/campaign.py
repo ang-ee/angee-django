@@ -31,16 +31,16 @@ def audience_record(db):
     Project = apps.get_model("projects", "Project")
     Party = apps.get_model("parties", "Party")
     Group = apps.get_model("spaces", "Group")
-    ThreadAttachment = apps.get_model("messaging", "ThreadAttachment")
+    Thread = apps.get_model("messaging", "Thread")
     with system_context(reason="test.messaging.campaign.audience"), mute_changes():
         author = make_user("audience-author")
         recipient = make_user("audience-recipient")
         party = Party.objects.for_user(recipient)
         team = Group.objects.create(name="Campaign team", slug="campaign-team")
         record = Project.objects.create(title="Campaign record", team=team, created_by=author)
-        attachment = ThreadAttachment.objects.ensure_for_record(record)
+        chatter = Thread.objects.ensure_chatter(record)
     return SimpleNamespace(author=author, recipient=recipient, party=party, team=team,
-                           record=record, attachment=attachment)
+                           record=record, thread=chatter)
 
 
 def add_member(case, *, policy="inbox", **values):
@@ -56,10 +56,10 @@ def fanout(case, *, direct=False):
     Message = apps.get_model("messaging", "Message")
     ThreadNotification = apps.get_model("messaging", "ThreadNotification")
     with system_context(reason="test.messaging.campaign.fanout"), mute_changes():
-        message = Message.objects.create(thread=case.attachment.thread, message_type="comment",
+        message = Message.objects.create(thread=case.thread, message_type="comment",
                                          direction="internal", created_by=case.author)
         ThreadNotification.objects.fanout_for_message(
-            message, attachment=case.attachment, created_by_id=case.author.pk,
+            message, created_by_id=case.author.pk,
             recipient_user_ids=(case.recipient.pk,) if direct else (),
         )
     return message

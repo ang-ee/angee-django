@@ -14,7 +14,7 @@ from angee.projects.testing.fixtures import record_access_target as record_acces
 
 Message = apps.get_model("messaging", "Message")
 Project = apps.get_model("projects", "Project")
-ThreadAttachment = apps.get_model("messaging", "ThreadAttachment")
+Thread = apps.get_model("messaging", "Thread")
 ThreadFollower = apps.get_model("messaging", "ThreadFollower")
 
 
@@ -84,11 +84,12 @@ def test_untyped_django_host_cannot_be_a_chatter_home(db: None) -> None:
     assert not Message._base_manager.exists()
 
 
-def test_missing_chatter_target_is_rejected_at_the_attachment(db: None) -> None:
+def test_missing_chatter_target_is_rejected_at_the_thread(db: None) -> None:
     del db
-    edge = ThreadAttachment(
-        content_type=ContentType.objects.get_for_model(PlainChatterRecord), object_id=1,
+    thread = Thread(
+        kind=Thread.Kind.CHATTER,
+        parent_content_type=ContentType.objects.get_for_model(PlainChatterRecord), parent_object_id=1,
     )
 
     with pytest.raises(ValueError, match="surviving threaded record"):
-        edge.require_threaded_target()
+        thread.require_threaded_target()

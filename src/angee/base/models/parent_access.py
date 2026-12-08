@@ -52,6 +52,16 @@ class ParentAccessMixin(models.Model):
         abstract = True
 
     @classmethod
+    def parent_copy_source(cls) -> str | None:
+        """The relation/property path whose owner binds this copied access parent.
+
+        This declaration changes no reads or lifecycle policy. An independent
+        generic parent instead declares RecordRefMixin.record_ref_name.
+        """
+
+        return None
+
+    @classmethod
     def validate_persistence_operation(cls, operation: str, reason: str | None) -> None:
         if reason == PARENT_READ_REASON:
             raise PermissionDenied("Parent read admission cannot authorize persistence; use the owner's write verb.")

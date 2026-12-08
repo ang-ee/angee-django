@@ -373,48 +373,47 @@ def test_standalone_provider_event_children_keep_the_channel_parent(world):
 def test_record_merge_moves_access_parents_without_rehoming_the_retained_thread(world, direct):
     old = ChatterDoc.objects.create(title="Old parent")
     new = ChatterDoc.objects.create(title="Surviving parent")
-    edge = ThreadAttachment.objects.ensure_for_record(old)
-    message = Message._base_manager.create(thread=edge.thread)
+    thread = Thread.objects.ensure_chatter(old)
+    message = Message._base_manager.create(thread=thread)
     part = apps.get_model("messaging", "Part")._base_manager.create(message=message)
-    old_parent = identity(edge.thread, "parent")
+    old_parent = identity(thread, "parent")
     if direct:
-        ThreadAttachment.objects.ensure_for_record(new).thread.fold([edge.thread])
+        Thread.objects.ensure_chatter(new).fold([thread])
     else:
-        ThreadAttachment.merge_contract(None, ThreadAttachment._base_manager.filter(pk=edge.pk), survivor=new)
+        Thread.merge_contract(None, Thread._base_manager.filter(pk=thread.pk), survivor=new)
     target = generic_target(new)
-    for row in (message, part, edge):
+    for row in (message, part):
         row.refresh_from_db()
         assert identity(row, "parent") == (target.content_type.pk, target.object_id)
-    edge.thread.refresh_from_db()
-    assert identity(edge.thread, "parent") == old_parent
-    later = Message._base_manager.create(thread=edge.thread)
+    thread.refresh_from_db()
+    assert identity(thread, "parent") == old_parent
+    later = Message._base_manager.create(thread=thread)
     assert identity(later, "parent") == (target.content_type.pk, target.object_id)
 
 
 def test_retired_chatter_teardown_preserves_immutable_notification_identity(world):
     old = ChatterDoc.objects.create(title="Retired record")
     new = ChatterDoc.objects.create(title="Surviving record")
-    old_edge = ThreadAttachment.objects.ensure_for_record(old)
-    new_edge = ThreadAttachment.objects.ensure_for_record(new)
-    message = Message._base_manager.create(thread=old_edge.thread)
+    old_thread = Thread.objects.ensure_chatter(old)
+    new_thread = Thread.objects.ensure_chatter(new)
+    message = Message._base_manager.create(thread=old_thread)
     acknowledged_at = timezone.now()
     notice = ThreadNotification._base_manager.create(
         user=world.user,
         message=message,
-        thread=old_edge.thread,
-        attachment=old_edge,
+        thread=old_thread,
         read_at=acknowledged_at,
     )
     grant_test_relation(new, "viewer", world.user)
-    new_edge.thread.fold([old_edge.thread])
+    new_thread.fold([old_thread])
     assert ThreadNotification.objects.for_record(new, user=world.user).filter(pk=notice.pk).exists()
-    ThreadAttachment.objects.teardown_for_target(old)
+    Thread.objects.teardown_for_target(old)
     notice.refresh_from_db()
-    assert (notice.user_id, notice.message_id, notice.thread_id) == (world.user.pk, message.pk, old_edge.thread_id)
+    assert (notice.user_id, notice.message_id, notice.thread_id) == (world.user.pk, message.pk, old_thread.pk)
     assert notice.read_at == acknowledged_at
-    assert notice.attachment_id == new_edge.pk
+    assert notice.attachment_id is None
     pointer = ThreadNotification.objects.message_pointers([notice], world.user)[notice.pk]
-    assert pointer._inbox_attachment.pk == new_edge.pk
+    assert pointer._inbox_record == new_thread.record_ref
 
 
 def test_attachment_move_cannot_escape_the_notifications_thread_group(world):
@@ -425,9 +424,15 @@ def test_attachment_move_cannot_escape_the_notifications_thread_group(world):
     )
     with (
         system_context(reason="messaging.record_thread.teardown"),
-        pytest.raises(ValidationError, match="thread group"),
+        pytest.raises(ValidationError, match="immutable"),
     ):
         ThreadNotification._base_manager.filter(pk=world.notification.pk).update(attachment=attachment)
+    world.notification.refresh_from_db()
+    assert world.notification.attachment_id == world.attachment.pk
+    with pytest.raises(ValidationError, match="thread group"):
+        ThreadNotification._base_manager.create(
+            user=world.user, message=world.message, thread=world.thread, attachment=attachment,
+        )
 
 
 def test_schema_has_no_top_level_family_collections():

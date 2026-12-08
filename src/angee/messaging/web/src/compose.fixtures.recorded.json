@@ -2900,6 +2900,7 @@
    "recordEdges": [
     "integrate.RecordLink",
     "knowledge.RecordBinding",
+    "messaging.Thread",
     "storage.File"
    ],
    "recordRepresentation": "display_name",
@@ -10795,7 +10796,7 @@
      "extensions": {
       "code": "PERMISSION_DENIED"
      },
-     "message": "Denied: the current actor lacks 'comment' on messaging/channel:1.",
+     "message": "Denied: the current actor lacks 'comment' on messaging/channel:chn_support.",
      "path": [
       "compose_message"
      ]
@@ -10814,7 +10815,7 @@
      "extensions": {
       "code": "PERMISSION_DENIED"
      },
-     "message": "Denied: the current actor lacks 'comment' on messaging/channel:1.",
+     "message": "Denied: the current actor lacks 'comment' on messaging/channel:chn_support.",
      "path": [
       "compose_message"
      ]

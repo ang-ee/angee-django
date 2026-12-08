@@ -10,6 +10,24 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **Chatter is a thread kind.** `Thread.kind` distinguishes the unique chatter
+  per record parent from conversations (the default); source conversations keep
+  their inbox behavior even with a record parent. Chatter lookup and creation
+  move to `Thread.objects.chatter_for(record)` and `ensure_chatter(record)`.
+  `message_thread_attachment()` is removed; use `message_thread()`.
+  `ThreadAttachment` retains source links only, with `role="source"`; its history
+  keeps the retired `chatter` value readable without recreating live chatter edges.
+  `record_thread` keeps its GraphQL shape; resource metadata names the capability
+  `messaging.Thread:chatter`.
+  **Upgrade:** after `parent_link`, copy
+  `src/angee/messaging/compose_migrations/messaging/chatter_kind.py` into the
+  host's messaging history and replace its placeholder with that explicit leaf,
+  before automatic migration authoring or provisioning. It classifies threads,
+  retains follower receipts and notifications, then removes live chatter edges;
+  reversal recreates those edges with new ids. Keep this template until hosts
+  carrying chatter attachments have crossed the upgrade. Fresh hosts use their
+  initial migrations. No permission grants change.
+
 - **Populated pre-R1 hosts cross R1 and the parent rename with templates.** The
   R1 schema templates add columns but carry no data, and the `parent_link`
   templates rename state that only R1 hosts hold, so a host with data on the
@@ -8072,21 +8090,11 @@ live in code docstrings.
   `delete` use. An unattached record file is reachable only by its viewers and
   admins, so narrowing one leaves its owner without it. Operators re-sync the
   permission schema: storage revision 13.
-- A record's chatter thread has no owner. `ThreadAttachmentManager.ensure_for_record`
-  no longer makes the record's creator its owner, and releases the owner an
-  existing chatter thread still carries the next time the record attaches it, as
-  it already did for broadcasting hosts. The creator keeps its attribution
-  (`created_by`) and reaches the thread, its messages, parts and their files only
-  through the record (`messaging/thread#chatter_read`). A record type that
-  contributes no `chatter_read` arm (the `ThreadedModelMixin.thread_attachments`
-  contract) now lends its chatter's generic reads (part files, follower
-  identities, colleague pickers) to nobody but admins, where its creator used to
-  reach them as owner. Upgrade: such a record owner contributes the arm, and a
-  host releases the owners existing chatter threads carry with a data migration
-  over its historical models, for example
-  `Thread.objects.filter(attachments__role="chatter").exclude(owner=None).order_by().update(owner=None)`
-  (historical models keep `Meta.ordering` on `sqid`, which migration state does
-  not carry, so a joined update clears the ordering).
+- A record's chatter thread has no owner; its creator keeps attribution
+  (`created_by`). The current `ThreadManager.ensure_chatter` reconciles retained
+  owners, and access follows `Thread.parent`. The parent-link and chatter-kind
+  upgrades supersede the attachment-backed policy and lookup described by this
+  original change; see [Messaging contracts](src/angee/messaging/README.md).
 - `ThreadedModelMixin.thread_moderate_access` (default `write`) names the record
   permission chatter moderation requires: editing and deleting other people's
   comments, trashing and restoring comments, listing the removed ones and managing
@@ -8789,7 +8797,8 @@ Consumer-facing renames and removals, each with its replacement.
   ambient actor or system context. Omit `actor` for REBAC's ambient scope; pass
   an actor to pin it.
 - `ThreadedModelMixin.thread_attachment_role` is deleted; read
-  `ThreadAttachment.AttachmentRole.CHATTER`.
+  `Thread.Kind.CHATTER` for thread classification. Record transcript methods
+  continue to accept `role="chatter"`.
 - A related container declares `relatedCount: { models }` (was `count: { id,
   models }`); its container id is the server related count id.
 - Loading owners take `loadingLabel`: `RecordHeader`, `Combobox.Status`,

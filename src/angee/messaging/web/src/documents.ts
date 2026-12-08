@@ -14,10 +14,10 @@ export const DiscardHeldDraftsDocument = graphql(`
 
 /** The model every messaging-owned channel surface binds to. */
 export const CHANNEL_MODEL = "messaging.Channel";
-/** The edge a record carries its chatter and source conversations through. */
+/** The edge retaining a record's source conversations. */
 export const THREAD_ATTACHMENT_MODEL = "messaging.ThreadAttachment";
 /** The `recordEdges` entry of a type that keeps chatter: the edge's chatter role, which only threaded models carry. */
-export const THREAD_CHATTER_EDGE = `${THREAD_ATTACHMENT_MODEL}:chatter`;
+export const THREAD_CHATTER_EDGE = "messaging.Thread:chatter";
 
 // Messaging-owned read dependencies and mutation invalidation keys. The shared
 // useRecordThreadQuery also observes the parent record's ledger refreshes.

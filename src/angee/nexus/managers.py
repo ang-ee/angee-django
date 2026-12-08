@@ -639,6 +639,7 @@ class TieManager[TieT: Tie](_TieManagerBase[TieT]):
         message_model = apps.get_model("messaging", "Message")
         edge_model = apps.get_model("messaging", "MessageEdge")
         public = apps.get_model("messaging", "Thread").Modality.PUBLIC_THREAD
+        chatter = apps.get_model("messaging", "Thread").Kind.CHATTER
         published = message_model.objects.sudo(reason="nexus.interaction.evidence").published().values("pk")
 
         def pairs(rows: Any, source: str, target: str) -> Any:
@@ -660,7 +661,7 @@ class TieManager[TieT: Tie](_TieManagerBase[TieT]):
                     recipient_model.RecipientRole.CC,
                 ),
                 message__thread__attachments__isnull=True,
-            ).exclude(message__thread__modality=public),
+            ).exclude(models.Q(message__thread__modality=public) | models.Q(message__thread__kind=chatter)),
             "message__sender__",
             "handle__",
         )
@@ -672,7 +673,7 @@ class TieManager[TieT: Tie](_TieManagerBase[TieT]):
                 pk__in=published,
                 reply_to_id__in=published,
                 thread__attachments__isnull=True,
-            ).exclude(thread__modality=public),
+            ).exclude(models.Q(thread__modality=public) | models.Q(thread__kind=chatter)),
             "sender__",
             "reply_to__sender__",
         )
@@ -685,7 +686,7 @@ class TieManager[TieT: Tie](_TieManagerBase[TieT]):
                 dst_id__in=published,
                 kind=edge_model.EdgeKind.MENTION,
                 src__thread__attachments__isnull=True,
-            ).exclude(src__thread__modality=public),
+            ).exclude(models.Q(src__thread__modality=public) | models.Q(src__thread__kind=chatter)),
             "src__sender__",
             "dst__sender__",
         )

@@ -1,7 +1,7 @@
 """Model-owned generic record edges, accepted targets and deletion policy.
 
 **Placement invariant.** Every polymorphic edge and every reverse
-``GenericRelation`` onto one (``messaging.ThreadedModelMixin.thread_attachments``,
+``GenericRelation`` onto one (``messaging.ThreadedModelMixin.chatter_threads``,
 ``projects.ProjectBindingsMixin.project_bindings``) must be declared on, and any
 mixin owning it composed onto, the *same* topmost REBAC-typed MTI ancestor the
 canonical write keys on. A reverse ``GenericRelation`` filters at its declaring
