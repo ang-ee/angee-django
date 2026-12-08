@@ -5,11 +5,11 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from django import conf
-from django.apps import AppConfig
+from django.apps import AppConfig, apps
+from django.core import checks
 
 if TYPE_CHECKING:
     from django_compose.provision import ProvisionContext
-from django.core import checks
 
 
 class ResourcesConfig(AppConfig):
@@ -23,8 +23,15 @@ class ResourcesConfig(AppConfig):
 
         The load writes through the resource managers, so the database router
         places every row; provisioning passes no database.
+
+        IAM depends on resources for its declarations, placing its provision
+        hook later in app order. Run that idempotent hook here too so its checks
+        and configured bootstrap admin precede every tier, including adapters
+        that act as the admin. Resource-only hosts need no IAM.
         """
 
+        if apps.is_installed("angee.iam"):
+            getattr(apps.get_app_config("iam"), "compose_provision")(context)
         context.call('resources', 'load', include_demo=conf.settings.ANGEE_RESOURCE_INCLUDE_DEMO)
 
     def ready(self) -> None:
