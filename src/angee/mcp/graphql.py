@@ -309,6 +309,9 @@ class _Projection(BaseModel):
             properties = {child.key: child.json_schema(child_node) for child in self.children}
             obj = {"type": "object", "properties": properties}
             schema = {"type": "array", "items": obj} if self.is_list else obj
+        if field is not None and not isinstance(field.type, GraphQLNonNull) and schema:
+            # A nullable GraphQL field may answer null; advertise that so consumers validate real results.
+            schema = {"anyOf": [schema, {"type": "null"}]}
         if field is not None and field.description:
             schema["description"] = field.description
         return schema
