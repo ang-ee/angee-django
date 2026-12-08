@@ -5,7 +5,6 @@ from datetime import timedelta
 
 import pytest
 from django.apps import apps
-from django.contrib.contenttypes.models import ContentType
 from django.utils import timezone
 from rebac import PermissionDenied, actor_context, system_context
 
@@ -78,13 +77,7 @@ def test_an_awaited_reply_wakes_only_the_task_owning_that_chatter_thread() -> No
             task = Task(title=title, snoozed_at=now, snoozed_by=snoozer, snoozed_awaiting=replier)
             task.sudo(reason="tests.work.scopes.chatter.create").save(ownerless=True)
             tasks.append(task)
-        thread = Thread.objects.create(modality=Thread.Modality.GROUP)
-        apps.get_model("messaging", "ThreadAttachment")._base_manager.create(
-            thread=thread,
-            content_type=ContentType.objects.get_for_model(Task),
-            object_id=tasks[0].pk,
-            role="chatter",
-        )
+        thread = Thread.objects.ensure_chatter(tasks[0])
         message_model = apps.get_model("messaging", "Message")
         by_snoozer, by_replier = (
             message_model._base_manager.create(thread=thread, created_by=author) for author in (snoozer, replier)

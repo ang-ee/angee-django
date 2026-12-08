@@ -577,6 +577,12 @@ class TagAssignment(ParentAccessMixin, HistoryMixin, AuditMixin, RecordRefMixin,
     binding_fields = ("content_type", "object_id", "parent_content_type", "parent_object_id")
     binding_move_reasons = ("merge",)
 
+    @classmethod
+    def parent_copy_source(cls) -> str:
+        """The tagged target's tag_parent() owns the authority bind_tag_parent copies."""
+
+        return "target"
+
     sqid_prefix = "tga_"
 
     tag = models.ForeignKey(

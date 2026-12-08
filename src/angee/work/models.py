@@ -1036,13 +1036,13 @@ class TaskWorkQuerySet[TaskT: TaskWork](ProjectTaskQuerySet[TaskT]):
         if message.thread_id is None:
             return 0
         chatter = (
-            apps.get_model("messaging", "ThreadAttachment")
+            apps.get_model("messaging", "Thread")
             ._base_manager.filter(
-                content_type=ContentType.objects.get_for_model(self.model),
-                thread_id=message.thread_id,
-                role="chatter",
+                parent_content_type=ContentType.objects.get_for_model(self.model),
+                pk=message.thread.canonical().pk,
+                kind="chatter",
             )
-            .values("object_id")
+            .values("parent_object_id")
         )
         return self.filter(pk__in=models.Subquery(chatter)).wake_replied(message, replier_id=message.created_by_id)
 

@@ -3,6 +3,7 @@ _meta:
 rows:
   - xref: mvp_bakeoff
     fields:
+      call: proposals.mvp_call
       project: proposals.competitive_mvp
       name: Neighborhood services MVP bake-off
       facilitator: iam.user_admin

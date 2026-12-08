@@ -1,16 +1,19 @@
 """The additive release on real composed models and SQLite, including old-code writes."""
 
+from copy import deepcopy
 from importlib import import_module
 from itertools import count
 
 from django.apps import apps
 from django.contrib.contenttypes.models import ContentType
 from django.core import checks
+from django.core.management import call_command
 from django.db import connection, migrations, models
 from django.db.migrations.autodetector import MigrationAutodetector
 from django.db.migrations.executor import MigrationExecutor
 from django.db.migrations.graph import MigrationGraph
-from django.db.migrations.state import ProjectState
+from django.db.migrations.questioner import MigrationQuestioner
+from django.db.migrations.state import ModelState, ProjectState
 from django.db.migrations.writer import MigrationWriter
 from django.test import TransactionTestCase
 from django.utils import timezone
@@ -18,27 +21,56 @@ from rebac import generic_target
 from rebac.resources import model_resource_type
 
 from angee.base.permissions import declared_rebac_definition
+from tests.r1_schema_snapshot import APP_MODELS, MODELS
 
 APPS = ('tags', 'storage', 'messaging', 'extraction', 'projects', 'proposals')
 EMPTY_MODELS = ('storage.Blob', 'projects.Activity', 'proposals.Call', 'proposals.Note')
-BINDINGS = {
-    'messaging.Thread': 'home',
-    'messaging.Message': 'root',
-    'messaging.Part': 'root',
-    'messaging.Reaction': 'root',
-    'messaging.Recipient': 'root',
-    'messaging.MessageEdge': 'root',
-    'messaging.ThreadFollower': 'root',
-    'messaging.ThreadAttachment': 'root',
-    'storage.File': 'home',
-    'extraction.ExtractionLineage': 'root',
-    'extraction.Extraction': 'root',
-    'extraction.ExtractionSource': 'root',
-    'extraction.ExtractionPage': 'root',
-    'extraction.ExtractionPart': 'root',
-    'tags.TagAssignment': 'root',
-    'projects.Activity': 'root',
-}
+BINDINGS = (
+    'messaging.Thread', 'messaging.Message', 'messaging.Part', 'messaging.Reaction',
+    'messaging.Recipient', 'messaging.MessageEdge', 'messaging.ThreadFollower', 'messaging.ThreadAttachment',
+    'storage.File', 'extraction.ExtractionLineage', 'extraction.Extraction', 'extraction.ExtractionSource',
+    'extraction.ExtractionPage', 'extraction.ExtractionPart', 'tags.TagAssignment', 'projects.Activity',
+)
+
+
+def release_state(current):
+    """Overlay independent release-time declarations, keeping later changes out of the R1 proof."""
+
+    state = current.clone()
+    for label, name in tuple(state.models):
+        if label in APP_MODELS and name not in APP_MODELS[label]:
+            state.remove_model(label, name)
+    for (label, _name), values in MODELS.items():
+        state.add_model(ModelState(label, *deepcopy(values)))
+    return state
+
+
+def change_schema(before, after):
+    """Use native autodetected operations to host the frozen release in this disposable database."""
+
+    changes = MigrationAutodetector(
+        before.clone(), after.clone(),
+        MigrationQuestioner(defaults={'ask_initial': True}),
+    ).changes(graph=MigrationGraph())
+    graph = MigrationGraph()
+    for label, items in changes.items():
+        for migration in items:
+            graph.add_node((label, migration.name), migration)
+    for key, migration in graph.nodes.items():
+        for dependency in migration.dependencies:
+            if dependency in graph.nodes:
+                graph.add_dependency(migration, key, dependency)
+    before = before.clone()
+    applied = set()
+    transitions = []
+    for leaf in graph.leaf_nodes():
+        for key in graph.forwards_plan(leaf):
+            if key not in applied:
+                transitions.append((graph.nodes[key], before.clone()))
+                with connection.schema_editor() as editor:
+                    before = graph.nodes[key].apply(before, editor)
+                applied.add(key)
+    return transitions
 
 
 def release_migrations():
@@ -127,11 +159,12 @@ class HistoricalRows:
 
 
 class R1SchemaTests(TransactionTestCase):
-    """No authorization wiring or backfill accompanies the reversible schema."""
+    """R1 remains reversible; the live models now expose their activated parent policies."""
 
     def test_migrations_match_composer_and_support_rollback_inserts(self):
         upgrades = release_migrations()
-        current = ProjectState.from_apps(apps)
+        live = ProjectState.from_apps(apps)
+        current = release_state(live)
         before = previous_state(current, upgrades)
         expected = before.clone()
         graph = MigrationGraph()
@@ -143,8 +176,8 @@ class R1SchemaTests(TransactionTestCase):
             expected = upgrade.mutate_state(expected)
         # Native autodetection verifies the frozen templates describe the composed
         # additions exactly; no RunPython, removal, or unrelated schema alteration.
-        self.assertEqual(MigrationAutodetector(expected, current).changes(graph=graph), {})
-        detected = MigrationAutodetector(before, current).changes(graph=graph)
+        self.assertEqual(MigrationAutodetector(expected.clone(), current.clone()).changes(graph=graph), {})
+        detected = MigrationAutodetector(before.clone(), current.clone()).changes(graph=graph)
         for upgrade in upgrades:
             operations = [op for migration in detected[upgrade.app_label] for op in migration.operations]
             self.assertEqual(
@@ -153,6 +186,7 @@ class R1SchemaTests(TransactionTestCase):
 
         executor = MigrationExecutor(connection)
         present = set(APPS)
+        transitions = change_schema(live, current)
         try:
             for upgrade in reversed(upgrades):
                 executor.unapply_migration(before.clone(), upgrade)
@@ -167,29 +201,36 @@ class R1SchemaTests(TransactionTestCase):
             # These models have no knowledge of any new column, exactly like
             # pre-release code running after an R1 code rollback.
             omitted = old_rows.affected()
-            self.assert_defaults(original + omitted, upgrades)
+            self.assert_defaults(original + omitted, upgrades, current.apps)
             for label in EMPTY_MODELS:
-                self.assertEqual(apps.get_model(label)._base_manager.count(), 0, label)
+                self.assertEqual(current.apps.get_model(label)._base_manager.count(), 0, label)
             for upgrade in reversed(upgrades):
                 executor.unapply_migration(before.clone(), upgrade)
                 present.remove(upgrade.app_label)
             self.assert_old_rows(original, snapshots)
             tables = set(connection.introspection.table_names())
             for label in EMPTY_MODELS:
-                self.assertNotIn(apps.get_model(label)._meta.db_table, tables)
+                self.assertNotIn(current.apps.get_model(label)._meta.db_table, tables)
             for upgrade in upgrades:
                 for operation in upgrade.operations:
                     if isinstance(operation, migrations.AddField):
                         model = before.apps.get_model(upgrade.app_label, operation.model_name)
                         with connection.cursor() as cursor:
                             columns = connection.introspection.get_table_description(cursor, model._meta.db_table)
-                        field = apps.get_model(upgrade.app_label, operation.model_name)._meta.get_field(operation.name)
+                        released = current.apps.get_model(upgrade.app_label, operation.model_name)
+                        field = released._meta.get_field(operation.name)
                         self.assertNotIn(field.column, {column.name for column in columns})
         finally:
             # TransactionTestCase's flush and following tests see the current schema.
             for upgrade in upgrades:
                 if upgrade.app_label not in present:
                     executor.apply_migration(before.clone(), upgrade)
+            # The old-code fixtures can omit fields required by later releases.
+            # Flush them before restoring today's non-null columns.
+            call_command('flush', interactive=False, inhibit_post_migrate=True, verbosity=0)
+            for migration, state in reversed(transitions):
+                with connection.schema_editor() as editor:
+                    migration.unapply(state, editor)
 
     def assert_old_rows(self, rows, snapshots):
         for row in rows:
@@ -197,18 +238,18 @@ class R1SchemaTests(TransactionTestCase):
             for field in row._meta.concrete_fields:
                 self.assertEqual(getattr(row, field.attname), snapshots[row._meta.label_lower, row.pk][field.attname])
 
-    def assert_defaults(self, rows, upgrades):
+    def assert_defaults(self, rows, upgrades, registry):
         for upgrade in upgrades:
             for operation in upgrade.operations:
                 if not isinstance(operation, migrations.AddField):
                     continue
                 self.assertTrue(operation.field.has_db_default())
-                model = apps.get_model(upgrade.app_label, operation.model_name)
+                model = registry.get_model(upgrade.app_label, operation.model_name)
                 ids = [row.pk for row in rows if row._meta.label_lower == model._meta.label_lower]
                 self.assertTrue(ids, model._meta.label)
                 expected = 'private' if operation.name == 'visibility' else None
                 self.assertEqual(
-                    list(model._base_manager.filter(pk__in=ids).values_list(operation.name, flat=True)),
+                    list(model._base_manager.filter(pk__in=ids).order_by('pk').values_list(operation.name, flat=True)),
                     [expected] * len(ids),
                 )
 
@@ -220,7 +261,8 @@ class R1SchemaTests(TransactionTestCase):
         target = generic_target(channel)
         integration = apps.get_model('integrate.Integration')
         self.assertEqual(target.content_type, ContentType.objects.get_for_model(integration))
-        for label, name in BINDINGS.items():
+        for label in BINDINGS:
+            name = 'parent'
             with self.subTest(model=label):
                 model = apps.get_model(label)
                 values = target.lookups(model, name)
@@ -253,16 +295,14 @@ class R1SchemaTests(TransactionTestCase):
         ):
             self.assertEqual(apps.get_model(label).record_ref_field().name, name)
 
-    def test_empty_models_and_columns_are_unmapped(self):
-        for label in EMPTY_MODELS:
+    def test_activated_models_declare_their_current_policy(self):
+        for label, resource in (
+            ('storage.Blob', None), ('extraction.ExtractionLineage', None), ('projects.Activity', 'projects/activity'),
+            ('proposals.Call', 'proposals/call'), ('proposals.Note', 'proposals/note'),
+        ):
             model = apps.get_model(label)
-            self.assertIsNone(model_resource_type(model))
-            self.assertIsNone(declared_rebac_definition(model))
+            self.assertEqual(model_resource_type(model), resource)
+            self.assertEqual(declared_rebac_definition(model) is not None, resource is not None)
             self.assertEqual(model._base_manager.count(), 0)
-        for label, name in BINDINGS.items():
-            definition = declared_rebac_definition(apps.get_model(label))
-            if definition is not None:
-                for relation in definition.relations:
-                    self.assertNotEqual(getattr(relation.backing, 'path', None), name)
         errors = [issue for issue in checks.run_checks(databases=[]) if issue.level >= checks.ERROR]
         self.assertEqual(errors, [])

@@ -76,7 +76,7 @@ def test_inbox_delivery_always_creates_one_independently_acknowledged_row(audien
         assert not ThreadFollower._base_manager.filter(thread=message.thread, party=case.party).exists()
     with system_context(reason="test.audience.retry"):
         assert ThreadNotification.objects.fanout_for_message(
-            message, attachment=case.attachment, created_by_id=case.author.pk,
+            message, created_by_id=case.author.pk,
         ) == 0
     notice.refresh_from_db()
     assert notice.read_at == instant
@@ -135,7 +135,7 @@ def test_roster_add_dismiss_and_remove_take_effect_without_copying_followers(aud
     with system_context(reason="fixtures.load"):
         Membership._base_manager.filter(pk=member.pk).delete()
     assert not ThreadNotification._base_manager.filter(message=fanout(case)).exists()
-    assert not ThreadFollower._base_manager.filter(thread=case.attachment.thread, party=case.party).exists()
+    assert not ThreadFollower._base_manager.filter(thread=case.thread, party=case.party).exists()
 
 
 def test_team_seat_removal_ends_an_unreadable_follow(audience_record):
@@ -188,7 +188,7 @@ def test_changing_the_record_named_account_moves_the_audience(audience_record):
         second = case.record.message_post("After reassignment")
     assert ThreadNotification._base_manager.get(message=first).user_id == case.recipient.pk
     assert ThreadNotification._base_manager.get(message=second).user_id == replacement.pk
-    assert not ThreadFollower._base_manager.filter(thread=case.attachment.thread,
+    assert not ThreadFollower._base_manager.filter(thread=case.thread,
                                                   party__person__user__in=(case.recipient, replacement)).exists()
 
 
@@ -257,10 +257,10 @@ def test_system_creation_writes_no_note_no_thread_and_no_follow(audience_record)
     # elevated insert leaves no thread behind and subscribes nobody.
     with system_context(reason="test.audience.system-create"):
         record = Project.objects.create(title="System-created record")
-        assert not record.thread_attachments.filter(role="chatter").exists()
+        assert not record.chatter_threads.filter(kind="chatter").exists()
         assert not Message._base_manager.filter(message_type="notification", created_by__isnull=True,
-                                                thread__attachments__object_id=record.pk).exists()
-        assert not ThreadFollower._base_manager.filter(thread__attachments__object_id=record.pk).exists()
+                                                thread__parent_object_id=record.pk).exists()
+        assert not ThreadFollower._base_manager.filter(thread__parent_object_id=record.pk).exists()
 
 
 @pytest.mark.parametrize("size", [1, 10])

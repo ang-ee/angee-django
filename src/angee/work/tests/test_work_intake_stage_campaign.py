@@ -146,7 +146,7 @@ def test_link_retargeting_reads_live_without_writing_either_tuple_store(queue_ca
         edge = next(reference for reference in references(Task) if reference.model is Link)
         edge.move(edge.rows(source), survivor=target)
     link.refresh_from_db()
-    assert link.object_id == target.pk
+    assert link.parent_object_id == target.pk
     assert not link.with_actor(people["member"]).has_access("read")
     assert link.with_actor(people["reader"]).has_access("read")
     assert relationship_snapshot() == before

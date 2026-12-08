@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from django.apps import apps
 from rebac import actor_context, system_context
 
 from angee.graphql.capabilities import held_permissions, permission_expression
@@ -57,3 +58,23 @@ def test_held_permissions_inside_system_context_are_the_actors_own(db: None) -> 
             assert held_permissions(row, NAMES) == frozenset(NAMES)
         with actor_context(outsider):
             assert held_permissions(row, NAMES) == frozenset()
+
+
+def test_retained_parent_permissions_agree_between_projection_and_point_read(db: None) -> None:
+    """Trash hides lists; a retained row still answers its parent's actor-specific permissions."""
+
+    owner = create_user("retained-permissions-owner")
+    outsider = create_user("retained-permissions-outsider")
+    message = apps.get_model("messaging", "Message")
+    with system_context(reason="fixtures.load"):
+        thread = apps.get_model("messaging", "Thread").objects.create(owner=owner)
+        row = message.objects.create(thread=thread)
+    row.with_actor(owner).trash()
+    assert not message.objects.with_actor(owner).filter(pk=row.pk).exists()
+    for actor, expected in ((owner, frozenset({"write"})), (outsider, frozenset())):
+        with actor_context(actor):
+            assert held_permissions(row, ("write",)) == expected
+            rows = message.objects.including_trashed().with_actor(actor).filter(pk=row.pk)
+            assert list(rows.annotate(_held=permission_expression(rows, "write")).values_list("_held", flat=True)) == (
+                [True] if expected else []
+            )

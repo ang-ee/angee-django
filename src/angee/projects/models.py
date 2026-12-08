@@ -856,10 +856,13 @@ class ActivityQuerySet[ActivityT: Activity](AngeeHistoryQuerySet[ActivityT]):
     def assigned_to(self, actor: Any) -> Self:
         """Start with this account's rows, then narrow by each root's current read scope."""
 
+        return self.filter(self.assigned_to_filter(actor)).through_parent(actor=actor)
+
+    def assigned_to_filter(self, actor: Any) -> models.Q:
+        """Assignment alone, for predicates correlated to an already authorized activity."""
+
         user_id = actor_user_id(to_subject_ref(actor)) if actor is not None else None
-        if user_id is None:
-            return self.none()
-        return self.filter(assignee_id=user_id).through_parent(actor=actor)
+        return models.Q(pk__in=[]) if user_id is None else models.Q(assignee_id=user_id)
 
 
 _ActivityManagerBase = AngeeHistoryManager.from_queryset(ActivityQuerySet)
@@ -1833,6 +1836,8 @@ class ActivityType(AuditMixin, AngeeDataModel, concrete=True):
 class Activity(ParentAccessMixin, RecordRefMixin, HistoryMixin, AngeeDataModel, concrete=True):
     """An assigned action under one record, readable only with that record."""
 
+    record_ref_name = "parent"
+
     parent_permissions = {**ParentAccessMixin.parent_permissions, "create": "comment", "delete": "write"}
     direct_permissions = {"comment": "comment__direct"}
     conditional_permissions = {"write": ("read", "assignee"), "comment": ("read", "assignee")}
@@ -1878,6 +1883,7 @@ class Activity(ParentAccessMixin, RecordRefMixin, HistoryMixin, AngeeDataModel, 
         abstract = True
         rebac_resource_type = "projects/activity"
         ordering = ("-state", "due_date", "pk")
+        verbose_name_plural = "activities"
         indexes = (models.Index(fields=("parent_content_type", "parent_object_id")),)
 
     def __str__(self) -> str:

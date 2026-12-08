@@ -38,6 +38,7 @@ from angee.graphql.ids import (
 from angee.graphql.node import NODE_DISPLAY_NAME_DESCRIPTION, AngeeNode
 from angee.graphql.related_counts import RelatedCount
 from angee.graphql.relations import (
+    RECORD_REFERENCE_READ,
     RecordReferenceNode,
     actor_scoped_public_id,
     readable_record_references,
@@ -172,10 +173,12 @@ class FileType(AuthoredRefMixin, TrashedRefMixin, RecordReferenceNode):
 
     model_label: str | None = strawberry_django.field(
         resolver=RecordReferenceNode.reference_model,
+        annotate=RECORD_REFERENCE_READ,
         only=["parent_content_type_id", "parent_object_id"],
     )
     record_id: PublicID | None = strawberry_django.field(
         resolver=RecordReferenceNode.reference_id,
+        annotate=RECORD_REFERENCE_READ,
         only=["parent_content_type_id", "parent_object_id"],
     )
 

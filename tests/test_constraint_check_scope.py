@@ -159,7 +159,8 @@ def test_without_an_actor_the_checks_run_as_they_are_and_strict_mode_refuses_the
         GuardedUniqueRow(owner=rows.alice, email="bob@example.com").full_clean()
 
 
-def test_only_a_rule_that_reads_other_rows_elevates_and_once_per_check(rows: Any) -> None:
+def test_only_a_rule_that_reads_other_rows_elevates_and_once_per_check(rows: Any, settings: Any) -> None:
+    settings.REBAC_AUDIT_BYPASSES = True
     with actor_context(rows.alice):
         before = _bypass_audits()
         PlainRow(title="plain").full_clean()

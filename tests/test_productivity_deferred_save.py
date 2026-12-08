@@ -23,7 +23,7 @@ from tests.conftest import Backend, Drive, create_user
 @pytest.fixture
 def deferred_save_rows(db: Any) -> Iterator[dict[str, models.Model]]:
     del db
-    with system_context(reason="tests.productivity.deferred_save.setup"):
+    with system_context(reason="fixtures.load"):
         queue = Queue.objects.create(key="DEFERRED", name="Deferred", slug="deferred")
         cycle = Cycle.objects.create(queue=queue, number=1, starts_on=date(2026, 1, 1), ends_on=date(2026, 1, 7))
         task = Task.objects.create(title="Original", queue=queue)
@@ -35,7 +35,7 @@ def deferred_save_rows(db: Any) -> Iterator[dict[str, models.Model]]:
         binding = ProjectBinding.objects.create(project=project, target=drive)
         initiative = Initiative.objects.create(name="Original")
         placement = InitiativeProject.objects.create(initiative=initiative, project=project)
-        report = Update.objects.create(target=initiative, health="on_track", body="Original")
+        report = Update.objects.create(parent=initiative, health="on_track", body="Original")
         rows = {
             "queue": queue,
             "stage": Stage.objects.get(queue=queue, category="unstarted"),
@@ -85,7 +85,7 @@ def test_save_preserves_concurrent_change_to_deferred_column(
         setattr(loaded, edited_field, edited_value)
     pre_save.connect(update_deferred_column, sender=model)
     try:
-        with system_context(reason="tests.productivity.deferred_save.persist"):
+        with system_context(reason="fixtures.load"):
             loaded.save()
     finally:
         pre_save.disconnect(update_deferred_column, sender=model)

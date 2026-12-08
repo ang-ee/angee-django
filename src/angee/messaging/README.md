@@ -1,6 +1,12 @@
 # Messaging contracts
 
-Record chatter and source conversations have different identity. Chatter folds
+Record chatter and source conversations have different identity. `Thread.kind`
+is `chatter` for the one owned thread per record parent and `conversation` by
+default. `Thread.objects.ensure_chatter(record)` creates it;
+`Thread.objects.chatter_for(record)` only looks it up. `ThreadAttachment` retains
+source links; its live `role` is always `source`. Historical attachment roles keep
+the former vocabulary so retained evidence remains readable. A record-parented conversation stays
+in the inbox unless its redirect group contains chatter. Chatter folds
 through core `MergeableMixin`: the retired thread redirects to its survivor,
 while its messages, follower occurrences and history stay on their physical rows.
 The current record owns read, post and moderation admission through the record
@@ -31,9 +37,9 @@ retained threads' parents or physical message identities.
 The notification inbox is `ThreadNotificationQuerySet.inbox()`: the recipient's
 own rows filtered by the returned message's current parent in the same SQL query.
 Revocation and parent moves remove unreadable rows immediately. Notification
-recipient, message and thread identities are immutable. An attachment changes
-only when a retired record is deleted, within the same merged thread group;
-every write validates the message and attachment bindings. Rendering uses that
+recipient, message, thread and source attachment identities are immutable.
+Chatter notifications and follows have no attachment: the surviving thread owns
+their record context. Every write validates the message and source attachment bindings. Rendering uses that
 same filtered collection. Family children have no top-level GraphQL collection;
 read them through their message or thread.
 
@@ -65,7 +71,9 @@ An authoritative source audience correction uses
 `Message.objects.correct_source_thread(message, channel=..., expected_thread=..., thread=...)`.
 The native owner compares the locked previous thread, requires the envelope and
 both threads to belong to that channel, and refuses locally authored messages.
-It preserves content and repairs recipients and both physical thread counters.
+It preserves part identities and MIME content, reuses storage file occurrences
+at the corrected access parent without moving shared originals, and repairs
+recipients and both physical thread counters in the same transaction.
 `ingest(..., explicit_thread=..., expected_thread=...)` composes the same command
 with envelope ingestion; absent the exact precondition, changing an explicit
 source thread remains refused. Historical ingestion suppresses live message

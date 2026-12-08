@@ -22,14 +22,14 @@ from tests.conftest import Backend, Drive, Folder, Vendor
 from tests.iam_models import Group
 
 
-def test_group_membership_reaches_and_revokes_project_resource_cascade(db: None) -> None:
-    """Person and service members inherit one project grant and lose every arrow on removal."""
+def test_group_membership_revokes_direct_grants_and_parent_cascades(db: None) -> None:
+    """Navigation grants nothing; explicit group grants propagate and revoke through parent edges."""
 
     del db
     user_model = apps.get_model("iam", "User")
-    owner = user_model.objects.create_user(username="composite-owner")
-    person = user_model.objects.create_user(username="composite-person", kind="person")
-    service = user_model.objects.create_user(username="composite-service", kind="service")
+    owner = user_model.objects.create_user(username="composite-owner", audience="member")
+    person = user_model.objects.create_user(username="composite-person", kind="person", audience="member")
+    service = user_model.objects.create_user(username="composite-service", kind="service", audience="member")
     with system_context(reason="test composite resources"):
         group = Group.objects.create(name="Composite editors")
         group.add_member(str(SubjectRef(to_object_ref(person))))
@@ -60,12 +60,20 @@ def test_group_membership_reaches_and_revokes_project_resource_cascade(db: None)
             [
                 RelationshipTuple(to_object_ref(project), "editor", group_members),
                 RelationshipTuple(
-                    ObjectRef("knowledge/role", "vault_viewer"),
+                    ObjectRef("angee/role", "composite_auditor"),
                     "member",
                     group_members,
                 ),
             ]
         )
+        for member in (person, service):
+            assert project.with_actor(member).has_access("write")
+            assert not folder.with_actor(member).has_access("read")
+            assert not channel.with_actor(member).has_access("read")
+        write_relationships([
+            RelationshipTuple(to_object_ref(folder), "editor", group_members),
+            RelationshipTuple(to_object_ref(channel.integration_ptr), "editor", group_members),
+        ])
 
     for member in (person, service):
         assert project.with_actor(member).has_access("write")
@@ -79,14 +87,14 @@ def test_group_membership_reaches_and_revokes_project_resource_cascade(db: None)
             .check_access(
                 subject=SubjectRef(to_object_ref(member)),
                 action="member",
-                resource=ObjectRef("knowledge/role", "vault_viewer"),
+                resource=ObjectRef("angee/role", "composite_auditor"),
             )
             .allowed
         )
         access = principal_access(SubjectRef(to_object_ref(member)))
         public_group = str(public_subject_ref(group_members))
         assert any(
-            row.role == "knowledge/role:vault_viewer" and row.source == public_group and not row.direct
+            row.role == "angee/role:composite_auditor" and row.source == public_group and not row.direct
             for row in access.roles
         )
         assert any(
@@ -105,7 +113,7 @@ def test_group_membership_reaches_and_revokes_project_resource_cascade(db: None)
         )
 
     group_access = principal_access(group_members)
-    assert any(row.role == "knowledge/role:vault_viewer" and row.direct for row in group_access.roles)
+    assert any(row.role == "angee/role:composite_auditor" and row.direct for row in group_access.roles)
     assert any(
         row.resource_type == "projects/project" and row.relation == "editor" and row.direct
         for row in group_access.grants
@@ -126,7 +134,7 @@ def test_group_membership_reaches_and_revokes_project_resource_cascade(db: None)
             .allowed
         )
         access = principal_access(SubjectRef(to_object_ref(former_member)))
-        assert all(row.role != "knowledge/role:vault_viewer" for row in access.roles)
+        assert all(row.role != "angee/role:composite_auditor" for row in access.roles)
         assert all(row.resource_type != "projects/project" for row in access.grants)
         assert not project.with_actor(former_member).has_access("write")
         assert not folder.with_actor(former_member).has_access("write")
@@ -139,7 +147,7 @@ def test_group_membership_reaches_and_revokes_project_resource_cascade(db: None)
             .check_access(
                 subject=SubjectRef(to_object_ref(former_member)),
                 action="member",
-                resource=ObjectRef("knowledge/role", "vault_viewer"),
+                resource=ObjectRef("angee/role", "composite_auditor"),
             )
             .allowed
         )

@@ -104,7 +104,7 @@ def _vocabulary(*, owner: Any = None) -> tuple[Any, Any, Any, Any]:
                 tag=tag,
                 content_type=party_type,
                 object_id=party.pk,
-                **generic_target(party).lookups(TagAssignment, "root"),
+                **generic_target(party).lookups(TagAssignment, "parent"),
             )
     return mobile, mobil, ada, bob
 
@@ -353,8 +353,9 @@ def test_references_include_hidden_foreign_keys_and_each_edges_policy() -> None:
     assert edges["workflows.StepWatch"] == MergePolicy.MOVE
     assert edges["workflows.WorkflowRun"] == MergePolicy.KEEP
     assert edges["integrate.RecordLink"] == MergePolicy.MOVE
-    # A merge folds the merged record's chatter into the survivor's (the edge's merge contract).
+    # Source links move; the thread contract folds chatter into the survivor's thread.
     assert edges["messaging.ThreadAttachment"] == MergePolicy.MOVE
+    assert edges["messaging.Thread"] == MergePolicy.MOVE
     assert edges["projects.Activity"] == MergePolicy.BLOCK
 
 
@@ -401,8 +402,8 @@ def test_a_share_on_a_multi_table_child_row_is_seen_from_its_parent() -> None:
 def _links(tag: Any, title: str) -> Any:
     with system_context(reason="merge test link"):
         return Link._base_manager.create(
-            content_type=ContentType.objects.get_for_model(Tag),
-            object_id=tag.pk,
+            parent_content_type=ContentType.objects.get_for_model(Tag),
+            parent_object_id=tag.pk,
             url="https://example.test/m",
             title=title,
         )
@@ -423,7 +424,9 @@ def test_a_duplicate_that_differs_beyond_its_identity_refuses_unless_its_edge_fo
     with actor_context(_curator("merge-folds")):
         Tag.objects.get(pk=mobile.pk).merge(records=[public_id_of(mobil)])
     with system_context(reason="merge test read"):
-        assert list(Link._base_manager.filter(url="https://example.test/m").values_list("object_id", "title")) == [
+        assert list(Link._base_manager.filter(url="https://example.test/m").values_list(
+            "parent_object_id", "title",
+        )) == [
             (mobile.pk, "Kept title")
         ]
 

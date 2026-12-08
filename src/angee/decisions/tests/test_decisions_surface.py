@@ -16,7 +16,7 @@ def test_decision_models_and_verbs() -> None:
     assert registered == {decision, concern}
 
     assert manager_and_queryset_verbs(registered, addon="angee.decisions") == {
-        "Decision.manager": {"ask", "remind_due", "supersede"},
+        "Decision.manager": {"ask", "discard_exact", "remind_due", "supersede"},
         "Decision.queryset": {
             "administrators", "attention_expression", "deciders", "for_administrator", "for_records",
             "for_records_filter", "held_by_requesting_records_filter", "open", "open_expression", "open_for",

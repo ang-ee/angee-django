@@ -129,8 +129,8 @@ def test_project_ladders_keep_native_owners_and_navigation_independent(db: Any) 
             owner=None,
         )
         assert record_file.occurrence(private).pk == record_file.pk
-        project_chatter = ThreadAttachment.objects.ensure_for_record(project)
-        private_chatter = ThreadAttachment.objects.ensure_for_record(private)
+        project_chatter = Thread.objects.ensure_chatter(project)
+        private_chatter = Thread.objects.ensure_chatter(private)
         for target in (drive, bound_folder, channel, bound_thread, vault):
             ProjectBinding.objects.bind(project=project, target=target)
         page = Page.objects.create(vault=Vault.objects.create(name="Notes", owner=owner), title="Spec")
@@ -184,8 +184,8 @@ def test_project_ladders_keep_native_owners_and_navigation_independent(db: Any) 
         (record_file, "write", "task-owner", "task-reader"),
         (record_file, "share", "task-owner", "task-reader"),
         (bound_thread, "read", "admin", "reader editor outsider"),
-        (project_chatter.thread, "read", "reader", "outsider"),
-        (private_chatter.thread, "read", "task-reader", "reader"),
+        (project_chatter, "read", "reader", "outsider"),
+        (private_chatter, "read", "task-reader", "reader"),
         (record_binding, "read", "owner", "reader outsider"),
         (tag, "read", "reader", "outsider"),
         (tag, "write", "assignee", "reader"),

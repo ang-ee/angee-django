@@ -10,6 +10,56 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **Checklist citations respect source read access.** Scalar, page and GraphQL
+  assessments retain readable findings while withholding private citation identities.
+  Native field gates also protect evidence identity columns on reverse relations,
+  older results and raw projections. One source batch admits assessment identities
+  and labels, including after revocation.
+- **Exact workflow discard includes retained questions.** Current and earlier
+  created questions use the decision owner's requester declarations for complete
+  teardown and refusal of ownership outside the selected runs.
+- **Candidate admission and requester identity remain explicit.** Unsaved parent
+  rows check their own bindings even with context or bounded-only policies;
+  disabling REBAC enforcement preserves pinned and ambient requesters while
+  actorless owner writes remain refused.
+- **Parent reads use native policy without eager discovery or bypass audits.**
+  Bounded parent proofs keep lazy subqueries; scalar and unbounded reads honor
+  effective policy overrides. Unsaved checks use the candidate's own bindings,
+  and bounded-only guards reject direct or conditional permission overlap.
+- **Checklist refresh admits temporary writers transactionally.** Subject run
+  admission precedes the result-create check. Denial rolls back grants, work and
+  dispatch; exhausted findings use an admitted run that settles even with no items.
+- **Exact reset composes protected owners.** Workflow runs, trigger events,
+  decisions and complete extraction lineages expose `discard_exact(..., actor=...)`.
+  They require manage authority, retain native deletion protection and refuse
+  incomplete sets or live/shared work. Workflow retention shares the same ordered
+  root deletion. Decision contributors cooperate through `discard_dependents`;
+  mail notices participate while delivered messages survive. Subjects can call
+  `withdraw_statements(actor=...)` to retain authored values, evidence and history.
+  Reset callers must also compose existing link release, complete checklist-result
+  deletion and file purge owners; direct protected-child deletion remains refused.
+- **Owner verbs retain caller authority.** `require_access` refuses missing actors
+  in every strict mode unless a named sudo scope is active. Resource loading captures
+  its caller before elevation so publication retains that actor's attribution.
+
+- **Chatter is a thread kind.** `Thread.kind` distinguishes the unique chatter
+  per record parent from conversations (the default); source conversations keep
+  their inbox behavior even with a record parent. Chatter lookup and creation
+  move to `Thread.objects.chatter_for(record)` and `ensure_chatter(record)`.
+  `message_thread_attachment()` is removed; use `message_thread()`.
+  `ThreadAttachment` retains source links only, with `role="source"`; its history
+  keeps the retired `chatter` value readable without recreating live chatter edges.
+  `record_thread` keeps its GraphQL shape; resource metadata names the capability
+  `messaging.Thread:chatter`.
+  **Upgrade:** after `parent_link`, copy
+  `src/angee/messaging/compose_migrations/messaging/chatter_kind.py` into the
+  host's messaging history and replace its placeholder with that explicit leaf,
+  before automatic migration authoring or provisioning. It classifies threads,
+  retains follower receipts and notifications, then removes live chatter edges;
+  reversal recreates those edges with new ids. Keep this template until hosts
+  carrying chatter attachments have crossed the upgrade. Fresh hosts use their
+  initial migrations. No permission grants change.
+
 - **Populated pre-R1 hosts cross R1 and the parent rename with templates.** The
   R1 schema templates add columns but carry no data, and the `parent_link`
   templates rename state that only R1 hosts hold, so a host with data on the
@@ -23,7 +73,9 @@ live in code docstrings.
   **Upgrade:** archive the database and quiesce web and workers. Copy, in order
   and each after the host's explicit previous leaf: the `r1_schema` templates for
   storage, messaging (after storage's), posts, projects, tags and proposals; the
-  `r1_cutover` templates for storage, projects and proposals; then the eight
+  `r1_cutover` templates for storage, projects and proposals, each of storage's
+  and proposals' followed by its `r1_cutover_schema` (the schema step runs in its
+  own transaction after the data step commits); then the eight
   `parent_link` templates as below. Then run `makemigrations`, which authors the
   rest (audience, role deletions, workflow columns), and `migrate`. Each cutover
   refuses, naming the rows, data R1 has no equivalent for: file attachments,
@@ -8070,21 +8122,11 @@ live in code docstrings.
   `delete` use. An unattached record file is reachable only by its viewers and
   admins, so narrowing one leaves its owner without it. Operators re-sync the
   permission schema: storage revision 13.
-- A record's chatter thread has no owner. `ThreadAttachmentManager.ensure_for_record`
-  no longer makes the record's creator its owner, and releases the owner an
-  existing chatter thread still carries the next time the record attaches it, as
-  it already did for broadcasting hosts. The creator keeps its attribution
-  (`created_by`) and reaches the thread, its messages, parts and their files only
-  through the record (`messaging/thread#chatter_read`). A record type that
-  contributes no `chatter_read` arm (the `ThreadedModelMixin.thread_attachments`
-  contract) now lends its chatter's generic reads (part files, follower
-  identities, colleague pickers) to nobody but admins, where its creator used to
-  reach them as owner. Upgrade: such a record owner contributes the arm, and a
-  host releases the owners existing chatter threads carry with a data migration
-  over its historical models, for example
-  `Thread.objects.filter(attachments__role="chatter").exclude(owner=None).order_by().update(owner=None)`
-  (historical models keep `Meta.ordering` on `sqid`, which migration state does
-  not carry, so a joined update clears the ordering).
+- A record's chatter thread has no owner; its creator keeps attribution
+  (`created_by`). The current `ThreadManager.ensure_chatter` reconciles retained
+  owners, and access follows `Thread.parent`. The parent-link and chatter-kind
+  upgrades supersede the attachment-backed policy and lookup described by this
+  original change; see [Messaging contracts](src/angee/messaging/README.md).
 - `ThreadedModelMixin.thread_moderate_access` (default `write`) names the record
   permission chatter moderation requires: editing and deleting other people's
   comments, trashing and restoring comments, listing the removed ones and managing
@@ -8787,7 +8829,8 @@ Consumer-facing renames and removals, each with its replacement.
   ambient actor or system context. Omit `actor` for REBAC's ambient scope; pass
   an actor to pin it.
 - `ThreadedModelMixin.thread_attachment_role` is deleted; read
-  `ThreadAttachment.AttachmentRole.CHATTER`.
+  `Thread.Kind.CHATTER` for thread classification. Record transcript methods
+  continue to accept `role="chatter"`.
 - A related container declares `relatedCount: { models }` (was `count: { id,
   models }`); its container id is the server related count id.
 - Loading owners take `loadingLabel`: `RecordHeader`, `Combobox.Status`,

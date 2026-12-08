@@ -8,6 +8,7 @@ from typing import Any
 from django.apps import apps
 from django.db import models
 
+from angee.base.permissions import relation_read_queryset
 from angee.messaging.managers import MessageQuerySet
 from angee.timeline.kinds import Presentation, RecordIdentity, TimelineKind
 
@@ -26,8 +27,8 @@ class CorrespondenceKind(TimelineKind):
                               "preview", "created_by", "is_trashed", "merged_into"),
         "messaging.Part": ("message", "role", "fragment"),
         "messaging.Recipient": ("message", "handle"),
-        "messaging.Thread": ("merged_into",),
-        "messaging.ThreadAttachment": ("thread", "role"),
+        "messaging.Thread": ("merged_into", "kind"),
+        "messaging.ThreadAttachment": ("thread",),
         "parties.Handle": ("party", "display_name"),
         "parties.Party": ("merged_into", "is_trashed"),
         "parties.Circle": ("parent", "path"),
@@ -37,7 +38,7 @@ class CorrespondenceKind(TimelineKind):
     def eligible(self, model: type[models.Model]) -> bool:
         return issubclass(model, (apps.get_model("parties", "Party"), apps.get_model("parties", "Circle")))
 
-    def occurs(self, record: Any) -> bool:
+    def occurrences(self, record: Any) -> models.QuerySet:
         """Probe membership without the reader-dependent canonical-message collapse.
 
         A readable redirect remains visible when its survivor is unreadable, so
@@ -49,7 +50,7 @@ class CorrespondenceKind(TimelineKind):
         eligible = apps.get_model("messaging", "Message")._base_manager.filter(
             MessageQuerySet.inbox_q(), MessageQuerySet.untrashed_q(),
         )
-        return self._record_messages(record, eligible).exists()
+        return self._record_messages(record, eligible)
 
     @staticmethod
     def _record_messages(record: Any, messages: models.QuerySet) -> models.QuerySet:
@@ -78,9 +79,12 @@ class CorrespondenceKind(TimelineKind):
     def queryset(self, record: Any, actor: Any) -> models.QuerySet:
         message = apps.get_model("messaging", "Message")
         rows = message.objects.filter(pk__in=self._record_messages(record, message._base_manager.all()))
-        return rows.with_actor(actor).inbox().canonical().scoped().annotate(
+        rows = rows.with_actor(actor).inbox().canonical().scoped()
+        return rows.annotate(
             _order_at=rows.chronological_time(),
-        ).select_related("sender", "created_by").with_title_text()
+        ).select_related("created_by").prefetch_related(models.Prefetch(
+            "sender", queryset=relation_read_queryset(apps.get_model("parties", "Handle"), rows),
+        )).with_title_text()
 
     def present(self, rows: Iterable[Any]) -> dict[int, Presentation]:
         return {message.pk: Presentation(message.title(), " · ".join(filter(None, (

@@ -1,7 +1,7 @@
 """Model-owned generic record edges, accepted targets and deletion policy.
 
 **Placement invariant.** Every polymorphic edge and every reverse
-``GenericRelation`` onto one (``messaging.ThreadedModelMixin.thread_attachments``,
+``GenericRelation`` onto one (``messaging.ThreadedModelMixin.chatter_threads``,
 ``projects.ProjectBindingsMixin.project_bindings``) must be declared on, and any
 mixin owning it composed onto, the *same* topmost REBAC-typed MTI ancestor the
 canonical write keys on. A reverse ``GenericRelation`` filters at its declaring
@@ -31,6 +31,7 @@ from rebac.backends import backend
 from rebac.field_backing import canonical_model
 from rebac.resources import model_for_resource_type
 from rebac.schema import Definition, FieldBinding, Schema
+from rebac.schema.cache import schema_operation
 
 from angee.base.identity import public_data_id_field
 from angee.base.models.identity import public_id_for
@@ -117,6 +118,15 @@ class RecordRefMixin(RecordRefMergeContract):
     """What deleting the referenced record does to this edge's rows."""
     accepts_any_record_target: ClassVar[bool] = False
     """Whether this infrastructure edge may point at every canonical record type."""
+    record_identity_read: ClassVar[bool] = False
+    """Compile source-read gates on an open edge's pointer columns, retaining its row policy.
+
+    Native REBAC field visibility batches delivery and guards raw projections.
+    The composer derives the gates from installed typed models; target admission
+    remains ``accepted_target_models``. Callers maintain neither a second target
+    roster nor a runtime permission implementation. Requires ``accepts_any_record_target``;
+    closed edges author native field gates alongside their declared target relations.
+    """
     teardown_for_target: ClassVar[_TargetTeardown | None] = None
     """Optional class hook replacing ``on_target_delete`` with the edge owner's cleanup.
 
@@ -410,6 +420,7 @@ _effective_edges: tuple[Schema, list[type[models.Model]], RecordEdgeIndex] | Non
 """The last effective index, with the schema revision and installed-model set it was read from."""
 
 
+@schema_operation
 def record_edges_by_target(
     *, definition_for: Callable[[type[models.Model]], Definition | None] = effective_rebac_definition,
 ) -> RecordEdgeIndex:

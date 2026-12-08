@@ -26,6 +26,7 @@ from rebac.field_visibility import redacted_fields
 from rebac.resources import model_for_subject_type, model_resource_type
 from simple_history.utils import get_history_manager_for_model
 from strawberry.scalars import JSON
+from strawberry.types.enum import has_enum_definition
 
 from angee.base.identity import public_subject_ref
 from angee.base.models.base import record_display_label
@@ -61,15 +62,22 @@ Changeset = changeset_model()
 
 HISTORY_LIMIT_DEFAULT = 25
 
-# The nested choices keep their owner's names on the wire; a bare ``Action`` would collide.
-strawberry.enum(cast(Any, ChangesetContract.Action), name="ChangesetAction")
-strawberry.enum(cast(Any, ChangesetContract.Activity), name="ChangesetActivity")
-strawberry.enum(cast(Any, ChangesetContract.Outcome), name="ChangesetOutcome")
-strawberry.enum(cast(Any, SourceKind), name="StatementSourceKind")
-strawberry.enum(cast(Any, Statement.StatementSnak), name="StatementSnak")
-strawberry.enum(cast(Any, Statement.StatementRank), name="StatementRank")
-strawberry.enum(cast(Any, Statement.StatementStatus), name="StatementStatus")
-strawberry.enum(cast(Any, FactAuthority), name="FactAuthority")
+# Keep the owner's wire names on the definition strawberry-django may already
+# have captured for a statement projection. Re-decoration would split its identity.
+for enum_type, enum_name in (
+    (ChangesetContract.Action, "ChangesetAction"),
+    (ChangesetContract.Activity, "ChangesetActivity"),
+    (ChangesetContract.Outcome, "ChangesetOutcome"),
+    (SourceKind, "StatementSourceKind"),
+    (Statement.StatementSnak, "StatementSnak"),
+    (Statement.StatementRank, "StatementRank"),
+    (Statement.StatementStatus, "StatementStatus"),
+    (FactAuthority, "FactAuthority"),
+):
+    if has_enum_definition(enum_type):
+        enum_type.__strawberry_definition__.name = enum_name
+    else:
+        strawberry.enum(cast(Any, enum_type), name=enum_name)
 
 
 class HistoryType(models.TextChoices):

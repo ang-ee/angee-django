@@ -31,6 +31,7 @@ from django.db.models import F, prefetch_related_objects
 from django.utils import timezone, translation
 from django.utils.html import escape
 from django.views.decorators.debug import sensitive_variables
+from django_compose.models import Composable
 from rebac import evaluator_scope, system_context
 
 from angee.base.fields.state import StateField
@@ -1265,6 +1266,18 @@ class DigestNoticeManager[NoticeT: DigestNotice](MailNoticeManager[NoticeT], _Di
 
         outcomes = _mail_each(people, mail, what=f"Decision digest {day}", skipped=skipped)
         return outcomes["mailed"]
+
+
+class DecisionMailTeardown(Composable, extends="decisions.Decision"):
+    """A discarded question releases its send-once notices while keeping delivered mail."""
+
+    class Meta:
+        abstract = True
+
+    def discard_dependents(self, *, actor: Any) -> None:
+        """Release this question's local notices through their append-only owner."""
+        apps.get_model("decisions_messaging", "DecisionNotice").objects.filter(decision=self).owner_delete()
+        super().discard_dependents(actor=actor)
 
 
 class DecisionNotice(MailNotice, concrete=True):

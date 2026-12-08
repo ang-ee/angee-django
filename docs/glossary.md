@@ -390,10 +390,10 @@ into the outbound message's status, provider identity and retry schedule, with
 its attempts (`delivery_attempts`) and, for whoever may act on it, why it last
 failed (`delivery_error`). See [the delivery owner](../src/angee/messaging/delivery.py).
 
-**Chatter** — a record's own conversation: the thread a `ThreadAttachment` with
-the `chatter` role binds to one record, authorized by the thread's stored parent. A `source` attachment instead retains an
+**Chatter** — a record's own `Thread`, identified by `kind=chatter` and
+authorized by its stored record parent. A `source` attachment retains an
 existing conversation as evidence for a record and changes nothing about who
-reads it. See [the thread attachment owner](../src/angee/messaging/managers.py).
+reads it. See [the thread and source-link managers](../src/angee/messaging/managers.py).
 
 **Messaging inbox** — a person's channel and direct conversations and their
 messages, outside every record's chatter, read under `read`

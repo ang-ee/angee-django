@@ -98,6 +98,7 @@ locked dependencies from `pyproject.toml`/`uv.lock`:
 | Addon host: an addon's own tests on the host the composer generates from its dependency closure; pytest arguments follow | `uv run --locked python -m angee.base.testing.host angee.<addon> [./tests/<test_file>.py]` |
 | Parent access point/scope/full-policy equivalence for every declared verb and the SQLite production SQL width budget | `python -m angee.base.testing.host angee.extraction ./tests/test_parent_reads.py` |
 | Populated parent-link upgrade across all eight templates, migration drift, lineage and deterministic policy output in an isolated composed host | `python -m pytest -q tests/test_parent_link_migrations.py` |
+| Populated chatter-kind upgrade and reversal, preserving source links and thread identity in native project history | `python -m pytest -q tests/test_chatter_kind_migrations.py` |
 | Declaration pre-flight in a lane: the addon host's system checks only, with no database and no tests, including the `resources` check of every declared row (workflows among them) as its load would refuse it; an addon without tests may run it, and `--app` adds roots | `uv run --locked python -m angee.base.testing.host <addon> [--app <root>] --checks-only` |
 | Framework test plan for an exact checkout comparison | `uv run --locked python scripts/changed_path_selection.py framework --base <base-sha> --head <checkout-sha>` |
 | Full framework test plan, including every declared addon host | `uv run --locked python scripts/changed_path_selection.py framework` |
@@ -118,11 +119,12 @@ The selector plans from the installed addon graph, so run it through the
 environment of the checkout it compares: a different checkout's environment
 installs its own editable code and gives false verdicts.
 
-The [parent-read check](../src/angee/extraction/tests/test_parent_reads.py) keeps the full policy as its oracle and rejects production
-compilation of that union. Its fixture uses two record types and six actor seats;
+The [parent-read check](../src/angee/extraction/tests/test_parent_reads.py) keeps the native full policy as its oracle for
+ordinary queries and bounded parent proofs. Its fixture uses two record types and six actor seats;
 add installed roots with the host's `--app` option to measure a wider composition.
-`test_production_read_width_budget` checks every installed guarded model against
-120,000 SQL characters and writes the parent access types' reference/production lengths
+`test_production_read_width_budget` checks unbounded production reads and
+explicitly bounded parent reads against 120,000 SQL characters. Unbounded parent
+reads also retain native-policy equivalence. It writes the parent access types' native/production lengths
 to `.test-hosts/parent/widths.json`. Use the selected interpreter directly when a
 workspace deliberately pins an engine build outside the lockfile; do not resync
 that environment while checking it.
@@ -170,10 +172,15 @@ closures a static graph cannot see and optional state-field declarations. The
 
 The [parent access permission checks](backend/guidelines.md#rebac) require the shared
 parent owner for more than six parent arrows (`angee.E054`), enforce closed verb
-names on parent access models (`angee.E055`), and prove the composed declaration agrees
+names on parent access models (`angee.E055`), and prove the effective composed policy agrees
 with its parent, direct and conditional decomposition (`angee.E056`). Run
 `python -m pytest tests/test_permission_policy.py -q -p no:randomly` for their
 database-free declarations and composition coverage.
+
+`angee.E057` refuses generic access parents without a matching explicit
+`RecordRefMixin.record_ref_name` or a named `parent_copy_source()`. Thread-bound,
+tag and extraction copies name the owner that binds their authority; their
+distinct target/evidence references keep their own lifecycle policy.
 
 The [workflow package proof](../tests/test_packaging.py) runs in the Python
 quality job. It installs the locked workflow wheel closure without dev groups,

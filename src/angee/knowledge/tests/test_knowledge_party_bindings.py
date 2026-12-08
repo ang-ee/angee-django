@@ -40,7 +40,11 @@ def test_a_persons_page_bindings_follow_the_knowledge_end(db: None) -> None:
     with actor_context(reader):
         assert list(RecordBinding.objects.pages_for_record(person)) == [binding]
     with actor_context(page_reader):
-        assert list(RecordBinding.objects.pages_for_record(person)) == [binding]
+        # The edge follows knowledge, but a reverse record listing first admits
+        # its target. Page readers can see this edge from the knowledge end.
+        assert list(RecordBinding.objects.pages_for_record(person)) == []
+        assert list(RecordBinding.objects.for_knowledge(page)) == [binding]
+        assert not Party.objects.filter(pk=person.pk).exists()
 
     # The knowledge writer can bind the page without authority over the referenced party.
     _grant(vault, "editor", reader)

@@ -373,7 +373,8 @@ def test_attach_lists_and_detaches_under_the_actor_with_one_scoped_statement(dri
         assert attachment.pk != row.pk
         assert row.with_actor(editor).occurrence(target).pk == attachment.pk
     with actor_context(reader):
-        assert not File.objects.for_record(target).exists()
+        with pytest.raises(PermissionDenied, match="lacks 'read'"):
+            File.objects.for_record(target)
     with actor_context(editor):
         target.with_actor(editor).grant_record_access("viewer", reader)
     with actor_context(reader):

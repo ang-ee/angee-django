@@ -60,8 +60,8 @@ def test_source_edge_takes_write_on_its_thread_and_lists_for_the_record(sourced:
         assert [row.pk for row in ThreadAttachment.objects.filter(role="source", **key)] == [edge.pk]
     with actor_context(outsider), pytest.raises(PermissionDenied):
         ThreadAttachment.objects.source_threads_for_record(Task._base_manager.get(pk=task.pk).with_actor(outsider))
-    chatter = ThreadAttachment.objects.for_record(task)
-    assert chatter is None or chatter.pk != edge.pk  # Source edges are not the record's chatter.
+    chatter = Thread.objects.chatter_for(task)
+    assert chatter is None or chatter.pk != thread.pk  # Source threads are not the record's chatter.
     with actor_context(owner):
         assert ThreadAttachment.objects.unbind_source_thread(task, thread) == 1
         assert ThreadAttachment.objects.unbind_source_thread(task, thread) == 0
@@ -108,9 +108,11 @@ def test_source_edge_accepts_typed_targets_and_refuses_untyped_records(sourced: 
     with system_context(reason="test.source_threads.system"):
         # A typed fixture host keeps its chatter on its canonical home.
         assert ThreadAttachment.objects.bind_source_thread(sourced["task"], thread).pk
-        chatter = ungated.message_thread_attachment(create=True)
-        assert (chatter.content_type.model_class(), chatter.object_id) == (TrackedRecordParent, ungated.pk)
-        assert ThreadAttachment.objects.for_record(ungated).pk == chatter.pk
+        chatter = ungated.message_thread(create=True)
+        assert (chatter.parent_content_type.model_class(), chatter.parent_object_id) == (
+            TrackedRecordParent, ungated.pk,
+        )
+        assert Thread.objects.chatter_for(ungated).pk == chatter.pk
         assert ThreadAttachment.objects.filter(**generic_target(vault).lookups(ThreadAttachment, "target")).exists()
 
 

@@ -63,6 +63,7 @@ def test_file_backlinks_allow_empty_files_and_deduplicate_authorized_messages(tm
     other = User.objects.create_user(audience="member", username="explorer-file-hidden")
     account = make_integration(owner.username, model=Channel, owner=owner)
     hidden_account = make_integration(other.username, model=Channel, owner=other)
+    second_account = make_integration("explorer-second-account", model=Channel, owner=owner)
     File = apps.get_model("storage", "File")
     with system_context(reason="seed readable file without message uses"):
         _storage_drive(tmp_path, owner=owner)
@@ -75,15 +76,16 @@ def test_file_backlinks_allow_empty_files_and_deduplicate_authorized_messages(tm
     with system_context(reason="fixtures.load"):
         messages = [Message._base_manager.create(
             created_by=other if index == 2 else owner,
-            channel=hidden_account if index == 2 else account,
+            channel=hidden_account if index == 2 else second_account if index == 1 else account,
             status="draft" if index == 3 else "synced", sent_at=T0 + timedelta(days=index),
         ) for index in range(4)]
         hidden_file = file.occurrence(hidden_account)
+        second_file = file.occurrence(second_account)
         for message in messages:
             for position in range(2):
                 Part._base_manager.create(
                     created_by=message.created_by, message=message,
-                    file=hidden_file if message is messages[2] else file,
+                    file=hidden_file if message is messages[2] else second_file if message is messages[1] else file,
                     name="original-brief.pdf", disposition="attachment", position=position,
                 )
     with actor_context(owner):
@@ -93,7 +95,8 @@ def test_file_backlinks_allow_empty_files_and_deduplicate_authorized_messages(tm
         assert (first.count, first.message_count) == (2, 2)
         assert [row.message_id for row in [*first.rows, *second.rows]] == [str(messages[1].sqid), str(messages[0].sqid)]
         assert [message.pk for message in first.messages] == [messages[1].pk]
-        assert all(row.part.file_id == file.pk for row in [*first.rows, *second.rows])
+        assert [row.part.file_id for row in [*first.rows, *second.rows]] == [second_file.pk, file.pk]
+        assert {use.count for use in Message.objects.all().explorer().part_uses(messages[0])} == {2}
     with actor_context(other):
         with pytest.raises(ValueError, match="Related content unavailable"):
             InboxRelated(Message.objects.all().explorer(), target).page()

@@ -109,6 +109,14 @@ class Decision(OwnerMixin, OptimisticLockMixin, AppendOnlyModel, AngeeDataModel,
     _reader_contexts = ReaderBatch("contexts_for")
     _reader_requesters = ReaderBatch("requester_names_for")
 
+    def discard_dependents(self, *, actor: Any) -> None:
+        """Cooperative owner hook inside an authorized, locked exact-discard transaction.
+
+        Contributors remove their protected assignment or notice rows through their
+        own persistence owners, then call ``super()``. Unrelated retained records
+        remain protected by Django's collector; this hook grants no blanket bypass.
+        """
+
     @classmethod
     def assignee_fields(cls) -> Mapping[str, tuple[str, ...]]:
         """Additional user M2Ms and the distinct immutable question kinds each owns.

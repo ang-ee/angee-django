@@ -60,27 +60,15 @@ from angee.checklists.managers import (
     ChecklistEvidenceManager,
     ChecklistResultManager,
 )
-from angee.provenance.evidence import EvidenceReference, readable_evidence_records
 
 _READER = ReaderMemo("_checklist_reader_answers")
-
-
-def _cited_records(assessments: Iterable[ChecklistAssessment], reader: Any) -> dict[tuple[str, str], models.Model]:
-    """The readable records the assessments' results cite, by lowercase model label and public id, in one read."""
-
-    cited: dict[EvidenceReference, None] = dict.fromkeys(
-        ref for assessment in assessments for item in assessment.items for ref in item.evidence
-    )
-    if not cited:
-        return {}
-    return {(ref.model.lower(), ref.id): record for ref, record in readable_evidence_records(list(cited), reader)}
 
 
 class _ListedPage:
     """One reader's listed rows, so what a row shows beside its statuses is read once for all of them.
 
-    Nothing is read until a row asks: a list that shows statuses alone reads
-    neither the cited records nor what its items wait on.
+    Assessments admit citations once for the page. Waits are read only when a
+    row asks for them.
     """
 
     def __init__(
@@ -92,10 +80,6 @@ class _ListedPage:
         self.reader = reader
         self.assessments = assessments
         self.scope = current_evaluator()
-
-    @cached_property
-    def cited(self) -> dict[tuple[str, str], models.Model]:
-        return _cited_records(self.assessments.values(), self.reader)
 
     @cached_property
     def waiting(self) -> Mapping[Any, Mapping[str, ChecklistWait]]:
@@ -234,12 +218,6 @@ class ChecklistMixin(models.Model):
         scope = current_evaluator()
         return page if scope is not None and isinstance(page, _ListedPage) and page.scope is scope else None
 
-    def _checklist_cited(self, assessed: ChecklistAssessment) -> Mapping[tuple[str, str], models.Model]:
-        """The readable records ``assessed``'s results cite: from the page's one read, or read for this row."""
-        reader = current_actor()
-        page = self._listed_checklist_page(reader)
-        return page.cited if isinstance(page, _ListedPage) else _cited_records([assessed], reader)
-
     def _checklist_waits(self) -> Mapping[str, ChecklistWait]:
         """What this row's items wait on for the reader: from the page's one read, or read for this row."""
         reader = current_actor()
@@ -290,6 +268,7 @@ class ChecklistResult(ParentAccessMixin, AppendOnlyModel, AuditMixin, RecordRefM
     binding_fields = ("parent_content_type", "parent_object_id")
 
     sqid_prefix = "ckr_"
+    record_ref_name = "parent"
     merge_policy = MergePolicy.KEEP
 
     parent_content_type = models.ForeignKey(ContentType, on_delete=models.PROTECT, related_name="+")
@@ -425,7 +404,9 @@ class ChecklistEvidence(DerivedFrom, concrete=True):
     ``parent`` binds the checked record, through its canonical identity. The
     recording addon declares its parent-backed permissions on
     ``checklists/evidence``. ``record`` retains the source evidence identity;
-    the recorder must be able to read that source before recording it.
+    the recorder must be able to read that source before recording it. Native
+    field gates withhold both identity columns from readers who cannot read the
+    source, including on retained results and reverse-relation reads.
 
     Deleting an evidence record deletes every result it supports, whatever its
     other links: the result must not outlive the evidence supporting it. The
@@ -440,6 +421,7 @@ class ChecklistEvidence(DerivedFrom, concrete=True):
     binding_fields = ("result", "content_type", "object_id", "parent_content_type", "parent_object_id")
     record_ref_name = "record"
     accepts_any_record_target = True
+    record_identity_read = True
 
     sqid_prefix = "cke_"
 

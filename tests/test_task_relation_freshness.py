@@ -47,7 +47,7 @@ class FreshnessTask(TaskWork, AbstractTask):
     cycle_id = None
     links = None
     files = None
-    thread_attachments = None
+    chatter_threads = None
     thread_create_autofollow_author = False
 
     class Meta(AbstractTask.Meta):

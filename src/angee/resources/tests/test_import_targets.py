@@ -31,6 +31,7 @@ from angee.resources.widgets import (
 )
 
 ActivityType = apps.get_model("projects", "ActivityType")
+Activity = apps.get_model("projects", "Activity")
 Task = apps.get_model("projects", "Task")
 
 
@@ -174,30 +175,38 @@ def test_to_field_foreign_key_stores_and_renders_its_target_column(tmp_path: Pat
         ("tasks.yaml", Task, [
             {"xref": "plan", "fields": {"title": "Plan the visit"}},
             {"xref": "ring", "fields": {
-                "title": "Ring back", "parent": "resource_addon.plan", "activity_type": "resource_addon.follow_up",
+                "title": "Ring back", "parent": "resource_addon.plan",
             }},
         ]),
+        ("activities.yaml", Activity, [{"xref": "call", "fields": {
+            "title": "Call", "parent": "resource_addon.ring", "activity_type": "resource_addon.follow_up",
+        }}]),
     ):
         payload = {"_meta": {"model": model._meta.label}, "rows": rows}
         (tmp_path / "resources" / name).write_text(yaml.safe_dump(payload), encoding="utf-8")
-    owner = addon(tmp_path, manifest={"master": ({"path": "kinds.yaml"}, {"path": "tasks.yaml"})})
+    owner = addon(tmp_path, manifest={"master": (
+        {"path": "kinds.yaml"}, {"path": "tasks.yaml"}, {"path": "activities.yaml"},
+    )})
     ledger = apps.get_model("resources", "Resource")
 
     with system_context(reason="test.resources.to_field_load"):
         result = ledger.objects.load_addons((owner,), tiers=[Resource.Tier.MASTER])
         kind = ActivityType.objects.get(key="follow-up")
         plan, ring = (Task.objects.get(title=title) for title in ("Plan the visit", "Ring back"))
+        activity = Activity.objects.get(title="Call")
 
-    assert result.created == 3
-    assert (ring.activity_type_id, ring.parent_id) == ("follow-up", plan.pk)
+    assert result.created == 4
+    assert (activity.activity_type_id, ring.parent_id) == ("follow-up", plan.pk)
     aliases = {"resource_addon": owner.name, owner.name: owner.name}
-    source = entry(tmp_path, {"path": "tasks.yaml"}, owner=owner)
-    resource = build_resource(Task, source, ledger_model=ledger, addon_aliases=aliases)
+    source = entry(tmp_path, {"path": "activities.yaml"}, owner=owner)
+    resource = build_resource(Activity, source, ledger_model=ledger, addon_aliases=aliases)
+    task_resource = build_resource(Task, entry(tmp_path, {"path": "tasks.yaml"}, owner=owner),
+                                   ledger_model=ledger, addon_aliases=aliases)
     # Export renders the stored columns, so the row round-trips to what the xref resolved.
-    assert resource.fields["activity_type"].export(ring) == "follow-up"
-    assert resource.fields["parent"].export(ring) == plan.pk
+    assert resource.fields["activity_type"].export(activity) == "follow-up"
+    assert task_resource.fields["parent"].export(ring) == plan.pk
     # A widget bound to the relation itself (no ``_id`` attribute) returns the row and renders its key.
-    widget = AngeeResource.get_fk_widget(Task._meta.get_field("activity_type"))()
+    widget = AngeeResource.get_fk_widget(Activity._meta.get_field("activity_type"))()
     widget.ledger_model, widget.addon_aliases = ledger, aliases
     xref_row = {"activity_type": "resource_addon.follow_up"}
     with system_context(reason="test.resources.to_field_widget"):

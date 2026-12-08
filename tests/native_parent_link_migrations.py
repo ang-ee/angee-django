@@ -22,6 +22,7 @@ from angee.extraction.acquisition import PageCarrier
 from angee.extraction.testing.fixtures import evidence as evidence
 from angee.projects.testing.fixtures import activity_catalog as activity_catalog
 from angee.storage.testing import drive as drive
+from tests.native_chatter_kind_migrations import legacy_state
 from tests.parent_link_snapshot import FIELDS, OPTIONS
 
 pytest_plugins = ["angee.provenance.testing.fixtures"]
@@ -32,7 +33,7 @@ LABELS = ("checklists", "extraction", "messaging", "portfolio", "posts", "projec
 def pre_rename_state():
     """Overlay the frozen source snapshot, independently of the upgrade operations."""
 
-    state = ProjectState.from_apps(apps)
+    state = legacy_state()
     for key, fields in FIELDS.items():
         model = state.models[key].clone()
         for old, (new, field) in fields.items():
@@ -99,12 +100,17 @@ def test_parent_templates_preserve_links_and_leave_no_migration_drift(tmp_path, 
 
     templates = {label: import_module(f"angee.{label}.compose_migrations.{label}.parent_link") for label in LABELS}
     upgrades = {label: template.Migration("0002_parent_link", label) for label, template in templates.items()}
+    chatter_template = import_module("angee.messaging.compose_migrations.messaging.chatter_kind")
+    chatter_upgrade = chatter_template.Migration("0003_chatter_kind", "messaging")
+    post_parent = legacy_state()
     before = pre_rename_state()
     fields = {key: [(old, new) for old, (new, _field) in fields.items()] for key, fields in FIELDS.items()}
     upgraded = before.clone()
     for label, upgrade in upgrades.items():
         for operation in upgrade.operations:
             operation.state_forwards(label, upgraded)
+    for operation in chatter_upgrade.operations:
+        operation.state_forwards("messaging", upgraded)
     changes = MigrationAutodetector(
         upgraded,
         ProjectState.from_apps(apps),
@@ -114,20 +120,22 @@ def test_parent_templates_preserve_links_and_leave_no_migration_drift(tmp_path, 
     assert changes == {}, {
         label: [op.describe() for m in items for op in m.operations] for label, items in changes.items()
     }
-    expected = {}
-    for (label, name), renamed in fields.items():
-        model = apps.get_model(label, name)
-        columns = [model._meta.get_field(new).attname for _, new in renamed]
-        expected[label, name] = list(model._base_manager.order_by("pk").values_list("pk", *columns))
-        assert expected[label, name], f"No populated-row proof for {label}.{name}"
-        for index, column in enumerate(columns, start=1):
-            assert any(row[index] is not None for row in expected[label, name]), (
-                f"No non-null proof for {label}.{name}.{column}"
-            )
-
     legacy = set()
+    chatter_legacy = False
     executor = MigrationExecutor(connection)
     try:
+        executor.unapply_migration(post_parent.clone(), chatter_upgrade)
+        chatter_legacy = True
+        expected = {}
+        for (label, name), renamed in fields.items():
+            model = apps.get_model(label, name)
+            columns = [model._meta.get_field(new).attname for _, new in renamed]
+            expected[label, name] = list(model._base_manager.order_by("pk").values_list("pk", *columns))
+            assert expected[label, name], f"No populated-row proof for {label}.{name}"
+            for index, column in enumerate(columns, start=1):
+                assert any(row[index] is not None for row in expected[label, name]), (
+                    f"No non-null proof for {label}.{name}.{column}"
+                )
         for label, upgrade in reversed(upgrades.items()):
             executor.unapply_migration(before.clone(), upgrade)
             legacy.add(label)
@@ -169,7 +177,16 @@ def test_parent_templates_preserve_links_and_leave_no_migration_drift(tmp_path, 
                 old_model = before.apps.get_model(label, name)
                 assert not {old_model._meta.get_field(old).column for old, _new in renamed} & stored_columns
                 assert all(index.name in indexes for index in model._meta.indexes)
-                assert all(constraint.name in indexes for constraint in model._meta.constraints)
+                assert all(
+                    constraint.name in indexes
+                    for constraint in post_parent.apps.get_model(label, name)._meta.constraints
+                )
+            history.copy(
+                "messaging", chatter_template, "0003_chatter_kind",
+                {"0000_messaging_parent_link_leaf": "0002_parent_link"},
+            )
+            history.migrate("messaging", "0003_chatter_kind")
+            chatter_legacy = False
             output = StringIO()
             call_command("makemigrations", check=True, dry_run=True, interactive=False, stdout=output)
             assert "No changes detected" in output.getvalue()
@@ -182,3 +199,5 @@ def test_parent_templates_preserve_links_and_leave_no_migration_drift(tmp_path, 
         for label in LABELS:
             if label in legacy:
                 executor.apply_migration(before.clone(), upgrades[label])
+        if chatter_legacy:
+            executor.apply_migration(post_parent.clone(), chatter_upgrade)

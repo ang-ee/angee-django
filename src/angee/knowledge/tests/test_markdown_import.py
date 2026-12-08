@@ -312,7 +312,7 @@ def test_body_apply_rechecks_trash_at_the_page_lock(
 
         monkeypatch.setattr(Page, "system_queryset", classmethod(lock_after_trash))
         assert _apply_body(entry, "Pending directory text") == "conflict"
-        assert MarkdownPage.objects.get(pk=page.pk).body == "Original"
+        assert MarkdownPage.objects.including_trashed().get(pk=page.pk).body == "Original"
 
 
 def test_native_wiki_backlinks_decode_markdown_escapes_and_entities_once(db: None) -> None:

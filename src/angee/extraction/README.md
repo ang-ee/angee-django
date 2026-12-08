@@ -102,6 +102,12 @@ that transaction; under the lineage lock, retention rechecks the source digests
 and each carrier's READY bytes. A failed allocation offers the carriers it
 created to storage's `File.purge_if_unretained`, which keeps any that another
 revision, share or edit retains.
+`Extraction.objects.discard_exact(ids, actor=actor)` is the explicit managed reset
+for complete lineages. It locks allocation, requires every current revision,
+releases the head and deletes immutable children in dependency order. An outside
+protected reference rolls back the whole operation. Source and carrier files
+survive; their storage owner decides whether they can be purged.
+
 Inference preserves source-grounded facts and retained
 carriers. Revisions reference the same digest-bound part files instead of copying
 the full carrier value into each part row. It rechecks source access before model work; explicit correspondence

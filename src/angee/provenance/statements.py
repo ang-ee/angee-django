@@ -438,7 +438,10 @@ class StatementManager[T: Statement](_StatementManagerBase[T]):
         changeset: Any = None,
         aspect: str | None = None,
         link: Any = None,
+        withdrawal_actor: Any = None,
     ) -> int:
+        if withdrawal_actor is not None and (status != self.model.StatementStatus.WITHDRAWN or self.instance is None):
+            raise ValidationError("Managed withdrawal requires one bound subject and the withdrawn stance.")
         source = self.asserting_source(asserted_by)
         rows = self.model._base_manager.filter(asserted_by=str(source), superseded__isnull=True)
         rows = rows.exclude(status=status)
@@ -482,9 +485,12 @@ class StatementManager[T: Statement](_StatementManagerBase[T]):
                     if self.model.statement_link:
                         statement_batch = statement_batch.select_related("link")
                     for statement in statement_batch:
-                        self.authorize_statement(
-                            subject, source, link=statement.link if self.model.statement_link else None,
-                        )
+                        if withdrawal_actor is not None:
+                            subject.require_access("manage", withdrawal_actor)
+                        else:
+                            self.authorize_statement(
+                                subject, source, link=statement.link if self.model.statement_link else None,
+                            )
                 with system_context(reason="statements.transition"):
                     groups: dict[tuple[Any, ...], dict[str, Any]] = {}
                     for statement_batch in by_key(rows.filter(subject=subject), subject_keys):
@@ -958,6 +964,31 @@ class StatementsMixin(PersistenceMixin, HistoryDocumentMixin):
 
     class Meta:
         abstract = True
+
+    def withdraw_statements(self, *, actor: Any) -> int:
+        """Withdraw this subject's current stances through their history-preserving transition.
+
+        An explicit managing actor may withdraw every source, including one whose
+        write permission has since been revoked. Authorship, values, evidence and
+        superseded history stay retained and continue protecting referenced records.
+        MTI tables participate once each; pair subjects require their own admission.
+        """
+        if actor is None:
+            raise PermissionDenied("Withdrawing a subject's statements requires an explicit managing actor.")
+        with transaction.atomic(), actor_context(actor), system_context(reason="statements.withdraw_subject"):
+            subject = most_derived_concrete(self).lock_subject()
+            subject.require_access("manage", actor)
+            count = 0
+            for manager in subject.statement_managers():
+                sources = manager.model._base_manager.filter(subject_id=subject.pk, superseded__isnull=True).exclude(
+                    status=manager.model.StatementStatus.WITHDRAWN,
+                ).order_by("asserted_by").values_list("asserted_by", flat=True).distinct()
+                for source in sources:
+                    count += manager._transition(
+                        manager.model.StatementStatus.WITHDRAWN,
+                        asserted_by=SubjectRef.parse(source), withdrawal_actor=actor,
+                    )
+            return count
 
     def statement_link_targets(self) -> tuple[models.Model, ...]:
         """The records an import link may target to state this subject.

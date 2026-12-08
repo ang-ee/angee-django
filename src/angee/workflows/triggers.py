@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Hashable, Sequence
+from collections.abc import Collection, Hashable, Sequence
 from contextvars import Context
 from dataclasses import dataclass, field, replace
 from datetime import datetime, timedelta
@@ -497,6 +497,24 @@ _TriggerEventManagerBase = AngeeManager.from_queryset(TriggerEventQuerySet)
 
 class TriggerEventManager[T: TriggerEvent](_TriggerEventManagerBase[T]):
     """Capture without compromising the transaction that changed the record."""
+
+    def discard_exact(self, event_ids: Collection[int], *, actor: Any) -> int:
+        """Remove exactly the managed admission facts after their runs have been discarded.
+
+        Admission also locks the event. A surviving run's protected reference refuses
+        deletion, including a concurrent admission; the trigger and source survive.
+        """
+        if actor is None:
+            raise PermissionDenied("Discarding trigger events requires an explicit managing actor.")
+        expected = frozenset(event_ids)
+        with transaction.atomic(), system_context(reason="workflows.discard_events"):
+            events = list(self.filter(pk__in=expected).order_by("pk").lock_if_supported())
+            if {event.pk for event in events} != expected:
+                raise ValidationError("The admitted trigger events changed.")
+            for event in events:
+                event.require_access("manage", actor)
+            self.filter(pk__in=expected).delete()
+        return len(expected)
 
     def record_change(self, model: Any, record: Any, *, source: str = "record_changed") -> None:
         """Capture one source record through the same batch-aware owner."""
