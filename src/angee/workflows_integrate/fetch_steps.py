@@ -7,6 +7,7 @@ from datetime import timedelta
 from typing import Any, Literal
 from urllib.parse import urlsplit
 from xml.etree import ElementTree
+from xml.parsers import expat
 
 from django.core.exceptions import ValidationError
 from pydantic import BaseModel, ConfigDict, Field
@@ -116,18 +117,43 @@ def parse_json_items(body: bytes, source: FeedSource) -> list[FeedItem]:
     return items
 
 
+class DtdRefused(Exception):
+    """A document declared a DTD; nothing it declares is expanded or fetched."""
+
+
+def parse_xml_without_dtd(body: bytes) -> ElementTree.Element:
+    """Build an ElementTree from expat with every DTD refused at its first declaration.
+
+    The C-accelerated ``XMLParser`` hides its expat handlers, so the tree is built
+    here from the same expat parser; namespaced names keep ElementTree's ``{uri}local``.
+    """
+    builder = ElementTree.TreeBuilder()
+    parser = expat.ParserCreate(namespace_separator=" ")
+
+    def name(raw: str) -> str:
+        uri, _, local = raw.rpartition(" ")
+        return f"{{{uri}}}{local}" if uri else local
+
+    def refuse(*_args: Any) -> None:
+        raise DtdRefused()
+
+    parser.StartDoctypeDeclHandler = refuse
+    parser.EntityDeclHandler = refuse
+    parser.ExternalEntityRefHandler = refuse
+    parser.StartElementHandler = lambda tag, attrs: builder.start(name(tag), {name(k): v for k, v in attrs.items()})
+    parser.EndElementHandler = lambda tag: builder.end(name(tag))
+    parser.CharacterDataHandler = builder.data
+    parser.Parse(body, True)
+    return builder.close()
+
+
 def parse_rss_items(body: bytes, source: FeedSource) -> list[FeedItem]:
     """Read RSS 2.0 items or Atom entries; the parser refuses any DTD before it can declare an entity."""
-    parser = ElementTree.XMLParser()
-
-    def refuse_dtd(*_args: Any) -> None:
-        raise ValidationError(f"The feed {source.name!r} declares a DTD, which is not read.")
-
-    parser.parser.StartDoctypeDeclHandler = refuse_dtd
-    parser.parser.EntityDeclHandler = refuse_dtd
     try:
-        root = ElementTree.fromstring(body, parser=parser)
-    except ElementTree.ParseError as error:
+        root = parse_xml_without_dtd(body)
+    except DtdRefused as error:
+        raise ValidationError(f"The feed {source.name!r} declares a DTD, which is not read.") from error
+    except expat.ExpatError as error:
         raise ValidationError(f"The feed {source.name!r} is not valid XML.") from error
     items = []
     for entry in root.iter("item"):

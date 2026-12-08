@@ -11,6 +11,7 @@ import yaml
 from django.apps import apps
 from django.core.exceptions import PermissionDenied
 from rebac import actor_context, system_context
+from rebac.roles import revoke as revoke_role
 
 from angee.base.models.identity import public_id_of
 from angee.base.testing.permissions import grant_test_relation as _grant
@@ -308,23 +309,32 @@ def test_read_page_refuses_a_configured_page_the_actor_cannot_read(
     assert run.status == "failed"
 
 
-def test_read_page_refuses_a_configured_page_its_publisher_cannot_read(
-    page_tree: tuple[Any, Any, Any, Any],
-) -> None:
-    owner, _vault, _folder, page = page_tree
-    publisher = create_user("read-page-publisher@example.com")
+def test_read_page_refuses_a_configured_page_its_publisher_can_no_longer_read(execution: Any) -> None:
+    """The run's actor can read the page, but the publisher who chose it lost access: refuse the read."""
+    publisher, _deliveries = execution
+    reader = create_user("read-page-reader@example.com")
+    with actor_context(reader):
+        vault = Vault.objects.create_for(reader, name="Reader-only vault")
+        page = Page.objects.create_in(vault, title="Private brief", body="Only the reader sees this.")
 
     class SubjectlessReadKnowledgePage(ReadKnowledgePage):
         key = "test_knowledge_read_unpublishable_page"
         subject = None
 
     with register_steps(SubjectlessReadKnowledgePage):
-        run = execute(
-            SubjectlessReadKnowledgePage, owner, config={"page": public_id_of(page)}, workflow_owner=publisher,
+        workflow = load_workflow(
+            {"nodes": {"entry": {"step": SubjectlessReadKnowledgePage.key, "config": {"page": public_id_of(page)}}},
+             "results": [{"from": "entry"}]},
+            key="test-read-unpublishable-page", actor=publisher, subject_model="",
         )
+        workflow.with_actor(publisher).grant_record_access("starter", reader)
+        with system_context(reason="tests.knowledge.publisher_loses_admin"):
+            revoke_role(actor=publisher, role="angee/role:admin")
+        run = run_until(WorkflowRun.objects.start(workflow, actor=reader, input={}))
+        run = WorkflowRun.system_queryset().get(pk=run.pk)
 
     assert run.status == "failed"
-    assert "Brief" not in str(run.output)
+    assert "cannot run as the workflow principal" in (run.failure_reason or "")
 
 
 def test_shipped_workflows_start_on_the_console_base_page_subject(
