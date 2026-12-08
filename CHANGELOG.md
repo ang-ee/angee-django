@@ -10,6 +10,28 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **Populated pre-R1 hosts cross R1 and the parent rename with templates.** The
+  R1 schema templates add columns but carry no data, and the `parent_link`
+  templates rename state that only R1 hosts hold, so a host with data on the
+  release before R1 had no path to either. Four templates fill the gap:
+  `posts/r1_schema` (post metrics' root link, feed follows' user),
+  `storage/r1_cutover` (each file's home becomes its folder, else its drive; each
+  verified file binds a blob per drive and content hash), `projects/r1_cutover`
+  (activity history; tasks drop their retired activity, subject and
+  clarification fields) and `proposals/r1_cutover` (each round gets a call named
+  after it, owned by its facilitator; its topics move to that call).
+  **Upgrade:** archive the database and quiesce web and workers. Copy, in order
+  and each after the host's explicit previous leaf: the `r1_schema` templates for
+  storage, messaging (after storage's), posts, projects, tags and proposals; the
+  `r1_cutover` templates for storage, projects and proposals; then the eight
+  `parent_link` templates as below. Then run `makemigrations`, which authors the
+  rest (audience, role deletions, workflow columns), and `migrate`. Each cutover
+  refuses, naming the rows, data R1 has no equivalent for: file attachments,
+  file visibility other than `inherited`, verified files of one drive and hash
+  that disagree on bytes, rounds holding clarification state, and tasks holding
+  an activity type, subject or clarification. `projects/r1_cutover` is
+  generated from a host composing proposals; without proposals, drop its
+  clarification removals.
 - **Access links are named `parent`.** Generic links on threads, files, message
   family rows, post metrics, activities, tag assignments, extraction rows
   (including the private lineage carrier), checklist results/evidence, portfolio
