@@ -27,7 +27,10 @@ the linked source and the installed `django_compose` modules.
 5. **Provision separately.** `python manage.py provision` applies database
    state through `django_compose.provision`.
    The compiler invokes each enabled app's optional idempotent `AppConfig.compose_provision` hook
-   after migrations. The operator's job graph orders dependency sync, compose,
+   in app order after migrations. [Resource provisioning](../src/angee/resources/apps.py)
+   first invokes the installed IAM app's idempotent hook, so its checks and configured
+   bootstrap admin precede every resource tier despite IAM's dependency on resources.
+   The operator's job graph orders dependency sync, compose,
    provision and service recovery. [Checks](checks.md#composition-and-schema) owns the commands.
 
 Development `runserver` uses the native compiler launcher to compose in a fresh
