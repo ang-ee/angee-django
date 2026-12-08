@@ -388,3 +388,42 @@ def test_publication_refuses_a_bad_fallback_and_an_undeclared_binding(
         load_workflow(document(agent, **change), key="agent-call", actor=actor, subject_model="agents.Agent")
 
     assert {(issue.node, issue.code) for issue in refused.value.issues} == {(node, code)}
+
+
+def start_subjectless_call(agent: Any, actor: Any, *, template: str) -> Any:
+    graph = document(agent)
+    graph["nodes"]["agent"]["config"]["prompt_template"] = template
+    workflow = load_workflow(graph, key="agent-call-subjectless", actor=actor, subject_model="")
+    return start_run(workflow, actor=actor, input={"text": "Invented text."})
+
+
+def test_a_run_without_a_subject_asks_with_only_its_input(
+    execution: Any, model: Model, settings: Any,
+) -> None:
+    actor, _sent = execution
+    agent = make_agent(actor)
+    settings.ANGEE_INFERENCE_APPROVED_DEPLOYMENTS = {"protected_chat": [agent.model.deployment_identity()]}
+    model.script.append(json.dumps(ANSWER))
+
+    run = run_until(start_subjectless_call(agent, actor, template="Decide: {input[text]}"))
+    rows = rows_of(run)
+
+    assert rows["agent"].outcome == "done"
+    assert run.status == RunStatus.SUCCEEDED
+    [(messages, _info, _acting)] = model.requests
+    [prompt] = [
+        part.content for message in messages if isinstance(message, ModelRequest)
+        for part in message.parts if isinstance(part, UserPromptPart)
+    ]
+    assert prompt == "Decide: Invented text."
+
+
+def test_a_subject_template_in_a_run_without_a_subject_fails_readably(execution: Any, model: Model) -> None:
+    actor, _sent = execution
+    agent = make_agent(actor)
+
+    run = run_until(start_subjectless_call(agent, actor, template="Record {subject[sqid]}"))
+
+    assert run.status == RunStatus.FAILED
+    assert model.requests == []
+    assert "prompt template" in (run.failure_reason or "")

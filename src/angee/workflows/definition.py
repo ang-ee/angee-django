@@ -947,7 +947,7 @@ class Definition(WorkflowGraph[Node]):
 
     def node_input_schema(self, key: str) -> dict[str, Any]:
         """Give map admission the authored list contract instead of list[Any]."""
-        schema = self.step(key).input_schema()
+        schema = self.step(key).input_schema(config=self.node(key).parsed_config)
         if self.step(key) is Map:
             schema = copy.deepcopy(schema)
             schema["properties"]["items"] = embed_schema(self.map_items_schema(key), schema.setdefault("$defs", {}))
@@ -968,7 +968,7 @@ class Definition(WorkflowGraph[Node]):
         if node.input is None and self.predecessors[key]:
             source = next(iter(self.predecessors[key]))
             return schema_at(self.output_schema(source), ["items"]) or {}
-        target = self.step(map_body_key(key)).input_schema()
+        target = self.step(map_body_key(key)).input_schema(config=body.parsed_config)
         item = target if body.input is None else compose_schema({}, (
             (value.path, expected, field is None or field in target.get("required", []), value.project)
             for field, value in self._bindings(body.input).items()
@@ -1517,7 +1517,7 @@ class Definition(WorkflowGraph[Node]):
 
     def _projected_input_fields(self, key: str) -> Collection[str]:
         """Resolve the registered input's root properties for a whole projection."""
-        return (schema_at(self.step(key).input_schema(), []) or {}).get("properties", {}).keys()
+        return (schema_at(self.node_input_schema(key), []) or {}).get("properties", {}).keys()
 
     def _entry_input(self, value: Any, key: str) -> Any:
         step = self.step(key)

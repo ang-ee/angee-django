@@ -92,14 +92,15 @@ class ReadPageOutput(BaseModel):
 
 
 class ReadPageConfig(BaseModel):
-    """Bound how much retained page text a run may copy."""
+    """Choose the page, or the run subject when unset, and bound how much text a run may copy."""
 
     model_config = ConfigDict(extra="forbid")
+    page: PageId | None = None
     max_body_length: int = Field(default=20_000, ge=1)
 
 
 class ReadKnowledgePage(Step[None, ReadPageOutput, ReadPageConfig]):
-    """Read the subject Markdown page and the place beside it where drafts belong."""
+    """Read the configured or subject Markdown page and the place beside it where drafts belong."""
 
     key = "knowledge_read_page"
     label = "Read knowledge page"
@@ -109,9 +110,9 @@ class ReadKnowledgePage(Step[None, ReadPageOutput, ReadPageConfig]):
     def run(self, ctx: Any) -> Settlement:
         page_model = apps.get_model("knowledge", "Page")
         vault_model = apps.get_model("knowledge", "Vault")
-        page = ctx.subject
+        page = ctx.load(page_model, ctx.config.page) if ctx.config.page is not None else ctx.subject
         if page is None:
-            raise ValidationError("The workflow subject must be a knowledge page.")
+            raise ValidationError("Choose a page, or start the workflow on a knowledge page.")
         page = page.require_markdown()
         if len(page.body) > ctx.config.max_body_length:
             raise ValidationError(

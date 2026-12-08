@@ -295,7 +295,7 @@ def test_reader_input_sets_aside_only_consumers_an_unregistered_step_owns(execut
 
     class BrokenConsumer(ReaderConsumer):
         @classmethod
-        def input_schema(cls):
+        def input_schema(cls, *, config=None):
             raise ImproperlyConfigured("broken consumer contract")
 
     register_step(BrokenConsumer)

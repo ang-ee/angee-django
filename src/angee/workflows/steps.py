@@ -343,8 +343,12 @@ class Step[I, O, C](ImplBase):
         return schema
 
     @classmethod
-    def input_schema(cls) -> dict[str, Any]:
-        """Return the input model's cached validation schema."""
+    def input_schema(cls, *, config: Any = None) -> dict[str, Any]:
+        """Return the input model's cached validation schema.
+
+        A step whose accepted input depends on its node's config, such as a tool
+        call taking that tool's arguments, overrides this as ``output_schema`` does.
+        """
         return cls._schema(cls.input_model, "validation")
 
     @classmethod

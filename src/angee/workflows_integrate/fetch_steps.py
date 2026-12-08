@@ -1,0 +1,186 @@
+"""Fetch public feeds into trimmed items, and merge fetched batches without duplicates."""
+
+from __future__ import annotations
+
+import json
+from datetime import timedelta
+from typing import Any, Literal
+from urllib.parse import urlsplit
+from xml.etree import ElementTree
+
+from django.core.exceptions import ValidationError
+from pydantic import BaseModel, ConfigDict, Field
+
+from angee.integrate.http import HttpClient
+from angee.workflows.maps import MapItem
+from angee.workflows.steps import Settlement, Step, StepMode
+
+MAX_FEED_BYTES = 2_000_000
+"""Largest feed body one fetch reads; a bigger feed fails instead of being truncated."""
+
+_ATOM = "{http://www.w3.org/2005/Atom}"
+
+
+class FeedSource(BaseModel):
+    """One source: a public URL and how to read its items.
+
+    ``json`` reads the list at ``items_path`` and the named fields of each entry;
+    ``rss`` reads RSS 2.0 ``item`` or Atom ``entry`` elements.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    name: str = Field(min_length=1, max_length=80)
+    url: str = Field(min_length=1, max_length=2048)
+    format: Literal["json", "rss"]
+    items_path: list[str] = Field(default_factory=list)
+    title_field: str = "title"
+    url_field: str = "url"
+    published_field: str | None = None
+
+
+class FeedItem(BaseModel):
+    """One trimmed item; never the raw entry."""
+
+    model_config = ConfigDict(extra="forbid")
+    title: str
+    url: str
+    source: str
+    published_at: str | None = None
+
+
+class FeedItems(BaseModel):
+    """The items one source returned, newest-first as the source orders them."""
+
+    model_config = ConfigDict(extra="forbid")
+    items: list[FeedItem]
+
+
+class FetchConfig(BaseModel):
+    """Bound how many items one source contributes."""
+
+    model_config = ConfigDict(extra="forbid")
+    limit: int = Field(default=10, ge=1, le=100)
+
+
+class HttpFetch(Step[FeedSource, FeedItems, FetchConfig]):
+    """GET one public feed and return at most ``limit`` trimmed items.
+
+    The pinned client refuses private addresses and redirects; the body is capped
+    and never stored. One note names the host and the count.
+    """
+
+    key = "http_fetch"
+    label = "Fetch feed"
+    mode = StepMode.IO
+    timeout = timedelta(seconds=30)
+    effect_idempotent = True
+
+    def run(self, ctx: Any) -> Settlement:
+        source = ctx.input
+        host = urlsplit(source.url).hostname or ""
+        if urlsplit(source.url).scheme != "https":
+            raise ValidationError("A feed URL must use https.")
+        body = HttpClient().download_capped(source.url, cap=MAX_FEED_BYTES + 1, timeout=20)
+        if body is None:
+            raise ValidationError(f"{host} did not return a feed.")
+        if len(body) > MAX_FEED_BYTES:
+            raise ValidationError(f"The feed from {host} is larger than {MAX_FEED_BYTES} bytes.")
+        parse = parse_json_items if source.format == "json" else parse_rss_items
+        items = parse(body, source)[: ctx.config.limit]
+        ctx.note(f"Fetched {len(items)} items from {host}.")
+        return ctx.done(FeedItems(items=items))
+
+
+def _text(value: Any) -> str:
+    return value.strip() if isinstance(value, str) else ""
+
+
+def parse_json_items(body: bytes, source: FeedSource) -> list[FeedItem]:
+    """Read the entry list at ``items_path``; skip entries without a title or URL."""
+    try:
+        data: Any = json.loads(body)
+    except ValueError as error:
+        raise ValidationError(f"The feed {source.name!r} is not valid JSON.") from error
+    for key in source.items_path:
+        data = data.get(key) if isinstance(data, dict) else None
+    if not isinstance(data, list):
+        raise ValidationError(f"The feed {source.name!r} has no list at {'.'.join(source.items_path) or 'its root'}.")
+    items = []
+    for entry in data:
+        if not isinstance(entry, dict):
+            continue
+        title, url = _text(entry.get(source.title_field)), _text(entry.get(source.url_field))
+        if title and url:
+            published = _text(entry.get(source.published_field)) if source.published_field else ""
+            items.append(FeedItem(title=title, url=url, source=source.name, published_at=published or None))
+    return items
+
+
+def parse_rss_items(body: bytes, source: FeedSource) -> list[FeedItem]:
+    """Read RSS 2.0 items or Atom entries; refuse documents that declare a DTD or entities."""
+    upper = body.upper()
+    if b"<!DOCTYPE" in upper or b"<!ENTITY" in upper:
+        raise ValidationError(f"The feed {source.name!r} declares a DTD, which is not read.")
+    try:
+        root = ElementTree.fromstring(body)
+    except ElementTree.ParseError as error:
+        raise ValidationError(f"The feed {source.name!r} is not valid XML.") from error
+    items = []
+    for entry in root.iter("item"):
+        title, url = _text(entry.findtext("title")), _text(entry.findtext("link"))
+        if title and url:
+            published = _text(entry.findtext("pubDate"))
+            items.append(FeedItem(title=title, url=url, source=source.name, published_at=published or None))
+    for entry in root.iter(f"{_ATOM}entry"):
+        link = entry.find(f"{_ATOM}link[@rel='alternate']")
+        if link is None:
+            link = entry.find(f"{_ATOM}link")
+        title, url = _text(entry.findtext(f"{_ATOM}title")), _text(link.get("href") if link is not None else "")
+        if title and url:
+            published = _text(entry.findtext(f"{_ATOM}updated") or entry.findtext(f"{_ATOM}published"))
+            items.append(FeedItem(title=title, url=url, source=source.name, published_at=published or None))
+    return items
+
+
+class DedupeInput(BaseModel):
+    """The fetch map's per-source results; failed sources are skipped."""
+
+    model_config = ConfigDict(extra="forbid")
+    batches: list[MapItem[FeedItems]]
+
+
+class DedupeConfig(BaseModel):
+    """Bound how many items continue."""
+
+    model_config = ConfigDict(extra="forbid")
+    limit: int = Field(default=30, ge=1, le=200)
+
+
+class DedupeItems(Step[DedupeInput, FeedItems, DedupeConfig]):
+    """Merge fetched batches in source order, keep the first item per URL, and cap the total.
+
+    ``empty`` settles when no item remains, so a graph can end quietly on a day without news.
+    """
+
+    key = "dedupe_items"
+    label = "Merge and dedupe items"
+    outcomes = {"done": "Items ready", "empty": "No items"}
+
+    def run(self, ctx: Any) -> Settlement:
+        seen: set[str] = set()
+        items: list[FeedItem] = []
+        failed = 0
+        for batch in ctx.input.batches:
+            if not isinstance(batch.output, FeedItems):
+                failed += 1
+                continue
+            for item in batch.output.items:
+                key = item.url.rstrip("/")
+                if key not in seen:
+                    seen.add(key)
+                    items.append(item)
+        items = items[: ctx.config.limit]
+        if failed:
+            ctx.note(f"{failed} sources failed and were skipped.", tone="warning")
+        ctx.note(f"{len(items)} items after removing duplicates.")
+        return ctx.done(FeedItems(items=items), outcome="done" if items else "empty")

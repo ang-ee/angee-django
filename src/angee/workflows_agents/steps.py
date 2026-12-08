@@ -137,9 +137,19 @@ class ConversationState(ConversationIdentity):
 
 
 def render_prompt(template: str, *, context: dict[str, str], data: JsonValue) -> str:
-    """Expose only JSON values; format traversal can never reach an ORM object."""
-    values = {"subject": {"type": context["type"], "sqid": context["sqid"]}, "input": data}
+    """Expose only JSON values; format traversal can never reach an ORM object.
+
+    A run without a subject has an empty context, and its template sees only ``input``.
+    """
+    values: dict[str, Any] = {"input": data}
+    if context:
+        values["subject"] = {"type": context["type"], "sqid": context["sqid"]}
     return render_format_text(template, values=values, label="prompt template")
+
+
+def subject_context(subject: Any) -> dict[str, str]:
+    """Return the subject's identity-only view context, or none for a run without a subject."""
+    return {} if subject is None else record_view_context(subject)
 
 
 @dataclass(frozen=True)
@@ -174,10 +184,7 @@ class StartConversation(Step[ConversationInput, ConversationOutput, StartConvers
     def run(self, ctx: Any) -> Settlement:
         sessions = apps.get_model("agents", "AgentSession")
         turns = apps.get_model("agents", "AgentTurn")
-        subject = ctx.subject
-        if subject is None:
-            raise ValidationError("A conversation requires a workflow subject.")
-        context = record_view_context(subject)
+        context = subject_context(ctx.subject)
         prompt = render_prompt(ctx.config.prompt_template, context=context, data=ctx.input.data)
         agent = ctx.load(apps.get_model("agents", "Agent"), ctx.config.agent, permission="call")
         ctx.run.version.require_publisher_access((
@@ -342,10 +349,7 @@ class AgentCall(Step[PromptInput, Any, AgentCallConfig]):
 
     def run(self, ctx: Any) -> Done:
         """Check access as ``start_conversation`` does, then ask the agent's model once as the agent."""
-        subject = ctx.subject
-        if subject is None:
-            raise ValidationError("An agent call requires a workflow subject.")
-        prompt = render_prompt(ctx.config.prompt_template, context=record_view_context(subject), data=ctx.input.data)
+        prompt = render_prompt(ctx.config.prompt_template, context=subject_context(ctx.subject), data=ctx.input.data)
         agent = ctx.load(apps.get_model("agents", "Agent"), ctx.config.agent, permission="call")
         ctx.run.version.require_publisher_access((
             TriggerGrantTarget(to_object_ref(agent), "caller", grant_permission="call"),
