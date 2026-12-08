@@ -670,11 +670,11 @@ class TieManager[TieT: Tie](_TieManagerBase[TieT]):
         replies = pairs(
             message_model._base_manager.filter(
                 pk__in=published,
-                parent_id__in=published,
+                reply_to_id__in=published,
                 thread__attachments__isnull=True,
             ).exclude(thread__modality=public),
             "sender__",
-            "parent__sender__",
+            "reply_to__sender__",
         )
         reply_rows = replies.annotate(interaction_at=MessageQuerySet.chronological_time()).values_list(
             "pk", "thread_id", "_source", "_target", "platform", "interaction_at",
