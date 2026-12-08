@@ -93,7 +93,8 @@ function RunNodeInspector({ runId, node, graph, detail }: {
         ...(row?.outcome_label ? [[t("run.outcome"), row.outcome_label] as const] : []),
         ...(took ? [[t("run.graphTook"), took] as const] : []),
         ...(wentTo.length ? [[t("run.graphWentTo"), wentTo.join(", ")] as const] : []),
-        ...(detail ? [[t("run.graphProgress"), detail] as const] : []),
+        // Progress adds a map's tally or a live step's page; a settled step's reason or outcome already shows.
+        ...(detail && detail !== row?.failure_reason && detail !== row?.outcome_label ? [[t("run.graphProgress"), detail] as const] : []),
       ]} />
     </MetaSection>
     {row?.failure_reason ? <Alert tone="danger">{row.failure_reason}</Alert> : null}

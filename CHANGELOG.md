@@ -70,8 +70,9 @@ live in code docstrings.
 
 - `angee.workflows`: **The run graph's step inspector reads result first.**
   Selecting a step shows its status, outcome, how long it took and where it
-  went, then its error, its input and output (`StepRunResult`, read only for the
-  selected step), and Retry when `can_retry`; attempts, page and dates follow.
+  went, then its error and Retry when `can_retry`, then its input and output
+  (`StepRunResult`, read only for the selected step); attempts, page and dates
+  follow.
 
 - `angee.workflows`: **Steps panel shows each step's glyph.** A step reads its
   `workflow_step_choices.icon` through the icon registry, and its group heading
