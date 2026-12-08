@@ -89,6 +89,7 @@ class BaseConfig(AppConfig):
         # Model-owned checks require completed app population.
         from angee.base.checks import (
             check_database_routers,
+            check_homed_permission_drift,
             check_homed_permissions,
             check_ownership,
             check_public_origin,
@@ -104,3 +105,4 @@ class BaseConfig(AppConfig):
         checks.register(check_ownership, checks.Tags.models)
         checks.register(check_rebac_caveats, checks.Tags.models)
         checks.register(check_homed_permissions, checks.Tags.security)
+        checks.register(check_homed_permission_drift, checks.Tags.security)

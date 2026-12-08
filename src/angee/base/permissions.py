@@ -225,11 +225,17 @@ def merged_schema_relpath(package: str) -> Path:
     return Path('permissions') / f'{package}.zed'
 
 
-def effective_rebac_definition(model: type[models.Model]) -> Definition | None:
-    """Read request policy through the native synced, scope-pinned backend."""
+def effective_rebac_definition(model: type[models.Model], *, schema: Schema | None = None) -> Definition | None:
+    """Read effective policy from an explicit schema or the synced, scope-pinned backend.
+
+    Declaration checks supply the complete composed schema to avoid database
+    access before sync. Request callers omit it to include stored overrides.
+    """
 
     resource_type = model_resource_type(model)
-    return backend().schema().get_definition(resource_type) if resource_type else None
+    if resource_type is None:
+        return None
+    return (schema if schema is not None else backend().schema()).get_definition(resource_type)
 
 
 def declared_rebac_schema(app_config: AppConfig) -> Schema | None:

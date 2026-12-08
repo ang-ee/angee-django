@@ -1,14 +1,17 @@
 // @rebac_package: projects_test_chatter
-// @rebac_schema_revision: 3
+// @rebac_schema_revision: 4
 use typechecking
 
 definition projects/activity {
     relation root__chatterdemo_doc: chatterdemo/doc // rebac:field=root
 
+    // Document write deliberately does not imply document comment. The full
+    // activity comment inherits write; retain that arm in its native twin.
+    permission comment__direct = root__chatterdemo_doc->write
     permission comment = root__chatterdemo_doc->comment
-    permission create = root__chatterdemo_doc->write
+    permission create = root__chatterdemo_doc->comment
     permission delete = root__chatterdemo_doc->write
     permission manage = root__chatterdemo_doc->manage
     permission read = root__chatterdemo_doc->read
-    permission write = root__chatterdemo_doc->write
+    permission write = root__chatterdemo_doc->write + (assignee & root__chatterdemo_doc->read)
 }

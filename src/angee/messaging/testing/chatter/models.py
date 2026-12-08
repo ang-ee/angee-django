@@ -9,9 +9,9 @@ always allows) cannot:
 - **part 1** — an actor granted ``writer`` may change a tracked field (``write``)
   but may not post comments (``comment``); native history captures the edit
   without consulting ``can_post``.
-- **part 3** — a user with no grant cannot read the record, so its record tasks are
-  unreachable: the task schema derives them from the record's chatter read and
-  write (``angee.projects.testing.chatter``), independently of the task's grants.
+- **part 3** — a user with no grant cannot read the record or its activities.
+  Scheduling requires record comment; an assigned reader may act on their
+  activity (``angee.projects.testing.chatter``) without gaining record access.
 
 The native ``thread_post_access="comment"`` default diverges from the ``write``
 that authorizes saving a tracked field; thread reads keep their ``read`` default.

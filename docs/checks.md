@@ -96,7 +96,7 @@ locked dependencies from `pyproject.toml`/`uv.lock`:
 |---|---|
 | Focused shared Python test | `uv run --locked python -m pytest -q tests/<test_file>.py` |
 | Addon host: an addon's own tests on the host the composer generates from its dependency closure; pytest arguments follow | `uv run --locked python -m angee.base.testing.host angee.<addon> [./tests/<test_file>.py]` |
-| Homed point/scope/full-policy equivalence for every declared verb and the SQLite production SQL width budget | `python -m angee.base.testing.host angee.extraction tests/test_homed_reads.py` |
+| Homed point/scope/full-policy equivalence for every declared verb and the SQLite production SQL width budget | `python -m angee.base.testing.host angee.extraction ./tests/test_homed_reads.py` |
 | Declaration pre-flight in a lane: the addon host's system checks only, with no database and no tests, including the `resources` check of every declared row (workflows among them) as its load would refuse it; an addon without tests may run it, and `--app` adds roots | `uv run --locked python -m angee.base.testing.host <addon> [--app <root>] --checks-only` |
 | Framework test plan for an exact checkout comparison | `uv run --locked python scripts/changed_path_selection.py framework --base <base-sha> --head <checkout-sha>` |
 | Full framework test plan, including every declared addon host | `uv run --locked python scripts/changed_path_selection.py framework` |
@@ -117,7 +117,7 @@ The selector plans from the installed addon graph, so run it through the
 environment of the checkout it compares: a different checkout's environment
 installs its own editable code and gives false verdicts.
 
-The home-read check keeps the full policy as its oracle and rejects production
+The [home-read check](../src/angee/extraction/tests/test_homed_reads.py) keeps the full policy as its oracle and rejects production
 compilation of that union. Its fixture uses two record types and six actor seats;
 add installed roots with the host's `--app` option to measure a wider composition.
 `test_production_read_width_budget` checks every installed guarded model against
@@ -161,6 +161,13 @@ closures a static graph cannot see and optional state-field declarations. The
 [Database routing rule](backend/guidelines.md#rules) is a system check: base's
 `angee.E050` refuses any `DATABASE_ROUTERS`
 ([`tests/test_base_checks.py`](../tests/test_base_checks.py)).
+
+The [homed permission checks](backend/guidelines.md#rebac) require the shared
+home owner for more than six home arrows (`angee.E054`), enforce closed verb
+names on homed models (`angee.E055`), and prove the composed declaration agrees
+with its home, direct and conditional decomposition (`angee.E056`). Run
+`python -m pytest tests/test_permission_policy.py -q -p no:randomly` for their
+database-free declarations and composition coverage.
 
 The [workflow package proof](../tests/test_packaging.py) runs in the Python
 quality job. It installs the locked workflow wheel closure without dev groups,
@@ -219,7 +226,7 @@ integrate streams, [scheduler row locks](../src/angee/integrate/tests/test_integ
 integrate steps, the
 [grouped rows](../src/angee/graphql/tests/test_group_rows.py) partitions, the
 messaging inbox's [explorer](../src/angee/messaging/tests/test_inbox_explorer.py),
-[thread and message reads](../src/angee/messaging/tests/test_messaging_inbox_read.py) and
+[thread and message reads](../src/angee/messaging/tests/test_thread_inbox_queries.py) and
 [part reads](../src/angee/messaging/tests/test_inbox_part_reads.py), the composed member
 [person/projects planner budgets](../tests/test_composed_examples.py), and the composed
 [intake access decision](../tests/test_composed_intake.py). It also runs

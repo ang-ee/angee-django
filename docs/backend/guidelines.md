@@ -946,6 +946,23 @@ data through REBAC, never a queryset bypass.
   reason, after binding a candidate's canonical home. Keep the full `.zed` rule
   as the equivalence oracle. More than six `home__*` / `root__*` arrow arms require
   this owner (`angee.E054`); qualified permission names use `<closed verb>__<qualifier>`.
+  Extend a verb and its mapped direct permission together when adding a native
+  arm. The composed-schema check [`angee.E056`](../../src/angee/base/checks.py)
+  requires every verb mapped by `homed_permissions`, `homed_direct` or
+  `homed_conditional` to be declared in the effective composed policy. It expands
+  aliases and unions and proves coverage in both directions between each mapped
+  verb and its direct, home and conditional arms, for every home relation.
+  It proves home-arrow inclusion against each target's declared permissions,
+  accepts matching native direct compounds and bounded intersections, and refuses
+  filtered home bindings and unproved coverage. Bounded-only models cannot use
+  `homed_direct` or `homed_conditional`. Their declared home-only mappings skip
+  static coverage only with the unchanged `uses_home_permission` and
+  `bounded_home_permission_matches` guards; bounded reads fall back to native
+  admission when the effective policy changes or home equivalence is unproved.
+  `SchemaOverride` rows are not visible to this database-free system check.
+  Unbounded homed models also do not consult those rows for the child's verb at
+  runtime, so an override narrowing, for example, `messaging/thread#read` is
+  bypassed by the home arm.
 
 - A `read__<field>`-gated field is never filterable, sortable, groupable, or aggregatable.
   Filter or order on its gate's terms instead: a named filter expression or

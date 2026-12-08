@@ -7,13 +7,18 @@ from typing import Any
 
 import pytest
 from django.apps import apps
-from rebac import actor_context, system_context
+from rebac import PermissionDenied, actor_context, system_context, to_object_ref, to_subject_ref
+from rebac.backends import backend
 
+from angee.base.testing.permissions import grant_test_relation
 from angee.graphql import records
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema
 from angee.iam.testing import create_user
 from angee.knowledge.testing import vault_for
+from angee.projects.testing.fixtures import activity_catalog as activity_catalog
+from angee.storage.testing import PNG_BYTES, proxy_upload
+from angee.storage.testing import drive as drive
 
 knowledge_schema = importlib.import_module("angee.knowledge.schema")
 
@@ -151,6 +156,78 @@ def test_trash_row_flag_tracks_live_state_in_model_and_queryset_reads(vault: Any
             allowed = not trashed or user == vault.owner_user
             assert vault.folder.with_actor(user).has_access("read") is allowed
             assert Page.objects.including_trashed().with_actor(user).filter(pk=vault.folder.pk).exists() is allowed
+
+
+def test_editor_can_trash_a_live_page_but_cannot_restore_it(vault: Any) -> None:
+    """The model verbs require write, which only managers retain on a trashed page."""
+
+    page = vault.folder.with_actor(vault.editor)
+    assert page.has_access("write")
+    page.trash(reason="Superseded")
+
+    stored = Page.objects.including_trashed().as_user(vault.owner_user).get(pk=page.pk)
+    assert stored.is_trashed and stored.trashed_by_id == vault.editor.pk
+    assert not page.has_access("write")
+    with pytest.raises(PermissionDenied):
+        page.restore()
+
+    stored.refresh_from_db()
+    assert stored.is_trashed
+    stored.restore()
+    assert Page.objects.as_user(vault.editor).filter(pk=page.pk).exists()
+
+
+@pytest.mark.parametrize("grant_on", ["vault", "ancestor", "page"])
+@pytest.mark.parametrize("resource", ["page", "thread", "file", "activity"])
+def test_trash_and_restore_gate_page_and_homed_permissions(
+    drive: Any,
+    activity_catalog: None,
+    subtests: pytest.Subtests,
+    grant_on: str,
+    resource: str,
+) -> None:
+    """Trash gates native and application access; restore recovers each seat's rights."""
+
+    seats = {role: create_user(f"page-trash-{role}") for role in ("commenter", "editor", "manager")}
+    vault = vault_for(drive.alice)
+    with actor_context(drive.alice):
+        ancestor = Page.objects.create_in(vault, title="Folder", kind=Page.PageKind.FOLDER)
+        page = Page.objects.create_in(vault, title="Page", parent=ancestor, body="Original")
+        target = {"vault": vault, "ancestor": ancestor, "page": page}[grant_on]
+        for role, actor in seats.items():
+            grant_test_relation(target, role, actor)
+        if resource == "thread":
+            row = apps.get_model("messaging", "ThreadAttachment").objects.ensure_for_record(page).thread
+        elif resource == "file":
+            row = proxy_upload(drive, PNG_BYTES).occurrence(page)
+        elif resource == "activity":
+            row = apps.get_model("projects", "Activity").objects.schedule(page, title="Review", assignee=drive.alice)
+        else:
+            row = page
+
+    for state in ("live", "trashed", "restored"):
+        if state == "trashed":
+            page.with_actor(seats["manager"]).trash(reason="Superseded")
+        elif state == "restored":
+            page.with_actor(seats["manager"]).restore()
+        for role, actor in seats.items():
+            for permission in ("read", "comment", "write"):
+                allowed = role == "manager" or (state != "trashed" and (permission != "write" or role == "editor"))
+                with subtests.test(state=state, role=role, permission=permission):
+                    native = backend().check_access(
+                        subject=to_subject_ref(actor),
+                        resource=to_object_ref(row),
+                        action=permission,
+                    )
+                    assert native.allowed is allowed
+                    assert row.with_actor(actor).has_access(permission) is allowed
+                    if allowed:
+                        row.require_access(permission, actor)
+                    else:
+                        with pytest.raises(PermissionDenied):
+                            row.require_access(permission, actor)
+                    rows = Page.objects.including_trashed() if resource == "page" else type(row).objects.all()
+                    assert rows.with_actor(actor).with_action(permission).filter(pk=row.pk).exists() is allowed
 
 
 def test_restore_never_regrants_access_revoked_meanwhile(vault: Any) -> None:

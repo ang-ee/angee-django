@@ -1,5 +1,5 @@
 // @rebac_package: chatterdemo
-// @rebac_schema_revision: 4
+// @rebac_schema_revision: 5
 use typechecking
 
 definition messaging/thread {
@@ -8,6 +8,8 @@ definition messaging/thread {
     relation home__chatterdemo_broadcast_room: chatterdemo/broadcast_room // rebac:field=home
     relation home__chatterdemo_tracked_parent: chatterdemo/tracked_parent // rebac:field=home
 
+    // The child inherits write into comment even when its home does not.
+    permission comment__direct = home__chatterdemo_doc->write
     permission comment = (home__chatterdemo_doc->comment + home__chatterdemo_ticket->comment + home__chatterdemo_broadcast_room->comment + home__chatterdemo_tracked_parent->comment)
     permission create = (home__chatterdemo_doc->comment + home__chatterdemo_ticket->comment + home__chatterdemo_broadcast_room->comment + home__chatterdemo_tracked_parent->comment)
     permission manage = (home__chatterdemo_doc->manage + home__chatterdemo_ticket->manage + home__chatterdemo_broadcast_room->manage + home__chatterdemo_tracked_parent->manage)
@@ -120,9 +122,9 @@ definition storage/file {
     relation home__chatterdemo_broadcast_room: chatterdemo/broadcast_room // rebac:field=home
     relation home__chatterdemo_tracked_parent: chatterdemo/tracked_parent // rebac:field=home
 
+    permission comment__direct = home__chatterdemo_doc->write
     permission comment = (home__chatterdemo_doc->comment + home__chatterdemo_ticket->comment + home__chatterdemo_broadcast_room->comment + home__chatterdemo_tracked_parent->comment)
     permission create = (home__chatterdemo_doc->write + home__chatterdemo_ticket->write + home__chatterdemo_broadcast_room->write + home__chatterdemo_tracked_parent->write)
-    permission delete = (home__chatterdemo_doc->write + home__chatterdemo_ticket->write + home__chatterdemo_broadcast_room->write + home__chatterdemo_tracked_parent->write)
     permission manage = (home__chatterdemo_doc->manage + home__chatterdemo_ticket->manage + home__chatterdemo_broadcast_room->manage + home__chatterdemo_tracked_parent->manage)
     permission read = (home__chatterdemo_doc->read + home__chatterdemo_ticket->read + home__chatterdemo_broadcast_room->read + home__chatterdemo_tracked_parent->read)
     permission write = (home__chatterdemo_doc->write + home__chatterdemo_ticket->write + home__chatterdemo_broadcast_room->write + home__chatterdemo_tracked_parent->write)

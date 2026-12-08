@@ -6,15 +6,19 @@ from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
 import pytest
-from django.apps import AppConfig
+from django.apps import AppConfig, apps
+from django.core import checks
+from django.core.checks.registry import registry
 from django.db import models
 from django.test.utils import isolate_apps
 from rebac import current_evaluator, evaluator_scope
 from rebac.mixins import RebacModelBase
-from rebac.schema import parse_zed
+from rebac.schema import parse_zed, render_zed
 
 from angee.base import permissions
-from angee.base.checks import check_homed_permissions, closed_permission_name
+from angee.base.build import extension_source_map
+from angee.base.checks import check_homed_permission_drift, check_homed_permissions, closed_permission_name
+from angee.base.models.homed import HomedModelMixin
 from angee.base.permissions import (
     bind_rebac_schema,
     declared_rebac_definition,
@@ -23,6 +27,7 @@ from angee.base.permissions import (
     effective_rebac_definition,
     ensure_evaluator_scope,
 )
+from angee.base.testing.permissions import bind_test_permissions, permission_addon, permissions_extension_addon
 from angee.graphql.access import is_gated_read_axis
 
 
@@ -42,6 +47,401 @@ def test_wide_home_permissions_require_the_home_owner(monkeypatch, resource_type
     errors = check_homed_permissions([SimpleNamespace(name="probe")])
     assert bool(errors) is refused
     assert {error.id for error in errors} <= {"angee.E054"}
+
+
+def test_e056_accepts_framework_composition_without_database(monkeypatch):
+    def forbid_backend():
+        raise AssertionError("declaration check queried the policy backend")
+
+    monkeypatch.setattr(permissions, "backend", forbid_backend)
+    errors = check_homed_permission_drift()
+    assert errors == [], "\n".join(str(error) for error in errors)
+    assert sum(check is check_homed_permission_drift for check in registry.registered_checks) == 1
+    assert checks.Tags.security in check_homed_permission_drift.tags
+
+
+@pytest.mark.parametrize(
+    "extended, direction",
+    [
+        (("read",), "narrower"),
+        (("read__direct",), "wider"),
+        (("read", "read__direct"), None),
+    ],
+    ids=["narrower", "wider", "matched"],
+)
+def test_e056_checks_effective_thread_extension(tmp_path, monkeypatch, extended, direction):
+    config = apps.get_app_config("messaging")
+    thread = apps.get_model("messaging", "Thread")
+    baseline = check_homed_permission_drift([config])
+    base = permission_addon(
+        tmp_path,
+        config.name,
+        "permissions.zed",
+        render_zed(declared_rebac_schema(config)) + "\ndefinition probe/home { permission y = authenticated }\n",
+    )
+    contributed = "\n".join(f"permission {name} = x->y" for name in extended)
+    fragment = permissions_extension_addon(
+        tmp_path,
+        f"""
+definition messaging/thread {{
+    relation x: probe/home
+    {contributed}
+}}
+""",
+    )
+    sources = extension_source_map([base, fragment])
+    bind_test_permissions([base, fragment], tmp_path / "runtime", sources=sources)
+    monkeypatch.setattr(config, "rebac_schema", base.rebac_schema)
+    errors = [error for error in check_homed_permission_drift([config]) if error not in baseline]
+    if direction is None:
+        assert errors == []
+    else:
+        [error] = errors
+        assert error.id == "angee.E056" and error.obj is thread
+        problem = (
+            "is narrower than the policy" if direction == "narrower"
+            else "could not prove direct admission is within the policy"
+        )
+        assert problem in error.msg
+        assert "messaging/thread#read" in error.msg and "x->y" in error.msg
+        if direction == "narrower":
+            assert "extend `read__direct` with the same arm" in error.hint
+
+
+def test_e056_accepts_activity_intersections(monkeypatch):
+    # write/comment use the explicit (read, assignee) conditional. The same
+    # intersection inherited by read is bounded by its ordinary home check.
+    assert apps.get_model("projects", "Activity").homed_conditional == {
+        "write": ("read", "assignee"),
+        "comment": ("read", "assignee"),
+    }
+    config = apps.get_app_config("projects")
+    # This unit checks the base declaration; the composition test covers all
+    # contributors, including any outstanding policy decisions.
+    monkeypatch.setattr(config, "rebac_schema", declared_schema_path(config))
+    assert check_homed_permission_drift([config]) == []
+
+
+@pytest.fixture
+def homed_check_model(tmp_path, monkeypatch):
+    with isolate_apps("django.contrib.contenttypes") as isolated:
+
+        class Child(HomedModelMixin, metaclass=RebacModelBase):
+            class Meta:
+                app_label = "contenttypes"
+                rebac_resource_type = "probe/child"
+
+        config = isolated.get_app_config("contenttypes")
+        path = tmp_path / "homed.zed"
+        monkeypatch.setattr(config, "rebac_schema", path, raising=False)
+        monkeypatch.setattr("angee.base.checks.apps", isolated)
+        monkeypatch.setattr(permissions, "apps", isolated)
+
+        def bind(
+            expression,
+            *,
+            direct="nil",
+            direct_name="read__direct",
+            alias="local + other",
+            home="write",
+            conditional=None,
+            backing="root",
+            extra_relations="",
+            home_schema=None,
+        ):
+            Child.homed_permissions = {"read": home} if home else {}
+            Child.homed_direct = {"read": direct_name} if direct_name else {}
+            Child.homed_conditional = {"read": conditional} if conditional else {}
+            home_schema = (
+                home_schema
+                or """
+definition probe/home {
+    relation viewer: auth/user
+    relation writer: auth/user
+    permission read = viewer + write
+    permission write = writer
+}
+"""
+            )
+            path.write_text(f"""
+definition auth/user {{}}
+{home_schema}
+definition probe/other_home {{
+    relation writer: auth/user
+    permission write = writer
+}}
+definition probe/child {{
+    relation anchor: probe/home // rebac:field={backing}
+    relation root__unbacked: probe/home
+    relation local: auth/user
+    relation other: auth/user
+    {extra_relations}
+    permission read = {expression}
+    permission read__direct = {direct}
+    permission read__alias = {alias}
+}}
+""")
+            return Child, config
+
+        yield bind
+
+
+@pytest.mark.parametrize("bounded_only", [False, True], ids=["unbounded", "bounded"])
+@pytest.mark.parametrize(
+    "mapping, value",
+    [
+        ("homed_permissions", "write"),
+        ("homed_direct", "local"),
+        ("homed_conditional", ("read", "local")),
+    ],
+    ids=["home", "direct", "conditional"],
+)
+def test_e056_refuses_undeclared_mapped_verbs(homed_check_model, bounded_only, mapping, value):
+    model, config = homed_check_model("anchor->write", direct_name=None)
+    model.homed_bounded_only = bounded_only
+    setattr(model, mapping, {**getattr(model, mapping), "delete": value})
+
+    [error] = check_homed_permission_drift([config])
+
+    assert error.id == "angee.E056" and error.obj is model
+    assert "probe/child#delete" in error.msg and "not declared" in error.msg
+
+
+@pytest.mark.parametrize("bounded_only", [False, True], ids=["unbounded", "bounded"])
+def test_e056_refuses_mapped_verbs_without_a_definition(homed_check_model, bounded_only):
+    model, config = homed_check_model("anchor->write", direct_name=None)
+    model.homed_bounded_only = bounded_only
+    config.rebac_schema.write_text("definition probe/unrelated {}")
+
+    [error] = check_homed_permission_drift([config])
+
+    assert error.id == "angee.E056" and error.obj is model
+    assert "probe/child#read" in error.msg and "not declared" in error.msg
+
+
+@pytest.mark.parametrize(
+    "mapping, value",
+    [("homed_direct", "read__direct"), ("homed_conditional", ("read", "local"))],
+    ids=["direct", "conditional"],
+)
+def test_e056_refuses_bounded_only_extra_mappings(homed_check_model, mapping, value):
+    model, config = homed_check_model("anchor->write", direct="local", direct_name=None)
+    model.homed_bounded_only = True
+    setattr(model, mapping, {"read": value})
+
+    [error] = check_homed_permission_drift([config])
+
+    assert error.id == "angee.E056" and error.obj is model
+    assert "bounded-only" in error.msg and mapping in error.msg
+
+
+@pytest.mark.parametrize("permission", ["read", "comment", "write"])
+def test_e056_proves_nested_home_arrows(homed_check_model, permission):
+    _, config = homed_check_model(
+        f"anchor->{permission} + anchor->manage",
+        home=permission,
+        home_schema="""
+definition probe/parent {
+    relation viewer: auth/user
+    relation commenter: auth/user
+    relation editor: auth/user
+    relation manager: auth/user
+    permission read = viewer + comment
+    permission comment = commenter + write
+    permission write = editor + manage
+    permission manage = manager
+}
+definition probe/home {
+    relation root: probe/parent // rebac:field=parent
+    relation private: probe/home // rebac:const={"target_id":"private","filters":{"private":true}}
+    permission read = (root->read - private->row_flag) + comment
+    permission comment = (root->comment - private->row_flag) + write
+    permission write = root->write
+    permission manage = root->manage
+    permission row_flag = authenticated
+}
+""",
+    )
+    assert check_homed_permission_drift([config]) == []
+
+
+@pytest.mark.parametrize("permission, inherited", [("read", "comment"), ("read", "write"), ("comment", "write")])
+def test_e056_proves_home_permissions_with_shared_exclusions(homed_check_model, permission, inherited):
+    _, config = homed_check_model(
+        f"anchor->{permission} + anchor->{inherited}",
+        home=permission,
+        home_schema="""
+definition probe/home {
+    relation viewer: auth/user
+    relation commenter: auth/user
+    relation editor: auth/user
+    relation manager: auth/user
+    relation trashed: auth/user
+    permission read = ((viewer + comment) - trashed) + manage
+    permission comment = ((commenter + write) - trashed) + manage
+    permission write = (editor - trashed) + manage
+    permission manage = manager
+}
+""",
+    )
+    assert check_homed_permission_drift([config]) == []
+
+
+@pytest.mark.parametrize(
+    "write",
+    ["editor + manager", "(editor - other) + manager"],
+    ids=["missing-exclusion", "different-exclusion"],
+)
+def test_e056_refuses_home_permissions_with_different_exclusions(homed_check_model, write):
+    _, config = homed_check_model(
+        "anchor->read + anchor->write",
+        home="read",
+        home_schema=f"""
+definition probe/home {{
+    relation viewer: auth/user
+    relation editor: auth/user
+    relation manager: auth/user
+    relation trashed: auth/user
+    relation other: auth/user
+    permission read = ((viewer + write) - trashed) + manager
+    permission write = {write}
+}}
+""",
+    )
+    [error] = check_homed_permission_drift([config])
+    assert error.id == "angee.E056"
+    assert "is narrower than the policy; missing arms" in error.msg and "anchor->write" in error.msg
+
+
+def test_e056_refuses_unproved_recursive_home_implication(homed_check_model):
+    _, config = homed_check_model(
+        "anchor->read + anchor->write",
+        home="read",
+        home_schema="""
+definition probe/home {
+    relation parent: probe/home // rebac:field=parent
+    relation writer: auth/user
+    permission read = parent->read
+    permission write = parent->write + writer
+}
+""",
+    )
+    [error] = check_homed_permission_drift([config])
+    assert error.id == "angee.E056"
+    assert "is narrower than the policy; missing arms" in error.msg and "anchor->write" in error.msg
+
+
+@pytest.mark.parametrize(
+    "expression, options, problem",
+    [
+        ("anchor->write + (local & anchor->write)", {}, None),
+        ("anchor->read + (local & anchor->write)", {"home": "read"}, None),
+        ("anchor->write + (local & anchor->read)", {}, "cannot cover these intersection/exclusion expressions"),
+        ("anchor->write + (local & anchor->read)", {"conditional": ("read", "local")}, None),
+        ("anchor->write + (anchor->read & local)", {"conditional": ("read", "local")}, None),
+        ("anchor->write + (other & anchor->read)", {"conditional": ("read", "local")}, "extra conditional arms"),
+        (
+            "anchor->write + (local & anchor->read)",
+            {
+                "conditional": ("read", "local"),
+                "backing": '{"path":"root","filters":{"enabled":true}}',
+            },
+            "filtered home relation",
+        ),
+        ("anchor->write + (local & other)", {"direct": "local & other"}, None),
+        ("anchor->write - local", {}, "extra home arms"),
+        ("anchor->write + read__alias", {"direct": "other + local + nil"}, None),
+        ("anchor->write + read__alias", {"alias": "read"}, "recursive permission probe/child#read"),
+        ("anchor->write + root__unbacked->write", {}, "is narrower than the policy; missing arms"),
+        ("local & anchor->read", {"home": None, "direct_name": None, "conditional": ("read", "local")}, None),
+        (
+            "other & anchor->read",
+            {"home": None, "direct_name": None, "conditional": ("read", "local")},
+            "extra conditional arms",
+        ),
+        ("anchor->write + local", {"direct_name": "local"}, None),
+        ("local", {"home": None, "direct": "local"}, None),
+        ("local", {"direct": "local"}, "could not prove home admission is within the policy; extra home arms"),
+        ("local & anchor->write", {}, "could not prove home admission is within the policy; extra home arms"),
+        ("anchor->write", {"backing": '{"path":"root","filters":{"enabled":true}}'}, "filtered home relation"),
+        ("anchor->write + anchor->read", {}, "is narrower than the policy; missing arms"),
+        (
+            "anchor->write", {"conditional": ("read", "local")},
+            "could not prove conditional admission is within the policy; extra conditional arms",
+        ),
+        (
+            "anchor->write",
+            {"extra_relations": "relation second: probe/other_home // rebac:field=root"},
+            "second->write",
+        ),
+        ("anchor->read + (local - other)", {"home": "read", "direct": "local - other"}, None),
+        ("anchor->write + (other & local)", {"direct": "other & local"}, None),
+        (
+            "anchor->write + (local & anchor->read)",
+            {
+                "conditional": ("read", "read__alias"),
+                "alias": "local",
+            },
+            None,
+        ),
+    ],
+    ids=[
+        "home-intersection",
+        "stricter-home-permission",
+        "wider-home-permission",
+        "conditional",
+        "reversed-conditional",
+        "wrong-conditional-relation",
+        "filtered-conditional",
+        "native-direct-intersection",
+        "exclusion",
+        "aliases-and-nil",
+        "cyclic-alias",
+        "unbacked-home-prefix",
+        "conditional-only",
+        "conditional-only-drift",
+        "direct-relation",
+        "direct-only",
+        "missing-home",
+        "intersection-without-home",
+        "filtered-home",
+        "broader-home-arrow",
+        "missing-conditional",
+        "missing-second-home",
+        "native-direct-exclusion",
+        "reversed-native-direct-intersection",
+        "conditional-alias",
+    ],
+)
+def test_e056_proves_compound_arms(homed_check_model, expression, options, problem):
+    model, config = homed_check_model(expression, **options)
+    errors = check_homed_permission_drift([config])
+    if problem is None:
+        assert errors == []
+    else:
+        assert errors and all(error.id == "angee.E056" and error.obj is model for error in errors)
+        assert all("probe/child#read" in error.msg for error in errors)
+        assert any(problem in error.msg for error in errors), "\n".join(str(error) for error in errors)
+        if "root__unbacked" in expression:
+            assert any("root__unbacked->write" in error.msg for error in errors)
+
+
+@pytest.mark.parametrize("guard", ["native", "classmethod", "staticmethod", "overridden-proof"])
+def test_e056_skips_only_guarded_bounded_models(homed_check_model, monkeypatch, guard):
+    model, config = homed_check_model("anchor->write + other", direct_name=None)
+    model.homed_bounded_only = True
+    effective = parse_zed("definition probe/child { permission read = authenticated }")
+    monkeypatch.setattr(permissions, "backend", lambda: SimpleNamespace(schema=lambda: effective))
+    assert model.uses_home_permission("read", bounded=True) is False
+    if guard == "classmethod":
+        model.uses_home_permission = classmethod(lambda cls, permission, *, bounded=False: True)
+    elif guard == "staticmethod":
+        model.uses_home_permission = staticmethod(lambda permission, *, bounded=False: True)
+    elif guard == "overridden-proof":
+        model.bounded_home_permission_matches = classmethod(lambda cls, home, permission: True)
+    errors = check_homed_permission_drift([config])
+    assert bool(errors) is (guard != "native")
+    assert all(error.id == "angee.E056" and error.obj is model for error in errors)
 
 
 @isolate_apps()

@@ -1832,6 +1832,7 @@ class Activity(HomedModelMixin, RecordRefMixin, HistoryMixin, AngeeDataModel, co
     """An assigned action under one record, readable only with that record."""
 
     homed_permissions = {**HomedModelMixin.homed_permissions, "create": "comment", "delete": "write"}
+    homed_direct = {"comment": "comment__direct"}
     homed_conditional = {"write": ("read", "assignee"), "comment": ("read", "assignee")}
     system_write_reasons = (
         "projects.activity.schedule", "projects.activity.assign",
