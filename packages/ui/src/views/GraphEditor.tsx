@@ -53,6 +53,9 @@ export interface GraphEditorProps {
   layoutOptions?: GraphViewLayout;
   initialView?: GraphViewInitialView;
   miniMap?: boolean;
+  /** The text Connections list under the canvas and port names on links. Turn off when
+   * ports carry their names and the caller edits routes elsewhere. Defaults to on. */
+  connectionList?: boolean;
   readOnly?: boolean;
   selected?: GraphEditorSelection;
   onSelectionChange?: (selected: GraphEditorSelection) => void;
@@ -82,7 +85,7 @@ const EMPTY_SELECTION: GraphEditorSelection = { nodes: [], link: null };
 export function GraphEditor({
   nodes, links, layout, layoutOptions, canLink, onLink, onUnlink, onDelete, onLayoutChange, onLayoutResolved,
   onInsertOnLink, onAddFromPort, nodeActions, status, nodeStyles, ariaLabel, className, initialView, miniMap,
-  readOnly = false, selected: controlledSelection, onSelectionChange,
+  connectionList = true, readOnly = false, selected: controlledSelection, onSelectionChange,
 }: GraphEditorProps): React.ReactElement {
   const t = useUiT();
   const resolvedLayoutOptions = useValueStable(layoutOptions);
@@ -119,9 +122,10 @@ export function GraphEditor({
   ])), [nodeStyles, nodes]);
   const renderedEdges = React.useMemo(() => links.map((link) => ({
     id: linkId(link), source: link.from, target: link.to, sourceHandle: link.port,
-    kind: "default", label: nodes.find((node) => node.id === link.from)?.ports.find((port) => port.id === link.port)?.label ?? link.port,
+    kind: "default", label: connectionList
+      ? nodes.find((node) => node.id === link.from)?.ports.find((port) => port.id === link.port)?.label ?? link.port : undefined,
     selected: Boolean(selection.link && linkId(link) === linkId(selection.link)), meta: { link },
-  })), [links, nodes, selection.link]);
+  })), [links, nodes, selection.link, connectionList]);
   const dimensions = useValueStable(nodes.map((node) => {
     const style = styles[node.kind] ?? DEFAULT_NODE_STYLE;
     return { id: node.id, width: style.width, height: style.height };
@@ -217,7 +221,7 @@ export function GraphEditor({
         isValidConnection={(connection) => allowed(connectionLink(connection))}
         onReconnect={readOnly ? undefined : (edge, connection) => connect(connectionLink(connection), edge.meta?.link)}
       />
-      <div className="min-h-0 max-h-36 flex-1 overflow-auto border-t border-border-subtle p-3">
+      {connectionList ? <div className="min-h-0 max-h-36 flex-1 overflow-auto border-t border-border-subtle p-3">
         <h3 className="mb-2 text-13 font-semibold">{t("graph.connections")}</h3>
         <div className="mb-3 flex flex-wrap gap-2">
           {nodes.map((node) => (
@@ -325,7 +329,7 @@ export function GraphEditor({
             </li>
           ))}
         </ul>
-      </div>
+      </div> : null}
       <Dialog.Root open={!readOnly && draft !== null} onOpenChange={(open) => { if (!open) setDraft(null); }}>
         <Dialog.Portal>
           <Dialog.Backdrop />
