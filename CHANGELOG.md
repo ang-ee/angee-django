@@ -10,6 +10,10 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- `angee.workflows_*`: **Every step type names an icon.** `Step.icon` defaults
+  to the workflows glyph (`versions`); steps declare a base-registry glyph where
+  one fits (`agent`, `filter`, `link`, …), as other implementations do.
+
 - `angee.workflows_*`: **Step addons name themselves.** The agents,
   checklists, extraction, integrate, knowledge, parties and posts workflow
   addons declare an `AppConfig.verbose_name`, so a step's palette `category`

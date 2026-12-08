@@ -106,6 +106,7 @@ class StreamStage(Step[StreamStageInput, StreamStageOutput, None]):
     """
 
     key = "integrate_stream"
+    icon = "refresh"
     label = "Advance sync stream"
     summary = "Fetch the next pages of an integration's sync stream."
     mode = StepMode.IO
@@ -151,6 +152,7 @@ class Rescan(Step[CoverageInput, StreamStageOutput, RescanConfig]):
     """
 
     key = "integrate_rescan"
+    icon = "refresh"
     label = "Recheck sync coverage"
     summary = "Recheck an integration's sync coverage and retry what is due."
     mode = StepMode.IO
@@ -190,6 +192,7 @@ class ConflictReview(DecisionStep[CoverageInput, StreamStageOutput, None]):
     """Ask independent questions; direct domain edits resolve the failures."""
 
     key = "integrate_conflicts"
+    icon = "help"
     label = "Review sync conflicts"
     summary = "Ask a person to review sync conflicts."
 

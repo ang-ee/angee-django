@@ -19,6 +19,7 @@ class CheckReplied(Step[Any, None, None]):
     """Delegate already-answered and channel-authored eligibility to posts."""
 
     key = "check_replied"
+    icon = "comments"
     label = "Check for a reply"
     summary = "Check whether a post already has a reply."
     subject = "messaging.Message"
@@ -48,6 +49,7 @@ class ScheduleReply(Step[ConversationOutput, ReplyOutput, None]):
     """Prepare a completed answer once per run through messaging's idempotency claim."""
 
     key = "schedule_reply"
+    icon = "calendar"
     label = "Schedule reply"
     summary = "Schedule the prepared answer as a reply, once per run."
     subject = "messaging.Message"
