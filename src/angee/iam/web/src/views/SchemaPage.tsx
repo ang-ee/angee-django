@@ -7,8 +7,13 @@ import { IamRebacSchema, type IAMResourceSchema } from "../documents";
 import { resourceLabel } from "../identity-labels";
 import { useIamT } from "../i18n";
 
-type SchemaNodeKind = "resource" | "relation" | "permission";
-type SchemaEdgeKind = "contains" | "computed";
+/**
+ * The selected type, the types its relations point at, and its permissions.
+ * A relation is not a node: it is the labelled edge from the type to what it
+ * points at (`Order Line —parent→ Order`), like SpiceDB's own schema graphs.
+ */
+type SchemaNodeKind = "resource" | "target" | "permission";
+type SchemaEdgeKind = "relation" | "computed";
 
 type SchemaGraphNode = GraphViewNode<SchemaNodeKind>;
 type SchemaGraphEdge = GraphViewEdge<SchemaEdgeKind>;
@@ -29,7 +34,7 @@ const SCHEMA_NODE_STYLES: Record<SchemaNodeKind, GraphViewNodeStyle> = {
     borderColor: "var(--brand)",
     badgeTone: "brand",
   },
-  relation: {
+  target: {
     width: 210,
     height: 76,
     borderColor: "var(--border-strong)",
@@ -45,9 +50,9 @@ const SCHEMA_NODE_STYLES: Record<SchemaNodeKind, GraphViewNodeStyle> = {
 };
 
 const SCHEMA_EDGE_STYLES: Record<SchemaEdgeKind, GraphViewEdgeStyle> = {
-  contains: {
+  relation: {
     stroke: "var(--border-strong)",
-    labelColor: "var(--text-muted)",
+    labelColor: "var(--text-primary)",
   },
   computed: {
     stroke: "var(--brand)",
@@ -277,13 +282,27 @@ function SchemaChips({ values, empty }: { values: readonly string[]; empty: stri
   return <OverflowChipList items={values.map((value) => ({ id: value, label: value }))} />;
 }
 
-function buildSchemaGraph(
+/** A per-type parent relation (`parent__accounting_entry`) and its arrow prefix. */
+const PARENT_PER_TYPE = /^parent__/;
+const PARENT_PER_TYPE_ARROW = /^parent__[a-z0-9_]+->/;
+const PARENT_PER_TYPE_BARE = /^parent__[a-z0-9_]+$/;
+
+/** An edge under construction: one per (source, target) pair, its labels merged. */
+interface PendingEdge {
+  id: string;
+  source: string;
+  target: string;
+  kind: SchemaEdgeKind;
+  labels: string[];
+}
+
+export function buildSchemaGraph(
   resource: IAMResourceSchema,
   t: Translate,
 ): SchemaGraph {
-  const resource_id = resourceNodeId(resource.resource_type);
+  const resourceId = resourceNodeId(resource.resource_type);
   const nodes: SchemaGraphNode[] = [{
-    id: resource_id,
+    id: resourceId,
     kind: "resource",
     title: resourceLabel(resource.resource_type),
     code: resource.resource_type,
@@ -292,96 +311,128 @@ function buildSchemaGraph(
       permissions: resource.permissions.length,
     }),
   }];
-  const edges: SchemaGraphEdge[] = [];
-  const relationIds = new Map<string, string>();
-  const computedEdges = new Map<
-    string,
-    {
-      id: string;
-      source: string;
-      target: string;
-      labels: string[];
+  const pending = new Map<string, PendingEdge>();
+  const addEdge = (kind: SchemaEdgeKind, source: string, target: string, label: string): void => {
+    const key = `${kind}\u0000${source}\u0000${target}`;
+    const edge = pending.get(key);
+    if (edge) {
+      edge.labels.push(label);
+      return;
     }
-  >();
+    pending.set(key, { id: `${kind}:${source}:${target}`, source, target, kind, labels: [label] });
+  };
 
+  // What each relation points at: one node per allowed subject type, shared by
+  // every relation that points there. A relation with no declared subject keeps
+  // its own node, so its permissions still have a source. Several
+  // `parent__<type>` relations are one link with several possible types (one
+  // relation per type until the engine takes a multi-type relation): they share
+  // one Parent node, and their arrows read `parent->…`.
+  const parentRelations = resource.relations.filter((relation) => PARENT_PER_TYPE.test(relation.name));
+  const groupParents = parentRelations.length > 1;
+  const parentGroupId = targetNodeId(resource.resource_type, "parent__*");
+  const parentTypes = [...new Set(parentRelations.flatMap((relation) => relation.allowed_subject_types))];
+  const targetsOf = new Map<string, string[]>();
+  const relationsOf = new Map<string, string[]>();
   for (const relation of resource.relations) {
-    const relationId = relationNodeId(resource.resource_type, relation.name);
-    relationIds.set(relation.name, relationId);
-    nodes.push({
-      id: relationId,
-      kind: "relation",
-      title: titleCase(relation.name),
-      code: relation.name,
-      detail: t("schema.subjectCount", {
-        count: relation.allowed_subject_types.length,
-      }),
+    if (groupParents && PARENT_PER_TYPE.test(relation.name)) {
+      if (!relationsOf.has(parentGroupId)) {
+        relationsOf.set(parentGroupId, []);
+        nodes.push({
+          id: parentGroupId,
+          kind: "target",
+          kindLabel: t("schema.targetKind"),
+          title: t("schema.parentTitle"),
+          code: t("schema.parentTypes", { count: parentTypes.length }),
+          detail: parentTypes.map((subject) => subjectLabel(subject, t)).join(", "),
+        });
+        addEdge("relation", resourceId, parentGroupId, "parent");
+      }
+      targetsOf.set(relation.name, [parentGroupId]);
+      continue;
+    }
+    if (relation.allowed_subject_types.length === 0) {
+      // Nothing declared to point at: the relation keeps a node of its own.
+      const id = `relation:${resource.resource_type}:${relation.name}`;
+      nodes.push({ id, kind: "target", kindLabel: t("schema.relationKind"), title: titleCase(relation.name), code: relation.name });
+      addEdge("relation", resourceId, id, relation.name);
+      targetsOf.set(relation.name, [id]);
+      continue;
+    }
+    const ids = relation.allowed_subject_types.map((subject) => {
+      const id = targetNodeId(resource.resource_type, subject);
+      if (!relationsOf.has(id)) {
+        relationsOf.set(id, []);
+        nodes.push({ id, kind: "target", kindLabel: t("schema.targetKind"), title: subjectLabel(subject, t), code: subject });
+      }
+      relationsOf.get(id)!.push(relation.name);
+      addEdge("relation", resourceId, id, relation.name);
+      return id;
     });
-    edges.push({
-      id: `contains:${resource.resource_type}:${relation.name}`,
-      source: resource_id,
-      target: relationId,
-      kind: "contains",
-      label: t("schema.edge.contains"),
-    });
+    targetsOf.set(relation.name, ids);
+  }
+  for (const node of nodes) {
+    const names = relationsOf.get(node.id);
+    if (names?.length) node.detail = t("schema.targetDetail", { relations: mergedConditionLabel(names) });
   }
 
   for (const permission of resource.permissions) {
-    const permissionId = permissionNodeId(
-      resource.resource_type,
-      permission.name,
-    );
+    const permissionId = permissionNodeId(resource.resource_type, permission.name);
     nodes.push({
       id: permissionId,
       kind: "permission",
       title: titleCase(permission.name),
       code: permission.name,
-      detail: t("schema.conditionCount", {
-        count: permission.conditions.length,
-      }),
+      detail: t("schema.conditionCount", { count: permission.conditions.length }),
     });
-
     for (const condition of permission.conditions) {
-      const relationName = conditionRelationName(condition.name, relationIds);
-      if (!relationName) continue;
-      const relationId = relationIds.get(relationName);
-      if (!relationId) continue;
-      const edgeKey = `${relationId}\u0000${permissionId}`;
-      const existingEdge = computedEdges.get(edgeKey);
-      if (existingEdge) {
-        existingEdge.labels.push(condition.name);
-        continue;
+      const relationName = conditionRelationName(condition.name, targetsOf);
+      const label = groupParents
+        ? condition.name.replace(PARENT_PER_TYPE_ARROW, "parent->").replace(PARENT_PER_TYPE_BARE, "parent")
+        : condition.name;
+      for (const targetId of relationName ? targetsOf.get(relationName) ?? [] : []) {
+        addEdge("computed", targetId, permissionId, label);
       }
-      computedEdges.set(edgeKey, {
-        id: `computed:${resource.resource_type}:${relationName}:${permission.name}`,
-        source: relationId,
-        target: permissionId,
-        labels: [condition.name],
-      });
     }
   }
 
-  for (const edge of computedEdges.values()) {
-    edges.push({
-      id: edge.id,
-      source: edge.source,
-      target: edge.target,
-      kind: "computed",
-      label: mergedConditionLabel(edge.labels),
-    });
-  }
-
+  const edges: SchemaGraphEdge[] = [...pending.values()].map((edge) => ({
+    id: edge.id,
+    source: edge.source,
+    target: edge.target,
+    kind: edge.kind,
+    label: mergedConditionLabel(edge.labels),
+  }));
   return { nodes, edges };
 }
 
 function conditionRelationName(
   conditionName: string,
-  relationIds: ReadonlyMap<string, string>,
+  relations: ReadonlyMap<string, unknown>,
 ): string | null {
-  if (relationIds.has(conditionName)) return conditionName;
+  if (relations.has(conditionName)) return conditionName;
   const arrowIndex = conditionName.indexOf("->");
   if (arrowIndex < 0) return null;
   const viaRelation = conditionName.slice(0, arrowIndex);
-  return relationIds.has(viaRelation) ? viaRelation : null;
+  return relations.has(viaRelation) ? viaRelation : null;
+}
+
+/**
+ * A subject as the backend renders it (`type[:id][#relation][ with caveat]`):
+ * `purchase/order` → "Order", `auth/group#member` → "Group · member",
+ * `auth/user:*` → "Any user", `angee/role:admin#member` → "Role admin · member".
+ */
+function subjectLabel(subject: string, t: Translate): string {
+  const [reference = subject, caveat] = subject.split(" with ");
+  const hash = reference.indexOf("#");
+  const typed = hash < 0 ? reference : reference.slice(0, hash);
+  const colon = typed.indexOf(":");
+  const type = colon < 0 ? typed : typed.slice(0, colon);
+  const id = colon < 0 ? "" : typed.slice(colon + 1);
+  let label = id === "*" ? t("schema.anySubject", { label: resourceLabel(type) }) : resourceLabel(type);
+  if (id && id !== "*") label = `${label} ${id}`;
+  if (hash >= 0) label = `${label} · ${reference.slice(hash + 1)}`;
+  return caveat ? t("schema.caveatedSubject", { label, caveat }) : label;
 }
 
 function mergedConditionLabel(labels: readonly string[]): string {
@@ -430,8 +481,8 @@ function resourceNodeId(resource_type: string): string {
   return `resource:${resource_type}`;
 }
 
-function relationNodeId(resource_type: string, relation: string): string {
-  return `relation:${resource_type}:${relation}`;
+function targetNodeId(resource_type: string, subject: string): string {
+  return `target:${resource_type}:${subject}`;
 }
 
 function permissionNodeId(resource_type: string, permission: string): string {
