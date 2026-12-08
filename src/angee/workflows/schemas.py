@@ -10,6 +10,7 @@ from django.core.exceptions import ValidationError
 from angee.base.schemas.references import (
     SCHEMA_ANNOTATIONS,
     LocalSchemaReferences,
+    schema_assignable,
     schema_intersection,
     schema_nodes,
     schemas_match,
@@ -94,8 +95,8 @@ def schema_at(
 def unmatched_properties(source: dict[str, Any], target: dict[str, Any]) -> Iterator[str]:
     """Yield target fields whose declared contract cannot be supplied by source.
 
-    Missing optional fields are permitted. Present fields require structural
-    equality; this does not prove that source values contain required fields.
+    Missing optional fields are permitted. Present fields must fit the target's
+    contract; this does not prove that source values contain required fields.
     Names follow target declaration order, retaining local reference scope.
     """
     target = schema_at(target, []) or {}
@@ -104,7 +105,7 @@ def unmatched_properties(source: dict[str, Any], target: dict[str, Any]) -> Iter
         target_field = schema_at(target, [name])
         if source_field is None and name not in target.get("required", []):
             continue
-        if source_field is None or target_field is None or not schemas_match(source_field, target_field):
+        if source_field is None or target_field is None or not schema_assignable(source_field, target_field):
             yield name
 
 

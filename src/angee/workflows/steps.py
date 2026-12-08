@@ -357,6 +357,11 @@ class Step[I, O, C](ImplBase):
         return cls._schema(cls.output_model, "serialization")
 
     @classmethod
+    def subject_for(cls, config: Any) -> str | None:
+        """Return the subject model this node requires; a config that names its own record may need none."""
+        return cls.subject
+
+    @classmethod
     def outcomes_for(cls, config: Any) -> dict[Outcome, str]:
         """Return this step's outcomes for its parsed config."""
         return cls.outcomes

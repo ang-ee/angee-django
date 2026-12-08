@@ -108,6 +108,11 @@ class ReadKnowledgePage(Step[None, ReadPageOutput, ReadPageConfig]):
     subject = "knowledge.Page"
     mode = StepMode.DATABASE
 
+    @classmethod
+    def subject_for(cls, config: Any) -> str | None:
+        """A configured page needs no run subject; otherwise the subject is the page."""
+        return None if config is not None and config.page is not None else cls.subject
+
     def run(self, ctx: Any) -> Settlement:
         page_model = apps.get_model("knowledge", "Page")
         vault_model = apps.get_model("knowledge", "Vault")
