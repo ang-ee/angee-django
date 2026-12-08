@@ -727,12 +727,17 @@ class KnowledgeMutation:
         return ActionResult(ok=True, message="Vault created.", id=require_public_id(Vault, vault.pk))
 
     @strawberry.mutation(name="create_page")
-    def create_page(self, vault: PublicID, title: str, kind: str = "note", parent: PublicID | None = None) -> PageType:
-        """Create the requested concrete page through its vault-owned preflight."""
+    def create_page(
+        self, vault: PublicID, title: str, kind: str = "note", parent: PublicID | None = None, body: str = "",
+    ) -> PageType:
+        """Create the requested concrete page, with its optional body, in one vault-owned write."""
 
         vault_row = require_instance_for_id(Vault, vault)
         parent_row = require_instance_for_id(Page, parent) if parent is not None else None
-        return cast(PageType, Page._default_manager.create_in(vault_row, title=title, kind=kind, parent=parent_row))
+        fields = {"body": body} if body else {}
+        return cast(
+            PageType, Page._default_manager.create_in(vault_row, title=title, kind=kind, parent=parent_row, **fields),
+        )
 
     @strawberry.mutation(name="bind_knowledge_record")
     def bind_knowledge_record(self, input: RecordBindingInput) -> RecordBindingType:
