@@ -23,7 +23,7 @@ const configuration = { type: "object", properties: {
   threshold: { type: "integer", label: "Threshold", defaultValue: 1 },
 }, required: ["target"] };
 const choices = [
-  { key: "echo", label: "Echo", icon: "", category: "", summary: "Return the input unchanged.", defaults: { config: { threshold: 1 } }, config_schema: configuration, internal: false, outcomes: { done: "Done", error: "Error" },
+  { key: "echo", label: "Echo", icon: "versions", category: "Core steps", summary: "Return the input unchanged.", defaults: { config: { threshold: 1 } }, config_schema: configuration, internal: false, outcomes: { done: "Done", error: "Error" },
     output_schema: { type: "object", properties: { data: { type: "string" } }, required: ["data"] }, schema_depends_on_config: false },
   { key: "internal", label: "Internal", icon: "", category: "", summary: "", defaults: {}, config_schema: null, internal: true, outcomes: { done: "Done", error: "Error" },
     output_schema: null, schema_depends_on_config: true },
