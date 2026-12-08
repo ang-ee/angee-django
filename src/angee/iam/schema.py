@@ -63,7 +63,7 @@ from angee.graphql.subscriptions import changes
 from angee.graphql.view_as import ViewAs
 from angee.iam.auth import authenticate_once
 from angee.iam.identity import user_display_label, user_label
-from angee.iam.models import VISIBLE_PEOPLE_DEFAULT_LIMIT, UserAccountAction
+from angee.iam.models import VISIBLE_PEOPLE_DEFAULT_LIMIT
 from angee.iam.models import Group as GroupModel
 from angee.iam.permissions import ADMIN_PERMISSION_CLASSES as _ADMIN_PERMISSION_CLASSES
 from angee.iam.permissions import is_platform_admin
@@ -207,7 +207,7 @@ class UserType(AngeeNode):
 
         return _display_label(self, info)
 
-    @strawberry_django.field
+    @strawberry_django.field(only=["preferences"])
     def preferences(self) -> JSON:
         """Return the user's private UI preference object, empty where withheld."""
 
@@ -240,7 +240,7 @@ class CurrentUserType(AngeeNode):
 
         return user_label(cast(Any, self))
 
-    @strawberry_django.field
+    @strawberry_django.field(only=["preferences"])
     def preferences(self) -> JSON:
         """Return the current user's private UI preference object."""
 
@@ -518,7 +518,7 @@ class RebacRelationshipType:
 
         return str(cast(Any, self).resource_id)
 
-    @strawberry_django.field
+    @strawberry_django.field(only=["relation"])
     def relation(self) -> str:
         """Return the relationship name."""
 
@@ -536,13 +536,13 @@ class RebacRelationshipType:
 
         return str(cast(Any, self).subject_id)
 
-    @strawberry_django.field
+    @strawberry_django.field(only=["optional_subject_relation"])
     def subject_relation(self) -> str:
         """Return the optional subject-set relation."""
 
         return str(cast(Any, self).optional_subject_relation)
 
-    @strawberry_django.field
+    @strawberry_django.field(only=["caveat_name"])
     def caveat_name(self) -> str:
         """Return the relationship caveat name."""
 
@@ -620,7 +620,7 @@ def _user_queryset(info: strawberry.Info) -> QuerySet[Any]:
     The managed people list narrows these rows with the ``directory`` filter.
     """
 
-    return cast(QuerySet[Any], User.objects.colleagues(session_user(info)))
+    return cast(QuerySet[Any], User.objects.directory(session_user(info)))
 
 
 def _group_queryset(info: strawberry.Info) -> RebacQuerySet[GroupModel]:
@@ -750,12 +750,12 @@ _USER_RESOURCE = hasura_model_resource(
     record_search_fields=("first_name", "last_name"),
     filter_expressions={
         "active": methodcaller("readable", "is_active"),
-        "directory": partial(permission_expression, name="list"),
+        "directory": partial(permission_expression, name="read"),
     },
     sortable=["first_name", "last_name"],
     aggregatable=["id"],
-    insertable=["username", "email", "first_name", "last_name"],
-    updatable=["username", "email", "first_name", "last_name", "is_staff", "is_active"],
+    insertable=["username", "email", "first_name", "last_name", "audience"],
+    updatable=["username", "email", "first_name", "last_name", "is_staff", "is_active", "audience"],
     get_queryset=_user_queryset,
     write_backend=IAMUserWriteBackend(),
     id_column="sqid",
@@ -919,14 +919,7 @@ class IAMConsoleQuery:
         search: str = "",
         limit: int = VISIBLE_PEOPLE_DEFAULT_LIMIT,
     ) -> list[UserType]:
-        """Return the signed-in actor's active colleagues for member pickers.
-
-        REBAC ``colleague`` arms authorize rows: everyone for people managers,
-        otherwise the actor and the people whose identity they read through
-        records. The User collection owns active-human filtering, ordering,
-        search, and limits. Access pickers use the ``users`` resource, which also
-        includes service users.
-        """
+        """Offer readable, active human members to a member; guests see no directory."""
 
         return cast(list[UserType], User.objects.visible_people(session_user(info), search=search, limit=limit))
 
@@ -1044,7 +1037,7 @@ class IAMUserAccountMutation:
     ) -> ActionResult:
         """Set another person's password through the account's administration gates without disclosing it."""
 
-        user = authorized_permission_target(info, User, id, str(UserAccountAction.SET_PASSWORD))
+        user = authorized_permission_target(info, User, id, "manage")
         user.set_account_password(password, expected_revision=expected_revision)
         return ActionResult(ok=True, message="Password set.")
 
@@ -1052,7 +1045,7 @@ class IAMUserAccountMutation:
     def issue_user_password(self, info: strawberry.Info, id: PublicID) -> IssuedUserPassword:
         """Return a first credential and the sign-in username once, after the account owner's checks."""
 
-        user = authorized_permission_target(info, User, id, str(UserAccountAction.ISSUE_PASSWORD))
+        user = authorized_permission_target(info, User, id, "manage")
         return IssuedUserPassword(username=user.username, password=user.issue_password())
 
     @strawberry.mutation
@@ -1065,7 +1058,7 @@ class IAMUserAccountMutation:
     ) -> IssuedUserPassword:
         """Replace a usable password and return the new credential and sign-in username once."""
 
-        user = authorized_permission_target(info, User, id, str(UserAccountAction.RESET_PASSWORD))
+        user = authorized_permission_target(info, User, id, "manage")
         password = user.reset_password(confirmed=confirmed, expected_revision=expected_revision)
         return IssuedUserPassword(username=user.username, password=password)
 
@@ -1081,7 +1074,7 @@ class IAMUserAccountMutation:
     ) -> ActionResult:
         """Deactivate or reactivate one person account."""
 
-        user = authorized_permission_target(info, User, id, str(UserAccountAction.SET_ACTIVE))
+        user = authorized_permission_target(info, User, id, "manage")
         user.set_active(active, confirmed=confirmed, expected_revision=expected_revision)
         return ActionResult(ok=True, message="Account reactivated." if active else "Account deactivated.")
 
@@ -1098,7 +1091,7 @@ class IAMUserAccountMutation:
     ) -> ActionResult:
         """Change one person's name fields; username and email are unchanged."""
 
-        user = authorized_permission_target(info, User, id, str(UserAccountAction.RENAME))
+        user = authorized_permission_target(info, User, id, "manage")
         user.rename(
             first_name=first_name,
             last_name=last_name,

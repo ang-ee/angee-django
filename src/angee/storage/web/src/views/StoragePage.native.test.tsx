@@ -36,7 +36,7 @@ const fileResource = testDataResource("storage.File", {
   typeNames: { filter: "files_bool_exp", order: "files_order_by" },
   recordRepresentation: "title", updateFields: ["title"], roots: { delete: undefined, aggregate: "files_aggregate" },
   capabilities: ["detail", "list", "update"],
-  fields: ["title", "filename", "content_hash", "created_by_label", "upload_state", "visibility", "created_at", "updated_at", "is_trashed"].map((name) => ({
+  fields: ["title", "filename", "content_hash", "created_by_label", "upload_state", "created_at", "updated_at", "is_trashed"].map((name) => ({
     name, kind: "scalar", scalar: name === "is_trashed" ? "Boolean" : "String", readable: true,
     trashable: name === "is_trashed",
     aggregatable: false, creatable: false,
@@ -58,7 +58,7 @@ const scope = { filter: { drive: { exact: "drive-a" }, is_trashed: { exact: fals
 const drive = { id: "drive-a", slug: "assets", name: "Assets" };
 function file(id: string, title: string) {
   return { id, title, filename: `${title}.bin`, content_hash: "digest", url: "", drive: drive.id, folder: null,
-    is_trashed: false, upload_state: "ready", visibility: "inherited", size_bytes: 1, mime_type: null,
+    is_trashed: false, upload_state: "ready", size_bytes: 1, mime_type: null,
     created_by_label: "", created_at: "2026-09-04T00:00:00Z", updated_at: "2026-09-05T00:00:00Z" };
 }
 function deferred<T>() {
@@ -206,7 +206,7 @@ test("All files starts with server folder grouping and a clean URL; changing the
   installTestLocalStorage();
   vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 1024, 768));
   const fields = { id: { scalar: "ID" }, title: { scalar: "String" }, filename: { scalar: "String" }, content_hash: { scalar: "String" },
-    created_by_label: { scalar: "String" }, upload_state: { scalar: "String" }, visibility: { scalar: "String" },
+    created_by_label: { scalar: "String" }, upload_state: { scalar: "String" },
     updated_at: { scalar: "DateTime" }, size_bytes: { scalar: "Int" }, is_trashed: { scalar: "Boolean" },
     drive: { scalar: "ID" }, folder: { scalar: "ID" }, "mime_type.label": { scalar: "String" },
   };

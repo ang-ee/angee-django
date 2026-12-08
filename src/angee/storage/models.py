@@ -3,9 +3,8 @@
 The file domain in six models: :class:`Backend` (credentialed backend
 instance), :class:`Drive` (addressable volume with its own key prefix),
 :class:`Folder` (tree node or per-user smart folder), :class:`MimeType`
-(reference taxonomy), :class:`File` (content-addressed row, deduplicated per
-drive, soft-deleted to Trash), and :class:`FileAttachment` (polymorphic edge
-from any model row to a file).
+(reference taxonomy), :class:`Blob` (verified byte identity), :class:`File`
+(one occurrence per canonical parent, soft-deleted to Trash).
 
 A File is created as a DRAFT targeting a backend key, then bytes arrive from
 some source and :meth:`File.finalize` verifies and publishes them. Two byte
@@ -18,7 +17,7 @@ keeps them on their own drive). A presigned backend or adopting bytes
 already on the backend are further siblings on the same path. Renditions, virus
 scanning,
 extraction, and search belong to downstream addons that subscribe to
-``storage.signals.file_finalized`` or attach rows through ``FileAttachment``.
+``storage.signals.file_finalized`` or create record occurrences through :meth:`File.occurrence`.
 """
 
 from __future__ import annotations
@@ -32,6 +31,7 @@ import re
 import secrets
 from collections import OrderedDict
 from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
+from copy import copy
 from datetime import datetime
 from io import Reader
 from pathlib import Path
@@ -58,34 +58,27 @@ from django.utils import timezone
 from django.utils.text import get_valid_filename
 from rebac import (
     ActorLike,
-    GenericTarget,
     NoActorResolvedError,
     PermissionDenied,
     current_actor,
     generic_target,
-    require_permission,
     system_context,
-    to_object_ref,
     to_subject_ref,
 )
 from rebac.actors import current_sudo_reason
-from rebac.backends import backend as rebac_backend
-from rebac.field_backing import resolve_field_backing
-from rebac.resources import model_resource_type
-from rebac.schema.introspection import permission_sources
 
 from angee.base.fields.implementation import ImplClassField
 from angee.base.fields.state import StateField
 from angee.base.identity import canonical_subject_ref, public_subject_ref
-from angee.base.models.audit import AuditMixin
-from angee.base.models.base import AngeeDataModel
+from angee.base.models.audit import AuditMixin, retained_set_null
+from angee.base.models.base import AngeeDataModel, AngeeModel
 from angee.base.models.hierarchy import HierarchyMixin, HierarchyQuerySet
-from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import ItemOwnershipMixin, OwnerMixin, OwnerQuerySet
+from angee.base.models.parent_access import ParentAccessMixin
 from angee.base.models.refs import RecordRefMixin
-from angee.base.models.roles import role_anchor
+from angee.base.models.rules import lock_binding_targets
 from angee.base.models.trash import ArchiveMixin, ArchiveQuerySet, TrashMixin, TrashQuerySet
-from angee.base.permissions import DirectRecordAccess, actor_user_id, user_subject_ref
+from angee.base.permissions import actor_user_id, candidate_relationships
 from angee.base.querysets import row_lock_queryset
 from angee.provenance.contrib.angee.history import HistoryMixin
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager, AngeeHistoryUnscopedManager
@@ -119,18 +112,6 @@ logger = logging.getLogger(__name__)
 _SHA256_HEX = re.compile(r"[a-f0-9]{64}")
 _STORAGE_CACHE_MAX_SIZE = 128
 _OBJECT_KEY_LEAF_MAX_BYTES = 240
-
-
-class FileVisibility(models.TextChoices):
-    """Whether file access inherits its containers or its attached records.
-
-    An inherited file reaches its drive's, folder's and owner's users; a published
-    record file reaches only its attached records' users, its direct viewers and
-    admins, whoever owns it.
-    """
-
-    INHERITED = "inherited", "Inherited"
-    RECORD = "record", "Record"
 
 
 class UploadState(models.TextChoices):
@@ -190,6 +171,7 @@ class Backend(AuditMixin, ArchiveMixin, AngeeDataModel, concrete=True):
         abstract = True
         ordering = ("slug",)
         rebac_resource_type = "storage/backend"
+        rebac_display_fields = ('id',)
 
     def __str__(self) -> str:
         """Return the operator-facing backend label."""
@@ -277,7 +259,9 @@ class DriveManager[DriveT: Drive](_DriveManagerBase[DriveT]):
             .first()
         )
 
-    def create_on_default_backend(self, *, slug: str, name: str, owns_items: bool = False) -> DriveT:
+    def create_on_default_backend(
+        self, *, slug: str, name: str, owns_items: bool = False, visibility: str | None = None,
+    ) -> DriveT:
         """Create an ownerless drive with its own key namespace.
 
         The caller must hold native drive creation authority. Reading the
@@ -295,6 +279,8 @@ class DriveManager[DriveT: Drive](_DriveManagerBase[DriveT]):
             prefix=f"drives/{slug}",
             owns_items=owns_items,
         )
+        if visibility is not None:
+            drive.visibility = visibility
         try:
             with transaction.atomic():
                 drive.save(ownerless=True)
@@ -308,39 +294,35 @@ class DriveManager[DriveT: Drive](_DriveManagerBase[DriveT]):
         An ownerless volume on the default backend (:meth:`create_on_default_backend`),
         so images land wherever the deployment keeps its files, apart from any user
         file. It owns its items, so an image stays ownerless whoever ingests it: an
-        acting user never becomes its owner. Its one grant, ``viewer`` to every
-        signed-in user (``auth/user:*``), is written when it is provisioned: whoever
-        holds an image's id reads it, while which image a record shows stays with
-        that record's readers. A drive
-        already holding the slug serves only while it keeps that shape, with no
-        other grant and no file anyone owns: an operator's drive of the name is
-        refused and logged, so images never deduplicate onto its files nor open it
-        to every user. ``None`` then, and while there is no default drive to
+        acting user never becomes its owner. Its signed_in visibility permits every
+        signed-in account to read images without wildcard grants. A drive
+        already holding the slug serves only while it owns its items and has
+        no direct grants or owned files; a conflicting drive is refused and logged.
+        ``None`` then, and while there is no default drive to
         provision it beside (a fresh database before resources load).
         """
 
         slug = str(settings.ANGEE_STORAGE_IMAGE_DRIVE)
-        everyone = DirectRecordAccess(relation="viewer", subject=user_subject_ref(user_id="*"))
         with system_context(reason="storage.drive.image_drive"):
             drive = self.model.system_queryset().filter(slug=slug).first()
             if drive is None:
                 try:
-                    drive = self.create_on_default_backend(slug=slug, name="Images", owns_items=True)
+                    drive = self.create_on_default_backend(
+                        slug=slug, name="Images", owns_items=True, visibility=self.model.DriveVisibility.SIGNED_IN,
+                    )
                 except ValidationError:
                     # A concurrent first use created it, or no default drive exists yet.
                     drive = self.model.system_queryset().filter(slug=slug).first()
             if drive is None:
                 return None
             grants = set(drive.system_direct_record_access())
-            if grants - {everyone} or drive.files.exclude(owner=None).exists():
+            if grants or drive.owner_id is not None or drive.files.exclude(owner=None).exists():
                 logger.error("Drive %r holds grants or owned files, so it cannot serve as the image drive.", slug)
                 return None
-            if not grants:
-                drive.system_grant_record_access(everyone.relation, everyone.subject)
-            if not drive.owns_items:
-                # A drive provisioned before it owned its items gains that at its next use.
+            if not drive.owns_items or drive.visibility != self.model.DriveVisibility.SIGNED_IN:
                 drive.owns_items = True
-                drive.save(update_fields=["owns_items", "updated_at"])
+                drive.visibility = self.model.DriveVisibility.SIGNED_IN
+                drive.save(update_fields=["owns_items", "visibility", "updated_at"])
             return drive
 
 
@@ -354,7 +336,18 @@ class Drive(OwnerMixin, ItemOwnershipMixin, ArchiveMixin, AngeeDataModel, concre
     underneath.
     """
 
-    rebac_grantable = {"editor": "share", "viewer": "share"}
+    rebac_grantable = {'viewer': 'share', 'commenter': 'share', 'editor': 'share', 'manager': 'share'}
+
+    class DriveVisibility(models.TextChoices):
+        """Private grants, workspace members, or every signed-in account."""
+
+        PRIVATE = "private", "Private"
+        WORKSPACE = "workspace", "Workspace"
+        SIGNED_IN = "signed_in", "Signed in"
+
+    visibility = StateField(
+        choices_enum=DriveVisibility, default=DriveVisibility.PRIVATE, db_default=DriveVisibility.PRIVATE,
+    )
 
     sqid_prefix = "drv_"
     backend = models.ForeignKey(
@@ -386,6 +379,20 @@ class Drive(OwnerMixin, ItemOwnershipMixin, ArchiveMixin, AngeeDataModel, concre
             ),
         )
 
+    def validate_persistence(
+        self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
+    ) -> None:
+        super().validate_persistence(previous, fields=fields, reason=reason)
+        if self.visibility not in self.DriveVisibility.values:
+            raise ValidationError({"visibility": "Invalid drive visibility."})
+        # Native field gates cover updates. An insert must also authorize a
+        # non-private disclosure against this candidate's own manager relation.
+        if previous is None and self.visibility != self.DriveVisibility.PRIVATE and reason is None:
+            actor, _elevated = self.effective_actor()
+            candidate = candidate_relationships(self, "manage")
+            if actor is None or candidate is None or not candidate.allows(actor, "manage"):
+                raise PermissionDenied("Drive disclosure requires manage on the drive.")
+
     def __str__(self) -> str:
         """Return the drive display name."""
 
@@ -413,8 +420,11 @@ class Drive(OwnerMixin, ItemOwnershipMixin, ArchiveMixin, AngeeDataModel, concre
         Object-store files and missing local bytes have no on-disk location.
         """
         actor = self.require_access("read")
-        rows = (self.files.with_actor(actor) if actor is not None else
-                self.files.system_context(reason="storage.drive.local_file_path"))
+        rows = (
+            self.files.through_parent(actor=actor)
+            if actor is not None
+            else self.files.system_context(reason="storage.drive.local_file_path")
+        )
         file = rows.filter(filename=filename, is_trashed=False).order_by("storage_path", "pk").first()
         path = file.local_path() if file is not None else None
         return path if path is not None and path.is_file() else None
@@ -534,9 +544,7 @@ class FolderManager[FolderT: Folder](_FolderManagerBase[FolderT]):
         except ValidationError as error:
             raise exceptions.UploadError(f"invalid folder request: {error}") from error
         folder.save()
-        if actor is not None:
-            folder.with_actor(actor)
-        return folder
+        return folder.with_actor(actor) if actor is not None else folder.unsudo()
 
     def ensure_path(
         self, drive: Any, parts: Sequence[str], *, cache: dict[tuple[str, ...], Any | None] | None = None
@@ -584,6 +592,8 @@ class Folder(HierarchyMixin, OwnerMixin, HistoryMixin, AngeeDataModel, concrete=
 
     sqid_prefix = "fld_"
     hierarchy_scope_fields = ("drive",)
+    binding_fields = ("drive_id", "parent_id", "owner_id")
+    binding_move_reasons = ("hierarchy.reparent", "ownership.transfer", "ownership.release")
     owner_container = "drive"
 
     objects = FolderManager()
@@ -763,6 +773,21 @@ class FileQuerySet[FileT: File](
 ):
     """REBAC-scoped reads for file rows; ``trashed()`` backs the Trash smart folder."""
 
+    def for_record(self, record: models.Model) -> Self:
+        """Readable live occurrences whose canonical parent is this record."""
+
+        return self.for_parent(record).untrashed()
+
+    def with_same_content(self, files: models.QuerySet[Any]) -> Self:
+        """Select occurrences of the verified content carried by readable files.
+
+        Blob hashes identify the bytes across drives; filenames and occurrence
+        parents never participate in content matching. Drafts have no blob.
+        """
+
+        hashes = files.through_parent().exclude(blob=None).order_by().values("blob__content_hash")
+        return self.filter(blob__content_hash__in=hashes).through_parent()
+
     def trash_missing_external(self, drive: Any, present_paths: Collection[str]) -> int:
         """Soft-trash this selection's live rows in ``drive`` whose backend key the external source no longer lists."""
 
@@ -856,22 +881,17 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
         drive_slug: str = "",
         folder_id: str = "",
         content_hash: str = "",
-        visibility: FileVisibility | str = "inherited",
         record: models.Model | None = None,
         owner_id: Any = None,
+        ownerless: bool = False,
     ) -> FileT:
         """Reserve a DRAFT File targeting a backend key, or return the dedup hit.
 
-        Content-addressed get-or-create: when ``content_hash`` names bytes the
-        drive already holds READY with inherited visibility, that row is
-        returned (restored if trashed) and nothing needs writing — callers
-        branch on ``upload_state``. New drafts use a unique reservation key,
-        so unverified bytes never overwrite an existing file's backend object.
-        The actor must hold ``write`` on the drive, and the record edge's
-        ``create`` (write on the record) admits its insert in the same
-        transaction; a missing, unwritable or undeclared record is one uniform
-        denial. A record-visibility upload then requires a contributed attachment
-        read/write arm. It never returns an existing dedup row.
+        Verified bytes deduplicate within this parent. Another parent's occurrence
+        remains a separate row, sharing its Blob after finalization. New drafts
+        reserve unique backend keys. The actor needs drive write and, for a
+        record upload, write on the canonical record. The record upload and its
+        attachment commit together; record files are always ownerless.
         """
 
         drive = self._drive_for(drive_id=drive_id, drive_slug=drive_slug, folder_id=folder_id)
@@ -881,18 +901,13 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
         if not drive.has_access("write"):
             raise exceptions.UploadDenied("write access to the drive is required")
 
+        if record is not None and owner_id is not None:
+            raise exceptions.UploadError("Record files must be ownerless.")
         try:
-            visibility = FileVisibility(visibility)
-        except ValueError as error:
-            raise exceptions.UploadError("invalid file visibility") from error
-        if visibility == FileVisibility.RECORD and record is None:
-            raise exceptions.UploadError("record visibility requires an attachment record")
-        attachment_model = self.model._meta.get_field("attachments").related_model
-        assert attachment_model is not None and issubclass(attachment_model, FileAttachment)
-        attachments = attachment_model._default_manager
-        try:
+            if record is not None:
+                self.model.validate_target(record)
             target = generic_target(record) if record is not None else None
-        except ValueError as error:
+        except (ValueError, ValidationError) as error:
             raise exceptions.UploadRecordDenied() from error
 
         digest = _normalized_hash(content_hash) if content_hash else ""
@@ -901,23 +916,29 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
         with transaction.atomic():
             if target is not None:
                 try:
-                    attachments._lock_target(target)
+                    record_parent = row_lock_queryset(target.content_type.model_class()).get(pk=target.object_id)
                 except ObjectDoesNotExist as error:
                     raise exceptions.UploadRecordDenied() from error
-            if digest and visibility == FileVisibility.INHERITED:
+                actor, elevated = self.effective_actor(strict=True)
+                if not elevated and not record_parent.with_actor(actor).has_access("write"):
+                    raise exceptions.UploadRecordDenied()
+            parent = target or generic_target(folder if folder is not None else drive)
+            if digest:
                 existing = (
-                    self.select_for_update()
+                    self.including_trashed()
+                    .select_for_update()
                     .filter(
                         drive_id=drive.pk,
                         content_hash=digest,
                         upload_state=UploadState.READY,
-                        visibility=FileVisibility.INHERITED,
+                        **parent.lookups(self.model, "parent"),
                     )
+                    .through_parent()
                     .first()
                 )
                 if existing is not None:
-                    if target is not None:
-                        self._attach_record(attachments, existing, target)
+                    if ownerless and existing.owner_id is not None:
+                        raise exceptions.UploadConflict("The existing bytes belong to a personal file.")
                     if existing.is_trashed:
                         existing.restore()
                     return existing
@@ -925,7 +946,9 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
             mime = _mime_row(self.model, mime_type)
             row = self.model(
                 drive=drive,
-                owner_id=owner_id,
+                owner_id=(owner_id or (actor_user_id(actor) if not drive.owns_items else None))
+                if target is None and not ownerless
+                else None,
                 folder_id=folder.pk if folder is not None else None,
                 filename=filename,
                 mime_type_id=mime.pk if mime is not None else None,
@@ -933,31 +956,20 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
                 content_hash=placeholder,
                 storage_path=drive.object_key(placeholder, filename),
                 upload_state=UploadState.DRAFT,
-                visibility=visibility,
+                **parent.lookups(self.model, "parent"),
             )
             row.sudo(reason="storage.file.draft")
             try:
                 row.full_clean()
             except ValidationError as error:
                 raise exceptions.UploadError(f"invalid file request: {error}") from error
-            row.save()
-            if target is not None:
-                self._attach_record(attachments, row, target)
-                # After the edge authorized the record, so the arm reveals nothing.
-                if visibility == FileVisibility.RECORD:
-                    attachments.require_record_arm(target)
-        if actor is not None:
-            row.with_actor(actor)
-        return row
-
-    @staticmethod
-    def _attach_record(attachments: Any, file: Any, target: GenericTarget) -> None:
-        """Insert the upload's record edge under the actor; a refused edge denies the upload."""
-
-        try:
-            attachments._attach(file, target)
-        except PermissionDenied as error:
-            raise exceptions.UploadRecordDenied() from error
+            try:
+                row.save(ownerless=ownerless)
+            except ValidationError as error:
+                if target is not None and "parent" in getattr(error, "message_dict", {}):
+                    raise exceptions.UploadRecordDenied() from error
+                raise
+        return row.with_actor(actor) if actor is not None else row.unsudo()
 
     def ingest_bytes(
         self,
@@ -968,15 +980,16 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
         drive_id: str = "",
         drive_slug: str = "",
         folder_id: str = "",
+        record: models.Model | None = None,
     ) -> tuple[FileT, bool]:
         """Ingest bytes already in hand into a drive and return ``(file, created)``, as ``get_or_create`` does.
 
         The server-side sibling of the proxy upload: the bytes are trusted (a
         sync fetched them), so this writes them to a unique reserved key and
         finalizes in one call instead of minting an upload token. Existing READY
-        bytes with inherited visibility return their row with ``created`` false;
-        a record-scoped collision raises ``UploadConflict`` without identifying
-        that row. ``created`` names the call whose insert became the READY row,
+        bytes in this place return their row with ``created`` false. Other parents
+        keep their own file rows and share only the verified blob. ``created`` names
+        the call whose insert became the READY row,
         not exclusive use: an identical concurrent ingest resolves to the same
         row. ``owner_id`` sets ``owner`` independently of attribution; the whole
         verb runs elevated, so a sync needs no per-actor drive grant, and read
@@ -993,6 +1006,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
             drive_id=drive_id,
             drive_slug=drive_slug,
             folder_id=folder_id,
+            record=record,
         )
 
     def ingest_image(self, content: bytes) -> FileT:
@@ -1002,7 +1016,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
         sniffed type's extension. Images land ownerless on the image drive
         (:meth:`DriveManager.image_drive`), so deduplication only ever returns
         another such image, never a user's file, and every signed-in user reads it
-        through the drive's grant. Raises :class:`exceptions.UploadTooLarge` or
+        through the drive's signed-in visibility. Raises :class:`exceptions.UploadTooLarge` or
         :class:`exceptions.UploadTypeRefused` before anything is stored, and
         :class:`exceptions.UploadTargetNotFound` while no image drive can exist.
         An image-drive convenience, it returns the bare File rather than
@@ -1033,15 +1047,18 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
         drive_id: str = "",
         drive_slug: str = "",
         folder_id: str = "",
+        record: models.Model | None = None,
     ) -> tuple[FileT, bool]:
         """Ingest a pre-hashed stream without materializing it in memory; return ``(file, created)``.
 
         ``created`` is as in :meth:`ingest_bytes`. The caller hashes outside this
-        write path. An inherited READY hit returns
+        write path. A READY hit in this parent returns
         before the reader is consumed; otherwise the bytes stream through the
         selected Django storage backend and the normal finalize contract
         verifies the declared digest and size. Source filenames are display text,
         truncated to the File field's limit; content identity stays lossless.
+        Returned rows are unpinned and non-elevated, so subsequent work uses the
+        caller's ambient actor or system context, never this factory's scope.
         """
 
         digest = _normalized_hash(content_hash)
@@ -1049,6 +1066,10 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
         assert filename_limit is not None
         filename = truncate_filename(filename, filename_limit)
         expected_size = max(int(size_bytes), 0)
+        if record is not None:
+            # Bytes authorize their own storage, not attachment to an arbitrary
+            # record. Preserve an admitted caller's system scope or its actor.
+            record.require_access("write")
         with system_context(reason="storage.file.ingest_stream"):
             row = self.draft(
                 filename=filename,
@@ -1058,16 +1079,18 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
                 folder_id=folder_id,
                 content_hash=digest,
                 owner_id=owner_id,
+                ownerless=owner_id is None,
+                record=record,
             )
             if row.upload_state == UploadState.READY:
                 row._grant_dedup_reach(owner_id)
                 row.merge_metadata(metadata)
-                return row, False  # content-addressed dedup hit — the bytes already exist
+                return row.unsudo(), False  # content-addressed dedup hit — the bytes already exist
             storage = row.storage
             saved_path = storage.save(row.storage_path, DjangoFile(reader, name=row.storage_path))
             if saved_path and saved_path != row.storage_path:
                 row.storage_path = saved_path
-                row.save(update_fields=["storage_path"])
+                row.sudo(reason="storage.ingest.storage_path").save(update_fields=["storage_path"])
             try:
                 # The ingest verb is elevated: the bytes in hand are the authority, not the caller's write.
                 result = row.sudo(reason="storage.ingest.finalize").finalize(
@@ -1082,15 +1105,18 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
                     drive_id=row.drive_id,
                     content_hash=digest,
                     upload_state=UploadState.READY,
-                    visibility=FileVisibility.INHERITED,
+                    parent_content_type_id=row.parent_content_type_id,
+                    parent_object_id=row.parent_object_id,
                 ).first()
                 if winner is not None:
+                    if owner_id is None and winner.owner_id is not None:
+                        raise exceptions.UploadConflict("The existing bytes belong to a personal file.")
                     winner._grant_dedup_reach(owner_id)
                     result = winner
                 else:
                     raise
             result.merge_metadata(metadata)
-            return result, result.pk == row.pk
+            return self.model._base_manager.using(self.db).get(pk=result.pk), result.pk == row.pk
 
     def index_external(
         self,
@@ -1112,8 +1138,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
         External bytes are already present, so this path creates READY rows
         directly. The backend key is the identity: a drive-relative path for a
         folder, or a stable source id; the row's folder and filename place it.
-        The drive's content-hash uniqueness remains authoritative and reports a
-        second key with identical bytes as
+        A second external key with identical bytes is reported as
         :class:`~angee.storage.exceptions.ExternalDuplicate`.
         """
 
@@ -1123,14 +1148,21 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
         digest = _normalized_hash(content_hash)
         with system_context(reason=_EXTERNAL_FILE_CONTENT_WRITE), transaction.atomic():
             mime = self._cached_mime_row(mime_type, cache=mime_cache)
+            parent = generic_target(folder if folder is not None else drive)
+            places = self.including_trashed().filter(
+                parent_content_type_id__in=(
+                    ContentType.objects.get_for_model(type(drive)).pk,
+                    ContentType.objects.get_for_model(self.model.folder.field.related_model).pk,
+                )
+            )
             row = None
             if existing_pk is not None:
-                row = self.filter(drive=drive, pk=existing_pk).first()
+                row = places.filter(drive=drive, pk=existing_pk).first()
             if row is None:
-                row = self.filter(drive=drive, storage_path=path).first()
+                row = places.filter(drive=drive, storage_path=path).first()
 
             if row is None:
-                duplicate = self.filter(
+                duplicate = places.filter(
                     drive=drive,
                     content_hash=digest,
                     upload_state=UploadState.READY,
@@ -1154,6 +1186,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
                     metadata=self.model.merged_metadata({}, metadata_patch),
                     upload_state=UploadState.READY,
                     owner_id=owner_id,
+                    **parent.lookups(self.model, "parent"),
                 )
                 try:
                     row.full_clean()
@@ -1163,7 +1196,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
                     with transaction.atomic():
                         row.save()
                 except IntegrityError as error:
-                    duplicate = self.filter(
+                    duplicate = places.filter(
                         drive=drive,
                         content_hash=digest,
                         upload_state=UploadState.READY,
@@ -1174,10 +1207,13 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
                 row._emit_finalized()
                 return row
 
+            old_blob_id = row.blob_id
+            if old_blob_id is not None and row.content_hash == digest and row.storage_path != path:
+                row.blob.relocate_external(path)
             content_changed = row.content_hash != digest
             if content_changed:
                 duplicate = (
-                    self.filter(
+                    places.filter(
                         drive=drive,
                         content_hash=digest,
                         upload_state=UploadState.READY,
@@ -1190,6 +1226,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
             updates: list[str] = []
             values = {
                 "folder": folder,
+                **parent.lookups(self.model, "parent"),
                 "filename": filename,
                 "content_hash": digest,
                 "size_bytes": max(int(size_bytes), 0),
@@ -1214,7 +1251,7 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
                         row.save(update_fields=[*updates, "updated_at"])
                 except IntegrityError as error:
                     duplicate = (
-                        self.filter(
+                        places.filter(
                             drive=drive,
                             content_hash=digest,
                             upload_state=UploadState.READY,
@@ -1225,6 +1262,18 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
                     if duplicate is not None:
                         self._raise_external_duplicate(duplicate, cause=error)
                     raise
+            if old_blob_id is not None and old_blob_id != row.blob_id:
+                occurrences = self.including_trashed().filter(blob_id=old_blob_id).exclude(pk=row.pk).order_by("pk")
+                for occurrence in occurrences:
+                    occurrence.content_hash = row.content_hash
+                    occurrence.size_bytes = row.size_bytes
+                    occurrence.storage_path = row.storage_path
+                    occurrence.mime_type_id = row.mime_type_id
+                    occurrence.save(update_fields=(
+                        "content_hash", "size_bytes", "storage_path", "mime_type", "updated_at",
+                    ))
+                    occurrence._emit_finalized()
+                self.model.blob.field.related_model.objects.filter(pk=old_blob_id).delete()
             if content_changed:
                 row._emit_finalized()
             return row
@@ -1364,19 +1413,102 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
         return folder
 
 
-class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, concrete=True):
-    """A stored asset, deduplicated per drive by content hash.
+class Blob(AngeeModel, concrete=True):
+    """Verified bytes shared by file occurrences within one storage volume.
 
-    ``owner`` grants access to an inherited file; a record-visibility file takes
-    its access from its attached records instead (:class:`FileVisibility`).
-    ``created_by`` retains upload attribution.
+    A draft's mutable upload receipt stays on File. Once verified, every
+    occurrence references this immutable physical object.
+    """
+
+    binding_fields = ("drive_id", "content_hash", "size_bytes")
+    immutable_fields = ("storage_path",)
+    immutable_write_reasons = {"storage_path": (_EXTERNAL_FILE_CONTENT_WRITE,)}
+    drive = models.ForeignKey("storage.Drive", on_delete=models.PROTECT, related_name="blobs")
+    content_hash = models.CharField(max_length=64, default="", db_default="", db_index=True, editable=False)
+    size_bytes = models.PositiveBigIntegerField(default=0, db_default=0, editable=False)
+    storage_path = models.CharField(max_length=2048, default="", db_default="", editable=False)
+
+    class Meta:
+        abstract = True
+        constraints = (
+            models.UniqueConstraint(fields=("drive", "content_hash"), name="uniq_storage_blob_drive_hash"),
+        )
+
+    def relocate_external(self, storage_path: str) -> None:
+        """Follow an externally owned source key while preserving every occurrence."""
+
+        if current_sudo_reason() != _EXTERNAL_FILE_CONTENT_WRITE:
+            raise PermissionDenied("External blob relocation requires the external indexing writer.")
+        with transaction.atomic():
+            locked = type(self).system_queryset(lock=("self",)).get(pk=self.pk)
+            if locked.storage_path == storage_path:
+                return
+            locked.storage_path = storage_path
+            locked.save(update_fields=("storage_path",))
+            for file in locked.files.order_by("pk"):
+                file.storage_path = storage_path
+                file.save(update_fields=("storage_path", "updated_at"))
+        self.storage_path = storage_path
+
+
+class File(
+    ParentAccessMixin,
+    TaggedModel,
+    RecordRefMixin,
+    TrashMixin,
+    OwnerMixin,
+    HistoryMixin,
+    AngeeDataModel,
+    concrete=True,
+):
+    """One occurrence of stored bytes, bound to one canonical parent.
+
+    Place files keep personal ownership. Record and message-parent occurrences
+    are ownerless and take their audience from their parent. ``created_by`` is
+    attribution only.
     ``delete()`` moves the file to the trash; :meth:`purge` is the real delete.
     """
 
-    _upload_nonce: str | None = None
+    parent_permissions = {
+        **ParentAccessMixin.parent_permissions,
+        "create": "write",
+        "share": "manage",
+        "write__owner": "manage",
+    }
+    direct_permissions = {name: f"{name}__direct" for name in ("read", "comment", "write", "manage")}
+    direct_permissions = {
+        **direct_permissions,
+        "share": "manage__direct",
+        "delete": "manage__direct",
+        "write__owner": "manage__direct",
+    }
 
-    rebac_grantable = {"viewer": "share"}
+    tag_parent_field = "parent"
+
+    _upload_nonce: str | None = None
+    binding_fields = ("drive_id", "folder_id", "owner_id", "parent_content_type_id", "parent_object_id")
+    binding_move_reasons = (
+        "storage.file.move", "ownership.transfer", "ownership.release", _EXTERNAL_FILE_CONTENT_WRITE,
+    )
+
+    rebac_grantable = {name: "share" for name in ("viewer", "commenter", "editor", "manager")}
     owner_container = "drive"
+
+    parent_content_type = models.ForeignKey(
+        ContentType,
+        blank=True,
+        on_delete=models.PROTECT,
+        related_name="+",
+        editable=False,
+    )
+    parent_object_id = models.PositiveBigIntegerField(blank=True, editable=False)
+    parent = GenericForeignKey("parent_content_type", "parent_object_id")
+    """Canonical folder, drive, record or message parent; changed only by an authorized move."""
+
+    blob = models.ForeignKey(
+        "storage.Blob", null=True, blank=True, default=None, db_default=None,
+        on_delete=models.PROTECT, related_name="files", editable=False,
+    )
 
     sqid_prefix = "fil_"
     drive = models.ForeignKey(
@@ -1387,7 +1519,7 @@ class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, co
     )
     folder = models.ForeignKey(
         "storage.Folder",
-        on_delete=models.SET_NULL,
+        on_delete=retained_set_null,
         null=True,
         blank=True,
         limit_choices_to={"is_virtual": False},
@@ -1395,7 +1527,6 @@ class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, co
     )
     filename = models.CharField(max_length=512)
     title = models.CharField(max_length=512, blank=True)
-    visibility = StateField(choices_enum=FileVisibility, default=FileVisibility.INHERITED, editable=False)
     content_hash = models.CharField(max_length=64, db_index=True, editable=False)
     size_bytes = models.PositiveBigIntegerField(default=0, editable=False)
     mime_type = models.ForeignKey(
@@ -1430,37 +1561,206 @@ class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, co
         rebac_resource_type = "storage/file"
         constraints = (
             models.UniqueConstraint(
-                fields=("drive", "content_hash"),
-                name="uniq_storage_file_drive_content_hash",
+                fields=("parent_content_type", "parent_object_id", "content_hash"),
+                name="uniq_storage_file_parent_content_hash",
             ),
         )
-        indexes = (models.Index(fields=("drive", "storage_path")),)
+        indexes = (
+            models.Index(fields=("parent_content_type", "parent_object_id")),
+            models.Index(fields=("drive", "storage_path")),
+        )
 
     def __str__(self) -> str:
         """Return the display title or original filename."""
 
         return self.title or self.filename
 
+    def insert_owner_default(self) -> Any:
+        """Record files retain attribution, but never acquire personal ownership."""
+
+        self.initialize_parent()
+        if not self.has_place_parent() or self.container_owns_items():
+            return None
+        actor, elevated = self.effective_actor()
+        return None if elevated else actor_user_id(actor)
+
+    def initialize_parent(self) -> None:
+        """Default a new unbound file to its folder, otherwise its drive."""
+
+        if self.parent_content_type_id is None and self.parent_object_id is None:
+            model = type(self).folder.field.related_model if self.folder_id else type(self).drive.field.related_model
+            target = generic_target(model(pk=self.folder_id or self.drive_id))
+            self.parent_content_type_id = target.content_type.pk
+            self.parent_object_id = target.object_id
+
+    def has_place_parent(self) -> bool:
+        """Only a folder or drive parent admits a personal file owner."""
+
+        return self.parent_content_type_id in {
+            ContentType.objects.get_for_model(type(self).drive.field.related_model).pk,
+            ContentType.objects.get_for_model(type(self).folder.field.related_model).pk,
+        }
+
+    def validate_persistence(
+        self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
+    ) -> None:
+        if previous is None:
+            self.initialize_parent()
+        super().validate_persistence(previous, fields=fields, reason=reason)
+        if self.parent_content_type_id is None or self.parent_object_id is None:
+            raise ValidationError({"parent": "A file requires a canonical parent."})
+        parent_model = self.parent_content_type.model_class()
+        if parent_model is None:
+            raise ValidationError({"parent": "The file parent is unavailable."})
+        parent = parent_model(pk=self.parent_object_id)
+        self.validate_target(parent)
+        target = generic_target(parent)
+        with lock_binding_targets([parent], using=self._state.db):
+            pass
+        if target.content_type.pk != self.parent_content_type_id or target.object_id != self.parent_object_id:
+            raise ValidationError({"parent": "Use the parent's canonical identity."})
+        if self.folder_id:
+            with system_context(reason="storage.file.placement"):
+                self.validate_placement(self.folder, self.drive_id)
+        if self.has_place_parent():
+            place_field = type(self).folder if self.folder_id else type(self).drive
+            place_model = place_field.field.related_model
+            place = generic_target(place_model(pk=self.folder_id or self.drive_id))
+            if (place.content_type.pk, place.object_id) != (self.parent_content_type_id, self.parent_object_id):
+                raise ValidationError({"parent": "The place parent must match the file's folder or drive."})
+        if not self.has_place_parent() and self.owner_id is not None:
+            raise ValidationError({"owner": "Record files must be ownerless."})
+        if self.upload_state == UploadState.READY:
+            if self.blob_id is None:
+                raise ValidationError({"blob": "Verified files require their shared byte object."})
+            with system_context(reason="storage.file.verify_blob"):
+                blob = self.blob
+            if (blob.drive_id, blob.content_hash, blob.size_bytes, blob.storage_path) != (
+                self.drive_id, self.content_hash, self.size_bytes, self.storage_path,
+            ):
+                raise ValidationError({"blob": "The upload receipt must match its verified bytes."})
+
+    def bind_blob(self, *, using: str | None = None) -> None:
+        """Resolve the verified byte object and reuse its physical storage key."""
+
+        with system_context(reason="storage.file.bind_blob"):
+            self.blob, _created = type(self).blob.field.related_model.objects.using(
+                using or self._state.db or router.db_for_write(type(self), instance=self),
+            ).get_or_create(
+                drive_id=self.drive_id, content_hash=self.content_hash,
+                defaults={"size_bytes": self.size_bytes, "storage_path": self.storage_path},
+            )
+        if self.blob.size_bytes != self.size_bytes:
+            raise ValidationError({"blob": "The verified size disagrees with the shared byte object."})
+        self.storage_path = self.blob.storage_path
+
+    def occurrence(self, parent: models.Model) -> Self:
+        """Copy readable bytes to a writable parent without extending this row's audience."""
+
+        self.validate_target(parent)
+        target = generic_target(parent)
+        actor, elevated = self.effective_actor(strict=True)
+        with transaction.atomic(), system_context(reason="storage.file.occurrence"):
+            self.refresh_from_db(from_queryset=type(self).system_queryset(lock=("self",)))
+            with lock_binding_targets([parent], using=self._state.db) as locked:
+                destination = locked[0]
+                if not elevated:
+                    self.require_access("read", actor)
+                    destination.with_actor(actor).require_access("write")
+                if (self.parent_content_type_id, self.parent_object_id) == (target.content_type.pk, target.object_id):
+                    if self.is_trashed:
+                        if not elevated:
+                            self.require_access("delete", actor)
+                        self.restore()
+                    return self
+                if self.upload_state != UploadState.READY or self.blob_id is None:
+                    raise ValidationError("Only verified bytes can be attached to another parent.")
+                folder_model = type(self).folder.field.related_model
+                drive_model = type(self).drive.field.related_model
+                place = isinstance(destination, (folder_model, drive_model))
+                if isinstance(destination, folder_model):
+                    self.validate_placement(destination, self.drive_id)
+                elif isinstance(destination, drive_model) and destination.pk != self.drive_id:
+                    raise ValidationError({"parent": "A shared blob stays on its storage drive."})
+                row, _created = (
+                    type(self)
+                    .objects.including_trashed()
+                    .get_or_create(
+                        **target.lookups(type(self), "parent"),
+                        content_hash=self.content_hash,
+                        defaults={
+                            "drive_id": self.drive_id,
+                            "blob_id": self.blob_id,
+                            "folder": destination if isinstance(destination, folder_model) else None,
+                            "owner_id": self.owner_id if place else None,
+                            "filename": self.filename,
+                            "title": self.title,
+                            "size_bytes": self.size_bytes,
+                            "storage_path": self.storage_path,
+                            "mime_type_id": self.mime_type_id,
+                            "metadata": self.metadata,
+                            "upload_state": UploadState.READY,
+                        },
+                    )
+                )
+                if row.is_trashed:
+                    if not elevated:
+                        row.require_access("delete", actor)
+                    row.restore()
+        return row.with_actor(actor) if actor is not None and not elevated else row
+
+    def move(self, folder: models.Model | None) -> Self:
+        """Move a place occurrence after authorizing disclosure at both ends."""
+
+        actor, elevated = self.effective_actor()
+        if not elevated:
+            self.require_access("manage", actor)
+        with transaction.atomic():
+            locked = type(self).system_queryset(lock=("self",)).get(pk=self.pk)
+            if not locked.has_place_parent():
+                raise ValidationError({"parent": "Record files stay bound to their record."})
+            destination = folder if folder is not None else locked.drive
+            if folder is not None:
+                self.validate_placement(folder, locked.drive_id)
+            if not elevated:
+                destination.with_actor(actor).require_access("write")
+            target = generic_target(destination)
+            with lock_binding_targets([destination], using=self._state.db):
+                locked.folder = folder
+                locked.parent_content_type_id = target.content_type.pk
+                locked.parent_object_id = target.object_id
+                locked.sudo(reason="storage.file.move").save(
+                    update_fields=("folder", "parent_content_type", "parent_object_id", "updated_at"),
+                )
+        self.folder = locked.folder
+        self.parent_content_type_id = locked.parent_content_type_id
+        self.parent_object_id = locked.parent_object_id
+        return self
+
     def save(self, *args: Any, **kwargs: Any) -> None:
+        if self._state.adding:
+            self.initialize_parent()
         submitted = kwargs.get("update_fields")
         fields = sorted({_READY_CONTENT_FIELDS[key] for key in (
             _READY_CONTENT_FIELDS if submitted is None else submitted
         ) if key in _READY_CONTENT_FIELDS})
         fields = [name for name in fields if name in self.__dict__]
-        if self._state.adding or not fields:
-            super().save(*args, **kwargs)
-            return
         using = kwargs.get("using") or router.db_for_write(type(self), instance=self)
         with transaction.atomic(using=using):
-            current = type(self)._base_manager.using(using).lock_if_supported(no_key=True).filter(
-                pk=self.pk,
-            ).values(*sorted(set(fields).union({"upload_state"}))).first()
-            if current is not None and current["upload_state"] == UploadState.READY and any(
-                current[name] != getattr(self, name) for name in fields
-            ):
-                if current_sudo_reason() != _EXTERNAL_FILE_CONTENT_WRITE:
-                    raise ValidationError("Ready file content identity is immutable.")
-                file_content_replacing.send(sender=type(self), instance=self, using=using)
+            if not self._state.adding and fields:
+                current = type(self).system_queryset().using(using).lock_if_supported(no_key=True).filter(
+                    pk=self.pk,
+                ).values(*sorted(set(fields).union({"upload_state"}))).first()
+                if current is not None and current["upload_state"] == UploadState.READY and any(
+                    current[name] != getattr(self, name) for name in fields
+                ):
+                    if current_sudo_reason() != _EXTERNAL_FILE_CONTENT_WRITE:
+                        raise ValidationError("Ready file content identity is immutable.")
+                    file_content_replacing.send(sender=type(self), instance=self, using=using)
+            if self.upload_state == UploadState.READY and (self.blob_id is None or fields):
+                self.bind_blob(using=using)
+                if submitted is not None:
+                    kwargs["update_fields"] = (*submitted, "blob", "storage_path")
             super().save(*args, **kwargs)
 
     def clean(self) -> None:
@@ -1489,27 +1789,6 @@ class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, co
             raise ValidationError(message, code="folder_not_found")
         if folder.drive_id != drive_id:
             raise ValidationError(message, code="wrong_drive")
-
-    def set_visibility(self, value: FileVisibility | str) -> Self:
-        """Narrow with file write, or widen with drive share, retaining all grants."""
-
-        try:
-            visibility = FileVisibility(value)
-        except ValueError as error:
-            raise ValidationError({"visibility": "Invalid file visibility."}) from error
-        actor = self.actor() or current_actor()
-        if actor is None:
-            raise PermissionDenied("File visibility requires an acting user.")
-        with transaction.atomic():
-            locked = type(self).system_queryset(lock=("self",)).get(pk=self.pk)
-            permission = "inherit_visibility" if visibility == FileVisibility.INHERITED else "write"
-            if not locked.with_actor(actor).has_access(permission):
-                raise PermissionDenied("You cannot change file visibility.")
-            if locked.visibility != visibility:
-                locked.visibility = visibility
-                locked.sudo(reason="storage.file.set_visibility").save(update_fields=["visibility"])
-            self.visibility = locked.visibility
-        return self
 
     def merge_metadata(self, metadata: Mapping[str, Any] | None) -> None:
         """Merge caller-owned ``metadata`` into the stored row without dropping other owners' keys.
@@ -1557,13 +1836,13 @@ class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, co
     def _grant_dedup_reach(self, owner_id: Any) -> None:
         """Give an ingest owner read reach to the existing row its bytes deduplicated onto.
 
-        Only an inherited-visibility row is shared this way; a record-scoped row
-        conflicts without being identified.
+        Ingest deduplicates within one place. A record or message occurrence
+        never gains a second parent through this grant.
         """
 
         with transaction.atomic():
             locked = type(self).system_queryset(lock=("self",)).get(pk=self.pk)
-            if locked.visibility != FileVisibility.INHERITED:
+            if not locked.has_place_parent():
                 raise exceptions.UploadConflict("identical bytes already exist")
             if owner_id is None or str(locked.owner_id or "") == str(owner_id):
                 return
@@ -1748,7 +2027,7 @@ class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, co
         """Verify the bytes at this row's key and publish it READY.
 
         Computes the SHA-256, size, and MIME from the actual stored bytes,
-        dedups per drive, and flips to READY. ``expected_hash`` /
+        deduplicates within the parent, shares a blob per drive, and flips to READY. ``expected_hash`` /
         ``expected_size`` are asserted against the computed values when a
         source supplies them (the upload path does); a mismatch fails the row
         and raises :class:`exceptions.UploadConflict`. Idempotent on an already
@@ -1785,7 +2064,12 @@ class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, co
 
         duplicate = (
             type(self)
-            ._base_manager.filter(drive_id=self.drive_id, content_hash=actual_hash, upload_state=UploadState.READY)
+            ._base_manager.filter(
+                parent_content_type_id=self.parent_content_type_id,
+                parent_object_id=self.parent_object_id,
+                content_hash=actual_hash,
+                upload_state=UploadState.READY,
+            )
             .exclude(pk=self.pk)
             .first()
         )
@@ -1799,6 +2083,8 @@ class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, co
         updated_at = timezone.now()
         try:
             with transaction.atomic():
+                uploaded_path = self.storage_path
+                self.bind_blob()
                 claimed = (
                     type(self)
                     ._base_manager.filter(pk=self.pk, upload_state=UploadState.DRAFT)
@@ -1807,14 +2093,22 @@ class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, co
                         size_bytes=self.size_bytes,
                         mime_type=self.mime_type,
                         upload_state=UploadState.READY,
+                        blob_id=self.blob_id,
+                        storage_path=self.storage_path,
                         updated_at=updated_at,
                     )
                 )
+                if claimed and uploaded_path != self.storage_path:
+                    transaction.on_commit(lambda: storage.discard(uploaded_path, context="finalize.shared_blob"))
         except IntegrityError as error:
             # A concurrent finalize for the same bytes won the dedup constraint.
             winner = (
                 type(self)
-                ._base_manager.filter(drive_id=self.drive_id, content_hash=actual_hash)
+                ._base_manager.filter(
+                    parent_content_type_id=self.parent_content_type_id,
+                    parent_object_id=self.parent_object_id,
+                    content_hash=actual_hash,
+                )
                 .exclude(pk=self.pk)
                 .first()
             )
@@ -1831,7 +2125,9 @@ class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, co
             raise exceptions.UploadConflict("upload is no longer awaiting bytes")
         self.updated_at = updated_at
         self._emit_saved(
-            update_fields=("content_hash", "size_bytes", "mime_type", "upload_state", "updated_at"),
+            update_fields=(
+                "content_hash", "size_bytes", "mime_type", "upload_state", "blob", "storage_path", "updated_at",
+            ),
         )
         self._emit_finalized()
         return self
@@ -1843,8 +2139,7 @@ class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, co
         user_id = actor_user_id(actor)
         if actor is None or user_id is None:
             raise exceptions.UploadDenied("an authenticated user is required")
-        allowed = rebac_backend().check_access(subject=actor, action="write", resource=to_object_ref(self))
-        if not allowed.allowed:
+        if not copy(self).with_actor(actor).has_access("write"):
             raise exceptions.UploadDenied("write access to the file is required")
 
     def _consume_upload_token(self) -> None:
@@ -1919,7 +2214,13 @@ class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, co
         key = self.storage_path
         drive_id = self.drive_id
         model = type(self)
-        super().delete()
+        with transaction.atomic():
+            blob_model = type(self).blob.field.related_model
+            if self.blob_id is not None:
+                blob = blob_model.system_queryset(lock=("self",)).get(pk=self.blob_id)
+            super().delete()
+            if self.blob_id is not None and not model.system_queryset().filter(blob_id=self.blob_id).exists():
+                blob.delete()
 
         def discard_unreferenced() -> None:
             if not model.system_queryset().filter(drive_id=drive_id, storage_path=key).exists():
@@ -1947,6 +2248,7 @@ class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, co
                 locked = type(self).system_queryset(lock=("self",)).filter(pk=self.pk).first()
                 if (
                     locked is None
+                    or not locked.has_place_parent()
                     or (locked.updated_at, locked.owner_id) != (self.updated_at, self.owner_id)
                     or any(
                         relation.related_model._base_manager.filter(**{relation.field.name: locked}).exists()
@@ -1991,172 +2293,6 @@ class File(TaggedModel, TrashMixin, OwnerMixin, HistoryMixin, AngeeDataModel, co
             using=self._state.db,
         )
 
-
-class FileAttachmentQuerySet[AttachmentT: FileAttachment](AngeeHistoryQuerySet[AttachmentT]):
-    """Actor-scoped file edges selected by their record or by their verified bytes."""
-
-    def for_record(self, record: models.Model) -> Self:
-        """Return the readable edges from a canonical record to its live files."""
-
-        return self.filter(
-            **generic_target(record).lookups(self.model, "target"),
-            file__is_trashed=False,
-        ).select_related("file")
-
-    def with_same_content(self, file: Any, record: models.Model) -> Self:
-        """Return readable edges of this record type carrying the same verified bytes."""
-
-        if not file.content_hash or file.upload_state != UploadState.READY:
-            return self.none()
-        return self.filter(
-            content_type=generic_target(record).content_type,
-            file__content_hash=file.content_hash,
-            file__upload_state=UploadState.READY,
-            file__is_trashed=False,
-        )
-
-
-_FileAttachmentManagerBase = AngeeHistoryManager.from_queryset(FileAttachmentQuerySet)
-
-
-class FileAttachmentManager[AttachmentT: FileAttachment](_FileAttachmentManagerBase[AttachmentT]):
-    """Owns the polymorphic file edge, stored at :func:`rebac.generic_target`.
-
-    A record and each of its REBAC-typed MTI ancestors share one attachment set.
-    The edge's ``create`` in ``permissions.zed`` requires write on the target
-    through the relation its owning app declares; edges are inserted under the
-    actor, so a target type without a relation is refused.
-    """
-
-    @require_permission("read", resource_arg="file")
-    def attach(self, file: Any, record: models.Model, *, label: str = "") -> AttachmentT:
-        """Attach a readable file to a writable record, idempotently per edge.
-
-        The ambient actor needs ``read`` on the file and the edge's ``create``
-        (write on the record). Where ``storage/file`` reads record files through
-        their attachments, a new edge changes the file's own relation, so the
-        library's backed-edge gate also requires ``write`` on the file.
-        ``ValueError`` for a record without a REBAC type.
-        """
-
-        target = generic_target(record)
-        with transaction.atomic():
-            self._lock_target(target)
-            file = type(file).system_queryset(lock=("self",)).get(pk=file.pk)
-            return self._attach(file, target, label=label)
-
-    def has_record_arm(self, target: GenericTarget) -> bool:
-        """Whether record-scoped files read and write through this target type's attachments.
-
-        The effective schema's ``storage/file`` arm, which a record-scoped upload
-        needs beyond the attachment edge's own target relation.
-        """
-
-        schema = rebac_backend().schema()
-        resource_type = model_resource_type(self.model.file.field.related_model) or ""
-        definition = schema.get_definition(resource_type)
-        if definition is None:
-            return False
-        reads = permission_sources(schema, resource_type, "read").arrows
-        writes = permission_sources(schema, resource_type, "write").arrows
-        for relation in definition.relations:
-            if (relation.name, "read") not in reads or (relation.name, "write") not in writes:
-                continue
-            backing = resolve_field_backing(definition, relation)
-            if (
-                backing is not None
-                and backing.path.startswith("attachments__")
-                and backing.filters == {"visibility": FileVisibility.RECORD}
-                and backing.target_model is target.content_type.model_class()
-            ):
-                return True
-        return False
-
-    def require_record_arm(self, target: GenericTarget) -> None:
-        """Reject record-scoped uploads without the declared read/write arm."""
-
-        if not self.has_record_arm(target):
-            raise exceptions.UploadError("record model has no file attachment read/write arm")
-
-    def _lock_target(self, target: GenericTarget) -> None:
-        """Lock the canonical target before a file insert or attachment write."""
-
-        target_model = target.content_type.model_class()
-        if target_model is None:
-            raise ValueError("File attachment target model is unavailable.")
-        row_lock_queryset(target_model).get(pk=target.object_id)
-
-    def _attach(self, file: Any, target: GenericTarget, *, label: str = "") -> AttachmentT:
-        """Get or insert one edge under the ambient actor, after its verb locked the target.
-
-        ``attach`` also requires file read; ``draft`` encloses the new file and
-        its edge in one transaction.
-        """
-
-        attachment, _created = self.get_or_create(
-            file_id=file.pk,
-            **target.lookups(self.model, "target"),
-            defaults={"label": label},
-        )
-        return attachment
-
-
-class FileAttachment(AuditMixin, RecordRefMixin, HistoryMixin, AngeeDataModel, concrete=True):
-    """Polymorphic edge attaching one :class:`File` to any model row.
-
-    Consumers attach explicitly through :meth:`FileAttachmentManager.attach` or
-    declare a ``GenericRelation("storage.FileAttachment")`` on the target for an
-    ergonomic reverse accessor. Declare that reverse relation on the topmost
-    REBAC-typed MTI ancestor that :func:`rebac.generic_target` keys the edge on,
-    so the delete collector filters at the write content type (the placement
-    invariant in :mod:`angee.base.refs`). Existing-edge access follows the file
-    parent; creation follows the target relation the target's app declares in
-    ``permissions.zed``.
-    """
-
-    merge_policy = MergePolicy.MOVE
-    merge_identity = (("file", "content_type", "object_id"),)
-
-    sqid_prefix = "fat_"
-    file = models.ForeignKey(
-        "storage.File",
-        on_delete=models.CASCADE,
-        related_name="attachments",
-    )
-    content_type = models.ForeignKey(ContentType, on_delete=models.CASCADE, related_name="+")
-    object_id = models.PositiveBigIntegerField()
-    target = GenericForeignKey("content_type", "object_id")
-    label = models.CharField(max_length=200, blank=True)
-
-    objects = FileAttachmentManager()
-
-    class Meta:
-        """Django model options for file attachments."""
-
-        abstract = True
-        ordering = ("-created_at", "sqid")
-        rebac_resource_type = "storage/file_attachment"
-        constraints = (
-            models.UniqueConstraint(
-                fields=("file", "content_type", "object_id"),
-                name="uq_storage_file_attachment_edge",
-            ),
-        )
-        indexes = (models.Index(fields=("content_type", "object_id")),)
-
-    def __str__(self) -> str:
-        """Return the attachment label or a file-qualified fallback."""
-
-        return self.label or f"attachment:{self.file_id}"
-
-
-StorageRole = role_anchor("storage/role")
-"""Table-less REBAC type anchor for the ``storage/role`` namespace.
-
-The const-backed ``admin`` relation on ``storage/role`` (``permissions.zed``)
-registers through this anchor's ``rebac_resource_type`` (``rebac.E009``); the row
-is never created or read. See :func:`angee.base.models.roles.role_anchor`.
-"""
 
 
 def _mime_row(file_model: type[Any], mime_type: str) -> Any | None:

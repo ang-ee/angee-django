@@ -10,25 +10,21 @@ import pytest
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser
-from rebac import (
-    ObjectRef,
-    RelationshipTuple,
-    system_context,
-    to_object_ref,
-    to_subject_ref,
-    write_relationships,
-)
+from rebac import system_context
 from rebac.models import active_relationship_model
 
 from angee.base.testing.tables import model_tables
 from angee.graphql.testing.documents import execute_schema, graphql_request, result_data
 from angee.graphql.testing.schemas import addon_schema
+from angee.iam.testing import create_platform_admin
+from angee.iam.testing import stable_user_factory as stable_user_factory
 from angee.resources.models import Resource
+
+pytestmark = pytest.mark.django_db
 
 User = get_user_model()
 iam_schema = importlib.import_module("angee.iam.schema")
 
-_DIRECTORY = ObjectRef("iam/directory", "main")
 _COLLEAGUES = """
     query Colleagues($search: String, $limit: Int) {
       colleagues(search: $search, limit: $limit) {
@@ -62,108 +58,47 @@ def _colleagues(actor: Any, *, search: str = "", limit: int = 20) -> list[dict[s
     return list(data["colleagues"])
 
 
-def _grant_directory_reader(resource: Any, subject: Any) -> None:
-    """Name ``subject`` a directory reader of the one account ``resource``."""
+def test_member_picker_lists_only_readable_active_people(stable_user_factory: Any) -> None:
+    """An administrator picks active members; guests and service accounts stay out."""
 
-    write_relationships(
-        [
-            RelationshipTuple(
-                resource=to_object_ref(resource),
-                relation="directory_reader",
-                subject=to_subject_ref(subject),
-            )
-        ]
-    )
+    actor = create_platform_admin("actor")
+    peer = stable_user_factory("peer")
+    stable_user_factory("inactive", is_active=False)
+    stable_user_factory("service", kind="service")
+    stable_user_factory("guest", audience="guest")
+    assert {row["username"] for row in _colleagues(actor)} == {actor.username, peer.username}
 
 
-def _grant_directory(subject: Any) -> None:
-    """Name ``subject`` a reader of the whole people directory."""
+def test_user_scopes_keep_the_selected_queryset(stable_user_factory: Any) -> None:
+    """Colleague scopes chain onto a selected user queryset."""
 
-    write_relationships(
-        [
-            RelationshipTuple(
-                resource=_DIRECTORY,
-                relation="reader",
-                subject=to_subject_ref(subject),
-            )
-        ]
-    )
-
-
-def test_directory_reader_lists_the_active_human_directory(db: None) -> None:
-    """A reader of the whole directory picks among active people, never service users."""
-
-    del db
-    actor = User.objects.create_user(username="actor", email="actor@example.com")
-    User.objects.create_user(username="peer", email="peer@example.com")
-    User.objects.create_user(
-        username="inactive-peer",
-        email="inactive@example.com",
-        is_active=False,
-    )
-    User.objects.create_user(
-        username="service-peer",
-        email="service@example.com",
-        kind="service",
-    )
-    assert [row["username"] for row in _colleagues(actor)] == ["actor"]
-    _grant_directory(actor)
-
-    rows = _colleagues(actor)
-
-    assert {row["username"] for row in rows} == {"actor", "peer"}
-
-
-def test_user_scopes_keep_the_selected_queryset(db: None) -> None:
-    """Directory, colleague and preview scopes chain onto a selected user queryset."""
-
-    del db
-    actor = User.objects.create_user(username="actor", email="actor@example.com")
-    peer = User.objects.create_user(username="peer", email="peer@example.com")
-    User.objects.create_user(username="other", email="other@example.com")
-    _grant_directory(actor)
-    selected = User.objects.filter(username__in=("actor", "peer"))
+    actor = create_platform_admin("actor")
+    peer = stable_user_factory("peer")
+    stable_user_factory("other")
+    selected = User.objects.filter(pk__in=(actor.pk, peer.pk))
 
     assert set(selected.colleagues(actor).values_list("pk", flat=True)) == {actor.pk, peer.pk}
     assert set(selected.filter(pk=peer.pk).colleagues(actor).values_list("pk", flat=True)) == {peer.pk}
-    assert set(selected.exclude(pk=actor.pk).directory(actor).values_list("pk", flat=True)) <= {peer.pk}
-    assert actor.pk not in set(selected.view_as_queryset(actor).values_list("pk", flat=True))
 
 
-def test_account_directory_readers_are_offered_their_named_accounts(db: None) -> None:
-    """Without the whole directory, a member is offered themselves and the accounts named to them."""
+def test_guest_has_no_directory_even_for_their_own_account(stable_user_factory: Any) -> None:
+    """A readable self-reference does not give a guest directory access."""
 
-    del db
-    actor = User.objects.create_user(username="actor", email="actor@example.com")
-    granted = User.objects.create_user(username="granted", email="granted@example.com")
-    hidden = User.objects.create_user(username="hidden", email="hidden@example.com")
-    _grant_directory_reader(granted, actor)
-
-    rows = _colleagues(actor)
-
-    assert {row["username"] for row in rows} == {"actor", "granted"}
-    assert hidden.username not in {row["username"] for row in rows}
+    actor = stable_user_factory("guest", audience="guest")
+    assert _colleagues(actor) == []
 
 
-def test_search_ordering_and_limit_are_user_collection_mechanics(db: None) -> None:
-    """Search, deterministic ordering, and caps layer over actor-scoped rows."""
+def test_search_ordering_and_limit_are_user_collection_mechanics() -> None:
+    """Search, deterministic ordering, and caps layer over actor-scoped members."""
 
-    del db
-    actor = User.objects.create_user(username="search-actor", email="sa@example.com")
-    User.objects.create_user(
-        username="grace",
-        email="grace@example.com",
-        first_name="Grace",
-        last_name="Hopper",
-    )
-    User.objects.create_user(
-        username="alan",
-        email="alan@example.com",
-        first_name="Alan",
-        last_name="Turing",
-    )
-    _grant_directory(actor)
-
+    actor = create_platform_admin("search-actor")
+    with system_context(reason="tests.iam.picker_members"):
+        User.objects.create_user(
+            username="grace", email="grace@example.com", first_name="Grace", last_name="Hopper", audience="member",
+        )
+        User.objects.create_user(
+            username="alan", email="alan@example.com", first_name="Alan", last_name="Turing", audience="member",
+        )
     assert {row["username"] for row in _colleagues(actor, search="hopper")} == {"grace"}
     assert [row["username"] for row in _colleagues(actor, limit=1)] == ["alan"]
 
@@ -216,17 +151,16 @@ def test_iam_demo_directory_is_the_platform_admins(iam_demo_resource_ledger: Non
 
 @pytest.mark.django_db(transaction=True)
 def test_iam_demo_directory_includes_user_created_after_resource_load(iam_demo_resource_ledger: None) -> None:
-    """A post-load user is still listed because directory reach is singleton-backed."""
+    """The member picker includes an admitted account created after provisioning."""
 
     del iam_demo_resource_ledger
     _load_iam_demo_resources()
 
     with system_context(reason="test.iam.demo-directory.post-load-user"):
-        alice = User.objects.get(username="alice")
-    _grant_directory(alice)
-    created_later = User.objects.create_user(username="charlie", email="charlie@example.com")
+        admin = User.objects.get(username="admin")
+        created_later = User.objects.create_user(username="charlie", email="charlie@example.com", audience="member")
 
-    assert "charlie" in {row["username"] for row in _colleagues(alice)}
+    assert "charlie" in {row["username"] for row in _colleagues(admin)}
     assert [row["username"] for row in _colleagues(created_later)] == ["charlie"]
 
 

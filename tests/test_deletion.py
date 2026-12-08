@@ -117,7 +117,7 @@ def test_generated_delete_reports_live_record_links_and_deletes_after_release(li
     variables = {"id": project.public_id, "confirm": False}
     preview = result_data(execute_schema(schema, LINKED_DELETE, variables, user=admin))["linked_projects_delete"]
     assert preview["has_blockers"]
-    assert preview["blocked"] == [{"label": str(RecordLink._meta.verbose_name_plural), "count": 1}]
+    assert preview["blocked"] == [{"label": str(RecordLink._meta.verbose_name_plural), "count": 1}], preview
     confirmed = result_data(execute_schema(schema, LINKED_DELETE, {**variables, "confirm": True}, user=admin))
     assert confirmed["linked_projects_delete"] == preview
     assert Project._base_manager.filter(pk=project.pk).exists()
@@ -171,7 +171,7 @@ def test_generated_delete_preview_never_releases_push_links(linked_deletion):
 
 
 def test_generated_delete_returns_a_late_reference_refusal_after_rollback(linked_deletion):
-    """A receiver-time refusal remains readable even if its link rolls back with the delete."""
+    """A rolled-back link retains a refusal, without claiming a readable stored identity."""
 
     schema, admin, stream = linked_deletion
     with system_context(reason="tests.deletion.late_reference"):
@@ -189,7 +189,8 @@ def test_generated_delete_returns_a_late_reference_refusal_after_rollback(linked
     finally:
         pre_delete.disconnect(hold_during_delete, sender=Project)
     assert preview["has_blockers"]
-    assert preview["blocked"] == [{"label": str(RecordLink._meta.verbose_name_plural), "count": 1}]
+    assert preview["blocked"] == []
+    assert preview["refusals"] == ["Deletion was refused by a related record; nothing was deleted."]
     assert Project._base_manager.filter(pk=project.pk).exists()
     assert not RecordLink._base_manager.filter(stream=stream, external_key="late").exists()
 
@@ -294,7 +295,7 @@ def test_generated_delete_keeps_a_held_child_or_trashed_record(linked_deletion, 
             schema, document, {"id": target.public_id, "confirm": confirm}, user=admin,
         ))[f"{root}_delete"]
         assert preview["has_blockers"]
-        assert preview["blocked"] == [{"label": str(RecordLink._meta.verbose_name_plural), "count": 1}]
+        assert preview["blocked"] == [{"label": str(RecordLink._meta.verbose_name_plural), "count": 1}], preview
         assert model._base_manager.filter(pk=target.pk).exists()
         if model is MtiChild:
             assert MtiParent._base_manager.filter(pk=target.pk).exists()
@@ -882,8 +883,8 @@ def test_deletion_preview_counts_fast_deletes(monkeypatch: pytest.MonkeyPatch) -
 
 @pytest.mark.django_db(transaction=True)
 @isolate_apps("django.contrib.auth")
-def test_deletion_preview_hides_rebac_child_leaves_without_read_access() -> None:
-    """Actor-scoped previews do not expose related resource row labels or ids."""
+def test_deletion_preview_does_not_count_rebac_children_without_read_access() -> None:
+    """Actor-scoped previews expose neither identities nor counts for unreadable rows."""
 
     class PreviewScopedParent(models.Model):
         """Parent model targeted by a scoped cascade child."""
@@ -918,31 +919,24 @@ def test_deletion_preview_hides_rebac_child_leaves_without_read_access() -> None
     with model_tables((PreviewScopedParent, PreviewScopedChild)):
         with system_context(reason="test-setup"):
             parent = PreviewScopedParent.objects.create(name="parent")
-            child = PreviewScopedChild.objects.create(parent=parent, name="Hidden child")
+            PreviewScopedChild.objects.create(parent=parent, name="Hidden child")
 
         with actor_context(SubjectRef.of("auth/user", "reader")):
             preview = DeletePreview.from_instance(parent)
 
-        child_group = next(group for group in preview.root.children if group.label == "preview scoped childs")
-        assert child_group.object_label == "1 preview scoped childs"
-        assert child_group.children[0].object_label == "1 more records"
-        assert child_group.children[0].object_id is None
+        assert preview.total_deleted_count == 1
+        assert preview.deleted == [
+            DeletePreviewGroup(label="preview scoped parents", count=1),
+        ]
+        assert preview.root.children == []
 
         assert "Hidden child" not in _tree_object_labels(preview.root)
-        assert str(child.pk) not in _tree_object_ids(child_group)
 
 
 def _tree_object_labels(node: DeletePreviewNode) -> tuple[str, ...]:
     """Return every object label in a preview tree."""
 
     return (node.object_label, *(label for child in node.children for label in _tree_object_labels(child)))
-
-
-def _tree_object_ids(node: DeletePreviewNode) -> tuple[str, ...]:
-    """Return every concrete object id in a preview tree."""
-
-    own = () if node.object_id is None else (node.object_id,)
-    return (*own, *(object_id for child in node.children for object_id in _tree_object_ids(child)))
 
 
 @pytest.mark.django_db

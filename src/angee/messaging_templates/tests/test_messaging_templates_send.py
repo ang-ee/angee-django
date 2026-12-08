@@ -36,7 +36,7 @@ from rebac import (
 from rebac.backends import backend
 from rebac.models import PermissionAuditEvent
 from rebac.roles import revoke as revoke_role
-from rebac.schema.ast import PermBinOp, PermRef
+from rebac.schema.ast import PermArrow, PermBinOp, PermRef
 
 from angee.base.serialization import canonical_json_sha256
 from angee.base.testing.permissions import grant_test_relation as grant
@@ -270,7 +270,7 @@ def test_only_a_shipped_template_states_what_every_mail_of_its_key_must_print(db
     validate_must_print(["link", "person.first_name"])
     for kind, is_baseline in (("template", False), ("block", True)):
         row = _unsaved(kind, key="tests.must_print", is_baseline=is_baseline, must_print=["link"])
-        with system_context(reason="tests.messaging_templates.send.must_print"):
+        with system_context(reason="resources.load"):
             with pytest.raises(ValidationError, match=re.escape(BASELINE_COLUMNS)):
                 row.validate_constraints()
             with pytest.raises(IntegrityError), transaction.atomic():
@@ -286,7 +286,7 @@ def test_every_row_of_a_key_is_held_to_the_union_of_its_baselines_read_at_no_fur
     _mail("[Go]({{ link }}) {{ code }}", variables, key=key, is_baseline=True, must_print=["link"])
     _mail("[Ir]({{ link }}) {{ code }}", variables, key=key, language="es", is_baseline=True, must_print=["code"])
     override = _mail("[Ir]({{ link }}) {{ code }}", variables, key=key, language="es")
-    with system_context(reason="tests.messaging_templates.send.must_print"):
+    with system_context(reason="resources.load"):
         with CaptureQueriesContext(connection) as unread:
             MessageTemplate.objects.effective_rows(["template"], keys=[key], language="es")
         with CaptureQueriesContext(connection) as read:
@@ -308,7 +308,7 @@ def test_the_row_effective_rows_chooses_reads_its_keys_paths_whatever_rows_its_q
     _mail("[Go]({{ link }}) {{ code }}", variables, key=key, is_baseline=True, must_print=["link"])
     _mail("[Ir]({{ link }}) {{ code }}", variables, key=key, language="es", is_baseline=True, must_print=["code"])
     override = _mail("Hola, [ir]({{ link }}) {{ code }}.", variables, key=key, language="es")
-    with system_context(reason="tests.messaging_templates.send.must_print"):
+    with system_context(reason="resources.load"):
         rows = MessageTemplate.system_queryset()
         for scoped in (rows, rows.filter(language="es"), rows.filter(is_baseline=False), rows.defer("must_print")):
             with CaptureQueriesContext(connection) as read:
@@ -351,7 +351,7 @@ def test_reloading_a_row_whole_reads_what_its_key_must_print_again(db: None) -> 
     variables = {"link": "A link.", "code": "A code."}
     baseline = _mail("[Go]({{ link }}) {{ code }}", variables, key=key, is_baseline=True, must_print=["link"])
     override = _mail("[Ir]({{ link }}) {{ code }}", variables, key=key)
-    with system_context(reason="tests.messaging_templates.send.must_print"):
+    with system_context(reason="resources.load"):
         rows = [MessageTemplate._base_manager.get(pk=override.pk),
                 MessageTemplate.system_queryset().with_key_must_print().with_row_facts().get(pk=override.pk),
                 MessageTemplate.objects.effective("template", key)]
@@ -473,13 +473,13 @@ def test_an_override_that_cannot_print_a_path_a_reload_adds_is_logged_and_never_
                   **SHIPPED_LAYOUT)
     printing = _mail("[Entrar]({{ link }})", LINKED, key="tests.keep_must", language="es")
     assert not linkless.has_updated_default
-    with system_context(reason="tests.messaging_templates.send.reload"):
+    with system_context(reason="resources.load"):
         baseline.must_print = ["link"]
         baseline.save(update_fields=["must_print"])
     linkless = MessageTemplate._base_manager.get(pk=linkless.pk)
     assert linkless.has_updated_default
     with (caplog.at_level(logging.WARNING, logger="angee.messaging_templates.models"),
-          system_context(reason="tests.messaging_templates.send.reload")):
+          system_context(reason="resources.load")):
         MessageTemplate.after_resource_load([baseline, other], tier="install", source="tests")
     assert [record.getMessage() for record in caplog.records if "cannot print" in record.getMessage()] == [
         "The deployment's message template tests.keep_must (en) cannot print a path its key must print, so every "
@@ -521,7 +521,7 @@ def test_a_reload_reports_a_row_of_the_key_that_does_not_render_as_that_and_comp
     _mail("[Entrar]({{ link }})", LINKED, key="tests.broken_must", language="es")
     monkeypatch.setattr(TemplateWalker, "judge", judge)
     with (caplog.at_level(logging.WARNING, logger="angee.messaging_templates.models"),
-          system_context(reason="tests.messaging_templates.send.reload")):
+          system_context(reason="resources.load")):
         MessageTemplate.after_resource_load([baseline], tier="install", source="tests")
     assert [record.getMessage() for record in caplog.records if "deployment's message template" in
             record.getMessage()] == [
@@ -688,7 +688,7 @@ def _as_shipped(row: Any, paths: list[str]) -> Any:
     row's flag is written once, so it is written again as the baseline a resource load would write."""
 
     fields = {name: getattr(row, name) for name in ("kind", "key", "language", *MessageTemplate.edited_fields)}
-    with system_context(reason="tests.messaging_templates.send.shipped"):
+    with system_context(reason="resources.load"):
         row.delete()
         shipped = MessageTemplate(**fields, is_baseline=True, must_print=paths)
         shipped.save()
@@ -1660,7 +1660,7 @@ def test_a_non_administrator_learns_nothing_and_causes_no_render_read_or_audit_r
     member = create_user("messaging-templates-test-member")
     replier = create_user("messaging-templates-test-replier")
     if host != "missing":
-        grant(_install(), "replier", replier)
+        grant(_install().integration_ptr, "commenter", replier)
     if host == "unconfigured":
         settings.MAILERS = {}
     shipped = _greeting(key="tests.shipped", is_baseline=True, sample=SAMPLE)
@@ -1725,7 +1725,9 @@ def test_every_signed_in_reader_reads_every_template_and_kit_in_the_composed_sch
     expected = {"messaging_templates/message_template": ["read__sample"], "brandkit/brand_kit": []}
     for resource_type, gates in expected.items():
         permissions = definitions[resource_type]
-        assert PermRef(name="authenticated") in _union_terms(permissions["read"].expression), resource_type
+        audience = (PermRef(name="authenticated") if resource_type == "brandkit/brand_kit"
+                    else PermArrow(via="workspace", target="member"))
+        assert audience in _union_terms(permissions["read"].expression), resource_type
         assert sorted(name for name in permissions if name.startswith("read__")) == gates, resource_type
 
 

@@ -126,31 +126,33 @@ def test_registration_does_not_restore_unrelated_settings(settings, registration
     """Independent fixture stacks may close without nesting their settings changes."""
 
     class TemporaryStep(Step[None, None, None]):
-        """A registration must not capture unrelated worker configuration."""
+        """A registration must not capture unrelated workflow settings."""
 
         key = "temporary_independent_fixture"
 
-    with override_settings(CELERY_TASK_SOFT_TIME_LIMIT=840, CELERY_TASK_TIME_LIMIT=900):
+    with override_settings(ANGEE_WORKFLOW_RETENTION_DAYS=840, ANGEE_WORKFLOW_MAP_CONCURRENCY=900):
         registry = settings.ANGEE_WORKFLOW_STEP_CLASSES
         with ExitStack() as cleanup:
-            worker_settings, registrations = ExitStack(), ExitStack()
-            cleanup.callback(worker_settings.close)
+            workflow_settings, registrations = ExitStack(), ExitStack()
+            cleanup.callback(workflow_settings.close)
             cleanup.callback(registrations.close)
-            worker_settings.enter_context(
+            workflow_settings.enter_context(
                 override_settings(
-                    CELERY_TASK_SOFT_TIME_LIMIT=120,
-                    CELERY_TASK_TIME_LIMIT=180,
+                    ANGEE_WORKFLOW_RETENTION_DAYS=120,
+                    ANGEE_WORKFLOW_MAP_CONCURRENCY=180,
                 )
             )
             registrations.enter_context(drivers.register_steps(TemporaryStep))
             assert resolve_step(TemporaryStep.key) is TemporaryStep
 
-            first, last = (registrations, worker_settings) if registration_first else (worker_settings, registrations)
+            first, last = (registrations, workflow_settings)
+            if not registration_first:
+                first, last = last, first
             first.close()
             last.close()
 
-            assert settings.CELERY_TASK_SOFT_TIME_LIMIT == 840
-            assert settings.CELERY_TASK_TIME_LIMIT == 900
+            assert settings.ANGEE_WORKFLOW_RETENTION_DAYS == 840
+            assert settings.ANGEE_WORKFLOW_MAP_CONCURRENCY == 900
             assert settings.ANGEE_WORKFLOW_STEP_CLASSES is registry
             assert TemporaryStep.key not in registry
             assert not hasattr(sys.modules[__name__], "TemporaryStep")
@@ -177,7 +179,7 @@ def test_registered_local_step_runs_through_the_production_driver(execution, reg
     drivers.run_until(run)
 
     assert run.output == {"value": 5}
-    assert [name for name, _payload in sent] == ["workflows.execute", "workflows.wake_run"]
+    assert [name for name, _payload in sent] == ["execute", "wake_run"]
 
 
 def test_run_until_drives_a_run_bound_to_an_actor_who_cannot_read_it(execution):
@@ -187,7 +189,7 @@ def test_run_until_drives_a_run_bound_to_an_actor_who_cannot_read_it(execution):
     workflow = drivers.load_workflow(document("first", "second"), actor=actor)
     run = drivers.start_run(workflow, actor=actor, input={"value": 3})
 
-    drivers.run_until(run.with_actor(create_user("driver-outsider")))
+    drivers.run_until(run.with_actor(create_user("driver-outsider", audience="member")))
 
     assert (run.status, run.output) == (RunStatus.SUCCEEDED, {"value": 3})
 
@@ -326,7 +328,7 @@ def test_xref_driver_denies_unauthorized_unchanged_replay(execution, workflow_re
     handle = f"{addon.name}.graph"
     workflow = drivers.load_workflow(handle, actor=actor)
     with system_context(reason="create unprivileged workflow resource caller"):
-        other = get_user_model().objects.create_user(username="resource-non-writer")
+        other = get_user_model().objects.create_user(username="resource-non-writer", audience="member")
     if ambient:
         with actor_context(other), pytest.raises(PermissionDenied):
             drivers.load_workflow(handle)

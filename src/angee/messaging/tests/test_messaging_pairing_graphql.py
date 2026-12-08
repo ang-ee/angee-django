@@ -554,7 +554,7 @@ def test_pairing_verbs_deny_non_admin_before_elevated_lookup(
     """Every pairing verb denies a reader before resolving the target elevated."""
 
     del pairing_graphql
-    reader = get_user_model().objects.create_user(
+    reader = get_user_model().objects.create_user(audience="member", 
         username=f"msg-pairing-reader-{operation_name}",
         email="pairing-reader@example.com",
     )

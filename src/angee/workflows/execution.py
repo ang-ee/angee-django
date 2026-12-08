@@ -15,7 +15,7 @@ from django.apps import apps
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import OperationalError, connection, transaction
 from django.utils import timezone
-from rebac import actor_context, generic_target, system_context
+from rebac import SubjectRef, actor_context, generic_target, system_context
 from rebac.actors import is_sudo
 
 from angee.base.exceptions import exception_text
@@ -24,11 +24,7 @@ from angee.base.signals import publish_change
 from angee.provenance.context import changeset
 from angee.workflows.context import StepContext
 from angee.workflows.scheduling import ExecutionLimits, get_scheduler
-from angee.workflows.states import (
-    RecordOperation,
-    RunStatus,
-    StepRunStatus,
-)
+from angee.workflows.states import RecordOperation, StepRunStatus
 from angee.workflows.steps import AttemptRecord, Fail, Retryable, StepMode, Superseded
 from angee.workflows.transactions import (
     RETRYABLE_REASONS,
@@ -311,10 +307,16 @@ class WorkflowExecutor:
 
     def wake_decisions(self, decision_id: Any = None) -> int:
         """Worker delivery and the tick sweep share the run-lock owner."""
-        candidates = self.step_model.objects.answered_decisions()
-        if decision_id is not None:
-            candidates = candidates.filter(decision_id=decision_id)
+        candidates = self.step_model.objects.answered_decisions(decision_id=decision_id)
         return self._each_candidate(candidates, self.step_model.wake)
+
+    def cancel(self, run_id: int, *, actor: SubjectRef | None) -> None:
+        """Deliver an admitted user request or trusted lifecycle cancellation."""
+        scope = system_context(reason="workflows.cancel") if actor is None else nullcontext()
+        with scope:
+            run = self.run_model.system_queryset().filter(pk=run_id).first()
+            if run is not None:
+                self.run_model.objects.cancel(run, actor=actor, timeout=None)
 
     def wake_records(self, *, content_type_id: int | None = None, object_id: Any = None) -> int:
         """Share after-commit delivery and pending-watch tick recovery with every wake kind."""
@@ -328,7 +330,7 @@ class WorkflowExecutor:
         """
         count = 0
         with system_context(reason="workflows.tick"):
-            candidates = candidates.exclude(run__status__in=RunStatus.terminal_values())
+            candidates = candidates.in_active_runs()
             for pk, run_id in list(candidates.order_by("pk").values_list("pk", "run_id")[:TICK_CANDIDATE_LIMIT]):
                 try:
                     with isolate_failure(f"tick candidate {pk}"):

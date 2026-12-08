@@ -90,15 +90,10 @@ def clean_trash_reason(reason: Any) -> str:
 class TrashMixin(PersistenceMixin, models.Model):
     """Soft-remove ("trash") a row while keeping it, with who, when and why.
 
-    Trash is removal, distinct from archival (:class:`ArchiveMixin`): nothing is
-    destroyed, but the row leaves every surface for readers who do not manage
-    it. The owning model's Zed declares that audience — a ``withheld`` arm over a
-    constant relation filtered on ``is_trashed`` (see ``knowledge/page``) — so
-    lists, counts and search lose the row inside the permission engine. Managers
-    act through the row's ``delete`` permission: the shared ``trash_record`` /
-    ``restore_record`` GraphQL verbs check it before calling :meth:`trash` /
-    :meth:`restore`; a domain verb with its own authority (record-chatter
-    moderation) checks that authority instead.
+    Trash is removal, distinct from archival (:class:`ArchiveMixin`). The default
+    manager omits trashed rows. Point permission checks still answer from the
+    record's ladder; explicit trash and restore selections start through the
+    manager's ``including_trashed()`` scope and authorize ``delete``.
 
     Both verbs refuse a no-op state change under a row lock and persist through
     ``save(update_fields=...)``, so REBAC write gates and history tracking still
@@ -122,7 +117,7 @@ class TrashMixin(PersistenceMixin, models.Model):
     """Column values of a row outside the trash, for owners restoring in a wider write."""
 
     is_trashed = models.BooleanField(default=False, db_index=True, editable=False)
-    """Whether the row is in the trash — withheld from everyone who does not manage it."""
+    """Whether the row is in the trash and omitted from default listings."""
 
     trashed_at = models.DateTimeField(null=True, blank=True, editable=False)
     """When the row was moved to the trash."""

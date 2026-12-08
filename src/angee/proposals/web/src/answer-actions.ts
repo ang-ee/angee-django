@@ -22,6 +22,6 @@ export function useAnswerActions(): readonly ActionDescriptor[] {
         answer: context.record.id, revision: recordRevision(context.record), shared,
       }, callOptions), "set_proposal_answer_responder_share");
     },
-    visibleWhen: (record) => holdsPermission(record, shared ? "manage" : "narrow") && record.shared_with_responders !== shared,
+    visibleWhen: (record) => holdsPermission(record, "manage") && record.shared_with_responders !== shared,
   }));
 }

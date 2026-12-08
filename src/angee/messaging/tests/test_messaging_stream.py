@@ -16,7 +16,7 @@ def test_record_stream_projects_latest_edit_and_unpaged_reply_count(db):
         ticket = messaging_models.ThreadedTicket.objects.create(title="Conversation")
     with actor_context(reader):
         first = ticket.message_post("First entry")
-        reply = ticket.message_post("First reply", parent=first)
+        reply = ticket.message_post("First reply", reply_to=first)
         ticket.message_update_content(reply, body="Edited reply")
 
     payload = result_data(

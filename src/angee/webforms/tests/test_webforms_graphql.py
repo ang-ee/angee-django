@@ -1,7 +1,7 @@
 """The console's forms, versions, addresses and responses, per actor.
 
-A platform admin and a holder of the ``webforms_admin`` role manage forms and
-read what they keep; anyone else reads nothing and changes nothing. Every name
+A platform admin and a form's manager sharees manage it and
+read what it keeps; anyone else reads nothing and changes nothing. Every name
 and address is invented.
 """
 
@@ -13,7 +13,6 @@ from typing import Any
 import pytest
 from django.apps import apps
 from rebac import system_context
-from rebac.roles import grant as grant_role
 
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema
@@ -48,18 +47,19 @@ def schema() -> Any:
 
 
 def manager(username: str = "webforms-manager") -> Any:
-    """A user who holds the web forms role and no other."""
+    """A user with a manager share on the forms seeded for this test."""
 
     user = create_user(username)
-    with system_context(reason="webforms tests setup"):
-        grant_role(actor=user, role="webforms/role:webforms_admin")
+    with system_context(reason="fixtures.load"):
+        for form in Form.objects.all():
+            form.grant_record_access("manager", user)
     return user
 
 
 def kept_form() -> tuple[Any, Any, Any]:
     """A published form with one response."""
 
-    with system_context(reason="webforms tests setup"):
+    with system_context(reason="fixtures.load"):
         form = Form.objects.create(name="Feedback")
         version = FormVersion.objects.create(
             form=form, definition=DEFINITION, languages=["en"], default_language="en",
@@ -77,9 +77,8 @@ def stored(row: Any) -> Any:
         return type(row)._base_manager.get(pk=row.pk)
 
 
-@pytest.mark.parametrize("who", ["admin", "manager"])
-def test_whoever_manages_forms_makes_one_and_publishes_its_version(who: str) -> None:
-    actor = create_platform_admin("webforms-admin") if who == "admin" else manager()
+def test_the_platform_admin_makes_a_form_and_publishes_its_version() -> None:
+    actor = create_platform_admin("webforms-admin")
 
     made = result_data(execute_schema(schema(), """
       mutation { insert_webforms_one(object: {name: "Feedback"}) { id status target_class } }
@@ -103,9 +102,9 @@ def test_whoever_manages_forms_makes_one_and_publishes_its_version(who: str) -> 
 
 
 def test_a_definition_outside_the_subset_is_refused_under_its_field() -> None:
-    actor = manager()
-    with system_context(reason="webforms tests setup"):
+    with system_context(reason="fixtures.load"):
         form = Form.objects.create(name="Feedback")
+    actor = manager()
 
     refused = execute_schema(schema(), """
       mutation($form: ID!) {
@@ -163,7 +162,7 @@ def test_a_manager_closes_a_form_and_erases_and_dismisses_a_response() -> None:
 def test_a_manager_sees_what_is_undelivered_and_when_it_expires_and_a_failed_delivery_as_a_failure() -> None:
     form, _version, response = kept_form()
     actor = manager()
-    with system_context(reason="webforms tests setup"):
+    with system_context(reason="fixtures.load"):
         Form._base_manager.filter(pk=form.pk).update(target_class="failing", retention_days=30)
 
     failed = result_data(execute_schema(schema(), DELIVER, {"id": response.sqid}, user=actor))

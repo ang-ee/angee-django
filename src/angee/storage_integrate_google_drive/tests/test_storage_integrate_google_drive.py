@@ -293,7 +293,7 @@ def _rows(drive: Any) -> dict[str, Any]:
     """Return a mount drive's File rows, trashed included, by storage path."""
 
     with system_context(reason="test Google Drive mount rows"):
-        rows = File.objects.filter(drive=drive).select_related("folder", "folder__parent")
+        rows = File.objects.including_trashed().filter(drive=drive).select_related("folder", "folder__parent")
         return {row.storage_path: row for row in rows}
 
 

@@ -35,7 +35,9 @@ def pairing_user(pairing_graphql: list[dict[str, Any]]) -> Any:
     del pairing_graphql
     with system_context(reason="test.messaging.pairing.user"):
         Vendor.objects.create(slug=FakePairingBackend.key, display_name=FakePairingBackend.label)
-        return get_user_model().objects.create_user(username="pairing-owner", email="pairing@example.com")
+        return get_user_model().objects.create_user(
+            audience="member", username="pairing-owner", email="pairing@example.com"
+        )
 
 
 @pytest.fixture

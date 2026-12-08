@@ -36,7 +36,7 @@ from angee.base.origins import PublicOriginUnavailable, configured_public_origin
 from angee.messaging_templates.engine import NO_BRAND_KIT, VALUE_NOT_PRINTED
 
 ISSUE_SIGN_IN_LINK = "issue_sign_in_link"
-"""The account action that emails a sign-in link, named by its Zed permission on ``auth/user``."""
+"""The sign-in link action name; authorization uses the account's ``manage`` permission."""
 
 SIGN_IN_LINK_PATH = "/sign-in-link"
 """The public web route a sign-in link opens; this addon's web fragment declares the same path."""

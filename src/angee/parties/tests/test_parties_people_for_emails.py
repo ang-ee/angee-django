@@ -25,7 +25,7 @@ pytestmark = pytest.mark.django_db
 def owner(db: None) -> Any:
     del db
     with system_context(reason="tests.people_for_emails.owner"):
-        user = get_user_model().objects.create_user(username="email-owner")
+        user = get_user_model().objects.create_user(audience="member", username="email-owner")
     with system_context(reason="tests.people_for_emails"):
         yield user
 
@@ -65,7 +65,7 @@ def test_the_person_holding_an_address_answers_any_spelling_of_it(owner: Any) ->
 
 
 def test_an_account_answers_its_own_person(owner: Any) -> None:
-    grace = get_user_model().objects.create_user(username="grace-account", email="grace@example.com")
+    grace = get_user_model().objects.create_user(audience="member", username="grace-account", email="grace@example.com")
     person = Party.objects.for_user(grace)
 
     assert _answer("Grace@Example.com") == [("Grace@Example.com", person.pk, EmailBasis.ACCOUNT, None)]
@@ -80,7 +80,7 @@ def test_an_account_answers_its_own_person(owner: Any) -> None:
 def test_an_account_without_a_person_answers_nobody_and_the_lookup_creates_none(owner: Any) -> None:
     """The verb reads and never writes: a caller that needs the account's person asks for it itself."""
 
-    get_user_model().objects.create_user(username="grace-account", email="grace@example.com")
+    get_user_model().objects.create_user(audience="member", username="grace-account", email="grace@example.com")
     people = Person._base_manager.count()
 
     assert _answer("grace@example.com") == []

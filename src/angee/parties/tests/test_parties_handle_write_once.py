@@ -3,7 +3,7 @@
 A held message reads its addresses from its handles when it is sent, so a field
 write of one of them would send another person's message somewhere else. A merge
 sends every later message to the merged address to the kept one, so a person
-merges another spelling or alias only, unless they are a contact administrator.
+merges another spelling or alias, or manages both contacts.
 """
 
 from __future__ import annotations
@@ -17,7 +17,6 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from rebac import actor_context, system_context
-from rebac.roles import grant as grant_role
 
 from angee.base.models.identity import public_id_of
 from angee.base.models.merge import MergeableMixin
@@ -85,7 +84,7 @@ def test_a_contacts_creator_cannot_readdress_it_and_another_persons_held_message
 
     first, second = make_user("write-once-first"), make_user("write-once-second")
     for replier in (first, second):
-        grant(desk, "replier", replier)
+        grant(desk.integration_ptr, "commenter", replier)
     Message.objects.compose(channel=desk, to=["client@example.test"], text="Hi.", actor=first)
     held = Message.objects.compose(channel=desk, to=["client@example.test"], text="For approval.", actor=second)
     with system_context(reason="tests.parties.write_once.contact"):
@@ -115,7 +114,7 @@ FIELDS = ("display_name", *CHANGES)
 DECISIONS = {
     # seat: whether its write lands, for each of FIELDS
     "creator": (True, False, False, False),
-    "contact manager": (True, False, False, False),
+    "party editor": (True, False, False, False),
     "administrator": (True, False, False, False),
     "outsider": (False, False, False, False),
 }
@@ -123,7 +122,7 @@ DECISIONS = {
 
 @pytest.fixture
 def seats(db: None) -> tuple[Any, dict[str, Any]]:
-    """A handle its party holds; its creator, a contact manager (through the party), an administrator, an outsider."""
+    """A handle its party holds; its creator, a party editor (through the party), an administrator, an outsider."""
 
     del db
     creator = create_user("write-once-creator")
@@ -132,11 +131,11 @@ def seats(db: None) -> tuple[Any, dict[str, Any]]:
         party = Party._base_manager.create(display_name="Client Example", created_by=creator)
         handle = Handle.objects.upsert(platform="email", value="client@example.test", created_by_id=creator.pk)
         Party.objects.assert_handle(party, handle, asserted_by=creator)
-        grant_role(actor=manager, role="parties/role:contact_manager")
+        party.grant_record_access("editor", manager)
     assert Handle._base_manager.get(pk=handle.pk).party_id == party.pk
     actors = {
         "creator": creator,
-        "contact manager": manager,
+        "party editor": manager,
         "administrator": create_platform_admin("write-once-administrator"),
         "outsider": create_user("write-once-outsider"),
     }
@@ -388,12 +387,12 @@ def test_a_seed_that_would_keep_a_second_live_handle_of_an_address_stops_its_loa
         assert keyed.pk != seeded.pk
 
 
-MERGE_REFUSAL = "Only a contact administrator merges two different addresses; merge their contacts instead."
+MERGE_REFUSAL = "Managing both contacts is required to merge different addresses; merge their contacts instead."
 MERGES = {
     # seat: whether its merge of a handle into the kept one lands, for (an alias, another address)
-    "creator": (True, False),
-    "contact manager": (False, False),
-    "contact administrator": (True, True),
+    "creator": (True, True),
+    "party editor": (False, False),
+    "party manager": (True, True),
     "platform administrator": (True, True),
     "outsider": (False, False),
     "system fold": (True, True),
@@ -411,8 +410,8 @@ def merging(db: None) -> tuple[dict[str, Any], dict[str, Any]]:
 
     del db
     creator = create_user("merge-creator")
+    editor = create_user("merge-contact-editor")
     manager = create_user("merge-contact-manager")
-    contact_admin = create_user("merge-contact-administrator")
     with system_context(reason="tests.parties.write_once.merging"):
         party = Party._base_manager.create(display_name="Client Example", created_by=creator)
         handles = {
@@ -425,12 +424,12 @@ def merging(db: None) -> tuple[dict[str, Any], dict[str, Any]]:
         }
         for handle in handles.values():
             Party.objects.assert_handle(party, handle, asserted_by=creator)
-        grant_role(actor=manager, role="parties/role:contact_manager")
-        grant_role(actor=contact_admin, role="parties/role:contact_admin")
+        party.grant_record_access("editor", editor)
+        party.grant_record_access("manager", manager)
     actors = {
         "creator": creator,
-        "contact manager": manager,
-        "contact administrator": contact_admin,
+        "party editor": editor,
+        "party manager": manager,
         "platform administrator": create_platform_admin("merge-platform-administrator"),
         "outsider": create_user("merge-outsider"),
     }
@@ -443,7 +442,7 @@ def merging(db: None) -> tuple[dict[str, Any], dict[str, Any]]:
 def test_who_may_merge_which_handles(
     merging: tuple[dict[str, Any], dict[str, Any]], seat: str, pair: str, keys: str,
 ) -> None:
-    """A person merges another spelling or alias into a handle; only a contact administrator merges another address.
+    """A person merges another spelling or alias; managing both roots admits merging different addresses.
 
     The rule computes each person-matching key from the value, so rows whose stored keys the repair has not reached
     yet (stale, each its own) decide as they will once it has.
@@ -541,7 +540,7 @@ def _two_contacts_one_replier_typed(
 
     first, second = make_user("merge-redirect-first"), make_user("merge-redirect-second")
     for replier in (first, second):
-        grant(channel, "replier", replier)
+        grant(channel.integration_ptr, "commenter", replier)
     Message.objects.compose(channel=channel, to=[client_address], text="Hi.", actor=first)
     Message.objects.compose(channel=channel, to=["mine@example.net"], text="Mine.", actor=first)
     with system_context(reason="tests.parties.write_once.redirect"):
@@ -569,16 +568,15 @@ def test_a_creator_cannot_merge_a_contact_into_their_own_address_and_the_next_pe
     [("client.example@gmail.com", "clientexample@gmail.com"), ("client@example.test", "mine@example.net")],
     ids=["an alias", "another address"],
 )
-def test_a_contact_administrator_merges_through_the_mutation_and_only_later_mail_follows_the_kept_handle(
+def test_a_platform_administrator_merges_through_the_mutation_and_only_later_mail_follows_the_kept_handle(
     desk: Any, client_address: str, kept_address: str,  # noqa: F811 -- the compose desk fixture
 ) -> None:
-    """A contact administrator merges the client into a handle they did not create; mail already written stays."""
+    """A platform administrator merges the client into a handle they did not create; mail already written stays."""
 
     _first, second, client, mine = _two_contacts_one_replier_typed(desk, client_address)
-    contact_admin = create_user("merge-redirect-contact-administrator")
+    contact_admin = create_platform_admin("merge-redirect-platform-administrator")
     with system_context(reason="tests.parties.write_once.redirect"):
         kept = mine if kept_address == mine.value else Handle.objects.upsert(platform="email", value=kept_address)
-        grant_role(actor=contact_admin, role="parties/role:contact_admin")
         party = Party._base_manager.create(display_name="Client Example", created_by=contact_admin)
         for handle in (client, kept):
             Party.objects.assert_handle(party, handle, asserted_by=contact_admin)

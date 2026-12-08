@@ -11,7 +11,7 @@ import { FILE_BESIDE_TAB, fileBesideTab } from "./FileBeside";
 import { recordFilesGroup } from "./RecordFilesPane";
 import { FILE_PREVIEW_PAGE_PARAM, FileRecordPreview, filePreviewPageFromSearch } from "./views/FilePreview";
 import { storagePreviews } from "./previews";
-import { ChangeFileVisibilityAction, DownloadFileAction, fileForm } from "./views/file-form";
+import { DownloadFileAction, fileForm } from "./views/file-form";
 import { folderForm } from "./views/folder-form";
 
 const STORAGE_ID = "storage";
@@ -46,12 +46,6 @@ const storage = defineBaseAddon({
       "storage.download": {
         requiredFields: ["url", "filename", "is_trashed"],
         content: <DownloadFileAction />,
-      },
-    },
-    "storage.File#actions-menu": {
-      "storage.change-visibility": {
-        requiredFields: ["permissions", "visibility"],
-        content: <ChangeFileVisibilityAction />,
       },
     },
     "storage.File#sections": {

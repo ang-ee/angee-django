@@ -197,7 +197,6 @@ def test_service_user_sync_adopts_and_relabels_its_stable_username(db: None) -> 
     assert not adopted.has_usable_password()
 
 
-
 def test_template_instantiation_is_idempotent_and_keeps_each_principal_independent(db: None) -> None:
     first = User.objects.create_user(username="template-first-owner")
     second = User.objects.create_user(username="template-second-owner")
@@ -205,7 +204,7 @@ def test_template_instantiation_is_idempotent_and_keeps_each_principal_independe
     credential = apps.get_model("integrate", "Credential")
     bridge = make_vcs_bridge("template-private-selection", config={"stub_repos": REPOS})
     bridge.discover_repositories()
-    with system_context(reason="tests.agents.template_setup"):
+    with system_context(reason="fixtures.load"):
         template = Agent.objects.create(
             name="Template", instructions="Curated instructions", is_template=True, runtime_class="pydantic",
             inference_credential=credential.objects.create_local_credential(
@@ -226,8 +225,8 @@ def test_template_instantiation_is_idempotent_and_keeps_each_principal_independe
         template.mcp_servers.add(server)
         template.mcp_tools.add(tool)
         for user in (first, second):
-            template.system_grant_record_access("instantiator", user)
-        template.system_grant_record_access("caller", outsider)
+            template.system_grant_record_access("commenter", user)
+        template.system_grant_record_access("viewer", outsider)
 
     for selected in (skill, server, tool):
         assert not selected.with_actor(first).has_access("read")
@@ -255,7 +254,7 @@ def test_template_instantiation_is_idempotent_and_keeps_each_principal_independe
     for instance in instances:
         assert tool.with_actor(instance.principal_subject()).has_access("use")
     with actor_context(outsider):
-        assert not Agent.objects.with_action("call").filter(pk=one.pk).exists()
+        assert not Agent.objects.with_action("comment").filter(pk=one.pk).exists()
     with actor_context(first), pytest.raises(PermissionDenied):
         one.runtime_class = "none"
         one.save(update_fields=["runtime_class"])

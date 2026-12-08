@@ -44,7 +44,7 @@ def test_comment_post_then_trash_then_restore(comment_record) -> None:
         Message.objects.filter(pk=message.pk).trash()
     assert timeline_entries(record, author) == []
     with system_context(reason="test.timeline.bulk_restore"):
-        Message.objects.filter(pk=message.pk).restore()
+        Message.objects.including_trashed().filter(pk=message.pk).restore()
     assert timeline_entries(record, author, kind="messaging.comment")[0].target_id == public_id_of(message)
 
 
@@ -59,7 +59,7 @@ def test_binding_two_records_and_unbinding_one_preserves_the_other(sourced) -> N
     assert kept.target_model == "messaging.ThreadAttachment" and kept.target_id == public_id_of(second)
 
     bystander = create_user("timeline-conversation-bystander")
-    grant(other, "reader", bystander)
+    grant(other, "viewer", bystander)
     hidden = read_timeline(other, bystander)
     assert hidden["timeline"]["entries"] == []
     assert hidden["timeline"]["kinds"][-1]["count"] == 0

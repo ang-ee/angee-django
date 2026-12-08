@@ -155,30 +155,42 @@ def test_create_in_reports_duplicate_title_as_validation(db: None, kind: str) ->
     vault = vault_for(alice)
     with actor_context(alice):
         Page.objects.create_in(vault, title="Existing", kind=kind)
-        with pytest.raises(ValidationError):
+        with pytest.raises(ValidationError, match="A page with this title already exists in this vault"):
             Page.objects.create_in(vault, title="Existing", kind=kind)
 
 
-def test_vault_viewer_share_is_managed_by_share_holders(db: None) -> None:
-    """The vault's only grantable relation is ``viewer``, managed under ``share``."""
-
-    alice = create_user("alice")
-    editor = create_user("editor")
-    bob = create_user("bob")
+def test_create_in_translates_the_database_title_constraint_after_its_savepoint(
+    db: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    alice = create_user("database-duplicate-title")
     vault = vault_for(alice)
-    _grant(vault, "editor", editor)
-
-    with actor_context(editor), pytest.raises(PermissionDenied):
-        vault.with_actor(editor).grant_record_access("viewer", bob)
-    assert list(Vault.objects.as_user(bob)) == []
-
     with actor_context(alice):
-        vault.with_actor(alice).grant_record_access("viewer", bob)
-        assert [row.name for row in Vault.objects.as_user(bob)] == ["Research"]
-        vault.revoke_record_access("viewer", bob)
-        assert list(Vault.objects.as_user(bob)) == []
-        with pytest.raises(ValueError):
-            vault.grant_record_access("editor", bob)
+        Page.objects.create_in(vault, title="Existing")
+    monkeypatch.setattr(MarkdownPage, "full_clean", lambda _self: None)
+
+    with actor_context(alice), pytest.raises(
+        ValidationError,
+        match="A page with this title already exists in this vault",
+    ):
+        Page.objects.create_in(vault, title="Existing")
+
+
+def test_vault_sharing_requires_manage(db: None) -> None:
+    owner, editor, recipient = (create_user(name) for name in ("owner", "editor", "recipient"))
+    vault = vault_for(owner)
+    _grant(vault, "editor", editor)
+    assert Vault.get_rebac_grantable() == dict.fromkeys(("viewer", "commenter", "editor", "manager"), "share")
+    for relation, permission in (
+        ("viewer", "read"), ("commenter", "comment"), ("editor", "write"), ("manager", "manage"),
+    ):
+        with actor_context(editor), pytest.raises(PermissionDenied):
+            vault.with_actor(editor).grant_record_access(relation, recipient)
+        with actor_context(owner):
+            vault.with_actor(owner).grant_record_access(relation, recipient)
+            assert vault.with_actor(recipient).has_access(permission)
+            vault.with_actor(owner).revoke_record_access(relation, recipient)
+            assert not vault.with_actor(recipient).has_access("read")
 
 
 def test_folder_delete_cascades_past_foreign_children(db: None) -> None:
@@ -265,6 +277,22 @@ def test_write_body_rejects_bodyless_kinds(db: None) -> None:
             MarkdownPage.objects.write_body(folder, "nope")
 
 
+def test_page_requires_its_structural_markdown_child(db: None) -> None:
+    """A canonical Page resolves Markdown once and refuses every other content shape."""
+
+    alice = create_user("markdown-child-owner")
+    vault = vault_for(alice)
+    with actor_context(alice):
+        note = Page.objects.create_in(vault, title="Note", body="Body")
+        folder = Page.objects.create_in(vault, title="Folder", kind=Page.PageKind.FOLDER)
+        note = Page.objects.get(pk=note.pk)
+        folder = Page.objects.get(pk=folder.pk)
+
+        assert note.require_markdown().body == "Body"
+        with pytest.raises(UnsupportedPageKindError, match="This page is not a Markdown page"):
+            folder.require_markdown()
+
+
 def test_excerpt_truncates_long_bodies(db: None) -> None:
     """The excerpt keeps short bodies intact and ellipsizes long ones."""
 
@@ -347,7 +375,7 @@ def test_target_lifecycle_refreshes_exact_title_links_including_bulk_trash(db: N
         assert resolved() == {"Target": None, "target": None, "Renamed": target.pk}
         Page.objects.filter(pk=target.pk).trash()
         assert set(resolved().values()) == {None}
-        Page.objects.filter(pk=target.pk).restore()
+        Page.objects.including_trashed().filter(pk=target.pk).restore()
         assert resolved()["Renamed"] == target.pk
 
 

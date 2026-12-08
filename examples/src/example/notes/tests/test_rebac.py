@@ -126,7 +126,7 @@ class NotesAuthorizationTests(TransactionTestCase):
         )
         role = ObjectRef("angee/role", "admin")
         for user, member in ((self.admin, True), (self.alice, False)):
-            granted = backend().check_access(subject=to_subject_ref(user), action="effective_member", resource=role)
+            granted = backend().check_access(subject=to_subject_ref(user), action="member", resource=role)
             self.assertEqual(bool(granted), member, user.username)
         relationship_model = active_relationship_model()
         # The admin relation is synthetic (const-backed): the note table holds

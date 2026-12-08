@@ -271,7 +271,7 @@ def _rolled_back() -> Iterator[None]:
 
 
 def _system() -> Any:
-    return system_context(reason="tests.messaging_templates.console_fixture")
+    return system_context(reason="fixtures.load")
 
 
 def _save(model: Any, **values: Any) -> Any:

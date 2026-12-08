@@ -153,12 +153,12 @@ def test_history_keeps_foreign_keys_to_named_fields_as_stored_values() -> None:
     owner = create_user("history-named-reference")
     vault = vault_for(owner)
     with actor_context(owner), changeset(fresh=True, change_reason="Schedule"):
-        task = apps.get_model("projects", "Task").objects.schedule(vault.with_actor(owner), title="Follow up")
+        activity = apps.get_model("projects", "Activity").objects.schedule(vault.with_actor(owner), title="Follow up")
     with actor_context(owner), changeset(fresh=True, change_reason="Change activity"):
-        task.activity_type_id = "call"
-        task.save(update_fields=["activity_type"])
+        activity.activity_type_id = "call"
+        activity.save(update_fields=["activity_type"])
 
-    updated, created = _history(_schema(), owner, "projects.Task", task)["entries"]
+    updated, created = _history(_schema(), owner, "projects.Activity", activity)["entries"]
     assert _changes(updated)["activity_type"] == ("todo", "call")
     assert _changes(created)["activity_type"] == (None, "todo")
     assert _changes(created)["assignee"] == (None, public_id_of(owner))

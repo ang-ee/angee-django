@@ -26,13 +26,13 @@ pytestmark = [
 
 def test_attach_commits_before_blocked_finish_and_rejects_all_stale_side_effects(bridge):
     old_credential, generation = bridge.credential_id, bridge.discovery_generation
-    with system_context(reason="test replacement grant"):
+    with system_context(reason="fixtures.load"):
         replacement = Credential.objects.create_local_credential(
             bridge.owner, kind="static_token", name="new connection", material={"api_key": "fake"},
         )
 
     def finish():
-        with system_context(reason="test independent discovery finish"):
+        with system_context(reason="fixtures.load"):
             row = ConnectionBridge.objects.get(pk=bridge.pk)
             return row.finish_discovery(
                 credential_pk=old_credential, generation=generation,
@@ -40,7 +40,7 @@ def test_attach_commits_before_blocked_finish_and_rejects_all_stale_side_effects
             )
 
     with ThreadPoolExecutor(max_workers=1) as pool:
-        with system_context(reason="test attachment wins"), transaction.atomic():
+        with system_context(reason="fixtures.load"), transaction.atomic():
             ConnectionBridge.objects.lock_if_supported().get(pk=bridge.pk)
             bridge.attach_credential(replacement)
             contender, pid = submit(pool, finish)
@@ -56,12 +56,12 @@ def test_finish_commits_before_blocked_attach_and_new_attachment_clears_completi
     credential_pk, generation = bridge.credential_id, bridge.discovery_generation
 
     def attach():
-        with system_context(reason="test independent connection attach"):
+        with system_context(reason="fixtures.load"):
             row = ConnectionBridge.objects.get(pk=bridge.pk)
             row.attach_credential(row.credential)
 
     with ThreadPoolExecutor(max_workers=1) as pool:
-        with system_context(reason="test discovery wins"), transaction.atomic():
+        with system_context(reason="fixtures.load"), transaction.atomic():
             ConnectionBridge.objects.lock_if_supported().get(pk=bridge.pk)
             assert bridge.finish_discovery(
                 credential_pk=credential_pk, generation=generation,
@@ -78,7 +78,7 @@ def test_finish_commits_before_blocked_attach_and_new_attachment_clears_completi
 
 @pytest.mark.parametrize("verb", ["resume", "retry_discovery", "transfer_ownership"])
 def test_parent_verb_waits_for_the_concrete_row_without_holding_the_parent(bridge, verb):
-    with system_context(reason="test parent verb lock order"):
+    with system_context(reason="fixtures.load"):
         if verb == "resume":
             bridge.pause()
         elif verb == "retry_discovery":
@@ -99,7 +99,7 @@ def test_parent_verb_waits_for_the_concrete_row_without_holding_the_parent(bridg
                 getattr(row, verb)()
 
     with ThreadPoolExecutor(max_workers=1) as pool:
-        with system_context(reason="test child-only worker lock"), transaction.atomic():
+        with system_context(reason="fixtures.load"), transaction.atomic():
             # Hold only the concrete table to expose a parent-before-child inversion.
             ConnectionBridge.objects.select_for_update(of=("self",)).get(pk=bridge.pk)
             contender, pid = submit(pool, operate)
@@ -112,7 +112,7 @@ def test_parent_verb_waits_for_the_concrete_row_without_holding_the_parent(bridg
 
 
 def test_reconsent_waits_for_resume_without_locking_its_source_credential(bridge):
-    with system_context(reason="test derived connection before resume"):
+    with system_context(reason="fixtures.load"):
         source = bridge.credential
         bridge.config = {"derived": True}
         bridge.save(update_fields=["config"])
@@ -127,7 +127,7 @@ def test_reconsent_waits_for_resume_without_locking_its_source_credential(bridge
         ).pk
 
     with ThreadPoolExecutor(max_workers=1) as pool:
-        with system_context(reason="test resume wins integration lock"), transaction.atomic():
+        with system_context(reason="fixtures.load"), transaction.atomic():
             bridge.lock_capability()
             contender, pid = submit(pool, reconsent)
             wait_for_lock(pid, contender)
@@ -137,7 +137,7 @@ def test_reconsent_waits_for_resume_without_locking_its_source_credential(bridge
             with actor_context(operator):
                 Integration.objects.get(pk=bridge.pk).resume()
         assert contender.result(timeout=10) == source.pk
-    with system_context(reason="test resumed connection after reconsent"):
+    with system_context(reason="fixtures.load"):
         bridge.refresh_from_db()
         assert bridge.lifecycle == "connected" and bridge.discovery_pending
         assert bridge.credential_id == source.pk
@@ -146,7 +146,7 @@ def test_reconsent_waits_for_resume_without_locking_its_source_credential(bridge
 
 
 def test_a_replaced_secret_waits_for_the_integration_without_locking_its_credential(bridge):
-    with system_context(reason="test derived connection before re-entry"):
+    with system_context(reason="fixtures.load"):
         source = bridge.credential
         bridge.config = {"derived": True}
         bridge.save(update_fields=["config"])
@@ -155,11 +155,11 @@ def test_a_replaced_secret_waits_for_the_integration_without_locking_its_credent
         generation = bridge.discovery_generation
 
     def re_enter():
-        with system_context(reason="test independent re-entry"):
+        with system_context(reason="fixtures.load"):
             Credential.objects.get(pk=source.pk).replace_material({"api_key": "re-entered"})
 
     with ThreadPoolExecutor(max_workers=1) as pool:
-        with system_context(reason="test attachment holds the integration lock"), transaction.atomic():
+        with system_context(reason="fixtures.load"), transaction.atomic():
             bridge.lock_capability()
             contender, pid = submit(pool, re_enter)
             wait_for_lock(pid, contender)
@@ -169,7 +169,7 @@ def test_a_replaced_secret_waits_for_the_integration_without_locking_its_credent
                 cursor.execute("SET LOCAL lock_timeout = '3s'")
             bridge.await_discovery()
         contender.result(timeout=10)
-    with system_context(reason="test re-entry after the attachment"):
+    with system_context(reason="fixtures.load"):
         bridge.refresh_from_db()
         source.refresh_from_db()
     assert source.reveal() == {"api_key": "re-entered"}
@@ -178,18 +178,18 @@ def test_a_replaced_secret_waits_for_the_integration_without_locking_its_credent
 
 
 def test_a_credential_delete_waits_for_the_integration_deriving_from_it_without_locking_the_credential(bridge):
-    with system_context(reason="test derived connection before the delete"):
+    with system_context(reason="fixtures.load"):
         source = bridge.credential
         bridge.config = {"derived": True}
         bridge.save(update_fields=["config"])
         assert bridge.run_discovery(credential_pk=source.pk, generation=bridge.discovery_generation)["ok"]
 
     def lock_for_delete():
-        with system_context(reason="test independent credential delete"), transaction.atomic():
+        with system_context(reason="fixtures.load"), transaction.atomic():
             return Credential.objects.get(pk=source.pk).lock_for_delete().pk
 
     with ThreadPoolExecutor(max_workers=1) as pool:
-        with system_context(reason="test attachment holds the integration lock"), transaction.atomic():
+        with system_context(reason="fixtures.load"), transaction.atomic():
             bridge.lock_capability()
             contender, pid = submit(pool, lock_for_delete)
             wait_for_lock(pid, contender)
@@ -202,11 +202,11 @@ def test_a_credential_delete_waits_for_the_integration_deriving_from_it_without_
 
 def test_an_integration_delete_waits_for_the_concrete_row_without_holding_the_parent(bridge):
     def lock_for_delete():
-        with system_context(reason="test independent integration delete"), transaction.atomic():
+        with system_context(reason="fixtures.load"), transaction.atomic():
             return Integration.objects.get(pk=bridge.pk).lock_for_delete().pk
 
     with ThreadPoolExecutor(max_workers=1) as pool:
-        with system_context(reason="test child-only worker lock"), transaction.atomic():
+        with system_context(reason="fixtures.load"), transaction.atomic():
             # Hold only the concrete table, as bridge work takes it first (``lock_capability``).
             ConnectionBridge.objects.select_for_update(of=("self",)).get(pk=bridge.pk)
             contender, pid = submit(pool, lock_for_delete)

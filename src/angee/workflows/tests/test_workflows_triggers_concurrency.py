@@ -88,7 +88,7 @@ def test_two_saves_racing_admission_retain_one_ledger_and_run(trigger_setup, mon
 def test_reentrant_capture_does_not_lock_other_triggers(trigger_setup, monkeypatch, caplog):
     """Two triggers and two source writers preserve all captures without a lock cycle."""
     actor, workflow, record, lower = trigger_setup
-    other = vault_for(create_user("concurrent-source-owner"), name="Ready")
+    other = vault_for(create_user("concurrent-source-owner", audience="member"), name="Ready")
     with actor_context(actor):
         higher = Trigger.objects.create(
             workflow=workflow, source="record_changed", model_label="knowledge.vault",

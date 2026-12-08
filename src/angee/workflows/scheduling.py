@@ -5,9 +5,12 @@ from datetime import timedelta
 from typing import Protocol
 
 from django.conf import settings
+from django.core.exceptions import ImproperlyConfigured
 from django.utils.module_loading import import_string
 
-DEFAULT_WORKFLOW_SCHEDULER = "angee.workflows.delivery.CeleryScheduler"
+
+class MissingWorkflowScheduler(ImproperlyConfigured):
+    """A deployment has no selected workflow scheduler."""
 
 
 @dataclass(frozen=True)
@@ -47,9 +50,14 @@ class WorkflowScheduler(Protocol):
 
     def wake_records(self, content_type_id: int, object_id: int) -> None: ...
 
-    def cancel(self, run_id: int, actor: str) -> None: ...
+    def cancel(self, run_id: int, actor: str | None) -> None:
+        """Deliver admitted cancellation; a null actor denotes trusted lifecycle cleanup."""
+        ...
 
 
 def get_scheduler() -> WorkflowScheduler:
     """Instantiate the one scheduler selected by this deployment."""
-    return import_string(settings.ANGEE_WORKFLOW_SCHEDULER)()
+    path = getattr(settings, "ANGEE_WORKFLOW_SCHEDULER", None)
+    if not path:
+        raise MissingWorkflowScheduler("Set ANGEE_WORKFLOW_SCHEDULER to execute workflows.")
+    return import_string(path)()

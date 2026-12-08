@@ -43,8 +43,9 @@ from angee.timeline.reading import Timeline
 from angee.workflows.runner import runner
 from angee.workflows.states import RunOrigin, RunStatus, StepRunStatus
 from angee.workflows.steps import Retryable, RetryPolicy
-from angee.workflows.testing.drivers import decide, deliver_decision_wakes, run_until
+from angee.workflows.testing.drivers import decide, run_until
 from angee.workflows.timeline import TimelineSelection
+from angee.workflows_celery.testing import deliver_decision_wakes
 from angee.workflows_checklists import autoconfig
 from angee.workflows_checklists import refresh as refresh_module
 from angee.workflows_checklists import steps as checklist_steps
@@ -140,7 +141,7 @@ def _history(survey: Any) -> list[dict[str, str]]:
 
 
 def _results(survey: Any, key: str) -> list[tuple[str, str]]:
-    rows = ChecklistResult._base_manager.filter(object_id=survey.pk, key=key).order_by("created_at", "pk")
+    rows = ChecklistResult._base_manager.filter(parent_object_id=survey.pk, key=key).order_by("created_at", "pk")
     return [(row.status, row.detail) for row in rows]
 
 
@@ -187,7 +188,7 @@ def test_a_refresh_starts_one_run_for_the_record_as_the_workflow_principal(world
     assert _results(survey, "title") == [("passed", "Title present.")]
     assert _results(survey, "owner") == [("unresolved", "Owner unknown.")]
     assert _open_question(survey).kind == "Confirm owner"
-    assert {row.revision for row in ChecklistResult._base_manager.filter(object_id=survey.pk)} == {token}
+    assert {row.revision for row in ChecklistResult._base_manager.filter(parent_object_id=survey.pk)} == {token}
 
     _refresh(world, survey)
     assert len(_runs(survey)) == 1
@@ -596,7 +597,9 @@ def test_a_record_back_at_earlier_content_runs_its_items_again(world: Any) -> No
     tokens = [run.input["items"][0]["revision"] for run in _runs(survey)]
     assert tokens[0] == tokens[2] == first != tokens[1]
     assert len({run.request_key for run in _runs(survey)}) == 3
-    latest = ChecklistResult._base_manager.filter(object_id=survey.pk, key="title").order_by("-created_at", "-pk")[0]
+    latest = ChecklistResult._base_manager.filter(parent_object_id=survey.pk, key="title").order_by(
+        "-created_at", "-pk"
+    )[0]
     assert latest.revision == first
 
 
@@ -1006,6 +1009,46 @@ def test_a_record_says_whether_its_checks_are_running_or_due(world: Any, monkeyp
     assert len([query for query in queries if query["sql"].lstrip().upper().startswith("SELECT")]) == 2
 
 
+def test_in_flight_page_bounds_result_reads_to_the_subject_type(world: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    survey = world.survey(owner_name="Harbour Board")
+    # A pinned reader survives the bridge's existing system scope. Its result
+    # admission must retain that reader and the known subject type.
+    monkeypatch.setattr(Survey, "checklist_sweep_records", classmethod(
+        lambda cls: cls.objects.with_actor(world.admin),
+    ))
+    with actor_context(world.admin), CaptureQueriesContext(connection) as queries:
+        assert Survey.checklist_in_flight_page([survey]) == {survey.pk: "pending"}
+    statements = [query["sql"] for query in queries if 'AS "_completion"' in query["sql"]]
+    assert len(statements) == 1
+    assert "test_workflows_checklists_filing" not in statements[0]
+
+
+def test_in_flight_page_admits_parents_but_keeps_system_completion(world: Any) -> None:
+    from rebac.models import SchemaOverride, SchemaPermission
+
+    from angee.iam.testing import create_user
+
+    survey = world.survey(owner_name="Harbour Board")
+    outsider = create_user("no-survey-parent")
+    assert Survey.checklist_in_flight_page([survey], actor=outsider) == {}
+    assert Survey.checklist_in_flight_page([survey], actor=world.admin) == {survey.pk: "pending"}
+    with system_context(reason="tests.workflows_checklists.complete"):
+        for item in survey.checklist().items:
+            survey.checklist_record(item.key, "passed")
+    revisions = {survey.pk: _token(survey)}
+    assert Survey.checklist_in_flight_page([survey], actor=world.admin, revisions=revisions) == {}
+    target = SchemaPermission.objects.get(definition__resource_type="checklists/result", name="read")
+    override = SchemaOverride.objects.create(
+        kind=SchemaOverride.KIND_TIGHTEN, target=target, expression="nil", reason="tests.workflows_checklists",
+    )
+    try:
+        assert not ChecklistResult.objects.for_parents(Survey, [survey.pk], actor=world.admin).exists()
+        # A reader-hidden result must not turn completed system work into pending work.
+        assert Survey.checklist_in_flight_page([survey], actor=world.admin, revisions=revisions) == {}
+    finally:
+        override.delete()
+
+
 def test_a_record_its_model_no_longer_offers_keeps_the_checks_it_was_decided_on(
     world: Any, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -1152,7 +1195,7 @@ def test_a_refresh_starts_nothing_for_a_record_its_model_no_longer_offers(
     first.refresh_from_db()
     # The run at the token it left is ended; nothing is started at the new one, and nothing recorded.
     assert first.status == RunStatus.CANCELED and len(_runs(survey)) == 1
-    assert ChecklistResult._base_manager.filter(object_id=survey.pk).count() == 0
+    assert ChecklistResult._base_manager.filter(parent_object_id=survey.pk).count() == 0
 
     _revise(survey, basis_note="", title="Harbour survey, reopened")
     _refresh(world, survey)
@@ -1277,7 +1320,7 @@ def test_a_record_its_workflows_user_may_not_record_on_gets_no_run_and_no_result
         " and was not checked.",
     ] * 3
 
-    write_relationships([RelationshipTuple(to_object_ref(survey), "checker", to_subject_ref(world.workflow))])
+    write_relationships([RelationshipTuple(to_object_ref(survey), "checker", to_subject_ref(world.workflow.user))])
     _refresh(world, survey)
     _execute(world, survey)
     assert _history(survey) == [{"title": ItemOutcome.DONE, "owner": ItemOutcome.DONE}]
@@ -1306,7 +1349,7 @@ def test_a_changed_record_that_left_its_users_reach_has_its_open_run_ended(world
     _execute(world, survey)
     asked = _open_question(survey)
 
-    _revoke(survey, "checker", world.workflow)
+    _revoke(survey, "checker", world.workflow.user)
     _revise(survey, title="Harbour survey, second edition")
     _refresh(world, survey)
     asked.refresh_from_db()

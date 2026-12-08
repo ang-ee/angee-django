@@ -489,6 +489,7 @@ class ConsoleDocumentBudgetTests(TransactionTestCase):
             username="budget-member",
             email="budget-member@example.test",
             reason="tests.document_budgets.member",
+            audience="member",
         )
 
     def seed(self, actor, key):
@@ -766,6 +767,7 @@ class ConsoleDocumentBudgetTests(TransactionTestCase):
                 username=f"budget-rows-{size}",
                 email=f"budget-rows-{size}@example.test",
                 reason="tests.document_budgets.rows",
+                audience="member",
             )
             documents = self.documents(self.seed_rows(member, f"rows{size}", size))
             for name in ROW_DOCUMENTS:

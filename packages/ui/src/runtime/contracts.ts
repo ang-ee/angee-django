@@ -184,7 +184,7 @@ export interface ChatterRoute {
   resourceType?: string | null;
   modelLabel?: string;
   canonicalLabel?: string;
-  /** The model's resource `recordEdges`: edge model labels (`storage.FileAttachment`) its records can
+  /** The model's resource `recordEdges`: edge model labels (`storage.File`) its records can
    *  carry, plus `<label>:<role>` for each role of a role-bearing edge (`messaging.ThreadAttachment:chatter`). */
   recordEdges?: readonly string[];
   /** Whether the canonical resource keeps native provenance history. */

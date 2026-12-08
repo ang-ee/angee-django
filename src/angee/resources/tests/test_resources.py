@@ -13,7 +13,7 @@ from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db import IntegrityError, connection, models
 from django.test.utils import CaptureQueriesContext
 from import_export.results import Result, RowResult
-from rebac import system_context
+from rebac import system_context, to_subject_ref
 from rebac.errors import MissingActorError
 from rebac.testing import install_schema
 
@@ -1941,6 +1941,7 @@ def test_grant_tuple_resolves_xref_const_role_and_wildcard(tmp_path: Path) -> No
         """Row addressed by xref from the resource side of a grant."""
 
         title = models.CharField(max_length=40)
+        user = models.ForeignKey("iam.User", null=True, on_delete=models.CASCADE)
 
         class Meta:
             """Django model options for the grant-resource test model."""
@@ -1960,7 +1961,8 @@ def test_grant_tuple_resolves_xref_const_role_and_wildcard(tmp_path: Path) -> No
     with model_tables((GrantDoc, GrantResolverLedger)):
         aliases = {"tests.resource_addon": "tests.resource_addon", "resource_addon": "tests.resource_addon"}
         with system_context(reason="grant resolver setup"):
-            doc = GrantDoc.objects.create(title="Doc")
+            subject = apps.get_model("iam", "User").objects.create_user(username="grant-principal")
+            doc = GrantDoc.objects.create(title="Doc", user=subject)
         with system_context(reason="test.resources.ledger_seed"):
             GrantResolverLedger.objects.create(
                 source_addon="tests.resource_addon",
@@ -1975,8 +1977,15 @@ def test_grant_tuple_resolves_xref_const_role_and_wildcard(tmp_path: Path) -> No
             addon(tmp_path), "demo", {"path": "grants/010_demo.yaml", "kind": "grants"}
         )
 
-        def _row(resource: str, relation: str, subject: str) -> GrantRow:
-            return GrantRow(entry=entry, resource=resource, relation=relation, subject=subject, index=1)
+        def _row(resource: str, relation: str, subject: str, *, subject_field: str = "") -> GrantRow:
+            return GrantRow(
+                entry=entry,
+                resource=resource,
+                relation=relation,
+                subject=subject,
+                index=1,
+                subject_field=subject_field,
+            )
 
         # Grants resolve under the loader's elevated context; mirror it here. A
         # plain (non-MTI) resource and a literal ref each name exactly one tuple.
@@ -1992,13 +2001,31 @@ def test_grant_tuple_resolves_xref_const_role_and_wildcard(tmp_path: Path) -> No
             assert literal.resource == ObjectRef("angee/role", "admin")
             assert literal.subject == SubjectRef(ObjectRef("products/role", "mgr"), "member")
 
+            projected = _row("angee/role:admin", "member", "resource_addon.doc", subject_field="user")
+            (grant,) = _grant_tuples(projected, GrantResolverLedger, aliases)
+            assert grant.subject == to_subject_ref(subject)
+            for name in ("title", "missing", "user__owner"):
+                projected.subject_field = name
+                with pytest.raises(ResourceLoadError, match="subject_field|subject field"):
+                    _grant_tuples(projected, GrantResolverLedger, aliases)
+            projected.subject_field = "user"
+            for literal_subject in ("*", "auth/user:1"):
+                projected.subject = literal_subject
+                with pytest.raises(ResourceLoadError, match="requires a row xref"):
+                    _grant_tuples(projected, GrantResolverLedger, aliases)
+            projected.subject = "resource_addon.doc"
+            doc.user = None
+            doc.save(update_fields=["user"])
+            with pytest.raises(ResourceLoadError, match="subject_field is empty"):
+                _grant_tuples(projected, GrantResolverLedger, aliases)
+
 
 @pytest.mark.django_db(transaction=True)
 def test_grant_fixtures_load_and_are_idempotent(tmp_path: Path, monkeypatch: Any) -> None:
     """A grants-tier fixture materializes REBAC tuples idempotently through the loader.
 
     An unchanged re-load is a *true* no-op: only missing tuples are written, so the
-    second load calls ``write_relationships`` with nothing to write — no audit entry
+    second load has nothing for ``write_grants`` to write — no audit entry
     or zookie bump for grants that already exist.
     """
 
@@ -2015,14 +2042,15 @@ def test_grant_fixtures_load_and_are_idempotent(tmp_path: Path, monkeypatch: Any
     """)
 
     written: list[int] = []
-    real_write = grants_module.write_relationships
+    real_write = grants_module.write_grants
 
-    def _spy_write(tuples: Any) -> Any:
-        rows = list(tuples)
+    def _spy_write(*, grants: Any, origin: str) -> Any:
+        rows = list(grants)
         written.append(len(rows))
-        return real_write(rows)
+        assert origin == "resources.grants.load"
+        return real_write(grants=rows, origin=origin)
 
-    monkeypatch.setattr(grants_module, "write_relationships", _spy_write)
+    monkeypatch.setattr(grants_module, "write_grants", _spy_write)
 
     class GrantLoadLedger(Resource):
         """Concrete resource ledger for grant-load tests."""

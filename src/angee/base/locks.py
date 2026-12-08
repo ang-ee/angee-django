@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import hashlib
 import threading
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Protocol
@@ -56,6 +56,9 @@ class LockBackend(Protocol):
 
     def is_held(self, key: LockKey) -> bool:
         """Return whether ``key`` is currently held."""
+
+    def held(self, keys: Iterable[LockKey]) -> set[LockKey]:
+        """Return the held subset in one catalogue read."""
 
     cross_process: bool
     """Whether another OS process can observe this backend's locks.
@@ -122,8 +125,13 @@ class LocalLockBackend:
     def is_held(self, key: LockKey) -> bool:
         """Return whether ``key`` is held locally."""
 
+        return key in self.held((key,))
+
+    def held(self, keys: Iterable[LockKey]) -> set[LockKey]:
+        """Read a consistent snapshot of the requested local keys."""
+
         with self._released:
-            return key in self._held
+            return set(keys).intersection(self._held)
 
 
 @dataclass
@@ -180,7 +188,7 @@ class PostgresAdvisoryLockBackend:
         local backend refuses a thread's wait on its own key.
         """
 
-        if self._probe(key, this_session=True):
+        if key in self.held((key,), this_session=True):
             raise RuntimeError(f"{key.name} is already held by this session; advisory locks are not reentrant.")
         advisory_key = _advisory_pair(key.name)
         with connection.cursor() as cursor:
@@ -190,33 +198,35 @@ class PostgresAdvisoryLockBackend:
     def is_held(self, key: LockKey) -> bool:
         """Return whether Postgres reports ``key`` as held."""
 
-        return self._probe(key)
+        return key in self.held((key,))
 
-    def _probe(self, key: LockKey, *, this_session: bool = False) -> bool:
-        """Return whether a session, or only this one, holds ``key`` in ``pg_locks``."""
+    def held(self, keys: Iterable[LockKey], *, this_session: bool = False) -> set[LockKey]:
+        """Read requested pair locks in this database in one ``pg_locks`` snapshot."""
 
         if connection.vendor != "postgresql":
             raise ImproperlyConfigured("PostgresAdvisoryLockBackend requires a PostgreSQL database connection.")
+        pairs = {key: _advisory_pair(key.name) for key in keys}
+        if not pairs:
+            return set()
+        placeholders = ", ".join("(%s, %s)" for _ in pairs)
         with connection.cursor() as cursor:
             cursor.execute(
-                """
-                SELECT EXISTS (
-                    SELECT 1
+                f"""
+                    SELECT classid, objid
                     FROM pg_locks
                     WHERE locktype = 'advisory'
                       AND database = (
                           SELECT oid FROM pg_database WHERE datname = current_database()
                       )
-                      AND classid = %s
-                      AND objid = %s
+                      AND (classid, objid) IN ({placeholders})
                       AND objsubid = 2
                       AND granted
                       AND (NOT %s OR pid = pg_backend_pid())
-                )
                 """,
-                (*_advisory_pair(key.name), this_session),
+                (*[part for pair in pairs.values() for part in pair], this_session),
             )
-            return bool(cursor.fetchone()[0])
+            held_pairs = set(cursor.fetchall())
+        return {key for key, pair in pairs.items() if pair in held_pairs}
 
 
 _LOCAL_BACKEND = LocalLockBackend()
@@ -262,6 +272,12 @@ def task_lock_is_held(key: LockKey) -> bool:
     """Return whether the configured backend reports ``key`` as held."""
 
     return get_lock_backend().is_held(key)
+
+
+def task_locks_held(keys: Iterable[LockKey]) -> set[LockKey]:
+    """Read the held subset through one backend catalogue read."""
+
+    return get_lock_backend().held(keys)
 
 
 def get_lock_backend() -> LockBackend:

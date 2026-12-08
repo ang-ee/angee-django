@@ -1,11 +1,15 @@
-// The survey's checklist results, as a consumer addon declares them.
 // @rebac_package: workflows_checklists_testing
-// @rebac_schema_revision: 1
+// @rebac_schema_revision: 4
+use typechecking
 
 definition checklists/result {
-    relation survey: workflows_checklists_testing/survey // rebac:field=record
-    relation filing: workflows_checklists_testing/filing // rebac:field=record
+    relation parent__workflows_checklists_testing_filing: workflows_checklists_testing/filing // rebac:field=parent
+    relation parent__workflows_checklists_testing_survey: workflows_checklists_testing/survey // rebac:field=parent
 
-    permission target_read  = survey->read + filing->read
-    permission target_write = survey->write + filing->write
+    permission comment = (parent__workflows_checklists_testing_survey->comment + parent__workflows_checklists_testing_filing->comment)
+    permission create = (parent__workflows_checklists_testing_survey->write + parent__workflows_checklists_testing_filing->write)
+    permission delete = (parent__workflows_checklists_testing_survey->manage + parent__workflows_checklists_testing_filing->manage)
+    permission manage = (parent__workflows_checklists_testing_survey->manage + parent__workflows_checklists_testing_filing->manage)
+    permission read = (parent__workflows_checklists_testing_survey->read + parent__workflows_checklists_testing_filing->read)
+    permission write = (parent__workflows_checklists_testing_survey->write + parent__workflows_checklists_testing_filing->write)
 }

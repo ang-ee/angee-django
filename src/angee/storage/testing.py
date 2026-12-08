@@ -21,7 +21,9 @@ def drive(tmp_path: Path, db: None) -> Any:
     backend_model = apps.get_model("storage", "Backend")
     drive_model = apps.get_model("storage", "Drive")
     mime_model = apps.get_model("storage", "MimeType")
-    alice = get_user_model().objects.create_user(username="storage-alice", email="alice@example.com")
+    alice = get_user_model().objects.create_person_as_system(
+        username="storage-alice", email="alice@example.com", audience="member", reason="tests.storage.alice",
+    )
     with system_context(reason="test storage setup"):
         backend = backend_model._base_manager.create(
             slug="local",
@@ -37,6 +39,7 @@ def drive(tmp_path: Path, db: None) -> Any:
             name="Assets",
             prefix="assets",
             created_by=alice,
+            owner=alice,
         )
     setattr(row, "alice", alice)
     return row

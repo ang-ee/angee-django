@@ -1,6 +1,7 @@
 """Native discovery entrypoint for foundation model declarations.
 
-The foundation currently provides only abstract capabilities. Addons import
-those capabilities from their declaring modules. Concrete or composed source
-declarations added to this app must be imported here for native discovery.
+Addons import abstract capabilities from their declaring modules. Native grant
+origin metadata belongs to this app; REBAC owns the related authorization rows.
 """
+
+from .grants import GrantOrigin as GrantOrigin

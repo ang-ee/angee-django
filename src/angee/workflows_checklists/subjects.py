@@ -127,17 +127,17 @@ class ChecklistRunSubject:
         readable = {
             question.pk: question for question in questions.filter(
                 pk__in={decision_id for keys in asked.values() for decision_id in keys.values()},
-            ).prefetch_related("assignees")
+            ).prefetch_related(*questions.model.assignee_scopes())
         }
         answerable = set(
-            questions.with_action("act").open().filter(pk__in=readable).values_list("pk", flat=True),
+            questions.with_action("write").open().filter(pk__in=readable).values_list("pk", flat=True),
         ) if readable else set()
         for pk, keys in asked.items():
             for key, decision_id in keys.items():
                 question = readable.get(decision_id)
                 waits[pk][key] = ChecklistWait() if question is None else ChecklistWait(
                     record=question,
-                    people=tuple(str(person) for person in question.assignees.all()),
+                    people=tuple(str(person) for person in question.assigned_people.all()),
                     mine=decision_id in answerable,
                 )
         return waits
@@ -151,7 +151,9 @@ class ChecklistRunSubject:
         return type(self).checklist_in_flight_page([self]).get(cast(Any, self).pk)
 
     @classmethod
-    def checklist_in_flight_page(cls, records: Sequence[Any]) -> dict[Any, str]:
+    def checklist_in_flight_page(
+        cls, records: Sequence[Any], *, actor: Any = None, revisions: Mapping[Any, str | None] | None = None,
+    ) -> dict[Any, str]:
         """For each of ``records`` whose checks are under way, by primary key: ``running`` or ``pending``.
 
         ``running`` while a check run of the record is open. ``pending`` when none
@@ -165,6 +167,16 @@ class ChecklistRunSubject:
 
         if not records:
             return {}
+        if actor is not None:
+            # Page ids bound the selection; the native home read still admits
+            # each subject. Completion below remains system-owned sweep state,
+            # independent of a reader's visibility of individual findings.
+            readable = set(cls.objects.with_actor(actor).with_action("read").filter(
+                pk__in=[record.pk for record in records],
+            ).values_list("pk", flat=True))
+            records = [record for record in records if record.pk in readable]
+            if not records:
+                return {}
         run_model = apps.get_model("workflows", "WorkflowRun")
         by_subject = {str(record.pk): record.pk for record in records}
         opened = run_model.system_queryset().filter(
@@ -176,7 +188,9 @@ class ChecklistRunSubject:
         if rest:
             offered = cls.checklist_sweep_records().filter(pk__in=rest)
             with system_context(reason="workflows_checklists.in_flight"):
-                for pk, completion in offered.annotate(_completion=checklist_completion(offered)).values_list(
+                for pk, completion in offered.annotate(
+                    _completion=checklist_completion(offered, record_ids=rest, revisions=revisions),
+                ).values_list(
                     "pk", "_completion",
                 ):
                     if completion and completion.get("revision") and not completion.get("complete"):

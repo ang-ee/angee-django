@@ -45,7 +45,7 @@ def test_local_metadata_updates_and_secret_replacement_preserve_bindings(kind, o
     admin = create_platform_admin(f"credential-{kind}-admin", password=None)
     schema = GraphQLSchemas.from_discovery().build("console")
     expiry = timezone.now() + timedelta(days=30)
-    with system_context(reason="test.credential.cached_material"):
+    with system_context(reason="fixtures.load"):
         credential.update_material(
             stale_secret="superseded-secret", scoped_tokens={"scope": {"access_token": "superseded-token"}},
         )
@@ -82,9 +82,9 @@ def test_local_metadata_updates_and_secret_replacement_preserve_bindings(kind, o
     assert "material" not in schema.as_str().split("type CredentialType", 1)[1].split("}", 1)[0]
 
 
-def test_metadata_write_remains_owner_or_admin_but_replacement_is_refused_by_zed(monkeypatch):
+def test_credential_owner_can_replace_secrets_and_strangers_are_refused(monkeypatch):
     owner = get_user_model().objects.create_user("credential-owner")
-    with system_context(reason="test.local.credential"):
+    with system_context(reason="fixtures.load"):
         credential = Credential.objects.create_local_credential(
             owner, kind="static_token", name="Local", material={"api_key": "x"},
         )
@@ -92,7 +92,7 @@ def test_metadata_write_remains_owner_or_admin_but_replacement_is_refused_by_zed
     schema = GraphQLSchemas.from_discovery().build("console")
     variables = {"id": credential.public_id, "set": {"name": "Owner's label"}}
     own = result_data(execute_schema(schema, UPDATE, variables, user=owner))["update_credentials_by_pk"]
-    assert own["replacement_fields"] == []
+    assert own["replacement_fields"] == ["api_key"]
     assert execute_schema(schema, UPDATE, variables, user=stranger).errors
 
     def unexpected(*args, **kwargs):
@@ -100,23 +100,27 @@ def test_metadata_write_remains_owner_or_admin_but_replacement_is_refused_by_zed
 
     monkeypatch.setattr(PlatformAdminPermission, "has_permission", unexpected)
     assert credential.with_actor(owner).has_access("write")
-    for actor in (owner, stranger):
-        assert not credential.with_actor(actor).has_access("replace_secret")
-        assert not Credential.objects.with_actor(actor).with_action("replace_secret").filter(pk=credential.pk).exists()
-        result = result_data(execute_schema(schema, REPLACE, {
-            "id": credential.public_id, "data": {"api_key": "refused-token"}, "confirmed": True,
-        }, user=actor))["replace_credential_secret"]
-        assert result["ok"] is False and "__all__" in result["validation_errors"]
-        with actor_context(actor), pytest.raises(PermissionDenied):
-            credential.with_actor(actor).replace_secret({"api_key": "refused-token"}, confirmed=True)
-    assert Credential._base_manager.get(pk=credential.pk).reveal() == {"api_key": "x"}
+    assert credential.with_actor(owner).has_access("manage")
+    changed = result_data(execute_schema(schema, REPLACE, {
+        "id": credential.public_id, "data": {"api_key": "replacement-token"}, "confirmed": True,
+    }, user=owner))["replace_credential_secret"]
+    assert changed["ok"] is True
+    assert not credential.with_actor(stranger).has_access("manage")
+    assert not Credential.objects.with_actor(stranger).with_action("manage").filter(pk=credential.pk).exists()
+    result = result_data(execute_schema(schema, REPLACE, {
+        "id": credential.public_id, "data": {"api_key": "refused-token"}, "confirmed": True,
+    }, user=stranger))["replace_credential_secret"]
+    assert result["ok"] is False and "__all__" in result["validation_errors"]
+    with actor_context(stranger), pytest.raises(PermissionDenied):
+        credential.with_actor(stranger).replace_secret({"api_key": "refused-token"}, confirmed=True)
+    assert Credential._base_manager.get(pk=credential.pk).reveal() == {"api_key": "replacement-token"}
 
 
 def test_oauth_metadata_and_manual_replacement_are_refused():
     credential = make_integration("oauth-unchanged", kind="oauth", material={"access_token": "oauth-token"}).credential
     admin = create_platform_admin("oauth-edit-admin", password=None)
     owner = get_user_model().objects.create_user("oauth-owner")
-    with system_context(reason="test.oauth.owner"):
+    with system_context(reason="fixtures.load"):
         credential.user = owner
         credential.save(update_fields=["user"])
     schema = GraphQLSchemas.from_discovery().build("console")
@@ -172,7 +176,7 @@ def test_expiry_is_reported_but_not_writable_by_owner_or_admin(kind):
         f"expiry-{kind}", kind=kind, material={"access_token": "token", "api_key": "key"},
     ).credential
     admin = create_platform_admin(f"expiry-admin-{kind}", password=None)
-    with system_context(reason="test.expiry.owner"):
+    with system_context(reason="fixtures.load"):
         credential.user = owner
         credential.save(update_fields=["user"])
     for actor in (owner, admin):

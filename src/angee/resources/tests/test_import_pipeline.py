@@ -126,7 +126,7 @@ def test_native_import_pipeline_rolls_back_all_groups_grants_and_hooks(
             "fields": {"model": "v1", "tags": ["resource_addon.tag"]},
         },
     ]
-    grant = {"resource": "iam/directory:main", "relation": "reader", "subject": "resource_addon.user"}
+    grant = {"resource": "angee/role:resource_test", "relation": "member", "subject": "resource_addon.user"}
     (tmp_path / "resources").mkdir()
     data_path = tmp_path / "resources" / "data.json"
     grant_path = tmp_path / "resources" / "grants.json"

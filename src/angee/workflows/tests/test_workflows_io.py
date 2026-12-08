@@ -5,7 +5,6 @@ from contextlib import contextmanager
 from datetime import timedelta
 
 import pytest
-from celery.exceptions import SoftTimeLimitExceeded
 from django.apps import apps
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import DataError, OperationalError, connection, transaction
@@ -103,7 +102,7 @@ def test_io_claim_publication_failure_does_not_become_a_step_failure(execution, 
 def test_io_body_is_outside_transactions_and_scoped_to_its_actor(execution, register_step):
     """The committed claim supplies a non-admin principal to ordinary ORM reads."""
     admin, _ = execution
-    actor, outsider = create_user("io_reader"), create_user("io_outsider")
+    actor, outsider = create_user("io_reader", audience="member"), create_user("io_outsider", audience="member")
     own, hidden = vault_for(actor), vault_for(outsider)
 
     class ScopedIO(Echo):
@@ -120,7 +119,7 @@ def test_io_body_is_outside_transactions_and_scoped_to_its_actor(execution, regi
 
     register_step(ScopedIO)
     workflow = load_workflow(document("entry"), key="scoped_io", actor=admin)
-    workflow.grant_record_access("starter", actor)
+    workflow.grant_record_access("commenter", actor)
     run = WorkflowRun.objects.start(workflow, actor=actor)
     assert runner.execute(step_row(run).pk)
     assert WorkflowRun.system_queryset().get(pk=run.pk).output == {"value": 1}
@@ -217,7 +216,8 @@ def test_heartbeat_extends_deadline_and_effect_marker_is_written_once(execution,
         def run(self, ctx):
             old_deadline = ctx.step_run.deadline_at
             with system_context(reason="test shorten live IO deadline"):
-                StepRun.objects.filter(pk=ctx.step_run.pk).update(deadline_at=Now() + timedelta(seconds=1))
+                with system_context(reason="fixtures.load"):
+                    StepRun.objects.filter(pk=ctx.step_run.pk).update(deadline_at=Now() + timedelta(seconds=1))
             ctx.heartbeat()
             assert ctx.step_run.deadline_at >= old_deadline
             ctx.begin_effect()
@@ -394,7 +394,7 @@ def test_operator_retry_records_duplicate_acceptance_on_only_the_new_attempt(exe
     step_run = step_row(run)
     with pytest.raises(WorkerLost):
         runner.execute(step_run.pk)
-    with system_context(reason="test expired unsafe IO attempt"):
+    with system_context(reason="fixtures.load"):
         StepRun.objects.filter(pk=step_run.pk).update(deadline_at=Now() - timedelta(seconds=1))
     assert runner.reap() == 1
     waiting = step_row(run)
@@ -402,7 +402,9 @@ def test_operator_retry_records_duplicate_acceptance_on_only_the_new_attempt(exe
     with pytest.raises(ValidationError, match="duplicate"):
         StepRun.objects.retry_step(waiting, actor=actor)
     with pytest.raises(PermissionDenied):
-        StepRun.objects.retry_step(waiting, actor=create_user("retry_outsider"), accept_duplicate=True)
+        StepRun.objects.retry_step(
+            waiting, actor=create_user("retry_outsider", audience="member"), accept_duplicate=True
+        )
     with system_context(reason="test duplicate acknowledgement needs attribution"):
         with pytest.raises(PermissionDenied, match="requires an actor"):
             StepRun.objects.retry_step(waiting, accept_duplicate=True)
@@ -466,7 +468,7 @@ def test_legacy_delivery_incident_can_retry_even_with_an_error_edge(execution):
     }}, key="unrouted_operator_wait", actor=actor)
     run = WorkflowRun.objects.start(workflow, actor=actor)
     row = step_row(run)
-    with WorkflowRun.objects.lock_run(run.pk) as locked, system_context(reason="legacy delivery incident"):
+    with WorkflowRun.objects.lock_run(run.pk) as locked, system_context(reason="fixtures.load"):
         StepRun.objects.filter(pk=row.pk).to_waiting(
             kind=WaitingKind.ERROR, reason="Task delivery exhausted its retry allowance.",
         )
@@ -485,7 +487,10 @@ def test_legacy_delivery_incident_can_retry_even_with_an_error_edge(execution):
 def test_artifact_requires_record_read_access_and_retains_shared_reference(execution, register_step, readable):
     """Attaching evidence grants no access to an otherwise private target record."""
     admin, _ = execution
-    actor, outsider = create_user("artifact_reader"), create_user("artifact_owner")
+    actor, outsider = (
+        create_user("artifact_reader", audience="member"),
+        create_user("artifact_owner", audience="member"),
+    )
     record = vault_for(actor if readable else outsider)
 
     class ArtifactIO(Echo):
@@ -497,7 +502,7 @@ def test_artifact_requires_record_read_access_and_retains_shared_reference(execu
 
     register_step(ArtifactIO)
     workflow = load_workflow(document("entry"), key="io_artifact", actor=admin)
-    workflow.grant_record_access("starter", actor)
+    workflow.grant_record_access("commenter", actor)
     run = WorkflowRun.objects.start(workflow, actor=actor)
     assert runner.execute(step_row(run).pk)
     artifacts = StepRecord.objects.with_actor(actor).filter(step_run__run=run)
@@ -566,25 +571,6 @@ def test_io_settlement_retries_database_failure_without_repeating_body(execution
     assert StepAttempt.system_queryset().filter(step_run__run=run).count() == 1
 
 
-def test_io_soft_limit_records_a_timed_out_attempt(execution, register_step):
-    """The worker's soft time limit keeps its real cause on the attempt."""
-    actor, _ = execution
-
-    class LimitedIO(Echo):
-        mode = StepMode.IO
-
-        def run(self, ctx):
-            raise SoftTimeLimitExceeded()
-
-    register_step(LimitedIO)
-    workflow = load_workflow(document("entry"), key="io_soft_limit", actor=actor)
-    run = WorkflowRun.objects.start(workflow, actor=actor)
-    assert runner.execute(step_row(run).pk)
-    attempt = StepAttempt.system_queryset().get(step_run__run=run)
-    assert attempt.result == "timed_out" and "SoftTimeLimitExceeded" in attempt.stacktrace
-    assert WorkflowRun.system_queryset().get(pk=run.pk).error == ""
-
-
 def test_reaper_retains_missing_implementation_cause_and_requests_operator_help(execution):
     """An expired claim whose class disappeared cannot remain running indefinitely."""
     actor, _ = execution
@@ -602,7 +588,7 @@ def test_reaper_retains_missing_implementation_cause_and_requests_operator_help(
         step_run = step_row(run)
         with pytest.raises(WorkerLost):
             runner.execute(step_run.pk)
-    with system_context(reason="test expired removed implementation"):
+    with system_context(reason="fixtures.load"):
         StepRun.objects.filter(pk=step_run.pk).update(deadline_at=Now() - timedelta(seconds=1))
 
     assert runner.reap() == 1
@@ -721,7 +707,7 @@ def test_failed_fork_preserves_open_siblings_until_retry(execution, register_ste
     terminal = WorkflowRun.system_queryset().get(pk=run.pk)
     assert terminal.status == RunStatus.FAILED
     assert sent[deliveries_before_failure:] == [
-        ("workflows.wake_run", {"kwargs": {"run_id": run.pk}, "queue": None, "expires": None}),
+        ("wake_run", (run.pk,)),
     ]
     assert runner.execute(sibling.pk) is False
     assert runner.tick() == {
@@ -840,8 +826,8 @@ def test_operator_retry_plans_the_preserved_siblings_successor(execution, regist
         },
         "results": [{"from": "after"}],
     }, key="operator_retry_successor", actor=actor)
-    operator = create_user("successor_operator")
-    workflow.with_actor(actor).grant_record_access("operator", operator)
+    operator = create_user("successor_operator", audience="member")
+    workflow.with_actor(actor).grant_record_access("editor", operator)
     run = run_factory(workflow, actor=actor).at("sibling")
     assert runner.execute(StepRun.system_queryset().get(run=run, node_key="sibling").pk)
     assert not StepRun.system_queryset().filter(run=run, node_key="after").exists()

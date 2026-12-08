@@ -3,20 +3,9 @@
 from __future__ import annotations
 
 from angee.iam.models import Group as AbstractGroup
-from angee.iam.models import IAMKind as AbstractIAMKind
 from angee.iam.models import IAMProtected as AbstractIAMProtected
 from angee.iam.models import User as AbstractUser
 from angee.provenance.contrib.iam.models import UserSource
-
-
-class IAMKind(AbstractIAMKind):
-    """Table-less kind anchor for live user attributes in the bare harness."""
-
-    class Meta(AbstractIAMKind.Meta):
-        abstract = False
-        app_label = "iam"
-        managed = False
-        rebac_resource_type = "iam/kind"
 
 
 class IAMProtected(AbstractIAMProtected):

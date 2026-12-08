@@ -15,7 +15,6 @@ read or written. They are type anchors, nothing more.
 from __future__ import annotations
 
 from angee.base.models.base import AngeeModel
-from angee.base.models.roles import role_anchor
 
 
 class OperatorConnection(AngeeModel, concrete=True):
@@ -26,13 +25,6 @@ class OperatorConnection(AngeeModel, concrete=True):
         abstract = True
         managed = False
         rebac_resource_type = "operator/connection"
+        rebac_display_fields = ('id',)
 
 
-OperatorRole = role_anchor("operator/role")
-"""Table-less REBAC type anchor for the ``operator/role`` namespace.
-
-The const-backed ``admin`` relation on ``operator/role`` (``permissions.zed``)
-registers through this anchor's ``rebac_resource_type`` (``rebac.E009``), so a
-platform admin resolves as an effective operator-admin through the const. See
-:func:`angee.base.models.roles.role_anchor`.
-"""

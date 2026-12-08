@@ -10,7 +10,7 @@ from unittest import skipUnless
 
 from django.apps import apps
 from django.core.exceptions import ValidationError
-from django.db import connection, connections, models, transaction
+from django.db import connection, connections, transaction
 from rebac import actor_context, system_context
 from rebac.backends import backend
 from rebac.schema.parser import parse_zed
@@ -168,14 +168,14 @@ class TaskProjectOrderingTests(WorkCase):
         moving.refresh_from_db()
         self.assertEqual(moving.sort_order, 4096)
 
-    def test_native_multirow_creation_allocates_each_omitted_rank_once(self):
+    def test_forest_creation_allocates_each_omitted_rank_once(self):
         with system_context(reason="tests.task_order.bulk"):
             rows = [
                 self.Task(title="One", project=self.project, owner=self.owner),
                 self.Task(title="Two", project=self.project, owner=self.owner),
                 self.Task(title="Explicit", project=self.project, owner=self.owner, sort_order=8192),
             ]
-            self.Task._base_manager.bulk_create(rows)
+            self.Task.objects.create_forest(rows)
             self.assertEqual([row.sort_order for row in rows], [9216, 10240, 8192])
             self.assertEqual({row.sub_sort_order for row in rows}, {1024})
             forest = [self.Task(title=f"Forest {index}", project=self.project, owner=self.owner) for index in range(2)]
@@ -212,17 +212,20 @@ class TaskProjectOrderingTests(WorkCase):
             ))
             self.assertEqual(versions, [("+", row.parent_id, row.sub_sort_order)])
 
-    def test_native_queryset_and_upsert_moves_lock_their_source_and_destination(self):
+    def test_saved_row_moves_scope_and_upserts_cannot_bypass_the_owner(self):
         with system_context(reason="tests.task_order.native_moves"):
             other = self.Project.objects.create(title="Destination", owner=self.owner)
             row = self.ordered_task("Moving", 0)
-            self.Task._base_manager.filter(pk=row.pk).update(project_id=models.Value(other.pk))
+            row.project = other
+            row.save(update_fields=("project",))
             row.refresh_from_db()
             self.assertEqual(row.project_id, other.pk)
             row.project = self.project
-            self.Task._base_manager.bulk_create(
-                [row], update_conflicts=True, update_fields=("project",), unique_fields=("pk",),
-            )
+            with self.assertRaises(ValidationError):
+                self.Task._base_manager.bulk_create(
+                    [row], update_conflicts=True, update_fields=("project",), unique_fields=("pk",),
+                )
+            row.save(update_fields=("project",))
             row.refresh_from_db()
             self.assertEqual(row.project_id, self.project.pk)
 

@@ -2,17 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from typing import Any, ClassVar, Self
 
 from django.db import models
 from rebac.managers import RebacQuerySet
 
+from angee.base.models.rules import PersistenceRulesMixin
 from angee.base.querysets import row_lock_paths, row_lock_queryset
 
 
-class PersistenceMixin(models.Model):
+class PersistenceMixin(PersistenceRulesMixin):
     """Model-owned persistence reads and shared cooperative lifecycle terminals."""
 
     owned_relations: ClassVar[tuple[str, ...]] = ()
@@ -32,6 +33,15 @@ class PersistenceMixin(models.Model):
 
         del rows
         yield False
+
+    def save_update(self, write: Callable[[], int]) -> int:
+        """Run an owner-expanded UPDATE within a native save.
+
+        Observers may defer this instance's snapshot to post_save while capturing
+        the other rows. The boundary covers only this write, never signal dispatch.
+        """
+
+        return write()
 
     @classmethod
     def retained_reference_exists(cls, lookup: Mapping[str, Any]) -> bool:
@@ -76,7 +86,9 @@ class PersistenceMixin(models.Model):
         """Return an elevated unscoped queryset with the shared lock contract."""
 
         model = cls
-        queryset = model._default_manager.get_queryset()
+        # Native manager construction retains the declared queryset class and
+        # routing, without default listing filters such as the trash mask.
+        queryset = models.Manager.get_queryset(model._default_manager)
         if isinstance(queryset, RebacQuerySet):
             queryset = queryset.system_context(reason=f"{model._meta.label_lower}.system_queryset")
         if lock is None:

@@ -14,7 +14,6 @@ from django.apps import apps
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from rebac import (
-    ObjectRef,
     RelationshipTuple,
     actor_context,
     system_context,
@@ -122,7 +121,7 @@ def test_the_parties_it_is_called_on_keep_their_actor_scope(admin: Any) -> None:
     for party in (shown, hidden):
         _confirm(admin, party, handle)
     reader = create_user("confirmed-on-reader")
-    write_relationships([RelationshipTuple(to_object_ref(shown), "reader", to_subject_ref(reader))])
+    write_relationships([RelationshipTuple(to_object_ref(shown), "viewer", to_subject_ref(reader))])
     rows = Handle._base_manager.filter(pk=handle.pk)
     with actor_context(admin):
         assert set(Party.objects.with_actor(admin).confirmed_on(rows).values_list("pk", flat=True)) == {
@@ -194,10 +193,6 @@ def test_a_seeds_preferred_statement_confirms_and_a_holder_a_seed_row_names_is_s
 
     with system_context(reason="tests.parties.confirmed_on"):
         seed = Seed._base_manager.create(key="tests.parties.confirmed_on.seed")
-    # A seed states parties' facts as parties' own rules do: a member of its statement-source role.
-    write_relationships([
-        RelationshipTuple(ObjectRef("provenance/role", "parties_statement_source"), "member", to_subject_ref(seed)),
-    ])
     confirmed_by_seed, named, named_and_flagged = (
         _handle(admin, value) for value in ("seeded@example.test", "named@example.test", "flagged@example.test")
     )

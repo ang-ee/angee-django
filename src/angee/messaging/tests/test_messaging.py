@@ -23,7 +23,6 @@ from typing import Any
 
 import pytest
 from django.apps import apps
-from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import FieldDoesNotExist, ValidationError
@@ -34,15 +33,13 @@ from rebac import (
     PermissionDenied,
     RelationshipTuple,
     actor_context,
+    delete_relationship,
     system_context,
     to_object_ref,
     to_subject_ref,
     write_relationships,
 )
 
-from angee.base.models.audit import AuditMixin
-from angee.base.models.base import AngeeModel
-from angee.base.models.identity import SqidMixin
 from angee.base.serialization import strip_null_bytes
 from angee.base.testing.queries import statement_startswith
 from angee.graphql import publishing
@@ -62,10 +59,8 @@ from angee.messaging.backends import (
 )
 from angee.messaging.events import message_ingested
 from angee.messaging.managers import derived_part_name, normalize_subject
-from angee.messaging.models import ThreadedModelMixin
-from angee.messaging.testing.chatter.models import ChatterDoc, TrackedRecordChild
+from angee.messaging.testing.chatter.models import BroadcastRoom, ChatterDoc, ThreadedTicket, TrackedRecordChild
 from angee.messaging.testing.fixtures import attachment_drive as _storage_drive
-from angee.provenance.contrib.angee.history import HistoryMixin
 from angee.provenance.statements import (
     SourceKind,
     StatementSourceMixin,
@@ -86,7 +81,7 @@ Organization = apps.get_model("parties", "Organization")
 Part = apps.get_model("messaging", "Part")
 Party = apps.get_model("parties", "Party")
 Person = apps.get_model("parties", "Person")
-ProjectTask = apps.get_model("projects", "Task")
+Activity = apps.get_model("projects", "Activity")
 Reaction = apps.get_model("messaging", "Reaction")
 Recipient = apps.get_model("messaging", "Recipient")
 StorageFile = apps.get_model("storage", "File")
@@ -96,63 +91,8 @@ ThreadFollower = apps.get_model("messaging", "ThreadFollower")
 ThreadNotification = apps.get_model("messaging", "ThreadNotification")
 
 
-class ThreadedTicket(SqidMixin, AuditMixin, HistoryMixin, ThreadedModelMixin, AngeeModel):
-    """Concrete model that opts into record chatter for messaging tests."""
-
-    sqid_prefix = "tkt_"
-    thread_suggested_recipient_fields = ("assigned_user",)
-
-    title = models.CharField(max_length=160)
-    assigned_user = models.ForeignKey(
-        settings.AUTH_USER_MODEL,
-        null=True,
-        blank=True,
-        on_delete=models.SET_NULL,
-        related_name="+",
-    )
-    status = models.CharField(
-        max_length=32,
-        choices=(("open", "Open"), ("closed", "Closed")),
-        default="open",
-    )
-
-    class Meta:
-        """Django model options for the canonical threaded test record."""
-
-        abstract = False
-        app_label = "messaging"
-        db_table = "test_messaging_threaded_ticket"
-
-    def __str__(self) -> str:
-        """Return the ticket title for the thread's title fragment."""
-
-        return self.title
 
 
-class BroadcastRoom(SqidMixin, AuditMixin, HistoryMixin, ThreadedModelMixin, AngeeModel):
-    """A threaded host that opts its chatter into the ``changes(Thread)`` stream.
-
-    Stands in for a chat room: ``thread_broadcasts_changes = True`` flips the F-stream
-    opt-in, so a post on this host's thread emits a member-gated ``threadChanged``
-    while every non-opted record thread (``ThreadedTicket``) stays silent.
-    """
-
-    sqid_prefix = "brm_"
-    thread_broadcasts_changes = True
-
-    title = models.CharField(max_length=160)
-
-    class Meta:
-        """Django model options for the broadcasting threaded test record."""
-
-        abstract = False
-        app_label = "messaging"
-        db_table = "test_messaging_broadcast_room"
-
-    def __str__(self) -> str:
-        """Return the room title for the thread's title fragment."""
-
-        return self.title
 
 
 _AT = datetime(2026, 1, 1, 12, 0, tzinfo=timezone.utc)
@@ -253,14 +193,14 @@ def test_synced_own_message_edits_and_late_parent_land_and_emit(channel: Any) ->
         seen.append(instance.external_id)
 
     original = replace(
-        _parsed("own-reply", sent_at=_AT, text="Original", in_reply_to="late-parent"), direction="outbound"
+        _parsed("own-reply", sent_at=_AT, text="Original", in_reply_to="late-reply_to"), direction="outbound"
     )
     message_ingested.connect(observe)
     try:
         _ingest([original], channel=channel)
         row = Message._base_manager.get(external_id="own-reply")
         assert row.status == "synced"
-        assert row.parent_id is None
+        assert row.reply_to_id is None
         assert seen == ["own-reply"]
         original_hashes = list(
             Part._base_manager.filter(message=row, role="body").values_list(
@@ -268,7 +208,7 @@ def test_synced_own_message_edits_and_late_parent_land_and_emit(channel: Any) ->
                 flat=True,
             )
         )
-        _ingest([_parsed("late-parent", sent_at=_AT)], channel=channel)
+        _ingest([_parsed("late-reply_to", sent_at=_AT)], channel=channel)
         edited = replace(
             original,
             body=ParsedPart(text="Provider edit"),
@@ -279,10 +219,10 @@ def test_synced_own_message_edits_and_late_parent_land_and_emit(channel: Any) ->
         with system_context(reason="test own-message projection"):
             assert row.body_text() == "Provider edit"
         assert row.edit_history[0]["prev_fragment_hashes"] == original_hashes
-        parent = Message._base_manager.get(external_id="late-parent")
-        assert row.parent_id == parent.pk
+        reply_to = Message._base_manager.get(external_id="late-reply_to")
+        assert row.reply_to_id == reply_to.pk
         assert row.sender_id == Handle._base_manager.get(value="new@example.com").pk
-        assert row.thread_id == parent.thread_id
+        assert row.thread_id == reply_to.thread_id
         # The identical follow-up remains idempotent after the provider edit.
         _ingest([edited], channel=channel)
         row.refresh_from_db()
@@ -297,7 +237,7 @@ def test_identical_synced_own_reply_repairs_a_late_parent(channel: Any) -> None:
     _ingest([_parsed("own-root", sent_at=_AT)], channel=channel)
     _ingest([own], channel=channel)
     row = Message._base_manager.get(external_id="own-late")
-    assert row.parent_id == Message._base_manager.get(external_id="own-root").pk
+    assert row.reply_to_id == Message._base_manager.get(external_id="own-root").pk
 
 
 def test_ingest_bounds_neutral_part_fields_without_truncating_subject(channel: Any) -> None:
@@ -436,29 +376,29 @@ def test_historical_ingest_binds_explicit_thread_and_heals_reply_order(channel: 
             thread = ticket.message_thread()
             other = ThreadedTicket.objects.create(title="Different source record").message_thread()
             events.clear()
-            parent = _parsed("source-parent", sent_at=_AT)
-            reply = _parsed("source-reply", sent_at=_AT + timedelta(days=1), in_reply_to="source-parent")
+            reply_to = _parsed("source-reply_to", sent_at=_AT)
+            reply = _parsed("source-reply", sent_at=_AT + timedelta(days=1), in_reply_to="source-reply_to")
             first = Message.objects.ingest(
                 [reply], channel=channel, explicit_thread=thread, historical=True, quote_edges=False
             )[0]
-            assert first.parent_id is None
-            # An unrelated record with the same source ID cannot become its parent.
+            assert first.reply_to_id is None
+            # An unrelated record with the same source ID cannot become its reply_to.
             other_channel = make_integration("other-source", model=Channel, backend_class="manual")
             Message.objects.ingest(
-                [parent], channel=other_channel, explicit_thread=other, historical=True, quote_edges=False
+                [reply_to], channel=other_channel, explicit_thread=other, historical=True, quote_edges=False
             )
             Message.objects.ingest([reply], channel=channel, explicit_thread=thread, historical=True, quote_edges=False)
             first.refresh_from_db()
-            assert first.parent_id is None
+            assert first.reply_to_id is None
             landed = Message.objects.ingest(
-                [parent, reply],
+                [reply_to, reply],
                 channel=channel,
                 explicit_thread=thread,
                 historical=True,
                 quote_edges=False,
             )
             assert landed[1].pk == first.pk
-            assert landed[1].parent_id == landed[0].pk
+            assert landed[1].reply_to_id == landed[0].pk
             assert landed[1].thread_id == thread.pk
             assert landed[0].sent_at == _AT
             assert landed[0].message_type == Message.MessageKind.COMMENT
@@ -509,7 +449,7 @@ def test_source_thread_correction_compares_locked_prior_and_keeps_native_counter
             Thread.objects.create(channel=channel, platform="other", external_id=f"source-audience-{index}")
             for index in range(3)
         )
-        write_relationships([RelationshipTuple(to_object_ref(first), "reader", to_subject_ref(channel.owner))])
+        write_relationships([RelationshipTuple(to_object_ref(first), "viewer", to_subject_ref(channel.owner))])
         parsed = _parsed("source-audience-message", sent_at=datetime(2026, 1, 2, tzinfo=timezone.utc))
         original = Message.objects.ingest([parsed], channel=channel, explicit_thread=first, historical=True)[0]
         moved = Message.objects.ingest([parsed], channel=channel, explicit_thread=second, expected_thread=first,
@@ -548,7 +488,7 @@ def test_source_thread_correction_race_has_one_compare_and_set_winner(channel: A
             Thread.objects.create(channel=channel, platform="other", external_id=f"source-cas-race-{index}")
             for index in range(3)
         )
-        write_relationships([RelationshipTuple(to_object_ref(first), "reader", to_subject_ref(channel.owner))])
+        write_relationships([RelationshipTuple(to_object_ref(first), "viewer", to_subject_ref(channel.owner))])
         original = Message.objects.ingest([_parsed("source-cas-race")], channel=channel,
                                            explicit_thread=first, historical=True)[0]
     barrier = Barrier(2)
@@ -614,14 +554,14 @@ def test_record_chatter_dedups_across_mti_levels(db: None) -> None:
     del db
     with system_context(reason="chatter mti dedup"):
         child = Person.objects.create(display_name="Acme")
-        parent = Party.objects.get(pk=child.pk)
+        reply_to = Party.objects.get(pk=child.pk)
         via_child = ThreadAttachment.objects.ensure_for_record(child)
-        via_parent = ThreadAttachment.objects.ensure_for_record(parent)
+        via_parent = ThreadAttachment.objects.ensure_for_record(reply_to)
 
-        # One attachment, one thread — the parent address converges on the child's edge.
+        # One attachment, one thread — the reply_to address converges on the child's edge.
         assert via_child.pk == via_parent.pk
         assert via_child.thread_id == via_parent.thread_id
-        assert ThreadAttachment.objects.for_record(parent).pk == via_child.pk
+        assert ThreadAttachment.objects.for_record(reply_to).pk == via_child.pk
         assert ThreadAttachment.objects.for_record(child).pk == via_child.pk
 
     attachment = ThreadAttachment._base_manager.get()
@@ -661,7 +601,9 @@ def test_threaded_model_logs_internal_note(db: None) -> None:
     del db
     user_model = get_user_model()
     with system_context(reason="test threaded model log note setup"):
-        user = user_model.objects.create_user(username="note-author", email="note-author@example.com")
+        user = user_model.objects.create_user(
+            audience="member", username="note-author", email="note-author@example.com"
+        )
         ticket = ThreadedTicket.objects.create(title="Internal memo")
     with actor_context(user):
         message = ticket.message_log("Keep this internal.")
@@ -679,16 +621,16 @@ def test_threaded_model_posts_reply(db: None) -> None:
     del db
     with system_context(reason="test threaded model reply"):
         ticket = ThreadedTicket.objects.create(title="Reply case")
-        parent = ticket.message_post("Original message.")
-        reply = ticket.message_post("Reply body.", parent=parent)
+        reply_to = ticket.message_post("Original message.")
+        reply = ticket.message_post("Reply body.", reply_to=reply_to)
         other = ThreadedTicket.objects.create(title="Other case")
         other_parent = other.message_post("Different thread.")
 
-    assert reply.parent_id == parent.pk
-    assert list(Message._base_manager.filter(parent=parent).values_list("pk", flat=True)) == [reply.pk]
+    assert reply.reply_to_id == reply_to.pk
+    assert list(Message._base_manager.filter(reply_to=reply_to).values_list("pk", flat=True)) == [reply.pk]
     with system_context(reason="test threaded model reply guard"):
         with pytest.raises(ValueError, match="Parent message does not belong to this thread."):
-            ticket.message_post("Wrong parent.", parent=other_parent)
+            ticket.message_post("Wrong reply_to.", reply_to=other_parent)
 
 
 def test_threaded_model_toggles_message_reaction(db: None) -> None:
@@ -697,7 +639,7 @@ def test_threaded_model_toggles_message_reaction(db: None) -> None:
     del db
     user_model = get_user_model()
     with system_context(reason="test threaded model reaction setup"):
-        user = user_model.objects.create_user(username="reactor", email="reactor@example.com")
+        user = user_model.objects.create_user(audience="member", username="reactor", email="reactor@example.com")
         ticket = ThreadedTicket.objects.create(title="Reaction case")
         message = ticket.message_post("Original message.")
         other = ThreadedTicket.objects.create(title="Other reaction case")
@@ -742,8 +684,10 @@ def test_threaded_model_toggles_message_star(db: None) -> None:
     del db
     user_model = get_user_model()
     with system_context(reason="test threaded model star setup"):
-        user = user_model.objects.create_user(username="starred-user", email="starred@example.com")
-        other_user = user_model.objects.create_user(username="other-starred-user", email="other-starred@example.com")
+        user = user_model.objects.create_user(audience="member", username="starred-user", email="starred@example.com")
+        other_user = user_model.objects.create_user(
+            audience="member", username="other-starred-user", email="other-starred@example.com"
+        )
         ticket = ThreadedTicket.objects.create(title="Star case")
         message = ticket.message_post("Important message.")
         second = ticket.message_post("Another important message.")
@@ -783,7 +727,7 @@ def test_threaded_model_unlinks_chatter_message(db: None) -> None:
 
     del db
     user_model = get_user_model()
-    user = user_model.objects.create_user(username="unlinker", email="unlinker@example.com")
+    user = user_model.objects.create_user(audience="member", username="unlinker", email="unlinker@example.com")
     with actor_context(user), system_context(reason="test threaded model unlink setup"):
         ticket = ThreadedTicket.objects.create(title="Unlink case")
         first = ticket.message_post("First message.")
@@ -830,7 +774,9 @@ def test_threaded_record_delete_tears_down_chatter_graph(delete_args: tuple[str,
 
     user_model = get_user_model()
     with system_context(reason="test threaded model delete cascade setup"):
-        watcher = user_model.objects.create_user(username="cascade-watcher", email="cascade-watcher@example.com")
+        watcher = user_model.objects.create_user(
+            audience="member", username="cascade-watcher", email="cascade-watcher@example.com"
+        )
         ticket = ThreadedTicket.objects.create(title="Cascade case")
         ticket.message_subscribe(user=watcher)
         ticket.message_post("Body to be collected.")
@@ -864,8 +810,10 @@ def test_record_authorized_delete_tears_down_private_chatter_graph() -> None:
 
     user_model = get_user_model()
     with system_context(reason="test threaded model actor delete setup"):
-        owner = user_model.objects.create_user(username="actor-cascade-owner", email="actor-cascade-owner@example.com")
-        watcher = user_model.objects.create_user(
+        owner = user_model.objects.create_user(
+            audience="member", username="actor-cascade-owner", email="actor-cascade-owner@example.com"
+        )
+        watcher = user_model.objects.create_user(audience="member", 
             username="actor-cascade-watcher",
             email="actor-cascade-watcher@example.com",
         )
@@ -904,7 +852,7 @@ def test_record_denied_delete_does_not_teardown_private_chatter_graph(db: None) 
     del db
     user_model = get_user_model()
     with system_context(reason="test threaded model denied delete setup"):
-        writer = user_model.objects.create_user(
+        writer = user_model.objects.create_user(audience="member", 
             username="actor-cascade-writer",
             email="actor-cascade-writer@example.com",
         )
@@ -1000,7 +948,7 @@ def test_threaded_model_create_autofollows_its_author_without_a_creation_message
     del db
     user_model = get_user_model()
     with system_context(reason="test threaded model creation setup"):
-        user = user_model.objects.create_user(username="creator", email="creator@example.com")
+        user = user_model.objects.create_user(audience="member", username="creator", email="creator@example.com")
 
     with actor_context(user):
         ticket = ThreadedTicket.objects.create(title="Created case")
@@ -1025,7 +973,9 @@ def test_a_row_inserted_under_its_querysets_scope_creates_its_thread(db: None) -
 
     del db
     with system_context(reason="test queryset-scoped creation setup"):
-        user = get_user_model().objects.create_user(username="pinned-creator", email="pinned@example.com")
+        user = get_user_model().objects.create_user(
+            audience="member", username="pinned-creator", email="pinned@example.com"
+        )
 
     with actor_context(user):
         ambient = ThreadedTicket.objects.create(title="Ambient case")
@@ -1063,7 +1013,7 @@ def test_threaded_model_subscribe_and_unsubscribe(db: None) -> None:
     del db
     user_model = get_user_model()
     with system_context(reason="test threaded model follower setup"):
-        user = user_model.objects.create_user(username="follower", email="follower@example.com")
+        user = user_model.objects.create_user(audience="member", username="follower", email="follower@example.com")
         ticket = ThreadedTicket.objects.create(title="Subscription")
 
     with actor_context(user):
@@ -1095,7 +1045,7 @@ def test_threaded_model_post_autofollows_author(db: None) -> None:
     del db
     user_model = get_user_model()
     with system_context(reason="test threaded model autofollow setup"):
-        user = user_model.objects.create_user(username="author", email="author@example.com")
+        user = user_model.objects.create_user(audience="member", username="author", email="author@example.com")
         ticket = ThreadedTicket.objects.create(title="Autofollow")
 
     with actor_context(user):
@@ -1121,7 +1071,7 @@ def test_threaded_model_updates_comment_content(db: None) -> None:
     del db
     user_model = get_user_model()
     with system_context(reason="test threaded model message edit setup"):
-        user = user_model.objects.create_user(username="editor", email="editor@example.com")
+        user = user_model.objects.create_user(audience="member", username="editor", email="editor@example.com")
         ticket = ThreadedTicket.objects.create(title="Editable")
 
     with actor_context(user):
@@ -1158,7 +1108,7 @@ def test_threaded_model_rejects_system_message_updates(db: None) -> None:
     del db
     user_model = get_user_model()
     with system_context(reason="test threaded model message edit guard setup"):
-        user = user_model.objects.create_user(username="edit-guard", email="guard@example.com")
+        user = user_model.objects.create_user(audience="member", username="edit-guard", email="guard@example.com")
         ticket = ThreadedTicket.objects.create(title="Immutable")
 
     with actor_context(user):
@@ -1178,11 +1128,19 @@ def test_threaded_model_post_notifies_matching_followers(db: None) -> None:
     del db
     user_model = get_user_model()
     with system_context(reason="test threaded model notification setup"):
-        author = user_model.objects.create_user(username="notify-author", email="notify-author@example.com")
-        watcher = user_model.objects.create_user(username="notify-watcher", email="watcher@example.com")
-        muted = user_model.objects.create_user(username="notify-muted", email="muted@example.com")
-        activity_only = user_model.objects.create_user(username="notify-activity", email="activity@example.com")
-        inbox_watcher = user_model.objects.create_user(username="notify-inbox", email="inbox@example.com")
+        author = user_model.objects.create_user(
+            audience="member", username="notify-author", email="notify-author@example.com"
+        )
+        watcher = user_model.objects.create_user(
+            audience="member", username="notify-watcher", email="watcher@example.com"
+        )
+        muted = user_model.objects.create_user(audience="member", username="notify-muted", email="muted@example.com")
+        activity_only = user_model.objects.create_user(
+            audience="member", username="notify-activity", email="activity@example.com"
+        )
+        inbox_watcher = user_model.objects.create_user(
+            audience="member", username="notify-inbox", email="inbox@example.com"
+        )
         ticket = ThreadedTicket.objects.create(title="Notification case")
         ticket.message_subscribe(user=watcher, notification_policy="email", subtype_keys=("comment",))
         ticket.message_subscribe(user=muted, notification_policy="muted")
@@ -1217,8 +1175,12 @@ def test_threaded_model_mark_read_advances_receipt(db: None) -> None:
     del db
     user_model = get_user_model()
     with system_context(reason="test threaded model mark-read setup"):
-        author = user_model.objects.create_user(username="read-author", email="read-author@example.com")
-        watcher = user_model.objects.create_user(username="read-watcher", email="read-watcher@example.com")
+        author = user_model.objects.create_user(
+            audience="member", username="read-author", email="read-author@example.com"
+        )
+        watcher = user_model.objects.create_user(
+            audience="member", username="read-watcher", email="read-watcher@example.com"
+        )
         ticket = ThreadedTicket.objects.create(title="Read state")
         ticket.message_subscribe(user=watcher)
 
@@ -1248,8 +1210,12 @@ def test_threaded_model_marks_one_message_done(db: None) -> None:
     del db
     user_model = get_user_model()
     with system_context(reason="test threaded model message-done setup"):
-        author = user_model.objects.create_user(username="done-author", email="done-author@example.com")
-        watcher = user_model.objects.create_user(username="done-watcher", email="done-watcher@example.com")
+        author = user_model.objects.create_user(
+            audience="member", username="done-author", email="done-author@example.com"
+        )
+        watcher = user_model.objects.create_user(
+            audience="member", username="done-watcher", email="done-watcher@example.com"
+        )
         ticket = ThreadedTicket.objects.create(title="Needaction state")
         other_ticket = ThreadedTicket.objects.create(title="Other needaction state")
         ticket.message_subscribe(user=watcher)
@@ -1296,9 +1262,15 @@ def test_unread_count_respects_default_subtype_subscription(db: None) -> None:
     del db
     user_model = get_user_model()
     with system_context(reason="test unread subtype subscription setup"):
-        author = user_model.objects.create_user(username="mute-author", email="mute-author@example.com")
-        default_watcher = user_model.objects.create_user(username="mute-default", email="mute-default@example.com")
-        promo_watcher = user_model.objects.create_user(username="mute-promo", email="mute-promo@example.com")
+        author = user_model.objects.create_user(
+            audience="member", username="mute-author", email="mute-author@example.com"
+        )
+        default_watcher = user_model.objects.create_user(
+            audience="member", username="mute-default", email="mute-default@example.com"
+        )
+        promo_watcher = user_model.objects.create_user(
+            audience="member", username="mute-promo", email="mute-promo@example.com"
+        )
         ticket = ThreadedTicket.objects.create(title="Subtype muting")
         # No subtype_keys → the default subscription, the same state the follow UI shows.
         ticket.message_subscribe(user=default_watcher)
@@ -1341,8 +1313,12 @@ def test_threaded_model_post_notifies_direct_recipient_without_following(db: Non
     del db
     user_model = get_user_model()
     with system_context(reason="test threaded model direct-recipient setup"):
-        author = user_model.objects.create_user(username="direct-author", email="direct-author@example.com")
-        recipient = user_model.objects.create_user(username="direct-recipient", email="direct@example.com")
+        author = user_model.objects.create_user(
+            audience="member", username="direct-author", email="direct-author@example.com"
+        )
+        recipient = user_model.objects.create_user(
+            audience="member", username="direct-recipient", email="direct@example.com"
+        )
         ticket = ThreadedTicket.objects.create(title="Direct recipient")
 
     with actor_context(author):
@@ -1361,10 +1337,16 @@ def test_threaded_model_suggests_record_user_and_latest_direct_recipient(db: Non
     del db
     user_model = get_user_model()
     with system_context(reason="test threaded model suggested recipients setup"):
-        author = user_model.objects.create_user(username="suggest-author", email="suggest-author@example.com")
-        assignee = user_model.objects.create_user(username="suggest-assignee", email="assignee@example.com")
-        recipient = user_model.objects.create_user(username="suggest-recipient", email="recipient@example.com")
-        follower = user_model.objects.create_user(username="suggest-follower", email="follower@example.com")
+        author = create_platform_admin("suggest-author")
+        assignee = user_model.objects.create_user(
+            audience="member", username="suggest-assignee", email="assignee@example.com"
+        )
+        recipient = user_model.objects.create_user(
+            audience="member", username="suggest-recipient", email="recipient@example.com"
+        )
+        follower = user_model.objects.create_user(
+            audience="member", username="suggest-follower", email="follower@example.com"
+        )
         ticket = ThreadedTicket.objects.create(title="Suggested recipients", assigned_user=assignee)
         ticket.message_subscribe(user=follower)
 
@@ -1390,8 +1372,10 @@ def test_threaded_model_post_can_autofollow_direct_recipient(db: None) -> None:
     del db
     user_model = get_user_model()
     with system_context(reason="test threaded model direct-recipient-autofollow setup"):
-        author = user_model.objects.create_user(username="direct-follow-author", email="follow-author@example.com")
-        recipient = user_model.objects.create_user(
+        author = user_model.objects.create_user(
+            audience="member", username="direct-follow-author", email="follow-author@example.com"
+        )
+        recipient = user_model.objects.create_user(audience="member", 
             username="direct-follow-recipient",
             email="follow-recipient@example.com",
         )
@@ -1420,21 +1404,25 @@ def _record_holders(doc: Any, **holders: Any) -> None:
 
 
 @pytest.mark.usefixtures("activity_catalog")
-def test_record_task_completion_notifies_the_records_activity_followers() -> None:
-    """Completing a record task delivers to the record's followers of that subtype."""
+def test_activity_completion_notifies_the_records_activity_followers() -> None:
+    """Completing a record activity delivers to the record's followers of that subtype."""
 
     user_model = get_user_model()
     with system_context(reason="test threaded model activity notification setup"):
-        author = user_model.objects.create_user(username="activity-author", email="activity-author@example.com")
-        watcher = user_model.objects.create_user(username="activity-watcher", email="activity-watcher@example.com")
+        author = user_model.objects.create_user(
+            audience="member", username="activity-author", email="activity-author@example.com",
+        )
+        watcher = user_model.objects.create_user(
+            audience="member", username="activity-watcher", email="activity-watcher@example.com",
+        )
         doc = ChatterDoc.objects.create(title="Activity notification")
         _record_holders(doc, writer=author, reader=watcher)
         doc.message_subscribe(user=watcher, notification_policy="email", subtype_keys=("activity_done",))
 
     with actor_context(author):
         record = ChatterDoc.objects.get(pk=doc.pk)
-        task = ProjectTask.objects.schedule(record, title="Call customer", due_date=_AT.date())
-        task.complete(feedback="Done.")
+        activity = Activity.objects.schedule(record, title="Call customer", due_date=_AT.date())
+        activity.complete(feedback="Done.")
 
     notification = ThreadNotification._base_manager.select_related("message", "message__subtype").get(user=watcher)
     assert notification.notification_type == "email"
@@ -1443,8 +1431,8 @@ def test_record_task_completion_notifies_the_records_activity_followers() -> Non
 
 
 @pytest.mark.usefixtures("activity_catalog")
-def test_agent_record_task_completion_posts_system_message_with_service_user(monkeypatch: pytest.MonkeyPatch) -> None:
-    """An agent completing a record task posts the record's log as its service user."""
+def test_agent_activity_completion_posts_system_message_with_service_user(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An agent completing a record activity posts the record's log as its service user."""
 
     user_model = get_user_model()
     with system_context(reason="test.messaging.agent_activity.setup"):
@@ -1456,10 +1444,10 @@ def test_agent_record_task_completion_posts_system_message_with_service_user(mon
         service_user_id = agent.user_id
         doc = ChatterDoc.objects.create(title="Agent activity")
         _record_holders(doc, reader=owner, writer=agent.user)
-        task = ProjectTask.objects.schedule(doc, title="Close the loop", assignee=owner, due_date=_AT.date())
+        activity = Activity.objects.schedule(doc, title="Close the loop", assignee=owner, due_date=_AT.date())
 
     with actor_context(agent.principal_subject()):
-        ProjectTask.objects.get(pk=task.pk).complete(feedback="Handled by agent.")
+        Activity.objects.get(pk=activity.pk).complete(feedback="Handled by agent.")
 
     message = Message._base_manager.get(subtype__key="activity_done")
     assert message.created_by_id == service_user_id  # a system post, never the acting agent
@@ -1477,9 +1465,12 @@ def test_threaded_model_post_accepts_storage_attachments(db: None, tmp_path: Pat
     del db
     user_model = get_user_model()
     with system_context(reason="test threaded model attachment setup"):
-        user = user_model.objects.create_user(username="attach-author", email="attach-author@example.com")
+        user = user_model.objects.create_user(
+            audience="member", username="attach-author", email="attach-author@example.com"
+        )
         _storage_drive(tmp_path, owner=user)
-        file, _created = StorageFile.objects.ingest_bytes(b"Attachment body", filename="brief.txt", owner_id=user.pk)
+        file, _created = StorageFile.objects.ingest_bytes(b"Attachment body", filename="brief.txt")
+        file.system_grant_record_access("viewer", user)
         ticket = ThreadedTicket.objects.create(title="Attachment case")
 
     with actor_context(user):
@@ -1493,7 +1484,9 @@ def test_threaded_model_post_accepts_storage_attachments(db: None, tmp_path: Pat
     assert body_part.fragment.text == "See attached."
     assert attachment_part.disposition == "attachment"
     assert attachment_part.name == "brief.txt"
-    assert attachment_part.file_id == file.pk
+    assert attachment_part.file_id != file.pk
+    assert attachment_part.file.blob_id == file.blob_id
+    assert attachment_part.file.parent == ticket
     assert attachment_part.file.size_bytes == len(b"Attachment body")
 
 
@@ -1510,7 +1503,7 @@ def test_unnamed_media_ingest_names_the_file_from_its_mime(db: None, tmp_path: P
     del db
     user_model = get_user_model()
     with system_context(reason="test unnamed media ingest setup"):
-        user = user_model.objects.create_user(username="wa-media", email="wa-media@example.com")
+        user = user_model.objects.create_user(audience="member", username="wa-media", email="wa-media@example.com")
         _storage_drive(tmp_path, owner=user)
     channel = make_integration("wa-media-chan", model=Channel, backend_class="manual")
 
@@ -1539,7 +1532,7 @@ def test_nameless_chat_part_names_from_the_message_id(db: None, tmp_path: Path) 
     del db
     user_model = get_user_model()
     with system_context(reason="test chat media ingest setup"):
-        user = user_model.objects.create_user(username="chat-media", email="chat-media@example.com")
+        user = user_model.objects.create_user(audience="member", username="chat-media", email="chat-media@example.com")
         _storage_drive(tmp_path, owner=user)
     channel = make_integration("chat-media-chan", model=Channel, backend_class="manual")
 
@@ -1571,7 +1564,9 @@ def test_nameless_email_inline_part_names_from_the_content_id(db: None, tmp_path
     del db
     user_model = get_user_model()
     with system_context(reason="test inline media ingest setup"):
-        user = user_model.objects.create_user(username="mail-inline", email="mail-inline@example.com")
+        user = user_model.objects.create_user(
+            audience="member", username="mail-inline", email="mail-inline@example.com"
+        )
         _storage_drive(tmp_path, owner=user)
     channel = make_integration("mail-inline-chan", model=Channel, backend_class="manual")
 
@@ -1604,7 +1599,9 @@ def test_deduped_file_keeps_first_name_while_each_part_keeps_its_own(db: None, t
     shared_bytes = b"\xff\xd8\xff\xe0 shared chat media bytes"
     user_model = get_user_model()
     with system_context(reason="test dedup media ingest setup"):
-        user = user_model.objects.create_user(username="dedup-media", email="dedup-media@example.com")
+        user = user_model.objects.create_user(
+            audience="member", username="dedup-media", email="dedup-media@example.com"
+        )
         _storage_drive(tmp_path, owner=user)
     channel = make_integration("dedup-media-chan", model=Channel, backend_class="manual")
 
@@ -1673,18 +1670,18 @@ def test_threaded_model_history_uses_persisted_update_fields(db: None) -> None:
 
 
 @pytest.mark.usefixtures("activity_catalog")
-def test_threaded_model_schedules_and_completes_a_record_task() -> None:
-    """A threaded record carries record tasks; completing one logs it on the record."""
+def test_threaded_model_schedules_and_completes_an_activity() -> None:
+    """A threaded record carries activities; completing one logs it on the record."""
 
     user_model = get_user_model()
-    with system_context(reason="test threaded model record task setup"):
-        user = user_model.objects.create_user(username="assignee", email="assignee@example.com")
-        ticket = ChatterDoc.objects.create(title="Record task case")
+    with system_context(reason="test threaded model record activity setup"):
+        user = user_model.objects.create_user(audience="member", username="assignee", email="assignee@example.com")
+        ticket = ChatterDoc.objects.create(title="Record activity case")
         _record_holders(ticket, writer=user)
 
     with actor_context(user):
         ticket = ChatterDoc.objects.get(pk=ticket.pk)
-        task = ProjectTask.objects.schedule(
+        activity = Activity.objects.schedule(
             ticket,
             title="Call customer",
             note="Ask about the rollout.",
@@ -1692,19 +1689,18 @@ def test_threaded_model_schedules_and_completes_a_record_task() -> None:
             activity_type="call",
         )
 
-    task.refresh_from_db()
-    assert task.assignee_id == user.pk
-    assert task.subject == ticket
-    assert (task.title, task.note, task.due_date) == ("Call customer", "Ask about the rollout.", _AT.date())
-    assert task.activity_type_id == "call"
-    assert task.status == "open"
+    activity.refresh_from_db()
+    assert activity.assignee_id == user.pk
+    assert activity.parent == ticket
+    assert (activity.title, activity.note, activity.due_date) == ("Call customer", "Ask about the rollout.", _AT.date())
+    assert activity.activity_type_id == "call"
+    assert activity.state == "open"
     with actor_context(user):
-        assert list(ProjectTask.objects.for_record(ticket)) == [task]
-        completed = task.complete(feedback="Customer confirmed.")
+        assert list(Activity.objects.for_record(ticket)) == [activity]
+        completed = activity.complete(feedback="Customer confirmed.")
 
     completed.refresh_from_db()
-    assert completed.status == "done"
-    assert completed.done_at is not None
+    assert completed.state == "done"
     message = Message._base_manager.get(subtype__key="activity_done")
     assert message.thread_id == ThreadAttachment._base_manager.get(object_id=ticket.pk).thread_id
     assert Part._base_manager.select_related("fragment").get(message=message).fragment.text == (
@@ -2132,7 +2128,7 @@ def test_group_ingest_resolves_visibility_and_accumulates_unique_recipients(chan
         message=landed[0],
         role=Recipient.RecipientRole.TO,
     )
-    with system_context(reason="test group messaging constraints"):
+    with system_context(reason="fixtures.load"):
         with pytest.raises(IntegrityError), transaction.atomic():
             Recipient._base_manager.create(
                 message=landed[0],
@@ -2329,23 +2325,21 @@ def test_resync_rethreads_and_reconciles_both_thread_counters(channel: Any) -> N
 
 
 def test_resync_rehomes_null_thread_message_and_bumps_winner(channel: Any) -> None:
-    """A thread-less message re-homed on re-sync still bumps the winning thread (H1).
+    """A thread-less message re-parented by re-sync still bumps the winning thread (H1).
 
-    An explicitly detached message can survive without its former thread.
+    A provider event may be retained before it has a thread.
     A later re-sync that resolves that message onto thread B must bump B's ``message_count``
     even though the prior thread was NULL — the winner gains the message whenever the
     resolved thread differs from the prior one, and there is simply no losing thread to
     recount. Gating the bump on ``created`` alone (or on a non-null prior) dropped this
-    re-home, leaving B's count stuck.
+    re-parent, leaving B's count stuck.
     """
 
     b_sent = _AT + timedelta(days=1)
-    _ingest([_parsed("b", subject="Beta topic", references=("a",), sent_at=b_sent)], channel=channel)
-    orphan_thread = Message._base_manager.get(external_id="b").thread
-    # Detach first: thread deletion owns and cascades every message still attached.
-    with system_context(reason="test null-thread re-home setup"):
-        Message._base_manager.filter(external_id="b").update(thread=None)
-        Thread._base_manager.filter(pk=orphan_thread.pk).delete()
+    with system_context(reason="fixtures.load"):
+        Message._base_manager.create(
+            channel=channel, external_id="b", platform="email", status="synced", sent_at=b_sent,
+        )
     assert Message._base_manager.get(external_id="b").thread_id is None
 
     _ingest([_parsed("a", subject="Alpha topic", sent_at=_AT)], channel=channel)
@@ -2432,7 +2426,7 @@ def test_second_title_part_is_rejected(channel: Any) -> None:
 
     _ingest([_parsed("m1", subject="Only title", sent_at=_AT)], channel=channel)
     message = Message._base_manager.get(external_id="m1")
-    with system_context(reason="test second title part"):
+    with system_context(reason="fixtures.load"):
         fragment = Fragment.objects.upsert(text="Second title")
         with pytest.raises(IntegrityError), transaction.atomic():
             Part._base_manager.create(
@@ -2517,8 +2511,12 @@ def test_read_receipts_anchor_unread_and_never_regress(db: None, equal_timestamp
     del db
     user_model = get_user_model()
     with system_context(reason="test receipts setup"):
-        author = user_model.objects.create_user(username="receipt-author", email="receipt-author@example.com")
-        watcher = user_model.objects.create_user(username="receipt-watcher", email="receipt-watcher@example.com")
+        author = user_model.objects.create_user(
+            audience="member", username="receipt-author", email="receipt-author@example.com"
+        )
+        watcher = user_model.objects.create_user(
+            audience="member", username="receipt-watcher", email="receipt-watcher@example.com"
+        )
         ticket = ThreadedTicket.objects.create(title="Receipt case")
         ticket.message_subscribe(user=watcher)
 
@@ -2582,7 +2580,9 @@ def test_record_history_captures_write_without_post_access(db: None) -> None:
     """Record write and comment post are separate permissions, including capture."""
 
     with system_context(reason="history write setup"):
-        writer = get_user_model().objects.create_user(username="history-writer", email="history@example.com")
+        writer = get_user_model().objects.create_user(
+            audience="member", username="history-writer", email="history@example.com"
+        )
         doc = ChatterDoc.objects.create(title="Document 1", status="open")
         before = Message._base_manager.count()
     _grant(doc, "writer", writer)
@@ -2605,7 +2605,9 @@ def test_user_authored_post_still_denied_without_post_access(db: None) -> None:
     del db
     user_model = get_user_model()
     with system_context(reason="test.chatterdemo.part1b.seed"):
-        writer = user_model.objects.create_user(username="cdc-writer2", email="cdc-writer2@example.com")
+        writer = user_model.objects.create_user(
+            audience="member", username="cdc-writer2", email="cdc-writer2@example.com"
+        )
         doc = ChatterDoc.objects.create(title="Document 2", status="open")
     _grant(doc, "writer", writer)
 
@@ -2702,11 +2704,15 @@ def test_post_on_opted_in_host_emits_one_member_gated_thread_changed(
     del db
     user_model = get_user_model()
     with system_context(reason="test opted-in room seed"):
-        member = user_model.objects.create_user(username="room-member", email="room-member@example.com")
-        stranger = user_model.objects.create_user(username="room-stranger", email="room-stranger@example.com")
+        member = user_model.objects.create_user(
+            audience="member", username="room-member", email="room-member@example.com"
+        )
+        stranger = user_model.objects.create_user(
+            audience="member", username="room-stranger", email="room-stranger@example.com"
+        )
         room = BroadcastRoom.objects.create(title="general")
         thread = room.message_thread(create=True)
-    _grant(thread, "reader", member)
+    _grant(thread, "viewer", member)
 
     with _collecting_thread_broadcasts(monkeypatch) as sent:
         with system_context(reason="test opted-in room post"):
@@ -2777,7 +2783,9 @@ def test_resubscribe_preserves_follower_policy(db: None) -> None:
     del db
     user_model = get_user_model()
     with system_context(reason="test resubscribe seed"):
-        watcher = user_model.objects.create_user(username="resub-watcher", email="resub-watcher@example.com")
+        watcher = user_model.objects.create_user(
+            audience="member", username="resub-watcher", email="resub-watcher@example.com"
+        )
         ticket = ThreadedTicket.objects.create(title="Resub case")
         first = ticket.message_subscribe(user=watcher, notification_policy="muted", subtype_keys=("comment",))
         assert first.notification_policy == "muted"
@@ -2824,8 +2832,10 @@ def test_broadcasting_room_creator_socket_gated_by_membership(db: None) -> None:
     """Broadcasting threads release ownership but retain their creator attribution."""
 
     del db
-    creator = get_user_model().objects.create_user(username="room-creator", email="room-creator@example.com")
-    with actor_context(creator):
+    creator = get_user_model().objects.create_user(
+        audience="member", username="room-creator", email="room-creator@example.com"
+    )
+    with actor_context(creator), system_context(reason="fixtures.load"):
         room = BroadcastRoom.objects.create(title="creator-room")
         thread = room.message_thread(create=True)
     assert thread.owner_id is None
@@ -2842,14 +2852,16 @@ def test_broadcasting_room_creator_socket_gated_by_membership(db: None) -> None:
         # Not a member: the socket is dark despite having created the room.
         assert ChangeReadGate(Thread, creator_subject).filter(change) is None
 
-        # Following grants no access; an explicit share makes the socket live.
+        # An unreadable room cannot be followed; an explicit share makes it readable.
+        with pytest.raises(PermissionDenied):
+            room.message_subscribe(user=creator)
+        _grant(room, "viewer", creator)
         room.message_subscribe(user=creator)
-        thread.grant_reader(user_id=creator.pk)
         assert ChangeReadGate(Thread, creator_subject).filter(change) is not None
 
         # Removing the explicit share makes the socket go dark again.
         room.message_unsubscribe(user=creator)
-        thread.revoke_reader(user_id=creator.pk)
+        delete_relationship(RelationshipTuple(to_object_ref(room), "viewer", creator_subject))
         assert ChangeReadGate(Thread, creator_subject).filter(change) is None
 
         for change_reader in (thread.grant_reader, thread.revoke_reader):
@@ -2867,7 +2879,9 @@ def test_first_post_autofollow_seeds_the_author_receipt(db: None) -> None:
     del db
     user_model = get_user_model()
     with system_context(reason="test first-post receipt setup"):
-        author = user_model.objects.create_user(username="first-post-author", email="first-post@example.com")
+        author = user_model.objects.create_user(
+            audience="member", username="first-post-author", email="first-post@example.com"
+        )
     with actor_context(author):
         ticket = ThreadedTicket.objects.create(title="First post receipt")
         message = ticket.message_post("Hello from an unfollowed record")
@@ -3045,7 +3059,7 @@ def test_ingest_derives_message_kind_from_structure(channel: Any) -> None:
 def test_ingest_resolves_reply_parent(channel: Any) -> None:
     """``in_reply_to`` lands the single-parent pointer, for email and named chats.
 
-    The pointer is the ``Message.parent`` contract the model docstring promises:
+    The pointer is the ``Message.reply_to`` contract the model docstring promises:
     thread membership and the parent pointer both resolve from the same hint,
     each through its owner.
     """
@@ -3054,7 +3068,7 @@ def test_ingest_resolves_reply_parent(channel: Any) -> None:
     assert _ingest([_parsed("reply@x", subject="Re: Plans", in_reply_to="root@x")], channel=channel) == 1
     root = Message._base_manager.get(external_id="root@x")
     reply = Message._base_manager.get(external_id="reply@x")
-    assert reply.parent_id == root.pk
+    assert reply.reply_to_id == root.pk
     assert reply.thread_id == root.thread_id
 
     chat = ParsedThread(external_id="room-1", modality="group")
@@ -3062,7 +3076,7 @@ def test_ingest_resolves_reply_parent(channel: Any) -> None:
     second = replace(_parsed("chat-b", subject="", in_reply_to="chat-a"), thread=chat)
     assert _ingest([first, second], channel=channel) == 2
     chat_reply = Message._base_manager.get(external_id="chat-b")
-    assert chat_reply.parent_id == Message._base_manager.get(external_id="chat-a").pk
+    assert chat_reply.reply_to_id == Message._base_manager.get(external_id="chat-a").pk
 
 
 def test_ingest_reply_before_parent_heals_on_resync(channel: Any) -> None:
@@ -3076,12 +3090,12 @@ def test_ingest_reply_before_parent_heals_on_resync(channel: Any) -> None:
     reply = _parsed("late-reply@x", subject="Re: Plans", in_reply_to="late-root@x")
     assert _ingest([reply], channel=channel) == 1
     row = Message._base_manager.get(external_id="late-reply@x")
-    assert row.parent_id is None
+    assert row.reply_to_id is None
 
     assert _ingest([_parsed("late-root@x", subject="Plans")], channel=channel) == 1
     assert _ingest([reply], channel=channel) == 1
     row.refresh_from_db()
-    assert row.parent_id == Message._base_manager.get(external_id="late-root@x").pk
+    assert row.reply_to_id == Message._base_manager.get(external_id="late-root@x").pk
     assert row.edit_history == []
 
 
@@ -3279,7 +3293,7 @@ def test_conversation_labels_never_name_the_sender_of_a_trashed_message(channel:
 def test_integration_reader_reads_channel_messages_and_parts_without_write(channel: Any) -> None:
     """A standing integration ``reader`` reads what the channel carries, never writes it."""
 
-    reader = get_user_model().objects.create_user(username="integration-reader")
+    reader = get_user_model().objects.create_user(audience="member", username="integration-reader")
     with system_context(reason="test integration reader ingest"):
         (message,) = Message.objects.ingest([_parsed("integration-reader-1")], channel=channel)
         part_ids = list(Part._base_manager.filter(message=message).values_list("pk", flat=True))
@@ -3288,7 +3302,7 @@ def test_integration_reader_reads_channel_messages_and_parts_without_write(chann
     assert not Part.objects.with_actor(reader).filter(pk__in=part_ids).exists()
 
     with actor_context(channel.owner):
-        channel.grant_record_access("reader", reader)
+        channel.integration_ptr.grant_record_access("viewer", reader)
 
     assert channel.with_actor(reader).has_access("read")
     assert not channel.with_actor(reader).has_access("write")

@@ -309,7 +309,7 @@ test("Project transfer uses the actor-scoped user relation picker, permits clear
   const { result } = renderHook(useProjectFormDeclaration);
   const props = propsOf<FormProps>(result.current);
   const action = parsePageActions(props.children).find(({ id }) => id === "transfer-ownership")!;
-  expect(action).toMatchObject({ placement: "menu", permission: "transfer" });
+  expect(action).toMatchObject({ placement: "menu", permission: "manage" });
   expect(action.args).toEqual([expect.objectContaining({ name: "owner", argKind: "relation", resource: "iam.User", optional: true })]);
   expect(props.returning).toContain("owner.id");
   const context = { record: { id: "prj_1", owner: { id: "usr_old" } }, selectedIds: ["prj_1"] };

@@ -24,7 +24,9 @@ from angee.agents.backends import InferenceDiagnostic
 from angee.base.fields.state import StateField
 from angee.base.models.derived import DerivedFrom
 from angee.base.testing.locks import submit, wait_for_lock
+from angee.base.testing.verbs import manager_and_queryset_verbs
 from angee.extraction.acquisition import AcquisitionFailure, ExtractionConfig, PageCarrier, PartCarrier, prepare_pages
+from angee.extraction.autoconfig import SETTINGS
 from angee.extraction.contracts import PipelineError, Source
 from angee.extraction.managers import StaleExtraction
 from angee.extraction.testing.fixtures import SCHEMA
@@ -46,6 +48,32 @@ ExtractionSource = apps.get_model("extraction", "ExtractionSource")
 File = apps.get_model("storage", "File")
 
 
+def test_extraction_models_and_verbs() -> None:
+    registered = set(apps.get_app_config("extraction").get_models())
+    assert registered == {Extraction, ExtractionLineage, ExtractionPage, ExtractionPart, ExtractionSource}
+
+    assert manager_and_queryset_verbs(registered, addon="angee.extraction") == {
+        "Extraction.manager": {
+            "authorized_document_sources", "current_for", "current_for_attempt", "current_for_attempts",
+            "current_revision_expression",
+            "inference_authority_base", "inference_candidate_selectors", "inference_current_head",
+            "lock_current_for_attempt", "prepare_pages", "retain_result", "reused_inference",
+        },
+        "Extraction.queryset": {"validate_insert"},
+        "ExtractionLineage.queryset": {"validate_insert"},
+        "ExtractionPage.queryset": {"validate_insert"},
+        "ExtractionPart.queryset": {"validate_insert"},
+        "ExtractionSource.queryset": {"validate_insert"},
+    }
+
+
+def test_extraction_setting_surface() -> None:
+    assert {name for name in SETTINGS if name.startswith("ANGEE_EXTRACTION_")} == {
+        "ANGEE_EXTRACTION_MAX_BYTES",
+        "ANGEE_EXTRACTION_PROFILE_CLASSES",
+    }
+
+
 def test_extraction_storage_shape_has_one_target_and_outcome():
     """The model owns the FK target, revision link and exclusive outcome storage."""
     assert not isinstance(ExtractionLineage._meta.pk, CharField)
@@ -56,12 +84,6 @@ def test_extraction_storage_shape_has_one_target_and_outcome():
     for old in ("lineage_key", "status", "error_code", "provenance", "content_type", "object_id"):
         with pytest.raises(FieldDoesNotExist):
             Extraction._meta.get_field(old)
-
-
-
-
-
-
 
 
 def test_retention_preserves_sources_parts_pages_and_typed_missing_values(evidence):
@@ -540,24 +562,6 @@ def test_target_reader_inherits_evidence_access_without_becoming_its_creator(evi
         assert not evidence_row.with_actor(outsider).has_access("read")
 
 
-def test_target_reader_can_read_bound_parts_but_cannot_share(evidence):
-    retain, values = evidence
-    owner = values["actor"]
-    reader = get_user_model().objects.create_user(username="target-only-reader")
-    onward = get_user_model().objects.create_user(username="onward-reader")
-    target = values["target"]
-    row = retain()
-    part = row.parts.get()
-    target.with_actor(owner).grant_record_access("viewer", reader)
-    assert row.with_actor(reader).has_access("read")
-    assert part.with_actor(reader).has_access("read")
-    with actor_context(reader), pytest.raises(PermissionDenied):
-        row.with_actor(reader).grant_record_access("viewer", onward)
-    row.with_actor(owner).grant_record_access("viewer", onward)
-    assert row.with_actor(onward).has_access("read")
-    assert not part.with_actor(onward).has_access("read")
-    target.with_actor(owner).revoke_record_access("viewer", reader)
-    assert not part.with_actor(reader).has_access("read")
 
 
 def test_target_access_uses_protected_field_relation(evidence):
@@ -568,15 +572,6 @@ def test_target_access_uses_protected_field_relation(evidence):
     assert row.with_actor(values["actor"]).has_access("read")
 
 
-def test_source_and_target_reader_cannot_share_an_extraction_onward(evidence):
-    retain, values = evidence
-    row = retain()
-    reader = get_user_model().objects.create_user(username="source-reader")
-    onward = get_user_model().objects.create_user(username="source-onward-reader")
-    values["target"].with_actor(values["actor"]).grant_record_access("viewer", reader)
-    assert row.with_actor(reader).has_access("read")
-    with actor_context(reader), pytest.raises(PermissionDenied):
-        row.with_actor(reader).grant_record_access("viewer", onward)
 
 
 @pytest.mark.parametrize("existing", [False, True])

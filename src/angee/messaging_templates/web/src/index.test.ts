@@ -20,7 +20,7 @@ describe("angee.messaging_templates addon manifest", () => {
       route: "messaging_templates.message-templates",
       group: "platform",
       icon: "message-templates",
-      requires: "messaging_templates.MessageTemplate#preview",
+      requires: "messaging_templates.MessageTemplate#write",
     });
     expect(Object.keys(messagingTemplates.icons ?? {})).toEqual(["message-templates"]);
   });
@@ -28,7 +28,7 @@ describe("angee.messaging_templates addon manifest", () => {
   test("adds Backlinks to a message template's Links tab, present for whoever may preview message templates", () => {
     expect(containerChildren(messagingTemplates, "messaging_templates.MessageTemplate#groups")
       .map(([id, child]) => [id, child.requires])).toEqual([
-      ["messaging_templates.backlinks", "messaging_templates.MessageTemplate#preview"],
+      ["messaging_templates.backlinks", "messaging_templates.MessageTemplate#write"],
     ]);
   });
 

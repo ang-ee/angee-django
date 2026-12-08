@@ -16,11 +16,6 @@ export const CalendarDueTasksDocument = graphql(`
       id
       title
       due_date
-      subject {
-        label
-        model_label
-        record_id
-      }
     }
   }
 `);

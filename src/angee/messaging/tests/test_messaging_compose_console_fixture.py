@@ -2,8 +2,8 @@
 
 ``src/angee/messaging/web/src/compose.fixtures.recorded.json`` holds every value the
 console's New message dialog, reply box and transcript stories and native tests quote
-from the server: the console resource metadata of ``messaging.Message``,
-``messaging.Channel`` and ``messaging.Part`` as a host enabling messaging emits it; per seat, the channels it
+from the server: the console resource metadata of ``messaging.Message``
+and ``messaging.Channel`` as a host enabling messaging emits it; per seat, the channels it
 reads and those it may send on as the page's three ``sendable`` reads answer, and the
 recipient bound; the Support and Sales conversations as each seat's transcript reads
 them, Support holding a message in every local delivery state and a synced outgoing
@@ -66,7 +66,6 @@ RECORD = os.environ.get("ANGEE_RECORD_FIXTURES") == "1"
 
 MESSAGE_MODEL = "messaging.Message"
 CHANNEL_MODEL = "messaging.Channel"
-PART_MODEL = "messaging.Part"
 
 SEATS = ("ana", "ben", "cleo", "dana")
 """The seats the stories read as: Ana may send on Support and reads Sales; Ben reads Support; Cleo manages Support;
@@ -96,9 +95,9 @@ _MESSAGE_ROW = (
     "sender { id display_name value party_link_confirmed avatar { id url } "
     "party { id display_name display_avatar { id url } } "
     "merged_into { id party_link_confirmed party { id display_name display_avatar { id url } } } } "
-    "parent { id preview message_type sender { id display_name value } thread { id modality } } "
+    "reply_to { id preview message_type sender { id display_name value } thread { id modality } } "
     "recipients { id role handle { id display_name value } } "
-    "parts { id name type position role disposition cid parent { id type } fragment { id text } "
+    "parts { id name type position role disposition cid parent_part { id type } fragment { id text } "
     "file { id filename content_hash title size_bytes url mime_type { mime_type label } } } "
     "tags { id name }"
 )
@@ -151,7 +150,7 @@ def _rolled_back() -> Iterator[None]:
 
 
 def _system() -> Any:
-    return system_context(reason="tests.messaging.compose.console_fixture")
+    return system_context(reason="fixtures.load")
 
 
 def _answer(result: Any) -> dict[str, Any]:
@@ -268,15 +267,15 @@ def _world(desk: Any, settings: Any) -> SimpleNamespace:
                                         feed_backend_class="stub", owner=feed_owner, display_name="Announcements")
     with _system():
         channels["archive"].disconnect()
-        # Grants name the channel row itself, whatever kind of channel it is.
+        # Grants name the integration root of every channel kind.
         rows = {name: Channel._base_manager.get(pk=channel.pk) for name, channel in channels.items()}
     seats = {name: create_user(f"composer-fixture-{name}") for name in ("ana", "ben", "dana")}
     seats["cleo"] = desk.owner
-    for name, relation in (("ana", "replier"), ("ana", "reader"), ("ben", "reader"), ("dana", "replier")):
-        grant(rows["support"], relation, seats[name])
-    grant(rows["sales"], "reader", seats["ana"])
+    for name, relation in (("ana", "commenter"), ("ana", "viewer"), ("ben", "viewer"), ("dana", "commenter")):
+        grant(rows["support"].integration_ptr, relation, seats[name])
+    grant(rows["sales"].integration_ptr, "viewer", seats["ana"])
     for name in ("sales", "billing", "archive", "feed"):
-        grant(rows[name], "replier", seats["dana"])
+        grant(rows[name].integration_ptr, "commenter", seats["dana"])
     return SimpleNamespace(channels=channels, seats=seats)
 
 
@@ -332,10 +331,20 @@ def test_the_composer_fixture_is_what_the_server_says(  # noqa: PLR0915 -- one r
     answers = {}
     for state, text in (("queued", "We are on it."), ("sent", "Done: you are in."), ("failed", "Your access is ready."),
                         ("retrying", "Checking with the team."), ("uncertain", "One more thing.")):
-        answers[state] = delivered(compose(cleo, f"support-{state}", parent=request.public_id, text=text, queued=True))
+        answers[state] = delivered(
+            compose(cleo, f"support-{state}", reply_to=request.public_id, text=text, queued=True)
+        )
     later = timezone.now() + timedelta(days=1)
-    answers["scheduled"] = delivered(compose(cleo, "support-scheduled", parent=request.public_id, text="Reminder.",
-                                             queued=False, scheduled_at=later.isoformat()))
+    answers["scheduled"] = delivered(
+        compose(
+            cleo,
+            "support-scheduled",
+            reply_to=request.public_id,
+            text="Reminder.",
+            queued=False,
+            scheduled_at=later.isoformat(),
+        )
+    )
     deliver(answers["sent"])
     refusing(421)
     deliver(answers["retrying"])
@@ -447,19 +456,23 @@ def test_the_composer_fixture_is_what_the_server_says(  # noqa: PLR0915 -- one r
             "channel": support, "to": ["client@example.test"], "text": "Second version.", "queued": True,
             "idempotency_key": "conflict",
         }, seats["ana"]))
-    reply = {"parent": request.public_id, "text": "Thanks, adding you now.", "queued": True}
+    reply = {"reply_to": request.public_id, "text": "Thanks, adding you now.", "queued": True}
     send("ana", "reply", reply, reread="support")
-    send("dana", "reply-sales", {"parent": sales_request.public_id, "text": "Quote attached soon.", "queued": True},
-         reread="sales")
-    send("ana", "reply-unaddressed", {"parent": unaddressed.public_id, "text": "Only you.", "queued": True})
-    send("ana", "reply-crowded", {"parent": crowded.public_id, "text": "Hello, all.", "queued": True})
+    send(
+        "dana",
+        "reply-sales",
+        {"reply_to": sales_request.public_id, "text": "Quote attached soon.", "queued": True},
+        reread="sales",
+    )
+    send("ana", "reply-unaddressed", {"reply_to": unaddressed.public_id, "text": "Only you.", "queued": True})
+    send("ana", "reply-crowded", {"reply_to": crowded.public_id, "text": "Hello, all.", "queued": True})
     # Ana loses her right to send on Support; the reply's key and the new email's, replayed, are refused for who may
     # write, though each original was written.
     with _rolled_back():
         compose(seats["ana"], "reply", **reply)
         compose(seats["ana"], "new", **new_email)
         with _system():
-            channels["support"].revoke_record_access("replier", seats["ana"])
+            channels["support"].integration_ptr.revoke_record_access("commenter", seats["ana"])
         for key, variables in (("reply", reply), ("new", new_email)):
             sends.append({"seat": "anaRevoked", "variables": variables,
                           "answer": compose(seats["ana"], key, **variables)})
@@ -467,7 +480,7 @@ def test_the_composer_fixture_is_what_the_server_says(  # noqa: PLR0915 -- one r
     console: Any = schemas.render_metadata()["console"]
     metadata = {
         resource["modelLabel"]: resource for resource in console["angee"]["resources"]
-        if resource["modelLabel"] in {MESSAGE_MODEL, CHANNEL_MODEL, PART_MODEL}
+        if resource["modelLabel"] in {MESSAGE_MODEL, CHANNEL_MODEL}
     }
     recording = _settled({
         "metadata": metadata,

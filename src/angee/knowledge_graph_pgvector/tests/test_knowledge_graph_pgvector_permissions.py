@@ -7,15 +7,9 @@ from django.apps import apps
 from django.core.exceptions import ImproperlyConfigured, PermissionDenied, ValidationError
 from django.db import connection
 from rebac import (
-    RelationshipTuple,
     actor_context,
-    delete_relationship,
     system_context,
-    to_object_ref,
-    to_subject_ref,
-    write_relationships,
 )
-from rebac.models import SchemaOverride, SchemaPermission
 
 from angee.agents.models import InferenceModelUse
 from angee.iam.testing import create_platform_admin, create_user
@@ -41,7 +35,7 @@ def evidence_read(read):
         return read()
 
 
-def test_actor_can_read_current_evidence_with_raw_access_always_denied(passage_records):
+def test_actor_can_read_current_evidence_with_raw_access_reserved_for_admins(passage_records):
     records = passage_records
     reader, outsider = create_user("passage-reader"), create_user("passage-outsider")
     admin = create_platform_admin("passage-admin")
@@ -59,6 +53,12 @@ def test_actor_can_read_current_evidence_with_raw_access_always_denied(passage_r
             assert (
                 evidence_read(Passage.objects.current_readable().filter(pk=records.passages[0].pk).exists) is readable
             )
+            if actor == admin:
+                assert records.passages[0].with_actor(actor).has_access("read")
+                assert embedding.with_actor(actor).has_access("read")
+                assert records.passages[0].with_actor(actor).has_access("write")
+                assert embedding.with_actor(actor).has_access("write")
+                continue
             assert not Passage.objects.filter(pk=records.passages[0].pk).exists()
             current = Passage.objects.current_readable().filter(pk=records.passages[0].pk)
             assert not current.exists()
@@ -125,7 +125,7 @@ def test_private_party_notes_require_read_and_field_permission_and_keep_one_pare
         rows = [Passage.objects.rebuild_for(snapshots[key])[0] for key in keys]
     with actor_context(owner):
         for party in parties:
-            party.grant_record_access("identity_reader", reader)
+            party.grant_record_access("viewer", reader)
         assert evidence_read(Passage.objects.current_readable(source_models=("parties.party",)).count) == 2
     with actor_context(reader):
         assert Party.objects.filter(pk=person.pk).exists()
@@ -135,70 +135,19 @@ def test_private_party_notes_require_read_and_field_permission_and_keep_one_pare
     with system_context(reason="test.pgvector.notes_projection"):
         assert not pending.exists()
     with actor_context(owner):
-        parties[0].grant_record_access("reader", reader)
+        parties[0].grant_record_access("editor", reader)
     with actor_context(reader):
         current = Passage.objects.current_readable().values_list("pk", flat=True)
         assert evidence_read(lambda: list(current)) == [rows[0].pk]
 
 
-@pytest.mark.django_db
-def test_message_passages_require_live_read_of_each_indexed_part():
-    channel = make_integration("passage-part-reader", model=Channel, backend_class="manual")
-    with system_context(reason="test.pgvector.restricted_parts"):
-        Channel.objects.filter(pk=channel.pk).update(search_index_enabled=True)
-        message = Message.objects.create(channel=channel)
-        title = Part.objects.create(
-            message=message, role=Part.PartRole.TITLE, fragment=Fragment.objects.upsert(text="Invented title"),
-        )
-        body = Part.objects.create(
-            message=message, role=Part.PartRole.BODY, fragment=Fragment.objects.upsert(text="Invented indexed text."),
-        )
-        Part.objects.create(
-            message=message, role=Part.PartRole.BODY, type="text/html",
-            fragment=Fragment.objects.upsert(text="<p>Invented alternative</p>"),
-        )
-        key = SourceKey("messaging.message", message.pk)
-        snapshot = snapshots_for((key,))[key]
-        indexed = [part.pk for part in Passage.objects.rebuild_for(snapshot)]
-
-    reader = channel.owner
-    with actor_context(reader):
-        assert Message.objects.filter(pk=message.pk).exists()
-        baseline = Passage.objects.current_readable(source_models=("messaging.message",))
-        assert evidence_read(lambda: list(baseline.values_list("pk", flat=True))) == indexed
-
-    permission = SchemaPermission.objects.get(definition__resource_type="messaging/part", name="read")
-    override = SchemaOverride.objects.create(
-        kind=SchemaOverride.KIND_TIGHTEN, target=permission, expression="editor",
-        reason="test: message parts need a direct grant",
-    )
-    try:
-        title_grant, body_grant = (
-            RelationshipTuple(to_object_ref(part), "editor", to_subject_ref(reader)) for part in (title, body)
-        )
-        write_relationships([title_grant])
-        with actor_context(reader):
-            assert Message.objects.filter(pk=message.pk).exists()
-            assert not snapshots_for((key,))
-            restricted = Passage.objects.current_readable(source_models=("messaging.message",))
-            assert not evidence_read(restricted.exists)
-        write_relationships([body_grant])
-        with actor_context(reader):
-            assert snapshots_for((key,))[key] == snapshot
-            assert set(evidence_read(lambda: list(restricted.values_list("pk", flat=True)))) == set(indexed)
-        delete_relationship(title_grant)
-        with actor_context(reader):
-            assert not snapshots_for((key,))
-            assert not evidence_read(restricted.exists)
-    finally:
-        override.delete()
 
 
 @pytest.mark.django_db
 def test_message_copies_project_full_parts_with_channel_opt_in_and_live_freshness():
     first = make_integration("search-channel-first", model=Channel, backend_class="manual")
     second = make_integration("search-channel-second", model=Channel, backend_class="manual")
-    with system_context(reason="test.pgvector.message_setup"):
+    with system_context(reason="fixtures.load"):
         assert not first.search_index_enabled and not second.search_index_enabled
         Channel.objects.filter(pk__in=(first.pk, second.pk)).update(search_index_enabled=True)
         shared = Fragment.objects.upsert(text="Shared first paragraph")
@@ -222,7 +171,7 @@ def test_message_copies_project_full_parts_with_channel_opt_in_and_live_freshnes
     with actor_context(first.owner):
         visible = Passage.objects.current_readable(source_models=("messaging.message",))
         assert evidence_read(lambda: list(visible.values_list("source_id", flat=True))) == [messages[0].pk]
-    with system_context(reason="test.pgvector.part_replacement"):
+    with system_context(reason="fixtures.load"):
         old_updated_at = messages[0].updated_at
         Part.objects.filter(message=messages[0], position=2).delete()
         messages[0].refresh_from_db()
@@ -254,7 +203,7 @@ def test_vault_selection_checks_model_read_approval_and_capability(passage_recor
     with actor_context(selector), pytest.raises(PermissionDenied, match="not approved"):
         records.vault.clean()
     settings.ANGEE_INFERENCE_APPROVED_DEPLOYMENTS = None
-    with system_context(reason="test.pgvector.wrong_use"):
+    with system_context(reason="fixtures.load"):
         type(records.model).objects.filter(pk=records.model.pk).update(model_use=InferenceModelUse.CHAT)
     records.model.refresh_from_db()
     with actor_context(records.model.provider.owner), pytest.raises(ValueError, match="uses"):

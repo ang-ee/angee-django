@@ -38,8 +38,8 @@ def test_follow_requires_read_and_revoking_read_ends_follow(db: None) -> None:
     del db
     users = apps.get_model("iam", "User")
     with system_context(reason="tests.people.follow_read"):
-        reader = users.objects.create_user(username="follow-reader", kind="person")
-        outsider = users.objects.create_user(username="follow-outsider", kind="person")
+        reader = users.objects.create_user(audience="member", username="follow-reader", kind="person")
+        outsider = users.objects.create_user(audience="member", username="follow-outsider", kind="person")
         record = ChatterDoc.objects.create(title="Readable conversation")
         grant = RelationshipTuple(to_object_ref(record), "reader", to_subject_ref(reader))
         write_relationships([grant])
@@ -66,12 +66,12 @@ def test_direct_revoke_ends_unreadable_follow(db: None) -> None:
     del db
     users = apps.get_model("iam", "User")
     with system_context(reason="tests.people.direct_revoke"):
-        reader = users.objects.create_user(username="share-follow-reader", kind="person")
+        reader = users.objects.create_user(audience="member", username="share-follow-reader", kind="person")
         record = Project.objects.create(title="Shared project")
-        record.grant_record_access("reader", reader)
+        record.grant_record_access("viewer", reader)
         record.message_subscribe(user=reader)
         assert record.message_is_follower(user=reader)
-        record.revoke_record_access("reader", reader)
+        record.revoke_record_access("viewer", reader)
         assert not record.message_is_follower(user=reader)
 
 
@@ -82,7 +82,7 @@ def test_post_skips_nonreader_recipient_autofollow(db: None) -> None:
     del db
     users = apps.get_model("iam", "User")
     with system_context(reason="tests.people.autofollow_skip"):
-        recipient = users.objects.create_user(username="unreadable-recipient", kind="person")
+        recipient = users.objects.create_user(audience="member", username="unreadable-recipient", kind="person")
         record = ChatterDoc.objects.create(title="Direct delivery")
         record.message_post("Please review", recipient_user_ids=(recipient.pk,), autofollow_recipients=True)
         assert not record.message_is_follower(user=recipient)

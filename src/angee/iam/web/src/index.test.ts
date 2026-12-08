@@ -13,7 +13,7 @@ describe("iam addon manifest", () => {
   });
 
   test("offers the Users entry only to people managers", () => {
-    expect(iam.menus["iam.users"]?.requires).toBe("iam.User#list");
+    expect(iam.menus["iam.users"]?.requires).toBe("iam.User#read");
   });
 
   test("contributes personal Change password and the projected administrative Set password", () => {

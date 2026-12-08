@@ -214,7 +214,7 @@ class Ask(Settlement):
             if adopted is not None and not adopted.asks_the_same(self.request):
                 adopted = None
         # A question taken over is the one its people already have: it is not asked, or mailed, again.
-        decision = adopted if adopted is not None else manager.ask(self.request, actor=ctx.actor)
+        decision = adopted if adopted is not None else manager.ask(self.request, actor=ctx.actor, ownerless=True)
         for record in self.request.records:
             ctx.record(record)
         return replace(self, decision_id=decision.pk, adopt=None)

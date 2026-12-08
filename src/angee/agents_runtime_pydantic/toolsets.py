@@ -117,7 +117,7 @@ class AngeeToolset(AbstractToolset[Any]):
 
         catalogue = apps.get_model("agents", "MCPTool").objects
         tools: dict[str, ToolsetTool[Any]] = {}
-        registered_tools = await catalogue.registered_native_tools(read_only=self.access.selected_only)
+        registered_tools = await catalogue.registered_native_tools(restricted=self.access.selected_only)
         advertised = await self.access.advertised_tools(self.server_sqid, tuple(tool.name for tool in registered_tools))
         for registered in registered_tools:
             name = registered.name
@@ -159,7 +159,7 @@ class AngeeToolset(AbstractToolset[Any]):
         try:
             restricted = await self.access.check(self.server_sqid, name, approved=ctx.tool_call_approved)
             catalogue = apps.get_model("agents", "MCPTool").objects
-            registered = await catalogue.registered_native_tool(name, read_only=restricted)
+            registered = await catalogue.registered_native_tool(name, restricted=restricted)
             if registered is None:
                 raise PermissionDenied("The native tool is unavailable.")
         except (DjangoPermissionDenied, PermissionDenied) as error:
@@ -244,14 +244,16 @@ def toolsets_for_session(session: Any) -> list[Any]:
         return [native]
 
     selected: dict[Any, set[str]] = defaultdict(set)
-    external = agent.mcp_tools.filter(enabled=True).exclude(
+    external = agent.mcp_tools.system_context(reason="agents.runtime.tool_catalogue").filter(enabled=True).exclude(
         server_id=builtin.pk,
     ).exclude(pk__in=session.disabled_tool_ids())
     for server_id, name in external.values_list("server_id", "name"):
         selected[server_id].add(name)
 
     toolsets: list[Any] = [native]
-    for server in agent.mcp_servers.select_related("credential").order_by("name"):
+    for server in agent.mcp_servers.system_context(reason="agents.runtime.server_catalogue").select_related(
+        "credential",
+    ).order_by("name"):
         if server.builtin == BUILTIN_MCP_ANGEE:
             continue
         names = selected.get(server.pk)

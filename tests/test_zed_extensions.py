@@ -107,6 +107,41 @@ def _render_expr_names(permission: object) -> set[str]:
     return walk(permission.expression)
 
 
+@pytest.mark.parametrize("base_read, first_arm, second_arm, expected", [
+    ("nil", "owner", "reviewer", "(owner + reviewer)"),
+    ("owner", "nil", "reviewer", "(owner + reviewer)"),
+    ("nil", "nil", "reviewer", "reviewer"),
+    ("nil", "nil", "nil", "nil"),
+])
+def test_empty_union_arms_disappear_but_unextended_denials_still_compile(
+    tmp_path: Path, base_read: str, first_arm: str, second_arm: str, expected: str,
+) -> None:
+    """Each contribution preserves the union's meaning without nesting an empty base."""
+
+    base = _base_addon(tmp_path, f"""
+        definition demo/thing {{
+            relation owner: auth/user
+            permission read = {base_read}
+            permission write = nil
+        }}
+    """)
+    first = _contrib_addon(
+        tmp_path, f"definition demo/thing {{ permission read = {first_arm} }}", name="contrib_a",
+    )
+    second = _contrib_addon(tmp_path, f"""
+        definition demo/thing {{
+            relation reviewer: auth/user
+            permission read = {second_arm}
+        }}
+    """, name="contrib_b")
+    schema = merged_schemas([second, base, first])["base"]
+    rendered = render_zed("base", schema)
+    assert f"permission read = {expected}\n" in rendered
+    assert "permission write = nil\n" in rendered
+    assert not validate_schema(parse_zed(rendered), allow_undefined_types=True)
+    assert render_zed("base", merged_schemas([first, second, base])["base"]) == rendered
+
+
 def test_missing_target_fails_fast(tmp_path: Path) -> None:
     """Extending a definition no installed package declares is an error."""
 

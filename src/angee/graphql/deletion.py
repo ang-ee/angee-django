@@ -85,19 +85,13 @@ class DeletePreviewNode:
         ordered_rows = sorted(rows.visible_rows, key=lambda row: row.pk)
         plural = str(model._meta.verbose_name_plural)
         leaves = [cls.from_row(row) for row in ordered_rows[:_PREVIEW_LEAF_LIMIT]]
-        hidden_count = max(0, rows.total_count - rows.visible_count)
         capped_count = max(0, rows.visible_count - len(leaves))
-        if hidden_count:
-            overflow_label = f"{hidden_count + capped_count} more records"
-        elif capped_count:
-            overflow_label = f"… and {capped_count} more"
-        else:
-            overflow_label = ""
+        overflow_label = f"… and {capped_count} more" if capped_count else ""
         if overflow_label:
             leaves.append(cls(label="", object_label=overflow_label, object_id=None, children=[]))
         return cls(
             label=plural,
-            object_label=f"{rows.total_count} {plural}",
+            object_label=f"{rows.visible_count} {plural}",
             object_id=None,
             children=leaves,
         )
@@ -164,6 +158,8 @@ class DeletePreview:
             if self.blocked:
                 blockers = ", ".join(f"{group.label} ({group.count})" for group in self.blocked)
                 messages.append(f"Deletion is blocked by related records: {blockers}.")
+            elif not messages:
+                messages.append("Deletion is blocked by related records.")
             raise GraphQLError(
                 " ".join(messages),
                 extensions={"code": "BAD_USER_INPUT"},
@@ -208,12 +204,17 @@ class DeletePreview:
             record_refs_for_delete(collected, using=collector.using)
         except ProtectedError as error:
             blockers.update(error.protected_objects)
-        blocked = _groups(_count_by_model(blockers))
+        preview_actor = actor if actor is not None else current_actor()
+        blocked_inventory = {
+            model: _PreviewRows.from_collected(instance, model, rows, preview_actor)
+            for model, rows in _instances_by_model(blockers).items()
+        }
+        blocked = _groups({model: rows.visible_count for model, rows in blocked_inventory.items()})
         groups = _PreviewRows.by_model(
             instance,
             collector,
             fast_deletes,
-            actor if actor is not None else current_actor(),
+            preview_actor,
         )
         root = DeletePreviewNode.from_target(instance, groups)
         deleted_counts = _deleted_counts(instance, groups)
@@ -221,14 +222,17 @@ class DeletePreview:
         updated_counts: dict[type[models.Model], int] = {}
         for (model_field, _value), object_groups in collector.field_updates.items():
             model = model_field.model
-            updated_counts[model] = updated_counts.get(model, 0) + sum(len(group) for group in object_groups)
+            updated_counts[model] = updated_counts.get(model, 0) + sum(
+                _PreviewRows.from_collected(instance, model, group, preview_actor).visible_count
+                for group in object_groups
+            )
         return cls(
             total_deleted_count=sum(deleted_counts.values()),
             deleted=_groups(deleted_counts),
             updated=_groups(updated_counts),
             blocked=blocked,
             refusals=refusals,
-            has_blockers=bool(blocked or refusals),
+            has_blockers=bool(blockers or refusals),
             root=root,
         )
 
@@ -281,7 +285,7 @@ class DeletePreview:
                 if model is root_model or count <= 0:
                     continue
                 merged[model] = merged.get(model, 0) + count
-            groups = {model: _PreviewRows(total_count=count) for model, count in merged.items()}
+            groups = {model: _PreviewRows(total_count=count, visible_count=count) for model, count in merged.items()}
             deleted_counts = _deleted_counts(target, groups)
             for parent_model in target._meta.parents:
                 deleted_counts[parent_model] = deleted_counts.get(parent_model, 0) + 1
@@ -315,14 +319,19 @@ class DeletePreview:
             if isinstance(error, ProtectedError)
             else error.restricted_objects
         )
-        return cls.from_blockers(target, protected)
+        preview = cls.from_blockers(target, protected)
+        if not preview.blocked:
+            # A receiver may have created the retaining row in the transaction
+            # that just rolled back. No stored row remains to authorize a label
+            # or count; keep the refusal visible without disclosing its details.
+            preview.has_blockers = True
+            preview.refusals = ["Deletion was refused by a related record; nothing was deleted."]
+        return preview
 
     @classmethod
     def from_blockers(cls, target: models.Model, blockers: Iterable[models.Model]) -> DeletePreview:
         """Name readable retaining rows while concealing inaccessible row identities."""
-        rows_by_model: dict[type[models.Model], list[models.Model]] = {}
-        for row in blockers:
-            rows_by_model.setdefault(type(row), []).append(row)
+        rows_by_model = _instances_by_model(blockers)
         groups = {
             model: _PreviewRows.from_collected(target, model, rows, current_actor())
             for model, rows in rows_by_model.items()
@@ -331,9 +340,12 @@ class DeletePreview:
             total_deleted_count=0,
             deleted=[],
             updated=[],
-            blocked=_groups({model: rows.total_count for model, rows in groups.items()}),
+            blocked=_groups({model: rows.visible_count for model, rows in groups.items()}),
             has_blockers=bool(groups),
-            root=DeletePreviewNode.from_target(target, groups),
+            root=DeletePreviewNode.from_target(
+                target,
+                {model: rows for model, rows in groups.items() if rows.visible_count},
+            ),
         )
 
 
@@ -479,7 +491,7 @@ class _PreviewRows:
                     visible_count=preview.visible_count,
                     visible_rows=preview.visible_rows,
                 )
-        return {model: rows for model, rows in groups.items() if rows.total_count}
+        return {model: rows for model, rows in groups.items() if rows.visible_count}
 
     @classmethod
     def from_collected(
@@ -501,7 +513,7 @@ class _PreviewRows:
                 visible_rows=collected,
             )
         if actor is None:
-            return cls(total_count=len(collected))
+            return cls(total_count=len(collected), visible_count=len(collected))
         scoped = require_rebac_queryset(model, actor=actor).with_action("read")
         return cls._from_scoped_collected(collected, scoped)
 
@@ -545,7 +557,7 @@ class _PreviewRows:
                 visible_rows=list(_order_by_pk(queryset)[: _PREVIEW_LEAF_LIMIT + 1]),
             )
         if actor is None:
-            return cls(total_count=total_count)
+            return cls(total_count=total_count, visible_count=total_count)
         scoped = require_rebac_queryset(queryset.model, actor=actor).with_action("read")
         visible_queryset = scoped.filter(pk__in=models.Subquery(queryset.order_by().values("pk")))
         visible_count = visible_queryset.count()
@@ -580,20 +592,19 @@ def _deleted_counts(
 
     counts: dict[type[models.Model], int] = {type(root): 1}
     for model, rows in groups.items():
-        counts[model] = counts.get(model, 0) + rows.total_count
+        counts[model] = counts.get(model, 0) + rows.visible_count
     return counts
 
 
-def _count_by_model(
+def _instances_by_model(
     instances: Iterable[models.Model],
-) -> dict[type[models.Model], int]:
-    """Return counts grouped by model class."""
+) -> dict[type[models.Model], list[models.Model]]:
+    """Return rows grouped by model class for one actor-scoped projection."""
 
-    counts: dict[type[models.Model], int] = {}
+    grouped: dict[type[models.Model], list[models.Model]] = {}
     for instance in instances:
-        model = type(instance)
-        counts[model] = counts.get(model, 0) + 1
-    return counts
+        grouped.setdefault(type(instance), []).append(instance)
+    return grouped
 
 
 def _chunks(values: list[Any], size: int) -> Iterable[list[Any]]:

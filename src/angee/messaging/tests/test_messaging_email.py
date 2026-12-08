@@ -90,9 +90,9 @@ def test_native_mailer_open_failure_closes_without_entering_send(monkeypatch: py
 def header_message(db):
     """Retain original metadata and divergent top-level and quoted header Parts."""
     del db
-    with system_context(reason="native source-header fixtures"):
-        owner = get_user_model().objects.create_user(username="header-owner")
-        outsider = get_user_model().objects.create_user(username="header-outsider")
+    with system_context(reason="fixtures.load"):
+        owner = get_user_model().objects.create_user(audience="member", username="header-owner")
+        outsider = get_user_model().objects.create_user(audience="member", username="header-outsider")
         vendor = Vendor.objects.create(slug="source-headers", display_name="Source headers")
         channel = Channel.objects.create(vendor=vendor, owner=owner, backend_class="manual")
         message = Message.objects.create(channel=channel, platform="email", metadata={
@@ -106,8 +106,13 @@ def header_message(db):
             Part.objects.create(message=message, role="header", name=name, position=position,
                                 fragment=Fragment.objects.upsert(text=text))
         quoted = Part.objects.create(message=message, role="quoted", type="message/rfc822", position=3)
-        Part.objects.create(message=message, parent=quoted, role="header", name="From",
-                            fragment=Fragment.objects.upsert(text="quoted@example.test"))
+        Part.objects.create(
+            message=message,
+            parent_part=quoted,
+            role="header",
+            name="From",
+            fragment=Fragment.objects.upsert(text="quoted@example.test"),
+        )
     return owner, outsider, message
 
 
@@ -382,7 +387,7 @@ def mail_desk(db: None, settings: Any) -> tuple[Any, Any]:
 
 def test_an_email_reply_is_addressed_titled_and_threaded_so_the_answer_lands_on_its_conversation(mail_desk):
     channel, request = mail_desk
-    reply = Message.objects.compose(parent=request, text="Which team are you on?", actor=channel.owner)
+    reply = Message.objects.compose(reply_to=request, text="Which team are you on?", actor=channel.owner)
     assert "@" in reply.external_id and "<" not in reply.external_id
     with system_context(reason="tests.messaging.email_reply.render"):
         assert list(reply.recipients.values_list("handle_id", "role")) == [(request.sender_id, "to")]
@@ -407,7 +412,7 @@ def test_an_email_reply_is_addressed_titled_and_threaded_so_the_answer_lands_on_
         ),
         uid=2,
     )
-    assert (answer.thread_id, answer.parent_id) == (request.thread_id, reply.pk)
+    assert (answer.thread_id, answer.reply_to_id) == (request.thread_id, reply.pk)
     assert reply.thread_id == request.thread_id
 
     # A provider that rewrites the reply's Message-ID leaves References naming the request.
@@ -440,9 +445,9 @@ def test_an_email_reply_requires_a_parent_reply_to_or_sender_to_address(mail_des
         uid=4,
     )
     with pytest.raises(ValidationError) as refused:
-        Message.objects.compose(parent=unsigned, text="Who are you?", actor=channel.owner)
-    assert refused.value.error_dict["parent"][0].code == "reply_unaddressed"
-    assert not Message._base_manager.filter(parent=unsigned).exists()
+        Message.objects.compose(reply_to=unsigned, text="Who are you?", actor=channel.owner)
+    assert refused.value.error_dict["reply_to"][0].code == "reply_unaddressed"
+    assert not Message._base_manager.filter(reply_to=unsigned).exists()
 
 
 def test_an_email_reply_goes_to_the_parents_reply_to_over_its_sender(mail_desk):
@@ -458,7 +463,7 @@ def test_an_email_reply_goes_to_the_parents_reply_to_over_its_sender(mail_desk):
         ),
         uid=5,
     )
-    reply = Message.objects.compose(parent=relayed, text="Thanks, which start date?", actor=channel.owner)
+    reply = Message.objects.compose(reply_to=relayed, text="Thanks, which start date?", actor=channel.owner)
     with system_context(reason="tests.messaging.email_reply.reply_to"):
         (addressee,) = Handle.objects.filter(recipient_rows__message=reply, recipient_rows__role="to")
         wire = channel.backend.email_message(reply).message()
@@ -487,15 +492,15 @@ def test_reply_addresses_parse_the_reply_to_in_order_once_per_address_with_displ
     # Without a Reply-To there is nothing: falling back to the sender is the caller's decision.
     assert request.reply_addresses(actor=channel.owner) == {}
     with system_context(reason="tests.messaging.reply_addresses.stranger"):
-        stranger = get_user_model().objects.create_user(username="reply-addresses-stranger")
+        stranger = get_user_model().objects.create_user(audience="member", username="reply-addresses-stranger")
     with pytest.raises(PermissionDenied):
         listed.reply_addresses(actor=stranger)
 
 
 def test_retained_identity_and_threading_header_parts_never_render_beside_the_owned_ones(mail_desk):
     channel, request = mail_desk
-    reply = Message.objects.compose(parent=request, text="Which team?", actor=channel.owner)
-    with system_context(reason="tests.messaging.email_reply.headers"):
+    reply = Message.objects.compose(reply_to=request, text="Which team?", actor=channel.owner)
+    with system_context(reason="fixtures.load"):
         for position, name in enumerate(("message-id", "in-reply-to", "references"), start=10):
             Part.objects.create(
                 message=reply,
@@ -528,7 +533,7 @@ def test_a_reply_of_another_kind_keeps_its_client_token_and_writes_no_envelope(d
         )
         desk = Handle.objects.upsert(platform="slack", value="U-desk")
     assert question.message_type == Message.MessageKind.CHAT
-    reply = Message.objects.compose(parent=question, text="Yes.", sender=desk, actor=channel.owner)
+    reply = Message.objects.compose(reply_to=question, text="Yes.", sender=desk, actor=channel.owner)
     UUID(reply.external_id)
     with system_context(reason="tests.messaging.chat_reply.read"):
         assert not reply.recipients.exists()

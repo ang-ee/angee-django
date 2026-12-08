@@ -28,17 +28,16 @@ from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rebac import (
     RelationshipTuple,
-    actor_context,
     current_evaluator,
     system_context,
     to_object_ref,
     to_subject_ref,
     write_relationships,
 )
+from rebac.backends import backend
 from rebac.relationships import delete_relationships
 from rebac.types import RelationshipFilter
 
-from angee.decisions import managers as decision_managers
 from angee.decisions.contracts import (
     DecisionContext,
     DecisionFact,
@@ -269,13 +268,17 @@ def test_addressed_mail_and_digest_use_named_people_even_for_administrator_kinds
     addressed = ask(world, world.reviewer, assigned_only=True)
     empty = ask(world, assigned_only=True)
     legacy = ask(world, world.reviewer, world.reader)
-    holders = decision_managers._holders
+    store = backend()
+    lookup_subjects = store.lookup_subjects
+    decision_resources = {to_object_ref(question) for question in (addressed, empty, legacy)}
+    enumerated = set()
 
-    def legacy_holders(question: Any, action: str) -> set[Any]:
-        assert question.pk == legacy.pk
-        return holders(question, action)
+    def track_enumeration(*, resource: Any, **kwargs: Any) -> Any:
+        if resource in decision_resources:
+            enumerated.add(resource)
+        return lookup_subjects(resource=resource, **kwargs)
 
-    monkeypatch.setattr(decision_managers, "_holders", legacy_holders)
+    monkeypatch.setattr(store, "lookup_subjects", track_enumeration)
     assert mail_decision(addressed.pk, "asked") == 1
     assert mail_decision(addressed.pk, "reminder") == 1
     assert mail_decision(empty.pk, "asked") == 0
@@ -292,6 +295,7 @@ def test_addressed_mail_and_digest_use_named_people_even_for_administrator_kinds
     assert link(legacy) in admin_digest and link(addressed) not in admin_digest
     assert admin_digest.count(link(legacy)) == 1
     assert link(empty) not in addressed_digest and link(empty) not in admin_digest
+    assert enumerated == {to_object_ref(legacy)}
 
 
 def test_addressed_notice_rechecks_audience_after_the_recipient_list_is_read(
@@ -302,11 +306,12 @@ def test_addressed_notice_rechecks_audience_after_the_recipient_list_is_read(
 
     def after_selection(people: list[Any], keys: list[str]) -> Any:
         assert people == [world.reviewer]
-        write_relationships([
-            RelationshipTuple(to_object_ref(question), "managed_user", to_subject_ref(world.reviewer)),
-        ])
+        with system_context(reason="decisions.ask"):
+            fresh = Decision.system_queryset().get(pk=question.pk).sudo(reason="decisions.ask")
+            fresh.assigned_people.clear()
+            fresh.system_grant_record_access("viewer", world.reviewer)
         assert question.with_actor(world.reviewer).has_access("read")
-        assert not question.with_actor(world.reviewer).has_access("act")
+        assert not question.with_actor(world.reviewer).has_access("write")
         return start(people, keys)
 
     monkeypatch.setattr(decision_mail._Run, "start", after_selection)
@@ -332,22 +337,6 @@ def test_each_persons_mail_reads_inside_an_evaluator_scope_of_its_own(
     assert mail_decision(question.pk, "asked") == 2
     first, second = seen
     assert first is not None and second is not None and first is not second
-
-
-def test_a_holder_of_act_who_may_not_read_the_question_is_not_mailed(world: Any) -> None:
-    sharer = addressed_user("dm-sharer")
-    with actor_context(sharer):
-        task = Task.objects.create(title="Access request")
-        need = apps.get_model("intake", "Need").objects.capture(target=task, body="Please review access")
-    question = Decision.system_queryset().get(pk=need.access_decision_id)
-    with system_context(reason="tests.decisions_messaging.act_without_read"):
-        question.assignees.clear()
-    assert question.with_actor(sharer).has_access("act") and not question.with_actor(sharer).has_access("read")
-    mail_decision(question.pk, "asked")
-    assert sharer.pk not in [user for user, _occasion in mailed(question)]
-
-
-# ---------- what each person reads ----------
 
 
 def test_a_read_revoked_before_the_asked_mail_drops_the_label_from_that_persons_mail(world: Any) -> None:
@@ -1070,7 +1059,7 @@ def test_a_deployment_defect_is_retried_only_when_a_retry_may_cure_it(
     """Permanent defects fail one run; a missing system channel, which an operator can restore, is retried."""
 
     question = ask(world, world.reviewer)
-    with system_context(reason="tests.decisions_messaging.defect"):
+    with system_context(reason="fixtures.load"):
         break_it(settings)
     with runs_of(mail_decision) as started:
         result = mail_decision.apply(kwargs={"decision_id": question.pk, "occasion": "asked"})
@@ -1158,19 +1147,19 @@ def test_an_administrator_who_may_not_answer_a_question_is_mailed_about_it_on_no
     world: Any, settings: Any,
 ) -> None:
     settings.ANGEE_DECISIONS_MESSAGING_AUDIENCES = {"*": "administrators", "Approve order": "deciders"}
-    managed = ask(world, world.reviewer)
-    write_relationships([RelationshipTuple(to_object_ref(managed), "managed_user", to_subject_ref(world.admin))])
-    assert not managed.with_actor(world.admin).has_access("act")
-    assert mail_decision(managed.pk, "asked") == 0
-    assert managed.remind() and mail_decision(managed.pk, "reminder") == 0
-    assert DigestNotice.objects.mail_digests(now=timezone.now()) == 0
-    assert mailed() == [] and mails(DigestNotice, world.admin) == []
+    managed = ask(world, world.reviewer, assigned_only=True, kind="Administrator review")
+    assert not Decision.objects.put_to(world.admin).filter(pk=managed.pk).exists()
+    assert mail_decision(managed.pk, "asked") == 1
+    assert managed.remind() and mail_decision(managed.pk, "reminder") == 1
+    assert DigestNotice.objects.mail_digests(now=timezone.now() + timedelta(days=2)) == 1
+    assert all(user_id == world.reviewer.pk for user_id, _occasion in mailed(managed))
+    assert mails(DigestNotice, world.admin) == []
 
 
 def test_under_a_sentence_kind_mapping_an_administrator_who_may_answer_is_mailed(world: Any, settings: Any) -> None:
     settings.ANGEE_DECISIONS_MESSAGING_AUDIENCES = {"*": "administrators", "Approve order": "deciders"}
     setup = ask(world, world.reviewer, kind="Approve order above threshold")
-    assert setup.with_actor(world.admin).has_access("act")
+    assert setup.with_actor(world.admin).has_access("write")
     assert mail_decision(setup.pk, "asked") == 1 and mailed(setup) == [(world.admin.pk, "asked")]
     assert DigestNotice.objects.mail_digests(now=timezone.now() + timedelta(days=2)) == 1
     ((_subject, text),) = mails(DigestNotice, world.admin)
@@ -1758,6 +1747,11 @@ def test_a_digest_reads_its_questions_labels_contexts_and_askers_in_one_batch_ea
             assert DigestNotice.objects.mail_digests(now=timezone.now() + timedelta(days=2 * day)) == 2
         costs.append(len(captured))
     assert costs[1] == costs[2] == costs[3], costs
+
+
+def test_decision_mail_enables_scheduled_reminders(settings: Any) -> None:
+    assert apps.is_installed("angee.decisions_celery")
+    assert settings.CELERY_BEAT_SCHEDULE["decisions.remind_due"]["task"] == "decisions.remind_due"
 
 
 def test_the_beat_runs_the_digest_task_and_its_timestamp_names_the_day(world: Any, settings: Any) -> None:

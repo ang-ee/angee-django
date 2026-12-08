@@ -1,5 +1,6 @@
 """A need converts into one triage task, once; a refused conversion leaves it on its project."""
 
+from contextlib import nullcontext
 from typing import Any
 from unittest.mock import Mock
 
@@ -8,12 +9,16 @@ from django.apps import apps
 from django.core.exceptions import ValidationError
 from rebac import PermissionDenied, actor_context, system_context
 
-from angee.iam.testing import create_user
+from angee.iam.testing import create_platform_admin, create_user
+from angee.integrate.testing.records import make_integration
+from angee.messaging.backends import ParsedMessage, ParsedPart
 
 Need = apps.get_model("intake", "Need")
 Project = apps.get_model("projects", "Project")
 Queue = apps.get_model("work", "Queue")
 Task = apps.get_model("projects", "Task")
+Channel = apps.get_model("messaging", "Channel")
+Message = apps.get_model("messaging", "Message")
 
 
 def _project_need(username: str, **queue: Any) -> tuple[Any, Any, Any]:
@@ -68,3 +73,32 @@ def test_capture_refuses_a_caller_who_may_not_write_the_target_before_validating
 
     spy.assert_not_called()
     assert not Need._base_manager.exists()
+
+
+@pytest.mark.parametrize("bound_actor", [False, True])
+def test_message_capture_returns_no_elevation_on_create_or_replay(db: None, bound_actor: bool) -> None:
+    channel = make_integration("capture-return", model=Channel, backend_class="manual")
+    stranger = create_user("capture-stranger")
+    # The ownerless task's access question needs a manager, independently of the capture actor.
+    create_platform_admin("capture-reviewer")
+    with system_context(reason="tests.intake.capture.setup"):
+        queue = Queue.objects.provision_personal(channel.owner)
+        (message,) = Message.objects.ingest(
+            [ParsedMessage(external_id="capture-return", platform="email", body=ParsedPart(text="Please help"))],
+            channel=channel,
+        )
+    with (
+        actor_context(channel.owner) if bound_actor else nullcontext(),
+        system_context(reason="tests.intake.capture"),
+    ):
+        created = Need.objects.capture_from_message(message, queue=queue)
+        replay = Need.objects.capture_from_message(message, queue=queue)
+    assert created.pk == replay.pk
+    assert created.task_id == replay.task_id
+    assert created.access_decision_id == replay.access_decision_id is not None
+    assert Need._base_manager.count() == Task._base_manager.count() == 1
+    for need in (created, replay):
+        assert not need.is_sudo()
+        assert need.actor() is None
+        with actor_context(stranger), pytest.raises(PermissionDenied):
+            need.require_access("write")

@@ -1,18 +1,46 @@
 """Revision budgets exclude witnesses while retaining permission SQL."""
 
+from types import SimpleNamespace
+
 import pytest
 from django.db import connection
 from django.db.models import Exists
 from django.test.utils import CaptureQueriesContext
 from rebac.models.generation import SchemaGeneration
 
-from angee.base.testing.queries import is_rebac_revision_read, statement_body, statement_startswith
+from angee.base.testing.queries import (
+    assert_flat_list_queries,
+    is_rebac_revision_read,
+    statement_body,
+    statement_startswith,
+)
+
+
+def test_list_query_failure_names_the_per_row_delta_and_extra_sql():
+    def read(document, variables, *, actor):
+        size = variables["limit"]
+        return SimpleNamespace(data={"rows": [{}] * size}, statements=size + 1, sql=("SELECT row",) * size)
+
+    with pytest.raises(AssertionError) as failure:
+        assert_flat_list_queries(read, root="rows", selection="id", make_rows=lambda size: None, actor=object())
+    assert "2 rows=3 queries; 12 rows=13 queries; delta=10; queries/row=1" in str(failure.value)
+    assert "10x SELECT row" in str(failure.value)
+
+
+def test_list_query_comparison_rejects_an_empty_fixture():
+    def read(document, variables, *, actor):
+        return SimpleNamespace(data={"rows": []}, statements=0, sql=())
+
+    with pytest.raises(AssertionError, match="expected 2 rows, received 0"):
+        assert_flat_list_queries(read, root="rows", selection="id", make_rows=lambda size: None, actor=object())
 
 
 @pytest.mark.parametrize("prefix", [
     "",
     'WITH RECURSIVE ids AS (SELECT "other"."id" FROM "other") ',
     'WITH ids AS (SELECT \'literal ) SELECT\'), nested AS (SELECT * FROM ids) ',
+    r"WITH ids AS (SELECT 1 WHERE 'path' LIKE 'p%' ESCAPE '\') ",
+    r"WITH ids AS (SELECT E'it\'s ( SELECT') ",
     '/* SELECT ) */ WITH "ids)SELECT" AS (SELECT \'it\'\'s (\' /* ) */) -- SELECT (\n',
 ])
 @pytest.mark.parametrize("body", [

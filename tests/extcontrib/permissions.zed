@@ -1,40 +1,43 @@
-// Example records for additive REBAC declarations.
 // @rebac_package: extcontrib
 // @rebac_schema_revision: 6
-
-definition extcontrib/record {
-    relation reader: auth/user
-    relation writer: auth/user
-    relation admin: angee/role // rebac:const=admin
-
-    permission create = admin->member
-    permission read = reader + writer + admin->member
-    permission write = writer + admin->member
-    permission delete = admin->member
-}
+use typechecking
 
 definition extcontrib/claimed {
+    relation admin: angee/role // rebac:const=admin
     relation reader: auth/user
     relation writer: auth/user
-    relation admin: angee/role // rebac:const=admin
 
+    permission comment = read
     permission create = admin->member
-    permission read = reader + writer + admin->member
-    permission write = writer + admin->member
     permission delete = admin->member
+    permission manage = write
+    permission read = ((reader + writer) + admin->member)
+    permission write = (writer + admin->member)
 }
 
-// A statement subject whose own `status` shares a stance column's name, and
-// whose statements admit through their own permission.
-definition extcontrib/stated {
+definition extcontrib/record {
+    relation admin: angee/role // rebac:const=admin
     relation reader: auth/user
     relation writer: auth/user
-    relation stater: auth/user
-    relation admin: angee/role // rebac:const=admin
 
+    permission comment = read
     permission create = admin->member
-    permission read = reader + writer + stater + admin->member
-    permission write = writer + admin->member
-    permission write_statements = write + stater
     permission delete = admin->member
+    permission manage = write
+    permission read = ((reader + writer) + admin->member)
+    permission write = (writer + admin->member)
+}
+
+definition extcontrib/stated {
+    relation admin: angee/role // rebac:const=admin
+    relation reader: auth/user
+    relation stater: auth/user
+    relation writer: auth/user
+
+    permission comment = (write + stater)
+    permission create = admin->member
+    permission delete = admin->member
+    permission manage = write
+    permission read = (((reader + writer) + stater) + admin->member)
+    permission write = (writer + admin->member)
 }

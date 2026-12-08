@@ -4,4 +4,5 @@ pytest_plugins = [
     "angee.provenance.testing.fixtures",
     "angee.workflows.testing.fixtures",
     "angee.workflows.testing.steps",
+    "angee.workflows_celery.testing.fixtures",
 ]

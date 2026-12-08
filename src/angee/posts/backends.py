@@ -443,9 +443,9 @@ class FeedBackend(BridgeImpl, HttpClientMixin):
         valid_context = (
             message.channel_id == self.bridge.pk
             and message.direction == "outbound"
-            and message.parent_id is not None
-            and message.parent.channel_id == self.bridge.pk
-            and not message.parent.is_original_post
+            and message.reply_to_id is not None
+            and message.reply_to.channel_id == self.bridge.pk
+            and not message.reply_to.is_original_post
             and bool(message.body_text().strip())
         )
         if valid_context:

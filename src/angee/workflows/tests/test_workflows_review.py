@@ -15,7 +15,7 @@ from angee.workflows.context import StepContext
 from angee.workflows.decision_steps import AskDecision, DecisionStep, apply_proposals
 from angee.workflows.runner import runner
 from angee.workflows.steps import Step
-from angee.workflows.testing.drivers import decide, deliver_decision_wakes, load_workflow, run_until, start_run
+from angee.workflows.testing.drivers import decide, load_workflow, replay_decision_wakes, run_until, start_run
 from angee.workflows.testing.review import answer, questions, start_review
 
 Decision = apps.get_model("decisions", "Decision")
@@ -34,14 +34,6 @@ class ReviewPrefix(Step[None, None, None]):
         return ctx.done(ctx.input)
 
 
-
-
-
-
-
-
-
-
 @pytest.mark.django_db(transaction=True)
 def test_ask_answer_then_apply_as_run_actor(review):
     actor, people, sent, question = review
@@ -51,7 +43,7 @@ def test_ask_answer_then_apply_as_run_actor(review):
     before = question.review_subject.name
     answer(decision, people[0])
     assert StepRun.system_queryset().get(pk=step.pk).status == "waiting"
-    assert deliver_decision_wakes(sent, decision.pk) == [1]
+    assert replay_decision_wakes(sent, decision.pk) == [1]
     assert StepRun.system_queryset().get(pk=step.pk).status == "ready"
     question.review_subject.refresh_from_db()
     assert question.review_subject.name == before
@@ -60,7 +52,7 @@ def test_ask_answer_then_apply_as_run_actor(review):
     question.review_subject.refresh_from_db()
     assert question.review_subject.name == "Applied"
     assert run.output == {"decision": public_id_of(decision), "chosen": ["approve"]}
-    assert any(name == "workflows.execute" for name, _ in sent)
+    assert any(name == "execute" for name, _ in sent)
 
 
 @pytest.mark.django_db(transaction=True)
@@ -88,7 +80,7 @@ def test_configured_decision_without_assignees_waits_answers_and_applies(executi
     decide(decision, actor=actor, chosen=["rename"])
     subject.refresh_from_db()
     assert subject.name != "Applied"
-    assert deliver_decision_wakes(sent, decision.pk) == [1]
+    assert replay_decision_wakes(sent, decision.pk) == [1]
     run_until(run)
     subject.refresh_from_db()
     assert run.status == "succeeded" and run.outcome == "renamed" and subject.name == "Applied"
@@ -101,7 +93,7 @@ def test_multiple_choices_receive_the_set_and_route_done(review):
     run, step = start_review(review, input={"multiple": True})
     decision = questions(step)[0]
     decision.decide(actor=people[0], chosen=["reject", "approve"])
-    assert deliver_decision_wakes(sent, decision.pk) == [1]
+    assert replay_decision_wakes(sent, decision.pk) == [1]
     run_until(run)
     assert run.outcome == "done" and run.output["chosen"] == ["approve", "reject"]
 
@@ -119,7 +111,7 @@ def test_choose_is_applied_on_workflow_resume(review):
     question.review_subject.refresh_from_db()
     assert question.review_subject.name != "Answerer's value"
     assert Decision.system_queryset().get(pk=decision.pk).verdict_values == values
-    assert deliver_decision_wakes(sent, decision.pk) == [1]
+    assert replay_decision_wakes(sent, decision.pk) == [1]
     run_until(run)
     question.review_subject.refresh_from_db()
     assert run.status == "succeeded" and run.outcome == "approved"
@@ -133,7 +125,7 @@ def test_apply_failure_rolls_back_record_writes_and_retains_answer(review, regis
     original_name = question.review_subject.name
     decision = questions(step)[0]
     answer(decision, people[0])
-    assert deliver_decision_wakes(sent, decision.pk) == [1]
+    assert replay_decision_wakes(sent, decision.pk) == [1]
     run_until(run)
     question.review_subject.refresh_from_db()
     assert run.status == "failed" and question.review_subject.name == original_name
@@ -175,10 +167,10 @@ def test_answer_enqueues_wake_on_commit_without_running_it_in_request(review):
         assert StepRun.system_queryset().get(pk=step.pk).status == "waiting"
 
     assert sent[before:] == [
-        ("workflows.wake_decisions", {"kwargs": {"decision_id": decision.pk}, "queue": None, "expires": None}),
+        ("wake_decisions", (decision.pk,)),
     ]
     assert StepRun.system_queryset().get(pk=step.pk).status == "waiting"
-    assert deliver_decision_wakes(sent, decision.pk) == [1]
+    assert replay_decision_wakes(sent, decision.pk) == [1]
     run_until(run)
     assert run.status == "succeeded"
 
@@ -256,7 +248,7 @@ def test_later_step_loads_only_this_runs_decision(review, register_step):
     )
     decision = questions(step)[0]
     answer(decision, people[0])
-    assert deliver_decision_wakes(sent, decision.pk) == [1]
+    assert replay_decision_wakes(sent, decision.pk) == [1]
     run_until(run)
     assert run.output == {"answered_by": public_id_of(people[0]), "verdict": ["approve"]}
 
@@ -285,7 +277,7 @@ def test_answered_question_can_be_replaced_without_losing_its_run_association(re
     run, step = start_review((actor, people, sent, Followup))
     first = questions(step)[0]
     answer(first, people[0])
-    assert deliver_decision_wakes(sent, first.pk) == [1]
+    assert replay_decision_wakes(sent, first.pk) == [1]
     first.refresh_from_db()
     frozen = (first.proposal, first.context, first.verdict, first.answered_by_id)
     concerns = list(first.records.with_actor(actor).values_list("pk", flat=True))
@@ -307,15 +299,15 @@ def test_answered_question_can_be_replaced_without_losing_its_run_association(re
     assert context(run, actor).decision(public_id_of(first)).pk == first.pk
     other, other_step = start_review((actor, people, sent, Followup))
     # Reading another run's question as evidence does not claim it as this run's question.
-    with system_context(reason="test unrelated decision evidence"):
+    with system_context(reason="fixtures.load"):
         StepRecord.objects.create(run=other, step_run=other_step, operation="read",
                                   **generic_target(first).lookups(StepRecord, "record"))
     with pytest.raises(PermissionDenied, match="inaccessible"):
         context(other, actor).decision(public_id_of(first))
     with pytest.raises(PermissionDenied, match="inaccessible"):
-        context(run, create_user("unrelated-review-reader")).decision(public_id_of(first))
+        context(run, create_user("unrelated-review-reader", audience="member")).decision(public_id_of(first))
     answer(second, people[1])
-    assert deliver_decision_wakes(sent, second.pk) == [1]
+    assert replay_decision_wakes(sent, second.pk) == [1]
     run_until(run)
     assert run.status == "succeeded" and run.output == {"prior": ["approve"], "current": ["approve"]}
 
@@ -358,7 +350,7 @@ def test_application_uses_owner_write_permission(review):
 
 def test_concrete_action_owner_applies_child_fields_with_canonical_concern(db):
     actor = create_platform_admin("concrete-review")
-    reader = create_user("concrete-reader")
+    reader = create_user("concrete-reader", audience="member")
     with system_context(reason="test concrete decision target"):
         record = MtiChild.objects.create(title="Parent", detail="Before")
     write_relationships([

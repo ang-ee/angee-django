@@ -24,10 +24,16 @@ class TaskStatusTests(WorkCase):
                     .build(schema_name)
                     .execute_sync(
                         "query Status($id: String!) { project_tasks_by_pk(id: $id) {"
-                        " stage_name stage { id } queue { id } } }",
+                        " stage_name stage { id name redacted_fields } queue { id name redacted_fields } } }",
                         variable_values={"id": str(task.sqid)},
                         context_value=SimpleNamespace(request=request),
                     )
                 )
             self.assertIsNone(result.errors, result.errors)
-            self.assertEqual(result.data["project_tasks_by_pk"], {"stage_name": "Ready", "stage": None, "queue": None})
+            row = result.data["project_tasks_by_pk"]
+            self.assertEqual(row["stage_name"], "Ready")
+            for name, related in (("stage", self.stages["Ready"]), ("queue", self.queue)):
+                self.assertFalse(related.with_actor(self.reader).has_access("read"))
+                self.assertEqual(row[name]["id"], related.sqid)
+                self.assertIsNone(row[name]["name"])
+                self.assertIn("name", row[name]["redacted_fields"])

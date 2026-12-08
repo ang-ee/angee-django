@@ -69,7 +69,7 @@ function message(overrides: Partial<RecordMessageRow> = {}): RecordMessageRow {
     is_reply: false,
     edited_at: null,
     sender: { id: "hdl_1", display_name: "Ada Lovelace", value: "ada@example.com" },
-    parent: null,
+    reply_to: null,
     subtype: null,
     sent_at: "2026-06-27T00:00:00Z",
     created_at: "2026-06-27T00:00:00Z",

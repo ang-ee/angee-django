@@ -1,16 +1,17 @@
-"""Paged synchronization and coverage composed over integrate's durable owners."""
+"""Bounded stream retries, paging and coverage over integrate's durable owners."""
 
 from __future__ import annotations
 
 from collections.abc import Iterator
 from contextlib import closing, contextmanager, nullcontext
-from datetime import timedelta
+from datetime import datetime, timedelta
 from typing import Any
 
 from celery.exceptions import SoftTimeLimitExceeded
 from django.apps import apps
 from django.core.exceptions import ImproperlyConfigured, PermissionDenied, ValidationError
 from pydantic import BaseModel, ConfigDict, Field, model_validator
+from rebac import system_context
 
 from angee.base.models.identity import public_id_of
 from angee.decisions.contracts import DecisionContext, DecisionProposal, DecisionRecordReference, DecisionRequest
@@ -85,7 +86,7 @@ class CoverageInput(BaseModel):
 
 
 class RescanConfig(BaseModel):
-    """Bounded work and the interval within which a due retry keeps the rescan waiting."""
+    """Bounded work and a retry horizon measured from the first pass."""
 
     model_config = ConfigDict(extra="forbid", frozen=True)
     reconcile_seconds: int = Field(default=60, ge=1)
@@ -93,7 +94,7 @@ class RescanConfig(BaseModel):
 
 
 class StreamStage(Step[StreamStageInput, StreamStageOutput, None]):
-    """Commit one driver page per attempt and resume from the stream's cursor.
+    """Retry due identities and commit one driver page per bounded attempt.
 
     Workflow checkpoints retain counts and continuation digests, never cursors. A worker
     lost after the page commits cannot replay that page; its unacknowledged
@@ -102,7 +103,15 @@ class StreamStage(Step[StreamStageInput, StreamStageOutput, None]):
 
     A stage run is one drain of its partition: its first page opens the stream, which
     reconciles it with the adapter's current declaration (``open_stream``), and each
-    later page resumes the stream that page opened.
+    later page resumes the stream that page opened. Before incremental extraction,
+    ``begin_stream_cycle`` retries a bounded batch of due failures. Checkpoints
+    continue while pages or retries due at the first pass remain, so recovery follows
+    the workflow's dependency order even when a later stage prevents final rescan.
+    Checkpoints exclude selected failure IDs from later passes even when the retry
+    leaves them unchanged. Without identity reads, one baseline (including one
+    already underway) exhausts recovery for this run.
+    Backoff, pins and conflicts stay with the driver; this stage never waits for
+    future retries.
     """
 
     key = "integrate_stream"
@@ -112,8 +121,11 @@ class StreamStage(Step[StreamStageInput, StreamStageOutput, None]):
     retry = RetryPolicy(max_attempts=3)
 
     def run(self, ctx: StepContext) -> Settlement:
-        """Apply exactly one bounded page with integrate's page/cursor transaction."""
+        """Retry a bounded batch, then apply one page through integrate's transactions."""
         bridge = _bridge_subject(ctx)
+        started_at = ctx.state.get("started_at", ctx.now.isoformat())
+        started = datetime.fromisoformat(started_at)
+        selected_failure_ids = set(ctx.state.get("selected_failure_ids", ()))
         with bridge_io(ctx, bridge) as adapter:
             if isinstance(adapter, Wait):
                 return adapter
@@ -121,14 +133,31 @@ class StreamStage(Step[StreamStageInput, StreamStageOutput, None]):
                 stream = _pull_only(open_stream(bridge, ctx.input.key, ctx.input.partition, adapter))
             else:
                 stream = ctx.input.current_stream(bridge)
+            if stream.phase != StreamPhase.BASELINE:
+                stream = begin_stream_cycle(
+                    stream, adapter, page_bound=ctx.input.page_bound, due_by=started,
+                    selected_failure_ids=selected_failure_ids,
+                )
             page = advance_stream(stream, adapter, page_bound=ctx.input.page_bound)
+            with system_context(reason="integrate.stream.cycle"):
+                more = not page.exhausted or (
+                    adapter.supports_identity_reads
+                    and page.stream.accepts_rescan()
+                    and bool(page.stream.links.model.objects.filter(stream=page.stream).rescan(
+                        limit=1, due_by=started, exclude_ids=selected_failure_ids,
+                    ))
+                )
         progress, resets = page.check_continuation(
             previous=ctx.state.get("progress"),
             resets=ctx.state.get("resets", 0),
         )
         cycle_items = ctx.state.get("cycle_items", 0) + page.count
-        if not page.exhausted:
-            return ctx.next_page({"cycle_items": cycle_items, "progress": progress, "resets": resets})
+        if more:
+            return ctx.next_page({
+                "started_at": started_at,
+                "selected_failure_ids": sorted(selected_failure_ids),
+                "cycle_items": cycle_items, "progress": progress, "resets": resets,
+            })
         return ctx.done(
             StreamStageOutput.for_streams(
                 [page.stream],
@@ -141,12 +170,15 @@ class Rescan(Step[CoverageInput, StreamStageOutput, RescanConfig]):
     """Rescan one partition per attempt and wait while a retry falls due.
 
     The driver owns due-identity selection, conflict exclusion and baseline
-    fallback. The step waits only while some failure the rescan retries is due
-    within ``reconcile_seconds``. One that backs off further, or waits on a
-    conflict, stays on its link for a later cycle and the step finishes reporting
-    it, so a permanent refusal never holds the bridge's one cycle open. A
-    baseline's persisted phase survives lost workflow settlement; continuation
-    carries the partition index and progress digest, never a cursor.
+    fallback. Checkpoints retain selected failure IDs across partitions, pages and
+    waits, so no failure is selected twice. Already-due work continues immediately;
+    future retries can keep the step waiting only until the first pass plus
+    ``reconcile_seconds``. Churning source hashes cannot extend that horizon.
+    Without identity reads, one baseline per partition exhausts recovery for this
+    run, including one already underway. Remaining failures stay on their links
+    for a later cycle and the step finishes reporting them. A baseline's persisted
+    phase survives lost workflow settlement; continuation carries the partition
+    index and progress digest, never a cursor.
     """
 
     key = "integrate_rescan"
@@ -159,28 +191,44 @@ class Rescan(Step[CoverageInput, StreamStageOutput, RescanConfig]):
         """Bound recovery work before testing the current failure truth."""
         bridge = _bridge_subject(ctx)
         streams = ctx.input.current_streams(bridge)
+        started_at = ctx.state.get("started_at", ctx.now.isoformat())
         index = ctx.state.get("rescan_index", 0)
         stream = streams[index]
+        selected_failure_ids = set(ctx.state.get("selected_failure_ids", ()))
         page = None
         with bridge_io(ctx, bridge) as adapter:
             if isinstance(adapter, Wait):
                 return adapter
-            stream = begin_stream_cycle(stream, adapter, page_bound=ctx.config.rescan_bound)
+            if stream.phase != StreamPhase.BASELINE:
+                stream = begin_stream_cycle(
+                    stream, adapter, page_bound=ctx.config.rescan_bound,
+                    selected_failure_ids=selected_failure_ids,
+                )
             if stream.resync_required or stream.phase == StreamPhase.BASELINE:
                 page = advance_stream(stream, adapter, page_bound=ctx.config.rescan_bound)
+        checkpoint = {"started_at": started_at, "selected_failure_ids": sorted(selected_failure_ids)}
         if page is not None:
             progress, resets = page.check_continuation(
                 previous=ctx.state.get("progress"),
                 resets=ctx.state.get("resets", 0),
             )
             if not page.exhausted:
-                return ctx.next_page({"rescan_index": index, "progress": progress, "resets": resets})
+                return ctx.next_page({**checkpoint, "rescan_index": index, "progress": progress, "resets": resets})
         if index + 1 < len(streams):
-            return ctx.next_page({"rescan_index": index + 1})
+            return ctx.next_page({**checkpoint, "rescan_index": index + 1})
         current = ctx.input.current_streams(bridge)
-        wake = ctx.now + timedelta(seconds=ctx.config.reconcile_seconds)
-        if any(row.links.rescan(limit=1, due_by=wake) for row in current):
-            return ctx.wait(until=wake, state={"rescan_index": 0})
+        wake = datetime.fromisoformat(started_at) + timedelta(seconds=ctx.config.reconcile_seconds)
+        with system_context(reason="integrate.stream.cycle"):
+            if adapter.supports_identity_reads and ctx.now < wake:
+                for cutoff in (ctx.now, wake):
+                    if any(
+                        row.accepts_rescan() and row.links.model.objects.filter(stream=row).rescan(
+                            limit=1, due_by=cutoff, exclude_ids=selected_failure_ids,
+                        )
+                        for row in current
+                    ):
+                        state = {**checkpoint, "rescan_index": 0}
+                        return ctx.next_page(state) if cutoff == ctx.now else ctx.wait(until=wake, state=state)
         return ctx.done(StreamStageOutput.for_streams(current, counts={"streams": len(streams)}))
 
 

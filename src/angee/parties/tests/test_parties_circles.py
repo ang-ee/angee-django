@@ -60,7 +60,7 @@ User = get_user_model()
 def _user(username: str) -> Any:
     """Create a plain user for ownership fixtures."""
 
-    return User.objects.create_user(username=username, password="x")
+    return User.objects.create_user(audience="member", username=username, password="x")
 
 
 def _contacts_stream(directory: Any, owner: Any) -> Any:
@@ -192,9 +192,11 @@ def test_manual_contact_reuse_preserves_confirmed_owner_and_hides_foreign_handle
             created_by=owner,
         )
         confirmed_party.with_actor(owner).confirm_statement(aspect="handle", handle=shared, values={})
+        reader_source = Party.objects.create(display_name="Shared contact", owner=owner)
         reader_handle = Handle._base_manager.create(
             platform=Handle.Platform.EMAIL,
             value="reader-shared@example.test",
+            party=reader_source,
             label="Shared read-only label",
             created_by=owner,
         )
@@ -204,7 +206,7 @@ def test_manual_contact_reuse_preserves_confirmed_owner_and_hides_foreign_handle
             label="Private label",
             created_by=foreign,
         )
-    _grant(reader_handle, "reader", reader)
+    _grant(reader_source, "viewer", reader)
 
     with actor_context(owner):
         proposed = Party.objects.propose_manual_contact(
@@ -221,6 +223,8 @@ def test_manual_contact_reuse_preserves_confirmed_owner_and_hides_foreign_handle
                 value=hidden.value,
                 actor=owner,
             )
+    with system_context(reason="fixtures.load"):
+        Party.objects.assert_handle(reader_source, reader_handle, asserted_by=owner)
     with actor_context(reader):
         assert reader_handle.with_actor(reader).has_access("read")
         assert not reader_handle.has_access("write")
@@ -244,7 +248,7 @@ def test_manual_contact_reuse_preserves_confirmed_owner_and_hides_foreign_handle
     assert not proposed.is_dismissed
     assert reader_handle.label == "Shared read-only label"
     # A manual claim awaits review, so it does not decide the shared handle's party.
-    assert reader_handle.party_id is None
+    assert reader_handle.party_id == reader_source.pk
     assert not reader_handle.party_link_confirmed
     assert reader_proposed.subject_id == reader_target.pk
     assert not reader_proposed.is_confirmed
@@ -283,7 +287,7 @@ def test_circle_reads_follow_the_queryset_actor_not_the_ambient_one(db: None) ->
         for member in (shared, loose):
             CircleMember._base_manager.create(circle=climbing, party=member, created_by=reader)
         for member in (shared, loose):
-            _grant(Party._base_manager.get(pk=member.pk), "identity_reader", reader)
+            _grant(Party._base_manager.get(pk=member.pk), "viewer", reader)
 
     with actor_context(owner):
         prefetched = Party.objects.with_actor(reader).filter(pk=shared.pk).with_circle_names().get()
@@ -672,8 +676,11 @@ def test_merging_a_handle_keeps_its_correspondence_and_collapses_facts_the_kept_
     """Messages and recipients stay on the merged handle; a reaction or tag the phone already has is one fact."""
 
     del db
-    with system_context(reason="test handle merge references"):
+    with system_context(reason="fixtures.load"):
         owner, alias, phone = _handle_merge_fixture("merge-handle-references", "1942")
+        party = Party._base_manager.create(display_name="Bob", created_by=owner)
+        for handle in (alias, phone):
+            Party.objects.assert_handle(party, handle, asserted_by=owner)
         channel = make_integration("merge-handle-channel", model=Channel, backend_class="manual")
         thread = Thread.objects.create(owner=owner)
         message = Message._base_manager.create(
@@ -828,7 +835,7 @@ def test_person_for_user_is_the_one_person_per_user_owner(db: None, model: type[
 
     del db
     with system_context(reason="test for_user"):
-        user = User.objects.create_user(username="mona", email="mona@example.com", password="x")
+        user = User.objects.create_user(audience="member", username="mona", email="mona@example.com", password="x")
         first = model.objects.for_user(user)
         again = Person.objects.for_user(user)
 
@@ -842,7 +849,7 @@ def test_claim_control_writes_control_and_identity_facts(db: None) -> None:
 
     del db
     with system_context(reason="test claim_control"):
-        user = User.objects.create_user(username="nils", email="nils@example.com", password="x")
+        user = User.objects.create_user(audience="member", username="nils", email="nils@example.com", password="x")
         handle = Handle.objects.claim_control(
             user,
             platform=Handle.Platform.EMAIL,
@@ -872,8 +879,12 @@ def test_claim_control_records_a_contested_identity_without_reassigning_control(
 
     del db
     with system_context(reason="test contested claim_control"):
-        first_user = User.objects.create_user(username="first", email="shared@example.com", password="x")
-        competing_user = User.objects.create_user(username="competing", email="competing@example.com", password="x")
+        first_user = User.objects.create_user(
+            audience="member", username="first", email="shared@example.com", password="x",
+        )
+        competing_user = User.objects.create_user(
+            audience="member", username="competing", email="competing@example.com", password="x",
+        )
         handle = Handle.objects.claim_control(
             first_user,
             platform=Handle.Platform.EMAIL,
@@ -1370,8 +1381,10 @@ def _party_references(merged: Any, actor: Any) -> list[tuple[Any, str]]:
     rows = (
         (CircleMember, {"circle": Circle._base_manager.create(name="Friends")}),
         (model("spaces", "Membership"), {"group": group}),
-        (model("proposals", "Proposal"), {"round": round, "responder": _user("merge-responder")}),
         (model("nexus", "Cadence"), {"user": actor, "cadence_days": 30}),
+    )
+    model("proposals", "Proposal")._base_manager.create(
+        party=merged, round=round, responder=_user("merge-responder"),
     )
     moved = [(kind._base_manager.create(party=merged, **values), "party") for kind, values in rows]
     return [(round, "requester_party"), *moved]
@@ -1412,7 +1425,7 @@ def test_a_merge_revert_restores_every_moved_kind(
 
     del db
     admin = create_platform_admin(f"merge-moved-{model._meta.model_name}")
-    with system_context(reason="test merge moved kinds"):
+    with system_context(reason="fixtures.load"):
         kept, merged = (model._base_manager.create(**values(name)) for name in ("kept", "merged"))
         rows = references(merged, admin)
         for row, _field in rows:
@@ -1424,6 +1437,8 @@ def test_a_merge_revert_restores_every_moved_kind(
     with actor_context(admin), django_capture_on_commit_callbacks(execute=True):
         kept.with_actor(admin).merge(records=[merged.public_id])
     assert pointed_at() == {kept.pk}
+    if model is Party:
+        assert apps.get_model("proposals", "Proposal")._base_manager.get().party_id == merged.pk
     boundary = model.history.filter(id=merged.pk).order_by("-history_id").first().changeset
     baselines = [type(row).history.filter(id=row.pk).order_by("history_id").first() for row, _field in rows]
     assert {(version.history_type, version.changeset.activity) for version in baselines} == {("~", "system")}
@@ -1477,7 +1492,7 @@ def test_ingest_contact_upserts_carddav_employment_in_place(db: None) -> None:
     """ORG/TITLE/ROLE map to one stable CardDAV edge while manual rows survive."""
 
     del db
-    with system_context(reason="test carddav employment"):
+    with system_context(reason="integrate.stream.cycle"):
         owner = _user("carddav")
         directory = make_integration(
             owner.username + "-directory", model=Directory, backend_class="carddav", owner=owner
@@ -1578,7 +1593,7 @@ def test_a_card_pass_keeps_its_addresses_local_facts(db: None) -> None:
     del db
     home = ParsedAddress(label="home", street="1 Main St", city="Springfield", country="US")
     work = ParsedAddress(label="work", street="2 Side St", city="Shelbyville", country="US")
-    with system_context(reason="test carddav addresses"):
+    with system_context(reason="integrate.stream.cycle"):
         owner = _user("carddav-addresses")
         directory = make_integration(
             owner.username + "-directory", model=Directory, backend_class="carddav", owner=owner
@@ -1618,7 +1633,7 @@ def test_ingest_contact_requires_employee_relationship_kind(db: None) -> None:
     """Employment sync fails clearly and atomically when its master kind is missing."""
 
     del db
-    with system_context(reason="test carddav missing kind"):
+    with system_context(reason="integrate.stream.cycle"):
         owner = _user("missing-kind")
         directory = make_integration(
             owner.username + "-directory", model=Directory, backend_class="carddav", owner=owner

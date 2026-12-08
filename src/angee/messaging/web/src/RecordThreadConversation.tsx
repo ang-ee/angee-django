@@ -392,7 +392,7 @@ export function RecordThreadConversation({
           recordId,
           body: args.body,
           kind: selectedPostKind,
-          parentMessageId: replyToMessage?.id ?? null,
+          replyToId: replyToMessage?.id ?? null,
           attachmentIds: [...args.attachmentIds],
           recipientUserIds: selectedPostKind === "COMMENT" ? [...args.recipientUserIds] : [],
           autofollowRecipients:
@@ -981,8 +981,8 @@ const MessageFeedRow = React.memo(function MessageFeedRow({
         </MessageActions>
       }
     >
-      {message.parent ? (
-        <MessageReplyQuote message={message.parent} className="mb-2" />
+      {message.reply_to ? (
+        <MessageReplyQuote message={message.reply_to} className="mb-2" />
       ) : null}
       {subtypeDescription && message.message_type !== "COMMENT" && !streamMode ? (
         <div className={cn(textRoleVariants({ role: "caption" }), "mb-1 font-medium")}>

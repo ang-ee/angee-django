@@ -236,7 +236,7 @@ export function GroupRosterTab({ recordId, form }: RecordPanelContext): React.Re
         label: t("group.roster.notifications"),
         icon: "bell",
         variant: "ghost",
-        visible: (row: MembershipRow) => holdsPermission(row, "set_notifications"),
+        visible: (row: MembershipRow) => holdsPermission(row, "write"),
         disabled: () => busy,
         pendingPolicy: "disable-actions",
         onSelect: (row: MembershipRow) => setNotificationRow(row),

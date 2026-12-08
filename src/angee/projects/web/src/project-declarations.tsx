@@ -99,7 +99,7 @@ export function useProjectFormDeclaration(
   const verbs = selection.verbs ?? ["pause", "resume", "complete", "drop", "createFromTemplate", "transfer"];
   const standardActions = <>
     {verbs.includes("transfer") ? <Action
-      id="transfer-ownership" placement="menu" label={t("project.action.transferOwnership")} permission="transfer"
+      id="transfer-ownership" placement="menu" label={t("project.action.transferOwnership")} permission="manage"
       disabled={transferState.fetching}
       args={[{ name: "owner", label: t("project.action.newOwner"), argKind: "relation", resource: "iam.User", optional: true,
         fromContext: ({ record }) => relationValueId(record?.owner) }]}

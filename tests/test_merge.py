@@ -18,7 +18,15 @@ from django.db.models.deletion import ProtectedError
 from django.utils import timezone
 from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
-from rebac import PermissionDenied, RelationshipTuple, actor_context, system_context, to_object_ref, write_relationships
+from rebac import (
+    PermissionDenied,
+    RelationshipTuple,
+    actor_context,
+    generic_target,
+    system_context,
+    to_object_ref,
+    write_relationships,
+)
 from rebac.actors import to_subject_ref
 from rebac.roles import grant as grant_role
 
@@ -74,11 +82,11 @@ _MERGE = """mutation Merge($type: String!, $id: ID!, $records: [ID!]!) {
 
 
 def _curator(username: str) -> Any:
-    """A tag curator: an effective member of ``tags/role:tags_admin``."""
+    """A tag curator: a platform administrator."""
 
     user = create_user(username)
     with system_context(reason="merge test curator"):
-        grant_role(actor=user, role="tags/role:tags_admin")
+        grant_role(actor=user, role="angee/role:admin")
     return user
 
 
@@ -92,22 +100,18 @@ def _vocabulary(*, owner: Any = None) -> tuple[Any, Any, Any, Any]:
         bob = Party.objects.create(display_name="Bob", created_by=owner)
         party_type = ContentType.objects.get_for_model(Party)
         for tag, party in ((mobile, ada), (mobil, ada), (mobil, bob)):
-            TagAssignment.objects.create(tag=tag, content_type=party_type, object_id=party.pk)
+            TagAssignment.objects.create(
+                tag=tag,
+                content_type=party_type,
+                object_id=party.pk,
+                **generic_target(party).lookups(TagAssignment, "root"),
+            )
     return mobile, mobil, ada, bob
 
 
 def _tagged_parties(tag: Any) -> list[Any]:
     with system_context(reason="merge test read"):
         return sorted(TagAssignment._base_manager.filter(tag=tag).values_list("object_id", flat=True))
-
-
-def _tag_on_tag(tag: Any, target: Any) -> Any:
-    """An edge row pointing at a tag, to stand in for any edge that references a merged record."""
-
-    with system_context(reason="merge test edge on a tag"):
-        return TagAssignment.objects.create(
-            tag=tag, content_type=ContentType.objects.get_for_model(Tag), object_id=target.pk
-        )
 
 
 def test_merging_a_tag_moves_its_assignments_and_collapses_a_duplicate() -> None:
@@ -299,15 +303,14 @@ def test_a_record_deleted_while_the_merge_waits_reads_as_gone(monkeypatch: pytes
         Tag.objects.get(pk=mobile.pk).merge(records=[public_id_of(mobil)])
 
 
-def test_an_edge_without_a_merge_policy_blocks_and_its_blockers_project(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_edge_without_a_merge_policy_blocks_and_its_blockers_project() -> None:
     """An undeclared edge pointing at the merged record refuses the merge, and the projection says so."""
 
     mobile, mobil, _ada, _bob = _vocabulary()
-    _tag_on_tag(mobile, mobil)
-    monkeypatch.setattr(TagAssignment, "merge_policy", RecordRefMixin.merge_policy)
+    CustomColumnEdge.objects.create(target=mobil)
     blocked = {tag.pk for condition, _message in Tag.merge_blockers() for tag in Tag._base_manager.filter(condition)}
     assert blocked == {mobil.pk}
-    with actor_context(_curator("merge-blocked")), pytest.raises(ValidationError, match="tag assignments"):
+    with actor_context(_curator("merge-blocked")), pytest.raises(ValidationError, match="custom column edges"):
         Tag.objects.get(pk=mobile.pk).merge(records=[public_id_of(mobil)])
     with system_context(reason="merge test read"):
         assert Tag._base_manager.filter(pk=mobil.pk).exists()
@@ -315,12 +318,12 @@ def test_an_edge_without_a_merge_policy_blocks_and_its_blockers_project(monkeypa
 
 def test_a_kept_edge_stays_on_the_merged_record(monkeypatch: pytest.MonkeyPatch) -> None:
     mobile, mobil, _ada, _bob = _vocabulary()
-    history = _tag_on_tag(mobile, mobil)
-    monkeypatch.setattr(TagAssignment, "merge_policy", MergePolicy.KEEP)
+    history = CustomColumnEdge.objects.create(target=mobil)
+    monkeypatch.setattr(CustomColumnEdge, "merge_policy", MergePolicy.KEEP)
     with actor_context(_curator("merge-keep")):
         Tag.objects.get(pk=mobile.pk).merge(records=[public_id_of(mobil)])
     with system_context(reason="merge test read"):
-        assert TagAssignment._base_manager.get(pk=history.pk).object_id == mobil.pk
+        assert CustomColumnEdge.objects.get(pk=history.pk).target_id == str(mobil.pk)
 
 
 def test_a_clash_outside_the_declared_identity_refuses_rather_than_deletes(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -341,15 +344,18 @@ def test_references_include_hidden_foreign_keys_and_each_edges_policy() -> None:
         (ref.model._meta.label, ref.field.name) for ref in references(Party) if isinstance(ref, ForeignKeyReference)
     }
     assert ("messaging.ThreadFollower", "party") in party_fields
-    edges = {ref.model._meta.label: ref.policy for ref in references(Tag) if isinstance(ref, EdgeReference)}
+    edges = {
+        ref.model._meta.label: ref.policy for ref in references(Tag)
+        if isinstance(ref, EdgeReference) and issubclass(ref.model, RecordRefMixin)
+        and ref.pointer is ref.model.record_ref_field()
+    }
     assert edges["tags.TagAssignment"] == MergePolicy.MOVE
-    assert edges["storage.FileAttachment"] == MergePolicy.MOVE
     assert edges["workflows.StepWatch"] == MergePolicy.MOVE
     assert edges["workflows.WorkflowRun"] == MergePolicy.KEEP
     assert edges["integrate.RecordLink"] == MergePolicy.MOVE
     # A merge folds the merged record's chatter into the survivor's (the edge's merge contract).
     assert edges["messaging.ThreadAttachment"] == MergePolicy.MOVE
-    assert edges["projects.Task"] == MergePolicy.MOVE
+    assert edges["projects.Activity"] == MergePolicy.BLOCK
 
 
 def test_a_generic_pointer_no_edge_declares_blocks() -> None:
@@ -485,7 +491,7 @@ def test_a_record_named_in_stored_relationships_is_retained_by_its_merge(monkeyp
     with system_context(reason="merge test share"):
         project = Project.objects.create(title="Shared", owner=owner)
         assert not merge_module.named_in_relationships(project)
-        project.system_grant_record_access("reader", reader)
+        project.system_grant_record_access("viewer", reader)
         assert merge_module.named_in_relationships(project)
 
     mobile, mobil, _ada, _bob = _vocabulary()
@@ -716,7 +722,7 @@ def test_the_shared_verb_merges_a_mergeable_type_and_refuses_another() -> None:
         schema,
         _MERGE,
         {"type": "parties/party", "id": public_id_of(ada), "records": [public_id_of(bob)]},
-        user=curator,
+        user=create_user("merge-verb-stranger"),
     )
     assert result_data(refused)["merge_records"]["ok"] is False
 

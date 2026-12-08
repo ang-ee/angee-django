@@ -10,6 +10,120 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **Access links are named `parent`.** Generic links on threads, files, message
+  family rows, post metrics, activities, tag assignments, extraction rows
+  (including the private lineage carrier), checklist results/evidence, portfolio
+  updates and project links now use `parent_content_type` / `parent_object_id`.
+  Message replies use `reply_to`; MIME ancestry uses `parent_part`. Related names
+  `replies` and `children` stay intact. `ParentAccessMixin` and its parent APIs
+  replace the old access API without aliases. Update downstream Python, GraphQL
+  documents and web consumers in lockstep. Typed policy relations keep their
+  Django backing fields; tree container relations are type-named and lineage
+  remains unchanged.
+  **GraphQL upgrade:** project links and portfolio updates rename `target_model`
+  / `target_id` to `parent_model` / `parent_id`;
+  `attach_link(target: ProjectLinkTargetInput!)` becomes
+  `attach_link(parent: ProjectLinkParentInput!)`; `compose_message(parent:)`
+  becomes `compose_message(reply_to:)`. `RecordMessageParentType` becomes
+  `RecordMessageSummaryType`, shared by reply previews and notification messages.
+  **Upgrade:** before automatic `makemigrations` or provision, copy every
+  applicable `src/angee/<addon>/compose_migrations/<app_label>/parent_link.py`
+  into the host's `runtime/<app_label>/migrations/<next>_parent_link.py` for
+  messaging, storage, posts, projects, tags, extraction, checklists and portfolio.
+  Replace each `0000_<app_label>_leaf` placeholder with that host's explicit
+  previous migration; where the host still needs an earlier template that uses the
+  same placeholder (messaging `r1_schema`, `participants_to_recipients`), place
+  `parent_link` after it. The host's history must be clean on the pre-parent
+  release first: `RenameIndex` needs the old index names to exist. The migration
+  package is the host's `MIGRATION_MODULES` entry (`runtime/<app_label>/migrations`
+  by default). Python renames include `HomedModelMixin` → `ParentAccessMixin`
+  and `ThreadRootMixin` → `ThreadParentMixin`. Keep these histories, run `makemigrations --check`, migrate,
+  rebuild SDL and synchronize the renamed policy. Never replace these renames
+  with remove/add field operations or bypass the populated-column drop guard.
+  Fresh hosts generate their initial history directly. Retain the templates
+  until every host with the pre-parent field names has crossed this upgrade.
+
+- **Notes activity policy:** an activity's assignee may write it when they can
+  read its parent note. The `example.notes` contribution now matches the other
+  activity parent types and satisfies the composed parent-permission check.
+
+- IAM adds `User.audience` (`member` / `guest`, default `guest`) without changing
+  permission declarations. R1 keeps audience out of public output. **Upgrade:**
+  IAM's native `makemigrations` extension automatically includes the existing-account
+  backfill, including the stack's automatic `makemigrations --adopt` job before
+  provision. Fresh initial migrations record classification on the empty account
+  table too. No template copy is required. `angee.iam.E007` refuses provisioning
+  when active person accounts exist but none is a member, the skipped-backfill
+  signature. Copied templates and re-adopted histories remain valid when active
+  members exist. On refusal, verify and repair only accounts that should be members;
+  preserve legitimate guests and never rerun the blanket backfill on a classified
+  deployment. The initial backfill makes existing accounts members
+  except usernames explicitly listed in `ANGEE_IAM_INITIAL_GUESTS` (default empty).
+  Retain the classification callable while any host migration imports it.
+  Generate native migrations for OAuth clients' `login_audience` and channels'
+  `intake_member_domains`. All three columns have persistent database defaults,
+  permitting pre-R1 inserts after a code rollback. Set the deployment's own identity
+  provider to `login_audience="member"`; other clients default to guest.
+  `create_user()` without audience creates a guest unless `is_superuser=True`,
+  which defaults to member. Explicit guest superusers are refused. Consumer seeds
+  and fixtures that grant member-only roles must explicitly pass `audience="member"`.
+  System person factories require `audience=`; internal imports (including the
+  external Odoo bridge) must pass `"member"`. Intake's three creation paths create
+  guests unless the channel explicitly lists their email domain as a member domain.
+  Existing accounts keep their tier. Consumer overrides of `grant_record_access`
+  and `revoke_record_access` must accept and forward the `origin=` keyword.
+  Grant writers keep today's authorization checks, use the write database, and
+  record one event with its origin per grant or actual revocation. Guests cannot
+  be superusers or hold member-only roles, and unrelated guests never block grants.
+
+- `@angee/app`, `@angee/ui`: **A deployment has one remote-image choice for
+  rendered Markdown and mail.** `ANGEE_UI.shell.remoteImages` left unset keeps
+  Markdown loading and mail withholding cross-origin images; `false` withholds
+  both behind one per-document reader action, and `true` loads both from the
+  start. Same-origin images remain local, compact Markdown keeps a silent text
+  placeholder, and the reader action is asked again when the content changes.
+- `angee.knowledge`, `angee.workflows_knowledge`: vaults gain the direct
+  `contributor` role and `contribute` permission. A two-ended
+  `VaultContribution` edge now owns standing source-vault access for active
+  person writers of a destination; source sharers and destination writers can
+  end it. `PageManager.offer_contribution`,
+  `PageManager.copy_contribution`, and `create_markdown_pages` own the
+  all-or-none contribution and filing writes. Accepted copies retain their
+  nullable, actor-scoped `Page.copied_from` source. The new workflow adapter
+  installs `knowledge_research`, `knowledge_contribution`, Knowledge writer,
+  and the steps that read, file, offer and accept pages. Planning uses one
+  `agent_call`: it does not retry; `no_answer` records its reason and ends
+  the run neutrally without writing pages. **Upgrade:** generate and apply the
+  host migration for `VaultContribution` and `Page.copied_from`, then sync
+  permissions for the contributor role, contribution edge and decision arm.
+- Celery workflow delivery and periodic decision reminders are optional integrations.
+  To retain them on an existing Celery host, enable `angee.workflows_celery` and
+  `angee.decisions_celery`. Decision mail enables the reminder addon through its own
+  requirements. See the [deployment steps](docs/stack.md#stack-serve-mode).
+
+- `angee.mcp_integrate_tavily`: **A host can opt an agent into bounded web
+  search.** The new addon registers `web_search`, sends a fixed Tavily REST
+  request through `angee.integrate.http.HttpClient`, and returns only bounded
+  titles, normalized HTTP(S) URLs and cleaned text extracts. One connected
+  Tavily integration selects the encrypted static-token credential; operators
+  create and rotate it through the shared Integrations surface. No fetch tool is
+  added.
+- `angee.agents`, `angee.mcp`: **The restricted in-process runtime refuses
+  open-world tools.** A selected native tool is admitted only when its
+  `openWorldHint` is explicitly false. The GraphQL compiler emits the hint,
+  defaulting query tools to closed-world with an explicit open-world option, and
+  an MCP system check names any hand-written actor tool missing either posture
+  hint. **Upgrade:** addons that hand-write FastMCP tools must explicitly set
+  both `readOnlyHint` and `openWorldHint`; `manage.py check` now refuses an
+  incomplete declaration.
+- `angee.integrate`: **DNS lookup obeys the outbound connect timeout.**
+  `angee.integrate.http.HttpClient` passes its connect bound to the pinned
+  transport's system resolver, so a stalled lookup cannot wait indefinitely.
+- `angee.agents`: **Model-authored chat Markdown cannot load images.** The
+  Streamdown composition keeps the default link policy, blocks HTTP(S),
+  protocol-relative and data image sources with token-styled placeholders, and
+  removes raw `picture`/`source` payloads before render.
+
 - `angee.knowledge_graph_pgvector` retires derived graph storage and extends
   passage and embedding search to Messaging and Parties.
   **Upgrade:** archive the database and copy the native templates for your

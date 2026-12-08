@@ -9,7 +9,7 @@ from django.contrib.auth.models import AnonymousUser
 from angee.graphql.testing.documents import execute_schema, graphql_request, result_data
 from angee.graphql.testing.schemas import addon_schema
 from angee.graphql.view_as import ViewAs
-from angee.iam.testing import create_platform_admin
+from angee.iam.testing import create_platform_admin, create_user
 from angee.iam_integrate_oidc.testing import account_schema as _schema
 
 Group = apps.get_model("spaces", "Group")
@@ -59,7 +59,7 @@ def test_graphql_insert_rejects_authority_fields(iam_admin, field, value):
 
 
 def test_graphql_duplicate_creation_returns_only_account_exists_code(iam_admin):
-    user = User.objects.create_user("private-account-name", "claimed@example.com", is_active=False)
+    user = create_user("private-account-name", "claimed@example.com", is_active=False, password=None)
     result = execute_schema(
         _schema("console"),
         CREATE,
@@ -77,7 +77,7 @@ def test_graphql_duplicate_creation_returns_only_account_exists_code(iam_admin):
 @pytest.mark.django_db(transaction=True)
 def test_ambiguous_email_refusal_crosses_graphql_with_only_its_wire_code(legacy_person_emails):
     for username in ("private-first", "private-second"):
-        User.objects.create_user(username, "ambiguous@example.com")
+        create_user(username, "ambiguous@example.com", password=None)
 
     @strawberry.type
     class LookupProbe:
@@ -96,8 +96,8 @@ def test_ambiguous_email_refusal_crosses_graphql_with_only_its_wire_code(legacy_
 
 
 def test_graphql_password_issue_is_gated_and_returns_credential_only_once(iam_admin):
-    target = User.objects.create_user("passwordless")
-    plain = User.objects.create_user("plain")
+    target = create_user("passwordless", password=None)
+    plain = create_user("plain", password=None)
     schema = _schema("console")
     assert "password" not in schema._schema.get_type("UserType").fields
     variables = {"id": target.public_id}
@@ -114,7 +114,7 @@ def test_graphql_password_issue_is_gated_and_returns_credential_only_once(iam_ad
 
 def test_graphql_create_denies_plain_and_anonymous_actors_without_inserting(iam_admin):
     schema = _schema("console")
-    plain = User.objects.create_user("plain")
+    plain = create_user("plain", password=None)
     for actor in (plain, AnonymousUser()):
         result = execute_schema(schema, CREATE, {"object": {"username": "denied"}}, user=actor)
         assert result.errors
@@ -125,7 +125,7 @@ def test_graphql_create_denies_plain_and_anonymous_actors_without_inserting(iam_
     "attrs", [{"is_active": False}, {"is_staff": True}, {"is_superuser": True}, {"kind": "service"}]
 )
 def test_graphql_issue_refuses_ineligible_targets_without_returning_a_secret(iam_admin, attrs):
-    target = User.objects.create_user("ineligible", **attrs)
+    target = create_user("ineligible", password=None, **attrs)
     result = execute_schema(_schema("console"), ISSUE, {"id": target.public_id}, user=iam_admin)
     assert result.errors
     assert result.data is None
@@ -133,10 +133,10 @@ def test_graphql_issue_refuses_ineligible_targets_without_returning_a_secret(iam
 
 
 def test_graphql_current_and_real_user_and_preview_list_follow_request_identity(iam_admin):
-    target = User.objects.create_user("viewed")
-    peer = User.objects.create_user("peer")
-    User.objects.create_user("staff", is_staff=True)
-    User.objects.create_user("superuser", is_superuser=True)
+    target = create_user("viewed", password=None)
+    peer = create_user("peer", password=None)
+    create_user("staff", is_staff=True, password=None)
+    create_user("superuser", is_superuser=True, password=None)
     create_platform_admin("other-admin", password=None)
     schema = _schema("console")
     query = "{ current_user { username } real_user { username } viewable_people { username } }"

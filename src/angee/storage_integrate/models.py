@@ -471,17 +471,11 @@ class Mount(Bridge, inherits="integrate.Integration"):
         filename = PurePosixPath(entry.path).name
         with system_context(reason="storage_integrate.mount.place_copy"):
             row = file_model.objects.get(pk=pk)
-            moved = [
-                field
-                for field, value in (("folder_id", folder.pk if folder is not None else None), ("filename", filename))
-                if getattr(row, field) != value
-            ]
-            if moved:
-                if folder is not None:
-                    file_model.validate_placement(folder, row.drive_id)
-                row.folder_id = folder.pk if folder is not None else None
+            if row.folder_id != (folder.pk if folder is not None else None):
+                row.move(folder)
+            if row.filename != filename:
                 row.filename = filename
-                row.save(update_fields=[field.removesuffix("_id") for field in moved] + ["updated_at"])
+                row.save(update_fields=["filename", "updated_at"])
             row.merge_metadata({"mount": self._mount_metadata(entry)})
 
     def _freshness_map(self, file_model: Any) -> dict[str, _MountFileState]:

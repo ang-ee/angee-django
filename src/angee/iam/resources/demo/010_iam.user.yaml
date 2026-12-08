@@ -4,6 +4,7 @@ rows:
   - xref: user_admin
     fields:
       username: admin
+      audience: member
       email: admin@example.com
       password: pbkdf2_sha256$1200000$angeeDemoAdminSalt2026AA$vx7/tcKJj2SPWUGqzsqSxJGaHpVs+KR0J7U6nD/f1D0=
       is_staff: true
@@ -12,6 +13,7 @@ rows:
   - xref: user_alice
     fields:
       username: alice
+      audience: member
       email: alice@example.com
       password: pbkdf2_sha256$1200000$angeeDemoAliceSalt2026AA$fia0l+CEsFM7y3HJdYOaJPHHgyE2S7bDScaPKG8mhPc=
       is_staff: true
@@ -20,6 +22,7 @@ rows:
   - xref: user_bob
     fields:
       username: bob
+      audience: member
       email: bob@example.com
       password: pbkdf2_sha256$1200000$angeeDemoBobSalt2026AAAA$B5Hy5am24tzOsXR6o569MG/t4tnur8loRAUJaA8STWk=
       is_staff: false

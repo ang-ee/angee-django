@@ -11,7 +11,6 @@ from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from graphql import GraphQLInputObjectType
 from rebac import actor_context, system_context, to_subject_ref
-from rebac.roles import grant
 
 from angee.base.testing.permissions import grant_test_relation as _grant
 from angee.graphql.testing.documents import execute_schema, result_data
@@ -27,6 +26,10 @@ knowledge_schema = importlib.import_module("angee.knowledge.schema")
 MarkdownPage = apps.get_model("knowledge", "MarkdownPage")
 Page = apps.get_model("knowledge", "Page")
 Vault = apps.get_model("knowledge", "Vault")
+
+
+
+
 
 
 def test_navigation_roots_ancestors_and_wikilinks_follow_page_access(db: None) -> None:
@@ -779,7 +782,7 @@ def test_knowledge_delete_preview_requires_delete_permission(
     with actor_context(owner):
         page = Page.objects.create_in(vault, title="Reading list")
     with system_context(reason="test.knowledge.delete_permission"):
-        grant(actor=reader, role="knowledge/role:vault_viewer")
+        vault.with_actor(owner).grant_record_access("viewer", reader)
     target = vault if resource == "vault" else page
     with actor_context(reader):
         readable = type(target).objects.get(pk=target.pk)

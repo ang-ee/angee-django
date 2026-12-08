@@ -44,7 +44,8 @@ class DecisionKind(TimelineKind):
         return rows.filter(self._record_filter(record)).scoped().select_related(
             "answered_by",
         ).prefetch_related(
-            models.Prefetch("assignees", queryset=get_user_model().system_queryset()),
+            *(models.Prefetch(field, queryset=get_user_model().system_queryset())
+              for field in rows.model.assignee_scopes()),
         )
 
     def waiting_on(self, record: Any, actor: Any) -> models.QuerySet | None:
@@ -70,7 +71,7 @@ class DecisionKind(TimelineKind):
     def present(self, rows: Iterable[Any]) -> dict[int, Presentation]:
         result = {}
         for row in rows:
-            names = ", ".join(actor_label(user) for user in row.assignees.all())
+            names = ", ".join(actor_label(user) for user in row.assigned_people.all())
             detail = (f"Waiting on {names}" if names else "Waiting") if row.is_open else row.verdict_label
             result[row.pk] = Presentation(row.kind_label, detail, actor_label(row.answered_by))
         return result

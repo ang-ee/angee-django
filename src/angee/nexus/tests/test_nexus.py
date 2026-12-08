@@ -15,13 +15,11 @@ from rebac import (
     actor_context,
     system_context,
 )
-from rebac.roles import grant as grant_role
 
 from angee.base.testing.permissions import grant_test_relation as _grant
 from angee.graphql.testing.documents import assert_private_hasura_insert_access, execute_schema
 from angee.graphql.testing.documents import result_data as _data
 from angee.messaging.managers import MessageQuerySet
-from angee.messaging.testing.chatter.models import TrackedRecordParent
 from angee.nexus.models import Cadence as AbstractCadence
 from angee.nexus.models import Tie as AbstractTie
 from angee.nexus.tests.fixtures import console_schema as _schema
@@ -32,6 +30,8 @@ Handle = apps.get_model("parties", "Handle")
 Message = apps.get_model("messaging", "Message")
 MessageEdge = apps.get_model("messaging", "MessageEdge")
 Party = apps.get_model("parties", "Party")
+Page = apps.get_model("knowledge", "Page")
+Vault = apps.get_model("knowledge", "Vault")
 Person = apps.get_model("parties", "Person")
 Recipient = apps.get_model("messaging", "Recipient")
 Relationship = apps.get_model("parties", "Relationship")
@@ -177,7 +177,7 @@ def test_tie_save_canonicalizes_the_pair_and_the_database_rejects_duplicates(db:
     """Save orders both ends while the unique constraint closes alternate write paths."""
 
     del db
-    with system_context(reason="test nexus canonical pair"):
+    with system_context(reason="fixtures.load"):
         first = _party("First")
         second = _party("Second")
         tie = Tie.objects.create(party_a=second, party_b=first)
@@ -196,8 +196,8 @@ def test_a_party_merge_leaves_ties_to_the_recompute(db: None, shared_counterpart
     """
 
     del db
-    owner = User.objects.create_user(username=f"tie-merge-{shared_counterpart}")
-    with system_context(reason="test nexus tie merge"):
+    owner = User.objects.create_user(audience="member", username=f"tie-merge-{shared_counterpart}")
+    with system_context(reason="fixtures.load"):
         kept, other, merged = (
             Party._base_manager.create(display_name=name, created_by=owner) for name in ("Kept", "Other", "Merged")
         )
@@ -217,7 +217,7 @@ def test_a_party_merge_leaves_ties_to_the_recompute(db: None, shared_counterpart
         kept.with_actor(owner).merge(records=[merged.public_id])
     assert set(Tie._base_manager.values_list("party_a_id", "party_b_id")) == before
     assert model_history(Tie) is None and Tie not in {reference.model for reference in Party.moved_references()}
-    with system_context(reason="test nexus tie merge recompute"):
+    with system_context(reason="fixtures.load"):
         assert Tie.objects.recompute(now=_T0 + timedelta(days=1)) == 1
     assert set(Tie._base_manager.values_list("party_a_id", "party_b_id")) == {(kept.pk, other.pk)}
 
@@ -228,16 +228,16 @@ def test_a_handle_merge_keeps_correspondence_on_the_merged_handle_for_readers_to
     """A recipient row stays on the merged handle; ties and party correspondence read it as the survivor's."""
 
     del db
-    owner = User.objects.create_user(username="handle-merge-reader")
-    with system_context(reason="test nexus handle merge"):
-        # Alice's old address and her new one: a contact administrator merges them.
-        grant_role(actor=owner, role="parties/role:contact_admin")
+    owner = User.objects.create_user(audience="member", username="handle-merge-reader")
+    with system_context(reason="fixtures.load"):
+        # Alice's old address and her new one: her contact manager merges them.
         alice, bob = Party._base_manager.create(display_name="Alice", created_by=owner), _party("Bob")
         old, new = (
             Handle._base_manager.create(platform="email", value=value, created_by=owner)
             for value in ("alice@old.example.com", "alice@example.com")
         )
-        Party.objects.assert_handle(alice, new, asserted_by=owner)
+        for handle in (old, new):
+            Party.objects.assert_handle(alice, handle, asserted_by=owner)
         message = _message(
             sender=_handle(bob, "bob@example.com"),
             thread=Thread._base_manager.create(platform="email"),
@@ -248,7 +248,7 @@ def test_a_handle_merge_keeps_correspondence_on_the_merged_handle_for_readers_to
 
     with actor_context(owner):
         new.with_actor(owner).merge(records=[old.public_id])
-    with system_context(reason="test nexus handle merge readers"):
+    with system_context(reason="fixtures.load"):
         assert Recipient._base_manager.get(pk=recipient.pk).handle_id == old.pk
         assert _messages_involving(alice) == [message.pk]
         assert Tie.objects.recompute(now=_T0 + timedelta(days=1)) == 1
@@ -262,8 +262,8 @@ def test_involving_parties_reads_sent_messages_from_their_sender(db: None) -> No
     """
 
     del db
-    owner = User.objects.create_user(username="sender-membership-reader")
-    with system_context(reason="test nexus sender membership"):
+    owner = User.objects.create_user(audience="member", username="sender-membership-reader")
+    with system_context(reason="fixtures.load"):
         alice, bob = Party._base_manager.create(display_name="Alice", created_by=owner), _party("Bob")
         alice_handle, bob_handle = _handle(None, "alice@example.com"), _handle(bob, "bob@example.com")
         # The fold re-resolves the survivor's party, so the link is a statement.
@@ -284,7 +284,7 @@ def test_recompute_derives_addressed_reply_and_mention_edges_once(db: None) -> N
     """The three deliberate sources converge without double-counting one message/pair."""
 
     del db
-    with system_context(reason="test nexus deliberate interactions"):
+    with system_context(reason="fixtures.load"):
         alice = _party("Alice")
         bob = _party("Bob")
         alice_handle = _handle(alice, "alice@example.com")
@@ -325,7 +325,7 @@ def test_recompute_counts_to_and_cc_but_not_bcc_or_unresolved_handles(db: None) 
     """Only resolved TO/CC envelope targets are deliberate addressed interactions."""
 
     del db
-    with system_context(reason="test nexus envelope roles"):
+    with system_context(reason="fixtures.load"):
         alice = _party("Alice")
         bob = _party("Bob")
         carol = _party("Carol")
@@ -354,12 +354,12 @@ def test_recompute_excludes_record_chatter_and_public_threads(db: None) -> None:
     """Chatter and public posts stay outside private relationship gravity."""
 
     del db
-    with system_context(reason="test nexus excluded thread kinds"):
+    with system_context(reason="fixtures.load"):
         alice = _party("Alice")
         bob = _party("Bob")
         alice_handle = _handle(alice, "alice@example.com")
         bob_handle = _handle(bob, "bob@example.com")
-        ticket = TrackedRecordParent._base_manager.create(title="Private record")
+        ticket = Page.objects.create(vault=Vault.objects.create(name="Private"), title="Private record")
         chatter = ticket.message_thread()
         assert chatter is not None
         chatter.platform = "email"
@@ -386,8 +386,8 @@ def test_recompute_deletes_stale_edges_and_refreshes_cadence(db: None) -> None:
     """Derived rows disappear with their evidence while the human cadence survives."""
 
     del db
-    with system_context(reason="test nexus cadence refresh"):
-        user = User.objects.create_user(username="viewer")
+    with system_context(reason="fixtures.load"):
+        user = User.objects.create_user(audience="member", username="viewer")
         viewer = Person._base_manager.create(display_name="Viewer", user=user, created_by=user)
         target = _party("Target")
         viewer_handle = _handle(viewer, "viewer@example.com")
@@ -414,48 +414,51 @@ def test_cadence_stays_due_null_until_the_user_has_a_party_identity(db: None) ->
     """A cadence cannot infer a viewer edge before Person.user establishes identity."""
 
     del db
-    with system_context(reason="test nexus cadence without identity"):
-        user = User.objects.create_user(username="unlinked")
+    with system_context(reason="fixtures.load"):
+        user = User.objects.create_user(audience="member", username="unlinked")
         target = _party("Target")
         cadence = Cadence.objects.create(user=user, party=target, cadence_days=30)
 
         assert cadence.touch_due_at is None
 
 
-def test_tie_read_requires_access_to_both_parties(db: None) -> None:
-    """One readable endpoint cannot leak the other endpoint's network."""
+def test_tie_read_follows_its_root_and_redacts_the_other_endpoint_for_viewers(db: None) -> None:
+    """A root viewer reads the tie but not its other endpoint or private measurements."""
 
     del db
-    reader = User.objects.create_user(username="one-sided-reader")
-    owner = User.objects.create_user(username="pair-owner")
-    with system_context(reason="test nexus intersection seed"):
+    reader = User.objects.create_user(audience="member", username="one-sided-reader")
+    owner = User.objects.create_user(audience="member", username="pair-owner")
+    with system_context(reason="fixtures.load"):
         first = Party._base_manager.create(display_name="First", created_by=owner)
         second = Party._base_manager.create(display_name="Second", created_by=owner)
         Tie._base_manager.create(party_a=first, party_b=second)
-    _grant(first, "reader", reader)
+    _grant(first, "viewer", reader)
 
     with actor_context(reader):
-        assert Tie.objects.around_party(first).count() == 0
-    _grant(second, "reader", reader)
+        tie = Tie.objects.filter(party_a=first).get()
+        assert tie.party_b_id is None
+        assert tie.message_count is None
+    _grant(first, "editor", reader)
+    _grant(second, "viewer", reader)
     with actor_context(reader):
-        assert Tie.objects.around_party(first).count() == 1
+        assert Tie.objects.around_party(first).get().party_b == second
 
 
-def test_cadence_read_requires_owner_and_party_access(db: None) -> None:
-    """Cadence visibility intersects its owning user with party read."""
+def test_cadence_read_requires_ownership_independently_of_party_access(db: None) -> None:
+    """Cadence visibility follows its owner; the party owner gets no cadence access."""
 
     del db
-    owner = User.objects.create_user(username="cadence-owner")
-    other = User.objects.create_user(username="cadence-party-owner")
-    with system_context(reason="test nexus cadence permission seed"):
+    owner = User.objects.create_user(audience="member", username="cadence-owner")
+    other = User.objects.create_user(audience="member", username="cadence-party-owner")
+    with system_context(reason="fixtures.load"):
         party = Party._base_manager.create(display_name="Party", created_by=other)
         Cadence._base_manager.create(user=owner, party=party, cadence_days=21)
 
     with actor_context(owner):
-        assert Cadence.objects.count() == 0
-    _grant(party, "reader", owner)
-    with actor_context(owner):
         assert Cadence.objects.count() == 1
+        assert not Party.objects.filter(pk=party.pk).exists()
+    with actor_context(other):
+        assert Cadence.objects.count() == 0
 
 
 def test_nexus_resource_metadata_separates_derived_ties_from_cadence_writes() -> None:
@@ -493,8 +496,8 @@ def test_cadence_orm_create_defaults_the_queryset_actor(db: None) -> None:
     """The save owner supplies user defaults for bound ORM insertion too."""
 
     del db
-    viewer = User.objects.create_user(username="cadence-orm-viewer")
-    with system_context(reason="test nexus cadence ORM seed"):
+    viewer = User.objects.create_user(audience="member", username="cadence-orm-viewer")
+    with system_context(reason="fixtures.load"):
         party = Party._base_manager.create(display_name="Party", created_by=viewer)
 
     cadence = Cadence.objects.as_user(viewer).create(party=party, cadence_days=10)
@@ -506,8 +509,8 @@ def test_cadence_orm_create_defaults_the_queryset_actor(db: None) -> None:
 def test_cadence_clean_defaults_user_before_unique_validation(db: None) -> None:
     """Native full_clean includes the actor-derived user in its uniqueness check."""
 
-    viewer = User.objects.create_user(username="cadence-clean-viewer")
-    with system_context(reason="test nexus cadence clean seed"):
+    viewer = User.objects.create_user(audience="member", username="cadence-clean-viewer")
+    with system_context(reason="fixtures.load"):
         party = Party._base_manager.create(display_name="Party", created_by=viewer)
     cadence = Cadence(party=party, cadence_days=10).with_actor(viewer)
     with actor_context(viewer):
@@ -532,8 +535,8 @@ def test_cadence_create_binds_the_authenticated_user(db: None) -> None:
     """The CRUD surface accepts intent fields and owns the viewer relation server-side."""
 
     del db
-    viewer = User.objects.create_user(username="cadence-create-viewer")
-    with system_context(reason="test nexus cadence create seed"):
+    viewer = User.objects.create_user(audience="member", username="cadence-create-viewer")
+    with system_context(reason="fixtures.load"):
         party = Party._base_manager.create(display_name="Party", created_by=viewer)
 
     created = _data(
@@ -564,9 +567,9 @@ def test_cadence_console_insert_establishes_private_creator_access(
     """A non-admin can create/read/write its cadence; an unrelated user cannot read it."""
 
     del db
-    creator = User.objects.create_user(username="cadence-private-creator")
-    outsider = User.objects.create_user(username="cadence-private-outsider")
-    with system_context(reason="test nexus private cadence seed"):
+    creator = User.objects.create_user(audience="member", username="cadence-private-creator")
+    outsider = User.objects.create_user(audience="member", username="cadence-private-outsider")
+    with system_context(reason="fixtures.load"):
         party = Party._base_manager.create(display_name="Party", created_by=creator)
     schema = _schema()
 
@@ -609,8 +612,8 @@ def test_party_fields_resolve_the_viewers_edge_and_cadence(db: None) -> None:
     """Party tie and cadence are selected through the signed-in Person identity."""
 
     del db
-    viewer_user = User.objects.create_user(username="viewer-fields")
-    with system_context(reason="test nexus viewer fields seed"):
+    viewer_user = User.objects.create_user(audience="member", username="viewer-fields")
+    with system_context(reason="fixtures.load"):
         viewer = Person._base_manager.create(display_name="Viewer", user=viewer_user, created_by=viewer_user)
         target = Party._base_manager.create(display_name="Target", created_by=viewer_user)
         other = Party._base_manager.create(display_name="Other", created_by=viewer_user)
@@ -649,8 +652,8 @@ def test_party_tie_is_null_without_a_viewer_party_identity(db: None) -> None:
     """A signed-in user without Person.user has no viewer-relative edge."""
 
     del db
-    viewer = User.objects.create_user(username="viewer-without-person")
-    with system_context(reason="test nexus missing viewer identity seed"):
+    viewer = User.objects.create_user(audience="member", username="viewer-without-person")
+    with system_context(reason="fixtures.load"):
         target = Party._base_manager.create(display_name="Target", created_by=viewer)
 
     payload = _data(
@@ -672,20 +675,20 @@ def test_party_network_applies_pair_intersection_to_every_edge(
     """The network requires private endpoints and omits redacted node counts."""
 
     del db
-    reader = User.objects.create_user(username="network-reader")
-    identity_reader = User.objects.create_user(username="network-identity-reader")
-    owner = User.objects.create_user(username="network-owner")
-    with system_context(reason="test nexus network seed"):
+    reader = User.objects.create_user(audience="member", username="network-reader")
+    identity_reader = User.objects.create_user(audience="member", username="network-identity-reader")
+    owner = User.objects.create_user(audience="member", username="network-owner")
+    with system_context(reason="fixtures.load"):
         center = Party._base_manager.create(display_name="Center", created_by=owner, handle_count=7)
         visible = Party._base_manager.create(display_name="Visible", created_by=owner)
         hidden = Party._base_manager.create(display_name="Hidden", created_by=owner)
         shown = Tie._base_manager.create(party_a=center, party_b=visible)
-        Tie._base_manager.create(party_a=center, party_b=hidden)
+        hidden_tie = Tie._base_manager.create(party_a=center, party_b=hidden)
         thread = Thread._base_manager.create(created_by=owner)
         ThreadFollower._base_manager.create(thread=thread, party=center, created_by=owner)
-    _grant(center, "reader", reader)
-    _grant(visible, "reader", reader)
-    _grant(thread, "reader", identity_reader)
+    _grant(center, "editor", reader)
+    _grant(visible, "editor", reader)
+    _grant(center, "viewer", identity_reader)
 
     payload = _data(
         execute_schema(
@@ -700,7 +703,7 @@ def test_party_network_applies_pair_intersection_to_every_edge(
         )
     )["party_network"]
 
-    assert payload == [{"id": shown.sqid}]
+    assert payload == [{"id": shown.sqid}, {"id": hidden_tie.sqid}]
 
     query = "query PartyGraph($id: ID!) { party_graph(root_id: $id) { nodes } }"
     schema = _schema()
@@ -722,9 +725,9 @@ def test_party_network_applies_pair_intersection_to_every_edge(
 def test_party_graph_requires_a_readable_canonical_party_root(db: None) -> None:
     """A direct root id uses the same operational Party scope as the picker."""
 
-    owner = User.objects.create_user(username="graph-canonical-owner")
-    reader = User.objects.create_user(username="graph-canonical-reader")
-    with system_context(reason="seed canonical graph roots"):
+    owner = User.objects.create_user(audience="member", username="graph-canonical-owner")
+    reader = User.objects.create_user(audience="member", username="graph-canonical-reader")
+    with system_context(reason="fixtures.load"):
         kept, merged, trashed, hidden = (
             Party._base_manager.create(display_name=name, created_by=owner)
             for name in ("Kept", "Merged", "Trashed", "Hidden")
@@ -733,10 +736,10 @@ def test_party_graph_requires_a_readable_canonical_party_root(db: None) -> None:
     with actor_context(owner):
         kept.with_actor(owner).merge(records=[merged.public_id])
     for party in (kept, merged, trashed):
-        _grant(party, "reader", reader)
+        _grant(party, "editor", reader)
 
     with actor_context(reader):
-        assert Party.objects.all().scoped().from_public_id(trashed.public_id) is not None
+        assert Party.objects.including_trashed().scoped().from_public_id(trashed.public_id) is not None
     query = "query PartyGraph($id: ID!) { party_graph(root_id: $id) { nodes } }"
     schema = _schema()
     graph = _data(execute_schema(schema, query, {"id": kept.public_id}, user=reader))["party_graph"]
@@ -751,9 +754,9 @@ def test_party_graph_projects_visible_typed_relationships(db: Any) -> None:
     """Tracked and free-text relationships render using the current statement model."""
 
     del db
-    reader = User.objects.create_user(username="graph-reader")
-    owner = User.objects.create_user(username="graph-owner")
-    with system_context(reason="test nexus relationship graph seed"):
+    reader = User.objects.create_user(audience="member", username="graph-reader")
+    owner = User.objects.create_user(audience="member", username="graph-owner")
+    with system_context(reason="fixtures.load"):
         center = Party._base_manager.create(display_name="Center", created_by=owner)
         visible = Party._base_manager.create(display_name="Visible", created_by=owner)
         hidden = Party._base_manager.create(display_name="Hidden", created_by=owner)
@@ -762,13 +765,11 @@ def test_party_graph_projects_visible_typed_relationships(db: Any) -> None:
         untracked = Relationship._base_manager.create(
             party=center, other_name="Untracked mentor", title="Advisor", kind=kind, created_by=owner
         )
-        hidden_relationship = Relationship._base_manager.create(
+        Relationship._base_manager.create(
             party=center, other_party=hidden, kind=kind, created_by=owner
         )
-    _grant(center, "reader", reader)
-    _grant(visible, "reader", reader)
-    for relationship in (tracked, untracked, hidden_relationship):
-        _grant(relationship, "reader", reader)
+    _grant(center, "editor", reader)
+    _grant(visible, "editor", reader)
 
     graph = _data(
         execute_schema(
@@ -802,10 +803,10 @@ def test_party_graph_identity_lens_uses_the_reader_statement_scope(db: Any) -> N
     """The identity lens uses the shared statement owner with its reader gate."""
 
     del db
-    reader = User.objects.create_user(username="identity-lens-reader")
-    with system_context(reason="test nexus identity lens seed"):
+    reader = User.objects.create_user(audience="member", username="identity-lens-reader")
+    with system_context(reason="fixtures.load"):
         root = Party._base_manager.create(display_name="Identity root", created_by=reader)
-    _grant(root, "reader", reader)
+    _grant(root, "editor", reader)
 
     graph = _data(
         execute_schema(

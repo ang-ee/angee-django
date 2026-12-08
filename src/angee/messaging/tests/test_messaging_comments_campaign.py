@@ -8,7 +8,7 @@ from rebac import PermissionDenied, actor_context, system_context
 
 from angee.messaging.backends import ParsedThread
 from angee.messaging.testing.campaign import comment_record as comment_record
-from angee.messaging.testing.campaign import make_user
+from angee.messaging.testing.campaign import grant, make_user
 from angee.messaging.testing.chatter.models import ChatterDoc
 from angee.messaging.tests.test_messaging import _AT, _ingest, _parsed
 from angee.messaging.tests.test_messaging import channel as channel
@@ -156,6 +156,7 @@ def test_record_membership_is_required_even_for_a_writer(comment_record):
 
 def test_provider_edits_record_no_local_editor_even_with_an_ambient_user(channel):
     actor = make_user("sync-operator")
+    grant(channel.integration_ptr, "editor", actor)
     initial = _parsed("provider-campaign", text="First provider body", sent_at=_AT)
     with actor_context(actor):
         _ingest([initial], channel=channel)

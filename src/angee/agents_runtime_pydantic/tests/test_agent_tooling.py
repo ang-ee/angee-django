@@ -110,7 +110,7 @@ def _registered_server(*functions: tuple[Any, bool]) -> FastMCP:
         server.add_tool(
             Tool.from_function(
                 function,
-                annotations=ToolAnnotations(readOnlyHint=read_only),
+                annotations=ToolAnnotations(readOnlyHint=read_only, openWorldHint=False),
                 meta=ACTOR_EXECUTION_META,
             )
         )
@@ -145,7 +145,7 @@ def test_session_tool_mask_blocks_stale_execution_and_scopes_discovery(
     db: None, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     owner = User.objects.create_user(username="session-tool-mask-owner")
-    with system_context(reason="test session tool selection"):
+    with system_context(reason="fixtures.load"):
         agent = Agent.objects.create(
             name="Session tools", owner=owner, runtime_class="pydantic", runtime_status="running",
         )
@@ -170,7 +170,8 @@ def test_session_tool_mask_blocks_stale_execution_and_scopes_discovery(
 
     registry = _registered_server((lookup, True), (write_probe, False))
     registry.add_tool(Tool.from_function(
-        unselected_tool, name="unselected", annotations=ToolAnnotations(readOnlyHint=True), meta=ACTOR_EXECUTION_META,
+        unselected_tool, name="unselected",
+        annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False), meta=ACTOR_EXECUTION_META,
     ))
     monkeypatch.setattr(agent_models, "mcp_server", lambda: registry)
     assert [(row.pk, enabled) for row, enabled in first.tool_choices(owner)] == [
@@ -223,7 +224,7 @@ def test_native_tool_grants_run_as_agent_service_user_and_regate(
             name="Separate Tool Agent", owner=owner, runtime_class="pydantic", runtime_status="running",
         )
         server_row = MCPServer.objects.create(name="native", config={"builtin": "angee"})
-    Agent.objects.with_actor(owner).get(pk=agent.pk).grant_record_access("caller", other)
+    Agent.objects.with_actor(owner).get(pk=agent.pk).grant_record_access("commenter", other)
     session = AgentSession.objects.start(agent, actor=owner, user=owner, context={})
     shared_agent_session = AgentSession.objects.start(agent, actor=other, user=other, context={})
     AgentSession.objects.start(other_agent, actor=owner, user=owner, context={})
@@ -242,7 +243,7 @@ def test_native_tool_grants_run_as_agent_service_user_and_regate(
     registry = _registered_server((read_sessions, True), (write_probe, False))
     monkeypatch.setattr(agent_models, "mcp_server", lambda: registry)
 
-    with system_context(reason="test native tool catalogue"):
+    with system_context(reason="fixtures.load"):
         read_row = MCPTool.objects.create(server=server_row, name="read_sessions")
         write_row = MCPTool.objects.create(server=server_row, name="write_probe")
 
@@ -304,7 +305,7 @@ def test_general_turn_discovers_granted_tools_without_the_reader_bundle(
 
     del transactional_db, capture_tasks
     owner = User.objects.create_user(username="tool-search-owner")
-    with system_context(reason="test tool search setup"):
+    with system_context(reason="fixtures.load"):
         agent = Agent.objects.create(
             name="Tool Search Agent", owner=owner, runtime_class="pydantic", resource_reader=False,
             lifecycle=AgentLifecycle.READY, runtime_status=RuntimeStatus.RUNNING,
@@ -348,7 +349,8 @@ def test_general_turn_discovers_granted_tools_without_the_reader_bundle(
         ("forbidden_shortcut", forbidden, {ALWAYS_LOADED_TOOL_TAG}),
     ):
         registry.add_tool(Tool.from_function(
-            body, name=name, tags=tags, annotations=ToolAnnotations(readOnlyHint=True), meta=ACTOR_EXECUTION_META,
+            body, name=name, tags=tags,
+            annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False), meta=ACTOR_EXECUTION_META,
         ))
     remote = FastMCP(name="remote-search-test")
 
@@ -432,7 +434,7 @@ def test_discovered_tools_use_catalogue_approval_for_direct_and_selected_grants(
 
     registry = FastMCP(name="native-approval-test")
     remote = FastMCP(name="remote-approval-test")
-    with system_context(reason="test tool search approvals"):
+    with system_context(reason="fixtures.load"):
         agent = Agent.objects.create(
             name="Tool Approval Agent", owner=owner, runtime_class="pydantic", resource_reader=False,
             lifecycle=AgentLifecycle.READY, runtime_status=RuntimeStatus.RUNNING,
@@ -457,7 +459,8 @@ def test_discovered_tools_use_catalogue_approval_for_direct_and_selected_grants(
                 ])
             if server == builtin:
                 registry.add_tool(Tool.from_function(
-                    probe, name=name, annotations=ToolAnnotations(readOnlyHint=True), meta=ACTOR_EXECUTION_META,
+                    probe, name=name,
+                    annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False), meta=ACTOR_EXECUTION_META,
                 ))
             else:
                 remote.tool(probe, name=name)
@@ -514,7 +517,7 @@ def test_toolrole_and_group_grantee_paths(
 
     del db
     owner = User.objects.create_user(username="tool-bundle-owner")
-    with system_context(reason="test tool bundle setup"):
+    with system_context(reason="fixtures.load"):
         agent = Agent.objects.create(name="Tool Bundle Agent", owner=owner)
         human = User.objects.create_user(username="tool-bundle-human", kind="person")
         group = apps.get_model("iam", "Group").objects.create(name="research")
@@ -526,29 +529,19 @@ def test_toolrole_and_group_grantee_paths(
         write_relationships(
             [
                 RelationshipTuple(
-                    resource=ObjectRef("agents/toolrole", "reader_members"),
+                    resource=ObjectRef("agents/toolrole", "readers"),
                     relation="member",
                     subject=agent.principal_subject(),
                 ),
                 RelationshipTuple(
-                    resource=ObjectRef("agents/toolrole", "reader_members"),
+                    resource=ObjectRef("agents/toolrole", "readers"),
                     relation="member",
                     subject=to_subject_ref(human),
-                ),
-                RelationshipTuple(
-                    resource=ObjectRef("agents/toolrole", "readers"),
-                    relation="includes",
-                    subject=SubjectRef.of("agents/toolrole", "reader_members"),
                 ),
                 RelationshipTuple(
                     resource=role_ref,
                     relation="role",
                     subject=SubjectRef.of("agents/toolrole", "readers"),
-                ),
-                RelationshipTuple(
-                    resource=role_ref,
-                    relation="approver",
-                    subject=to_subject_ref(human),
                 ),
                 RelationshipTuple(
                     resource=to_object_ref(group),
@@ -571,16 +564,7 @@ def test_toolrole_and_group_grantee_paths(
         )
     )
     assert advertised == {role_ref.resource_id, group_ref.resource_id}
-    assert backend().check_access(
-        subject=to_subject_ref(human),
-        action="use_approved",
-        resource=role_ref,
-    ).allowed
-    assert not backend().check_access(
-        subject=agent.principal_subject(),
-        action="use_approved",
-        resource=role_ref,
-    ).allowed
+    assert backend().check_access(subject=to_subject_ref(human), action="use", resource=role_ref).allowed
 
 
 def test_server_qualified_grants_do_not_collide(db: None) -> None:
@@ -588,7 +572,7 @@ def test_server_qualified_grants_do_not_collide(db: None) -> None:
 
     del db
     owner = User.objects.create_user(username="qualified-grants-owner")
-    with system_context(reason="test qualified grants setup"):
+    with system_context(reason="fixtures.load"):
         agent = Agent.objects.create(name="Qualified Grants", owner=owner)
         first = MCPServer.objects.create(name="qualified-first")
         second = MCPServer.objects.create(name="qualified-second")
@@ -620,7 +604,7 @@ def test_tool_grant_identity_is_the_catalogue_primary_key(db: None) -> None:
     """Renaming catalogue metadata preserves the PK-backed authorization identity."""
 
     del db
-    with system_context(reason="test tool identity"):
+    with system_context(reason="fixtures.load"):
         server = MCPServer.objects.create(name="identity-server")
         tool = MCPTool.objects.create(server=server, name="search")
         assert tool_grant_ref(str(server.sqid), "search").resource_id == str(tool.pk)
@@ -660,7 +644,7 @@ def test_m2m_grant_write_is_discarded_with_rolled_back_edit(db: None) -> None:
 
     del db
     owner = User.objects.create_user(username="rolled-back-grant-owner")
-    with system_context(reason="test rolled back grant setup"):
+    with system_context(reason="fixtures.load"):
         agent = Agent.objects.create(name="Rolled Back Grant", owner=owner)
         server = MCPServer.objects.create(name="rolled-back-server")
         tool = MCPTool.objects.create(server=server, name="rolled_back_tool")
@@ -708,7 +692,7 @@ def test_builtin_catalogue_sync_is_deterministic_and_seeds_reader_bundle(
 
     del db
     owner = User.objects.create_user(username="catalogue-sync-owner")
-    with system_context(reason="test builtin catalogue setup"):
+    with system_context(reason="fixtures.load"):
         agent = Agent.objects.create(name="Catalogue Sync", owner=owner)
         server = MCPServer.objects.create(name="builtin-catalogue", config={"builtin": "angee"})
         MCPTool.objects.create(server=server, name="stale_tool")
@@ -727,7 +711,7 @@ def test_builtin_catalogue_sync_is_deterministic_and_seeds_reader_bundle(
     registry.add_tool(
         Tool.from_function(
             query_records,
-            annotations=ToolAnnotations(readOnlyHint=True),
+            annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
             tags={RESOURCE_READER_TOOL_TAG},
         )
     )
@@ -797,6 +781,16 @@ def test_production_reader_grant_path_advertises_and_executes_generated_tool(
     monkeypatch.setattr(GraphQLSchemas, "from_discovery", classmethod(lambda cls: schemas))
     registry = FastMCP(name="production-reader-path")
     register_resource_tools(registry)
+
+    def open_world_probe() -> str:
+        pytest.fail("An unselected open-world shortcut reached the default reader bundle.")
+
+    registry.add_tool(Tool.from_function(
+        open_world_probe,
+        annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=True),
+        meta=ACTOR_EXECUTION_META,
+        tags={ALWAYS_LOADED_TOOL_TAG},
+    ))
     monkeypatch.setattr(agent_models, "mcp_server", lambda: registry)
 
     async def execute_probe(
@@ -820,12 +814,13 @@ def test_production_reader_grant_path_advertises_and_executes_generated_tool(
     monkeypatch.setattr(mcp_graphql, "execute_under_actor", execute_probe)
 
     MCPTool.objects.sync_builtin()
-    assert "query_probes" not in async_to_sync(
-        AngeeToolset(
-            ToolGrantAccess(agent.principal_subject()),
-            str(server.sqid),
-        ).get_tools
-    )(_native_context())
+    before = AngeeToolset(
+        ToolGrantAccess(agent.principal_subject()),
+        str(server.sqid),
+    )
+    before_provision = async_to_sync(before.get_tools)(_native_context())
+    assert "query_probes" not in before_provision
+    assert "open_world_probe" not in before_provision
 
     assert provisioning.provision_agent(agent) == "Provisioned in process."
     native = AngeeToolset(
@@ -834,6 +829,7 @@ def test_production_reader_grant_path_advertises_and_executes_generated_tool(
     )
     advertised = async_to_sync(native.get_tools)(_native_context())
     assert "query_probes" in advertised
+    assert "open_world_probe" not in advertised
     rows = async_to_sync(native.call_tool)(
         "query_probes",
         {},
@@ -887,7 +883,7 @@ def test_native_tool_error_mapping_and_ceiling(
         (write_with_sources, False),
     )
     monkeypatch.setattr(agent_models, "mcp_server", lambda: registry)
-    with system_context(reason="test native errors grant"):
+    with system_context(reason="fixtures.load"):
         rows = [
             MCPTool.objects.create(server=server_row, name=name)
             for name in ("huge_result", "explode_secret", "typed_echo", "body_validation_error", "write_with_sources")
@@ -938,7 +934,7 @@ def test_builtin_tools_declare_actor_execution_and_missing_meta_fails_closed() -
     def plain_read() -> str:
         return "read"
 
-    read_hint = ToolAnnotations(readOnlyHint=True)
+    read_hint = ToolAnnotations(readOnlyHint=True, openWorldHint=False)
     for undeclared in (
         Tool.from_function(request_bound, annotations=read_hint),
         Tool.from_function(plain_read, annotations=read_hint),
@@ -950,12 +946,16 @@ def test_builtin_tools_declare_actor_execution_and_missing_meta_fails_closed() -
     assert require_actor_tool(Tool.from_function(plain_read, annotations=read_hint, meta=ACTOR_EXECUTION_META))
     write = Tool.from_function(
         plain_read,
-        annotations=ToolAnnotations(readOnlyHint=False),
+        annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False),
         meta=ACTOR_EXECUTION_META,
     )
     assert require_actor_tool(write) is False
     with pytest.raises(ImproperlyConfigured, match="readOnlyHint"):
         require_actor_tool(Tool.from_function(plain_read, meta=ACTOR_EXECUTION_META))
+    with pytest.raises(ImproperlyConfigured, match="openWorldHint"):
+        require_actor_tool(Tool.from_function(
+            plain_read, annotations=ToolAnnotations(readOnlyHint=True), meta=ACTOR_EXECUTION_META,
+        ))
 
 
 def test_graphql_read_hint_cannot_override_structural_mutation_posture(
@@ -966,7 +966,7 @@ def test_graphql_read_hint_cannot_override_structural_mutation_posture(
 
     del db
     owner = User.objects.create_user(username="structural-posture-owner")
-    with system_context(reason="test structural posture setup"):
+    with system_context(reason="fixtures.load"):
         agent = Agent.objects.create(name="Structural Posture", owner=owner)
         server = MCPServer.objects.create(name="structural-posture", config={"builtin": "angee"})
         row = MCPTool.objects.create(server=server, name="lying_graphql_write")
@@ -986,7 +986,7 @@ def test_graphql_read_hint_cannot_override_structural_mutation_posture(
         name="lying_graphql_write",
         description="A mutation carrying an untrusted read hint.",
         parameters={"type": "object", "properties": {}},
-        annotations=ToolAnnotations(readOnlyHint=True),
+        annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
         schema_name="console",
         op_type="mutation",
         document="mutation { ignored }",

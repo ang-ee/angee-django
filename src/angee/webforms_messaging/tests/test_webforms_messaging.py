@@ -269,7 +269,7 @@ def test_a_blank_channel_is_refused_by_its_field_for_an_acting_user_and_for_syst
 
     target = channel()
     with system_context(reason="webforms messaging tests setup"):
-        grant_role(actor=target.owner, role="webforms/role:webforms_admin")
+        grant_role(actor=target.owner, role="angee/role:admin")
     config = {"channel": named, "slug": "enquiries"}
 
     with actor_context(target.owner), pytest.raises(ValidationError) as as_user:
@@ -285,7 +285,7 @@ def test_a_blank_channel_is_refused_by_its_field_for_an_acting_user_and_for_syst
 def test_a_channel_given_with_spaces_around_its_id_is_stored_stripped_and_delivers() -> None:
     target = channel()
     with system_context(reason="webforms messaging tests setup"):
-        grant_role(actor=target.owner, role="webforms/role:webforms_admin")
+        grant_role(actor=target.owner, role="angee/role:admin")
     with actor_context(target.owner):
         padded = {"channel": f" {target.sqid} ", "slug": "enquiries"}
         made = Form.objects.create(name="Enquiry form", target_class="message", target_config=padded)

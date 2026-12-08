@@ -36,7 +36,6 @@ from rebac import (
 from rebac.graphql.strawberry import RebacExtension
 from rebac.graphql.strawberry_django import RebacDjangoOptimizerExtension
 from rebac.managers import RebacManager
-from rebac.middleware import ActorMiddleware
 from strawberry.django.views import GraphQLView
 from strawberry.extensions import SchemaExtension
 from tests.core_persistence import OwnedRow
@@ -58,6 +57,7 @@ from angee.graphql.schema import (
     AngeeSchema,
     GraphQLSchemas,
 )
+from angee.graphql.testing.documents import execute_view
 from angee.graphql.view_as import ViewAsReadOnlyExtension
 from angee.iam.testing import create_platform_admin, create_user
 from graphql import GraphQLEnumType, GraphQLError, GraphQLObjectType, get_named_type
@@ -72,25 +72,22 @@ class HelloQuery:
 
 def test_generated_read_root_conceals_missing_and_hidden_ids(db: None) -> None:
     user_model = get_user_model()
-    viewer = user_model.objects.create_user("read-root-viewer")
-    visible = user_model.objects.create_user("read-root-visible")
-    hidden = user_model.objects.create_user("read-root-hidden")
-    write_relationships([
-        RelationshipTuple(to_object_ref(visible), "directory_reader", to_subject_ref(viewer)),
-    ])
+    viewer = create_user("read-root-viewer")
+    visible = viewer
+    hidden = create_user("read-root-hidden")
 
     @strawberry_django.type(user_model)
     class PersonNode(AngeeNode):
         username: strawberry.auto
 
-    # Every signed-in user reads a name; the directory is the row scope that hides people.
+    # The account owner reads their own row; the directory conceals other accounts.
     resource = hasura_data.hasura_model_resource(
         PersonNode, model=user_model, name="people", filterable=[], sortable=["id"], aggregatable=[],
         insert=False, update=False, delete=False,
         get_queryset=lambda info: user_model.objects.directory(session_user(info)),
     )
     schema = GraphQLSchemas([addon(public={"query": [resource.query], "types": resource.types})]).build("public")
-    endpoint = ActorMiddleware(GraphQLView.as_view(schema=schema))
+    endpoint = GraphQLView.as_view(schema=schema)
 
     def read(public_id: str) -> dict[str, Any]:
         request = RequestFactory().post(
@@ -101,7 +98,7 @@ def test_generated_read_root_conceals_missing_and_hidden_ids(db: None) -> None:
             },
         )
         request.user = viewer
-        response = endpoint(request)
+        response = execute_view(request, endpoint)
         assert response.status_code == 200
         return json.loads(response.content)
 

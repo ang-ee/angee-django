@@ -219,8 +219,11 @@ class MergeableMixin(AngeeModel):
         if len(records) > MERGE_LIMIT:
             raise ValidationError(f"Merge at most {MERGE_LIMIT} records at once.")
         with transaction.atomic(), actor_context(actor):
+            readable = model._default_manager.all()
+            if actor is not None:
+                readable = readable.with_actor(actor).with_action("read")
             found = instances_from_public_ids(
-                model, records, queryset=model._default_manager.with_actor(actor).with_action("read"),
+                model, records, queryset=readable,
             )
             gone = sorted(set(records) - set(found))
             merged_ids = sorted({row.pk for row in found.values()})
@@ -230,7 +233,10 @@ class MergeableMixin(AngeeModel):
             rows = model._base_manager.filter(pk__in=(self.pk, *merged_ids)).order_by("pk")
             # The kept record only changes, so new rows may still refer to it; a
             # merged record goes, so nothing new may refer to it before the moves.
-            locked = {row.pk: row.with_actor(actor) for row in rows.lock_if_supported(no_key=True)}
+            locked = {
+                row.pk: row.with_actor(actor) if actor is not None else row
+                for row in rows.lock_if_supported(no_key=True)
+            }
             list(rows.exclude(pk=self.pk).lock_if_supported())
             gone += [public for public, row in found.items() if row.pk not in locked]
             if gone or self.pk not in locked:
@@ -379,7 +385,10 @@ class MergeableMixin(AngeeModel):
         if locked is None:
             raise ValidationError(f"This record ({public_id_of(merged)}) no longer exists.")
         try:
-            locked.with_actor(instance_actor(merged)).delete()
+            actor = instance_actor(merged)
+            if actor is not None:
+                locked.with_actor(actor)
+            locked.delete()
         except (ProtectedError, RestrictedError) as error:
             raise ValidationError(
                 f"This record ({public_id_of(merged)}) is still referred to and cannot be removed."

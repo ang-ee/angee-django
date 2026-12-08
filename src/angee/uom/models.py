@@ -39,7 +39,6 @@ from django.db.models.lookups import Exact
 
 from angee.base.managers import AngeeManager
 from angee.base.models.base import AngeeDataModel
-from angee.base.models.roles import role_anchor
 from angee.base.models.trash import ArchiveMixin, ArchiveQuerySet
 from angee.base.querysets import AngeeQuerySet
 from angee.resources.mixins import ResourceLoadMixin
@@ -92,6 +91,7 @@ class UomCategory(ResourceLoadMixin, AngeeDataModel, concrete=True):
         verbose_name = "unit of measure category"
         verbose_name_plural = "unit of measure categories"
         rebac_resource_type = "uom/category"
+        rebac_display_fields = ('id',)
 
     def __str__(self) -> str:
         """Return the category name for Django displays."""
@@ -150,6 +150,7 @@ class Uom(ResourceLoadMixin, ArchiveMixin, AngeeDataModel, concrete=True):
         verbose_name = "unit of measure"
         verbose_name_plural = "units of measure"
         rebac_resource_type = "uom/uom"
+        rebac_display_fields = ('id',)
         constraints = (
             models.CheckConstraint(condition=models.Q(ratio__gt=0), name="%(app_label)s_uom_ratio_positive"),
             models.CheckConstraint(
@@ -217,9 +218,9 @@ class Uom(ResourceLoadMixin, ArchiveMixin, AngeeDataModel, concrete=True):
         Unit rounding steps are powers of ten, so their inverse base-ten
         logarithm gives a scale for the explicit half-away-from-zero formula.
         Spelling the policy as ``sign(qty) * floor(abs(qty) * scale + .5) /
-        scale`` avoids SQLite's binary-float error at decimal half boundaries
-        and supports negative decimal positions (steps such as ``10``), which
-        SQLite's two-argument ``ROUND`` does not.
+        scale`` supports negative decimal positions (steps such as ``10``),
+        which SQLite's two-argument ``ROUND`` does not. SQLite's binary-float
+        arithmetic can still put an exact decimal half just below the boundary.
         """
 
         result_field = output_field or models.DecimalField(max_digits=26, decimal_places=10)
@@ -256,8 +257,14 @@ class Uom(ResourceLoadMixin, ArchiveMixin, AngeeDataModel, concrete=True):
         """
 
         result_field = output_field or models.DecimalField(max_digits=26, decimal_places=10)
+        # SQLite keeps a bound float as REAL through a NUMERIC cast, promoting
+        # integral storage to real division. PostgreSQL casts this exact 1.0 to
+        # NUMERIC before multiplication, preserving decimal quantity precision.
+        numerator = (qty * source.ratio + source.offset - destination.offset) * Cast(
+            models.Value(1.0), output_field=models.DecimalField(max_digits=2, decimal_places=1),
+        )
         converted = models.ExpressionWrapper(
-            (qty * source.ratio + source.offset - destination.offset) / destination.ratio,
+            numerator / destination.ratio,
             output_field=result_field,
         )
         rounded = Uom.quantize_expression(converted, destination, output_field=result_field)
@@ -285,7 +292,3 @@ class Uom(ResourceLoadMixin, ArchiveMixin, AngeeDataModel, concrete=True):
         return to_uom.quantize((qty * self.ratio + self.offset - to_uom.offset) / to_uom.ratio)
 
 
-UomRole = role_anchor("uom/role")
-"""The ``uom/role`` anchor: its const ``admin`` arm resolves a platform admin as
-an effective uom manager. See :func:`angee.base.models.roles.role_anchor`.
-"""

@@ -2,6 +2,7 @@
 
 import importlib
 
+import pytest
 from django.apps import apps
 from rebac import actor_context
 
@@ -75,3 +76,26 @@ def test_vault_backend_is_writable_only_by_its_writer(db):
     assert execute_schema(schema, document, {"id": str(vault.sqid)}, user=outsider).errors
     data = result_data(execute_schema(schema, document, {"id": str(vault.sqid)}, user=owner))
     assert data["update_vaults_by_pk"]["retrieval_class"] == "LEXICAL"
+
+
+@pytest.mark.parametrize("selection", ["page { id title } text rank", "text rank"])
+def test_search_drops_hits_that_are_unreadable_at_projection(db, monkeypatch, selection):
+    owner, outsider = create_user("stale-hit-owner"), create_user("stale-hit-outsider")
+    vault, hidden_vault = vault_for(owner), vault_for(outsider)
+    with actor_context(owner):
+        visible = Page.objects.create_in(vault, title="Visible needle")
+    with actor_context(outsider):
+        hidden = Page.objects.create_in(hidden_vault, title="Secret needle")
+    monkeypatch.setattr(
+        LexicalRetrievalBackend, "search_many", classmethod(lambda cls, *args, **kwargs: RetrievalResult(hits=[
+            RetrievalHit(page=hidden, rank=1, text="Secret evidence"), RetrievalHit(page=visible, rank=2),
+        ])),
+    )
+    schema = addon_schema(importlib.import_module("angee.knowledge.schema").schemas, "public")
+    data = result_data(execute_schema(schema, f'''query {{
+      search_passages(query: "needle") {{ hits {{ {selection} }} }}
+      search_pages(query: "needle") {{ id title }}
+    }}''', user=owner))
+    assert len(data["search_passages"]["hits"]) == 1
+    assert data["search_passages"]["hits"][0]["rank"] == 2
+    assert data["search_pages"] == [{"id": str(visible.sqid), "title": "Visible needle"}]

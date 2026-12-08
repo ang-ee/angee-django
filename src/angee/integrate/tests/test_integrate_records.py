@@ -41,7 +41,7 @@ def replica(db: None) -> Iterator[Any]:
     """A replica partition with an explicit engine actor for assertions."""
 
     del db
-    with system_context(reason="test record protocol"):
+    with system_context(reason="fixtures.load"):
         bridge = make_integration("record-protocol", model=Channel)
         yield current_stream(bridge, "contacts", "book", kind=StreamKind.RECORD_REPLICA)
 
@@ -201,7 +201,7 @@ def test_baseline_completion_reads_deferred_identity(replica: Any) -> None:
 
 def test_baseline_completion_is_independent_of_actor_visibility(db: None) -> None:
     del db
-    with system_context(reason="test baseline completion authorization"):
+    with system_context(reason="fixtures.load"):
         bridge = make_integration("baseline-completion-rebac", model=Channel)
         other = get_user_model().objects.create_user(username="baseline-completion-other")
         stream = current_stream(bridge, "contacts", kind=StreamKind.RECORD_REPLICA)
@@ -452,7 +452,7 @@ def test_new_evidence_replaces_same_link_problem_without_losing_history_or_confl
     assert {first_event.pk, second_event.pk} <= stream_failures
 
 
-def test_failure_rescan_is_bounded_before_materialization(replica: Any) -> None:
+def test_failure_rescan_is_bounded_before_materialization(replica: Any, monkeypatch) -> None:
     rows = [
         RecordLink.objects.observe(replica, f"person:{index}").record_failure(
             kind=SyncFailureKind.SEMANTIC, code=f"bad_{index}"
@@ -461,9 +461,62 @@ def test_failure_rescan_is_bounded_before_materialization(replica: Any) -> None:
     ]
     for row in rows:
         failure_state(row, retry_at=timezone.now())
+    projected = []
+    failures = RecordLink.failures
+
+    def project(link, **kwargs):
+        projected.append(link.pk)
+        return failures(link, **kwargs)
+
+    monkeypatch.setattr(RecordLink, "failures", project)
     assert [row.pk for row in RecordLink.objects.filter(stream=replica).rescan(limit=2)] == [row.pk for row in rows[:2]]
+    assert projected == [row.link_pk for row in rows[:2]]
     with pytest.raises(ValueError, match="positive"):
         RecordLink.objects.filter(stream=replica).rescan(limit=0)
+
+
+def test_rescan_excludes_failure_ids_before_bounding_without_hiding_conflicts(replica: Any) -> None:
+    parent = RecordLink.objects.observe(replica, "aggregate")
+    first = parent.record_failure(kind=SyncFailureKind.MISSING_DEPENDENCY, code="first").retry()
+    second = parent.record_failure(kind=SyncFailureKind.SEMANTIC, code="second").retry()
+    later = RecordLink.objects.observe(replica, "later").record_failure(
+        kind=SyncFailureKind.SEMANTIC, code="later",
+    ).retry()
+    links = RecordLink.objects.filter(stream=replica)
+
+    assert [row.id for row in links.rescan(limit=1, exclude_ids={first.id})] == [second.id]
+    assert [row.id for row in links.rescan(limit=1, exclude_ids={first.id, second.id})] == [later.id]
+    child = RecordLink.objects.observe(replica, "child", parent=parent)
+    conflict = child.record_failure(kind=SyncFailureKind.CONFLICT, code="blocked")
+    assert [row.id for row in links.rescan(limit=1, exclude_ids={first.id, conflict.id})] == [later.id]
+    assert not links.rescan(limit=1, exclude_ids={first.id, second.id, later.id, conflict.id})
+
+
+@pytest.mark.parametrize("pin_parent", [False, True])
+def test_rescan_excludes_pinned_links_and_children_of_pinned_roots(replica: Any, pin_parent) -> None:
+    parent = RecordLink.objects.observe(replica, "aggregate:pinned")
+    child = RecordLink.objects.observe(replica, "member:pinned", parent=parent)
+    failure = child.record_failure(kind=SyncFailureKind.SEMANTIC, code="held").retry()
+    pinned = parent if pin_parent else child
+    pinned.pin()
+
+    assert not RecordLink.objects.filter(stream=replica).rescan(limit=1)
+    assert failure_state(failure).is_open
+    pinned.unpin()
+    assert [row.id for row in RecordLink.objects.filter(stream=replica).rescan(limit=1)] == [failure.id]
+
+
+def test_rescan_keeps_a_pinned_childs_conflict_when_bounding_aggregates(replica: Any) -> None:
+    parent = RecordLink.objects.observe(replica, "aggregate:conflicted")
+    retryable = RecordLink.objects.observe(replica, "person:retryable").record_failure(
+        kind=SyncFailureKind.SEMANTIC, code="held",
+    ).retry()
+    child = RecordLink.objects.observe(replica, "member:conflicted", parent=parent)
+    child.record_failure(kind=SyncFailureKind.CONFLICT, code="conflict")
+    child.pin()
+    parent.record_failure(kind=SyncFailureKind.SEMANTIC, code="blocked_parent").retry()
+
+    assert [row.id for row in RecordLink.objects.filter(stream=replica).rescan(limit=1)] == [retryable.id]
 
 
 def test_rescan_filters_conflicted_aggregates_and_unlinked_failures_before_limit(replica: Any) -> None:
@@ -503,7 +556,7 @@ def test_quarantine_survives_observation_and_absence_until_last_resolution(repli
 
 def test_event_feeds_reject_record_links(db: None) -> None:
     del db
-    with system_context(reason="test event feed identity"):
+    with system_context(reason="fixtures.load"):
         bridge = make_integration("event-protocol", model=Channel)
         stream = current_stream(bridge, "messages", "inbox")
         with pytest.raises(ValidationError, match="Event feeds"):
@@ -513,7 +566,7 @@ def test_event_feeds_reject_record_links(db: None) -> None:
 
 def test_current_partition_query_returns_latest_generation_only(db: None) -> None:
     del db
-    with system_context(reason="test current stream selection"):
+    with system_context(reason="fixtures.load"):
         bridge = make_integration("partition-protocol", model=Channel)
         old = current_stream(bridge, "messages", "inbox", cursor={"uid": 1})
         sent = current_stream(bridge, "messages", "sent")
@@ -532,7 +585,7 @@ def test_current_partition_query_returns_latest_generation_only(db: None) -> Non
 
 def test_stream_uses_a_protected_integration_foreign_key(db: None) -> None:
     del db
-    with system_context(reason="test stream bridge identity"):
+    with system_context(reason="fixtures.load"):
         bridge = make_integration("stream-identity", model=Channel)
         stream = current_stream(bridge, "messages")
         stream.refresh_from_db()
@@ -551,7 +604,7 @@ def test_stream_uses_a_protected_integration_foreign_key(db: None) -> None:
 
 def test_stream_rejects_an_integration_without_a_concrete_bridge(db: None) -> None:
     del db
-    with system_context(reason="test stream requires a bridge"):
+    with system_context(reason="fixtures.load"):
         integration = make_integration("stream-no-bridge")
         with pytest.raises(ValidationError, match="concrete Integration child"):
             current_stream(integration, "messages")
@@ -560,7 +613,7 @@ def test_stream_rejects_an_integration_without_a_concrete_bridge(db: None) -> No
 
 def test_stream_and_links_follow_the_integration_foreign_key_owner(db: None) -> None:
     del db
-    with system_context(reason="test derived stream authorization"):
+    with system_context(reason="fixtures.load"):
         bridge = make_integration("stream-rebac", model=Channel)
         owner = get_user_model().objects.get(pk=bridge.owner_id)
         other = get_user_model().objects.create_user(username="stream-rebac-other")
@@ -571,7 +624,7 @@ def test_stream_and_links_follow_the_integration_foreign_key_owner(db: None) -> 
         assert model.objects.with_actor(owner).filter(pk=row.pk).exists()
         assert not model.objects.with_actor(other).filter(pk=row.pk).exists()
 
-    with system_context(reason="test derived stream owner change"):
+    with system_context(reason="fixtures.load"):
         Integration.objects.filter(pk=bridge.pk).update(owner=other)
 
     for model, row in ((SyncStream, stream), (RecordLink, link)):

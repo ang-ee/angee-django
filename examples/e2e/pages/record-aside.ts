@@ -66,11 +66,11 @@ export class RecordAside {
     await expect(this.message(body)).toBeVisible();
   }
 
-  async completeTask(title: string): Promise<void> {
+  async completeActivity(title: string): Promise<void> {
     const planned = this.root.getByRole("region", { name: "Planned", exact: true });
-    const { complete_task: completed } = await this.mutate<{
-      complete_task: { ok: boolean; message: string };
-    }>("complete_task", planned.getByRole("listitem").filter({ hasText: title })
+    const { complete_activity: completed } = await this.mutate<{
+      complete_activity: { ok: boolean; message: string };
+    }>("complete_activity", planned.getByRole("listitem").filter({ hasText: title })
       .getByRole("checkbox", { name: "Mark done", exact: true }));
     expect(completed.ok, completed.message).toBe(true);
   }

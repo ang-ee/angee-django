@@ -90,7 +90,7 @@ export function DecisionCard({ decision: incomingDecision, selfId, highlighted, 
   });
   const context = useMemo(() => parseDecisionContext(decision.context), [decision.context]);
   const references = contextRecords(context);
-  const canAnswer = open && holdsPermission(decision, "act");
+  const canAnswer = open && holdsPermission(decision, "write");
   const submit = async () => {
     if (locked || !complete) return;
     setBusy(true); setError(undefined);

@@ -1,0 +1,47 @@
+// @rebac_package: extraction_knowledge
+// @rebac_schema_revision: 2
+use typechecking
+
+definition extraction/extraction {
+    relation parent__knowledge_page: knowledge/page // rebac:field=parent
+
+    permission comment = parent__knowledge_page->comment
+    permission create = parent__knowledge_page->manage
+    permission delete = parent__knowledge_page->manage
+    permission manage = parent__knowledge_page->manage
+    permission read = parent__knowledge_page->read
+    permission write = parent__knowledge_page->write
+}
+
+definition extraction/extraction_page {
+    relation parent__knowledge_page: knowledge/page // rebac:field=parent
+
+    permission comment = parent__knowledge_page->comment
+    permission create = parent__knowledge_page->manage
+    permission delete = parent__knowledge_page->manage
+    permission manage = parent__knowledge_page->manage
+    permission read = parent__knowledge_page->read
+    permission write = parent__knowledge_page->write
+}
+
+definition extraction/extraction_part {
+    relation parent__knowledge_page: knowledge/page // rebac:field=parent
+
+    permission comment = parent__knowledge_page->comment
+    permission create = parent__knowledge_page->manage
+    permission delete = parent__knowledge_page->manage
+    permission manage = parent__knowledge_page->manage
+    permission read = parent__knowledge_page->read
+    permission write = parent__knowledge_page->write
+}
+
+definition extraction/extraction_source {
+    relation parent__knowledge_page: knowledge/page // rebac:field=parent
+
+    permission comment = parent__knowledge_page->comment
+    permission create = parent__knowledge_page->manage
+    permission delete = parent__knowledge_page->manage
+    permission manage = parent__knowledge_page->manage
+    permission read = parent__knowledge_page->read
+    permission write = parent__knowledge_page->write
+}

@@ -323,16 +323,19 @@ def test_request_captures_actor_in_either_boundary_order(boundary_outer, asynchr
     request.user = user
 
     def response(request):
+        actor_middleware.process_view(request, response, (), {})
         write("request-actor")
         return HttpResponse()
 
     async def async_response(request):
+        await sync_to_async(actor_middleware.process_view)(request, async_response, (), {})
         await sync_to_async(write)("request-actor")
         return HttpResponse()
 
     endpoint = async_response if asynchronous else response
-    endpoint = (ChangesetMiddleware(ActorMiddleware(endpoint)) if boundary_outer
-                else ActorMiddleware(ChangesetMiddleware(endpoint)))
+    # Django invokes the view hook inside the request middleware scopes.
+    actor_middleware = ActorMiddleware(endpoint if boundary_outer else ChangesetMiddleware(endpoint))
+    endpoint = ChangesetMiddleware(actor_middleware) if boundary_outer else actor_middleware
     if asynchronous:
         async_to_sync(endpoint)(request)
     else:

@@ -183,6 +183,7 @@ export const KnowledgePage = graphql(`
       vault
       vault_label
       parent
+      copied_from { id title }
       has_children
       is_trashed
       updated_at

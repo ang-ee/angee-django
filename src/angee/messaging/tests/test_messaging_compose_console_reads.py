@@ -75,7 +75,7 @@ DRAFT = {
 BUDGETS = {
     "owner": {"presence": (4, 0), "ids": (3, 0), "picker": (7, 2)},
     "replier": {"presence": (7, 3), "ids": (6, 3), "picker": (14, 9)},
-    "administrator": {"presence": (8, 3), "ids": (7, 3), "picker": (16, 10)},
+    "administrator": {"presence": (8, 3), "ids": (7, 3), "picker": (15, 9)},
 }
 """Each read's statements and repeated texts per seat, the same at 1 channel and at 25, on SQLite and PostgreSQL.
 
@@ -175,9 +175,9 @@ def world(db: None, settings: Any) -> SimpleNamespace:
         rows = [Channel._base_manager.get(pk=channel.pk) for channel in channels.values()]
         support_integration = Integration._base_manager.get(pk=channels["support"].pk)
     for row in rows:
-        for relation, user in (("replier", replier), ("replier", service), ("reader", reader)):
-            grant(row, relation, user)
-    grant(support_integration, "reader", integration_reader)
+        for relation, user in (("commenter", replier), ("commenter", service), ("viewer", reader)):
+            grant(row.integration_ptr, relation, user)
+    grant(support_integration, "viewer", integration_reader)
     return SimpleNamespace(channels=channels, actors={
         "replier": replier, "service account": service,
         "administrator": create_platform_admin("compose-reads-admin"),
@@ -272,7 +272,7 @@ def _seat(seat: str, size: int, viewer: Any, created: list[Any]) -> list[str]:
         else:
             created.append(make_integration(slug, model=Channel, backend_class="email"))
             if seat == "replier":
-                grant(created[-1], "replier", viewer)
+                grant(created[-1].integration_ptr, "commenter", viewer)
     return [channel.public_id for channel in created]
 
 
@@ -335,7 +335,7 @@ def test_whether_a_message_was_written_here_follows_its_status_not_its_direction
     So a reader showing delivery status requires an outgoing direction too.
     """
 
-    with system_context(reason="tests.messaging.compose.reads.kinds"):
+    with system_context(reason="fixtures.load"):
         (synced,) = Message.objects.ingest([ParsedMessage(
             external_id="<sent-elsewhere@example.test>", platform="email", direction="outbound",
             subject="Sent from another client", sender=ParsedHandle(platform="email", value="desk@example.test"),
@@ -394,6 +394,6 @@ def test_the_console_states_the_recipient_bound_that_composing_enforces(
     assert _compose(console, desk.owner, **_new(desk, to=two), idempotency_key="at")["ok"]
     request = _receive(desk, "bound", reply_to="one@example.test, two@example.test, three@example.test")
     with pytest.raises(_Refusal) as refused:
-        _compose(console, desk.owner, parent=request.public_id, text="Hello.", idempotency_key="answer-over")
+        _compose(console, desk.owner, reply_to=request.public_id, text="Hello.", idempotency_key="answer-over")
     assert refused.value.payload is not None
     assert refused.value.payload["message"] == "A message takes at most 2 recipients."

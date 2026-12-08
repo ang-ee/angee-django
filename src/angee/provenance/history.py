@@ -509,6 +509,9 @@ class ModelHistory(HistoricalRecords):
 
         fields = super().copy_fields(model)
         for name, field in fields.items():
+            # simple-history shallow-copies scalar fields. A manager may already
+            # have resolved their live-table columns before this history clone.
+            field.__dict__.pop("cached_col", None)
             if isinstance(field, ImplClassField):
                 field.refuses_unknown_keys = False
             source = model._meta.get_field(name)

@@ -170,3 +170,4 @@ class AddonCatalog(VcsOutput, AngeeModel, concrete=True):
         abstract = True
         managed = False
         rebac_resource_type = "platform_integrate_vcs/catalog"
+        rebac_display_fields = ('id',)

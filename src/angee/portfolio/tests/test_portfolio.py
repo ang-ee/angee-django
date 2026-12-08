@@ -7,11 +7,12 @@ from django.apps import apps
 from django.contrib.auth.models import AnonymousUser
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
-from rebac import SubjectRef, actor_context, system_context
+from rebac import actor_context, system_context
 from rebac.models import active_relationship_model
 from tests.hierdemo.models import HierNode
 
 from angee.base.models.base import AngeeDataModel
+from angee.iam.testing import create_user
 from angee.portfolio.models import InitiativeProject
 
 Product = apps.get_model("portfolio", "Product")
@@ -53,12 +54,12 @@ def test_portfolio_authenticated_reads_do_not_grant_write(db: None) -> None:
     """Real portfolio products are readable by signed-in actors without tuples."""
 
     del db
-    reader = SubjectRef.of("auth/user", "1")
+    reader = create_user("portfolio-reader")
     with system_context(reason="test.portfolio.product"):
         row = Product.objects.create(name="Shared")
         row.save()
         assert not active_relationship_model().objects.filter(
-            resource_type="portfolio/product", resource_id=str(row.pk), relation="reader",
+            resource_type="portfolio/product", resource_id=str(row.pk), relation="viewer",
         ).exists()
     with actor_context(reader):
         readable = Product.objects.get(pk=row.pk)

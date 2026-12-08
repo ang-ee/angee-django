@@ -49,7 +49,7 @@ def embedding(monkeypatch, settings, db):
         config={"provider_model": "native-embedding"},
         capabilities={"other": True},
     )
-    with system_context(reason="test.embedding.persist"):
+    with system_context(reason="fixtures.load"):
         model.save()
     return SimpleNamespace(model=model, native=native, request=request, events=events)
 
@@ -208,7 +208,7 @@ def test_max_input_tokens_preserves_unknown_budget(embedding, monkeypatch):
 def test_embed_persists_first_use_dimensions_without_losing_live_capabilities(embedding):
     model = embedding.model
     model.provider = make_integration("embedding", model=InferenceProvider, backend_class="manual")
-    with system_context(reason="test.embedding.seed"):
+    with system_context(reason="fixtures.load"):
         model.save()
         InferenceModel.objects.filter(pk=model.pk).update(capabilities={"newer": "metadata"})
     assert model.embed(["passage"], input_type="document", role="retrieval") == [[1.0] * 3]
@@ -220,7 +220,7 @@ def test_embed_persists_first_use_dimensions_without_losing_live_capabilities(em
 def test_embed_stale_first_use_refuses_a_different_recorded_dimension(embedding):
     model = embedding.model
     model.provider = make_integration("embedding-drift", model=InferenceProvider, backend_class="manual")
-    with system_context(reason="test.embedding.seed"):
+    with system_context(reason="fixtures.load"):
         model.save()
         InferenceModel.objects.filter(pk=model.pk).update(capabilities={"embedding_dimensions": 2})
     with pytest.raises(UnexpectedModelBehavior, match="recorded capabilities"):

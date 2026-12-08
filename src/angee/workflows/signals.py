@@ -15,14 +15,21 @@ from rebac.resources import model_resource_type
 
 from angee.base.signals import connect_for_models
 from angee.decisions.signals import decision_answered
-from angee.workflows.scheduling import get_scheduler
+from angee.workflows.scheduling import MissingWorkflowScheduler, get_scheduler
 
 logger = logging.getLogger(__name__)
 
 
 def wake_decision(sender: Any, *, decision: Any, **kwargs: Any) -> None:
-    """Enqueue the wake once the verdict commits; the worker wakes the waiting step."""
-    get_scheduler().wake_decisions(decision.pk)
+    """Schedule a wake that can reach waiters admitted concurrently with the verdict."""
+    try:
+        scheduler = get_scheduler()
+    except MissingWorkflowScheduler:
+        steps = apps.get_model("workflows", "StepRun").system_queryset().using(decision._state.db)
+        if steps.in_active_runs().answered_decisions(decision_id=decision.pk).exists():
+            raise
+    else:
+        scheduler.wake_decisions(decision.pk)
 
 
 def deactivate_workflow_principal(sender: Any, *, instance: Any, **kwargs: Any) -> None:
@@ -43,8 +50,8 @@ def stop_deleted_record_runs(sender: Any, *, instance: Any, **kwargs: Any) -> No
 
     model = apps.get_model("workflows", "WorkflowRun")
     with system_context(reason="workflows.deleted_record"):
-        for run in model.objects.working_on(instance).select_related("run_as"):
-            run.cancel_on_commit(run.run_as)
+        for run in model.objects.working_on(instance):
+            run.cancel_on_commit(None)
 
 
 def connect() -> None:
@@ -97,8 +104,8 @@ that receiver, is logged, and lets later receivers finish. An undecorated
 receiver that leaves the transaction unusable rolls back every receiver's
 cleanup, still without blocking the terminal write.
 Retried runs can reach another terminal transition.
-The run instance may still carry its previous status. Deferred cancellation only
-enqueues work: cleanup waits until the cancellation task owns the run locks.
+The run instance may still carry its previous status. Deferred cancellation
+performs cleanup when the executor acquires the run locks.
 """
 
 

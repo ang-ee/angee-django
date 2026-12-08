@@ -5,6 +5,7 @@ from django.apps import apps
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from pydantic import BaseModel
+from rebac import system_context
 
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema
@@ -63,11 +64,14 @@ def test_map_progress_and_item_identity_follow_retained_execution(schema, map_wo
     """Progress tracks only this run while item rows keep their containing rank."""
     admin, _sent = execution
     settings.ANGEE_WORKFLOW_MAP_CONCURRENCY = 1
-    starter, outsider, operator = (create_user(name) for name in ("map-starter", "map-outsider", "map-operator"))
+    starter, outsider, operator = (
+        create_user(name, audience="member") for name in ("map-starter", "map-outsider", "map-operator")
+    )
     for actor in (starter, outsider):
-        map_workflow.with_actor(admin).grant_record_access("starter", actor)
+        map_workflow.with_actor(admin).grant_record_access("commenter", actor)
     run = start_run(map_workflow, actor=starter, input={"items": [{"value": 2}, {"value": 3}]})
-    run.with_actor(admin).grant_record_access("operator", operator)
+    with system_context(reason="fixtures.load"):
+        run.version.workflow.system_grant_record_access("editor", operator)
     foreign = start_run(map_workflow, actor=outsider, input={"items": [{"value": 4}]})
     run_until(foreign)
     run_until(run, node="items")
@@ -99,9 +103,11 @@ def test_map_progress_and_item_identity_follow_retained_execution(schema, map_wo
     operator_view = result_data(execute_schema(schema, query, {"id": run.sqid}, user=operator))
     assert operator_view["steprun"] == visible["steprun"]
     assert operator_view["workflowrun_by_pk"] == {
-        "version": None, "step_runs": visible["workflowrun_by_pk"]["step_runs"],
+        "version": {"id": run.version.sqid}, "step_runs": visible["workflowrun_by_pk"]["step_runs"],
     }
-    assert result_data(execute_schema(schema, query, {"id": run.sqid}, user=outsider)) == {
+    assert result_data(execute_schema(schema, query, {"id": run.sqid}, user=outsider)) == visible
+    ungranted = create_user("map-ungranted")
+    assert result_data(execute_schema(schema, query, {"id": run.sqid}, user=ungranted)) == {
         "steprun": [], "workflowrun_by_pk": None,
     }
     run_until(run)

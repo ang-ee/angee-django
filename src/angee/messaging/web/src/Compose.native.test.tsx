@@ -425,8 +425,8 @@ test("Reply answers an email from the box docked under the conversation, sends o
   await waitFor(() => expect(document.activeElement).toBe(transcriptList()));
   const [sent] = sends();
   // What the server receives: the arguments the document fills.
-  expect(Object.keys(sent ?? {}).filter((name) => sent?.[name] != null).sort()).toEqual(["idempotency_key", "parent", "queued", "text"]);
-  expect(sent).toMatchObject({ parent: MESSAGE.request, text: "Thanks, adding you now.", queued: true });
+  expect(Object.keys(sent ?? {}).filter((name) => sent?.[name] != null).sort()).toEqual(["idempotency_key", "reply_to", "queued", "text"]);
+  expect(sent).toMatchObject({ reply_to: MESSAGE.request, text: "Thanks, adding you now.", queued: true });
   const written_row = await row("Thanks, adding you now.");
   expect(within(written_row).getByText("Queued")).toBeTruthy();
 });
@@ -562,10 +562,10 @@ test("after a lost answer, Reply on another email keeps the conversation's draft
   box = await openReply("Who can see this?");
   expect(within(box).getByRole("status").textContent).toBe(ui("form.answerLostResend"));
   submitReply(within(box).getByRole("textbox", { name: M["composer.messageLabel"] }) as HTMLTextAreaElement);
-  // The first reply was written: the same key with another parent is the conflict, told; nothing is written twice.
+  // The first reply was written: the same key with another reply_to is the conflict, told; nothing is written twice.
   expect(await within(box).findByText(word("compose.sentEarlier"))).toBeTruthy();
   const [first, second] = sends();
-  expect(second).toMatchObject({ parent: MESSAGE.unaddressed, idempotency_key: first?.idempotency_key });
+  expect(second).toMatchObject({ reply_to: MESSAGE.unaddressed, idempotency_key: first?.idempotency_key });
 });
 
 test("a box that went away while sending still reports a lost answer, through the shared late report under the box's own title", async () => {

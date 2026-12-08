@@ -5,7 +5,6 @@
 import { createNamespaceT } from "@angee/ui/i18n";
 
 export const enStorageMessages: Record<string, string> = {
-  "file.changeVisibility": "Change visibility",
   "record.loading": "Loading attached files",
   "record.loadingDrives": "Loading upload destinations",
   "record.empty": "No files attached",
@@ -97,13 +96,11 @@ export const enStorageMessages: Record<string, string> = {
   "file.filename": "Filename",
   "file.author": "Uploaded by",
   "file.stage": "Stage",
-  "file.visibility": "Audience",
 
   // File-list column headers.
   "column.name": "Name",
   "column.type": "Type",
   "column.stage": "Stage",
-  "column.visibility": "Audience",
   "column.size": "Size",
   "column.count": "Files",
   "column.author": "Uploaded by",

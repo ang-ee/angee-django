@@ -17,7 +17,6 @@ import strawberry
 import strawberry_django
 from django.apps import apps
 from django.contrib.auth import get_user_model
-from django.core.exceptions import ObjectDoesNotExist
 from rebac import current_actor
 from strawberry import auto
 from strawberry.permission import BasePermission
@@ -104,14 +103,7 @@ class InferenceProviderType(IntegrationLabelMixin, IntegrationOAuthMixin, AngeeN
 class IntegrationInferenceProviderExtension:
     """Contributes the inference provider child onto integrate's IntegrationType."""
 
-    @strawberry_django.field(only=["id"])
-    def inference_provider(self) -> InferenceProviderType | None:
-        """Return this integration's inference provider child when present."""
-
-        try:
-            return cast(InferenceProviderType, cast(Any, self).inferenceprovider)
-        except ObjectDoesNotExist:
-            return None
+    inference_provider: InferenceProviderType | None = actor_scoped_to_one("inferenceprovider")
 
 
 @strawberry_django.type(InferenceModel)
@@ -183,8 +175,7 @@ class AgentType(AngeeNode):
     owner: UserType | None
     user: UserType | None = actor_scoped_to_one("user")
     permissions = permissions_field((
-        "call", "configure_tools", "connect", "delete", "instantiate", "provision", "transfer", "write",
-        *Agent.get_rebac_grantable().values(),
+        "comment", "manage", "delete", "read", "write", *Agent.get_rebac_grantable().values(),
     ))
 
     @strawberry.field
@@ -254,9 +245,7 @@ class AgentType(AngeeNode):
 class AgentSessionType(AngeeNode):
     """Projection of one persisted conversation under its participation grants."""
 
-    permissions = permissions_field((
-        "post", "close", "cancel", "inspect", *AgentSessionModel.get_rebac_grantable().values(),
-    ))
+    permissions = permissions_field(('comment', 'write', 'manage', *AgentSessionModel.get_rebac_grantable().values()))
 
     agent: AgentType
     user: UserType | None
@@ -569,6 +558,21 @@ _INFERENCE_PROVIDER_RESOURCE = hasura_model_resource(
     },
 )
 
+class InferenceModelWriteBackend(AngeeHasuraWriteBackend):
+    """Dispatch catalogue configuration to its admitted model writers."""
+
+    def _require_create(self, info: strawberry.Info, values: dict[str, Any]) -> None:
+        self.model(**values).require_access("create")
+
+    def _create_decided(self, info: strawberry.Info, values: dict[str, Any]) -> Any:
+        del info
+        return self.model.objects.add_catalogue(**values)
+
+    def _update_row(self, info: strawberry.Info, instance: Any, data: dict[str, Any]) -> Any:
+        del info
+        return instance.configure(**data)
+
+
 _INFERENCE_MODEL_RESOURCE = hasura_model_resource(
     InferenceModelType,
     model=InferenceModel,
@@ -577,38 +581,14 @@ _INFERENCE_MODEL_RESOURCE = hasura_model_resource(
     sortable=["provider", "publisher", "name", "display_name", "model_use", "is_default", "status", "updated_at"],
     aggregatable=["id", "context_window", "max_output_tokens"],
     groupable=["provider", "provider__name", "model_use", "status"],
-    insertable=[
-        "provider",
-        "publisher",
-        "name",
-        "display_name",
-        "description",
-        "model_use",
-        "is_default",
-        "status",
-        "context_window",
-        "max_output_tokens",
-        "capabilities",
-        "config",
-    ],
-    updatable=[
-        "publisher",
-        "name",
-        "display_name",
-        "description",
-        "model_use",
-        "is_default",
-        "status",
-        "context_window",
-        "max_output_tokens",
-        "capabilities",
-        "config",
-    ],
+    insertable=["provider", *InferenceModel.catalogue_fields],
+    updatable=InferenceModel.catalogue_fields,
+    delete=False,
     field_id_decode={
         "provider": public_pk_decoder(InferenceProvider),
         "publisher": public_pk_decoder(Vendor),
     },
-    write_backend=AngeeHasuraWriteBackend(
+    write_backend=InferenceModelWriteBackend(
         InferenceModel,
         public_id_fields=("provider", "publisher"),
     ),
@@ -750,7 +730,7 @@ class AgentSessionQuery:
         agent = Agent.objects.home_for_user(user)
         if agent is None:
             return None
-        can_chat = agent.has_access("call") and (
+        can_chat = agent.has_access('comment') and (
             agent.supports_chat_for(user)
             or (
                 agent.runs_in_process and agent.supports_chat_for(user, reconnecting=True)
@@ -760,7 +740,7 @@ class AgentSessionQuery:
         return AgentHomeTarget(
             agent_id=PublicID(str(agent.sqid)), agent_name=agent.name,
             can_chat=can_chat, can_configure=agent.has_access("write"),
-            can_configure_tools=agent.has_access("configure_tools"),
+            can_configure_tools=agent.has_access("write__mcp_tools"),
         )
 
     @strawberry.field
@@ -771,7 +751,7 @@ class AgentSessionQuery:
         """
 
         user = session_user(info)
-        agents = tuple(Agent.objects.callable_for_user(user, permission="connect"))
+        agents = tuple(Agent.objects.callable_for_user(user, reconnecting=True))
         handles = Agent.objects.readable_model_handles(agents, actor=user)
         owner_names = Agent.objects.readable_owner_names(agents, actor=user)
         sessions = AgentSessionModel.objects.current_ids_for_agents(agents, actor=user)
@@ -834,7 +814,7 @@ class AgentChatPermission(BasePermission):
     error_extensions = {"code": "PERMISSION_DENIED"}
 
     def has_permission(self, source: Any, info: strawberry.Info, **kwargs: Any) -> bool:
-        agent = authorized_permission_target(info, Agent, kwargs["id"], "connect")
+        agent = Agent.objects.for_chat_connection(session_user(info), kwargs["id"])
         return agent.runtime_backend.allows_chat_for(session_user(info))
 
 
@@ -875,7 +855,7 @@ class AgentActionMutation:
     ) -> ActionResult:
         """Create an independently owned draft and return its public ID."""
 
-        template = authorized_permission_target(info, Agent, id, "instantiate")
+        template = authorized_permission_target(info, Agent, id, "comment")
         agent = Agent.objects.create_from_template(template, idempotency_key=idempotency_key, name=name)
         return ActionResult(ok=True, message="Created the agent.", id=strawberry.ID(str(agent.sqid)))
 
@@ -883,7 +863,7 @@ class AgentActionMutation:
     def provision_agent(self, info: strawberry.Info, id: PublicID) -> ActionResult:
         """Provision an owned in-process agent or an administrator's external deployment."""
 
-        agent = authorized_permission_target(info, Agent, id, "provision")
+        agent = authorized_permission_target(info, Agent, id, 'manage')
         return _provisioning_result(lambda: provisioning.provision_agent(agent, actor=session_user(info)))
 
     @strawberry.mutation
@@ -891,7 +871,7 @@ class AgentActionMutation:
     def close_agent_session(self, info: strawberry.Info, id: PublicID) -> ActionResult:
         """Close a session and cancel its open turns."""
 
-        session = authorized_permission_target(info, AgentSessionModel, id, "close")
+        session = authorized_permission_target(info, AgentSessionModel, id, 'write')
         session.close(actor=session_user(info))
         return ActionResult(ok=True, message="Closed the conversation.")
 
@@ -920,7 +900,7 @@ class AgentActionMutation:
     def agent_chat_endpoint(self, info: strawberry.Info, id: PublicID) -> AgentChatEndpoint:
         """Format the endpoint selected by the agent's runtime."""
 
-        agent = authorized_permission_target(info, Agent, id, "connect")
+        agent = Agent.objects.for_chat_connection(session_user(info), id)
         endpoint = agent.runtime_backend.chat_endpoint(agent, get_request(info))
         if (bootstrap := endpoint.get("session_bootstrap")) is not None:
             session_id = bootstrap["session_id"]
@@ -942,7 +922,7 @@ class AgentActionMutation:
         renders the retained turn context through the same ``agents.context`` owner.
         """
 
-        agent = authorized_permission_target(info, Agent, id, "connect")
+        agent = Agent.objects.for_chat_connection(session_user(info), id)
         return render_view_context(agent, view if isinstance(view, dict) else {})
 
     @strawberry.mutation(permission_classes=_ADMIN_PERMISSION_CLASSES)

@@ -24,12 +24,12 @@ def test_concurrent_report_saves_project_the_latest_committed_health(reportable:
 
     manager, initiative = reportable["manager"], reportable["initiative"]
     with actor_context(manager):
-        first = Update.objects.report(target=initiative, health="on_track")
+        first = Update.objects.report(parent=initiative, health="on_track")
         with ThreadPoolExecutor(max_workers=1) as pool:
             with transaction.atomic():
                 first.health = "at_risk"
                 first.save()
-                contender, pid = submit(pool, lambda: Update.objects.report(target=initiative, health="off_track"))
+                contender, pid = submit(pool, lambda: Update.objects.report(parent=initiative, health="off_track"))
                 wait_for_lock(pid, contender)
                 initiative.refresh_from_db()
                 assert initiative.health == "at_risk"
@@ -44,12 +44,12 @@ def test_report_delete_holds_the_target_before_a_concurrent_report(reportable: d
 
     manager, initiative = reportable["manager"], reportable["initiative"]
     with actor_context(manager):
-        Update.objects.report(target=initiative, health="on_track")
-        doomed = Update.objects.report(target=initiative, health="at_risk")
+        Update.objects.report(parent=initiative, health="on_track")
+        doomed = Update.objects.report(parent=initiative, health="at_risk")
         with ThreadPoolExecutor(max_workers=1) as pool:
             with transaction.atomic():
                 Update.objects.filter(pk=doomed.pk).delete()
-                contender, pid = submit(pool, lambda: Update.objects.report(target=initiative, health="off_track"))
+                contender, pid = submit(pool, lambda: Update.objects.report(parent=initiative, health="off_track"))
                 wait_for_lock(pid, contender)
                 initiative.refresh_from_db()
                 assert initiative.health == "on_track"

@@ -114,7 +114,7 @@ def test_platform_admin_holders_are_exactly_the_role_holders(db: None) -> None:
     """Direct and group-held members are listed; nobody else, whoever the ambient actor is."""
 
     direct = create_platform_admin("holders-admin", password=None)
-    through_group = get_user_model().objects.create_user("holders-group-admin")
+    through_group = get_user_model().objects.create_user("holders-group-admin", audience="member")
     plain = get_user_model().objects.create_user("holders-plain")
     with system_context(reason="test.platform_admin.holders"):
         group = Group.objects.create(name="Holder administrators")

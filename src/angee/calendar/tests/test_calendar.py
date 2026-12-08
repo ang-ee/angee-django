@@ -487,7 +487,7 @@ def test_an_event_rule_repeats_at_most_daily_on_every_save_path(db: None) -> Non
             _place(calendar, _utc(2026, 7, 6, 9), _utc(2026, 7, 6, 10), recurrence=rule)
         assert "recurrence" in raised.value.message_dict
     # A sync's plain ORM save is refused too.
-    with system_context(reason="tests.calendar.sync"), pytest.raises(ValidationError), transaction.atomic():
+    with system_context(reason="integrate.record.observe"), pytest.raises(ValidationError), transaction.atomic():
         CalendarEvent.objects.create(
             calendar=calendar, title="Ticker", start=_utc(2026, 7, 6, 9), end=_utc(2026, 7, 6, 9, 1),
             recurrence="FREQ=MINUTELY",
@@ -739,7 +739,7 @@ def test_a_calendar_zone_change_keeps_all_day_events_on_their_local_dates(db: No
 
 def test_a_synced_override_is_left_to_its_sync_when_its_instance_goes(dst_series: tuple[Any, ...]) -> None:
     calendar, master, _moved, cancelled = dst_series
-    with system_context(reason="tests.calendar.sync"):
+    with system_context(reason="integrate.record.observe"):
         owner = create_user("cal_sync_owner")
         vendor = apps.get_model("integrate", "Vendor").objects.create(slug="calendar-feed", display_name="Feed")
         channel = apps.get_model("messaging", "Channel").objects.create(
@@ -975,8 +975,8 @@ def test_merging_two_invited_handles_keeps_one_invitation_with_the_organizer_and
     event = _event(_calendar(), start=_utc(2026, 7, 6, 9), end=_utc(2026, 7, 6, 10))
     with system_context(reason="tests.calendar.merge"):
         owner = create_user("cal_merger")
-        # Two different addresses of one person: a contact administrator merges them.
-        grant_role(actor=owner, role="parties/role:contact_admin")
+        # Two different addresses of one person: the platform administrator merges them.
+        grant_role(actor=owner, role="angee/role:admin")
         kept = Handle.objects.create(platform="email", value="ada@example.test", created_by=owner)
         merged = Handle.objects.create(platform="email", value="ada.l@example.test", created_by=owner)
         EventAttendee.objects.create(event=event, handle=kept)
@@ -1054,8 +1054,8 @@ def test_demo_resources_load_share_and_reload_idempotently(db: None) -> None:
         "Team Standup (moved)",
         "Quarterly Review",
     ]
-    # Alice sees her own calendar and Bob's private focus block as busy time only.
-    assert [(o.title, o.redacted) for o in alice_view if o.calendar != alice_calendar.sqid] == [("", True)]
+    # Bob's private focus block is outside Alice's read scope.
+    assert [(o.title, o.redacted) for o in alice_view if o.calendar != alice_calendar.sqid] == []
     with system_context(reason="tests.calendar.demo"):
         organizers = EventAttendee.objects.filter(role="organizer").count()
     assert organizers == 2

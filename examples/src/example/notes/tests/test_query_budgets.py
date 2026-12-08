@@ -22,8 +22,8 @@ class NotesQueryBudgetTests(TransactionTestCase):
         call_command("rebac", "sync", verbosity=0)
         note_model = apps.get_model("notes", "Note")
         with system_context(reason="notes query budget fixture"):
-            owner = get_user_model().objects.create_user(username="label-owner")
-            outsider = get_user_model().objects.create_user(username="label-outsider")
+            owner = get_user_model().objects.create_user(audience="member", username="label-owner")
+            outsider = get_user_model().objects.create_user(audience="member", username="label-outsider")
             notes = note_model.objects.bulk_create(
                 [
                     note_model(title=f"Note {index:02}", owner=owner, created_by=owner, updated_by=owner)
@@ -65,8 +65,10 @@ class NotesQueryBudgetTests(TransactionTestCase):
         note_model = apps.get_model("notes", "Note")
         user_model = get_user_model()
         with system_context(reason="notes audit label query fixture"):
-            owner = user_model.objects.create_user(username="audit-owner")
-            editors = [user_model.objects.create_user(username=f"editor-{index}") for index in range(25)]
+            owner = user_model.objects.create_user(audience="member", username="audit-owner")
+            editors = [
+                user_model.objects.create_user(audience="member", username=f"editor-{index}") for index in range(25)
+            ]
             note_model.objects.bulk_create(
                 [
                     note_model(title=f"Note {index:02}", owner=owner, created_by=owner, updated_by=editor)

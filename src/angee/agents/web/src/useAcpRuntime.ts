@@ -161,10 +161,10 @@ export function useAcpRuntime(options: AcpRuntimeOptions): AcpRuntime {
   const sessionStatus = typeof sessionRecord?.status === "string" ? sessionRecord.status.toUpperCase() : null;
   const sessionClosed = sessionStatus === "CLOSED";
   const openSession = sessionStatus !== null && !sessionClosed;
-  const canPost = activeSessionId === null ? canStart : ready && (!nativeSession || (openSession && holdsPermission(sessionRecord, "post")));
-  const canCancel = ready && activeSessionId !== null && (!nativeSession || (openSession && holdsPermission(sessionRecord, "cancel")));
-  const canClose = ready && openSession && holdsPermission(sessionRecord, "close");
-  const canInspect = ready && (!nativeSession || holdsPermission(sessionRecord, "inspect"));
+  const canPost = activeSessionId === null ? canStart : ready && (!nativeSession || (openSession && holdsPermission(sessionRecord, "comment")));
+  const canCancel = ready && activeSessionId !== null && (!nativeSession || (openSession && holdsPermission(sessionRecord, "write")));
+  const canClose = ready && openSession && holdsPermission(sessionRecord, "write");
+  const canInspect = ready && (!nativeSession || holdsPermission(sessionRecord, "manage"));
   const running = !readOnly && (client?.protocolVersion === 2
     ? session.state !== "idle" || pendingTurn || operationKind === "send" : v1Running);
   const matchesSelection = options.knownSessionId === undefined || options.knownSessionId === activeSessionId;

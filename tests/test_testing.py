@@ -167,29 +167,34 @@ def test_relationship_storage_carries_the_baseline_into_either_storage_and_back(
 
     del db
     configured, other = _storages()
-    rule = apps.get_model("provenance", "Rule")._base_manager.get(key="parties.source_sender")
-    statement_sources = ObjectRef("provenance/role", "parties_statement_source")
+    baseline_user = get_user_model().objects.create_user(username="storage-admin")
+    baseline_role = ObjectRef("angee/role", "admin")
+    with system_context(reason="fixtures.load"):
+        grant(actor=baseline_user, role=str(baseline_role))
     auditor = get_user_model().objects.create_user(username="storage-auditor")
     auditors = ObjectRef("angee/role", "auditor")
     before = _rows(other)
     with relationship_storage(other):
         assert app_settings.REBAC_LOCAL_BACKEND_STORAGE == other
-        assert _holds(rule, "effective_member", statement_sources)
+        assert _holds(baseline_user, "member", baseline_role)
         with system_context(reason="tests.testing.relationship_storage"):
             grant(actor=auditor, role=str(auditors))
         with relationship_storage(configured):
             assert app_settings.REBAC_LOCAL_BACKEND_STORAGE == configured
-            assert _holds(auditor, "member", auditors) and _holds(rule, "effective_member", statement_sources)
+            assert _holds(auditor, "member", auditors) and _holds(baseline_user, "member", baseline_role)
         # Back in the other storage: its own rows stand; the configured table lost what the inner block added.
         assert _holds(auditor, "member", auditors)
     assert app_settings.REBAC_LOCAL_BACKEND_STORAGE == configured
     assert _rows(other) == before
-    assert not _holds(auditor, "member", auditors) and _holds(rule, "effective_member", statement_sources)
+    assert not _holds(auditor, "member", auditors) and _holds(baseline_user, "member", baseline_role)
 
 
 def test_relationship_storage_restores_the_setting_and_the_table_when_the_block_raises(db: None) -> None:
     del db
     configured, other = _storages()
+    user = get_user_model().objects.create_user(username="storage-rollback")
+    with system_context(reason="fixtures.load"):
+        grant(actor=user, role="angee/role:admin")
     before = _rows(other)
     with pytest.raises(RuntimeError, match="inside the block"), relationship_storage(other):
         assert _rows(other) > before

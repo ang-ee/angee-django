@@ -7,9 +7,7 @@ from django.apps import apps
 from django.core.exceptions import ImproperlyConfigured
 from django.db import DatabaseError, connection
 from django.db.models.signals import pre_migrate
-from rebac.schema.parser import parse_zed
 
-from angee.knowledge_graph_pgvector.checks import check_search_source_targets
 from angee.knowledge_graph_pgvector.signals import prepare_vector_extension
 
 
@@ -51,19 +49,3 @@ def test_pre_migrate_identifies_pg_trgm_failure_after_vector_succeeds(monkeypatc
 
 
 
-def test_source_targets_use_composed_declaration_before_policy_sync(monkeypatch):
-    stale = parse_zed("""
-        definition knowledge_graph_pgvector/passage {
-            relation page: knowledge/page // rebac:field=page
-            permission read = page->read
-        }
-    """)
-    backend = MagicMock()
-    backend.schema.return_value = stale
-    monkeypatch.setattr("angee.base.permissions.backend", lambda: backend)
-
-    passage = apps.get_model("knowledge_graph_pgvector", "Passage")
-    assert not passage.declared_target_models()  # The previous policy has no generic source arm.
-    backend.schema.reset_mock()
-    assert check_search_source_targets(None) == []
-    backend.schema.assert_not_called()

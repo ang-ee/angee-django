@@ -37,7 +37,7 @@ const vaults = [{ id: "vlt_a", name: "Reference", permissions: ["write"], is_tra
   { id: "vlt_b", name: "Research", permissions: ["write"], is_trashed: false }];
 function page(id: string, title: string, vault = "vlt_a"): KnowledgePageDetail {
   return { id, revision: 1, title, vault, kind: "note", icon: "", vault_label: vault === "vlt_a" ? "Reference" : "Research",
-    permissions: ["write"], parent: null, is_trashed: false, has_children: false, ancestors: [], wikilinks: [], backlinks: [],
+    permissions: ["write"], parent: null, copied_from: null, is_trashed: false, has_children: false, ancestors: [], wikilinks: [], backlinks: [],
     markdown: null, updated_at: "2026-10-20", created_by_label: "Author" };
 }
 const rows = [page("pg_a", "Alpha"), page("pg_b", "Beta"), page("pg_c", "Gamma", "vlt_b")].map((record) => ({ ...record, navigation_root: true }));

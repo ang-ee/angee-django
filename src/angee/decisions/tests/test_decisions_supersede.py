@@ -23,7 +23,9 @@ StepRun = apps.get_model("workflows", "StepRun")
 
 @pytest.fixture
 def asked(db):
-    requester, reviewer, lead = (create_user(name) for name in ("sp-requester", "sp-reviewer", "sp-lead"))
+    requester, reviewer, lead = (
+        create_user(name, audience="member") for name in ("sp-requester", "sp-reviewer", "sp-lead")
+    )
     subject = vault_for(requester, name="Venue hold")
     write_relationships(
         [RelationshipTuple(to_object_ref(subject), "viewer", to_subject_ref(person)) for person in (reviewer, lead)]
@@ -71,7 +73,9 @@ def test_escalation_replaces_the_question_and_links_it_in_one_step(asked):
     assert announced == [(question.pk, [], replacement.pk)]
     assert list(Decision.system_queryset().open().values_list("pk", flat=True)) == [replacement.pk]
     with system_context(reason="tests.decisions.assignees"):
-        assert list(replacement.assignees.values_list("pk", flat=True)) == [lead.pk]
+        assert list(
+            replacement.assignees.system_context(reason="tests.decisions.assignees").values_list("pk", flat=True)
+        ) == [lead.pk]
         assert list(replaced.assignees.values_list("pk", flat=True)) == [reviewer.pk]
 
 
@@ -137,7 +141,7 @@ def test_an_answered_question_is_not_replaced(asked):
 
 def test_a_refused_replacement_leaves_the_question_open(asked):
     requester, _reviewer, _lead, _subject, question = asked
-    private = vault_for(create_user("sp-stranger"), name="Unrelated hold")
+    private = vault_for(create_user("sp-stranger", audience="member"), name="Unrelated hold")
     with pytest.raises(PermissionDenied):
         supersede(question, request(private, requester), actor=requester)
     assert Decision.system_queryset().count() == 1

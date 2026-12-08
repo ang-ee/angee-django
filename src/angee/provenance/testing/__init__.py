@@ -63,7 +63,7 @@ def load_statement_sources() -> None:
         ).exists():
             continue
         others = [":".join(entry.key) for entry in install if entry.key not in loaded]
-        if backend().schema().get_definition("provenance/role") is None:
+        if backend().schema().get_definition("provenance/rule") is None:
             call_command("rebac", "sync", verbosity=0)
         excluded = [
             ":".join(ResourceEntry.from_declaration(addon, "master", declaration).key)

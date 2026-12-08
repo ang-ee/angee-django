@@ -10,9 +10,8 @@ import type { FakeAcpAgent } from "./acp-test-agent";
 const sessionResource = testDataResource(AGENT_SESSION_MODEL, {
   modelName: "agent_session", resourceType: "agents/session",
   grantable: [
-    { relation: "reader", label: "Reader", permission: "share", subjects: [] },
-    { relation: "contributor", label: "Contributor", permission: "share", subjects: [] },
-    { relation: "inspector", label: "Inspector", permission: "share_inspection", subjects: [] },
+    { relation: "viewer", label: "Viewer", permission: "share", subjects: [] },
+    { relation: "commenter", label: "Commenter", permission: "share", subjects: [] },
   ],
 });
 
@@ -40,7 +39,7 @@ export function createAcpTestProviders(agent: FakeAcpAgent, protocolVersion: num
     dataProvider: {
       getOne: async ({ id, resource }: Parameters<DataProvider["getOne"]>[0]) => {
         if (resource !== "agent_sessions" || typeof id !== "string" || !agent.sessions.has(id)) return { data: null };
-        const access = options.sessionAccess ? options.sessionAccess(id) : { status: "IDLE", permissions: ["post", "cancel", "inspect"] };
+        const access = options.sessionAccess ? options.sessionAccess(id) : { status: "IDLE", permissions: ["comment", "write", "manage"] };
         return { data: access && { id, title: agent.sessions.get(id)?.title, ...access } };
       },
       custom: async ({ meta }: Parameters<NonNullable<DataProvider["custom"]>>[0]) => {

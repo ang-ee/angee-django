@@ -383,7 +383,7 @@ def test_a_child_sharing_its_owners_definition_takes_its_transfer_gate(tmp_path,
         path = tmp_path / "ownership.zed"
         path.write_text(
             "definition tests/shared_parent {\n    relation owner: auth/user // rebac:field=owner\n"
-            "    permission transfer = owner\n    permission write__owner = transfer\n}\n"
+            "    permission manage = owner\n    permission write__owner = manage\n}\n"
         )
         monkeypatch.setattr(apps.get_app_config("contenttypes"), "rebac_schema", str(path), raising=False)
         assert not [error for model in isolated.get_models() for error in model.check() if error.id == "angee.E027"]
@@ -393,14 +393,15 @@ def test_a_child_sharing_its_owners_definition_takes_its_transfer_gate(tmp_path,
     ("owned", "relation", "flagged"),
     [
         (True, "relation owner: auth/user // rebac:field=owner", False),
-        (True, "relation owner: auth/user // rebac:field=created_by", True),
-        (False, "relation owner: auth/user // rebac:field=created_by", True),
-        (False, "relation owner: auth/user", True),
+        (True, "relation owner: auth/user // rebac:field=created_by", False),
+        (False, "relation owner: auth/user // rebac:field=created_by", False),
+        (False, "relation owner: auth/user", False),
+        (False, "relation owner: auth/user // rebac:field=owner", True),
         (False, "relation creator: auth/user // rebac:field=created_by", False),
     ],
 )
-def test_owner_names_only_the_owner_mixin_column(tmp_path, monkeypatch, owned, relation, flagged):
-    """A relation named owner is OwnerMixin's column; attribution and roles take their own words."""
+def test_owner_column_requires_the_owner_mixin(tmp_path, monkeypatch, owned, relation, flagged):
+    """Only a relation backed by the owner column requires OwnerMixin."""
 
     with isolate_apps("django.contrib.contenttypes") as isolated:
         if owned:
@@ -422,8 +423,8 @@ def test_owner_names_only_the_owner_mixin_column(tmp_path, monkeypatch, owned, r
         name = relation.split()[1].rstrip(":")
         path = tmp_path / "ownership.zed"
         path.write_text(
-            f"definition tests/row {{\n    {relation}\n    permission transfer = {name}\n"
-            "    permission write__owner = transfer\n}\n"
+            f"definition tests/row {{\n    {relation}\n    permission manage = {name}\n"
+            "    permission write__owner = manage\n}\n"
         )
         monkeypatch.setattr(apps.get_app_config("contenttypes"), "rebac_schema", str(path), raising=False)
         errors = check_ownership([isolated.get_app_config("contenttypes")])
@@ -443,12 +444,12 @@ def test_a_seal_names_an_installed_owner_and_its_declared_permissions() -> None:
     assert missing_owner.id == "tests.E001"
     assert "absent declares no permissions schema" in missing_owner.msg
     [undeclared] = check_sealed_permissions(
-        "iam", {"auth/user": ("view_as", "impersonate")}, "tests.E001", "Unused.",
+        "iam", {"auth/user": ("manage", "impersonate")}, "tests.E001", "Unused.",
     )
     assert undeclared.id == "tests.E001"
     assert "auth/user#impersonate" in undeclared.msg
-    assert "auth/user#view_as" not in undeclared.msg
-    assert check_sealed_permissions("iam", {"auth/user": ("view_as",)}, "tests.E001", "Unused.") == []
+    assert "auth/user#manage" not in undeclared.msg
+    assert check_sealed_permissions("iam", {"auth/user": ("manage",)}, "tests.E001", "Unused.") == []
 
 
 def test_each_seal_refuses_a_fragment_with_its_own_remedy(tmp_path: Path) -> None:
@@ -459,7 +460,7 @@ def test_each_seal_refuses_a_fragment_with_its_own_remedy(tmp_path: Path) -> Non
     contrib = _contrib_addon(
         tmp_path,
         "definition auth/user {\n    relation helper: auth/user\n"
-        "    permission view_as = helper\n    permission set_password = helper\n}\n",
+        "    permission manage = helper\n    permission write = helper\n}\n",
         name="seal_contrib",
     )
     sources = extension_source_map([iam, contrib])
@@ -471,8 +472,8 @@ def test_each_seal_refuses_a_fragment_with_its_own_remedy(tmp_path: Path) -> Non
     _apply_emitted_schema_paths([iam, contrib], runtime, sources=sources)
 
     seals = {
-        "auth/user#view_as": ("tests.E002", "Grant preview through the fragment's own record."),
-        "auth/user#set_password": ("tests.E003", "Leave Set password to its two write gates."),
+        "auth/user#manage": ("tests.E002", "Keep management with its owner."),
+        "auth/user#write": ("tests.E003", "Keep writes with their declared gate."),
     }
     for sealed, (check_id, hint) in seals.items():
         resource_type, _, name = sealed.partition("#")

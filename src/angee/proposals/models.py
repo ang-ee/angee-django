@@ -8,7 +8,7 @@ Deliberate shares remain independent of these derived permissions.
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import date
@@ -20,15 +20,13 @@ from django.conf import settings
 from django.core.exceptions import ValidationError
 from django.db import IntegrityError, models, router, transaction
 from django.db.models.expressions import Combinable
-from django.db.models.functions import JSONObject, Lower
-from django.db.models.lookups import Exact
+from django.db.models.functions import Lower
 from django.utils import timezone
 from django.utils.dateparse import parse_date
 from django_compose.models import Composable
 from rebac import (
     PermissionDenied,
     actor_context,
-    check_new,
     current_actor,
     generic_target,
     system_context,
@@ -39,31 +37,36 @@ from rebac.actors import to_subject_ref
 from rebac.backends import backend
 from rebac.errors import MissingActorError
 from rebac.models import active_relationship_model
-from rebac.relationships import delete_relationships
 from rebac.resources import model_resource_type
 from rebac.types import RelationshipFilter, SubjectRef
 
-from angee.base.exceptions import DomainError, RecordAccessSubjectRefused
-from angee.base.expressions import JSONArraySubquery
+from angee.base.exceptions import RecordAccessSubjectRefused
 from angee.base.fields.ordering import FractionalRankField
 from angee.base.fields.state import StateField
+from angee.base.grants import write_grants
 from angee.base.models.audit import AuditMixin, retained_set_null
 from angee.base.models.base import AngeeDataModel, AngeeModel
 from angee.base.models.locks import ImmutableFieldsMixin, OptimisticLockMixin
-from angee.base.models.ownership import OwnerQuerySet
-from angee.base.models.roles import role_anchor
+from angee.base.models.merge_references import MergePolicy
+from angee.base.models.ownership import OwnerMixin, OwnerQuerySet
 from angee.base.models.transitions import StateTransitions, save_state, transition
-from angee.base.permissions import actor_user_id, instance_actor, subject_reaches_user, user_subject_ref
-from angee.base.prefetch import prefetched
+from angee.base.permissions import (
+    actor_user_id,
+    candidate_relationships,
+    instance_actor,
+    require_save_allowed,
+    subject_reaches_user,
+    user_subject_ref,
+)
+from angee.base.prefetch import InstancePrefetch, prefetched
 from angee.base.querysets import ClosedUpdateQuerySet
 from angee.base.serialization import STRINGIFIED_JSON, canonical_json_sha256
 from angee.base.validators import validate_value
-from angee.iam.identity import user_label_expression, user_label_queryset
+from angee.iam.identity import user_label_expression
 from angee.messaging.models import ThreadedModelMixin
 from angee.money.fields import MoneyField
 from angee.proposals.inputs import RoundTemplate
 from angee.proposals.validators import normalize_topic_key
-from angee.provenance.context import changeset, changeset_model, require_changeset
 from angee.provenance.contrib.angee.history import HistoryMixin
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager
 from angee.provenance.contrib.angee.querysets import AngeeHistoryQuerySet, AngeeHistoryUnscopedQuerySet
@@ -80,40 +83,8 @@ if TYPE_CHECKING:
 _TRACK_SYSTEM_ACTOR = SubjectRef.of("proposals/system", "track")
 """Non-user attribution for Project rows created only by ``create_track``."""
 
-_CLARIFICATION_SYSTEM_ACTOR = SubjectRef.of("proposals/system", "clarification")
-"""Anonymous attribution shared by clarification content and nested history."""
-
 _ROSTER = "_roster_entries"
 """Where a round's roster facts land, through ``Round.roster_prefetch``."""
-
-
-class ClarificationWidenBlocked(DomainError, ValidationError):
-    """Sharing an asker's message would reveal an identity the round keeps hidden."""
-
-    code = "HIDDEN_ASKER_IN_THREAD"
-
-    def __init__(self) -> None:
-        ValidationError.__init__(
-            self,
-            {
-                "visibility": ValidationError(
-                    "A message by this question's hidden asker cannot be shared.",
-                    code=self.code,
-                )
-            },
-        )
-
-
-class PublishedQuestion(DomainError, ValidationError):
-    """Responders invited to a shared question must retain its shared audience."""
-
-    code = "PUBLISHED_QUESTION"
-
-    def __init__(self) -> None:
-        ValidationError.__init__(
-            self,
-            {"visibility": ValidationError("A published question cannot be narrowed.", code=self.code)},
-        )
 
 
 class RoundOpeningPolicy(models.TextChoices):
@@ -168,13 +139,6 @@ class RosterVisibility(models.TextChoices):
     STATUS = "status", "Status"
 
 
-class ClarificationAskers(models.TextChoices):
-    """Whether peers may read the asker column."""
-
-    HIDDEN = "hidden", "Hidden"
-    NAMED = "named", "Named"
-
-
 class AnswerVisibility(models.TextChoices):
     """Successively narrower inherited answer audiences."""
 
@@ -190,20 +154,6 @@ OPENING_POLICY_ORDER = (
     RoundOpeningPolicy.DRAFTS_AND_TRACKS,
 )
 ANSWER_VISIBILITY_ORDER = (AnswerVisibility.ROUND, AnswerVisibility.RESPONDER, AnswerVisibility.SEALED)
-
-
-class QuestionAudience(models.TextChoices):
-    """Audience choices when asking or narrowing an unpassed question."""
-
-    DEFAULT = "default", "Section default"
-    MANAGERS = "managers", "Managers"
-
-
-class PassAudience(models.TextChoices):
-    """Audience choices for a question's first pass."""
-
-    DEFAULT = "default", "Section default"
-    ASKER = "asker", "Asker"
 
 
 @dataclass(frozen=True)
@@ -237,7 +187,7 @@ class RoundQuerySet[T: Round](_RoundRequesterWrites, AngeeHistoryQuerySet[T]):
 
     def active_for_project(self, project: Project) -> Self:
         """Select the newest live round targeting this project, its source task or track."""
-        targets = models.Q(project=project) | models.Q(proposals__track=project)
+        targets = models.Q(project_id=project.pk) | models.Q(proposals__track_id=project.pk)
         if project.converted_from_id is not None:
             targets |= models.Q(task_id=project.converted_from_id)
         return (
@@ -277,16 +227,12 @@ class RoundManager[T: Round](_RoundManagerBase[T]):
         resource_type = model_resource_type(self.model)
         if actor is None:
             raise MissingActorError(f"Creating {resource_type or self.model._meta.label_lower} requires an actor.")
-        if resource_type is None or not check_new(
-            subject=actor,
-            action="create",
-            resource_type=resource_type,
-            relationships={target_field: (to_subject_ref(target),)},
-        ).allowed:
+        candidate = self.model(**{target_field: target}, facilitator=facilitator, team=team)
+        relationships = candidate_relationships(candidate, "create")
+        if relationships is None or not relationships.allows(actor, "create"):
             raise PermissionDenied(f"Denied: {actor} cannot create {resource_type or self.model._meta.label_lower}")
         with transaction.atomic():
             type(target).system_queryset(lock=("self",)).get(pk=target.pk)
-            candidate = self.model(**{target_field: target}, facilitator=facilitator, team=team)
             project = candidate.target_project()
             values = round_template.round_values(project)
             setup_values = self.model.setup_values(**(configuration or {}))
@@ -299,7 +245,11 @@ class RoundManager[T: Round](_RoundManagerBase[T]):
             )
             round = rows.first()
             if round is None:
+                call = apps.get_model("proposals", "Call").objects.sudo(
+                    reason="proposals.round.provision.call",
+                ).create(name=round_template.name, owner=facilitator, team=team)
                 round = self.model(
+                    call=call,
                     **{target_field: target},
                     facilitator=facilitator,
                     team=team,
@@ -327,7 +277,7 @@ class RoundManager[T: Round](_RoundManagerBase[T]):
                     round.save(update_fields=(*changed, "updated_at"))
             topic_model = apps.get_model("proposals", "Topic")
             with system_context(reason="proposals.round.provision.topics"):
-                topics = {topic.key: topic for topic in topic_model._base_manager.filter(round=round)}
+                topics = {topic.key: topic for topic in topic_model._base_manager.filter(call_id=round.call_id)}
                 if set(topics) - {topic.key for topic in round_template.topics}:
                     raise ValidationError({"template": "The existing round has different topic keys."})
                 rank = None
@@ -336,7 +286,7 @@ class RoundManager[T: Round](_RoundManagerBase[T]):
                     values = dict(name=topic.name, hint=topic.hint, sort_order=rank)
                     existing = topics.get(topic.key)
                     if existing is None:
-                        topic_model.objects.create(round=round, key=topic.key, **values)
+                        topic_model.objects.create(call_id=round.call_id, key=topic.key, **values)
                     elif any(getattr(existing, key) != value for key, value in values.items()):
                         raise ValidationError({"template": "The existing topic differs from the template."})
             round.sudo(reason="proposals.round.provision.admission")
@@ -378,6 +328,93 @@ class _RosterProjection(TypedDict):
     _roster_track_status: str | None
 
 
+class CallQuerySet[T: Call](OwnerQuerySet[T], AngeeHistoryQuerySet[T]):
+    """Call ownership and actor-scoped solicitation reads."""
+
+
+_CallManagerBase = AngeeHistoryManager.from_queryset(CallQuerySet)
+
+
+class CallManager[T: Call](_CallManagerBase[T]):
+    def create_brief(self, *, name: str, body: str = "", team: Any = None) -> T:
+        """Create a solicitation through the call's native create gate."""
+
+        row = self.model(name=name.strip(), body=body, team=team)
+        actor, elevated = self.get_queryset().effective_actor()
+        if actor is not None and not elevated:
+            row.with_actor(actor)
+        row.owner_id = row.insert_owner_default()
+        require_save_allowed(row)
+        row.full_clean()
+        row.save()
+        return row
+
+
+class Call(OwnerMixin, ThreadedModelMixin, HistoryMixin, AngeeDataModel, concrete=True):
+    """A shared solicitation brief whose clarifications are chatter messages."""
+
+    sqid_prefix = "pcl_"
+    rebac_grantable = {name: "share" for name in ("viewer", "commenter", "editor", "manager")}
+    name = models.CharField(max_length=240)
+    body = models.TextField(blank=True, default="")
+    team = models.ForeignKey(
+        "spaces.Group", null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
+    )
+    objects = CallManager()
+
+    class Meta:
+        abstract = True
+        rebac_resource_type = "proposals/call"
+        ordering = ("name", "pk")
+
+    def __str__(self) -> str:
+        return self.name
+
+
+class NoteManager[T: Note](AngeeHistoryManager[T]):
+    def record(self, round: Any, *, body: str, proposal: Any = None, topic: Any = None) -> T:
+        """Keep manager-only annotations separate from the shared brief and answers."""
+
+        row = self.model(round=round, proposal=proposal, topic=topic, body=body)
+        actor, elevated = self.get_queryset().effective_actor()
+        if actor is not None and not elevated:
+            row.with_actor(actor)
+        require_save_allowed(row)
+        row.full_clean()
+        row.save()
+        return row
+
+
+class Note(HistoryMixin, AuditMixin, AngeeDataModel, concrete=True):
+    """A round manager's sealed note; optional proposal and topic are references."""
+
+    sqid_prefix = "pnt_"
+    binding_fields = ("round_id",)
+    round = models.ForeignKey("proposals.Round", on_delete=models.PROTECT, related_name="notes", editable=False)
+    proposal = models.ForeignKey(
+        "proposals.Proposal", null=True, blank=True, on_delete=models.PROTECT, related_name="+", editable=False,
+    )
+    topic = models.ForeignKey(
+        "proposals.Topic", null=True, blank=True, on_delete=models.PROTECT, related_name="+", editable=False,
+    )
+    body = models.TextField()
+    objects = NoteManager()
+
+    class Meta:
+        abstract = True
+        rebac_resource_type = "proposals/note"
+
+    def validate_persistence(
+        self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
+    ) -> None:
+        super().validate_persistence(previous, fields=fields, reason=reason)
+        with system_context(reason="proposals.note.references"):
+            if self.proposal_id is not None and self.proposal.round_id != self.round_id:
+                raise ValidationError({"proposal": "The reference must belong to this round."})
+            if self.topic_id is not None and self.topic.call_id != self.round.call_id:
+                raise ValidationError({"topic": "The topic must belong to this round's call."})
+
+
 class Round(
     HistoryMixin,
     OptimisticLockMixin,
@@ -404,12 +441,10 @@ class Round(
         return models.Q()
 
     sqid_prefix = "rnd_"
+    binding_fields = ("call_id",)
+    call = models.ForeignKey("proposals.Call", on_delete=models.PROTECT, related_name="rounds")
     thread_team_field: ClassVar[str | None] = "team"
-    rebac_grantable = {
-        "reader": "share",
-        "evaluator": "share",
-        "proposal_viewer": "share",
-    }
+    rebac_grantable = {'viewer': 'share', 'commenter': 'share', 'editor': 'share', 'manager': 'share'}
     immutable_fields = (
         "task_id",
         "project_id",
@@ -454,20 +489,12 @@ class Round(
         "spaces.Group", null=True, blank=True, on_delete=models.SET_NULL, related_name="proposal_rounds"
     )
     roster_visibility = StateField(choices_enum=RosterVisibility, default=RosterVisibility.HIDDEN)
-    clarification_askers = StateField(choices_enum=ClarificationAskers, default=ClarificationAskers.HIDDEN)
     opens_after = models.ForeignKey(
         "projects.Milestone",
         null=True,
         blank=True,
         on_delete=models.PROTECT,
         related_name="opening_rounds",
-    )
-    clarifications_shared_until = models.ForeignKey(
-        "projects.Milestone",
-        null=True,
-        blank=True,
-        on_delete=models.PROTECT,
-        related_name="clarification_rounds",
     )
     opening_policy = StateField(
         choices_enum=RoundOpeningPolicy,
@@ -652,11 +679,11 @@ class Round(
     def roster(self, *, permitted: bool | None = None, status: bool | None = None) -> list[RosterEntry]:
         """Use batched permission answers and prefetched scalar facts on lists."""
         if permitted is None:
-            permitted = self.has_access("see_roster")
+            permitted = self.has_access('read')
         if not permitted:
             return []
         if status is None:
-            status = self.has_access("roster_status")
+            status = self.has_access('read')
         return [
             RosterEntry(row.responder_id, row._roster_name, row._roster_track_status if status else None)
             for row in prefetched(self, _ROSTER, type(self).roster_prefetch)
@@ -754,7 +781,7 @@ class Round(
                     proposal.create_track()
                 if follow and (user.kind if user is not None else None) == "person":
                     locked.message_subscribe(user=user)
-        return proposal.with_actor(actor)
+        return proposal.with_actor(actor) if actor is not None else proposal
 
     def remove_responder(self, user: User, expected_revision: int | None = None) -> dict[str, Any]:
         """Retire one shell and clean its direct access, reporting wider shares."""
@@ -790,10 +817,8 @@ class Round(
             proposal.allow_immutable_save("retired_at", "retired_by_id")
             proposal.save(update_fields=("retired_at", "retired_by", "updated_at"))
             task_model = apps.get_model("projects", "Task")
-            clarification_tasks = task_model.objects.filter(clarification_round=self)
             collections: list[tuple[models.QuerySet[Any], bool]] = [
                 (type(self).system_queryset().filter(pk=self.pk), False),
-                (clarification_tasks, False),
                 *self._build_collections(),
             ]
             for rows, owned in collections:
@@ -851,15 +876,16 @@ class Round(
                 # The upstream filter accepts one resource identity. Discovery is
                 # batched above; deletion retains its audit and consistency owner.
                 for identifier, relation, kind, holder, holder_relation in sorted(deletions):
-                    delete_relationships(
-                        RelationshipFilter(
+                    write_grants(
+                        origin="proposals.round.revoke",
+                        revocations=[RelationshipFilter(
                             resource_type=resource_type,
                             resource_id=identifier,
                             relation=relation,
                             subject_type=kind,
                             subject_id=holder,
                             optional_subject_relation=holder_relation,
-                        )
+                        )],
                     )
             apps.get_model("messaging", "ThreadFollower").objects.end_unreadable_for_collections(
                 [rows for rows, _track_rows in collections],
@@ -867,220 +893,6 @@ class Round(
             locked.save(update_fields=("updated_at",))
         _copy_persisted_state(self, locked, ("updated_at", "updated_by"))
         return result
-
-    def route_clarification(self, task: Any, step: str) -> None:
-        """Optional integration hook, called before insertion and after passing."""
-
-    def current_clarification_visibility(self) -> str:
-        """Snapshot the section audience from the current phase and its boundary."""
-        with system_context(reason="proposals.round.clarification_default"):
-            project = self.target_project()
-            boundary = self.clarifications_shared_until
-            if boundary is None:
-                return "restricted"
-            if project is None:
-                raise ValidationError("A clarification milestone requires a target project.")
-            current = project.current_milestone
-            if current is None:
-                return "inherited"
-            return (
-                "inherited"
-                if current.sort_order <= boundary.sort_order
-                else "restricted"
-            )
-
-    def ask(
-        self,
-        title: str,
-        body: str,
-        audience: str = "default",
-        recipient: Any = None,
-        idempotency_key: str | None = None,
-    ) -> Any:
-        """Ask one replay-safe question with anonymous content attribution."""
-        if not self.has_access("ask"):
-            raise PermissionDenied("Round ask access is required.")
-        manager = self.has_access("manage")
-        asker_id = actor_user_id(instance_actor(self))
-        if asker_id is None:
-            raise ValidationError("Asking requires a user.")
-        if audience not in {"default", "managers"}:
-            raise ValidationError({"audience": "Choose default or managers."})
-        if not manager and recipient is not None:
-            raise ValidationError({"recipient": "Only managers may choose a recipient."})
-        if manager and recipient is None:
-            raise ValidationError({"recipient": "Choose a user or responders."})
-        claim_values = {
-                "title": title,
-                "body": body,
-                "audience": audience,
-                "recipient": recipient,
-            }
-        claim_boundary = changeset(fresh=True) if idempotency_key is not None else nullcontext()
-        with claim_boundary, transaction.atomic(), system_context(reason="proposals.round.ask"):
-            locked = type(self).objects.lock_if_supported().get(pk=self.pk)
-            task_model = apps.get_model("projects", "Task")
-            if idempotency_key is not None:
-                previous = changeset_model().objects.claim_created(
-                    f"proposals.clarification:{locked.pk}:{asker_id}",
-                    idempotency_key,
-                    values=claim_values,
-                    model=task_model,
-                    unavailable=ValidationError(
-                        {"idempotency_key": "The claimed question is unavailable."},
-                    ),
-                )
-                if previous is not None:
-                    return previous
-            if not manager and timezone.now() > locked.last_call_at:
-                raise ValidationError("The last call for questions has passed.")
-            if locked.closed_at is not None:
-                raise ValidationError("Questions cannot be asked in a terminal round.")
-            project = locked.target_project()
-            default = locked.current_clarification_visibility()
-            task = task_model(
-                title=title,
-                note=body,
-                project=project,
-                parent_id=locked.task_id or (project.converted_from_id if project else None),
-                clarification_round=locked,
-                clarification_asker_id=asker_id,
-                clarification_by_manager=manager,
-                clarification_default_visibility=default,
-                clarification_surrendered=audience == "managers",
-                visibility=task_model.TaskVisibility.RESTRICTED if audience == "managers" else default,
-                assignee_id=locked.facilitator_id,
-            )
-            with actor_context(_CLARIFICATION_SYSTEM_ACTOR):
-                locked.route_clarification(task, "asked")
-                task.sudo(reason="proposals.round.ask.insert").save(ownerless=True)
-                if manager:
-                    locked._pass_clarification_locked(task, recipient, "default", manager_ask=True)
-            if idempotency_key is not None:
-                require_changeset().record_created(task)
-        return task
-
-    def resolve_clarification(self, task: Any, *, expected_revision: int) -> Any:
-        """Resolve one question under manager authority and its observed revision."""
-
-        actor = instance_actor(self)
-        with transaction.atomic():
-            locked_round = type(self).system_queryset(lock=("self",)).get(pk=self.pk).with_actor(actor)
-            if not locked_round.has_access("manage"):
-                raise PermissionDenied("Round management is required to resolve a question.")
-            locked = type(task).system_queryset(lock=("self",)).get(pk=task.pk, clarification_round=locked_round)
-            locked.require_revision(expected_revision)
-            if locked.status == "done":
-                return locked
-            if locked.status != "open":
-                raise ValidationError({"task": "Only an open question can be resolved."})
-            locked.with_actor(actor).complete()
-            return locked
-
-    def edit_clarification(
-        self,
-        task: Any,
-        title: str,
-        body: str,
-        audience: str | None = None,
-        expected_revision: int | None = None,
-    ) -> Any:
-        """Edit unpassed content under the same anonymous actor as creation."""
-        if not self.has_access("ask"):
-            raise PermissionDenied("Round ask access is required.")
-        manager = self.has_access("manage")
-        actor_id = actor_user_id(instance_actor(self))
-        with transaction.atomic(), system_context(reason="proposals.round.edit_clarification"):
-            type(self).objects.lock_if_supported().get(pk=self.pk)
-            locked = type(task).objects.lock_if_supported().get(pk=task.pk, clarification_round=self)
-            if expected_revision is not None:
-                locked.require_revision(expected_revision)
-            if not manager and actor_id != locked.clarification_asker_id:
-                raise PermissionDenied("Only the asker or a round manager may edit this question.")
-            if locked.clarification_passed_at is not None:
-                raise ValidationError("A passed question's content cannot be edited.")
-            if audience not in {None, "managers"}:
-                raise ValidationError({"audience": "Only narrowing to managers is allowed while editing."})
-            with actor_context(_CLARIFICATION_SYSTEM_ACTOR):
-                if audience == "managers":
-                    locked.set_visibility("restricted")
-                    locked.clarification_surrendered = True
-                locked.title, locked.note = title, body
-                locked.sudo(reason="proposals.round.edit_clarification.content").save(
-                    update_fields=("title", "note", "clarification_surrendered", "updated_at"),
-                )
-        return locked
-
-    def pass_clarification(
-        self,
-        task: Any,
-        recipient: Any,
-        audience: str = "default",
-        expected_revision: int | None = None,
-    ) -> Any:
-        """Assign a question and retain the audience of its first pass."""
-        if not self.has_access("manage"):
-            raise PermissionDenied("Round management is required.")
-        with transaction.atomic(), system_context(reason="proposals.round.pass_clarification"):
-            locked_round = type(self).objects.lock_if_supported().get(pk=self.pk)
-            locked = type(task).objects.lock_if_supported().get(pk=task.pk, clarification_round=locked_round)
-            if expected_revision is not None:
-                locked.require_revision(expected_revision)
-            with actor_context(_CLARIFICATION_SYSTEM_ACTOR):
-                locked_round._pass_clarification_locked(locked, recipient, audience)
-        return locked
-
-    def _pass_clarification_locked(
-        self,
-        task: Any,
-        recipient: Any,
-        audience: str,
-        *,
-        manager_ask: bool = False,
-    ) -> None:
-        if audience not in {"default", "asker"}:
-            raise ValidationError({"audience": "Choose default or asker."})
-        if audience == "default" and task.clarification_surrendered:
-            raise ValidationError({"audience": "A surrendered question must be explicitly returned to its asker."})
-        if recipient == "responders":
-            if not task.clarification_by_manager:
-                raise ValidationError({"recipient": "Only a manager's question may address all responders."})
-            visibility, assignee_id = "inherited", None
-        elif isinstance(recipient, models.Model) and recipient.pk is not None:
-            assignee_id = recipient.pk
-            visibility = "restricted" if manager_ask or audience == "asker" else task.clarification_default_visibility
-            task.validate_record_access_subject("assignee", recipient)
-        else:
-            raise ValidationError({"recipient": "Choose a saved user or responders."})
-        surrendered = False if audience == "asker" else task.clarification_surrendered
-        if task.clarification_passed_at is not None:
-            if task.clarification_passed_audience != audience:
-                raise ValidationError({"audience": "A passed question's audience cannot change through passing."})
-            if recipient == "responders" and task.visibility != "inherited":
-                raise ValidationError({"audience": "A restricted question cannot be passed to all responders."})
-            if task.assignee_id == assignee_id and task.status != "done":
-                return
-            visibility, surrendered = task.visibility, task.clarification_surrendered
-        if task.status == "done":
-            task.reopen()
-        if task.visibility != visibility:
-            task.set_visibility(visibility)
-        task.assignee_id = assignee_id
-        task.clarification_surrendered = surrendered
-        if task.clarification_passed_at is None:
-            task.clarification_passed_at = timezone.now()
-            task.clarification_passed_audience = audience
-            task.allow_immutable_save("clarification_passed_at", "clarification_passed_audience")
-        task.sudo(reason="proposals.round.pass_clarification.assignment").save(
-            update_fields=(
-                "assignee",
-                "clarification_surrendered",
-                "clarification_passed_at",
-                "clarification_passed_audience",
-                "updated_at",
-            ),
-        )
-        self.route_clarification(task, "passed")
 
     @classmethod
     def merge_contract(cls, reference: Any, rows: Any, *, survivor: Any) -> Any:
@@ -1118,7 +930,7 @@ class Round(
             update_fields = kwargs.get("update_fields")
             boundaries = [
                 name
-                for name in ("opens_after", "clarifications_shared_until")
+                for name in ("opens_after",)
                 if (update_fields is None or {name, f"{name}_id"}.intersection(update_fields))
                 and f"{name}_id" in self.__dict__
             ]
@@ -1451,16 +1263,15 @@ class Round(
 
 
 class Topic(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True):
-    """One stable, ordered comparison subject within a Round."""
+    """One stable, ordered comparison subject within a Call."""
 
     sqid_prefix = "top_"
-    immutable_fields = ("round_id", "key")
+    binding_fields = ("call_id",)
+    immutable_fields = ("key",)
 
-    round = models.ForeignKey(
-        "proposals.Round",
-        on_delete=models.CASCADE,
-        related_name="topics",
-    )
+    call = models.ForeignKey("proposals.Call", on_delete=models.PROTECT, related_name="topics")
+    """The shared brief owning this topic's permission root."""
+
     key = models.CharField(max_length=80)
     name = models.CharField(max_length=200)
     hint = models.TextField(blank=True, default="")
@@ -1470,20 +1281,20 @@ class Topic(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True):
         """Django options for ordered comparison topics."""
 
         abstract = True
-        ordering = ("round", "sort_order", "sqid")
+        ordering = ("call", "sort_order", "sqid")
         rebac_resource_type = "proposals/topic"
         constraints = (
             models.UniqueConstraint(
-                models.F("round"),
+                models.F("call"),
                 Lower("key"),
-                name="uq_proposals_topic_round_key_ci",
+                name="uq_proposals_topic_call_key_ci",
             ),
             models.UniqueConstraint(
-                fields=("round", "sort_order"),
-                name="uq_proposals_topic_round_rank",
+                fields=("call", "sort_order"),
+                name="uq_proposals_topic_call_rank",
             ),
         )
-        indexes = (models.Index(fields=("round", "sort_order", "id")),)
+        indexes = (models.Index(fields=("call", "sort_order", "id")),)
 
     def __str__(self) -> str:
         """Return the topic name."""
@@ -1669,7 +1480,7 @@ class ProposalManager[T: Proposal](_ProposalManagerBase[T]):
         topics = {
             topic.key.casefold(): topic
             for topic in apps.get_model("proposals", "Topic")
-            ._base_manager.filter(round_id=round.pk)
+            ._base_manager.filter(call_id=round.call_id)
             .order_by("sort_order", "pk")
         }
         answers: dict[Any, str] = {}
@@ -1766,11 +1577,16 @@ class ProposalManager[T: Proposal](_ProposalManagerBase[T]):
         return canonical_json_sha256(chunks=(STRINGIFIED_JSON.encode(payload),))
 
 
-class Proposal(HistoryMixin, OptimisticLockMixin, ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True):
+class Proposal(
+    ThreadedModelMixin, HistoryMixin, OptimisticLockMixin, ImmutableFieldsMixin, AuditMixin, AngeeDataModel,
+    concrete=True,
+):
     """One responder's structured response; its private work lives on ``track``."""
 
+    # The response retains the immutable identity it was admitted for.
+    merge_policies = {"party": MergePolicy.KEEP}
     sqid_prefix = "prp_"
-    rebac_grantable = {"reader": "share"}
+    rebac_grantable = {'viewer': 'share', 'commenter': 'share', 'editor': 'share', 'manager': 'share'}
     immutable_fields = (
         "round_id",
         "responder_id",
@@ -2007,7 +1823,7 @@ class Proposal(HistoryMixin, OptimisticLockMixin, ImmutableFieldsMixin, AuditMix
         """Project the gated track scalar in the proposal list query."""
         if actor is None:
             return models.Value(None, output_field=models.CharField())
-        rows = cls.objects.with_actor(actor).with_action("read_track_status").scoped_for_aggregate()
+        rows = cls.objects.with_actor(actor).with_action('read').scoped_for_aggregate()
         return models.Subquery(rows.filter(pk=models.OuterRef("pk")).values("track__status")[:1])
 
     def track_status(self) -> str | None:
@@ -2117,7 +1933,7 @@ class Proposal(HistoryMixin, OptimisticLockMixin, ImmutableFieldsMixin, AuditMix
     def withdraw(self, expected_revision: int | None = None) -> Self:
         """Withdraw one submitted Proposal under the Round-first lock order."""
 
-        if not self.has_access("withdraw"):
+        if not self.has_access('write'):
             raise PermissionDenied("Proposal withdraw access is required.")
         if self.pk is None:
             raise ValidationError("A saved proposal is required.")
@@ -2266,7 +2082,7 @@ class Proposal(HistoryMixin, OptimisticLockMixin, ImmutableFieldsMixin, AuditMix
     def publish_track(self, expected_revision: int | None = None) -> Project:
         """Publish the private track to this Round's responders, idempotently."""
 
-        if not self.has_access("publish"):
+        if not self.has_access('write'):
             raise PermissionDenied("Proposal publish access is required.")
         if self.pk is None:
             raise ValidationError("A saved proposal is required.")
@@ -2375,10 +2191,30 @@ class Proposal(HistoryMixin, OptimisticLockMixin, ImmutableFieldsMixin, AuditMix
             raise ValidationError("A submitted proposal cannot carry a decision receipt.")
 
 
+class _ActiveProposalRounds(InstancePrefetch):
+    """Match each readable project to its newest readable round, including task and track targets.
+
+    Without a reader or a readable project, disclose no round even on an elevated list.
+    """
+
+    def related(self, instances: list[Any], queryset: models.QuerySet[Any]) -> tuple[Any, Any, Any]:
+        reader = self.reader(queryset)
+        if reader is None:
+            return queryset.none(), lambda row: row.pk, lambda row: None
+        project = type(instances[0])
+        target = project(pk=models.OuterRef("pk"), converted_from_id=models.OuterRef("converted_from_id"))
+        rounds = queryset.active_for_project(target).scoped().values("pk")[:1]
+        ids = dict(project.objects.with_actor(reader).filter(
+            pk__in=[row.pk for row in instances],
+        ).annotate(_active_round_id=models.Subquery(rounds)).values_list("pk", "_active_round_id"))
+        return queryset.filter(pk__in=set(ids.values()) - {None}), lambda row: row.pk, lambda row: ids.get(row.pk)
+
+
 class ProjectProposalAccess(Composable, extends="projects.Project"):
     """Grant proposal visibility from one Project without owning its policy."""
 
-    rebac_grantable = {"proposal_viewer": "share"}
+    _active_proposal_round = _ActiveProposalRounds()
+
 
     def apply_setup(self, *, round: Mapping[str, Any] | None = None, **options: Any) -> None:
         """Provision the declared round after the project's template acts."""
@@ -2416,16 +2252,6 @@ class ProjectProposalAccess(Composable, extends="projects.Project"):
             )
         )
         return super().setup_complete_condition(actor) & models.Q(models.Exists(rounds))
-
-    @classmethod
-    def question_attention_expression(cls, actor: Any, *, passed_on: bool = False) -> Combinable:
-        """Count readable unanswered questions on this project."""
-
-        return apps.get_model("projects", "Task").question_count_expression(
-            actor,
-            scope=models.Q(project_id=models.OuterRef("pk")),
-            passed_on=passed_on,
-        )
 
     def lock_for_record_access(self) -> Self:
         """A track's round precedes its project row in the grant/ownership lock order."""
@@ -2478,197 +2304,26 @@ class ProjectProposalAccess(Composable, extends="projects.Project"):
 
 
 class TaskProposalAccess(ImmutableFieldsMixin, Composable, extends="projects.Task"):
-    """Contribute question facts and track-item sharing to the task owner."""
+    """Contribute track-item sharing; clarification questions live in chatter."""
 
-    rebac_grantable = {"proposal_viewer": "share"}
-
-    @classmethod
-    def visibility_audience_fields(cls) -> tuple[str, ...]:
-        """Include the proposal facts consulted by this audience override."""
-
-        return (*super().visibility_audience_fields(), "clarification_round_id", "shared_with_responders")
-
-    def visibility_audience_label(self) -> str:
-        """Name the clarification audience from the task's proposal facts."""
-
-        if self.clarification_round_id is not None:
-            return (
-                "Round readers and question participants" if self.visibility == "inherited" else "Question participants"
-            )
-        if self.shared_with_responders:
-            return "Responders and task participants"
-        return super().visibility_audience_label()
-
-    clarification_round = models.ForeignKey(
-        "proposals.Round",
-        null=True,
-        blank=True,
-        editable=False,
-        on_delete=models.CASCADE,
-        related_name="clarifications",
-    )
-    clarification_asker = models.ForeignKey(
-        settings.AUTH_USER_MODEL,
-        null=True,
-        blank=True,
-        editable=False,
-        on_delete=models.SET_NULL,
-        related_name="asked_clarifications",
-    )
-    clarification_by_manager = models.BooleanField(default=False, editable=False)
-    clarification_surrendered = models.BooleanField(default=False, editable=False)
-    clarification_default_visibility = models.CharField(max_length=20, default="restricted", editable=False)
-    clarification_passed_at = models.DateTimeField(null=True, blank=True, editable=False)
-    clarification_passed_audience = models.CharField(max_length=16, default="", blank=True, editable=False)
     shared_with_responders = models.BooleanField(default=False, editable=False)
-    hasura_readable_fields: ClassVar[tuple[str, ...]] = (
-        "clarification_round",
-        "clarification_asker",
-        "clarification_by_manager",
-        "clarification_surrendered",
-        "clarification_default_visibility",
-        "clarification_passed_at",
-        "shared_with_responders",
-    )
-    hasura_filterable_fields: ClassVar[tuple[str, ...]] = (
-        "clarification_round",
-        "clarification_passed_at",
-        "clarification_by_manager",
-        "clarification_surrendered",
-        "shared_with_responders",
-    )
-    hasura_groupable_fields: ClassVar[tuple[str, ...]] = ("clarification_round", "clarification_passed_at")
-    hasura_aggregatable_fields: ClassVar[tuple[str, ...]] = ("clarification_round", "clarification_passed_at")
-
-    immutable_fields: ClassVar[tuple[str, ...]] = (
-        "clarification_round_id",
-        "clarification_asker_id",
-        "clarification_by_manager",
-        "clarification_default_visibility",
-        "clarification_passed_at",
-        "clarification_passed_audience",
-        "shared_with_responders",
-    )
+    hasura_readable_fields: ClassVar[tuple[str, ...]] = ("shared_with_responders",)
+    hasura_filterable_fields: ClassVar[tuple[str, ...]] = ("shared_with_responders",)
+    immutable_fields: ClassVar[tuple[str, ...]] = ("shared_with_responders",)
 
     class Meta:
         abstract = True
-        constraints: ClassVar[tuple[models.BaseConstraint, ...]] = ()
 
-    def save(self, *args: Any, **kwargs: Any) -> None:
-        """Reject content changes after the first pass, including generated writes."""
-        if self._state.adding and self.shared_with_responders:
-            actor = instance_actor(self)
-            round = apps.get_model("proposals", "Round").objects.for_track(self.project_id)
-            if (
-                round is None
-                or actor is None
-                or not backend().check_access(subject=actor, action="manage", resource=to_object_ref(round)).allowed
-            ):
+    def validate_persistence(
+        self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
+    ) -> None:
+        super().validate_persistence(previous, fields=fields, reason=reason)
+        if previous is None and self.shared_with_responders:
+            actor, elevated = self.effective_actor()
+            with system_context(reason="proposals.task.shared_insert"):
+                round = apps.get_model("proposals", "Round").objects.for_track(self.project_id)
+            if round is None or (not elevated and not round.with_actor(actor).has_access("manage")):
                 raise PermissionDenied("Only a round manager may insert a task shared with responders.")
-        update_fields = kwargs.get("update_fields")
-        content = {"title", "note"}.intersection(update_fields if update_fields is not None else self.__dict__)
-        if not self._state.adding and content and self.clarification_round_id is not None:
-            with system_context(reason="proposals.clarification.content"):
-                previous = (
-                    type(self)
-                    ._base_manager.filter(pk=self.pk)
-                    .values(
-                        "clarification_passed_at",
-                        *sorted(content),
-                    )
-                    .get()
-                )
-                if previous["clarification_passed_at"] is not None and any(
-                    previous[name] != getattr(self, name) for name in content
-                ):
-                    raise ValidationError("A passed question's content cannot be edited.")
-        super().save(*args, **kwargs)
-
-    @classmethod
-    def _hidden_clarification_asker_condition(cls) -> models.Q:
-        return models.Q(
-            clarification_round__clarification_askers=ClarificationAskers.HIDDEN,
-            clarification_by_manager=False,
-            clarification_asker_id__isnull=False,
-        )
-
-    @classmethod
-    def clarification_widen_blocker_expression(cls) -> Combinable:
-        """Compute the publication blocker; callers must authorize its disclosure.
-
-        Keep the hidden asker's identity inside the model-owned system query.
-        The caller projects only the blocker, never a gated column from its
-        actor-scoped outer row.
-        """
-        messages = cls.thread_messages_expression(models.OuterRef("pk")).filter(
-            created_by_id=models.OuterRef("clarification_asker_id"),
-        )
-        blocker = models.Case(
-            models.When(
-                cls._hidden_clarification_asker_condition() & models.Q(models.Exists(messages)),
-                then=models.Value("hidden_asker_message"),
-            ),
-            default=models.Value(None),
-            output_field=models.CharField(),
-        )
-        return models.Subquery(
-            cls.system_queryset().filter(pk=models.OuterRef("pk")).annotate(_blocker=blocker).values("_blocker"),
-        )
-
-    @classmethod
-    def visibility_blockers(cls, value: str) -> tuple[tuple[models.Q, Callable[[], ValidationError]], ...]:
-        """Keep question publication rules on the task verb's shared predicate seam."""
-        blockers = super().visibility_blockers(value)
-        if value == "restricted":
-            return (
-                *blockers,
-                (
-                    models.Q(
-                        clarification_round__isnull=False,
-                        visibility="inherited",
-                        clarification_passed_at__isnull=False,
-                    ),
-                    PublishedQuestion,
-                ),
-            )
-        if value == "inherited":
-            return (
-                *blockers,
-                (
-                    models.Q(
-                        Exact(
-                            cls.clarification_widen_blocker_expression(),
-                            models.Value("hidden_asker_message"),
-                        )
-                    ),
-                    ClarificationWidenBlocked,
-                ),
-            )
-        return blockers
-
-    def _message_post(self, body: str, **kwargs: Any) -> Message:
-        """Serialize user comments and notes with publication on the task row.
-
-        Automatic system logs use messaging's separate native write path. Keep
-        the original record's actor for both authorization and attribution.
-        """
-        if self.clarification_round_id is None:
-            return super()._message_post(body, **kwargs)
-        with transaction.atomic():
-            locked = (
-                type(self).system_queryset(lock=("self",))
-                .annotate(
-                    _hidden_asker=models.Case(
-                        models.When(self._hidden_clarification_asker_condition(), then="clarification_asker_id"),
-                        default=models.Value(None),
-                    ),
-                )
-                .get(pk=self.pk)
-            )
-            poster_id = actor_user_id(instance_actor(self))
-            if locked.visibility == "inherited" and poster_id is not None and poster_id == locked._hidden_asker:
-                raise ClarificationWidenBlocked()
-            return super()._message_post(body, **kwargs)
 
     def lock_for_record_access(self) -> Self:
         """Lock the current track's round before its task, refusing a concurrent reparent."""
@@ -2681,11 +2336,10 @@ class TaskProposalAccess(ImmutableFieldsMixin, Composable, extends="projects.Tas
         return locked
 
     def validate_record_access_subject(self, relation: str, subject: Any) -> None:
-        """Keep the requester's ceiling on track items; other tasks and questions stay native.
+        """Keep the requester's ceiling on track items; other tasks stay native.
 
-        Only a task on a responder's track asks the round. A question or any task
-        on the round's own target project never consults that project's holder
-        policy, which stays that project's business.
+        Only a task on a responder's track asks the round. A task on the round's
+        target project uses that project's own holder policy.
         """
         super().validate_record_access_subject(relation, subject)
         with system_context(reason="proposals.task.subject"):
@@ -2695,7 +2349,7 @@ class TaskProposalAccess(ImmutableFieldsMixin, Composable, extends="projects.Tas
 
     def set_responder_share(self, shared: bool, expected_revision: int | None = None) -> Any:
         """Share a track item with every current responder or clear that audience."""
-        if not self.has_access("widen" if shared else "narrow"):
+        if not self.has_access('manage' if shared else 'manage'):
             raise PermissionDenied("The task audience permission is required.")
         with transaction.atomic(), system_context(reason="proposals.task.responder_share"):
             locked = type(self).objects.lock_if_supported().get(pk=self.pk)
@@ -2710,118 +2364,6 @@ class TaskProposalAccess(ImmutableFieldsMixin, Composable, extends="projects.Tas
         _copy_persisted_state(self, locked, ("shared_with_responders", "updated_at", "updated_by"))
         return self
 
-    @classmethod
-    def clarification_waiting_users(cls, actor: Any) -> models.QuerySet:
-        """Own the unanswered-recipient predicate used by projections and counts."""
-        round_model = apps.get_model("proposals", "Round")
-        proposal_model = apps.get_model("proposals", "Proposal")
-        managed = round_model.objects.with_actor(actor).with_action("manage").scoped()
-        with system_context(reason="proposals.clarification.waiting"):
-            current = proposal_model._base_manager.filter(
-                round_id=models.OuterRef("_question_round"),
-                responder_id=models.OuterRef("pk"),
-                retired_at__isnull=True,
-            )
-            messages = cls.thread_messages_expression(models.OuterRef("_question_id")).filter(
-                created_by_id=models.OuterRef("pk"),
-            )
-            question_context = {}
-            for alias, name in (
-                ("_question_id", "pk"),
-                ("_question_round", "clarification_round"),
-                ("_question_assignee", "assignee"),
-                ("_manager_question", "clarification_by_manager"),
-                ("_passed", "clarification_passed_at"),
-            ):
-                field = cls._meta.pk if name == "pk" else cls._meta.get_field(name)
-                assert isinstance(field, models.Field)
-                question_context[alias] = models.ExpressionWrapper(models.OuterRef(name), output_field=field)
-            users = (
-                user_label_queryset()
-                .annotate(**question_context)
-                .filter(_question_round__isnull=False)
-                .filter(
-                    models.Q(pk=models.F("_question_assignee"))
-                    | (
-                        models.Q(_question_assignee__isnull=True, _manager_question=True, _passed__isnull=False)
-                        & models.Q(models.Exists(current))
-                    ),
-                )
-                .filter(
-                    models.Q(models.Exists(managed.filter(pk=models.OuterRef("_question_round"))))
-                    | models.Q(pk=actor_user_id(actor)),
-                )
-                .filter(~models.Exists(messages))
-                .order_by("pk")
-                .annotate(
-                    _recipient=JSONObject(
-                        id="pk",
-                        name=user_label_expression(),
-                    ),
-                )
-            )
-            return users if actor is not None else users.none()
-
-    @classmethod
-    def clarification_waiting_expression(cls, actor: Any) -> Combinable:
-        """Project the same unanswered recipients in the task's SQL query."""
-
-        if actor is None:
-            return models.Value([], output_field=models.JSONField())
-        return JSONArraySubquery(cls.clarification_waiting_users(actor).values(_item=models.F("_recipient")))
-
-    @classmethod
-    def question_count_expression(cls, actor: Any, *, scope: models.Q, passed_on: bool) -> Combinable:
-        """Count questions, not recipients, intersecting the native task read scope."""
-
-        if actor is None:
-            return models.Value(0)
-        waiting = cls.clarification_waiting_users(actor)
-        if not passed_on:
-            waiting = waiting.filter(pk=actor_user_id(actor))
-        questions = (
-            cls.objects.with_actor(actor)
-            .scoped()
-            .filter(
-                scope,
-                status="open",
-                clarification_round__isnull=False,
-            )
-            .filter(models.Exists(waiting))
-        )
-        if passed_on:
-            managed = apps.get_model("proposals", "Round").objects.with_actor(actor).with_action("manage").scoped()
-            questions = questions.filter(
-                models.Exists(managed.filter(pk=models.OuterRef("clarification_round_id"))),
-                clarification_passed_at__isnull=False,
-            )
-        return questions.readable_count_subquery(actor=actor)
-
-    @classmethod
-    def question_attention_expression(cls, actor: Any, *, passed_on: bool = False) -> Combinable:
-        """Include this question or the questions filed under this source task."""
-
-        return cls.question_count_expression(
-            actor,
-            scope=models.Q(parent_id=models.OuterRef("pk")) | models.Q(pk=models.OuterRef("pk")),
-            passed_on=passed_on,
-        )
-
-    def clarification_waiting(self) -> list[dict[str, Any]]:
-        """Read the optimized projection, with the same SQL for a standalone row."""
-        if "_clarification_waiting" in self.__dict__:
-            return self.__dict__["_clarification_waiting"]
-        expression = type(self).clarification_waiting_expression(instance_actor(self))
-        with system_context(reason="proposals.clarification.waiting.row"):
-            return (
-                type(self)
-                ._base_manager.filter(pk=self.pk)
-                .annotate(
-                    _clarification_waiting=expression,
-                )
-                .values_list("_clarification_waiting", flat=True)
-                .get()
-            )
 
 
 class DriveProposalAccess(Composable, extends="storage.Drive"):
@@ -2882,8 +2424,6 @@ class FileProposalAccess(Composable, extends="storage.File"):
             self.drive.validate_record_access_subject(relation, subject)
 
 
-ProposalsRole = role_anchor("proposals/role")
-"""Table-less REBAC anchor for global proposal-viewer membership."""
 
 
 class Answer(OptimisticLockMixin, ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True):
@@ -2891,7 +2431,7 @@ class Answer(OptimisticLockMixin, ImmutableFieldsMixin, AuditMixin, AngeeDataMod
 
     sqid_prefix = "ans_"
     immutable_fields = ("proposal_id", "topic_id", "visibility", "shared_with_responders")
-    rebac_grantable = {"reader": "manage"}
+    rebac_grantable = {}
 
     proposal = models.ForeignKey(
         "proposals.Proposal",
@@ -2946,7 +2486,7 @@ class Answer(OptimisticLockMixin, ImmutableFieldsMixin, AuditMixin, AngeeDataMod
 
     def allowed_visibility(self, *, narrow: bool | None = None, manage: bool | None = None) -> list[str]:
         """Use the verb's ordered audience contract for both choices and writes."""
-        narrow = self.has_access("narrow") if narrow is None else narrow
+        narrow = self.has_access('manage') if narrow is None else narrow
         manage = self.has_access("manage") if manage is None else manage
         if not narrow:
             return []
@@ -2963,7 +2503,7 @@ class Answer(OptimisticLockMixin, ImmutableFieldsMixin, AuditMixin, AngeeDataMod
             visibility = AnswerVisibility(value)
         except ValueError:
             raise ValidationError({"visibility": "Unknown answer audience."}) from None
-        if not self.has_access("narrow"):
+        if not self.has_access('manage'):
             raise PermissionDenied("Answer narrow access is required.")
         manager = self.has_access("manage")
         with transaction.atomic():
@@ -2984,7 +2524,7 @@ class Answer(OptimisticLockMixin, ImmutableFieldsMixin, AuditMixin, AngeeDataMod
 
     def set_responder_share(self, shared: bool, expected_revision: int | None = None) -> Self:
         """Set one live responder audience without per-person shares."""
-        if not self.has_access("manage" if shared else "narrow"):
+        if not self.has_access("manage" if shared else 'manage'):
             raise PermissionDenied("The answer audience permission is required.")
         with transaction.atomic():
             locked = (
@@ -3015,14 +2555,13 @@ class Answer(OptimisticLockMixin, ImmutableFieldsMixin, AuditMixin, AngeeDataMod
         indexes = (models.Index(fields=("topic", "proposal")),)
 
     def clean(self) -> None:
-        """Reject an Answer whose Proposal and Topic belong to different Rounds."""
+        """Reject an answer whose topic belongs to another solicitation call."""
 
         super().clean()
         if self.proposal_id is not None and self.topic_id is not None:
-            proposal_round_id = self.proposal.round_id
-            topic_round_id = self.topic.round_id
-            if proposal_round_id != topic_round_id:
-                raise ValidationError({"topic": "Answer topic must belong to the proposal's round."})
+            proposal_call_id = self.proposal.round.call_id
+            if proposal_call_id != self.topic.call_id:
+                raise ValidationError({"topic": "Answer topic must belong to the proposal round's call."})
 
     def __str__(self) -> str:
         """Return the topic-aligned response label."""

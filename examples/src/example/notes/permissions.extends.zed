@@ -1,40 +1,45 @@
-// Notes-owned record arms contributed to upstream edge definitions.
 // @rebac_package: notes
-// @rebac_schema_revision: 4
+// @rebac_schema_revision: 6
+use typechecking
 
-definition storage/file_attachment {
-    relation note: notes/note // rebac:field=target
+definition messaging/thread {
+    relation parent__notes_note: notes/note // rebac:field=parent
 
-    permission target_write = note->write
+    permission comment = parent__notes_note->comment
+    permission create = parent__notes_note->comment
+    permission manage = parent__notes_note->manage
+    permission read = parent__notes_note->read
+    permission write = parent__notes_note->write
 }
 
-// Record-scoped uploads follow the note; private and inherited files keep their
-// own access when attached.
-definition storage/file {
-    relation note_record: notes/note // rebac:field={"path":"attachments__note","filters":{"visibility":"record"}}
-
-    permission read_granted = note_record->read
-    permission write_granted = note_record->write
-}
-
-definition knowledge/record_binding {
-    relation note: notes/note // rebac:field=target
-
-    permission target_read = note->read
-    permission target_write = note->write
-}
-
-// A note carries source conversations under its writers, and record tasks under
-// its readers and writers: the thread attachment edge reaches the note through
-// its GenericForeignKey.
 definition messaging/thread_attachment {
-    relation note: notes/note // rebac:field=target
+    relation parent__notes_note: notes/note // rebac:field=parent
 
-    permission target_write = note->write
+    permission comment = parent__notes_note->comment
+    permission create = parent__notes_note->write
+    permission delete = parent__notes_note->write
+    permission manage = parent__notes_note->manage
+    permission read = parent__notes_note->read
+    permission write = parent__notes_note->write
 }
 
-definition projects/task {
-    relation subject_note: notes/note // rebac:field=subject
-    permission subject_read = subject_note->read
-    permission subject_write = subject_note->write
+definition projects/activity {
+    relation parent__notes_note: notes/note // rebac:field=parent
+
+    permission comment = parent__notes_note->comment
+    permission create = parent__notes_note->comment
+    permission delete = parent__notes_note->write
+    permission manage = parent__notes_note->manage
+    permission read = parent__notes_note->read
+    permission write = parent__notes_note->write + (assignee & parent__notes_note->read)
+}
+
+definition storage/file {
+    relation parent__notes_note: notes/note // rebac:field=parent
+
+    permission comment = parent__notes_note->comment
+    permission create = parent__notes_note->write
+    permission manage = parent__notes_note->manage
+    permission read = parent__notes_note->read
+    permission write = parent__notes_note->write
 }

@@ -88,7 +88,6 @@ describe("useStorageUpload", () => {
         drive: null,
         drive_slug: "",
         folder: null,
-        visibility: "INHERITED",
         record: null,
         content_hash: "2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824",
       },
@@ -108,7 +107,7 @@ describe("useStorageUpload", () => {
     expect(onUploaded).toHaveBeenCalledWith([
       { id: "fil_ready", filename: "note.txt" },
     ], undefined);
-    expect(uploadMocks.invalidate).toHaveBeenCalledWith(["storage.File", "storage.FileAttachment"]);
+    expect(uploadMocks.invalidate).toHaveBeenCalledWith(["storage.File"]);
   });
 
   test("passes explicit drive and folder targets through the begin request", async () => {
@@ -120,7 +119,7 @@ describe("useStorageUpload", () => {
       result.current.upload(
         [new File(["body"], "brief.txt", { type: "" })],
         {
-          driveId: "drv_assets", folderId: "fld_cases", visibility: "RECORD",
+          driveId: "drv_assets", folderId: "fld_cases",
           record: { model_label: "projects.Task", record_id: "task_7" },
         },
         completionContext,
@@ -135,8 +134,7 @@ describe("useStorageUpload", () => {
         drive: "drv_assets",
         drive_slug: "",
         folder: "fld_cases",
-        visibility: "RECORD",
-        record: { model_label: "projects.Task", record_id: "task_7" },
+          record: { model_label: "projects.Task", record_id: "task_7" },
       }),
     });
     expect(onUploaded).toHaveBeenCalledWith([

@@ -18,7 +18,7 @@ from rebac import (
 )
 from rebac.managers import RebacQuerySet
 from rebac.resources import model_resource_type
-from rebac.schema import AllowedSubject, FieldBinding, PermArrow, PermRef
+from rebac.schema import AllowedSubject, ConstBinding, FieldBinding, PermArrow, PermRef
 
 from angee.base.models.audit import AuditMixin, retained_set_null
 from angee.base.models.base import AngeeModel
@@ -71,7 +71,7 @@ class OwnerMixin(AuditMixin, PersistenceMixin):
     Direct saves and queryset updates require the same transfer permission.
     """
 
-    owner_transfer_permission: ClassVar[str] = "transfer"
+    owner_transfer_permission: ClassVar[str] = 'manage'
     owner_container: ClassVar[str | None] = None
     """Foreign key to an ItemOwnershipMixin container, when this root is also an item."""
     owner_id: Any
@@ -139,24 +139,45 @@ class OwnerMixin(AuditMixin, PersistenceMixin):
         expected_expression = transfer
         # A child that shares its owning parent's definition is gated by that definition's own transfer.
         if owner_model is not model and model_resource_type(model) != model_resource_type(owner_model):
-            parent_path = "__".join(path.join_field.name for path in model._meta.get_path_to_parent(owner_model))
             parent_type = model_resource_type(owner_model)
+            parent_relations = {
+                (
+                    "__".join(path.join_field.name for path in model._meta.get_path_to_parent(parent)),
+                    model_resource_type(parent),
+                )
+                for parent in model._meta.get_parent_list()
+                if issubclass(parent, OwnerMixin) and parent._meta.get_field("owner").model is owner_model
+            }
             parent_gates = (
                 tuple(
                     PermArrow(relation.name, transfer)
                     for relation in definition.relations
                     if (
-                        relation.backing == FieldBinding(path=parent_path)
-                        and relation.allowed_subjects == (AllowedSubject(type=parent_type or ""),)
+                        isinstance(relation.backing, FieldBinding)
+                        and not relation.backing.filters
+                        and len(relation.allowed_subjects) == 1
+                        and (relation.backing.path, relation.allowed_subjects[0].type) in parent_relations
                     )
                 )
                 if definition is not None
                 else ()
             )
             expected_gates = parent_gates
+            if definition is not None and any(
+                permission.name == transfer and permission.expression in parent_gates
+                for permission in definition.permissions
+            ):
+                expected_gates = (*expected_gates, PermRef(transfer))
             expected_expression = " or ".join(f"{gate.via}->{gate.target}" for gate in parent_gates) or (
-                f"<relation to {parent_type} backed by {parent_path}>->{transfer}"
+                f"<relation to an owning parent of {parent_type}>->{transfer}"
             )
+        if definition is not None and any(
+            relation.name == "admin"
+            and relation.backing == ConstBinding(target_id="admin")
+            and relation.allowed_subjects == (AllowedSubject(type="angee/role"),)
+            for relation in definition.relations
+        ):
+            expected_gates = (*expected_gates, PermArrow("admin", "member"))
         if definition is None or not any(
             permission.name == "write__owner" and permission.expression in expected_gates
             for permission in definition.permissions
@@ -295,6 +316,8 @@ class OwnerMixin(AuditMixin, PersistenceMixin):
             target.with_actor(actor)
             if not target.has_access(target.owner_transfer_permission):
                 raise PermissionDenied("You cannot transfer ownership of this row.")
+            if not target.has_access("write__owner"):
+                raise PermissionDenied("You cannot change this row's owner field.")
             if user is not None:
                 locked.validate_record_access_subject(relation="owner", subject=user)
                 assert isinstance(user, get_user_model())

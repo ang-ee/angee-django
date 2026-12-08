@@ -34,7 +34,7 @@ function panelRecord({ form, recordId }: RecordPanelContext): Row | null {
 }
 
 function canConnect(record: Row): boolean {
-  return holdsPermission(record, "connect");
+  return holdsPermission(record, "comment");
 }
 
 function defaultAgentRecordTab(record: Row): string | undefined {
@@ -42,7 +42,7 @@ function defaultAgentRecordTab(record: Row): string | undefined {
 }
 
 function toolFieldAccess(values: Row): { readOnly: boolean } {
-  return { readOnly: !holdsPermission(values, "configure_tools") };
+  return { readOnly: !holdsPermission(values, "manage") };
 }
 
 function showsAdditionalToolSettings(values: Row): boolean {

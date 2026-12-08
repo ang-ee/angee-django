@@ -28,8 +28,8 @@ from rebac import user_subject_type as _user_subject_type
 from rebac.backends import backend
 from rebac.managers import RebacQuerySet
 from rebac.relation_loading import relation_actor
-from rebac.resources import model_for_resource_type, model_resource_type
-from rebac.schema import Definition, PermArrow, PermBinOp, PermExpr, Schema, resolve_schema_path
+from rebac.resources import model_resource_type
+from rebac.schema import Definition, Schema, resolve_schema_path
 from rebac.schema.introspection import relation_dependencies
 from rebac.schema.parser import parse_zed
 
@@ -140,11 +140,17 @@ def reader_queryset(source: type[models.Model] | RebacQuerySet[Any], actor: Any)
     system work; without an ambient actor or system scope, reads fail closed.
     """
 
+    # Test plugins load these declarations before Django's model registry is ready.
+    from angee.base.models.parent_access import ParentAccessMixin
+
     rows = source if isinstance(source, RebacQuerySet) else require_rebac_queryset(source)
-    return (rows.with_actor(actor) if actor is not None else rows).with_action("read")
+    rows = (rows.with_actor(actor) if actor is not None else rows).with_action("read")
+    return rows.through_parent() if issubclass(rows.model, ParentAccessMixin) else rows
 
 
-def relation_read_queryset[M: models.Model](model: type[M], source: models.QuerySet[Any]) -> RebacQuerySet[M]:
+def relation_read_queryset[M: models.Model](
+    model: type[M] | RebacQuerySet[M], source: models.QuerySet[Any],
+) -> RebacQuerySet[M]:
     """``model``'s ``read`` queryset for the rows ``source`` relates to, read as ``source`` reads.
 
     This is the one rule for an actorless relation read. The reader is REBAC's
@@ -158,11 +164,15 @@ def relation_read_queryset[M: models.Model](model: type[M], source: models.Query
     """
 
     if isinstance(source, EmptyQuerySet):
-        return require_rebac_queryset(model, actor=None).with_action("read").none()
-    return reader_queryset(model, relation_actor(source))
+        rows = model if isinstance(model, RebacQuerySet) else require_rebac_queryset(model)
+        return rows.none()
+    reader = source.actor() if isinstance(source, RebacQuerySet) else None
+    return reader_queryset(model, reader or relation_actor(source))
 
 
-def scoped_relation_read[M: models.Model](model: type[M], source: models.QuerySet[Any]) -> RebacQuerySet[M]:
+def scoped_relation_read[M: models.Model](
+    model: type[M] | RebacQuerySet[M], source: models.QuerySet[Any],
+) -> RebacQuerySet[M]:
     """:func:`relation_read_queryset`, eagerly scoped for SQL subquery consumers.
 
     An emptied ``source`` stays an empty, unscoped queryset: there is no reader to
@@ -215,11 +225,17 @@ def merged_schema_relpath(package: str) -> Path:
     return Path('permissions') / f'{package}.zed'
 
 
-def effective_rebac_definition(model: type[models.Model]) -> Definition | None:
-    """Read request policy through the native synced, scope-pinned backend."""
+def effective_rebac_definition(model: type[models.Model], *, schema: Schema | None = None) -> Definition | None:
+    """Read effective policy from an explicit schema or the synced, scope-pinned backend.
+
+    Declaration checks supply the complete composed schema to avoid database
+    access before sync. Request callers omit it to include stored overrides.
+    """
 
     resource_type = model_resource_type(model)
-    return backend().schema().get_definition(resource_type) if resource_type else None
+    if resource_type is None:
+        return None
+    return (schema if schema is not None else backend().schema()).get_definition(resource_type)
 
 
 def declared_rebac_schema(app_config: AppConfig) -> Schema | None:
@@ -265,120 +281,6 @@ def declared_rebac_definition(model: type[models.Model]) -> Definition | None:
         return None
     schema = declared_rebac_schema(config)
     return schema.get_definition(resource_type) if schema is not None else None
-
-
-def contextual_action_holds(model: type[models.Model], action: str) -> bool:
-    """Whether a listing constrained to readable parents may scope ``model`` by ``action`` instead of ``read``.
-
-    The effective policy (the synced schema with its overrides) must state the
-    contextual child action as exactly one arrow, ``relation->parent_action``, while
-    ``read`` stays a union with an arrow arm through the same relation: the child's
-    own actor-scoped read checks its live parent, so the listing selects the parents
-    with joins instead of a second, separately scoped parent subquery. Any other arm
-    on the action (a direct grant beside the arrow) could admit a child of an
-    unreadable parent and leaves it unproved, as does an exclusion or intersection
-    over ``read`` (a tightening override); extending ``read`` does not. A
-    ``parent_action`` narrower than the parent's permission the arm names must hold
-    on the parent as a purpose read (:func:`purpose_read_holds`). Unproved, the
-    caller keeps ``read`` inside the scoped parent population. Field gates are
-    unaffected; they keep their own ``read__<field>`` checks under either action.
-    """
-
-    resource_type = model_resource_type(model)
-    return resource_type is not None and _contextual_holds(backend().schema(), resource_type, action)
-
-
-def purpose_read_holds(model: type[models.Model], action: str) -> bool:
-    """Whether a read of ``model``'s own population may check its purpose read ``action`` instead of ``read``.
-
-    A purpose read, such as ``messaging/thread#read_inbox``, holds while the
-    effective policy states it and ``read`` exactly as the model's composed
-    declaration does, whose owner proves the purpose read answers as ``read`` within
-    the population its read selects; an override on either, or a store not yet
-    synced to the declaration, leaves it unproved. An arrow to a parent's narrower
-    action, where ``read`` takes the parent's ``read``, holds only while that
-    parent's purpose read holds in turn. Unproved, the caller keeps ``read``.
-    """
-
-    resource_type = model_resource_type(model)
-    return resource_type is not None and _purpose_holds(backend().schema(), resource_type, action)
-
-
-def _narrow_and_read(schema: Schema, resource_type: str, action: str) -> tuple[Definition, PermExpr, PermExpr] | None:
-    """The effective definition with its ``action`` and ``read`` expressions, when it states both."""
-
-    definition = schema.get_definition(resource_type)
-    if definition is None:
-        return None
-    expressions = {permission.name: permission.expression for permission in definition.permissions}
-    narrow, read = expressions.get(action), expressions.get("read")
-    return (definition, narrow, read) if narrow is not None and read is not None else None
-
-
-def _contextual_holds(schema: Schema, resource_type: str, action: str) -> bool:
-    found = _narrow_and_read(schema, resource_type, action)
-    if found is None:
-        return False
-    definition, narrow, read = found
-    if not isinstance(narrow, PermArrow):
-        return False
-    arms = {arm.via: arm.target for arm in _union_arms(read) if isinstance(arm, PermArrow)}
-    return _parent_holds(schema, definition, narrow, arms.get(narrow.via))
-
-
-def _purpose_holds(schema: Schema, resource_type: str, action: str) -> bool:
-    found = _narrow_and_read(schema, resource_type, action)
-    if found is None:
-        return False
-    definition, narrow, read = found
-    model = model_for_resource_type(resource_type)
-    declared = declared_rebac_definition(model) if model is not None else None
-    stated = {permission.name: permission.expression for permission in declared.permissions} if declared else {}
-    if stated.get(action) != narrow or stated.get("read") != read:
-        return False
-    reads = {(arrow.via, arrow.target) for arrow in _arrows(read)}
-    return all(
-        _parent_holds(schema, definition, arrow, "read" if (arrow.via, "read") in reads else None)
-        for arrow in _arrows(narrow)
-        if (arrow.via, arrow.target) not in reads
-    )
-
-
-def _parent_holds(schema: Schema, definition: Definition, arrow: PermArrow, target: str | None) -> bool:
-    """Whether ``arrow``'s parent action stands in for ``target``, the parent permission ``read`` takes."""
-
-    return target is not None and (
-        arrow.target == target
-        or target == "read" and _purpose_holds(schema, _parent_type(definition, arrow.via), arrow.target)
-    )
-
-
-def _parent_type(definition: Definition, via: str) -> str:
-    """The one resource type the relation ``via`` stores, else an empty name that no definition has."""
-
-    relation = next((relation for relation in definition.relations if relation.name == via), None)
-    types = {subject.type for subject in relation.allowed_subjects} if relation is not None else set()
-    return types.pop() if len(types) == 1 else ""
-
-
-def _arrows(expression: PermExpr) -> Iterator[PermArrow]:
-    """Yield the arrows anywhere in ``expression``, without following sub-permissions."""
-
-    if isinstance(expression, PermArrow):
-        yield expression
-    elif isinstance(expression, PermBinOp):
-        yield from _arrows(expression.left)
-        yield from _arrows(expression.right)
-
-
-def _union_arms(expression: PermExpr) -> Iterator[PermExpr]:
-    """Yield the operands of a top-level union; any other expression is one arm."""
-
-    if isinstance(expression, PermBinOp) and expression.op == "+":
-        yield from _union_arms(expression.left)
-        yield from _union_arms(expression.right)
-    else:
-        yield expression
 
 
 def instance_actor(instance: models.Model) -> SubjectRef | None:
@@ -478,11 +380,12 @@ class CandidateRelationships:
     definition: Definition
     required: frozenset[str]
     relationships: dict[str, tuple[SubjectRef, ...] | None]
+    parents: tuple[CandidateRelationships, ...] = ()
 
     def allows(self, subject: Any, action: str) -> bool:
         """Whether ``subject`` may perform ``action`` on the candidate these relations describe."""
 
-        return check_new(
+        return all(parent.allows(subject, action) for parent in self.parents) and check_new(
             subject=to_subject_ref(subject), action=action, resource_type=self.resource_type,
             relationships=self.relationships,
         ).allowed
@@ -501,7 +404,19 @@ def candidate_relationships(instance: models.Model, action: str) -> CandidateRel
         return None
     required = frozenset(relation_dependencies(schema, resource_type, action))
     relationships = proposed_forward_relationships(instance, definition, required_relations=required)
-    return CandidateRelationships(resource_type, definition, required, relationships)
+    parents = []
+    if action == "write":
+        # A Django MTI save writes inherited columns on their owning tables too.
+        # A child's root arrow otherwise reads the old persisted parent. Check
+        # the proposed parent values as well, retaining the child's own gates.
+        for parent in instance._meta.parents:
+            proposed = parent(**{
+                field.attname: getattr(instance, field.attname) for field in parent._meta.concrete_fields
+            })
+            proposed._state.db = instance._state.db
+            if candidate := candidate_relationships(proposed, action):
+                parents.append(candidate)
+    return CandidateRelationships(resource_type, definition, required, relationships, tuple(parents))
 
 
 def require_save_allowed(instance: models.Model, *, update_fields: Iterable[str] | None = None) -> None:

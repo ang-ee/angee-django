@@ -17,7 +17,14 @@ from angee.knowledge.testing import vault_for
 from angee.workflows.decision_steps import AskDecision, DecisionStep
 from angee.workflows.runner import runner
 from angee.workflows.steps import Step
-from angee.workflows.testing.drivers import decide, deliver_decision_wakes, load_workflow, run_until, start_run
+from angee.workflows.testing.drivers import (
+    decide,
+    load_workflow,
+    replay_cancel,
+    replay_decision_wakes,
+    run_until,
+    start_run,
+)
 from angee.workflows.testing.review import questions, start_review
 from angee.workflows.testing.review import review as review
 from angee.workflows.testing.review import review_schema as review_schema
@@ -129,7 +136,10 @@ def test_record_timeline_reads_its_runs_once_for_one_or_five_records(schema, rev
 
 def test_record_timeline_reads_its_questions_contexts_and_labels_in_one_batch(schema):
     """Selecting each listed question's ``context`` and ``concerns_label`` costs the same for one question or three."""
-    issuer, reviewer = create_user("timeline-context-issuer"), create_user("timeline-context-reviewer")
+    issuer, reviewer = (
+        create_user("timeline-context-issuer", audience="member"),
+        create_user("timeline-context-reviewer", audience="member"),
+    )
     record = vault_for(issuer, name="Timeline context")
     write_relationships([RelationshipTuple(to_object_ref(record), "viewer", to_subject_ref(reviewer))])
     document = """query($records:[TimelineRecordInput!]!) {
@@ -173,8 +183,14 @@ def test_deletion_only_enqueues_active_runs_that_modify_the_record(review, regis
     assert run.status == "waiting", [(s.status, s.output) for s in StepRun.system_queryset().filter(run=run)]
     sent.clear()
     type(target).system_queryset().filter(pk=target.pk).delete()
-    cancellations = [payload["kwargs"]["run_id"] for name, payload in sent if name == "workflows.cancel"]
-    assert cancellations == ([run.pk] if canceled else [])
+    cancellations = [payload for name, payload in sent if name == "cancel"]
+    assert cancellations == ([(run.pk, None)] if canceled else [])
+    run.refresh_from_db()
+    assert run.status == "waiting"
+    for payload in cancellations:
+        replay_cancel(*payload)
+    run.refresh_from_db()
+    assert (run.status == "canceled") is canceled
 
 
 def test_timeline_bounds_inputs_and_calls_the_set_owner_once(schema, review, monkeypatch):
@@ -343,7 +359,7 @@ def test_timeline_projects_run_subject_trigger_records_and_decision(schema, trig
         assert concern in concerns(stored)
         assert concern in concerns(stored.step_runs.get(node_key="entry"))
         assert concern in concerns(stored.step_runs.get(node_key="entry").decision)
-    outsider = create_user("timeline-concern-outsider")
+    outsider = create_user("timeline-concern-outsider", audience="member")
     assert concern in concerns(WorkflowRun.system_queryset().get(pk=run.pk).with_actor(outsider))
 
 
@@ -364,7 +380,7 @@ def test_symbolic_subject_actions_ask_hold_apply_and_record_both_directions(revi
     decision = step.decision
     assert target.sqid in decision.proposal["alternatives"][0]["actions"]
     decision.decide(actor=people[0], chosen=["rename"])
-    assert deliver_decision_wakes(sent, decision.pk) == [1]
+    assert replay_decision_wakes(sent, decision.pk) == [1]
     run_until(run)
     target.refresh_from_db()
     assert target.name == "Chosen" and run.status == "succeeded" and run.outcome == "renamed"
@@ -501,10 +517,9 @@ def test_open_question_and_attempts_survive_retention_then_record_deletion_withd
         type(actor).system_queryset().filter(pk=actor.pk).update(is_active=False)
     with system_context(reason="test delete reviewed record"):
         question.review_subject.delete()
-    from angee.workflows.tasks import cancel
     for name, payload in sent:
-        if name == "workflows.cancel":
-            cancel(**payload["kwargs"])
+        if name == "cancel":
+            replay_cancel(*payload)
     run.refresh_from_db()
     assert run.status == "canceled"
     decision = questions(step)[0]

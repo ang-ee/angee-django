@@ -1,61 +1,52 @@
-// Authorization schema for the posts addon.
 // @rebac_package: posts
 // @rebac_package_version: 0.1.0
-// @rebac_schema_revision: 6
-
-// Feed access, including operator-edited reply holds, derives from its channel,
-// and quota access from its integration FK, so system-created quota rows need no
-// creator. Follows and metrics are not transferable grant roots: their `creator`
-// relation reads the created_by attribution. Platform admins reach every row
-// through const-backed angee/role:admin membership.
+// @rebac_schema_revision: 8
+use typechecking
 
 definition posts/feed {
-    relation channel: messaging/channel // rebac:field=channel_ptr
-    // The integration grandparent owns the feed's transferable ownership.
-    relation integration: integrate/integration // rebac:field=channel_ptr__integration_ptr
     relation admin: angee/role // rebac:const=admin
+    relation parent: messaging/channel // rebac:field=channel_ptr
 
+    permission comment = parent->comment
     permission create = admin->member
-    permission read   = channel->read + admin->member
-    permission write  = channel->write + admin->member
-    permission delete = channel->write + admin->member
-    permission write__owner = integration->transfer
+    permission delete = parent->delete
+    permission manage = parent->manage
+    permission read = parent->read
+    permission write = parent->write
+    permission write__owner = manage
+    permission write__team = manage
 }
 
 definition posts/feed_follow {
-    relation creator: auth/user // rebac:field=created_by
-    relation editor: auth/user | auth/group#member
-    relation reader: auth/user | auth/group#member
     relation admin: angee/role // rebac:const=admin
+    relation owner: auth/user // rebac:field=user
 
-    permission create = authenticated
-    permission read   = creator + editor + reader + admin->member
-    permission write  = creator + editor + admin->member
-    permission delete = creator + admin->member
+    permission comment = manage
+    permission create = manage
+    permission delete = manage
+    permission manage = (owner + admin->member)
+    permission read = manage
+    permission write = manage
 }
 
-// PostMetrics is a one-to-one projection off a messaging/message (the rolled-up
-// public engagement counts). Read derives from the message the way the sibling
-// projections messaging/message_star and messaging/tracking_value do, so the counts
-// are exactly as visible as the post itself — a message reader is not denied its
-// engagement just because it did not own the feed sync that wrote the row.
 definition posts/post_metrics {
-    relation message: messaging/message // rebac:field=message
-    relation creator: auth/user // rebac:field=created_by
-    relation admin: angee/role // rebac:const=admin
+    relation parent__messaging_thread: messaging/thread // rebac:field=parent
 
-    permission create = authenticated
-    permission read   = message->read + creator + admin->member
-    permission write  = creator + admin->member
-    permission delete = creator + admin->member
+    permission comment = parent__messaging_thread->comment
+    permission create = parent__messaging_thread->manage
+    permission delete = parent__messaging_thread->manage
+    permission manage = parent__messaging_thread->manage
+    permission read = parent__messaging_thread->read
+    permission write = parent__messaging_thread->write
 }
 
 definition posts/quota {
-    relation integration: integrate/integration // rebac:field=integration
-    relation admin: angee/role // rebac:const=admin
+    relation parent: integrate/integration // rebac:field=integration
 
-    permission create = admin->member
-    permission read   = integration->read + admin->member
-    permission write  = integration->write + admin->member
-    permission delete = integration->write + admin->member
+    permission comment = parent->comment
+    permission create = parent->manage
+    permission delete = parent->manage
+    permission manage = parent->manage
+    permission read = parent->read
+    permission write = parent->write
 }

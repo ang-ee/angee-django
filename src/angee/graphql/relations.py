@@ -21,7 +21,7 @@ from django.core.exceptions import ImproperlyConfigured
 from django.db import models
 from django.db.models.expressions import Combinable
 from django.db.models.fields.reverse_related import ForeignObjectRel
-from django.db.models.functions import Cast
+from django.db.models.functions import Cast, JSONObject
 from django.db.models.lookups import Exact, In
 from rebac import current_actor
 from rebac.graphql.strawberry_django import optimize
@@ -36,7 +36,8 @@ from angee.base.models.base import record_display_label
 from angee.base.models.refs import RecordRefMixin
 from angee.base.permissions import relation_read_queryset
 from angee.base.prefetch import prefetched, prefetched_objects
-from angee.base.refs import RecordRef
+from angee.base.refs import RecordRef, redacted_reference, render_reference
+from angee.graphql.field_types import ReferenceDisplayRead
 from angee.graphql.ids import PublicID, optional_public_id, require_public_id, to_public_id
 from angee.graphql.introspection import FieldPathError, fields_for_path, is_to_one_relation
 from angee.graphql.node import AngeeNode
@@ -55,13 +56,32 @@ class RecordPointerType:
         """Project identity without loading the target; navigation rechecks access."""
 
         return cls(
-            label=label or reference.public_id,
+            label=render_reference(reference.model_label, reference.public_id, readable_label=label or None),
             model_label=reference.model_label,
             record_id=strawberry.ID(reference.public_id),
         )
 
 _UNCACHED = object()
 _REFERENCE_TARGET = "_angee_reference_target"
+
+
+class _ReferenceLabelField(models.JSONField):
+    """Decode a guarded SQL label or identity through the shared public renderer."""
+
+    def __init__(self, reference_model: type[models.Model]) -> None:
+        super().__init__()
+        self.reference_model = reference_model
+
+    def from_db_value(self, value: Any, expression: Any, connection: Any) -> str | None:
+        payload = super().from_db_value(value, expression, connection)
+        if payload is None:
+            return None
+        if "label" in payload:
+            return payload["label"]
+        if payload["id"] is None:
+            return None
+        reference = RecordRef.from_model(self.reference_model, payload["id"])
+        return render_reference(reference.model_label, reference.public_id)
 
 
 class _ActorScopedSubquery(models.Expression):
@@ -214,15 +234,19 @@ def actor_scoped_relation_expression(
     field_path: str,
     *,
     value: Combinable | None = None,
+    render: bool = True,
 ) -> Combinable | None:
     """Return a read-safe scalar expression for grouping, filtering and ordering.
 
     Every protected target crossed by the selected to-one path contributes an
     uncorrelated membership guard. The related scalar is projected only when
-    all guarded rows are readable by the source queryset's actor; otherwise it
-    becomes SQL ``NULL``. Direct relation keys use the same guard, merging every
-    unreadable target into one null bucket without losing source rows. Paths
-    with no protected target need no override and return ``None``.
+    all guarded rows are readable by the source queryset's actor. Rendering
+    reads a direct forward identity from the source's stored key without a target
+    guard, and retains a type/id text label; other hidden scalars become SQL
+    ``NULL``. Predicates and ordering use ``render=False``
+    to preserve their existing NULL semantics and permission decisions. Unprotected
+    single-FK rendering axes return a column override selecting the same stored
+    column as before; other paths with no protected target return ``None``.
     Relation guards use REBAC's projection scope: a bound actor (pinned or
     ambient) scopes the related read, ambient system scope bypasses when no
     actor is bound, and a missing actor fails closed.
@@ -246,6 +270,8 @@ def actor_scoped_relation_expression(
         raise ImproperlyConfigured(
             f"{queryset.model._meta.label}.{field_path} must traverse to-one relations to a scalar field"
         )
+    if render and value is None and len(fields) == 1 and isinstance(terminal, models.ForeignKey):
+        return models.F(terminal.attname)
 
     guards: list[models.Q] = []
     traversed: list[str] = []
@@ -275,9 +301,25 @@ def actor_scoped_relation_expression(
     output_field = (
         terminal.target_field if isinstance(terminal, (models.ForeignObject, ForeignObjectRel)) else terminal
     )
+    fallback = models.Value(None)
+    selected = models.F(field_path) if value is None else value
+    # Carry the guarded value through Django's native expression conversion:
+    # SQL never implements the public-id codec or conflates an id with a label.
+    if (
+        render
+        and value is None
+        and len(relations) == 1
+        and isinstance(relations[0], models.ForeignKey)
+        and isinstance(terminal, (models.CharField, models.TextField))
+    ):
+        relation = relations[0]
+        identity = models.F(relation.attname if relation.target_field.primary_key else f"{parts[0]}__pk")
+        selected = JSONObject(label=selected)
+        fallback = JSONObject(id=identity)
+        output_field = _ReferenceLabelField(relation.related_model)
     return models.Case(
-        models.When(guard, then=models.F(field_path) if value is None else value),
-        default=models.Value(None),
+        models.When(guard, then=selected),
+        default=fallback,
         output_field=output_field if value is None else None,
     )
 
@@ -287,7 +329,7 @@ def actor_scoped_to_one(field_name: str) -> Any:
 
     The native prefetch carries the selected target's optimized queryset;
     REBAC scopes and actor-stamps it. Readable parents hit the cache;
-    unreadable parents cache as ``None``.
+    unreadable parents become identity-only display rows.
     Unprefetched roots fall back to one actor-scoped lookup per row. The parent
     may be actor-scoped or sudo-loaded; cached targets are reused only for the
     current actor, and ``only`` keeps the parent projection to the FK id. The
@@ -298,12 +340,11 @@ def actor_scoped_to_one(field_name: str) -> Any:
 
 
 def actor_scoped_public_id(field_name: str) -> Any:
-    """Return a related public id, or ``None`` when its target is unreadable.
+    """Return a related public id, including an unreadable target's identity.
 
     Uses the native prefetch hint scoped and stamped by the REBAC optimizer,
-    sharing :func:`actor_scoped_to_one`'s readable-parent cache, unreadable-parent
-    ``None``, and per-row scoped fallback for unprefetched roots. Only the
-    readable target's public id is projected.
+    sharing :func:`actor_scoped_to_one`'s readable-parent cache and identity-only
+    fallback for unprefetched or unreadable targets.
     """
 
     resolve = _actor_scoped_to_one_resolver(field_name)
@@ -332,16 +373,26 @@ def _actor_scoped_to_one_resolver(field_name: str) -> Callable[[models.Model], A
             return None
 
         actor = current_actor()
+        related_model = field.related_model
         if actor is not None:
             cached = root._state.fields_cache.get(field.name, _UNCACHED)
-            if cached is None:
-                return None
-            if cached is not _UNCACHED and cached.actor() == actor:
+            if cached is not _UNCACHED and cached is not None and cached.actor() == actor:
                 return cached
+            if cached is None:
+                if isinstance(field, models.ForeignKey) and field.target_field.primary_key:
+                    return redacted_reference(related_model, fk_id, actor=actor, using=root._state.db)
+                return None
 
-        related_model = field.related_model
         queryset = relation_read_queryset(related_model, related_model._default_manager.all())
-        return queryset.filter(**{lookup: fk_id}).first()
+        related = queryset.filter(**{lookup: fk_id}).first()
+        if related is not None or isinstance(field, models.OneToOneRel):
+            return related
+        # The source already disclosed its forward key. Resolve only identity
+        # when that FK uses a non-PK target; no target label is read.
+        pk = fk_id if field.target_field.primary_key else related_model._base_manager.filter(
+            **{lookup: fk_id},
+        ).values_list("pk", flat=True).first()
+        return redacted_reference(related_model, pk, actor=actor, using=root._state.db) if pk is not None else None
 
     return resolve
 
@@ -351,6 +402,7 @@ def _guarded_to_one_field(field_name: str, resolver: Callable[[models.Model], An
 
     return strawberry_django.field(
         resolver=resolver,
+        metadata={ReferenceDisplayRead: True},
         field_name=field_name,
         only=[field_name],
         prefetch_related=[_guarded_relation_prefetch(field_name)],

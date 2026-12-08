@@ -10,12 +10,11 @@ from pydantic import BaseModel
 from rebac import system_context
 
 from angee.iam.testing import create_user
-from angee.jobs.testing import capture_task_sends
 from angee.workflows.managers import WorkflowRunQuerySet
 from angee.workflows.runner import runner
 from angee.workflows.states import RunOrigin
 from angee.workflows.steps import Step, StepMode
-from angee.workflows.testing.drivers import load_workflow, observe, run_until
+from angee.workflows.testing.drivers import load_workflow, run_until
 from angee.workflows.testing.steps import Value, document
 
 StepAttempt = apps.get_model("workflows", "StepAttempt")
@@ -36,8 +35,8 @@ def test_await_run_wakes_once_and_forwards_the_child_output(child_graph):
     assert child.origin == RunOrigin.WORKFLOW and child.parent_step.run_id == parent.pk
     sent.clear()
     run_until(child)
-    assert [(name, payload["kwargs"]) for name, payload in sent if name == "workflows.wake_run"] == [
-        ("workflows.wake_run", {"run_id": child.pk}),
+    assert [(name, ids) for name, ids in sent if name == "wake_run"] == [
+        ("wake_run", (child.pk,)),
     ]
     assert runner.wake_runs(child.pk) == 1
     assert runner.wake_runs(child.pk) == 0
@@ -133,7 +132,7 @@ def test_child_cleanup_failure_cannot_roll_back_parent_terminal_state(child_grap
 @pytest.mark.parametrize("missing", ["start", "subject_read"])
 def test_child_admission_enforces_start_and_subject_read(child_graph, missing):
     _, _, admitted, build = child_graph
-    starter = create_user(f"child-{missing}")
+    starter = create_user(f"child-{missing}", audience="member")
     # A workflow identity is a neutral, access-controlled subject record.
     subject = load_workflow(document("subject"), key="private-subject", actor=child_graph[0])
     parent, _ = build(
@@ -144,7 +143,7 @@ def test_child_admission_enforces_start_and_subject_read(child_graph, missing):
     assert parent.status == "failed" and not admitted
     attempt = StepAttempt.system_queryset().get(step_run__run=parent)
     assert attempt.result == "failed"
-    assert ("referenced record" if missing == "subject_read" else "'start'") in attempt.error
+    assert ("referenced record" if missing == "subject_read" else "'comment'") in attempt.error
     assert not WorkflowRun.system_queryset().filter(parent_step__run=parent).exists()
 
 
@@ -182,7 +181,10 @@ def test_expired_io_attempt_cannot_admit_a_child_before_reaping(execution, regis
         mode = StepMode.IO
 
         def run(self, ctx):
-            StepRun.system_queryset().filter(pk=ctx.step_run.pk).update(deadline_at=Now() - timedelta(seconds=1))
+            with system_context(reason="fixtures.load"):
+                StepRun.objects.system_context(reason="fixtures.load").filter(pk=ctx.step_run.pk).update(
+                    deadline_at=Now() - timedelta(seconds=1)
+                )
             ctx.start_run(child_workflow)
             return ctx.done({})
 
@@ -221,33 +223,12 @@ def test_observing_an_already_failed_child_keeps_its_open_siblings(child_graph):
     assert [run.can_cancel(actor) for run in seeded] == [run.can_cancel(actor) for run in fresh]
     assert seeded[0].can_cancel(actor)
     # A seed serves only the reader it was read for; another actor asks the run's policy.
-    assert not seeded[0].can_cancel(create_user("cancel-seed-outsider"))
+    assert not seeded[0].can_cancel(create_user("cancel-seed-outsider", audience="member"))
     result = WorkflowRun.objects.cancel(parent, actor=actor)
     pending.refresh_from_db()
     child.refresh_from_db()
     assert not result.canceled and result.steps == 1 and pending.status == "canceled"
     assert child.status == "failed" and result.children == 0
-
-
-@pytest.mark.django_db(transaction=True)
-def test_child_delivery_failures_cannot_suppress_parent_publication(child_graph, caplog):
-    """Nested dispatch and terminal wake failures leave all committed changes observable."""
-    _, _, admitted, build = child_graph
-    parent, _ = build()
-    with observe(WorkflowRun) as published, capture_task_sends(
-        error=RuntimeError("Broker unavailable during child delivery."),
-    ):
-        run_until(parent)
-        assert sum(payload.id == str(parent.sqid) for payload in published) == 2
-        assert any(payload.id == str(admitted[0].sqid) for payload in published)
-        published.clear()
-        run_until(admitted[0])
-        assert [payload.id for payload in published] == [str(admitted[0].sqid)]
-        assert runner.wake_runs(admitted[0].pk) == 1
-        run_until(parent)
-        assert parent.status == "succeeded"
-        assert sum(payload.id == str(parent.sqid) for payload in published) == 3
-    assert "Broker unavailable during child delivery" in caplog.text
 
 
 @pytest.mark.parametrize("relation", ["owned", "continuation"])

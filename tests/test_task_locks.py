@@ -6,6 +6,7 @@ import multiprocessing
 import threading
 import time
 import uuid
+from unittest.mock import MagicMock
 
 import psycopg
 import pytest
@@ -52,6 +53,30 @@ def test_local_lock_backend_excludes_same_key() -> None:
     assert second is None
     first.release()
     assert backend.try_acquire(key) is not None
+
+
+def test_bulk_lock_snapshot_matches_individual_probes() -> None:
+    backend = LocalLockBackend()
+    keys = [record_lock_key("messaging.Channel", index, "sync") for index in range(12)]
+    handles = [backend.try_acquire(key) for key in keys[::2]]
+    assert backend.held(keys) == {key for key in keys if backend.is_held(key)} == set(keys[::2])
+    for handle in handles:
+        handle.release()
+    assert backend.held(keys) == set()
+
+
+def test_postgres_bulk_lock_probe_uses_one_catalogue_snapshot(monkeypatch) -> None:
+    """Verify SQL binding and result mapping without starting a database server."""
+    keys = [record_lock_key("messaging.Channel", index, "sync") for index in range(12)]
+    database = MagicMock(vendor="postgresql")
+    cursor = database.cursor.return_value.__enter__.return_value
+    cursor.fetchall.return_value = [_advisory_pair(key.name) for key in keys[::2]]
+    monkeypatch.setattr(locks, "connection", database)
+    assert locks.PostgresAdvisoryLockBackend().held(keys) == set(keys[::2])
+    cursor.execute.assert_called_once()
+    sql, params = cursor.execute.call_args.args
+    assert "objsubid = 2" in sql and "current_database()" in sql and "AND granted" in sql
+    assert params == (*[part for key in keys for part in _advisory_pair(key.name)], False)
 
 
 def test_local_blocking_acquire_waits_for_another_threads_release() -> None:

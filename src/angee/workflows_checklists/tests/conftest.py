@@ -13,6 +13,7 @@ from angee.workflows_checklists.testing.models import Permit, Survey
 pytest_plugins = [
     "angee.provenance.testing.fixtures",
     "angee.workflows.testing.fixtures",
+    "angee.workflows_celery.testing.fixtures",
 ]
 
 DEFINITION = {
@@ -46,7 +47,7 @@ class World:
         """Create a survey its check workflow's principal can read and write."""
         with system_context(reason="tests.workflows_checklists.survey"):
             survey = Survey.objects.create(**{"title": "Harbour survey", **fields})
-        write_relationships([RelationshipTuple(to_object_ref(survey), "checker", to_subject_ref(self.workflow))])
+        write_relationships([RelationshipTuple(to_object_ref(survey), "checker", to_subject_ref(self.workflow.user))])
         return survey
 
     def permit(self, **fields: Any) -> Any:
@@ -54,11 +55,11 @@ class World:
         with system_context(reason="tests.workflows_checklists.permit"):
             permit = Permit.objects.create(**{"reference": "Quay 4", **fields})
         write_relationships([
-            RelationshipTuple(to_object_ref(permit.filing_ptr), "checker", to_subject_ref(self.permit_workflow)),
+            RelationshipTuple(to_object_ref(permit.filing_ptr), "checker", to_subject_ref(self.permit_workflow.user)),
         ])
         return permit
 
 
 @pytest.fixture
-def world(execution: tuple[Any, list[Any]], django_capture_on_commit_callbacks: Any) -> World:
-    return World(*execution, django_capture_on_commit_callbacks)
+def world(celery_execution: tuple[Any, list[Any]], django_capture_on_commit_callbacks: Any) -> World:
+    return World(*celery_execution, django_capture_on_commit_callbacks)

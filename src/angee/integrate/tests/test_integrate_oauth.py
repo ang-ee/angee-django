@@ -49,7 +49,7 @@ def test_query_parameters_replace_existing_keys_and_preserve_unrelated_values():
 def test_addon_refines_grant_through_authlib_before_identity_or_persistence(refused):
     with override_settings(ANGEE_OAUTH_PROVIDER_TYPE_CLASSES={
         "generic_oauth2": "angee.integrate.testing.oauth.RefiningProvider",
-    }), system_context(reason="test addon grant refinement"):
+    }), system_context(reason="fixtures.load"):
         user = create_user("grant-user")
         client = OAuthClient.objects.create(
             slug="extension", provider_type="generic_oauth2", display_name="Extension", client_id="application",
@@ -92,7 +92,7 @@ def test_addon_refines_grant_through_authlib_before_identity_or_persistence(refu
 
 @pytest.mark.django_db
 def test_registration_snapshot_uses_readiness_and_environment_priority_without_secret_columns():
-    with system_context(reason="test registration readiness"):
+    with system_context(reason="fixtures.load"):
         OAuthClient.objects.create(slug="preferred", environment="dev", display_name="Development", client_id="dev")
         production = OAuthClient.objects.create(
             slug="preferred", display_name="Production", client_id="prod", is_enabled=False,
@@ -110,7 +110,7 @@ def test_registration_snapshot_uses_readiness_and_environment_priority_without_s
     reads = [query["sql"] for query in queries if statement_startswith(query["sql"], "SELECT")]
     assert len(reads) == 1, reads
     assert "client_secret" not in reads[0]
-    with system_context(reason="test configure registration"):
+    with system_context(reason="fixtures.load"):
         production.is_enabled = True
         production.save(update_fields=["is_enabled"])
         assert list(OAuthClient.objects.connectable()) == [production]
@@ -132,7 +132,7 @@ def test_non_admin_connection_projection_batches_health_and_restricts_credential
             return Feed.objects.with_actor(info.context.request.user)
 
     schema = strawberry.Schema(query=Query, extensions=[RebacDjangoOptimizerExtension, OAuthRegistrationExtension])
-    with system_context(reason="test projection permissions"):
+    with system_context(reason="fixtures.load"):
         owner, reader = create_user("projection-owner"), create_user("projection-reader")
         for index in range(4):
             feed = make_integration(
@@ -142,7 +142,7 @@ def test_non_admin_connection_projection_batches_health_and_restricts_credential
             client.authorize_endpoint = "https://provider.example/auth"
             client.token_endpoint = "https://provider.example/token"
             client.save(update_fields=["authorize_endpoint", "token_endpoint"])
-            apps.get_model("messaging", "Channel").objects.get(pk=feed.pk).grant_record_access("reader", reader)
+            apps.get_model("integrate", "Integration").objects.get(pk=feed.pk).grant_record_access("viewer", reader)
         assert Feed.capability_impl_field().name == "feed_backend_class"
     actor = owner if actor_kind == "owner" else reader
     context = SimpleNamespace(request=SimpleNamespace(user=actor))
@@ -174,7 +174,7 @@ def test_non_admin_connection_projection_batches_health_and_restricts_credential
 @pytest.mark.parametrize("rows", [1, 6])
 @pytest.mark.parametrize("expired_row", [False, True])
 def test_connection_health_listing_decrypts_only_the_expired_row(monkeypatch, rows, expired_row):
-    with system_context(reason="test lazy health listing"):
+    with system_context(reason="fixtures.load"):
         for index in range(rows):
             integration = make_integration(
                 f"lazy-health-{index}", kind="oauth", material={"access_token": "fake", "refresh_token": "fake"},
@@ -217,7 +217,7 @@ def test_credential_health_derives_refreshability_from_owning_facts(status, fail
 
 @pytest.mark.django_db
 def test_expired_refreshable_grant_is_reused_but_failed_refresh_requires_consent():
-    with system_context(reason="test consent predicate"):
+    with system_context(reason="fixtures.load"):
         integration = make_integration(
             "refreshable-grant", kind="oauth", material={"access_token": "fake", "refresh_token": "fake-refresh"},
         )
@@ -236,7 +236,7 @@ def test_expired_refreshable_grant_is_reused_but_failed_refresh_requires_consent
 
 @pytest.mark.django_db
 def test_material_and_client_changes_immediately_change_refreshability():
-    with system_context(reason="test derived refreshability"):
+    with system_context(reason="fixtures.load"):
         integration = make_integration("material-refreshability", kind="oauth", material={"access_token": "fake"})
         credential = integration.credential
         credential.expires_at = timezone.now() - timedelta(minutes=1)
@@ -262,7 +262,7 @@ def test_material_and_client_changes_immediately_change_refreshability():
 @pytest.mark.parametrize("forced", [False, True])
 @pytest.mark.parametrize("not_sent", [False, True])
 def test_transport_failure_during_refresh_preserves_consent_health(forced, not_sent):
-    with system_context(reason="test transient refresh"):
+    with system_context(reason="fixtures.load"):
         integration = make_integration(
             "temporary-refresh", kind="oauth", material={"access_token": "fake", "refresh_token": "fake-refresh"},
         )
@@ -280,7 +280,7 @@ def test_transport_failure_during_refresh_preserves_consent_health(forced, not_s
 
     with (
         mock_transport(refuse_transport) as requests,
-        system_context(reason="test retryable refresh"),
+        system_context(reason="fixtures.load"),
         pytest.raises(OAuthFlowError) as raised,
     ):
         (credential.refresh_now if forced else credential.ensure_fresh)()
@@ -299,7 +299,7 @@ def test_transport_failure_during_refresh_preserves_consent_health(forced, not_s
 def test_a_token_request_the_library_will_not_build_is_a_permanent_refusal():
     """Not sent, but the same request fails the same way: the refusal reads the failure's own transience."""
 
-    with system_context(reason="test unbuildable refresh"):
+    with system_context(reason="fixtures.load"):
         credential = make_integration(
             "unbuildable-refresh", kind="oauth", material={"access_token": "fake", "refresh_token": "fake-refresh"},
         ).credential
@@ -311,7 +311,7 @@ def test_a_token_request_the_library_will_not_build_is_a_permanent_refusal():
 
     with (
         mock_transport(refuse),
-        system_context(reason="test unbuildable refresh"),
+        system_context(reason="fixtures.load"),
         pytest.raises(OAuthFlowError) as raised,
     ):
         credential.refresh_now()
@@ -369,7 +369,7 @@ def test_channel_typed_feed_resolves_the_feed_admission_selector():
             return Channel.objects.with_actor(info.context.request.user)
 
     schema = strawberry.Schema(query=Query, extensions=[RebacDjangoOptimizerExtension, OAuthRegistrationExtension])
-    with system_context(reason="test parent-typed feed admission"):
+    with system_context(reason="fixtures.load"):
         feed = make_integration("channel-feed-admission", model=Feed, backend_class="feed", feed_backend_class="manual")
         Feed.objects.filter(pk=feed.pk).update(credential=None, lifecycle="disconnected")
     with actor_context(feed.owner):
@@ -390,7 +390,7 @@ def test_channel_typed_feed_resolves_the_feed_admission_selector():
 def test_preexpiry_refresh_failure_keeps_valid_access_token(request_format, status, expired):
     """A rate limit, an outage or a request never sent stays transient on both token request formats."""
 
-    with system_context(reason="test preexpiry refresh"):
+    with system_context(reason="fixtures.load"):
         credential = make_integration(
             "preexpiry-refresh", kind="oauth", material={"access_token": "fake", "refresh_token": "fake-refresh"},
         ).credential
@@ -405,7 +405,7 @@ def test_preexpiry_refresh_failure_keeps_valid_access_token(request_format, stat
             raise RequestNotSentError()
         return httpx2.Response(status, json={"error": "rate_limited" if status == 429 else "server_error"})
 
-    with mock_transport(refuse), system_context(reason="test use existing access token"):
+    with mock_transport(refuse), system_context(reason="fixtures.load"):
         if expired:
             with pytest.raises(IntegrationError):
                 credential.ensure_fresh()

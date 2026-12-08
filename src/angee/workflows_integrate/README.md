@@ -32,6 +32,18 @@ pages and repeated baseline resets; checkpoints retain its digest and reset coun
 never a second cursor. No bridge-reference input or separate dispatch setting is
 needed: steps resolve `ctx.subject` through the engine's declared subject owner.
 
+Before incremental extraction, the stage runs the driver's bounded due-identity
+retry pass. It retains the first pass's time and the IDs the driver selected,
+and checkpoints while either pages or unselected identity retries due at that
+cutoff remain. Selected IDs stay excluded even when a retry leaves the failure
+unchanged or its backoff expires before the stage finishes.
+A held item whose dependency applied in an earlier stage recovers here even
+if a later stage fails before final coverage. Without identity reads, one baseline
+exhausts the stage's recovery, including a baseline it resumes midway. The driver
+retains backoff, pin and conflict exclusion; the stage does not wait for future
+retries. Identity retries preserve the cursor and do not contribute to the
+acknowledged page counts.
+
 All bounded adapter IO composes [`bridge_io`](steps.py), including consumer
 preflight and inventory stages. For `BridgeImpl.sync_parallelism = 1`, it holds
 the existing bridge sync/webhook advisory lock through the operation. Another
@@ -53,13 +65,18 @@ steps refuse a partition that writes back instead of waiting on a refusal that
 nothing would retry. A two-way stream syncs through integrate's own runner.
 
 Coverage uses two steps with the same explicit partition set. `integrate_rescan`
-performs bounded rescan/baseline recovery per partition and waits, one
-`reconcile_seconds` interval at a time, while a failure it retries is due within
-that interval. A failure that backs off further, or waits on a conflict, stays on
-its link for a later cycle: the step finishes and reports it, so a permanent
-refusal never holds the bridge's one active cycle. `integrate_conflicts` asks one
-decision per conflict; its continuation checks current failure truth. Unresolved
-failures fail the step; after a direct domain resolution, operator retry consumes
+performs bounded rescan/baseline recovery per partition. Already-due unselected
+failures continue immediately. Future retries can keep it waiting until one fixed
+horizon: the first pass plus `reconcile_seconds`. Selected failure IDs and that
+first-pass time survive partition changes, baseline pages and waits; neither an
+unchanged failure nor churning source hashes can extend recovery indefinitely.
+Without identity reads, at most one baseline per partition runs, including a
+baseline already underway. A failure left afterward, beyond the horizon, pinned,
+or waiting on a conflict stays on its link for a later cycle: the step finishes
+and reports it.
+`integrate_conflicts` asks one decision per conflict; its continuation checks
+current failure truth. Unresolved failures fail the step; after a direct domain
+resolution, operator retry consumes
 the retained answers without asking again. Resolving a conflict belongs to the
 failure owner; a review answer only asks to recheck it.
 

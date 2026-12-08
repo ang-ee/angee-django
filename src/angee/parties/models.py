@@ -43,14 +43,10 @@ from phonenumbers import (
     parse,
 )
 from rebac import (
-    ObjectRef,
     PermissionDenied,
     SubjectRef,
     actor_context,
-    backend,
     system_context,
-    to_object_ref,
-    to_subject_ref,
 )
 from rebac.mixins import RebacModelBase
 
@@ -66,11 +62,9 @@ from angee.base.models.identity import public_id_of
 from angee.base.models.locks import ImmutableFieldsMixin
 from angee.base.models.merge import MergeableMixin, merge_maintenance
 from angee.base.models.ownership import OwnerMixin
-from angee.base.models.roles import role_anchor
 from angee.base.models.trash import TrashMixin
 from angee.base.permissions import actor_user_id, instance_actor, reader_queryset
 from angee.base.prefetch import prefetched
-from angee.iam.roles import subject_has_role
 from angee.integrate.mixins import LinkedRecordMixin, StatedRecordMixin
 from angee.integrate.models import Bridge, IntegrationCreateMode
 from angee.parties.backends import DirectoryBackend
@@ -131,7 +125,7 @@ class Party(
 
     _angee_base = AngeeHistoryMergeableUnscopedManager()
 
-    rebac_grantable = {"reader": "share", "identity_reader": "share"}
+    rebac_grantable = {'viewer': 'share', 'commenter': 'share', 'editor': 'share', 'manager': 'share'}
 
     owned_relations = ("addresses", "relationships")
 
@@ -226,7 +220,7 @@ class Party(
         historical_queryset=PartyStatementQuerySet,
     )
     same_as = PairAspect(link="integrate.RecordLink")
-    MERGED_PERMISSION = "merge_away"
+    MERGED_PERMISSION = 'delete'
     """A merge retires the party merged away to the trash: its write, but only a contact admin's of the roles."""
     retains_merged = True
 
@@ -406,12 +400,26 @@ class Party(
         never actor-scoped user data.
         """
 
+        if "_concrete_kind" in vars(self):
+            return RelationshipKind.PartyKind(self._concrete_kind) if self._concrete_kind else None
         for child_model in concrete_child_models(apps.get_model("parties", "Party")):
             if isinstance(self, child_model) or concrete_child(self, child_model) is not None:
                 for kind in (RelationshipKind.PartyKind.ORGANIZATION, RelationshipKind.PartyKind.PERSON):
                     if RelationshipKind.PartyKind(kind).model() is child_model:
                         return cast(RelationshipKind.PartyKind, kind)
         return None
+
+    @classmethod
+    def concrete_kind_expression(cls) -> models.Case:
+        """The same structural MTI identity as ``concrete_kind``, projected with the page."""
+
+        kinds = {kind.model(): kind for kind in RelationshipKind.PartyKind}
+        return models.Case(*(
+            models.When(
+                models.Exists(child._base_manager.filter(pk=models.OuterRef("pk"))), then=models.Value(kinds[child]),
+            )
+            for child in concrete_child_models(apps.get_model("parties", "Party")) if child in kinds
+        ), default=models.Value(None), output_field=models.CharField())
 
     @property
     def merge_common_scalar_fields(self) -> tuple[str, ...]:
@@ -482,7 +490,10 @@ class Party(
         if unknown := (set(overrides) | set(filled)) - allowed:
             names = ", ".join(sorted(str(name) for name in unknown))
             raise ValidationError({"field_overrides": f"Unsupported merge field(s): {names}."})
-        survivor = most_derived_concrete(self).with_actor(instance_actor(self))
+        actor = instance_actor(self)
+        survivor = most_derived_concrete(self)
+        if actor is not None:
+            survivor.with_actor(actor)
         other = most_derived_concrete(source)
         kept = {}
         for name in sorted(allowed):
@@ -493,6 +504,14 @@ class Party(
         decided = {
             name for name, value in kept.items() if name in overrides or name in filled or value != getattr(other, name)
         }
+        if actor is None:
+            # A mechanical fold keeps its chosen values without inventing a person's stance.
+            edits = [name for name in sorted(decided) if getattr(survivor, name) != kept[name]]
+            for name in edits:
+                setattr(survivor, name, kept[name])
+            if edits:
+                survivor.save(update_fields=[*edits, "updated_at"])
+            return
         pinned = set(decided) if confirmed is None else (decided & set(confirmed)) | set(overrides)
         for manager in survivor.statement_managers():
             for aspect, declaration in manager.model.statement_aspects.items():
@@ -756,8 +775,10 @@ class Party(
         fills = self.merge_values(merged) if fill_empty else {}
         for row in merged:
             self.keep_merge_fields(row, field_overrides, fills=fills, confirmed=confirmed_fields)
-            pair = self.same_as.for_pair(self, row).with_actor(instance_actor(self))
-            pair.confirm_statement(aspect="same_as", values={})
+            actor = instance_actor(self)
+            if actor is not None:
+                pair = self.same_as.for_pair(self, row).with_actor(actor)
+                pair.confirm_statement(aspect="same_as", values={})
             # The merge decides the pair, so a directory's proposal of it is moot.
             apps.get_model("parties", "Party").objects.withdraw_directory_match(self, row)
 
@@ -912,7 +933,7 @@ class Organization(Composable, metaclass=RebacModelBase, inherits="parties.Party
 
 
 class Handle(
-    ResourceLoadMixin, MergeableMixin, HistoryMixin, TaggedModel, ImmutableFieldsMixin, AuditMixin, AngeeDataModel,
+    ResourceLoadMixin, MergeableMixin, HistoryMixin, TaggedModel, ImmutableFieldsMixin, OwnerMixin, AngeeDataModel,
     concrete=True,
 ):
     """A reachable address or handle of a party on one platform.
@@ -933,6 +954,8 @@ class Handle(
     company's accounts-payable address).
     """
 
+    tag_parent_field = "party"
+
     @classmethod
     def after_resource_load(cls, instances: Iterable[Any], *, tier: str, source: str) -> None:
         """A seeded row's holder is stated, and one the seed moved or cleared loses its earlier statement.
@@ -947,7 +970,7 @@ class Handle(
 
     _angee_base = AngeeHistoryMergeableUnscopedManager()
 
-    rebac_grantable = {"reader": "share"}
+    rebac_grantable = {}
     retains_merged = True
 
     class Platform(models.TextChoices):
@@ -1423,12 +1446,12 @@ class Handle(
         caller gave. So a person's merge (:meth:`~angee.base.models.merge.MergeableMixin.merge`, which
         binds the kept handle to its actor) admits only another spelling or alias of
         the kept address, the same person-matching key, unless that actor is a
-        contact administrator: an effective member of ``parties/role:contact_admin``,
-        as platform administrators are. The key is computed from each row's value
+        manager of every involved handle through its current party authority.
+        The key is computed from each row's value
         (:meth:`normalize_value`), never read from the stored column, which the key
         repair may not have reached, and a phone rule's fallback (a value's bare
         digits, :meth:`is_fallback_key`) names no one address, so it is never another
-        spelling. Anyone else merges the contacts, which says two addresses reach one
+        spelling. Other actors merge the contacts, which says two addresses reach one
         person and moves no address. System work (``fold``, as
         ``HandleManager.reidentify`` folds an ``@lid`` into its number) merges any two
         handles on one platform.
@@ -1442,13 +1465,12 @@ class Handle(
         spelled = not self.is_fallback_key(self.platform, key) and all(
             self.normalize_value(row.platform, row.value) == key for row in merged
         )
-        if (
-            not elevated
-            and not spelled
-            and not subject_has_role(actor, ObjectRef("parties/role", "contact_admin"))
+        if not elevated and not spelled and not all(
+            row.party_id is not None and row.party.with_actor(actor).has_access("manage")
+            for row in (self, *merged)
         ):
             raise ValidationError(
-                "Only a contact administrator merges two different addresses; merge their contacts instead."
+                "Managing both contacts is required to merge different addresses; merge their contacts instead."
             )
         apps.get_model("parties", "Party").objects.lock_identity_rows(
             party_ids=(), handle_ids=(self.pk, *(row.pk for row in merged)),
@@ -1482,7 +1504,7 @@ class Handle(
         """Redirect the merged handle, then recompute both handles' parties after the shared reference moves.
 
         A person's merge writes the redirect as that person (``MergeableMixin.merge``),
-        and a contact administrator writes a handle only through the party it reaches.
+        and a contact manager writes a handle only through the party it reaches.
         The moves have taken the merged handle's statements to the kept one, so its
         resolution clears that party: redirecting first keeps the write the merge
         authorized. The redirect's history version still names the former party;
@@ -2083,6 +2105,7 @@ class RelationshipKind(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=T
         abstract = True
         ordering = ("slug",)
         rebac_resource_type = "parties/relationship_kind"
+        rebac_display_fields = ('id',)
 
     def __str__(self) -> str:
         """Return the kind's forward label for Django displays."""
@@ -2193,6 +2216,13 @@ class Relationship(TrashMixin, PartyAspectMixin, HistoryMixin, AuditMixin, Angee
 
     objects = RelationshipManager()
     sqid_prefix = "rel_"
+
+    def statement_link_targets(self) -> tuple[models.Model, ...]:
+        """Either persisted endpoint's profile may report this relationship."""
+
+        row = type(self)._base_manager.select_related("party", "other_party").get(pk=self.pk)
+        return (row.party,) if row.other_party_id is None else (row.party, row.other_party)
+
     statements = StatementRecords(
         link="integrate.RecordLink",
         aspects={
@@ -2313,7 +2343,7 @@ class Directory(Bridge, inherits="integrate.Integration"):
     """
 
     integration_create_mode: ClassVar[IntegrationCreateMode | None] = IntegrationCreateMode.CONNECT
-    rebac_grantable = {"contact_reader": "share"}
+    rebac_grantable = {}
 
     objects = DirectoryManager()
 
@@ -2350,34 +2380,6 @@ class Directory(Bridge, inherits="integrate.Integration"):
 
         return self.backend.test_connection()
 
-    def grant_owner_contact_read(self) -> bool:
-        """Grant this directory's owner ``contact_reader``, the read of its contacts; return whether it was missing.
-
-        The one writer of that grant, a decision made when the directory is
-        connected: ``Directory.objects.connect`` calls it for the connecting
-        owner, and the provision repair (``DirectoryManager.grant_owner_contact_reads``)
-        for every existing directory. It is system work and idempotent: an owner
-        who already reads the contacts (granted, or through a group) is granted
-        nothing. A transfer does not move it: a person grants a later owner
-        through the record-access surface, and the previous owner keeps the
-        grant until someone removes it. A grant that follows ownership would be
-        written by the transfer's owner, a ``transfer_ownership`` override on
-        the directory calling this for the new owner and revoking the previous
-        one in the transfer's transaction.
-        """
-
-        if self.owner_id is None:
-            return False
-        owner = to_subject_ref(self.owner)
-        with system_context(reason="parties.directory.owner_contact_read"):
-            if backend().check_access(subject=owner, action="contact_read", resource=to_object_ref(self)).allowed:
-                return False
-            self.system_grant_record_access("contact_reader", owner)
-        return True
 
 
-PartiesRole = role_anchor("parties/role")
-"""The ``parties/role`` anchor: ``contact_reader``, ``contact_manager`` and ``contact_admin`` hold on every party
-what a per-record ``reader``, ``editor`` and owner hold on one (``permissions.zed``). See
-:func:`angee.base.models.roles.role_anchor`.
-"""
+

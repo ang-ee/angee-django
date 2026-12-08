@@ -33,24 +33,24 @@ def task_project(db: None) -> tuple[Any, Any, Any, Any]:
     with actor_context(owner):
         project = Project.objects.create(title="Edges")
         task = Task.objects.create(project=project, title="Linked")
-        project.grant_record_access("reader", reader)
+        project.grant_record_access("viewer", reader)
     return owner, reader, outsider, task
 
 
 def test_link_upsert_requires_write_on_its_target_and_lists_in_one_scoped_statement(task_project: Any) -> None:
     owner, reader, outsider, task = task_project
     with actor_context(owner):
-        link = Link.objects.upsert(target=task, url="https://example.test/spec", title="Spec")
+        link = Link.objects.upsert(parent=task, url="https://example.test/spec", title="Spec")
         assert link.actor() is not None
-        assert Link.objects.upsert(target=task, url="https://example.test/spec", title="Spec v2").pk == link.pk
-        assert Link.objects.create(target=task.project, url="https://example.test/home").url.endswith("/home")
+        assert Link.objects.upsert(parent=task, url="https://example.test/spec", title="Spec v2").pk == link.pk
+        assert Link.objects.create(parent=task.project, url="https://example.test/home").url.endswith("/home")
     for actor, visible in ((reader, True), (outsider, False)):
         with actor_context(actor), CaptureQueriesContext(connection) as queries:
-            rows = list(Link.objects.filter(**generic_target(task).lookups(Link, "target")))
+            rows = list(Link.objects.filter(**generic_target(task).lookups(Link, "parent")))
         assert [row.pk for row in rows] == ([link.pk] if visible else [])
         assert sum(Link._meta.db_table in query["sql"] for query in queries.captured_queries) == 1
         with actor_context(actor), pytest.raises(PermissionDenied):
-            Link.objects.upsert(target=task, url="https://example.test/denied")
+            Link.objects.upsert(parent=task, url="https://example.test/denied")
     with actor_context(reader), pytest.raises(PermissionDenied):
         readable = Link.objects.get(pk=link.pk)
         readable.title = "Renamed by a reader"
@@ -64,16 +64,16 @@ def test_link_refuses_undeclared_and_untyped_targets(task_project: Any) -> None:
     vault = vault_for(owner, name="Not linkable")
     with actor_context(owner):
         with pytest.raises(ValidationError, match="may target only"):
-            Link.objects.upsert(target=vault, url="https://example.test/vault")
+            Link.objects.upsert(parent=vault, url="https://example.test/vault")
         with pytest.raises(ValidationError, match="may target only"):
             Link.declared_target_model("knowledge.Vault")
         # The schema itself refuses a type no relation names, before any model validation.
         with pytest.raises(PermissionDenied):
-            Link.objects.insert(Link(url="https://example.test/raw", **generic_target(vault).lookups(Link, "target")))
+            Link.objects.insert(Link(url="https://example.test/raw", **generic_target(vault).lookups(Link, "parent")))
         with pytest.raises(ValueError, match="no primary key"):
-            Link.objects.upsert(target=Task(project=task.project, title="Unsaved"), url="https://example.test/x")
+            Link.objects.upsert(parent=Task(project=task.project, title="Unsaved"), url="https://example.test/x")
     with system_context(reason="test.links.system"):
-        assert Link.objects.upsert(target=task, url="https://example.test/system").pk
+        assert Link.objects.upsert(parent=task, url="https://example.test/system").pk
         assert Link.objects.count() == 1
 
 
@@ -91,8 +91,8 @@ def bindable(db: None) -> dict[str, Any]:
     vault = vault_for(owner, name="Bound")
     with actor_context(owner):
         project = Project.objects.create(title="Bindings")
-        project.grant_record_access("editor", writer)
-        project.grant_record_access("reader", reader)
+        project.grant_record_access("manager", writer)
+        project.grant_record_access("viewer", reader)
         task = Task.objects.create(project=project, title="Not bindable")
     _grant(vault, "editor", writer)
     return {
@@ -120,7 +120,9 @@ def test_binding_create_and_delete_take_share_on_both_ends(bindable: dict[str, A
     assert ProjectBinding._base_manager.filter(pk=binding.pk).exists()
     for actor, visible in ((reader, True), (outsider, False)):
         with actor_context(actor), CaptureQueriesContext(connection) as queries:
-            rows = list(ProjectBinding.objects.filter(**generic_target(drive).lookups(ProjectBinding, "target")))
+            rows = list(ProjectBinding.objects.readable().filter(
+                **generic_target(drive).lookups(ProjectBinding, "target"),
+            ))
         assert [row.pk for row in rows] == ([binding.pk] if visible else [])
         assert sum(ProjectBinding._meta.db_table in query["sql"] for query in queries.captured_queries) == 1
     with actor_context(owner):
@@ -149,13 +151,12 @@ def test_binding_refuses_undeclared_targets_and_moves(bindable: dict[str, Any]) 
             ProjectBinding.objects.filter(pk=binding.pk).update(object_id=bindable["drive"].pk)
     with system_context(reason="test.bindings.system"):
         # System writes still enter declared edges, and `target` canonicalizes on save.
-        row = ProjectBinding(project=project, target=bindable["vault"])
-        row.save()
+        row = ProjectBinding.objects.bind(project=project, target=bindable["vault"])
         assert (row.content_type, row.object_id) == (
             generic_target(bindable["vault"]).content_type, bindable["vault"].pk,
         )
         assert ProjectBinding.objects.filter(project=project).count() == 2
-        assert bindable["vault"].with_actor(bindable["writer"]).has_access("share")
+        assert not bindable["vault"].with_actor(bindable["writer"]).has_access("share")
         task_key = generic_target(task).lookups(ProjectBinding, "target")
         assert not ProjectBinding._base_manager.filter(**task_key).exists()
 
@@ -164,9 +165,9 @@ def test_project_folder_keeps_its_own_binding_gate(bindable: dict[str, Any]) -> 
     project, folder, writer = bindable["project"], bindable["folder"], bindable["writer"]
     with actor_context(writer):
         project.folder = folder
-        with pytest.raises(PermissionDenied, match="Write access to the resource"):
+        with pytest.raises(PermissionDenied, match="Share access to the resource"):
             project.save(update_fields=("folder", "updated_at"))
     with actor_context(bindable["owner"]):
         project.folder = folder
         project.save(update_fields=("folder", "updated_at"))
-    assert folder.with_actor(writer).has_access("write")
+    assert not folder.with_actor(writer).has_access("write")

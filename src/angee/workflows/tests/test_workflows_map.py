@@ -7,7 +7,6 @@ import pytest
 from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.db import connection
-from django.db.models.functions import Now
 from django.test.utils import CaptureQueriesContext
 from pydantic import BaseModel, TypeAdapter
 from pydantic import ValidationError as PydanticValidationError
@@ -25,53 +24,14 @@ from angee.workflows import schema as workflow_schema
 from angee.workflows.decision_steps import DecisionStep
 from angee.workflows.maps import MapItem
 from angee.workflows.runner import runner
-from angee.workflows.steps import Retryable, RetryPolicy, Step, StepMode
-from angee.workflows.testing.drivers import decide, deliver_decision_wakes, load_workflow, run_until, start_run
+from angee.workflows.steps import Retryable, RetryPolicy, StepMode
+from angee.workflows.testing.drivers import decide, load_workflow, replay_decision_wakes, run_until, start_run
+from angee.workflows.testing.steps import MapEcho, body_rows, map_document, start_map
+from angee.workflows.testing.steps import map_steps as map_steps
 
 Decision = apps.get_model("decisions", "Decision")
 StepAttempt = apps.get_model("workflows", "StepAttempt")
 StepRun = apps.get_model("workflows", "StepRun")
-
-
-class MapEcho(Step[None, None, None]):
-    """Return each item's JSON through the same contract as a normal body."""
-
-    key = "map_echo"
-
-    def run(self, ctx):
-        return ctx.done(ctx.input)
-
-
-@pytest.fixture
-def map_steps(register_step):
-    """Restore the registered fixture body after each test and worker."""
-    register_step(MapEcho)
-
-
-def map_document(body=MapEcho.key, *, routed=False, body_input=None):
-    """Declare a map, optionally handling its partial failure through a successor."""
-    nested = {"step": body}
-    if body_input is not None:
-        nested["input"] = body_input
-    node = {"step": "map", "body": nested}
-    nodes = {"items": node}
-    if routed:
-        node["next"] = {"done": "collect", "failed": "collect"}
-        nodes["collect"] = {"step": MapEcho.key}
-    return {"nodes": nodes, "results": [{"from": "collect" if routed else "items"}]}
-
-
-def start_map(actor, items, **kwargs):
-    """Reach the real map wait, before any of its body rows execute."""
-    workflow = load_workflow(map_document(**kwargs), actor=actor)
-    run = start_run(workflow, actor=actor, input={"items": items})
-    run_until(run, node="items.body")
-    return run, StepRun.system_queryset().get(run=run, node_key="items")
-
-
-def body_rows(run):
-    """Read body identities in the declared item order."""
-    return StepRun.system_queryset().filter(run=run, node_key="items.body").order_by("map_index")
 
 
 @pytest.mark.django_db(transaction=True)
@@ -87,35 +47,10 @@ def test_a_map_sends_each_step_row_once_however_many_items_settle(execution, map
     run_until(run)
     rows = StepRun.system_queryset().filter(run=run)
     assert rows.filter(node_key="items.body").count() == 9 and not rows.exclude(status="succeeded").exists()
-    copies = Counter(envelope["kwargs"]["step_run_id"] for name, envelope in sent if name == "workflows.execute")
+    copies = Counter(envelope[0] for name, envelope in sent if name == "execute")
     assert set(copies) == set(rows.values_list("pk", flat=True))
     assert copies.pop(rows.get(node_key="items").pk) == 2
     assert set(copies.values()) == {1}, copies
-
-
-@pytest.mark.django_db(transaction=True)
-def test_settling_one_map_item_never_resends_its_overdue_siblings(execution, map_steps, settings):
-    actor, sent = execution
-    settings.ANGEE_WORKFLOW_MAP_CONCURRENCY = 24
-    run, _map = start_map(actor, list(range(25)))
-    first, *siblings = list(body_rows(run))
-    assert len(siblings) == 23
-    oldest = siblings[-1]
-    with system_context(reason="test overdue map deliveries"):
-        StepRun.objects.filter(run=run, node_key="items.body").update(dispatched_at=Now() - timedelta(minutes=2))
-        StepRun.objects.filter(pk=oldest.pk).update(dispatched_at=Now() - timedelta(minutes=3))
-    sent.clear()
-
-    assert runner.execute(first.pk)
-    new = body_rows(run).get(map_index=24)
-    assert [payload["kwargs"]["step_run_id"] for name, payload in sent if name == "workflows.execute"] == [new.pk]
-
-    assert runner.redispatch() == len(siblings)
-    assert [payload["kwargs"]["step_run_id"] for name, payload in sent if name == "workflows.execute"] == [
-        new.pk, oldest.pk, *(step.pk for step in siblings[:-1]),
-    ]
-    assert runner.redispatch() == 0
-    assert StepAttempt.system_queryset().filter(step_run__run=run).count() == 2
 
 
 def test_step_change_concerns_deduplicate_run_evidence_without_loading_the_run(execution, register_step):
@@ -317,7 +252,7 @@ def test_map_collection_keeps_attempt_diagnostics_out_of_reader_output(execution
     run, _mapped = start_map(actor, [{"value": 1}], body=Partial.key, routed=True)
     run_until(run)
     body = body_rows(run).get()
-    with system_context(reason="test.map_diagnostic"):
+    with system_context(reason="fixtures.load"):
         StepAttempt.objects.filter(step_run=body).update(
             error="ValueError: Item unavailable.; caused by ProviderError: private body",
         )
@@ -427,14 +362,10 @@ def test_operator_wait_in_a_body_requires_duplicate_acknowledgement(execution, m
     assert StepAttempt.system_queryset().get(step_run=item, number=2).acknowledged_by_id == actor.pk
 
 
-
-
 class ReviewedValue(BaseModel):
     """A successful review output whose field is absent on expiration."""
 
     value: int
-
-
 
 
 def test_map_progress_and_body_identity_are_resource_owned(execution, map_steps, settings):
@@ -463,7 +394,7 @@ def test_map_progress_and_body_identity_are_resource_owned(execution, map_steps,
 @pytest.mark.django_db(transaction=True)
 def test_decision_map_body_has_independent_questions_and_typed_outputs(execution, map_steps, register_step):
     actor, sent = execution
-    reviewer = create_user("map-reviewer")
+    reviewer = create_user("map-reviewer", audience="member")
     reference = vault_for(actor)
     write_relationships([RelationshipTuple(to_object_ref(reference), "viewer", to_subject_ref(reviewer))])
     applied = []
@@ -489,11 +420,11 @@ def test_decision_map_body_has_independent_questions_and_typed_outputs(execution
     decisions = [Decision.system_queryset().get(requesting_steps=row) for row in original]
     assert decisions[0].pk != decisions[1].pk
     decide(decisions[1], actor=reviewer, chosen=["accept"])
-    assert deliver_decision_wakes(sent, decisions[1].pk) == [1]
+    assert replay_decision_wakes(sent, decisions[1].pk) == [1]
     run_until(run)
     assert applied == [1] and body_rows(run)[0].status == "waiting"
     decide(decisions[0], actor=reviewer, chosen=["accept"])
-    assert deliver_decision_wakes(sent, decisions[0].pk) == [1]
+    assert replay_decision_wakes(sent, decisions[0].pk) == [1]
     run_until(run)
     assert run.status == "succeeded" and applied == [1, 0]
     assert [item["output"] for item in StepRun.system_queryset().get(run=run, node_key="items").output] == [

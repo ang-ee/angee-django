@@ -61,6 +61,10 @@ def test_the_source_declaration_finalizes_one_table_carrying_every_donor_aspect(
     assert not Claimed.check()
 
 
+def test_fact_authority_values_are_stable() -> None:
+    assert tuple(FactAuthority) == ("source", "correction", "unverified")
+
+
 @pytest.mark.parametrize(
     ("source_kind", "authority"),
     [
@@ -527,7 +531,7 @@ def test_statements_admit_through_the_subjects_declared_permission(db: None) -> 
             RelationshipTuple(to_object_ref(record), "stater", to_subject_ref(stater)),
             RelationshipTuple(to_object_ref(record), "reader", to_subject_ref(reader)),
         ])
-    assert Stated.statement_write_permission == "write_statements"
+    assert Stated.statement_write_permission == "comment"
     assert not record.with_actor(stater).has_access("write")
     with actor_context(stater):
         record.with_actor(stater).statements.set(aspect="state", values={"status": "closed", "note": ""})

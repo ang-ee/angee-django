@@ -14,7 +14,7 @@ from strawberry.scalars import JSON
 
 from angee.decisions.schema import DecisionType
 from angee.graphql.actions import ActionResult, action_guard, authorized_action_target, authorized_permission_target
-from angee.graphql.capabilities import held_permissions, permission_annotations, permissions_field
+from angee.graphql.capabilities import PermissionsExtension, held_permissions, permissions_field
 from angee.graphql.data.hasura import AngeeHasuraWriteBackend, hasura_model_resource, public_pk_decoder
 from angee.graphql.ids import PublicID, optional_public_id
 from angee.graphql.inputs import InputReference
@@ -128,6 +128,7 @@ class TaskIntakeFields:
 
     requester: TaskRequester | None = strawberry_django.field(
         resolver=_task_requester,
+        extensions=[PermissionsExtension(("write",))],
         annotate={
             # The same first request the task's requester filters read (intake.models).
             "_intake_requester_name": lambda info: task_requester_name(),
@@ -135,8 +136,6 @@ class TaskIntakeFields:
                 task_requester_rows().values("claimed_email")[:1],
                 output_field=models.TextField(),
             ),
-            "_angee_permission_actor": lambda info: permission_annotations(Task, ())["_angee_permission_actor"],
-            "_angee_permission_write": lambda info: permission_annotations(Task, ("write",))["_angee_permission_write"],
         },
     )
 

@@ -25,8 +25,13 @@ dependencies = [
     "angee-checklists==3.0.0",
     "angee-dashboards==3.0.0",
     "angee-decisions==3.0.0",
+    "angee-decisions-celery==3.0.0",
     "angee-decisions-messaging==3.0.0",
     "angee-extraction==3.0.0",
+    "angee-extraction-proposals==3.0.0",
+    "angee-extraction-projects==3.0.0",
+    "angee-extraction-knowledge==3.0.0",
+    "angee-extraction-calendar==3.0.0",
     "angee-graphql==3.0.0",
     "angee-iam==3.0.0",
     "angee-iam-integrate-oidc==3.0.0",
@@ -42,6 +47,7 @@ dependencies = [
     "angee-knowledge-graph-pgvector==3.0.0",
     "angee-knowledge-integrate-notion==3.0.0",
     "angee-mcp==3.0.0",
+    "angee-mcp-integrate-tavily==3.0.0",
     "angee-messaging==3.0.0",
     "angee-messaging-integrate-imap==3.0.0",
     "angee-messaging-integrate-slack==3.0.0",
@@ -58,6 +64,9 @@ dependencies = [
     "angee-pm==3.0.0",
     "angee-portfolio==3.0.0",
     "angee-posts==3.0.0",
+    "angee-posts-proposals==3.0.0",
+    "angee-posts-projects==3.0.0",
+    "angee-posts-calendar==3.0.0",
     "angee-projects==3.0.0",
     "angee-projects-calendar==3.0.0",
     "angee-proposals==3.0.0",
@@ -89,9 +98,11 @@ dependencies = [
     "angee-work==3.0.0",
     "angee-workflows==3.0.0",
     "angee-workflows-agents==3.0.0",
+    "angee-workflows-celery==3.0.0",
     "angee-workflows-checklists==3.0.0",
     "angee-workflows-extraction==3.0.0",
     "angee-workflows-integrate==3.0.0",
+    "angee-workflows-knowledge==3.0.0",
     "angee-workflows-messaging==3.0.0",
     "angee-workflows-parties==3.0.0",
     "angee-workflows-posts==3.0.0",
@@ -117,7 +128,7 @@ dev = [
     {include-group = "checks"},
     "angee-base[testing]==3.0.0",
     "daphne>=4.0",
-    "django-zed-rebac[caveats]>=0.41.0,<0.42",
+    "django-zed-rebac[caveats]>=0.42.2,<0.43",
     "faker>=30.0",
     "hypothesis>=6.100",
     "html5lib>=1.1,<2",
@@ -159,8 +170,13 @@ angee-calendar-integrate-ics = {workspace = true}
 angee-checklists = {workspace = true}
 angee-dashboards = {workspace = true}
 angee-decisions = {workspace = true}
+angee-decisions-celery = {workspace = true}
 angee-decisions-messaging = {workspace = true}
 angee-extraction = {workspace = true}
+angee-extraction-proposals = {workspace = true}
+angee-extraction-projects = {workspace = true}
+angee-extraction-knowledge = {workspace = true}
+angee-extraction-calendar = {workspace = true}
 angee-graphql = {workspace = true}
 angee-iam = {workspace = true}
 angee-iam-integrate-oidc = {workspace = true}
@@ -176,6 +192,7 @@ angee-knowledge = {workspace = true}
 angee-knowledge-graph-pgvector = {workspace = true}
 angee-knowledge-integrate-notion = {workspace = true}
 angee-mcp = {workspace = true}
+angee-mcp-integrate-tavily = {workspace = true}
 angee-messaging = {workspace = true}
 angee-messaging-integrate-imap = {workspace = true}
 angee-messaging-integrate-slack = {workspace = true}
@@ -192,6 +209,9 @@ angee-platform-integrate-vcs = {workspace = true}
 angee-pm = {workspace = true}
 angee-portfolio = {workspace = true}
 angee-posts = {workspace = true}
+angee-posts-proposals = {workspace = true}
+angee-posts-projects = {workspace = true}
+angee-posts-calendar = {workspace = true}
 angee-projects = {workspace = true}
 angee-projects-calendar = {workspace = true}
 angee-proposals = {workspace = true}
@@ -223,9 +243,11 @@ angee-webforms-messaging = {workspace = true}
 angee-work = {workspace = true}
 angee-workflows = {workspace = true}
 angee-workflows-agents = {workspace = true}
+angee-workflows-celery = {workspace = true}
 angee-workflows-checklists = {workspace = true}
 angee-workflows-extraction = {workspace = true}
 angee-workflows-integrate = {workspace = true}
+angee-workflows-knowledge = {workspace = true}
 angee-workflows-messaging = {workspace = true}
 angee-workflows-parties = {workspace = true}
 angee-workflows-posts = {workspace = true}
@@ -317,8 +339,8 @@ name = "Integrate does not import workflows"
 type = "forbidden"
 source_modules = ["angee.integrate"]
 forbidden_modules = [
-  "angee.workflows", "angee.workflows_agents", "angee.workflows_checklists", "angee.workflows_extraction",
-  "angee.workflows_integrate",
+  "angee.workflows", "angee.workflows_agents", "angee.workflows_celery", "angee.workflows_checklists",
+  "angee.workflows_extraction", "angee.workflows_integrate", "angee.workflows_knowledge",
   "angee.workflows_messaging", "angee.workflows_parties", "angee.workflows_posts",
 ]
 
@@ -336,8 +358,8 @@ name = "Checklists do not import workflows"
 type = "forbidden"
 source_modules = ["angee.checklists"]
 forbidden_modules = [
-  "angee.workflows", "angee.workflows_agents", "angee.workflows_checklists", "angee.workflows_extraction",
-  "angee.workflows_integrate",
+  "angee.workflows", "angee.workflows_agents", "angee.workflows_celery", "angee.workflows_checklists",
+  "angee.workflows_extraction", "angee.workflows_integrate", "angee.workflows_knowledge",
   "angee.workflows_messaging", "angee.workflows_parties", "angee.workflows_posts",
 ]
 
@@ -413,6 +435,7 @@ ignore_imports = [
   "angee.*.conftest -> angee.*.testing.**",
   "angee.decisions_messaging.tests.test_decisions_messaging -> html5lib",
   "angee.messaging_templates.testing.html -> html5lib",
+  "angee.*.testing -> angee.*.testing",
   "angee.*.testing -> angee.*.testing.**",
   "angee.*.testing.** -> angee.*.testing",
   "angee.*.testing.** -> angee.*.testing.**",

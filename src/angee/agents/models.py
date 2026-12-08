@@ -51,7 +51,7 @@ from pydantic import AfterValidator, Field, ValidationInfo
 from pydantic import ValidationError as PydanticValidationError
 from pydantic.fields import FieldInfo
 from pydantic_ai.embeddings import EmbedInputType
-from pydantic_ai.exceptions import UnexpectedModelBehavior
+from pydantic_ai.exceptions import UnexpectedModelBehavior, UserError
 from pydantic_ai.messages import (
     BinaryContent,
     ModelMessage,
@@ -91,6 +91,7 @@ from angee.base.models.implementations import ImplDefaultsMixin
 from angee.base.models.locks import ImmutableFieldsMixin
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.roles import role_anchor
+from angee.base.models.rules import lock_binding_targets
 from angee.base.models.transitions import StateTransitions, save_state, transition
 from angee.base.permissions import actor_user_id, instance_actor, reader_queryset, require_rebac_queryset
 from angee.base.querysets import AngeeUnscopedQuerySet, ClosedUpdateQuerySet
@@ -100,8 +101,8 @@ from angee.base.validators import get_type_adapter
 from angee.iam.identity import user_label
 from angee.iam.models import ServiceUserMixin
 from angee.iam.permissions import is_authenticated
-from angee.iam.roles import platform_admin_role
 from angee.integrate.credentials import CredentialKind
+from angee.integrate.errors import IntegrationError
 from angee.integrate.models import IntegrationCreateMode
 from angee.integrate_vcs.registry import VcsOutput, VcsOutputManager
 from angee.jobs.enqueue import enqueue_task
@@ -607,6 +608,19 @@ class InferenceModelManager[ModelT: InferenceModel](AngeeHistoryManager[ModelT])
             return chosen
         return next(iter(self.usable(actor, role)), None) if catalogue_default else None
 
+    def add_catalogue(self, **values: Any) -> ModelT:
+        """Create a manually configured catalogue entry as its provider manager."""
+
+        fields = {self.model._meta.get_field(name).name for name in values}
+        if fields - {"provider", *self.model.catalogue_fields}:
+            raise ValidationError("Only catalogue configuration may be supplied.")
+        row = self.model(**values)
+        row.provider.require_access("manage", self.get_queryset().actor())
+        row.full_clean()
+        with system_context(reason="agents.inference_model.configure"), transaction.atomic():
+            row.save()
+        return row
+
     def sync_from_provider(self, provider: Any) -> int:
         """Upsert one row per model the provider advertises (non-destructive).
 
@@ -630,6 +644,19 @@ class InferenceModel(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=Tru
     serve another maker's model).
     """
 
+    system_written = ('create', 'update', 'delete')
+    system_write_reasons = (
+        "agents.inference_model.sync",
+        "agents.inference_model.embedding_dimensions",
+        "agents.inference_model.configure",
+    )
+
+    catalogue_fields: ClassVar[tuple[str, ...]] = (
+        "publisher", "name", "display_name", "description", "model_use", "is_default",
+        "status", "context_window", "max_output_tokens", "capabilities", "config",
+    )
+    """Operator configuration; discovery and measured dimensions have separate writers."""
+
     catalogue = True
     catalogue_tier = "demo"
     catalogue_tiers = ("install", "demo")
@@ -638,7 +665,7 @@ class InferenceModel(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=Tru
     provider = models.ForeignKey("agents.InferenceProvider", on_delete=models.CASCADE, related_name="models")
     publisher = models.ForeignKey(
         "integrate.Vendor",
-        on_delete=models.SET_NULL,
+        on_delete=retained_set_null,
         null=True,
         blank=True,
         related_name="published_models",
@@ -669,6 +696,32 @@ class InferenceModel(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=Tru
         """Return the model's display label."""
 
         return self.display_name or self.name
+
+    def configure(self, **values: Any) -> Self:
+        """Persist only supplied catalogue configuration as its manager."""
+
+        fields = {self._meta.get_field(name).name for name in values}
+        if fields - set(self.catalogue_fields):
+            raise ValidationError("Only catalogue configuration may be changed.")
+        self.require_access("manage")
+        actor = instance_actor(self)
+        with transaction.atomic():
+            stored = type(self).system_queryset().lock_if_supported().get(pk=self.pk)
+            if actor is not None:
+                stored.require_access("manage", actor)
+            for name, value in values.items():
+                setattr(stored, name, value)
+            stored.full_clean()
+            with system_context(reason="agents.inference_model.configure"):
+                copy(stored).sudo(reason="agents.inference_model.configure").save(update_fields=fields)
+        for name in values:
+            setattr(self, name, getattr(stored, name))
+        return self
+
+    def set_status(self, status: InferenceModelStatus | str) -> None:
+        """Retire or restore availability without persisting unrelated instance edits."""
+
+        self.configure(status=InferenceModelStatus(status))
 
     @property
     def provider_model_name(self) -> str:
@@ -1001,6 +1054,11 @@ class Skill(VcsOutput, AuditMixin, AngeeDataModel, concrete=True):
     the inventory only. Discovery reuses the integrate source walk.
     """
 
+    system_written = ('create', 'update', 'delete')
+    system_write_reasons = (
+        "agents.skill.sync",
+    )
+
     source_kind = "skill"
     """Binds the ``skill`` source kind to this output model (see ``integrate_vcs.Source``)."""
 
@@ -1142,6 +1200,7 @@ class MCPServer(ResourceLoadMixin, AuditMixin, AngeeDataModel, concrete=True):
         abstract = True
         ordering = ("name",)
         rebac_resource_type = "agents/mcp_server"
+        rebac_display_fields = ('id',)
 
     def __str__(self) -> str:
         """Return the server's name."""
@@ -1408,40 +1467,48 @@ class MCPToolManager[ToolT: MCPTool](AngeeHistoryManager[ToolT]):
         )
 
     def native_read_eligible_rule(self, server: Any = None) -> models.Q:
-        """Match approval-free, enabled read tools in the live built-in registry."""
+        """Match approval-free, enabled, explicitly closed-world read tools in the live built-in registry."""
 
         server = server if server is not None else apps.get_model("agents", "MCPServer").objects.builtin(required=False)
         if server is None:
             return models.Q(pk__in=[])
-        return self.model.invocation_rule(allows_approval=False) & self.native_tool_rule(server, read_only=True)
+        return self.model.invocation_rule(allows_approval=False) & self.native_tool_rule(server, restricted=True)
 
-    def native_tool_rule(self, server: Any, *, read_only: bool = False) -> models.Q:
+    def native_tool_rule(self, server: Any, *, restricted: bool = False) -> models.Q:
         """Match catalogue rows still offered by the live FastMCP server."""
 
-        registered = async_to_sync(self.registered_native_tools)(read_only=read_only)
+        registered = async_to_sync(self.registered_native_tools)(restricted=restricted)
         return models.Q(server_id=server.pk, name__in=[tool.name for tool in registered])
 
-    async def registered_native_tool(self, name: str, *, read_only: bool) -> Tool | None:
+    async def registered_native_tool(self, name: str, *, restricted: bool) -> Tool | None:
         """Resolve a live built-in tool and revalidate its native posture before execution."""
-
-        from angee.mcp.graphql import require_actor_tool
 
         server = await sync_to_async(mcp_server, thread_sensitive=True)()
         tool = await server.get_tool(name)
-        return tool if tool is not None and (require_actor_tool(tool) or not read_only) else None
+        return tool if tool is not None and self._native_tool_admitted(tool, restricted=restricted) else None
 
-    async def registered_native_tools(self, *, read_only: bool) -> list[Tool]:
+    async def registered_native_tools(self, *, restricted: bool) -> list[Tool]:
         """Read the live native registry and enforce the actor-only execution contract."""
-
-        # The GraphQL tool compiler imports Django's auth backend, which needs the user model loaded.
-        from angee.mcp.graphql import require_actor_tool
 
         server = await sync_to_async(mcp_server, thread_sensitive=True)()
         registered = await server.list_tools(run_middleware=False)
         return sorted(
-            (tool for tool in registered if require_actor_tool(tool) or not read_only),
+            (tool for tool in registered if self._native_tool_admitted(tool, restricted=restricted)),
             key=lambda tool: tool.name,
         )
+
+    @staticmethod
+    def _native_tool_admitted(tool: Tool, *, restricted: bool) -> bool:
+        """Require actor execution, and keep restricted runtimes closed-world."""
+
+        # The GraphQL tool compiler imports Django's auth backend, which needs the user model loaded.
+        from angee.mcp.graphql import require_actor_tool
+
+        actor_read_only = require_actor_tool(tool)
+        if not restricted:
+            return True
+        annotations = tool.annotations
+        return actor_read_only and annotations is not None and annotations.openWorldHint is False
 
     def sync_builtin(self) -> int:
         """Mirror the live built-in registry into its deterministic pinning catalogue.
@@ -1475,6 +1542,11 @@ class MCPToolManager[ToolT: MCPTool](AngeeHistoryManager[ToolT]):
 
 class MCPTool(AuditMixin, AngeeDataModel, concrete=True):
     """One tool an MCP server exposes; agents select the tools they may call."""
+
+    system_written = ('create', 'update', 'delete')
+    system_write_reasons = (
+        "agents.builtin_tools.sync",
+    )
 
     sqid_prefix = "mct_"
     server = models.ForeignKey("agents.MCPServer", on_delete=models.CASCADE, related_name="tools")
@@ -1528,7 +1600,7 @@ class AgentManager[AgentT: Agent](AngeeHistoryManager[AgentT]):
         with actor_context(to_subject_ref(actor)), changeset(fresh=True), transaction.atomic():
             locked = self.model.system_queryset().lock_if_supported(no_key=True).get(pk=template.pk)
             # Admission must not bind the caller to the template's curated relation reads.
-            copy(locked).require_access("instantiate", actor)
+            copy(locked).require_access("comment", actor)
             if not locked.is_template:
                 raise ValidationError("Select an agent template.")
             instance_name = locked.name if name is None else name.strip()
@@ -1566,6 +1638,18 @@ class AgentManager[AgentT: Agent](AngeeHistoryManager[AgentT]):
             instance.with_actor(actor)
             return instance
 
+    def for_chat_connection(self, user: Any, public_id: str) -> AgentT:
+        """Admit an active caller or a reader reconnecting to an existing session."""
+
+        if is_authenticated(user) and user.is_active:
+            agent = self.system_context(reason="agents.chat.connection").from_public_id(public_id)
+            if agent is not None and (
+                agent.with_actor(user).has_access("comment")
+                or agent.sessions.with_actor(user).exists()
+            ):
+                return agent.with_actor(user)
+        raise PermissionDenied("The agent conversation is unavailable.")
+
     def home_for_user(self, user: Any) -> AgentT | None:
         """Return the installed home assistant only to its callers or editors.
 
@@ -1575,7 +1659,7 @@ class AgentManager[AgentT: Agent](AngeeHistoryManager[AgentT]):
 
         if not is_authenticated(user) or not user.is_active:
             return None
-        for action in ("call", "write"):
+        for action in ("comment", "write"):
             agent = resolve_ledger_xref(
                 HOME_AGENT_XREF, model=self.model, queryset=self.with_actor(user).with_action(action),
             )
@@ -1583,25 +1667,27 @@ class AgentManager[AgentT: Agent](AngeeHistoryManager[AgentT]):
                 return agent
         return None
 
-    def callable_for_user(self, user: Any, *, owned_only: bool = False, permission: str = "call") -> Iterator[AgentT]:
+    def callable_for_user(
+        self, user: Any, *, owned_only: bool = False, reconnecting: bool = False,
+    ) -> Iterator[AgentT]:
         """Yield ready agents the authenticated caller may open, most recent first."""
 
-        candidates = self._chat_candidates(user, permission=permission).order_by("-updated_at", "-pk")
+        candidates = self._chat_candidates(user).order_by("-updated_at", "-pk")
         if owned_only:
             if not is_authenticated(user):
                 return
             candidates = candidates.filter(owner_id=user.pk)
         for agent in candidates:
-            if agent.supports_chat_for(user, reconnecting=permission == "connect"):
+            if agent.supports_chat_for(user, reconnecting=reconnecting):
                 yield agent
 
-    def _chat_candidates(self, user: Any, *, permission: str) -> AngeeHistoryQuerySet[AgentT]:
+    def _chat_candidates(self, user: Any) -> AngeeHistoryQuerySet[AgentT]:
         """Scope the catalogue before applying the selected runtime's availability policy."""
 
         if not is_authenticated(user) or not user.is_active:
             return self.none()
         return (
-            self.with_actor(user).with_action(permission)
+            self.with_actor(user).with_action("comment")
             .filter(is_template=False, runtime_status=RuntimeStatus.RUNNING)
         )
 
@@ -1610,7 +1696,7 @@ class AgentManager[AgentT: Agent](AngeeHistoryManager[AgentT]):
     ) -> Iterator[AgentT]:
         if not is_authenticated(user):
             return
-        scoped = self._chat_candidates(user, permission="call").exclude(user_id=user.pk).order_by("pk")
+        scoped = self._chat_candidates(user).exclude(user_id=user.pk).order_by("pk")
         candidates: Iterable[AgentT]
         if agent_id is None:
             candidates = scoped.iterator()
@@ -1692,9 +1778,7 @@ class Agent(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, Angee
     Sessions and turns derive delete authority from this agent in the Zed schema.
     """
 
-    rebac_grantable = {
-        "reader": "share", "editor": "share", "caller": "share_call", "instantiator": "share_instantiate",
-    }
+    rebac_grantable = {'viewer': 'share', 'commenter': 'share', 'editor': 'share', 'manager': 'share'}
     resource_class = AgentResource
 
     sqid_prefix = "agt_"
@@ -1940,7 +2024,7 @@ class Agent(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, Angee
     def can_start_chat(self) -> bool:
         """Whether the actor may open a fresh conversation with the agent default."""
 
-        return self.has_access("call") and self.can_chat
+        return self.has_access('comment') and self.can_chat
 
     def require_inference_deployment(self, model: InferenceModel | None = None) -> InferenceDeploymentIdentity | None:
         """Check the selected runtime's binding, text use and optional approval lock."""
@@ -2690,6 +2774,33 @@ class Agent(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, Angee
         self.require_inference_deployment(model)
         return model.bind(credential=self.inference_credential_for_runtime(model))
 
+    def infer(self, prompt: str, *, output_schema: Mapping[str, Any], timeout: float) -> InferenceResult:
+        """Ask this agent's own model once for an object under ``output_schema``, with no session or tools.
+
+        The request carries the agent's instructions, its runtime's request
+        settings and ``timeout`` in seconds, and its deployment is checked just
+        before it is sent. ``PermissionDenied`` or ``InferenceModelUnavailable``
+        says the agent cannot use its model (none selected, a deployment that is
+        not approved, an unusable credential or an unsupported request);
+        otherwise this raises what :meth:`InferenceModel.infer` raises.
+        """
+
+        model = self.model
+        if model is None:
+            raise InferenceModelUnavailable("Select an inference model for this agent.")
+        self.require_inference_deployment(model)
+        settings = cast(ModelSettings, {**(self.runtime_backend.model_settings(model) or {}), "timeout": timeout})
+        request = ModelRequest.user_text_prompt(prompt, instructions=self.instructions.strip() or None)
+        try:
+            return model.infer(
+                [request], output_schema=output_schema, settings=settings,
+                credential=self.inference_credential_for_runtime(model),
+            )
+        except IntegrationError as error:
+            raise InferenceModelUnavailable("The agent's inference credential cannot be used.") from error
+        except UserError as error:
+            raise InferenceModelUnavailable("The agent's model does not support this request.") from error
+
     def inference_credential_for_runtime(self, model: InferenceModel | None = None) -> Any:
         """Use the agent override within its configured provider and the catalogue otherwise."""
 
@@ -2754,7 +2865,7 @@ class AgentSessionManager[SessionT: AgentSession](_AgentSessionManagerBase[Sessi
         with actor_context(user), changeset(fresh=True), transaction.atomic():
             session = None
             if session_id is not None:
-                session = self.with_actor(user).with_action("post").filter(
+                session = self.with_actor(user).with_action('comment').filter(
                     agent_id=agent.pk, user_id=user.pk,
                 ).from_public_id(session_id)
                 if session is None:
@@ -2799,7 +2910,7 @@ class AgentSessionManager[SessionT: AgentSession](_AgentSessionManagerBase[Sessi
         if actor_user_id(actor) is None:
             return {}
         rows = (
-            self.with_actor(actor).with_action("participate")
+            self.with_actor(actor).with_action('comment')
             .filter(agent_id__in=[agent.pk for agent in agents if agent.runs_in_process])
             .exclude(status=SessionStatus.CLOSED)
             .first_per_group("agent_id", order_by=("-updated_at", "-pk"), limit=1)
@@ -2836,12 +2947,10 @@ class AgentSessionManager[SessionT: AgentSession](_AgentSessionManagerBase[Sessi
             session.unsudo()
             with system_context(reason="agents.session.initial_access"):
                 if user is not None:
-                    session.system_grant_record_access("contributor", user)
+                    session.system_grant_record_access("commenter", user)
                 # The open session derives execution from its agent. This grant
                 # can preserve inspection and the in-flight final batch after Close.
-                session.system_grant_record_access("inspector", locked.principal_subject())
-                if admin := platform_admin_role():
-                    session.system_grant_record_access("inspector", SubjectRef(admin, "member"))
+                session.system_grant_record_access("viewer", locked.principal_subject())
             return session
 
     def close_for_agent_as_system(self, agent: Any) -> None:
@@ -2860,8 +2969,9 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
     """
 
     sqid_prefix = "ase_"
+    immutable_write_reasons = {"user_id": ("delete.retain",)}
     immutable_fields = ("agent_id", "user_id")
-    rebac_grantable = {"reader": "share", "contributor": "share", "inspector": "share_inspection"}
+    rebac_grantable = {'viewer': 'share', 'commenter': 'share'}
     agent = models.ForeignKey("agents.Agent", on_delete=models.CASCADE, related_name="sessions")
     # Creator attribution outlives participation and does not transfer.
     user = models.ForeignKey(
@@ -2963,7 +3073,7 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
     def may_configure(self, actor: Any) -> bool:
         """Whether this actor may configure an open conversation."""
 
-        return self.status != SessionStatus.CLOSED and self.with_actor(actor).has_access("configure")
+        return self.status != SessionStatus.CLOSED and self.with_actor(actor).has_access('write')
 
     def may_select_model(self, actor: Any) -> bool:
         """Whether the actor may redirect model inference within this conversation."""
@@ -2992,7 +3102,7 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
 
     def _lock_configuration(self, actor: Any) -> Self:
         locked = type(self).system_queryset(lock=("self",)).get(pk=self.pk)
-        locked.require_access("configure", actor)
+        locked.require_access('write', actor)
         if locked.status == SessionStatus.CLOSED:
             raise ValidationError("Closed conversations cannot be configured.")
         if locked.turns.system_context(reason="agents.session.configure").open().exists():
@@ -3065,7 +3175,7 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
             raise ValidationError({"text": "A message is required."})
         with transaction.atomic():
             locked = type(self).system_queryset(lock=("self",)).get(pk=self.pk)
-            actor = locked.require_access("post", actor)
+            actor = locked.require_access('comment', actor)
             if session_blocker := SESSION_POST_BLOCKERS.get(locked.status):
                 raise ValidationError({"session": session_blocker})
             if agent_blocker := locked.chat_blocker():
@@ -3091,7 +3201,7 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
         actor = actor or instance_actor(self)
         with transaction.atomic():
             locked = type(self).system_queryset(lock=("self",)).get(pk=self.pk)
-            actor = locked.require_access("close", actor)
+            actor = locked.require_access('write', actor)
             with actor_context(actor) if actor is not None else nullcontext():
                 locked._close_locked()
             self.refresh_from_db()
@@ -3116,7 +3226,7 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
         actor = actor or instance_actor(self)
         with transaction.atomic():
             locked = type(self).system_queryset(lock=("self",)).get(pk=self.pk)
-            actor = locked.require_access("cancel", actor)
+            actor = locked.require_access('write', actor)
             with (
                 actor_context(actor) if actor is not None else nullcontext(),
                 system_context(
@@ -3140,7 +3250,7 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
         actor = actor or instance_actor(self)
         with transaction.atomic():
             locked = type(self).system_queryset(lock=("self",)).get(pk=self.pk)
-            actor = locked.require_access("cancel", actor)
+            actor = locked.require_access('write', actor)
             turn = locked.turns.with_actor(actor).active().order_by("index").first()
             if turn is not None:
                 locked.cancel_turn(turn, actor=actor)
@@ -3306,6 +3416,19 @@ _AgentTurnManager = AngeeHistoryManager.from_queryset(AgentTurnQuerySet)
 class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True):
     """One prompt-to-response cycle with append-only ACP updates."""
 
+    system_written = ('update',)
+    system_write_reasons = (
+        "agents.turn.runtime",
+        "agents.turn.post",
+        "agents.session.claim",
+        "agents.session.settle",
+        "agents.session.close",
+        "agents.session.cancel_turn",
+        "agents.session.execute",
+        "agents.session.deprovision",
+    )
+    system_fields = ("index", "context", "status", "updates", "text", "usage", "error")
+
     sqid_prefix = "atn_"
     immutable_fields = ("session_id", "index", "created_by_id", "prompt", "context")
     session = models.ForeignKey("agents.AgentSession", on_delete=models.CASCADE, related_name="turns")
@@ -3355,18 +3478,34 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
             ),
         )
 
-    def append_updates(self, batch: Sequence[dict[str, Any]]) -> bool:
-        """Append the claiming worker's batch and report whether it may continue."""
+    def validate_persistence(
+        self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
+    ) -> None:
+        super().validate_persistence(previous, fields=fields, reason=reason)
+        if previous is None and not self.accepts_system_reason(reason):
+            raise ValidationError("Actor turn creation must use AgentSession.post().")
 
+    def append_updates(self, batch: Sequence[dict[str, Any]]) -> bool:
+        """Check the execution principal, then append under an audited runtime scope."""
+
+        actor = current_actor()
         with transaction.atomic():
-            rows = type(self).objects.only("pk", "status", "updated_at").lock_if_supported()
-            locked = rows.filter(pk=self.pk).order_by("pk").first()
-            if locked is None:
+            if not type(self).system_queryset().filter(pk=self.pk).exists():
                 return False
-            if batch and locked.status in (TurnStatus.RUNNING, TurnStatus.CANCELED):
-                locked.updates = [*(self.updates or []), *batch]
-                locked.save(update_fields=["updates", "updated_at"])
-                self.updates = locked.updates
+            with lock_binding_targets([self]) as rows:
+                locked = rows[0]
+            with system_context(reason="agents.turn.executor"):
+                executor = locked.session.agent.principal_subject()
+            if actor is None or to_subject_ref(actor) != executor:
+                raise PermissionDenied("Only the session's executor may append runtime updates.")
+            if not locked.with_actor(actor).has_access("write"):
+                return False
+            with system_context(reason="agents.turn.runtime"):
+                if batch and locked.status in (TurnStatus.RUNNING, TurnStatus.CANCELED):
+                    locked.updates = [*(locked.updates or []), *batch]
+                    locked.sudo(reason="agents.turn.runtime").save(update_fields=["updates", "updated_at"])
+                    locked.unsudo()
+                    self.updates = locked.updates
             return locked.status == TurnStatus.RUNNING
 
     def public_updates(self, actor: Any, *, after: int = 0) -> Iterator[tuple[int, dict[str, Any]]]:

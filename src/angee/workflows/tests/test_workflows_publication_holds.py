@@ -26,7 +26,7 @@ def test_publication_hold_is_exact_atomic_authorized_and_explicitly_released(exe
     actor, _ = execution
     first = load_workflow(document("entry"), key="held_first", actor=actor)
     second = load_workflow(document("entry"), key="held_second", actor=actor)
-    other = create_user("no-hold-write")
+    other = create_user("no-hold-write", audience="member")
     expected = {first.pk: first.published_id, second.pk: second.published_id}
     token, competing = uuid4(), uuid4()
 
@@ -184,7 +184,7 @@ def test_concurrent_publication_cannot_overtake_acquired_hold(execution):
 
 def test_scoped_collection_ignores_nonwritable_held_matches(execution):
     admin, _ = execution
-    actor = create_user("scoped-workflow-writer")
+    actor = create_user("scoped-workflow-writer", audience="member")
     visible = load_workflow(document("entry"), key="writable_workflow", actor=admin)
     hidden = load_workflow(document("entry"), key="hidden_held_workflow", actor=admin)
     with actor_context(admin):

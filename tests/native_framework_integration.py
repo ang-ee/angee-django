@@ -117,7 +117,7 @@ class ReplyJoins(DeliveryFixtures):
 
     def test_quota_honours_each_callers_limit_on_an_existing_period(self):
         quota = apps.get_model("posts", "Quota")
-        with system_context(reason="quota reserve"):
+        with system_context(reason="posts.quota"):
             period = quota.objects.open_period(integration=self.feed, scope="example:project:shared")
             self.assertTrue(quota.objects.consume(period=period, units=70, limit=100))
             self.assertFalse(quota.objects.consume(period=period, units=20, limit=80))
@@ -208,4 +208,4 @@ class PostgreSQLJoins(DeliveryFixtures):
             replies = list(pool.map(prepare, ("run-one", "run-two")))
         self.assertEqual(sum(reply is not None for reply in replies), 1)
         with system_context(reason="reply race result"):
-            self.assertEqual(Message.objects.filter(parent=comment, direction="outbound").count(), 1)
+            self.assertEqual(Message.objects.filter(reply_to=comment, direction="outbound").count(), 1)

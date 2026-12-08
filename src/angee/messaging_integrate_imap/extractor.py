@@ -160,10 +160,11 @@ def import_mbox_page(
                 before = {
                     pk: (thread, parent)
                     for pk, thread, parent in messages.with_external_ids([item.external_id for item in parsed])
-                    .filter(channel=locked).values_list("pk", "thread_id", "parent_id")
+                    .filter(channel=locked)
+                    .values_list("pk", "thread_id", "reply_to_id")
                 }
                 landed = messages.ingest(parsed, channel=locked, historical=True, preserve_existing=True)
-                changed = changed or any(before.get(row.pk) != (row.thread_id, row.parent_id) for row in landed)
+                changed = changed or any(before.get(row.pk) != (row.thread_id, row.reply_to_id) for row in landed)
         offset += len(parsed)
         checkpoint = {
             "file": str(file.sqid), "digest": file.content_hash,

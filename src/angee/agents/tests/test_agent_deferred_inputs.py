@@ -16,7 +16,7 @@ InferenceModel = apps.get_model("agents", "InferenceModel")
 
 def test_deployment_identity_refreshes_deferred_handle(db: None, monkeypatch):
     provider = _provider("deferred-identity", backend_class="ollama")
-    with system_context(reason="test.agents.identity"):
+    with system_context(reason="fixtures.load"):
         model = InferenceModel.objects.create(provider=provider, name="catalogue", config={"provider_model": "native"})
         model = InferenceModel.objects.only("pk").get(pk=model.pk)
     with system_context(reason="test.agents.identity.read"):
@@ -29,7 +29,7 @@ def test_deployment_identity_refreshes_deferred_handle(db: None, monkeypatch):
 def test_agent_error_classifier_loads_nullable_deferred_model(db: None, monkeypatch, has_model):
     """Agent error classifier loads nullable deferred model."""
     provider = _provider("deferred-error", backend_class="anthropic")
-    with system_context(reason="test.agents.error.seed"):
+    with system_context(reason="fixtures.load"):
         model = InferenceModel.objects.create(provider=provider, name="claude") if has_model else None
         agent = Agent.objects.create(name="Error classifier", owner=provider.owner, model=model)
         agent = Agent.objects.only("pk").get(pk=agent.pk)
@@ -49,7 +49,7 @@ def test_inference_model_classifies_through_a_deferred_provider(db: None, error,
     """Consumers can classify failures without reading provider infrastructure."""
 
     provider = _provider("model-error", backend_class="anthropic")
-    with system_context(reason="test.agents.model_error.seed"):
+    with system_context(reason="fixtures.load"):
         model = InferenceModel.objects.create(provider=provider, name="model")
         model = InferenceModel.objects.only("pk").get(pk=model.pk)
 
@@ -63,7 +63,7 @@ def test_provision_inputs_and_readiness_load_uncached_relations(
     """Provision inputs and readiness load uncached relations."""
     provider = _provider("routed-inputs", backend_class="ollama")
     owner = get_user_model().objects.create_user(username="routed-inputs-agent-owner")
-    with system_context(reason="test.agents.inputs.seed"):
+    with system_context(reason="fixtures.load"):
         if not has_credential:
             provider.credential = None
             provider.save(update_fields=["credential"])
