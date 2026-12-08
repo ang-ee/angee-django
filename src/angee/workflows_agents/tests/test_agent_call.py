@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 from django.apps import apps
+from django.core.exceptions import ValidationError
 from django.db import OperationalError
 from django.db.models.functions import Now
 from django.utils import timezone
@@ -484,3 +485,16 @@ def test_publication_refuses_an_agent_its_publisher_cannot_call(execution: Any, 
     [issue] = [issue for issue in refused.value.issues if issue.code == "publisher_access"]
     assert issue.node == "agent"
     assert "caller" in issue.message
+
+
+@pytest.mark.parametrize("inputs", [["text", "text"], ["session"]])
+def test_both_agent_steps_refuse_the_same_bad_inputs_with_the_same_message(inputs: list[str]) -> None:
+    from angee.workflows_agents.steps import StartConversation
+
+    config = {"agent": "agt_any", "prompt_template": "{input}", "inputs": inputs}
+    messages = []
+    for step, extra in ((AgentCall, {"output": {"type": "object"}, "fallback": {}}), (StartConversation, {})):
+        with pytest.raises(ValidationError) as refused:
+            step.parse_config({**config, **extra})
+        messages.append(refused.value.message_dict)
+    assert messages[0] == messages[1]
