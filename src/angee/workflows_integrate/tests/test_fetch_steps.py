@@ -48,7 +48,7 @@ def graph(*, limit: int = 30) -> dict[str, Any]:
             "fetch": {
                 "step": "map",
                 "input": {"items": {"from": "input", "path": ["sources"]}},
-                "body": {"step": "http_fetch", "config": {"limit": 5}},
+                "body": {"step": "http_fetch", "input": {"from": "item"}, "config": {"limit": 5}},
                 "next": {"done": "dedupe", "failed": "dedupe"},
             },
             "dedupe": {
@@ -121,3 +121,16 @@ def test_no_items_settles_empty(execution: Any) -> None:
     run, _requests = run_fetch(actor, [BLOG], bodies)
 
     assert dedupe_row(run).outcome == "empty"
+
+
+def test_a_dtd_is_refused_in_any_encoding(execution: Any) -> None:
+    """The parser, not a byte scan, refuses a DTD; UTF-16 cannot hide one."""
+    actor, _sent = execution
+    bodies = {"blog.example.com": (200, EVIL_BODY.decode().replace('version="1.0"?>', 'version="1.0" encoding="UTF-16"?>', 1).encode("utf-16"))}
+
+    run, _requests = run_fetch(actor, [BLOG], bodies)
+
+    row = dedupe_row(run)
+    assert row.outcome == "empty"
+    body_row = StepRun.system_queryset().get(run=run, node_key="fetch.body", map_index=0)
+    assert body_row.status == "failed"

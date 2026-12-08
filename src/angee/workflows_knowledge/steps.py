@@ -6,7 +6,7 @@ from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.utils.text import Truncator
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
-from rebac import actor_context
+from rebac import actor_context, to_object_ref
 
 from angee.base.models.base import record_display_label
 from angee.base.models.identity import public_id_for, public_id_of
@@ -22,6 +22,7 @@ from angee.workflows.decision_steps import DecisionStep
 from angee.workflows.formatting import render_format_text
 from angee.workflows.maps import MapItem
 from angee.workflows.steps import Settlement, Step, StepMode
+from angee.workflows.triggers import TriggerGrantTarget
 
 PageId = Annotated[
     str,
@@ -111,6 +112,11 @@ class ReadKnowledgePage(Step[None, ReadPageOutput, ReadPageConfig]):
         page_model = apps.get_model("knowledge", "Page")
         vault_model = apps.get_model("knowledge", "Vault")
         page = ctx.load(page_model, ctx.config.page) if ctx.config.page is not None else ctx.subject
+        if ctx.config.page is not None:
+            # A publisher-chosen page is read as the run's actor: its publisher must be able to read it too.
+            ctx.run.version.require_publisher_access((
+                TriggerGrantTarget(to_object_ref(page), "viewer", grant_permission="read"),
+            ))
         if page is None:
             raise ValidationError("Choose a page, or start the workflow on a knowledge page.")
         page = page.require_markdown()

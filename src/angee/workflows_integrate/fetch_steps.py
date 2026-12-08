@@ -117,12 +117,16 @@ def parse_json_items(body: bytes, source: FeedSource) -> list[FeedItem]:
 
 
 def parse_rss_items(body: bytes, source: FeedSource) -> list[FeedItem]:
-    """Read RSS 2.0 items or Atom entries; refuse documents that declare a DTD or entities."""
-    upper = body.upper()
-    if b"<!DOCTYPE" in upper or b"<!ENTITY" in upper:
+    """Read RSS 2.0 items or Atom entries; the parser refuses any DTD before it can declare an entity."""
+    parser = ElementTree.XMLParser()
+
+    def refuse_dtd(*_args: Any) -> None:
         raise ValidationError(f"The feed {source.name!r} declares a DTD, which is not read.")
+
+    parser.parser.StartDoctypeDeclHandler = refuse_dtd
+    parser.parser.EntityDeclHandler = refuse_dtd
     try:
-        root = ElementTree.fromstring(body)
+        root = ElementTree.fromstring(body, parser=parser)
     except ElementTree.ParseError as error:
         raise ValidationError(f"The feed {source.name!r} is not valid XML.") from error
     items = []

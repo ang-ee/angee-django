@@ -308,6 +308,25 @@ def test_read_page_refuses_a_configured_page_the_actor_cannot_read(
     assert run.status == "failed"
 
 
+def test_read_page_refuses_a_configured_page_its_publisher_cannot_read(
+    page_tree: tuple[Any, Any, Any, Any],
+) -> None:
+    owner, _vault, _folder, page = page_tree
+    publisher = create_user("read-page-publisher@example.com")
+
+    class SubjectlessReadKnowledgePage(ReadKnowledgePage):
+        key = "test_knowledge_read_unpublishable_page"
+        subject = None
+
+    with register_steps(SubjectlessReadKnowledgePage):
+        run = execute(
+            SubjectlessReadKnowledgePage, owner, config={"page": public_id_of(page)}, workflow_owner=publisher,
+        )
+
+    assert run.status == "failed"
+    assert "Brief" not in str(run.output)
+
+
 def test_shipped_workflows_start_on_the_console_base_page_subject(
     page_tree: tuple[Any, Any, Any, Any],
     installed_workflows: tuple[Any, dict[str, Any]],

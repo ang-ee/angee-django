@@ -6,11 +6,13 @@ from datetime import timedelta
 from typing import Any
 
 from asgiref.sync import async_to_sync
-from django.core.exceptions import ImproperlyConfigured, ValidationError
+from django.core.exceptions import ImproperlyConfigured, PermissionDenied, ValidationError
 from fastmcp.exceptions import ToolError
 from pydantic import BaseModel, ConfigDict, Field, JsonValue
 from rebac import actor_context
+from rebac.actors import to_subject_ref
 
+from angee.base.permissions import actor_user_id
 from angee.mcp.graphql import require_actor_tool
 from angee.mcp.server import mcp_server
 from angee.workflows.steps import Settlement, Step, StepMode
@@ -66,6 +68,11 @@ class CallTool(Step[dict[str, JsonValue], Any, CallToolConfig]):
 
     def run(self, ctx: Any) -> Settlement:
         tool = native_tool(ctx.config.tool)
+        version = ctx.run.version
+        read_only = bool(tool.annotations is not None and tool.annotations.readOnlyHint)
+        if not read_only and version.published_by_id is not None and actor_user_id(to_subject_ref(ctx.actor)) != version.published_by_id:
+            # A write runs as the run's actor; only the author of these arguments may spend that authority.
+            raise PermissionDenied(f"The write tool {ctx.config.tool!r} runs only when its workflow's publisher runs it.")
         ctx.begin_effect()
 
         async def call() -> Any:
