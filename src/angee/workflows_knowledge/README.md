@@ -10,10 +10,8 @@ table or column and the addon keeps no private registry.
   to a configurable body-length bound (20,000 characters by default). It
   returns the page's vault and optional parent folder, so drafts can be filed
   beside either a nested or top-level brief.
-- `knowledge_file_page_text` projects any producer's successful `text` to
-  this addon's filing shape. The workflow engine performs that projection; the
-  knowledge adapter does not import an agent adapter's output type.
-- `knowledge_file_pages` renders ordered titles, then asks
+- `knowledge_file_pages` reads only the `text` of each writer's answer, so a
+  map of writers binds to it directly; it renders ordered titles, then asks
   `PageManager.create_markdown_pages` to validate and create the complete
   batch or none. Its title template sees only `prefix`, `number`, and the
   item's title.
