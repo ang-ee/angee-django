@@ -207,6 +207,12 @@ def compose_schema(
     seen: dict[tuple[str | int, ...], dict[str, Any]] = {}
     for path, expected, required, project in constraints:
         identity = tuple(path)
+        if not path and not schema and not seen and not project:
+            # The first whole-root contract on an empty schema is the result itself, not a constraint on it.
+            result = copy.deepcopy(expected)
+            definitions = result.setdefault("$defs", {})
+            seen[identity] = expected
+            continue
         known = seen.get(identity) or schema_at(result, path)
         if known and expected and not schemas_match(known, expected) and not project:
             raise ValidationError("Consumers declare incompatible schemas for the same path.")

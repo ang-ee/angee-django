@@ -13,6 +13,7 @@ from pydantic import BaseModel
 from rebac import current_actor
 from rebac.actors import to_subject_ref
 
+from angee.iam.testing import create_user
 from angee.mcp.graphql import ACTOR_EXECUTION_META
 from angee.workflows.definition import DefinitionInvalid
 from angee.workflows.states import RunStatus
@@ -107,3 +108,18 @@ def test_a_binding_to_an_argument_the_tool_lacks_is_refused_at_publication(
 
     with pytest.raises(DefinitionInvalid, match="folder"):
         load_workflow(document, key="test-call-tool-unknown-argument", actor=actor, subject_model="")
+
+
+def test_a_write_tool_is_refused_when_someone_other_than_the_publisher_runs_it(
+    execution: Any, registry: dict[str, Any],
+) -> None:
+    publisher, _sent = execution
+    starter = create_user("call-tool-starter")
+    workflow = load_workflow(graph("create_note"), key="test-call-tool-delegated", actor=publisher, subject_model="")
+    workflow.with_actor(publisher).grant_record_access("starter", starter)
+
+    run = run_until(start_run(workflow, actor=starter, input={"title": "Morning one-pager"}))
+
+    assert run.status == RunStatus.FAILED
+    assert "publisher" in (run.failure_reason or "")
+    assert "args" not in registry
