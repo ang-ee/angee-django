@@ -86,6 +86,22 @@ _REPROCESS_DETAIL_DESCRIPTION = (
 
 
 _GRAPH_STEP_RUNS = "_graph_step_runs"
+_NOTE_ATTEMPTS = "_note_attempts"
+
+
+def _note_attempt_rows() -> Any:
+    """The attempt columns a note read needs, in attempt order; the step's read rule already admitted them."""
+    return StepAttempt.system_queryset().only("step_run_id", "number", "notes").order_by("number")
+
+
+def _note_attempts(info: strawberry.Info) -> Prefetch:
+    """Read the listed steps' own attempt notes once."""
+    return Prefetch("attempts", queryset=_note_attempt_rows(), to_attr=_NOTE_ATTEMPTS)
+
+
+def _reused_note_attempts(info: strawberry.Info) -> Prefetch:
+    """A reprocessed row reuses another row's result, so its notes are that row's attempts'."""
+    return Prefetch("reused_from__attempts", queryset=_note_attempt_rows(), to_attr=_NOTE_ATTEMPTS)
 
 
 def _graph_step_runs(info: strawberry.Info) -> Prefetch:
@@ -333,10 +349,12 @@ class StepRunType(AngeeNode):
     created_at: auto
     updated_at: auto
 
-    @strawberry_django.field(only=["notes"])
+    @strawberry_django.field(only=["reused_from_id"], prefetch_related=[_note_attempts, _reused_note_attempts])
     def notes(self) -> list[StepNoteType]:
-        """Expose the note's small contract rather than untyped JSON."""
-        return [StepNoteType(**note) for note in cast(Any, self).notes]
+        """Every attempt's notes in order, each told with its attempt number."""
+        step = cast(Any, self)
+        ran = step.reused_from if step.reused_from_id is not None else step
+        return [StepNoteType(**note, attempt=attempt.number) for attempt in getattr(ran, _NOTE_ATTEMPTS) for note in attempt.notes]
 
     @strawberry_django.field(only=["node_key", "run_id"], prefetch_related=_map_steps)
     def map_steps(self, info: strawberry.Info) -> list[StepRunType]:
@@ -398,6 +416,12 @@ class StepAttemptType(AngeeNode):
     error: str | None
     stacktrace: str | None
     effect_started_at: auto
+
+    @strawberry_django.field(only=["notes", "number"])
+    def notes(self) -> list[StepNoteType]:
+        """This attempt's reader-facing notes."""
+        attempt = cast(Any, self)
+        return [StepNoteType(**note, attempt=attempt.number) for note in attempt.notes]
 
     @strawberry_django.field(only=["acknowledged_by_id"])
     def acknowledged_by(self) -> PublicID | None:

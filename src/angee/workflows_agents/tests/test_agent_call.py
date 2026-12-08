@@ -26,7 +26,7 @@ from angee.workflows.definition import DefinitionInvalid
 from angee.workflows.execution import executor
 from angee.workflows.states import RunStatus, StepRunStatus
 from angee.workflows.steps import Step
-from angee.workflows.testing.drivers import load_workflow, run_until, start_run
+from angee.workflows.testing.drivers import load_workflow, run_until, start_run, step_notes
 from angee.workflows_agents.steps import SETTLEMENT_ALLOWANCE, AgentCall
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -230,7 +230,7 @@ def test_an_unusable_answer_settles_the_fallback_after_one_request(
     assert rows["agent"].status == StepRunStatus.SUCCEEDED
     assert rows["agent"].outcome == "no_answer"
     assert rows["agent"].output == {"output": FALLBACK}
-    [note] = rows["agent"].notes
+    [note] = step_notes(rows["agent"])
     assert note["tone"] == "warning" and reason in note["message"]
     assert rows["consume"].input == {"relevant": True, "escalate": False}
     assert run.status == RunStatus.SUCCEEDED
@@ -275,7 +275,7 @@ def test_a_call_that_runs_out_of_time_keeps_its_claim_and_settles_the_fallback(
     assert rows["agent"].status == StepRunStatus.SUCCEEDED
     assert rows["agent"].outcome == "no_answer"
     assert rows["agent"].output == {"output": FALLBACK}
-    [note] = rows["agent"].notes
+    [note] = step_notes(rows["agent"])
     assert InferenceDiagnostic.TEMPORARY_FAILURE.message in note["message"]
     assert run.status == RunStatus.SUCCEEDED
 
@@ -343,7 +343,7 @@ def test_an_agent_that_cannot_answer_settles_the_fallback_without_a_request(
     assert model.requests == []
     assert rows["agent"].outcome == "no_answer"
     assert rows["agent"].output == {"output": FALLBACK}
-    assert reason in rows["agent"].notes[-1]["message"]
+    assert reason in step_notes(rows["agent"])[-1]["message"]
     assert run.status == RunStatus.SUCCEEDED
 
 

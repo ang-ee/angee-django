@@ -48,7 +48,7 @@ from angee.provenance.statements import (
 )
 from angee.workflows.runner import runner
 from angee.workflows.steps import Retryable, Wait
-from angee.workflows.testing.drivers import decide, load_workflow, run_until
+from angee.workflows.testing.drivers import decide, load_workflow, run_until, step_notes
 from angee.workflows_celery.testing import deliver_decision_wakes
 from angee.workflows_integrate import steps
 from angee.workflows_integrate.steps import ConflictReview, CoverageInput, Rescan, StreamStage
@@ -878,7 +878,7 @@ def test_a_step_waits_for_pending_discovery_without_an_attempt_and_resumes_once_
 
     waiting = step_row(run)
     assert (waiting.status, waiting.waiting_kind, waiting.retries) == ("waiting", "time", 0)
-    assert waiting.notes[-1]["message"] == "Connection discovery must finish before syncing."
+    assert step_notes(waiting)[-1]["message"] == "Connection discovery must finish before syncing."
     attempt = StepAttempt.system_queryset().get(step_run=waiting)
     assert attempt.effect_started_at is None and attempt.error == ""
     assert cycle.extracted == []
@@ -905,12 +905,12 @@ def test_a_step_waiting_on_a_due_discovery_backs_off_and_notes_once_per_attempt(
         assert runner.execute(step_row(run).pk)
         delays.append(step_row(run).wake_at - started)
     assert delays[1] > timedelta(seconds=1.5) and delays[2] > timedelta(seconds=3)
-    assert [note["message"] for note in step_row(run).notes] == [message]
+    assert [note["message"] for note in step_notes(step_row(run))] == [message]
     with system_context(reason="test discovery starts another attempt"):
         type(bridge).objects.filter(pk=bridge.pk).update(discovery_attempts=bridge.discovery_attempts + 1)
     wake(run)
     assert runner.execute(step_row(run).pk)
-    assert [note["message"] for note in step_row(run).notes] == [message, message]
+    assert [note["message"] for note in step_notes(step_row(run))] == [message, message]
     assert step_row(run).retries == 0 and cycle.extracted == []
 
 

@@ -1001,7 +1001,9 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
                 steps = run.step_runs.system_context(reason="workflows.start")
                 steps.bulk_create([steps.model(
                     run=run, node_key=row.node_key, map_index=row.map_index, rank=row.rank, status=row.status,
-                    outcome=row.outcome, input=row.input, output=row.output, notes=row.notes,
+                    outcome=row.outcome, input=row.input, output=row.output,
+                    # The attempts that produced a reused result stay on the row that ran them.
+                    reused_from_id=row.reused_from_id or row.pk,
                 ) for row in reused])
             with self.lock_run(run.pk) as locked:
                 locked.admit_subject()
@@ -1523,7 +1525,7 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
         if not attempt.settlement.keeps_watches:
             step_run.watches.all().delete()
         if step_run.attempts.filter(number=step_run.attempt).close(
-            attempt.result, attempt.diagnostic_error or attempt.error, attempt.stacktrace,
+            attempt.result, attempt.diagnostic_error or attempt.error, attempt.stacktrace, notes=list(attempt.notes),
         ) != 1:
             raise Superseded
         current = self.model._base_manager.defer("input", "output", "state", "notes").get(pk=step_run.pk)
@@ -1644,12 +1646,12 @@ class StepAttemptQuerySet[T: StepAttempt](AngeeQuerySet[T]):
         """Retain when a live attempt first reaches a possible external effect."""
         return self.filter(effect_started_at__isnull=True).update(effect_started_at=Now(), updated_at=Now())
 
-    def close(self, result: str, error: str = "", stacktrace: str = "") -> int:
-        """Close unfinished attempts once, sanitizing their diagnostic columns."""
+    def close(self, result: str, error: str = "", stacktrace: str = "", *, notes: list[dict[str, Any]] = ()) -> int:
+        """Close unfinished attempts once, sanitizing their diagnostic columns and bounding their notes."""
         return self.filter(finished_at__isnull=True).update(
             finished_at=Now(), result=result,
             error=error,
-            stacktrace=stacktrace, updated_at=Now(),
+            stacktrace=stacktrace, notes=self.model.keep_notes(list(notes)), updated_at=Now(),
         )
 
 

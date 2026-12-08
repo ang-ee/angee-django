@@ -633,7 +633,6 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
         settlement: AttemptRecord | None = None,
         *,
         records: list[Any] | None = None,
-        notes: list[dict[str, str]] | None = None,
     ) -> None:
         """Settle an attempt, plan the graph and write this locked run's state.
 
@@ -660,9 +659,6 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
                                 content_type_id=record.content_type_id, object_id=record.object_id,
                                 operation=record.operation, defaults={"label": record.label},
                             )
-                    if notes:
-                        # A failed attempt's notes stay too: they explain what a retry changed.
-                        step_runs.filter(pk=step_run.pk).update(notes=StepRun.keep_notes(step_run.notes, notes))
             if terminal:
                 self._publish_update()
                 return
@@ -1082,6 +1078,10 @@ class StepRun(AngeeDataModel, concrete=True):
     sqid_prefix = "wsr_"
 
     run = models.ForeignKey("workflows.WorkflowRun", on_delete=models.CASCADE, related_name="step_runs")
+    reused_from = models.ForeignKey(
+        "self", on_delete=models.SET_NULL, null=True, blank=True, related_name="+", editable=False,
+        help_text="The step run whose attempts produced this reprocessed row's reused result.",
+    )
     node_key = models.CharField(
         max_length=NAME_MAX_LENGTH + len(MAP_BODY_SUFFIX),
         help_text="A declared node key, with room for a map item's .body suffix.",
@@ -1111,34 +1111,6 @@ class StepRun(AngeeDataModel, concrete=True):
     notes = models.JSONField(default=list)
 
     objects = StepRunManager()
-
-    MAX_NOTES: ClassVar[int] = 50
-    MAX_NOTE_MESSAGE: ClassVar[int] = 500
-    MAX_NOTE_DATA: ClassVar[int] = 4096
-
-    @classmethod
-    def keep_notes(cls, kept: list[dict[str, Any]], added: list[dict[str, Any]]) -> list[dict[str, Any]]:
-        """Append notes within the per-step cap; the last kept slot says how many were dropped.
-
-        A long message is shortened, and ``data`` over its size bound is dropped, so
-        one chatty step cannot grow its row without bound.
-        """
-        notes = list(kept)
-        dropped = 0
-        for note in added:
-            if len(notes) >= cls.MAX_NOTES - 1:
-                dropped += 1
-                continue
-            note = dict(note)
-            if len(note["message"]) > cls.MAX_NOTE_MESSAGE:
-                note["message"] = note["message"][: cls.MAX_NOTE_MESSAGE - 1] + "…"
-            if "data" in note and len(canonical_json(note["data"])) > cls.MAX_NOTE_DATA:
-                note.pop("data")
-            notes.append(note)
-        if dropped and len(notes) < cls.MAX_NOTES:
-            attempt = added[-1].get("attempt")
-            notes.append({"tone": "warning", "message": f"{dropped} more notes were not kept.", "attempt": attempt})
-        return notes
 
     @classmethod
     def validate_persistence_operation(cls, operation: str, reason: str | None) -> None:
@@ -1571,8 +1543,36 @@ class StepAttempt(AngeeDataModel, concrete=True):
     acknowledged_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="+",
     )
+    notes = models.JSONField(default=list, help_text="Reader-facing notes this attempt left, kept when it fails.")
 
     objects = _StepAttemptManager()
+
+    MAX_NOTES: ClassVar[int] = 50
+    MAX_NOTE_MESSAGE: ClassVar[int] = 500
+    MAX_NOTE_DATA: ClassVar[int] = 4096
+
+    @classmethod
+    def keep_notes(cls, added: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Bound one attempt's notes; the last kept slot says how many were dropped.
+
+        A long message is shortened, and ``data`` over its size bound is dropped, so
+        one chatty attempt cannot grow its row without bound.
+        """
+        notes: list[dict[str, Any]] = []
+        dropped = 0
+        for note in added:
+            if len(notes) >= cls.MAX_NOTES - 1:
+                dropped += 1
+                continue
+            note = dict(note)
+            if len(note["message"]) > cls.MAX_NOTE_MESSAGE:
+                note["message"] = note["message"][: cls.MAX_NOTE_MESSAGE - 1] + "…"
+            if "data" in note and len(canonical_json(note["data"])) > cls.MAX_NOTE_DATA:
+                note.pop("data")
+            notes.append(note)
+        if dropped:
+            notes.append({"tone": "warning", "message": f"{dropped} more notes were not kept."})
+        return notes
 
     def __str__(self) -> str:
         """Identify this retained claim within its step."""
