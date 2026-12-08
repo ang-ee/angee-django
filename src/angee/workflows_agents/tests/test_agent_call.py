@@ -21,12 +21,13 @@ from angee.agents.backends import InferenceDiagnostic, TransientInferenceError
 from angee.agents.models import AgentLifecycle, RuntimeStatus
 from angee.agents.testing.providers import make_provider
 from angee.agents_integrate_ollama.backend import OllamaInferenceBackend
+from angee.iam.testing import create_user
 from angee.workflows.context import StepContext
 from angee.workflows.definition import DefinitionInvalid
 from angee.workflows.execution import executor
 from angee.workflows.states import RunStatus, StepRunStatus
 from angee.workflows.steps import Step
-from angee.workflows.testing.drivers import load_workflow, run_until, start_run, step_notes
+from angee.workflows.testing.drivers import load_workflow, publish_draft, run_until, start_run, step_notes
 from angee.workflows_agents.steps import SETTLEMENT_ALLOWANCE, AgentCall
 
 pytestmark = pytest.mark.django_db(transaction=True)
@@ -467,3 +468,19 @@ def test_named_inputs_are_checked_at_publication(execution: Any, model: Model, c
 
     with pytest.raises(DefinitionInvalid):
         load_workflow(graph, key=f"agent-call-named-{change}", actor=actor, subject_model="")
+
+
+def test_publication_refuses_an_agent_its_publisher_cannot_call(execution: Any, model: Model) -> None:
+    actor, _sent = execution
+    agent = make_agent(actor)
+    workflow = load_workflow(document(agent), key="agent-call-editor", actor=actor, subject_model="agents.Agent")
+    editor = create_user("editor@example.test")
+    with system_context(reason="tests.agent_call.editor"):
+        workflow.system_grant_record_access("editor", editor)
+
+    with pytest.raises(DefinitionInvalid) as refused:
+        publish_draft(workflow, draft=document(agent), actor=editor)
+
+    [issue] = [issue for issue in refused.value.issues if issue.code == "publisher_access"]
+    assert issue.node == "agent"
+    assert "caller" in issue.message

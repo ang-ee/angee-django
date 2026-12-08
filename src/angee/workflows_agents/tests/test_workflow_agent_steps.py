@@ -7,6 +7,7 @@ from django.apps import apps
 
 from angee.workflows.runner import runner
 from angee.workflows.testing.drivers import load_workflow, run_until
+from angee.workflows_agents.tests.test_agent_call import make_agent
 
 StepRun = apps.get_model("workflows", "StepRun")
 WorkflowRun = apps.get_model("workflows", "WorkflowRun")
@@ -18,6 +19,7 @@ def test_mapped_conversation_label_is_bound_on_claim_but_not_while_queued(execut
     """The authored label names a claimed row; an unclaimed explicit body still has no input."""
 
     actor, _deliveries = execution
+    agent = make_agent(actor)
     workflow = load_workflow(
         {
             "nodes": {
@@ -29,7 +31,7 @@ def test_mapped_conversation_label_is_bound_on_claim_but_not_while_queued(execut
                             "data": {"from": "item"},
                             "label": {"from": "item", "path": ["title"]},
                         },
-                        "config": {"agent": "agt_unreached", "prompt_template": "Write {input[title]}"},
+                        "config": {"agent": agent.sqid, "prompt_template": "Write {input[title]}"},
                     },
                 }
             },

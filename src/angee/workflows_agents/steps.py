@@ -23,7 +23,7 @@ from angee.agents.models import (
     TurnStatus,
 )
 from angee.agents.protocol import TURN_FAILURE_MESSAGE
-from angee.base.models.identity import public_id_of
+from angee.base.models.identity import instance_from_public_id, public_id_of
 from angee.base.validators import validate
 from angee.jobs.timeouts import task_time_budget
 from angee.workflows.formatting import render_format_text
@@ -220,6 +220,11 @@ class StartConversation(NamedInputs, Step[ConversationInput, ConversationOutput,
     key = "start_conversation"
     label = "Start conversation"
     summary = "Ask an agent in a conversation where it can use its tools, and wait for its answer."
+
+    @classmethod
+    def grant_targets(cls, config: Any) -> tuple[TriggerGrantTarget, ...]:
+        """The principal calls the configured agent."""
+        return agent_grant_targets(config)
     outcomes = {"done": "Answer prepared", "no_reply": "No answer"}
 
     @classmethod
@@ -237,9 +242,7 @@ class StartConversation(NamedInputs, Step[ConversationInput, ConversationOutput,
         data = ctx.input.prompt_data(ctx.config.inputs)
         prompt = render_prompt(ctx.config.prompt_template, context=context, data=data)
         agent = ctx.load(apps.get_model("agents", "Agent"), ctx.config.agent, permission="call")
-        ctx.run.version.require_publisher_access((
-            TriggerGrantTarget(to_object_ref(agent), "caller", grant_permission="call"),
-        ))
+        ctx.run.version.require_publisher_access(self.grant_targets(ctx.config))
         retained = ConversationState.model_validate(ctx.state) if ctx.state else None
         ungrounded: str | None = None
         if retained is not None:
@@ -310,6 +313,15 @@ class StartConversation(NamedInputs, Step[ConversationInput, ConversationOutput,
                 )
         ctx.watch(turn)
         return ctx.wait(until=retained.deadline, state=retained.model_dump(mode="json"))
+
+
+def agent_grant_targets(config: Any) -> tuple[TriggerGrantTarget, ...]:
+    """The configured agent, which the workflow principal calls."""
+    model = apps.get_model("agents", "Agent")
+    agent = instance_from_public_id(model, config.agent, queryset=model.system_queryset())
+    if agent is None:
+        raise ValidationError("The configured agent does not exist.")
+    return (TriggerGrantTarget(to_object_ref(agent), "caller", grant_permission="call"),)
 
 
 def require_run_turn(ctx: Any, identity: ConversationIdentity) -> Any:
@@ -392,6 +404,11 @@ class AgentCall(NamedInputs, Step[PromptInput, Any, AgentCallConfig]):
     key = "agent_call"
     label = "Call agent"
     summary = "Ask an agent once, without tools, for an answer that matches a schema."
+
+    @classmethod
+    def grant_targets(cls, config: Any) -> tuple[TriggerGrantTarget, ...]:
+        """The principal calls the configured agent."""
+        return agent_grant_targets(config)
     mode = StepMode.IO
     timeout = agent_call_claim()
     retry = RetryPolicy(max_attempts=2)
@@ -417,9 +434,7 @@ class AgentCall(NamedInputs, Step[PromptInput, Any, AgentCallConfig]):
         data = ctx.input.prompt_data(ctx.config.inputs)
         prompt = render_prompt(ctx.config.prompt_template, context=subject_context(ctx.subject), data=data)
         agent = ctx.load(apps.get_model("agents", "Agent"), ctx.config.agent, permission="call")
-        ctx.run.version.require_publisher_access((
-            TriggerGrantTarget(to_object_ref(agent), "caller", grant_permission="call"),
-        ))
+        ctx.run.version.require_publisher_access(self.grant_targets(ctx.config))
         if blocker := agent.chat_blocker():
             return self.fallback(ctx, blocker)
         ctx.heartbeat()

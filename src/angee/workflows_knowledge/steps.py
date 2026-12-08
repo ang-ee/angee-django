@@ -9,7 +9,7 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
 from rebac import actor_context, to_object_ref
 
 from angee.base.models.base import record_display_label
-from angee.base.models.identity import public_id_for, public_id_of
+from angee.base.models.identity import instance_from_public_id, public_id_for, public_id_of
 from angee.decisions.contracts import (
     DecisionContext,
     DecisionFact,
@@ -114,15 +114,23 @@ class ReadKnowledgePage(Step[None, ReadPageOutput, ReadPageConfig]):
         """A configured page needs no run subject; otherwise the subject is the page."""
         return None if config is not None and config.page is not None else cls.subject
 
+    @classmethod
+    def grant_targets(cls, config: Any) -> tuple[TriggerGrantTarget, ...]:
+        """A configured page, which the principal reads."""
+        if config is None or config.page is None:
+            return ()
+        model = apps.get_model("knowledge", "Page")
+        page = instance_from_public_id(model, config.page, queryset=model.system_queryset())
+        if page is None:
+            raise ValidationError("The configured page does not exist.")
+        return (TriggerGrantTarget(to_object_ref(page), "viewer", grant_permission="read"),)
+
     def run(self, ctx: Any) -> Settlement:
         page_model = apps.get_model("knowledge", "Page")
         vault_model = apps.get_model("knowledge", "Vault")
         page = ctx.load(page_model, ctx.config.page) if ctx.config.page is not None else ctx.subject
-        if ctx.config.page is not None:
-            # A publisher-chosen page is read as the run's actor: its publisher must be able to read it too.
-            ctx.run.version.require_publisher_access((
-                TriggerGrantTarget(to_object_ref(page), "viewer", grant_permission="read"),
-            ))
+        # A publisher-chosen page is read as the run's actor: its publisher must be able to read it too.
+        ctx.run.version.require_publisher_access(self.grant_targets(ctx.config))
         if page is None:
             raise ValidationError("Choose a page, or start the workflow on a knowledge page.")
         page = page.require_markdown()
