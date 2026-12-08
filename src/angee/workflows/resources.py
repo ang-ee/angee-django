@@ -185,13 +185,18 @@ class WorkflowDefinitionResource(AngeeResource):
 
         del is_create
         self.before_save_instance(instance, row, **kwargs)
+        layout = instance.layout
+        if "layout" not in row and isinstance(layout, dict):
+            # A kept canvas layout belongs to the previous document; positions of removed nodes are dropped.
+            nodes = (instance.draft or {}).get("nodes", {})
+            layout = {key: position for key, position in layout.items() if key in nodes}
         installed = type(instance).objects.install_definition(
             key=instance.key,
             name=instance.name,
             description=instance.description,
             subject_model=instance.subject_model,
             draft=instance.draft,
-            layout=instance.layout,
+            layout=layout,
             extensions=self._extensions_for(instance.key),
             publish=(
                 self.fields["publish"].clean(row) if "publish" in row else self.fields["publish"].default

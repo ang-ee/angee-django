@@ -442,6 +442,27 @@ def test_resource_row_installs_one_document_and_reuses_its_hash(
         assert Resource.objects.filter(source_addon=owner.name).count() == 1
 
 
+def test_a_reapplied_row_drops_saved_positions_of_nodes_it_removed(db: None, tmp_path: Any, register_step) -> None:
+    """A canvas layout saved in Studio survives a reinstall only for nodes that still exist."""
+
+    register_step(InstallProbe)
+    source = _write_workflow(tmp_path, {
+        "nodes": {"entry": {"step": "install_probe", "next": {"done": "finish"}}, "finish": {"step": "install_probe"}},
+    })
+    owner = make_addon(path=tmp_path, resources={"demo": [{"path": source}]})
+    Resource.objects.load_addons((owner,), tiers=[Resource.Tier.DEMO], allow_non_dev=True)
+    with system_context(reason="save a canvas layout"):
+        Workflow._base_manager.filter(key="extensible").update(layout={"entry": [0, 0], "finish": [0, 120]})
+
+    _write_workflow(tmp_path, {"nodes": {"entry": {"step": "install_probe"}}})
+    Resource.objects.load_addons((owner,), tiers=[Resource.Tier.DEMO], allow_non_dev=True)
+
+    with system_context(reason="read reinstalled workflow"):
+        workflow = Workflow.objects.get(key="extensible")
+        assert sorted(workflow.draft["nodes"]) == ["entry"]
+        assert workflow.layout == {"entry": [0.0, 0.0]}
+
+
 @pytest.mark.parametrize("subject_model", ["knowledge.Vault", "knowledge.vault", "knowledge.VAULT"])
 def test_install_canonicalizes_subject_model_identity(execution, subject_model):
     """The installation owner stores Django's canonical model identity once."""
