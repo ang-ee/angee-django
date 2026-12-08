@@ -2191,12 +2191,12 @@ def test_record_message_capabilities_have_constant_query_count(db: None, record_
     admin = _platform_admin("msg-capability-budget-admin")
     with actor_context(admin), system_context(reason="test.messaging.capability.budget.seed"), mute_changes():
         ticket = messaging_models.ThreadedTicket.objects.create(title="Capability budget")
-        attachment = messaging_models.ThreadAttachment.objects.ensure_for_record(ticket)
+        chatter = messaging_models.Thread.objects.ensure_chatter(ticket)
         sender = messaging_models.Handle.objects.for_user(admin)
         expected = {}
         for index in range(25):
             message = messaging_models.Message.objects.create(
-                thread=attachment.thread,
+                thread=chatter,
                 direction="internal",
                 message_type="notification" if index % 2 == 0 else "comment",
                 created_by=admin,

@@ -16,6 +16,7 @@ from angee.messaging.tests.test_messaging import channel as channel
 Handle = apps.get_model("parties", "Handle")
 Message = apps.get_model("messaging", "Message")
 Part = apps.get_model("messaging", "Part")
+Thread = apps.get_model("messaging", "Thread")
 ThreadAttachment = apps.get_model("messaging", "ThreadAttachment")
 ThreadNotification = apps.get_model("messaging", "ThreadNotification")
 
@@ -24,8 +25,8 @@ ThreadNotification = apps.get_model("messaging", "ThreadNotification")
 def test_only_comments_can_be_deleted_through_projection_and_locked_owner(comment_record, kind):
     case = comment_record
     with system_context(reason="test.comments.kind"):
-        attachment = ThreadAttachment.objects.ensure_for_record(case.record)
-        message = Message.objects.create(thread=attachment.thread, message_type=kind,
+        chatter = Thread.objects.ensure_chatter(case.record)
+        message = Message.objects.create(thread=chatter, message_type=kind,
                                          direction="internal", created_by=case.author,
                                          sender=Handle.objects.for_user(case.author))
     allowed = kind == Message.MessageKind.COMMENT
@@ -38,7 +39,7 @@ def test_only_comments_can_be_deleted_through_projection_and_locked_owner(commen
                 case.record.message_unlink(message)
             # The manager repeats the invariant under its row lock.
             with pytest.raises(ValueError, match="comment"):
-                Message.objects.unlink_from_thread(message, thread=attachment.thread)
+                Message.objects.unlink_from_thread(message, thread=chatter)
     assert Message._base_manager.filter(pk=message.pk).exists() is not allowed
 
 
@@ -144,8 +145,8 @@ def test_record_membership_is_required_even_for_a_writer(comment_record):
     case = comment_record
     with system_context(reason="test.comments.foreign"):
         other = ChatterDoc.objects.create(title="Other document")
-        attachment = ThreadAttachment.objects.ensure_for_record(other)
-        foreign = Message.objects.create(thread=attachment.thread, direction="internal", message_type="comment")
+        chatter = Thread.objects.ensure_chatter(other)
+        foreign = Message.objects.create(thread=chatter, direction="internal", message_type="comment")
     with actor_context(case.writer):
         with pytest.raises(ValueError, match="does not belong"):
             case.record.message_update_content(foreign, body="Foreign edit")

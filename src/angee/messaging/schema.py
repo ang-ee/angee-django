@@ -785,10 +785,10 @@ class NotificationMessagePointerType:
     def attachment(self) -> RecordPointerType | None:
         """The record pointer when it names the authorized message parent."""
 
-        attachment = cast(Any, self)._inbox_attachment
-        if attachment is None:
+        record = cast(Any, self)._inbox_record
+        if record is None:
             return None
-        return RecordPointerType.from_reference(attachment.record_ref, label=attachment.label)
+        return RecordPointerType.from_reference(record, label=cast(Any, self)._inbox_record_label)
 
 
 def _notification_message_pointers(info: strawberry.Info) -> Any:
@@ -2300,10 +2300,9 @@ def _record_thread_payload(
     """Return a record thread payload with follower state for the request user."""
 
     try:
-        attachment = ThreadAttachment.objects.readable_for_record(record, role=role)
+        thread = Thread.objects.readable_for_record(record, role=role)
     except PermissionDenied as error:
         return RecordThreadPayload.from_error(error, invalid_code="BAD_RECORD")
-    thread = attachment.thread if attachment is not None else None
     messages, message_result_count = (
         Message.objects.for_record(
             record,

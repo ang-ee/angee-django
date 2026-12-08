@@ -25,5 +25,5 @@ def end_unreadable_follows(*, instance: ThreadedModelMixin, **_kwargs: object) -
     """End record follows synchronously after the access owner revokes a grant."""
 
     apps.get_model("messaging", "ThreadFollower").objects.end_unreadable_for_record(
-        instance, role=apps.get_model("messaging", "ThreadAttachment").AttachmentRole.CHATTER,
+        instance,
     )

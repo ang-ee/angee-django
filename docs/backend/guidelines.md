@@ -1766,9 +1766,9 @@ those models ([shared test graph](../../tests/models.py)).
   row. A queryset update that writes only columns the history excludes (a
   counter), with at most auto-now stamps, records no version. A multi-table
   child's save records the child's history only; its version carries the inherited
-  columns, and its revert restores them. A record's chatter thread and edge are its
-  bookkeeping: they revert under the record's `write`, and undoing the record's
-  creation tears them down with it. Provenance autoconfig enables the native
+  columns, and its revert restores them. A record's chatter thread is its bookkeeping:
+  it reverts under the record's `write`, and undoing the record's creation tears it
+  down with it. Provenance autoconfig enables the native
   `SIMPLE_HISTORY_HISTORY_CHANGE_REASON_USE_TEXT_FIELD` setting, so simple-history
   allocates a separate nullable text change-reason field for each historical
   model; inherited tracking must never share mutable field instances across models.

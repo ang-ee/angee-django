@@ -197,7 +197,7 @@ def test_trash_and_restore_gate_page_and_parent_permissions(
         for role, actor in seats.items():
             grant_test_relation(target, role, actor)
         if resource == "thread":
-            row = apps.get_model("messaging", "ThreadAttachment").objects.ensure_for_record(page).thread
+            row = apps.get_model("messaging", "Thread").objects.ensure_chatter(page)
         elif resource == "file":
             row = proxy_upload(drive, PNG_BYTES).occurrence(page)
         elif resource == "activity":

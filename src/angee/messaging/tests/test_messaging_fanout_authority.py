@@ -46,11 +46,11 @@ def test_fanout_chunks_account_read_gates_and_delivers_exactly_the_readable_half
         )
         record = ChatterDoc.objects.create(title="Large audience")
         # A record's creation is a history line, not a message: the chatter thread exists from its first use.
-        attachment = record.message_thread_attachment()
+        chatter = record.message_thread()
         write_relationships(
             [RelationshipTuple(to_object_ref(record), "reader", to_subject_ref(account)) for account in accounts[::2]]
         )
-        message = Message.objects.create(thread=attachment.thread, message_type="comment", created_by=author)
+        message = Message.objects.create(thread=chatter, message_type="comment", created_by=author)
     expected = {account.pk for account in accounts[::2]}
     # Warm only static schema/content-type metadata; recipient checks themselves are measured.
     record.thread_reader_ids(accounts[:1])
@@ -79,7 +79,6 @@ def test_fanout_chunks_account_read_gates_and_delivers_exactly_the_readable_half
     ):
         count = ThreadNotification.objects.fanout_for_message(
             message,
-            attachment=attachment,
             created_by_id=author.pk,
             recipient_user_ids=tuple(account.pk for account in accounts),
         )

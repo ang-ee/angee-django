@@ -101,6 +101,12 @@ class ExtractionLineage(RetainedEvidence, AngeeModel, concrete=True):
 class Extraction(ParentAccessMixin, RetainedEvidence, AuditMixin, AngeeDataModel, concrete=True):
     """One immutable schema candidate and the evidence supporting its facts."""
 
+    @classmethod
+    def parent_copy_source(cls) -> str:
+        """Retention copies target_parent from the protected file or message target."""
+
+        return "target"
+
     parent_content_type = models.ForeignKey(
         ContentType,
         null=True,
@@ -545,6 +551,12 @@ class Extraction(ParentAccessMixin, RetainedEvidence, AuditMixin, AngeeDataModel
 class ExtractionSource(ParentAccessMixin, DerivedFrom, concrete=True):
     """One derived-from source with retained position, digest and REBAC links."""
 
+    @classmethod
+    def parent_copy_source(cls) -> str:
+        """Retention binds the extraction's authority; record retains the source identity."""
+
+        return "extraction"
+
     parent_content_type = models.ForeignKey(
         ContentType,
         null=True,
@@ -617,6 +629,12 @@ class ExtractionSource(ParentAccessMixin, DerivedFrom, concrete=True):
 class ExtractionPage(ParentAccessMixin, RetainedEvidence, AngeeDataModel, concrete=True):
     """One ordered page's recognized content and safe provider metadata."""
 
+    @classmethod
+    def parent_copy_source(cls) -> str:
+        """Retention binds the owning extraction's authority."""
+
+        return "extraction"
+
     parent_content_type = models.ForeignKey(
         ContentType,
         null=True,
@@ -668,6 +686,12 @@ class ExtractionPage(ParentAccessMixin, RetainedEvidence, AngeeDataModel, concre
 
 class ExtractionPart(ParentAccessMixin, RetainedEvidence, AngeeDataModel, concrete=True):
     """One immutable text or structured carrier supporting a candidate."""
+
+    @classmethod
+    def parent_copy_source(cls) -> str:
+        """Retention binds the owning extraction's authority."""
+
+        return "extraction"
 
     parent_content_type = models.ForeignKey(
         ContentType,

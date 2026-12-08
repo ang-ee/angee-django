@@ -98,6 +98,7 @@ locked dependencies from `pyproject.toml`/`uv.lock`:
 | Addon host: an addon's own tests on the host the composer generates from its dependency closure; pytest arguments follow | `uv run --locked python -m angee.base.testing.host angee.<addon> [./tests/<test_file>.py]` |
 | Parent access point/scope/full-policy equivalence for every declared verb and the SQLite production SQL width budget | `python -m angee.base.testing.host angee.extraction ./tests/test_parent_reads.py` |
 | Populated parent-link upgrade across all eight templates, migration drift, lineage and deterministic policy output in an isolated composed host | `python -m pytest -q tests/test_parent_link_migrations.py` |
+| Populated chatter-kind upgrade and reversal, preserving source links and thread identity in native project history | `python -m pytest -q tests/test_chatter_kind_migrations.py` |
 | Declaration pre-flight in a lane: the addon host's system checks only, with no database and no tests, including the `resources` check of every declared row (workflows among them) as its load would refuse it; an addon without tests may run it, and `--app` adds roots | `uv run --locked python -m angee.base.testing.host <addon> [--app <root>] --checks-only` |
 | Framework test plan for an exact checkout comparison | `uv run --locked python scripts/changed_path_selection.py framework --base <base-sha> --head <checkout-sha>` |
 | Full framework test plan, including every declared addon host | `uv run --locked python scripts/changed_path_selection.py framework` |
@@ -174,6 +175,11 @@ names on parent access models (`angee.E055`), and prove the composed declaration
 with its parent, direct and conditional decomposition (`angee.E056`). Run
 `python -m pytest tests/test_permission_policy.py -q -p no:randomly` for their
 database-free declarations and composition coverage.
+
+`angee.E057` refuses generic access parents without a matching explicit
+`RecordRefMixin.record_ref_name` or a named `parent_copy_source()`. Thread-bound,
+tag and extraction copies name the owner that binds their authority; their
+distinct target/evidence references keep their own lifecycle policy.
 
 The [workflow package proof](../tests/test_packaging.py) runs in the Python
 quality job. It installs the locked workflow wheel closure without dev groups,

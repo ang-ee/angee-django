@@ -421,12 +421,23 @@ class IntegrationMessagingAccess(Composable, extends="integrate.Integration"):
 
 
 class ChatterHistory(ModelHistory):
-    """History of a thread and its edge; a record's own chatter reverts under the record's write.
+    """Thread and legacy edge history; chatter reverts under the record's write.
 
     Record chatter is bookkeeping the record's verbs write as system rows, so a
     revert of the record's changeset (its creation, a merge) is authorized by the
     record's writers. A source conversation keeps the thread's own rule.
     """
+
+    def copy_fields(self, model: type[models.Model]) -> dict[str, models.Field]:
+        """Keep retired attachment roles readable without admitting new live chatter edges."""
+
+        fields = super().copy_fields(model)
+        if model._meta.label_lower == "messaging.threadattachment":
+            field = fields["role"]
+            _name, _path, args, kwargs = field.deconstruct()
+            kwargs["choices"] = [("chatter", "Chatter"), *kwargs["choices"]]
+            fields["role"] = type(field)(*args, **kwargs)
+        return fields
 
     def authorize_revert(self, first: Any, last: Any, previous: Any, actor: Any) -> None:
         record = self.chatter_record(previous or last)
@@ -440,6 +451,12 @@ class ChatterHistory(ModelHistory):
     def revert_row(self, first: Any, last: Any, previous: Any) -> list[Any]:
         """Never remove a living record's chatter: the record's deletion tears it down."""
 
+        snapshot = previous or last
+        if (
+            isinstance(snapshot.instance, apps.get_model("messaging", "ThreadAttachment"))
+            and snapshot.role == "chatter"
+        ):
+            return []  # Retained pre-kind history must never recreate the superseded chatter edge.
         removal = previous is None or previous.history_type == "-"
         if removal and self.chatter_record(previous or last) is not None:
             return []
@@ -449,19 +466,16 @@ class ChatterHistory(ModelHistory):
     def chatter_record(snapshot: Any) -> models.Model | None:
         """Return the stored record whose chatter this version belongs to, or ``None``."""
 
-        attachment_model = apps.get_model("messaging", "ThreadAttachment")
-        chatter = attachment_model.AttachmentRole.CHATTER
-        if isinstance(snapshot.instance, attachment_model):
-            if snapshot.role != chatter:
+        if isinstance(snapshot.instance, apps.get_model("messaging", "ThreadAttachment")):
+            if snapshot.role != "chatter":
                 return None
             content_type_id, object_id = snapshot.content_type_id, snapshot.object_id
         else:
-            edge = attachment_model._base_manager.filter(
-                thread_id=snapshot.id, role=chatter,
-            ).values_list("content_type_id", "object_id").first()
-            if edge is None:
+            if snapshot.kind != "chatter":
                 return None
-            content_type_id, object_id = edge
+            content_type_id, object_id = snapshot.parent_content_type_id, snapshot.parent_object_id
+        if content_type_id is None or object_id is None:
+            return None
         model = ContentType.objects.get_for_id(content_type_id).model_class()
         if model is None:
             return None
@@ -470,6 +484,7 @@ class ChatterHistory(ModelHistory):
 
 class Thread(
     ParentAccessMixin,
+    RecordRefMixin,
     ChangeBroadcastMixin,
     SourceCopyMixin,
     HistoryMixin,
@@ -479,6 +494,10 @@ class Thread(
     concrete=True,
 ):
     """An aggregation of related messages — an email conversation or a social post.
+
+    ``kind`` distinguishes a record's owned chatter from an independent conversation.
+    Chatter has one record parent and no channel. Conversations may also have a
+    record parent without becoming chatter or leaving the inbox.
 
     Two orthogonal axes, both base-owned: ``modality`` (the *shape* — email thread /
     direct / group / public post) and ``visibility`` (*who can see it*). A public
@@ -550,15 +569,53 @@ class Thread(
 
     _angee_base = ThreadUnscopedManager()
 
-    merge_policies = {"parent": MergePolicy.KEEP}
-    immutable_fields = ("parent_content_type", "parent_object_id")
+    record_ref_name = "parent"
+    merge_policy = MergePolicy.MOVE
+    on_target_delete = models.CASCADE
+    immutable_fields = ("parent_content_type", "parent_object_id", "kind")
+    immutable_write_reasons = {"kind": ("messaging.record_thread.teardown",)}
     binding_fields = ("parent_content_type", "parent_object_id")
 
     @classmethod
     def blocks_target_delete(cls, target: type[models.Model]) -> bool:
-        """Record chatter is removed by its attachment owner's teardown."""
+        """Threaded records own chatter teardown; other parent lifecycles remain protected."""
 
         return not issubclass(target, ThreadedModelMixin)
+
+    @classmethod
+    def record_edge_roles(cls, target: type[models.Model]) -> tuple[str, ...]:
+        """Only threaded models admit a chatter thread."""
+
+        return (str(cls.Kind.CHATTER),) if issubclass(target, ThreadedModelMixin) else ()
+
+    @classmethod
+    def teardown_for_target(cls, target: models.Model) -> None:
+        """Delete private chatter while retaining source conversations and merged containers."""
+
+        cls.objects.teardown_for_target(target)
+
+    @classmethod
+    def merge_contract(cls, reference: Any, rows: Any, *, survivor: Any) -> Any:
+        """Fold chatter into the survivor's chatter; conversations retain their original parent."""
+
+        if reference is not None and reference.name != cls.record_ref_name:
+            return NotImplemented
+        chatter = rows.filter(kind=cls.Kind.CHATTER)
+        if chatter.exists():
+            target = cls.objects.ensure_chatter(survivor, title=str(survivor))
+            for row in chatter.order_by("pk"):
+                thread = row.canonical()
+                if thread.pk != target.pk:
+                    target.fold([thread])
+        return None
+
+    def require_threaded_target(self) -> ThreadedModelMixin:
+        """The surviving record owning this chatter's posting and follows."""
+
+        target = self.canonical().parent
+        if not isinstance(target, ThreadedModelMixin):
+            raise ValueError("Chatter requires a surviving threaded record.")
+        return target
 
     def __init__(self, *args: Any, **kwargs: Any) -> None:
         # An explicit NULL is a bridge's parentless choice, including when a source
@@ -699,18 +756,11 @@ class Thread(
 
     def chatter_record_ref(self) -> RecordRef | None:
         """The canonical chatter host, without loading messages or the document body."""
-        attachment = (
-            apps.get_model("messaging", "ThreadAttachment")
-            ._base_manager.filter(
-                thread_id=self.canonical().pk,
-                role="chatter",
-            )
-            .first()
-        )
-        if attachment is None:
+        thread = self.canonical()
+        if thread.kind != self.Kind.CHATTER:
             return None
-        model = attachment.content_type.model_class()
-        return attachment.record_ref if model is not None and issubclass(model, ThreadedModelMixin) else None
+        model = thread.parent_content_type.model_class()
+        return thread.record_ref if model is not None and issubclass(model, ThreadedModelMixin) else None
 
     def chatter_totals(self) -> dict[str, Any]:
         """Current record summary over retained physical message containers."""
@@ -718,6 +768,12 @@ class Thread(
         return self.member_threads().aggregate(count=models.Sum("message_count"), latest=models.Max("last_message_at"))
 
     rebac_grantable = {'viewer': 'share', 'commenter': 'share', 'editor': 'share', 'manager': 'share'}
+
+    class Kind(models.TextChoices):
+        """A record's own chatter or an independently retained conversation."""
+
+        CHATTER = "chatter", "Chatter"
+        CONVERSATION = "conversation", "Conversation"
 
     class Modality(models.TextChoices):
         """The structural shape of a thread."""
@@ -757,6 +813,7 @@ class Thread(
     """Canonical parent fixed at insertion; pass ``parent=None`` for a source thread without a parent."""
 
     sqid_prefix = "thr_"
+    kind = StateField(choices_enum=Kind, default=Kind.CONVERSATION)
     channel = models.ForeignKey(
         "messaging.Channel",
         null=True,
@@ -798,6 +855,17 @@ class Thread(
         ordering = (models.F("last_message_at").desc(nulls_last=True), "sqid")
         rebac_resource_type = "messaging/thread"
         constraints = (
+            models.UniqueConstraint(
+                fields=("parent_content_type", "parent_object_id"),
+                condition=models.Q(kind="chatter"),
+                name="uq_thread_parent_chatter",
+            ),
+            models.CheckConstraint(
+                condition=~models.Q(kind="chatter") | models.Q(
+                    parent_content_type__isnull=False, parent_object_id__isnull=False, channel__isnull=True,
+                ),
+                name="ck_thread_chatter_parent_channel",
+            ),
             # The digest, not the unbounded value, is what the btree carries; the
             # planner proves `external_id = '<value>'` implies the partial predicate.
             models.UniqueConstraint(
@@ -848,20 +916,13 @@ class Thread(
         super().save(*args, **kwargs)
 
     def is_record_attached(self) -> bool:
-        """Whether this thread is bound to a model row through a ``ThreadAttachment``.
+        """Whether any thread in this redirect group is a record's chatter.
 
-        The one owner of the chatter-attachment fact, used by both the thread's and the
-        message's ``broadcasts_changes`` gates: a chatter-attached thread is private,
-        reachable only through the record-scoped ``record_thread`` payload (gated on the
-        parent record's read) — the emission mirror of ``ThreadQuerySet.inbox()``.
-        Source evidence edges deliberately do not change conversation broadcasting.
+        The thread and message broadcast gates share the inbox's group semantics.
+        Source evidence links do not change conversation broadcasting.
         """
 
-        attachment_model = apps.get_model("messaging", "ThreadAttachment")
-        return attachment_model._base_manager.filter(
-            thread_id__in=self.member_threads().values("pk"),
-            role=attachment_model.AttachmentRole.CHATTER,
-        ).exists()
+        return self.member_threads().filter(kind=self.Kind.CHATTER).exists()
 
     def broadcasts_changes(self) -> bool:
         """Whether this thread's changes reach the generic ``changes`` subscription.
@@ -956,6 +1017,12 @@ class ThreadParentMixin(ParentAccessMixin, ThreadBindingMixin):
     objects = ThreadBindingManager()
     _angee_base = ThreadBindingUnscopedManager()
 
+    @classmethod
+    def parent_copy_source(cls) -> str:
+        """Name the thread path whose access parent the binding writer copies."""
+
+        return f"{cls.parent_message_field}__thread" if cls.parent_message_field else "thread"
+
     parent_content_type = models.ForeignKey(
         ContentType,
         null=True,
@@ -1037,7 +1104,7 @@ class ThreadParentMixin(ParentAccessMixin, ThreadBindingMixin):
 
 
 class ThreadAttachment(ThreadParentMixin, HistoryMixin, AuditMixin, RecordRefMixin, AngeeDataModel, concrete=True):
-    """Polymorphic edge attaching one chatter thread to one model row."""
+    """Retained source-conversation link to a record; chatter belongs to Thread."""
 
     parent_permissions = {**ParentAccessMixin.parent_permissions, "create": "write", "delete": "write"}
 
@@ -1052,20 +1119,7 @@ class ThreadAttachment(ThreadParentMixin, HistoryMixin, AuditMixin, RecordRefMix
     class AttachmentRole(models.TextChoices):
         """Why the thread is attached to the target record."""
 
-        CHATTER = "chatter", "Chatter"
         SOURCE = "source", "Source"
-
-    @classmethod
-    def record_edge_roles(cls, target: type[models.Model]) -> tuple[str, ...]:
-        """Only a threaded model keeps chatter; any declared target retains source conversations."""
-
-        return (str(cls.AttachmentRole.CHATTER),) if issubclass(target, ThreadedModelMixin) else ()
-
-    @classmethod
-    def teardown_for_target(cls, target: models.Model) -> None:
-        """Run messaging's retained-state cleanup for a deleted attachment target."""
-
-        cls.objects.teardown_for_target(target)
 
     record_ref_name = "target"
 
@@ -1078,7 +1132,7 @@ class ThreadAttachment(ThreadParentMixin, HistoryMixin, AuditMixin, RecordRefMix
     content_type = models.ForeignKey(ContentType, on_delete=models.CASCADE, related_name="+")
     object_id = models.PositiveBigIntegerField()
     target = GenericForeignKey("content_type", "object_id")
-    role = StateField(choices_enum=AttachmentRole, default=AttachmentRole.CHATTER)
+    role = StateField(choices_enum=AttachmentRole, default=AttachmentRole.SOURCE, max_length=7)
     label = models.CharField(max_length=256, blank=True, default="")
     metadata = models.JSONField(blank=True, default=dict)
 
@@ -1091,11 +1145,7 @@ class ThreadAttachment(ThreadParentMixin, HistoryMixin, AuditMixin, RecordRefMix
         ordering = ("-created_at", "sqid")
         rebac_resource_type = "messaging/thread_attachment"
         constraints = (
-            models.UniqueConstraint(
-                fields=("content_type", "object_id"),
-                condition=models.Q(role="chatter"),
-                name="uq_thread_attachment_target_chatter",
-            ),
+            models.CheckConstraint(condition=models.Q(role="source"), name="ck_thread_attachment_source_role"),
             models.UniqueConstraint(
                 fields=("thread", "content_type", "object_id", "role"),
                 condition=models.Q(role="source"),
@@ -1111,32 +1161,6 @@ class ThreadAttachment(ThreadParentMixin, HistoryMixin, AuditMixin, RecordRefMix
         """Return a readable attachment label."""
 
         return self.label or f"{self.content_type}:{self.object_id}"
-
-    def require_threaded_target(self) -> ThreadedModelMixin:
-        """Return the surviving chatter host required by posting and follow operations."""
-
-        target = self.target
-        if not isinstance(target, ThreadedModelMixin):
-            raise ValueError("Chatter requires a surviving threaded record.")
-        return target
-
-    @classmethod
-    def merge_contract(cls, reference: Any, rows: Any, *, survivor: Any) -> Any:
-        """Redirect chatter containers; source edges use the native reference mover."""
-
-        chatter = rows.filter(role=cls.AttachmentRole.CHATTER)
-        if not chatter.exists():
-            return NotImplemented
-        target = cls.objects.ensure_for_record(survivor, title=str(survivor))
-        for edge in chatter.select_related("thread").order_by("pk"):
-            thread = edge.thread.canonical()
-            if thread.pk != target.thread_id:
-                target.thread.fold([thread])
-        related = rows.exclude(role=cls.AttachmentRole.CHATTER)
-        if related.exists():
-            reference.move(related, survivor=survivor)
-        return None
-
 
 
 class FileSourceThreads(Composable, extends="storage.File"):
@@ -1161,8 +1185,8 @@ class ThreadFollower(ThreadParentMixin, AuditMixin, HistoryMixin, AngeeDataModel
     (``last_read_message``) — the Synapse receipts pattern. Unread is a bounded
     keyset scan from the receipt anchor, never a per-message fan-out row, so read
     state costs O(members × threads) rows regardless of message volume.
-    ``attachment`` is set for record-chatter follows and ``NULL`` for a bare
-    thread follow (a room membership without a host record).
+    ``attachment`` names a source link when following an attached source
+    conversation. Chatter follows use their thread's canonical record parent.
     This cursor records progress through the record's messages; it does not
     acknowledge individual inbox items, which own ``ThreadNotification.read_at``.
     History tracks the subscription, not the receipt: a read is not a version.
@@ -1474,7 +1498,8 @@ class Message(
             raise ValidationError({"parent": "A message requires a thread or a channel."})
         return generic_target(self.channel, using=self._state.db)
 
-    _inbox_attachment: ThreadAttachment | None = None
+    _inbox_record: RecordRef | None = None
+    _inbox_record_label: str = ""
     """Authorized notification context set by the notification read owner."""
 
     resource_class = MessageResource
@@ -2268,10 +2293,10 @@ class Message(
         return sorted(groups, key=lambda group: min(row.pk for row in grouped[group.reaction]))
 
     def threaded_record(self) -> models.Model | None:
-        """Return the chatter record this message's thread is attached to, if any.
+        """Return the record whose chatter this message's thread is, if any.
 
-        A record chatter post lands in a private thread attached to one model row;
-        walking message → thread → attachment → target lets the ``can_edit`` /
+        A record chatter post lands in the record's chatter thread (``kind`` chatter);
+        walking message → canonical thread → parent lets the ``can_edit`` /
         ``can_delete`` projections ask that record for its own post access — the
         exact gate the update/delete mutations enforce.
         """
@@ -2285,7 +2310,7 @@ class Message(
         """The chatter host's identity, without loading its document body."""
 
         if self.__dict__.get("_chatter_absent"):
-            # MessageQuerySet.inbox's anti-join proves that the entire redirect group has no chatter attachment.
+            # MessageQuerySet.inbox proves that the entire redirect group has no chatter thread.
             return None
         thread = self.thread
         if thread is None:
@@ -2525,7 +2550,6 @@ class ThreadNotification(ThreadBindingMixin, AuditMixin, AngeeDataModel, concret
 
     immutable_fields = ("user", "message", "thread", "attachment")
     binding_fields = ("user", "message", "thread")
-    immutable_write_reasons = {"attachment_id": ("messaging.record_thread.teardown",)}
     _angee_base = ThreadBindingUnscopedManager()
 
     def validate_persistence(

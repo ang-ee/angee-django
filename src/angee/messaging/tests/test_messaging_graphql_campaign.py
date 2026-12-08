@@ -375,14 +375,14 @@ def test_inbox_scopes_recipients_in_sql_and_batches_record_pointers(
     recipient, other, reader = (make_user(name) for name in ("inbox-recipient", "other-recipient", "record-reader"))
     with system_context(reason="test.messaging.graphql.inbox"):
         record = ChatterDoc.objects.create(title="Inbox pointer")
-        attachment = ThreadAttachment.objects.ensure_for_record(record)
+        chatter = Thread.objects.ensure_chatter(record)
         notices = []
         for _ in range(size):
-            message = Message.objects.create(thread=attachment.thread)
-            notices.append(ThreadNotification.objects.create(message=message, thread=attachment.thread,
-                                                             attachment=attachment, user=recipient))
-            ThreadNotification.objects.create(message=message, thread=attachment.thread,
-                                              attachment=attachment, user=other)
+            message = Message.objects.create(thread=chatter)
+            notices.append(ThreadNotification.objects.create(message=message, thread=chatter,
+                                                             user=recipient))
+            ThreadNotification.objects.create(message=message, thread=chatter,
+                                              user=other)
     grant(record, "reader", recipient)
     grant(record, "reader", reader)
     query = """query {
@@ -409,12 +409,13 @@ def test_thread_attachment_projects_its_record_only_to_the_record_reader(db, cam
     recipient = make_user("attachment-thread-reader")
     with system_context(reason="test.messaging.graphql.attachment-record"):
         record = ChatterDoc.objects.create(title="Gated record")
-        attachment = ThreadAttachment.objects.ensure_for_record(record)
-        message = Message.objects.create(thread=attachment.thread)
+        thread = Thread.objects.create(parent=record)
+        attachment = ThreadAttachment.objects.bind_source_thread(record, thread)
+        message = Message.objects.create(thread=thread)
         notice = ThreadNotification.objects.create(
-            message=message, thread=attachment.thread, attachment=attachment, user=recipient,
+            message=message, thread=thread, attachment=attachment, user=recipient,
         )
-    grant(attachment.thread, "viewer", recipient)
+    grant(thread, "viewer", recipient)
     query = "query { thread_notifications { attachment { label record_model record_id } } }"
     mutation = """mutation Ack($id: ID!) {
         mark_thread_notification_read(id: $id) { attachment { label record_model record_id } }

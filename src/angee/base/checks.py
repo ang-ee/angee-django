@@ -7,7 +7,9 @@ from inspect import getattr_static
 
 from django.apps import AppConfig, apps
 from django.conf import settings
+from django.contrib.contenttypes.fields import GenericForeignKey
 from django.core import checks
+from django.core.exceptions import FieldDoesNotExist
 from django.db import connections, models
 from django.db.models.functions import Cast
 from rebac.resources import model_resource_type
@@ -31,6 +33,7 @@ from rebac.schema.walker import find_permission
 from angee.base.fields.implementation import ImplClassField
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.parent_access import ParentAccessMixin
+from angee.base.models.refs import RecordRefMixin
 from angee.base.origins import public_origin
 from angee.base.permissions import (
     declared_rebac_definition,
@@ -40,6 +43,35 @@ from angee.base.permissions import (
 )
 
 CLOSED_PERMISSIONS = frozenset({"read", "comment", "write", "manage", "create", "delete", "share"})
+
+
+def check_parent_record_refs(
+    app_configs: Sequence[AppConfig] | None = None, **kwargs: object,
+) -> list[checks.CheckMessage]:
+    """Require a lifecycle owner for generic parents, or the owner of a bound copy."""
+
+    del kwargs
+    findings = []
+    for config in app_configs if app_configs is not None else apps.get_app_configs():
+        for model in config.get_models():
+            if not issubclass(model, ParentAccessMixin):
+                continue
+            try:
+                pointer = model._meta.get_field(model.parent_field)
+            except FieldDoesNotExist:
+                continue
+            if not isinstance(pointer, GenericForeignKey):
+                continue
+            if model.parent_copy_source():
+                continue
+            if issubclass(model, RecordRefMixin) and model.record_ref_name == model.parent_field:
+                continue
+            findings.append(checks.Error(
+                f"{model._meta.label}.{model.parent_field} has no declared record-reference lifecycle.",
+                hint="Declare RecordRefMixin.record_ref_name on this pointer, or name its bound copy source.",
+                obj=model, id="angee.E057",
+            ))
+    return findings
 
 
 def closed_permission_name(name: str) -> bool:
