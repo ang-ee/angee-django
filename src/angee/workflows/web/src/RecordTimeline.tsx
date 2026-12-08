@@ -3,7 +3,7 @@ import type { DocumentType } from "@angee/gql/console";
 import * as v from "valibot";
 import { DecisionCard } from "@angee/decisions";
 import { useAuthoredQuery } from "@angee/refine";
-import { Alert, Button, CountBadge, ErrorBanner, InlineEmpty, LoadingPanel, PaneToolbar, RecordActionBar, RecordIssues, RecordReference, SegmentedControl, StatusBadge, StepList, optionLabel, optionToken, titleCase, useActiveRecordForm, useEnumOptions, useStatusTone, formatDateTime, textRoleVariants, type StepListItem } from "@angee/ui";
+import { Alert, Button, CountBadge, ErrorBanner, InlineEmpty, LoadingPanel, PaneToolbar, RecordActionBar, RecordIssues, RecordReference, SectionEyebrow, SegmentedControl, StatusBadge, StepList, optionLabel, optionToken, titleCase, useActiveRecordForm, useEnumOptions, useStatusTone, formatDateTime, textRoleVariants, type StepListItem } from "@angee/ui";
 import { RecordTimelineDocument, RUN_MODEL, RUN_MODELS } from "./documents.console";
 import { useWorkflowsT } from "./i18n";
 import { useStepRetryActions } from "./step-retry";
@@ -25,7 +25,7 @@ export type TimelineDecision = TimelineData[number]["decisions"][number];
 type TimelineRun = TimelineData[number]["runs"][number];
 type TimelineStep = TimelineRun["graph_step_runs"][number];
 type MappedStep = TimelineStep["map_steps"][number];
-export interface TimelineNote { tone: string; message: string }
+export interface TimelineNote { tone: string; message: string; attempt: number }
 const EMPTY_TIMELINE: TimelineData = [];
 const runSteps = (run: TimelineRun) => run.graph_step_runs.flatMap((step) => [step, ...step.map_steps]);
 
@@ -200,12 +200,22 @@ function stepState(status: string): StepListItem["state"] {
 
 const NoteTone = v.picklist(["info", "success", "warning", "danger"]);
 
-/** The retained-note renderer shared by RecordTimeline and Activity entries. */
+/** The retained-note renderer shared by RecordTimeline and Activity entries; notes from several attempts list under each attempt. */
 export function TimelineNotes({ notes }: { notes: readonly TimelineNote[] }): ReactElement | null {
+  const t = useWorkflowsT();
   if (!notes.length) return null;
+  const attempts = [...new Set(notes.map((note) => note.attempt))];
+  if (attempts.length < 2) return <NoteList notes={notes} />;
+  return <>{attempts.map((attempt) => <div key={String(attempt)} className="grid gap-1">
+    <SectionEyebrow>{t("timeline.attempt", { number: attempt })}</SectionEyebrow>
+    <NoteList notes={notes.filter((note) => note.attempt === attempt)} />
+  </div>)}</>;
+}
+
+function NoteList({ notes }: { notes: readonly TimelineNote[] }): ReactElement {
   return <RecordIssues items={notes.map((note, index) => {
     const tone = v.safeParse(NoteTone, note.tone);
-    return { id: String(index), ...note, tone: tone.success ? tone.output : "info" };
+    return { id: String(index), message: note.message, tone: tone.success ? tone.output : "info" };
   })} />;
 }
 

@@ -40,7 +40,7 @@ export const RecordTimelineDocument = graphql(`
           }
         }
         graph_step_runs {
-          id label status hold outcome outcome_label failure_reason wait_reason notes { tone message }
+          id label status hold outcome outcome_label failure_reason wait_reason notes { tone message attempt }
           attempt page_index map_total map_settled created_at updated_at
           can_retry requires_duplicate_acknowledgement
           awaited_run { id display_name status }
@@ -48,7 +48,7 @@ export const RecordTimelineDocument = graphql(`
           records { id label operation record_model record_id }
           decision { ...DecisionCardFields }
           map_steps {
-            id label node_label map_index status hold outcome_label failure_reason wait_reason notes { tone message }
+            id label node_label map_index status hold outcome_label failure_reason wait_reason notes { tone message attempt }
             can_retry requires_duplicate_acknowledgement updated_at
             awaited_run { id display_name status }
             child_runs { id display_name status }

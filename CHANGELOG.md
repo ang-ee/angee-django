@@ -10,6 +10,15 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- `angee.workflows`, `angee.ui`: **Studio reads every step the same way.** The
+  inspector shows type, input sources, settings and each outcome's target or
+  "Not connected"; one problems list holds every draft issue and selects its
+  node. The palette groups step types by category (or addon) and searches name,
+  key and summary. Wrong bindings stay a server draft check, not a client copy.
+  The `jsonSchemaFields` widget edits an object JSON schema as a field list and
+  keeps each field's constraints; the agent call's output uses it. The run page
+  lists notes under each attempt when a step ran more than once.
+
 - `angee.workflows`, `angee.mcp`: **An assistant can author workflow drafts.**
   MCP tools `list_step_types`, `read_workflow`, `edit_draft` (a whole draft
   against its revision; returns its issues) and `explain_run`; none publishes.

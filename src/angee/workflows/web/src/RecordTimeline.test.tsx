@@ -143,10 +143,22 @@ test("question grouping distinguishes kinds that share a label", async () => {
 
 test("an unknown note tone renders with the information treatment", async () => {
   const data = timelineFixture();
-  data.records[0]!.runs[0]!.graph_step_runs.find((step) => step.id === "wsr_review")!.notes.push({ message: "A new note tone", tone: "future_tone" });
+  data.records[0]!.runs[0]!.graph_step_runs.find((step) => step.id === "wsr_review")!.notes.push({ message: "A new note tone", tone: "future_tone", attempt: 1 });
   render(<TimelineStory data={data} />);
   const note = await screen.findByText("A new note tone");
   expect(note.closest('[role="status"]')?.classList.contains("bg-info-soft")).toBe(true);
+});
+
+test("notes from several attempts list under each attempt; one attempt's notes stay a flat list", async () => {
+  const data = timelineFixture();
+  const step = data.records[0]!.runs[0]!.graph_step_runs.find((row) => row.id === "wsr_review")!;
+  step.notes.push({ message: "The source timed out.", tone: "warning", attempt: 1 },
+    { message: "Read 12 rows.", tone: "info", attempt: 2 });
+  render(<TimelineStory data={data} />);
+  const second = await screen.findByText("Attempt 2");
+  expect(screen.getByText("Attempt 1")).toBeTruthy();
+  expect(second.parentElement?.textContent).toContain("Read 12 rows.");
+  expect(second.parentElement?.textContent).not.toContain("The source timed out.");
 });
 
 test("a mapping step's items stand in its place, and a step row reads by the name its step gives it", async () => {
@@ -178,7 +190,7 @@ test("a mapping step that holds a note of its own keeps its row above its items"
     requires_duplicate_acknowledgement: false, updated_at: "2026-10-03T10:00:00Z", awaited_run: null, child_runs: [],
     records: [], decision: null,
   }];
-  items.notes = [{ tone: "warning", message: "Two items were left out." }];
+  items.notes = [{ tone: "warning", message: "Two items were left out.", attempt: 1 }];
   render(<TimelineStory state="clean" data={data} />);
   expect(await screen.findByText("Read source")).toBeTruthy();
   expect(screen.getByText("Two items were left out.")).toBeTruthy();
