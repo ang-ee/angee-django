@@ -152,6 +152,7 @@ class ArchiveProbe(Step[None, ArchiveProbeOutput, None]):
     """Run each matching provider's bounded recognition in IO mode."""
 
     key = "archive_probe"
+    icon = "archive"
     label = "Probe archive"
     summary = "Find what an archive contains and propose where to import it."
     mode = StepMode.IO
@@ -177,6 +178,7 @@ class ArchiveGate(DecisionStep[ArchiveProbeOutput, list[ArchiveMappingUnit], Arc
     """Choose one readable writable target for the recognized archive."""
 
     key = "archive_gate"
+    icon = "help"
     label = "Confirm archive targets"
     summary = "Ask a person to confirm the archive's import targets."
     outcomes = {"mapped": "Mapped", "skipped": "Skipped", "unsupported": "Missing or incompatible targets"}
@@ -254,6 +256,7 @@ class ArchiveExecute(Step[ArchiveMappingUnit, ArchiveExecutionOutput, None]):
     """Authorize the target for writing before a fenced extractor effect."""
 
     key = "archive_execute"
+    icon = "archive"
     label = "Import archive unit"
     summary = "Import one unit of an archive."
     mode = StepMode.IO
@@ -287,6 +290,7 @@ class ArchiveSummary(Step[list[MapItem[ArchiveExecutionOutput]], list[MapItem[Ar
     """Retain ordered item evidence after either map outcome."""
 
     key = "archive_summary"
+    icon = "reports"
     label = "Summarize archive import"
     summary = "Summarize what an archive import did, item by item."
     outcomes = {"complete": "Complete", "partial": "Partial import"}

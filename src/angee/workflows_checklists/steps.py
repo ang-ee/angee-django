@@ -132,6 +132,7 @@ class RunChecklistItem(DecisionStep[ItemInput, ItemOutput, None]):
     """
 
     key = "checklist_item"
+    icon = "circle-check"
     label = "Checklist item"
     summary = "Check one checklist item, asking its question at most once."
     outcomes = {
@@ -260,6 +261,7 @@ class RecordUncheckedItems(Step[UncheckedInput, None, None]):
     """
 
     key = "checklist_unchecked"
+    icon = "circle-x"
     label = "Record unchecked items"
     summary = "Record the checklist items that could not be checked."
     retry = RECORD_RETRY
