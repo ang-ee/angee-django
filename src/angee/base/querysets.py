@@ -301,8 +301,8 @@ class MergeableQuerySet(CanonicalQuerySet[_ModelT]):
     def survivor_ids(self) -> models.QuerySet[Any]:
         """Return each row's :meth:`survivor_id` as ``survivor``.
 
-        A corpus-wide anti-join or semi-join on equality with this key is hashed
-        once, where a correlated :meth:`redirect_group` probe runs once per outer row.
+        This uncorrelated projection can supply corpus-wide membership tests.
+        Correlating it to an outer row can instead cause repeated group scans.
         """
 
         return self.order_by().values(survivor=self.survivor_id())

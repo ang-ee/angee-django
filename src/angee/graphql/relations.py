@@ -241,10 +241,12 @@ def actor_scoped_relation_expression(
     Every protected target crossed by the selected to-one path contributes an
     uncorrelated membership guard. The related scalar is projected only when
     all guarded rows are readable by the source queryset's actor. Rendering
-    retains a known forward identity and a type/id text label; other hidden
-    scalars become SQL ``NULL``. Predicates and ordering use ``render=False``
-    to preserve their existing NULL semantics and permission decisions. Paths
-    with no protected target need no override and return ``None``.
+    reads a direct forward identity from the source's stored key without a target
+    guard, and retains a type/id text label; other hidden scalars become SQL
+    ``NULL``. Predicates and ordering use ``render=False``
+    to preserve their existing NULL semantics and permission decisions. Unprotected
+    single-FK rendering axes return a column override selecting the same stored
+    column as before; other paths with no protected target return ``None``.
     Relation guards use REBAC's projection scope: a bound actor (pinned or
     ambient) scopes the related read, ambient system scope bypasses when no
     actor is bound, and a missing actor fails closed.
@@ -268,6 +270,8 @@ def actor_scoped_relation_expression(
         raise ImproperlyConfigured(
             f"{queryset.model._meta.label}.{field_path} must traverse to-one relations to a scalar field"
         )
+    if render and value is None and len(fields) == 1 and isinstance(terminal, models.ForeignKey):
+        return models.F(terminal.attname)
 
     guards: list[models.Q] = []
     traversed: list[str] = []
@@ -301,16 +305,18 @@ def actor_scoped_relation_expression(
     selected = models.F(field_path) if value is None else value
     # Carry the guarded value through Django's native expression conversion:
     # SQL never implements the public-id codec or conflates an id with a label.
-    if render and len(relations) == 1 and isinstance(relations[0], models.ForeignKey) and value is None:
+    if (
+        render
+        and value is None
+        and len(relations) == 1
+        and isinstance(relations[0], models.ForeignKey)
+        and isinstance(terminal, (models.CharField, models.TextField))
+    ):
         relation = relations[0]
-        identity = models.F(relation.attname)
-        if terminal.is_relation:
-            fallback = identity
-        elif isinstance(terminal, (models.CharField, models.TextField)):
-            identity = identity if relation.target_field.primary_key else models.F(f"{parts[0]}__pk")
-            selected = JSONObject(label=selected)
-            fallback = JSONObject(id=identity)
-            output_field = _ReferenceLabelField(relation.related_model)
+        identity = models.F(relation.attname if relation.target_field.primary_key else f"{parts[0]}__pk")
+        selected = JSONObject(label=selected)
+        fallback = JSONObject(id=identity)
+        output_field = _ReferenceLabelField(relation.related_model)
     return models.Case(
         models.When(guard, then=selected),
         default=fallback,

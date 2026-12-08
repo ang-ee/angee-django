@@ -964,8 +964,8 @@ class ThreadQuerySet[ThreadT: Thread](
     def inbox(self) -> Self:
         """Return channel/inbox threads — those not attached to a record — under ``read``.
 
-        A thread bound to a model row through a ``ThreadAttachment`` is record
-        chatter; it is reachable only through the record-scoped ``record_thread``
+        A thread bound to a model row by a chatter-role ``ThreadAttachment`` is
+        record chatter; it is reachable only through the record-scoped ``record_thread``
         payload (gated on the parent record's read) and must never surface in the
         owner-scoped generic ``threads`` list, aggregate, or by-pk lookup.
         The action replaces the caller's; a verb that needs another selects it
@@ -982,16 +982,21 @@ class ThreadQuerySet[ThreadT: Thread](
         reaches (itself, for an empty ``through``) is a record's chatter.
         ``MessageQuerySet.inbox_q`` selects through a message's thread; a row without
         a thread has no survivor id, so it matches no group.
+
+        PostgreSQL can hash this uncorrelated exclusion while its estimated thread
+        ids fit ``work_mem * hash_mem_multiplier``: roughly 32 bytes per id, or
+        260,000 ids at the defaults of 4 MB * 2. Above that memory bound, the plan
+        rescans the exclusion list for each outer row.
         """
 
-        # A structural anti-join inside the already authorized queryset: the unscoped
-        # base manager supplies every redirect group without opening a separately
-        # audited system read. Equality on the survivor id is hashed once.
+        # Uncorrelated membership permits hashing within the memory bound above.
+        # The base manager supplies every redirect group structurally, without
+        # opening a separately audited system read.
         thread_model = apps.get_model("messaging", "Thread")
         chatter_role = apps.get_model("messaging", "ThreadAttachment").AttachmentRole.CHATTER
         chatter = thread_model._base_manager.filter(attachments__role=chatter_role).survivor_ids()
-        attached = chatter.filter(survivor=MergeableQuerySet.survivor_id(through, ref=models.OuterRef))
-        return ~models.Q(models.Exists(attached))
+        attached = thread_model._base_manager.redirect_groups(chatter).order_by().values("pk")
+        return ~models.Q(**{f"{through}pk__in": attached})
 
     def for_channel(self, channel: Any) -> Self:
         """Return the threads that belong to ``channel`` — the purge-scope predicate.
@@ -2812,7 +2817,7 @@ class MessageQuerySet[MessageT: Message](
     def inbox(self) -> Self:
         """Return channel/inbox messages — those not attached to a record thread — under ``read``.
 
-        A message whose thread carries a ``ThreadAttachment`` is record chatter,
+        A message whose thread's redirect group carries a chatter-role ``ThreadAttachment`` is record chatter,
         reachable only through the record-scoped ``record_thread`` payload (gated on
         the parent record's read); it must never surface in the owner-scoped generic
         ``messages`` list, aggregate, or by-pk lookup. A message with no thread (an

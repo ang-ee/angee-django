@@ -1130,6 +1130,52 @@ def test_message_channel_group_key_drills_down_with_public_id(
     assert drilled == [{"id": message.sqid, "preview": "Channel grouped message"}]
 
 
+@pytest.mark.parametrize("with_label", [False, True])
+def test_message_channel_groups_keep_hidden_identity_without_noop_guards(db: None, with_label: bool) -> None:
+    """Group keys need no target read; labels and group rows retain their read contracts."""
+
+    admin = _platform_admin("msg-group-identity-admin")
+    reader = User.objects.create_user(audience="member", username="msg-group-identity-reader")
+    channel = make_integration("msg-group-hidden-channel", model=Channel, backend_class="manual")
+    _thread, message = _seed_thread_and_message(admin, channel=channel)
+    _grant(message.root, "viewer", reader)
+    assert not Integration.objects.with_actor(reader).filter(pk=channel.pk).exists()
+    visible = make_integration("msg-group-readable-channel", model=Channel, backend_class="manual", owner=reader)
+    _visible_thread, visible_message = _seed_thread_and_message(reader, channel=visible)
+    schema = _schema()
+    document = """
+        query {
+          messages_groups(group_by: [{field: CHANNEL} LABEL_AXIS], limit: 10) {
+            key { channel_id LABEL_KEY }
+            aggregate { count }
+            rows(limit: 5, order_by: {id: asc}) { id }
+          }
+        }
+    """.replace("LABEL_AXIS", ", {field: CHANNEL__DISPLAY_NAME}" if with_label else "").replace(
+        "LABEL_KEY",
+        "channel__display_name" if with_label else "",
+    )
+    with CaptureQueriesContext(connection) as queries:
+        groups = _data(execute_schema(schema, document, user=reader))["messages_groups"]
+    expected = {}
+    for target, row, label in (
+        (channel, message, f"{Channel._meta.label} {channel.sqid}"),
+        (visible, visible_message, visible.display_name),
+    ):
+        key = {"channel_id": target.sqid}
+        if with_label:
+            key["channel__display_name"] = label
+        expected[target.sqid] = {"key": key, "aggregate": {"count": 1}, "rows": [{"id": row.sqid}]}
+    assert {group["key"]["channel_id"]: group for group in groups} == expected
+    sql = "\n".join(query["sql"] for query in queries)
+    assert not re.search(r'\bTHEN\s+((?:\w+|"[^"]+")\."[^"]+")\s+ELSE\s+\1\s+END\b', sql)
+    assert not re.search(
+        r'\(SELECT\s+(?:\w+|"[^"]+")\."channel_id"\s+AS\s+"_angee_scalar"\s+FROM\s+"messaging_message"',
+        sql,
+    )
+    assert '"_angee_group_key_0"' in sql
+
+
 def test_record_chatter_query_and_post(db: None) -> None:
     """The custom record chatter fields resolve and post through the threaded model mixin."""
 

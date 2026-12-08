@@ -1262,9 +1262,14 @@ def with_filter_aliases[M: models.Model](queryset: models.QuerySet[M]) -> models
     return queryset.alias(**projected) if projected else queryset
 
 
-def _scalar_alias_expression(queryset: models.QuerySet[Any], expression: Combinable) -> models.Subquery:
+def _scalar_alias_expression(queryset: models.QuerySet[Any], expression: Combinable) -> Combinable:
     """Keep an unused alias's related joins out of its containing row query."""
 
+    column = expression.expression if isinstance(expression, models.ExpressionWrapper) else expression
+    if isinstance(column, models.F) and column.name in {
+        field.attname for field in queryset.model._meta.local_concrete_fields
+    }:
+        return expression
     source = _composition_queryset(queryset.model).order_by().filter(pk=models.OuterRef("pk"))
     return models.Subquery(source.annotate(_angee_scalar=expression).values("_angee_scalar")[:1])
 
