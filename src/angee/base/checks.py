@@ -230,7 +230,8 @@ def check_parent_permission_drift(
     intersections may be bounded by an admitting operand or match a conditional.
     Compounds in the direct twin are evaluated natively. Filtered parent bindings
     and unproved shapes fail closed.
-    Read every installed app's composed declaration, even for a selected model app.
+    Read the effective composed policy, including contributions from every installed app,
+    even for a selected model app.
     No policy backend or database is consulted and no active schema is replaced.
 
     Bounded-only models cannot map direct or conditional arms. Their parent-only
@@ -304,7 +305,7 @@ def check_parent_permission_drift(
                 parent = (
                     frozenset(PermArrow(via, parent_permission) for via in parent_relations)
                     if parent_permission
-                    else (frozenset())
+                    else frozenset()
                 )
                 conditional_arms = (
                     frozenset(

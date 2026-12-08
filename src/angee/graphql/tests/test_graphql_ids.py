@@ -123,7 +123,7 @@ def test_field_gate_on_the_key_redacts_the_projection(gated_key: Any) -> None:
     ]
 
 
-@isolate_apps("tests")
+@isolate_apps()
 @pytest.mark.parametrize(
     ("field_name", "annotation", "nullable", "refusal"),
     [

@@ -119,11 +119,12 @@ The selector plans from the installed addon graph, so run it through the
 environment of the checkout it compares: a different checkout's environment
 installs its own editable code and gives false verdicts.
 
-The [parent-read check](../src/angee/extraction/tests/test_parent_reads.py) keeps the full policy as its oracle and rejects production
-compilation of that union. Its fixture uses two record types and six actor seats;
+The [parent-read check](../src/angee/extraction/tests/test_parent_reads.py) keeps the native full policy as its oracle for
+ordinary queries and bounded parent proofs. Its fixture uses two record types and six actor seats;
 add installed roots with the host's `--app` option to measure a wider composition.
-`test_production_read_width_budget` checks every installed guarded model against
-120,000 SQL characters and writes the parent access types' reference/production lengths
+`test_production_read_width_budget` checks unbounded production reads and
+explicitly bounded parent reads against 120,000 SQL characters. Unbounded parent
+reads also retain native-policy equivalence. It writes the parent access types' native/production lengths
 to `.test-hosts/parent/widths.json`. Use the selected interpreter directly when a
 workspace deliberately pins an engine build outside the lockfile; do not resync
 that environment while checking it.
@@ -171,7 +172,7 @@ closures a static graph cannot see and optional state-field declarations. The
 
 The [parent access permission checks](backend/guidelines.md#rebac) require the shared
 parent owner for more than six parent arrows (`angee.E054`), enforce closed verb
-names on parent access models (`angee.E055`), and prove the composed declaration agrees
+names on parent access models (`angee.E055`), and prove the effective composed policy agrees
 with its parent, direct and conditional decomposition (`angee.E056`). Run
 `python -m pytest tests/test_permission_policy.py -q -p no:randomly` for their
 database-free declarations and composition coverage.

@@ -428,7 +428,10 @@ class ResourceManager[LedgerT: Resource](_ResourceManagerBase[LedgerT]):
         apply. The caller needs write access before updating an existing target
         and after import, including on unchanged replays. Newly imported targets
         also require create permission before the import transaction can commit.
+        Capture the resolved caller before the import owner's structural elevation
+        so model hooks retain that caller's authority and attribution.
         """
+        actor = actor if actor is not None else self.get_queryset().effective_actor()[0]
         installed = tuple(apps.get_app_configs())
         aliases = self._addon_aliases(installed)
         addon_name, xref = split_xref(handle, aliases)

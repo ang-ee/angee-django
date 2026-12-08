@@ -332,7 +332,11 @@ type = "forbidden"
 as_packages = false
 source_modules = ["angee.base", "angee.base.refs", "angee.base.models", "angee.base.models.identity"]
 forbidden_modules = ["angee.base.models.**"]
-ignore_imports = ["angee.base.refs -> angee.base.models.identity"]
+ignore_imports = [
+  "angee.base.refs -> angee.base.models.identity",
+  # Django model discovery must register the native grant-origin metadata model.
+  "angee.base.models -> angee.base.models.grants",
+]
 
 [[tool.importlinter.contracts]]
 name = "Integrate does not import workflows"

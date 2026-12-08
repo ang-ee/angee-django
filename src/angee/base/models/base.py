@@ -46,6 +46,7 @@ from angee.base.permissions import (
     RecordGrant,
     declared_grants,
     declared_rebac_definition,
+    instance_actor,
 )
 from angee.base.querysets import row_lock_paths
 from angee.base.refs import RecordRef, render_reference
@@ -599,9 +600,11 @@ class AngeeModel(
         """
 
         if actor is None:
-            actor, unscoped = self.effective_actor(strict=True)
-            if unscoped:
+            actor, unscoped = self.effective_actor()
+            if unscoped and (self.is_sudo() or is_sudo()):
+                self.effective_actor(strict=True)  # Retain native instance-sudo auditing.
                 return actor
+            actor = instance_actor(self)
         if actor is None:
             raise PermissionDenied(f"Denied: {permission!r} requires an actor.")
         self.with_actor(actor)

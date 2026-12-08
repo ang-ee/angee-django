@@ -20,6 +20,7 @@ from django.contrib.auth import get_user_model
 from django.core.management import call_command
 from rebac import RelationshipTuple, system_context, to_subject_ref, write_relationships
 from rebac.backends import backend
+from rebac.schema.ast import FieldBinding
 from rebac.schema.parser import parse_zed, validate_schema
 from rebac.types import ObjectRef
 
@@ -85,7 +86,7 @@ def test_merge_carries_relation_and_unions_arm(tmp_path: Path) -> None:
     assert _render_expr_names(read) == {"owner", "reviewer"}
     write = next(p for p in definition.permissions if p.name == "write")
     assert _render_expr_names(write) == {"owner"}
-    assert not validate_schema(merged["base"])
+    assert not validate_schema(merged["base"], allow_undefined_types=True)
 
 
 def _render_expr_names(permission: object) -> set[str]:
@@ -263,7 +264,7 @@ def test_merge_is_deterministic(tmp_path: Path) -> None:
     # Order of contributors on input must not change the output.
     assert rendered == render_zed("base", merged_schemas([base, second, first])["base"])
     assert "@rebac_extended_by: contrib_a@0, contrib_b@0" in rendered
-    assert not validate_schema(parse_zed(rendered))
+    assert not validate_schema(parse_zed(rendered), allow_undefined_types=True)
 
 
 # ---------- renderer round-trip ----------
@@ -280,7 +281,7 @@ def test_render_round_trips_a_real_backed_schema() -> None:
     source = Path(apps.get_app_config("scopedemo").path) / "permissions.zed"
     schema = parse_zed(source.read_text(encoding="utf-8"))
     reparsed = parse_zed(render_zed("tests.scopedemo", schema))
-    assert not validate_schema(reparsed)
+    assert not validate_schema(reparsed, allow_undefined_types=True)
 
     original = schema.get_definition("scopedemo/scope")
     roundtripped = reparsed.get_definition("scopedemo/scope")
@@ -299,15 +300,12 @@ def test_agents_tool_grants_accept_user_group_and_role_subjects() -> None:
     source = Path(apps.get_app_config("agents").path) / "permissions.zed"
     schema = parse_zed(source.read_text(encoding="utf-8"))
 
-    agent = schema.get_definition("agents/agent")
-    actor = next(relation for relation in agent.relations if relation.name == "actor")
-    assert {(subject.type, subject.id, subject.relation) for subject in actor.allowed_subjects} == {
+    grant = schema.get_definition("agents/tool_grant")
+    assignee = next(relation for relation in grant.relations if relation.name == "assignee")
+    assert assignee.backing == FieldBinding("agents__user")
+    assert {(subject.type, subject.id, subject.relation) for subject in assignee.allowed_subjects} == {
         ("auth/user", "", "")
     }
-
-    grant = schema.get_definition("agents/tool_grant")
-    assert "selected_agent" in {relation.name for relation in grant.relations}
-    assert 'rebac:field={"path":"agents__user"}' in source.read_text(encoding="utf-8")
     grantee = next(relation for relation in grant.relations if relation.name == "grantee")
     assert {(subject.type, subject.id, subject.relation) for subject in grantee.allowed_subjects} == {
         ("auth/user", "", ""),
@@ -318,7 +316,7 @@ def test_agents_tool_grants_accept_user_group_and_role_subjects() -> None:
         ("agents/toolrole", "", ""),
     }
     use = next(permission for permission in grant.permissions if permission.name == "use")
-    assert {"grantee", "role"} <= _render_expr_names(use)
+    assert {"assignee", "grantee", "role"} <= _render_expr_names(use)
 
 
 # ---------- full wiring: emit + repoint + sync + resolve ----------

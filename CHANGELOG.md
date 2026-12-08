@@ -10,6 +10,38 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **Checklist citations respect source read access.** Scalar, page and GraphQL
+  assessments retain readable findings while withholding private citation identities.
+  Native field gates also protect evidence identity columns on reverse relations,
+  older results and raw projections. One source batch admits assessment identities
+  and labels, including after revocation.
+- **Exact workflow discard includes retained questions.** Current and earlier
+  created questions use the decision owner's requester declarations for complete
+  teardown and refusal of ownership outside the selected runs.
+- **Candidate admission and requester identity remain explicit.** Unsaved parent
+  rows check their own bindings even with context or bounded-only policies;
+  disabling REBAC enforcement preserves pinned and ambient requesters while
+  actorless owner writes remain refused.
+- **Parent reads use native policy without eager discovery or bypass audits.**
+  Bounded parent proofs keep lazy subqueries; scalar and unbounded reads honor
+  effective policy overrides. Unsaved checks use the candidate's own bindings,
+  and bounded-only guards reject direct or conditional permission overlap.
+- **Checklist refresh admits temporary writers transactionally.** Subject run
+  admission precedes the result-create check. Denial rolls back grants, work and
+  dispatch; exhausted findings use an admitted run that settles even with no items.
+- **Exact reset composes protected owners.** Workflow runs, trigger events,
+  decisions and complete extraction lineages expose `discard_exact(..., actor=...)`.
+  They require manage authority, retain native deletion protection and refuse
+  incomplete sets or live/shared work. Workflow retention shares the same ordered
+  root deletion. Decision contributors cooperate through `discard_dependents`;
+  mail notices participate while delivered messages survive. Subjects can call
+  `withdraw_statements(actor=...)` to retain authored values, evidence and history.
+  Reset callers must also compose existing link release, complete checklist-result
+  deletion and file purge owners; direct protected-child deletion remains refused.
+- **Owner verbs retain caller authority.** `require_access` refuses missing actors
+  in every strict mode unless a named sudo scope is active. Resource loading captures
+  its caller before elevation so publication retains that actor's attribution.
+
 - **Chatter is a thread kind.** `Thread.kind` distinguishes the unique chatter
   per record parent from conversations (the default); source conversations keep
   their inbox behavior even with a record parent. Chatter lookup and creation

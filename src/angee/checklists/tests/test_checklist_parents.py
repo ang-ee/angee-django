@@ -23,6 +23,15 @@ ChecklistEvidence = apps.get_model("checklists", "ChecklistEvidence")
 ChecklistResult = apps.get_model("checklists", "ChecklistResult")
 
 
+@pytest.mark.parametrize(
+    "mapping, value", [("direct_permissions", "reader"), ("conditional_permissions", ("read", "reader"))],
+)
+def test_bounded_runtime_proof_refuses_non_parent_mappings(parents, monkeypatch, mapping, value):
+    assert ChecklistResult.bounded_parent_permission_matches(Inspection, "read")
+    monkeypatch.setattr(ChecklistResult, mapping, {"read": value})
+    assert not ChecklistResult.bounded_parent_permission_matches(Inspection, "read")
+
+
 @pytest.fixture
 def parents(db):
     writer, reader, source_reader = (create_user(name) for name in ("writer", "reader", "source-reader"))
@@ -66,6 +75,16 @@ def test_native_recorder_binds_evidence_to_the_canonical_checked_parent(parents,
     assert ChecklistEvidence.record_ref_field().name == "record"
     assert ChecklistEvidence.objects.with_actor(parents.reader).filter(pk=evidence.pk).exists()
     assert not ChecklistEvidence.objects.with_actor(parents.source_reader).filter(pk=evidence.pk).exists()
+
+
+@pytest.mark.parametrize("context", [None, {}, {"purpose": "inspection"}])
+@pytest.mark.parametrize("action", ["read", "write"])
+def test_unsaved_bounded_result_checks_its_own_parent(parents, context, action):
+    with actor_context(parents.writer):
+        parents.checked.checklist_record("owner", "passed")
+        assert ChecklistResult(parent=parents.checked.inspection_ptr).check_access(action, context=context).allowed
+        assert not ChecklistResult(parent=parents.other).check_access(action, context=context).allowed
+        assert not ChecklistResult().check_access(action, context=context).allowed
 
 
 @pytest.mark.parametrize("permission", ("read", "comment", "write", "manage", "create", "delete"))

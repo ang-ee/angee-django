@@ -382,12 +382,12 @@ class CandidateRelationships:
     relationships: dict[str, tuple[SubjectRef, ...] | None]
     parents: tuple[CandidateRelationships, ...] = ()
 
-    def allows(self, subject: Any, action: str) -> bool:
+    def allows(self, subject: Any, action: str, *, context: dict[str, Any] | None = None) -> bool:
         """Whether ``subject`` may perform ``action`` on the candidate these relations describe."""
 
-        return all(parent.allows(subject, action) for parent in self.parents) and check_new(
+        return all(parent.allows(subject, action, context=context) for parent in self.parents) and check_new(
             subject=to_subject_ref(subject), action=action, resource_type=self.resource_type,
-            relationships=self.relationships,
+            relationships=self.relationships, context=context,
         ).allowed
 
 

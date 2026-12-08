@@ -15,32 +15,12 @@ from pathlib import Path
 import pytest
 from django.core.management import call_command
 from rebac import schema_changes
+from rebac.schema import resolve_schema_path
 from rebac.schema.ast import FieldBinding, backing_to_dict
 
-_OLD_IAM_ZED = """
-// @rebac_package: iam
-// @rebac_package_version: 0.1.0
-// @rebac_schema_revision: 10
+from angee.iam.testing import create_user
 
-definition auth/user {
-    relation admin: angee/role // rebac:const=admin
-
-    permission create = admin->member
-    permission read = admin->member
-    permission write = admin->member
-    permission delete = admin->member
-}
-
-definition auth/group {
-    relation member: auth/user
-}
-
-definition angee/role {
-    relation member: auth/user | auth/group#member
-
-    permission effective_member = member
-}
-
+_RETIRED_COMPANY_ZED = """
 definition iam/company {
     relation parent:        iam/company // rebac:field=parent
     relation direct_member: auth/user | auth/group#member
@@ -123,8 +103,10 @@ def test_reconcile_prunes_old_iam_company_rows_after_schema_removal(
     )
 
     iam = _restore_iam_schema_path
+    current_schema = resolve_schema_path(iam)
+    assert current_schema is not None
     old_schema = tmp_path / "old_iam_permissions.zed"
-    old_schema.write_text(_OLD_IAM_ZED, encoding="utf-8")
+    old_schema.write_text(current_schema.read_text(encoding="utf-8") + _RETIRED_COMPANY_ZED, encoding="utf-8")
     iam.rebac_schema = str(old_schema)
     call_command("rebac", "sync", verbosity=0)
 
@@ -132,12 +114,13 @@ def test_reconcile_prunes_old_iam_company_rows_after_schema_removal(
     assert company.relations.filter(name="direct_member").exists()
     assert company.permissions.filter(name="member").exists()
     assert PackageManagedRecord.objects.filter(package=iam.name, external_id="definition:iam/company").exists()
+    member = create_user("old-company-member")
     write_relationships(
         [
             RelationshipTuple(
                 resource=ObjectRef("iam/company", "old-company"),
                 relation="direct_member",
-                subject=SubjectRef.of("auth/user", "old-member"),
+                subject=SubjectRef.of("auth/user", str(member.pk)),
             )
         ]
     )
@@ -147,11 +130,11 @@ def test_reconcile_prunes_old_iam_company_rows_after_schema_removal(
         resource_id="old-company",
         relation="direct_member",
         subject_type="auth/user",
-        subject_id="old-member",
+        subject_id=str(member.pk),
     )
     assert old_direct_member.exists()
 
-    delattr(iam, "rebac_schema")
+    iam.rebac_schema = str(current_schema)
     call_command("rebac", "sync", "--prune-stale", "--yes", skip_checks=True, verbosity=0)
 
     assert not SchemaDefinition.objects.filter(resource_type="iam/company").exists()

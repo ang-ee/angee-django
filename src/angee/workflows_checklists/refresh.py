@@ -28,7 +28,7 @@ from angee.base.locks import LockKey, record_lock_key, task_lock
 from angee.base.models.merge import MergeableMixin
 from angee.base.refs import generic_pointer_model
 from angee.checklists.contracts import ChecklistStatus
-from angee.checklists.managers import StaleChecklistRevision, checklist_completion
+from angee.checklists.managers import checklist_completion
 from angee.provenance.contrib.angee.exceptions import CreationKeyConflict
 from angee.workflows.states import RunStatus, StepRunStatus
 from angee.workflows_checklists.steps import UNCHECKED_DETAIL, RunChecklistItem, holds_own_question
@@ -184,8 +184,12 @@ def _refresh(record: Any) -> tuple[bool, list[int]]:
     )
     principal = workflow.user
     with actor_context(principal):
-        within = results.objects.can_record(record)
-        token = record.checklist_revision() if within else None
+        try:
+            token = results.objects.revision(record)
+        except PermissionDenied:
+            within, token = False, None
+        else:
+            within = True
     history = runs.system_queryset().for_subject(record).filter(
         version__workflow=workflow, parent_step__isnull=True,
     )
@@ -214,21 +218,21 @@ def _refresh(record: Any) -> tuple[bool, list[int]]:
             *(_advanced(recent) if waiting else ()),
             *((key, run.created_at) for run in recent if _run_token(run) == token for key in _run_keys(run)),
         ]
-        keys = []
+        keys, unchecked = [], []
         for key in waiting:
             since = latest[key].created_at if key in latest else None
             if sum(item == key and (since is None or started > since) for item, started in spent) >= cap:
                 # It never converges: every run moved the record again, or ended without checking it.
-                _record_unchecked(record, key, token, principal)
+                unchecked.append(key)
             else:
                 keys.append(key)
-        if keys:
-            _start(workflow, record, keys, token, after=recent[0].pk if recent else 0)
-            started = True
+        if keys or unchecked:
+            within = _start(workflow, record, keys, token, unchecked=unchecked, after=recent[0].pk if recent else 0)
+            started = within and bool(keys)
     if asking and not (current or started):
         # No run at this token takes the questions over: they end with their runs.
         left += [run.pk for run in earlier if run.pk in asking and not _end(run)]
-    return True, left
+    return within, left
 
 
 def _run_token(run: Any) -> str | None:
@@ -282,25 +286,38 @@ def _end(run: Any) -> bool:
     return True
 
 
-def _start(workflow: Any, record: Any, keys: Sequence[str], token: str, *, after: int) -> None:
-    """Start one run as the workflow's principal; naming its predecessor makes a second start a repeat."""
+def _start(
+    workflow: Any, record: Any, keys: Sequence[str], token: str, *, unchecked: Sequence[str], after: int,
+) -> bool:
+    """Admit a run and its result writes atomically, including exhausted-item settlement.
+
+    The subject may lend write access only during its admitted execution. A
+    refused create rolls back that hook, the run, its steps and dispatch callbacks.
+    Naming the predecessor makes concurrent starts repeat the same request.
+    """
     identity = (workflow.key, record._meta.label, str(record.pk), token, str(after))
     request_key = REQUEST_KEY_PREFIX + sha256("\x1f".join(identity).encode()).hexdigest()
+    runs = apps.get_model("workflows", "WorkflowRun")
+    results = apps.get_model("checklists", "ChecklistResult")
     try:
-        apps.get_model("workflows", "WorkflowRun").objects.start(
-            workflow, actor=workflow.user, subject=record, by_record=True,
-            input={"items": [{"key": key, "revision": token} for key in keys]}, request_key=request_key,
-        )
+        with transaction.atomic():
+            run = runs.objects.start(
+                workflow, actor=workflow.user, subject=record, by_record=True,
+                input={"items": [{"key": key, "revision": token} for key in keys]}, request_key=request_key,
+            )
+            with actor_context(workflow.user):
+                if not results.objects.can_record(record):
+                    raise PermissionDenied("The admitted checklist run cannot record results.")
+                for key in unchecked:
+                    record.checklist_record(key, ChecklistStatus.UNRESOLVED, UNCHECKED_DETAIL, revision=token)
+            if not keys and not _end(run.sudo(reason="workflows_checklists.end_run")):
+                raise ValidationError("The exhausted checklist run could not settle.")
     except CreationKeyConflict:
         # Another refresh, having read other results, already started this token's run.
-        return
-    except (PermissionDenied, ValidationError):
+        return True
+    except PermissionDenied:
+        return False
+    except ValidationError:
         logger.exception("Could not start the checklist of %s %s.", record._meta.label, record.pk)
-
-
-def _record_unchecked(record: Any, key: str, token: str, principal: Any) -> None:
-    try:
-        with actor_context(principal):
-            record.checklist_record(key, ChecklistStatus.UNRESOLVED, UNCHECKED_DETAIL, revision=token)
-    except StaleChecklistRevision:
-        return
+        return False
+    return True

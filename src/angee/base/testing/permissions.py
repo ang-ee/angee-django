@@ -119,7 +119,7 @@ def permission_addon(tmp_path: Path, name: str, filename: str, text: str) -> Sim
     directory = tmp_path / name
     directory.mkdir(parents=True, exist_ok=True)
     (directory / filename).write_text(text, encoding="utf-8")
-    return SimpleNamespace(name=name, label=name, path=str(directory))
+    return SimpleNamespace(name=name, label=name, path=str(directory), models={})
 
 
 def permissions_extension_addon(tmp_path: Path, text: str, name: str = "contrib") -> SimpleNamespace:

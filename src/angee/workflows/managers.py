@@ -3,12 +3,14 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Iterable, Iterator, Mapping, Sequence
+from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import ExitStack, contextmanager, nullcontext
 from contextvars import ContextVar
+from copy import copy
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from functools import cached_property
+from graphlib import TopologicalSorter
 from heapq import heapify, heappop, heappush
 from itertools import batched
 from typing import TYPE_CHECKING, Annotated, Any, Self, cast
@@ -1103,6 +1105,71 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
                 version=version, from_node=from_node,
             )
 
+    def discard_exact(self, run_ids: Collection[int], *, actor: Any) -> int:
+        """Discard exactly the admitted forest, including its unshared questions and events.
+
+        An explicit actor must manage every run. Missing runs, unselected descendants,
+        replacements, external waiters and live claims refuse the entire transaction.
+        Waiting work settles through cancellation before ordinary root deletion; native
+        protected references, history and contributed question teardown remain in force.
+        """
+        if actor is None:
+            raise PermissionDenied("Discarding runs requires an explicit managing actor.")
+        expected = frozenset(run_ids)
+        if not expected:
+            return 0
+        steps = apps.get_model("workflows", "StepRun").objects
+        attempts = apps.get_model("workflows", "StepAttempt").objects
+        decisions = apps.get_model("decisions", "Decision").objects
+        events = apps.get_model("workflows", "TriggerEvent").objects
+        with transaction.atomic(), system_context(reason="workflows.discard"), self.lock_run_tree(expected) as runs:
+            if {run.pk for run in runs} != expected:
+                raise ValidationError("The admitted work changed; include its complete descendant set.")
+            for run in runs:
+                copy(run).require_access("manage", actor)
+            if self.filter(reprocess_of_id__in=expected).exclude(pk__in=expected).exists():
+                raise ValidationError("A replacement lies outside the admitted work.")
+            if steps.filter(awaited_run_id__in=expected).exclude(run_id__in=expected).exists():
+                raise ValidationError("A waiter lies outside the admitted work.")
+            if (steps.filter(run_id__in=expected, status=StepRunStatus.RUNNING).exists()
+                    or attempts.filter(step_run__run_id__in=expected, finished_at__isnull=True).exists()):
+                raise ValidationError("A live claim or external IO lease must settle before discard.")
+            requesters = decisions.model.requester_querysets()
+            questions = {
+                pk for rows in requesters if rows.model is self.model
+                for pk in rows.filter(pk__in=expected, _decision_id__isnull=False)
+                .values_list("_decision_id", flat=True)
+            }
+            if any(
+                (rows.exclude(pk__in=expected) if rows.model is self.model else rows)
+                .filter(_decision_id__in=questions).exists()
+                for rows in requesters
+            ):
+                raise ValidationError("A question is shared with work outside the admitted set.")
+            event_ids = {run.trigger_event_id for run in runs if run.trigger_event_id is not None}
+            # Use the same cancellation owner and scope as ordinary cancellation.
+            self._cancel_locked(runs, actor=actor)
+            with system_context(reason="workflows.discard"):
+                self._delete_locked(runs)
+            decisions.discard_exact(questions, actor=actor)
+            events.discard_exact(event_ids, actor=actor)
+        return len(expected)
+
+    def _delete_locked(self, runs: Sequence[Any]) -> None:
+        """Delete an admitted locked set in native dependency order, shared with retention."""
+        ids = {run.pk for run in runs}
+        before: dict[int, set[int]] = {pk: set() for pk in sorted(ids)}
+        for pk, parent, predecessor in self.filter(pk__in=ids).order_by("pk").values_list(
+            "pk", "parent_step__run_id", "reprocess_of_id",
+        ):
+            for cause in (parent, predecessor):
+                if cause in before:
+                    before[cause].add(pk)
+        steps = apps.get_model("workflows", "StepRun").objects
+        steps.filter(run_id__in=ids, awaited_run_id__in=ids).update(awaited_run=None)
+        for pk in TopologicalSorter({pk: sorted(dependencies) for pk, dependencies in before.items()}).static_order():
+            self.filter(pk=pk).delete()
+
     def prune(self) -> int:
         """Delete bounded old owned trees, marking protected roots for a later retry."""
         count = 0
@@ -1130,11 +1197,7 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
                                              for pk in continuation_ids]
                             if any(run is None or not run.is_terminal for run in [*runs, *continuations]):
                                 raise ProtectedError("A descendant is still running.", runs)
-                            steps = runs[0].step_runs.model.objects.filter(run_id__in=ids)
-                            # Internal wait references must not protect rows in the same deleted tree.
-                            steps.update(awaited_run=None)
-                            for run in reversed(runs):
-                                self.filter(pk=run.pk).delete()
+                            self._delete_locked(runs)
                         count += len(runs)
                     except (ProtectedError, RestrictedError) as error:
                         self.filter(pk=run_id).update(

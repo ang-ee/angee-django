@@ -19,6 +19,7 @@ from rebac.field_backing import canonical_model
 from rebac.managers import RebacQuerySet, TrackedQuerySet
 from rebac.relation_loading import selected_related_paths
 from rebac.resources import model_resource_type
+from rebac.schema.cache import schema_operation
 from rebac.watch import KEY_CHUNK
 from rebac.watch import by_key as native_by_key
 
@@ -418,10 +419,13 @@ class AngeeQuerySet(
             return self.through_parent(permission=self._parent_permission)
         return self
 
+    @schema_operation
     def _fetch_all(self) -> None:
         # Django's materialization hook covers lists, get(), values(), indexing
         # and prefetch. Keep its cache on the original selection, keyed by its
-        # reader; never replace the caller's query with an elevated query.
+        # reader; never replace the caller's query with an elevated query. The
+        # native operation scope includes parent compilation and field delivery;
+        # an ambient evaluator remains owned by its caller's unit of work.
         if (
             not issubclass(self.model, ParentAccessMixin)
             or self.effective_actor(strict=True)[1]
@@ -437,7 +441,7 @@ class AngeeQuerySet(
             self._parent_result_actor = actor
 
     def iterator(self, chunk_size: int | None = None) -> Iterator[_ModelT]:
-        return super(AngeeQuerySet, self._parent_evaluation()).iterator(chunk_size=chunk_size)
+        yield from super(AngeeQuerySet, self._parent_evaluation()).iterator(chunk_size=chunk_size)
 
     async def aiterator(self, chunk_size: int = 2000) -> AsyncIterator[_ModelT]:
         rows = await sync_to_async(self._parent_evaluation)()
@@ -502,7 +506,8 @@ class AngeeQuerySet(
         return rows.through_parent(actor=actor, permission=permission, parents=parents)
 
     def _parent_delivery(self, actor: Any) -> Self:
-        rows = self.system_context(reason=PARENT_READ_REASON)
+        # Native internal capture retains write guards without an operator-bypass audit.
+        rows = self._system_capture(reason=PARENT_READ_REASON)
         rows._parent_reader = actor
         if rows._iterable_class is ModelIterable:
             rows._iterable_class = _ParentReadIterable
@@ -515,9 +520,9 @@ class AngeeQuerySet(
         permission: str = "read",
         parents: models.QuerySet | None = None,
     ) -> Self:
-        """Read rows with parent access through their present parent types and native direct arms.
+        """Read through native policy, or an explicitly bounded parent proof.
 
-        Candidate type discovery is eager; row selection remains a lazy queryset.
+        Parent identities are never discovered by executing the candidate query.
         Explicit, pinned and ambient actors use the native resolution order.
         An admitted system scope needs no filter. Other models retain native
         REBAC scoping, so shared callers can use this verb without type branches.
@@ -535,7 +540,7 @@ class AngeeQuerySet(
             return rows.with_action(permission).scoped()
         if rows.query.is_empty():
             return rows._parent_delivery(reader)
-        candidates = rows if parents is not None else rows.system_context(reason=PARENT_READ_REASON)
+        candidates = rows._chain()
         low, high = candidates.query.low_mark, candidates.query.high_mark
         candidates.query.clear_limits()
         condition = self.model.parent_filter(candidates, reader, permission, parents=parents)

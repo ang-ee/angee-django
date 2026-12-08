@@ -20,7 +20,8 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping, Sequence
 from contextvars import ContextVar
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from dataclasses import field as dataclass_field
 from datetime import UTC, datetime
 from functools import cached_property, partial, reduce
 from operator import and_
@@ -57,7 +58,7 @@ from angee.checklists.contracts import (
     ChecklistStatus,
 )
 from angee.checklists.signals import checklist_completed
-from angee.provenance.evidence import EvidenceReference, readable_records
+from angee.provenance.evidence import EvidenceReference, readable_evidence_records, readable_records
 
 if TYPE_CHECKING:
     from django.db.backends.base.base import BaseDatabaseWrapper
@@ -178,6 +179,8 @@ class _LatestReadable(models.Expression):
     inside the policy snapshot of the statement's fetch, so it reads no revision of
     its own. Each element carries the result's columns and its ``evidence`` links;
     :func:`_latest_from_json` turns it back into a :class:`LatestResult`.
+    These links are private structural inputs: ``_assess_rows`` admits their
+    source identities before any assessment leaves this owner.
     """
 
     output_field = models.JSONField()
@@ -635,6 +638,10 @@ class ChecklistAssessment:
     items: tuple[ChecklistItemAssessment, ...]
     closed: bool = False
     revision: str | None = None
+    cited_records: Mapping[tuple[str, str], models.Model] = dataclass_field(
+        default_factory=dict, compare=False, repr=False,
+    )
+    """Already admitted sources for this assessment's labels, never a cross-read permission cache."""
 
     @property
     def recorded_at(self) -> datetime | None:
@@ -1078,7 +1085,25 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         missing = set(record_ids).difference(assessments)
         if missing:
             assessments.update(dict.fromkeys(missing, assessment(checklist, {}, ())))
-        return assessments
+        references = tuple(dict.fromkeys(
+            ref for value in assessments.values() for item in value.items for ref in item.evidence
+        ))
+        cited = {
+            ref.named_record: record
+            for ref, record in readable_evidence_records(references, relation_actor(rows))
+        }
+        return {
+            pk: replace(
+                value,
+                items=tuple(replace(item, evidence=tuple(
+                    ref for ref in item.evidence if ref.named_record in cited
+                )) for item in value.items),
+                cited_records={
+                    ref.named_record: cited[ref.named_record]
+                    for item in value.items for ref in item.evidence if ref.named_record in cited
+                },
+            ) for pk, value in assessments.items()
+        }
 
     def assess(self, record: ChecklistMixin) -> ChecklistAssessment:
         """Assess one record for the ambient actor through the same rule its list reads."""

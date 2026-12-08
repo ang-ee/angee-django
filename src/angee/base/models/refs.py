@@ -117,6 +117,15 @@ class RecordRefMixin(RecordRefMergeContract):
     """What deleting the referenced record does to this edge's rows."""
     accepts_any_record_target: ClassVar[bool] = False
     """Whether this infrastructure edge may point at every canonical record type."""
+    record_identity_read: ClassVar[bool] = False
+    """Compile source-read gates on an open edge's pointer columns, retaining its row policy.
+
+    Native REBAC field visibility batches delivery and guards raw projections.
+    The composer derives the gates from installed typed models; target admission
+    remains ``accepted_target_models``. Callers maintain neither a second target
+    roster nor a runtime permission implementation. Requires ``accepts_any_record_target``;
+    closed edges author native field gates alongside their declared target relations.
+    """
     teardown_for_target: ClassVar[_TargetTeardown | None] = None
     """Optional class hook replacing ``on_target_delete`` with the edge owner's cleanup.
 

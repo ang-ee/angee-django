@@ -4,11 +4,14 @@ from __future__ import annotations
 
 from typing import Any
 
+from django.apps import apps
 from django.conf import settings
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import models
 from django.db.models.functions import Cast, Concat
-from rebac import current_actor
+from rebac import RelationshipTuple, current_actor, to_object_ref, to_subject_ref, write_relationships
+from rebac.relationships import delete_relationships
+from rebac.types import RelationshipFilter
 
 from angee.base.expressions import TextSHA256
 from angee.base.models.audit import AuditMixin
@@ -25,12 +28,14 @@ from angee.decisions.contracts import (
     SetValue,
 )
 from angee.decisions.mixins import DecisionTargetMixin
+from angee.workflows.states import RunStatus
+from angee.workflows.subjects import RunSubject
 from angee.workflows_checklists.subjects import ChecklistRunSubject
 
 SEPARATOR = models.Value("\x1f")
 
 
-class Survey(ChecklistRunSubject, ChecklistMixin, AuditMixin, AngeeDataModel):
+class Survey(RunSubject, ChecklistRunSubject, ChecklistMixin, AuditMixin, AngeeDataModel):
     """A record with a title that must be present and an owner that may have to be asked for.
 
     ``title``, ``owner_name`` and ``churn`` are its content; the other fields
@@ -39,6 +44,9 @@ class Survey(ChecklistRunSubject, ChecklistMixin, AuditMixin, AngeeDataModel):
 
     sqid_prefix = "xsv_"
     checklist_workflow_key = "survey-checklist"
+
+    grants_write_on_run = models.BooleanField(default=False)
+    refuse_run = models.BooleanField(default=False)
 
     title = models.CharField(max_length=100, blank=True, default="")
     owner_name = models.CharField(max_length=100, blank=True, default="")
@@ -62,6 +70,27 @@ class Survey(ChecklistRunSubject, ChecklistMixin, AuditMixin, AngeeDataModel):
         abstract = False
         db_table = "test_workflows_checklists_survey"
         rebac_resource_type = "workflows_checklists_testing/survey"
+
+    def admit_run(self, run: Any) -> None:
+        """An optional subject-owned writer seat exists only while its executions are open."""
+        if self.grants_write_on_run:
+            write_relationships([RelationshipTuple(to_object_ref(self), "writer", to_subject_ref(run.run_as))])
+        if self.refuse_run:
+            raise ValidationError("The survey refuses this run.")
+
+    def settle_run(self, run: Any, status: str) -> None:
+        del status
+        if not self.grants_write_on_run:
+            return
+        if apps.get_model("workflows", "WorkflowRun").system_queryset().for_subject(self).filter(
+            run_as=run.run_as, parent_step__isnull=True,
+        ).exclude(status__in=RunStatus.terminal_values()).exists():
+            return
+        target, subject = to_object_ref(self), to_subject_ref(run.run_as).object
+        delete_relationships(RelationshipFilter(
+            resource_type=target.resource_type, resource_id=target.resource_id, relation="writer",
+            subject_type=subject.resource_type, subject_id=subject.resource_id,
+        ))
 
     @classmethod
     def checklist(cls) -> Checklist:
