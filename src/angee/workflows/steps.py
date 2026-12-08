@@ -277,6 +277,7 @@ class Step[I, O, C](ImplBase):
 
     config_form_spec_json_fields = True
     registry_setting = "ANGEE_WORKFLOW_STEP_CLASSES"
+    icon = "versions"
 
     input_model: ClassVar[Any] = None
     output_model: ClassVar[Any] = None

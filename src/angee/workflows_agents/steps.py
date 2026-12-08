@@ -276,6 +276,7 @@ class StartConversation(AgentStep[ConversationInput, ConversationOutput, StartCo
     """Post atomically, then observe status or recover bounded task-delivery loss."""
 
     key = "start_conversation"
+    icon = "comments"
     label = "Start conversation"
     summary = "Ask an agent in a conversation where it can use its tools, and wait for its answer."
     outcomes = {"done": "Answer prepared", "no_reply": "No answer"}
@@ -421,6 +422,7 @@ class AgentCall(AgentStep[PromptInput, Any, AgentCallConfig]):
     """
 
     key = "agent_call"
+    icon = "agent"
     label = "Call agent"
     summary = "Ask an agent once, without tools, for an answer that matches a schema."
     mode = StepMode.IO

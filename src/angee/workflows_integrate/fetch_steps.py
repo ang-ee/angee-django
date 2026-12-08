@@ -71,6 +71,7 @@ class HttpFetch(Step[FeedSource, FeedItems, FetchConfig]):
     """
 
     key = "http_fetch"
+    icon = "link"
     label = "Fetch feed"
     summary = "Fetch one JSON or RSS feed over HTTPS and return its items."
     mode = StepMode.IO
@@ -199,6 +200,7 @@ class FeedSourcesFromMarkdown(Step[BriefInput, Brief, None]):
     """
 
     key = "feed_sources_from_markdown"
+    icon = "list"
     label = "Read sources table"
     summary = "Read the sources table and focus text from a brief page."
 
@@ -262,6 +264,7 @@ class DedupeItems(Step[DedupeInput, FeedItems, DedupeConfig]):
     """
 
     key = "dedupe_items"
+    icon = "filter"
     label = "Merge and dedupe items"
     summary = "Merge fetched item lists, remove duplicates and keep the newest."
     outcomes = {"done": "Items ready", "empty": "No items"}

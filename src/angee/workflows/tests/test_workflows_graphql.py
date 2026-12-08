@@ -1300,3 +1300,12 @@ def test_record_start_accepts_a_workflow_for_the_canonical_mti_ancestor(schema, 
     assert rows == [{"id": workflow.sqid}]
     assert start_on_record(schema, workflow, subject, actor)["ok"]
     assert WorkflowRun.objects.with_actor(actor).get().subject_model_class is MtiParent
+
+
+def test_every_step_choice_names_an_icon() -> None:
+    """The palette draws each step type's declared glyph; an undeclared step gets the workflows glyph."""
+    from angee.base.implementations import resolve_all_impl_classes
+    from angee.workflows.maps import Map
+
+    assert all(step.choice().icon for step in resolve_all_impl_classes(Step))
+    assert Map.choice().icon == "list-ordered"

@@ -8,6 +8,7 @@ class WorkflowsIntegrateConfig(AppConfig):
     """Register the integration workflow satellite."""
 
     name = "angee.workflows_integrate"
+    verbose_name = "Integrations"
 
     def ready(self) -> None:
         super().ready()

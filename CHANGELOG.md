@@ -37,6 +37,30 @@ live in code docstrings.
   "in use", groups show their count, and a panel opened from a route says
   "Adds after {step} › {outcome}".
 
+- `angee.workflows_*`: **Every step type names an icon.** `Step.icon` defaults
+  to the workflows glyph (`versions`); steps declare a base-registry glyph where
+  one fits (`agent`, `filter`, `link`, …), as other implementations do.
+
+- `angee.workflows_*`: **Step addons name themselves.** The agents,
+  checklists, extraction, integrate, knowledge, parties and posts workflow
+  addons declare an `AppConfig.verbose_name`, so a step's palette `category`
+  reads "Agents" instead of Django's default "Workflows_Agents".
+
+- `angee.workflows`: **Run graph edges carry an item count.**
+  `WorkflowRunGraphEdge.item_count` gives, for a taken edge into a map, the
+  items that map admitted; for any other taken edge, the length of the
+  source's `items` output list. Both are read as row annotations, never the
+  payload; the count is null when the edge was not taken or no list is known.
+
+- `angee.workflows`: **A run's name is its workflow's name.** It no longer
+  carries a start time: the server has no reader time zone, so the time in the
+  name disagreed with the page's own start time. Read `created_at` for the time.
+
+- `angee.mcp`, `angee.workflows_agents`: **A refused tool call keeps its cause.**
+  A form-level validation error and any other expected refusal now reach the
+  agent and the `call_tool` failure reason with their public message; only an
+  internal error stays "The operation could not be completed."
+
 - `angee.workflows_agents`, `angee.agents`: **Agent steps share one contract.**
   `AgentPromptConfig` and `AgentStep` own the agent, prompt, named inputs, the
   `output` answer schema and the access checks of `agent_call` and

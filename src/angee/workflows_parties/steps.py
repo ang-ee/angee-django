@@ -74,6 +74,7 @@ class IdentityReview(DecisionStep[IdentityInput, IdentityOutput, IdentityReviewC
     """Choose fixed identity changes; free corrections are direct directory edits."""
 
     key = "parties_identity_review"
+    icon = "user"
     label = "Review party identity"
     summary = "Ask a person to review a party's identity."
     outcomes = {"applied": "Applied", "unchanged": "Unchanged", "rejected": "Rejected", "escalated": "Escalated"}
@@ -224,6 +225,7 @@ class DedupeScan(Step[DedupeInput, list[SameAsPair], DedupeConfig]):
     """Read deterministic actor-visible candidates; map owns fan-out and collection."""
 
     key = "parties_dedupe_scan"
+    icon = "users"
     label = "Find same identity statements"
     summary = "Find statements that may describe the same party."
 
@@ -271,6 +273,7 @@ class DedupeReview(DecisionStep[SameAsReviewInput, SameAsOutput, None]):
     """One independent decision for each mapped pair."""
 
     key = "parties_dedupe_review"
+    icon = "users"
     label = "Review same identity statements"
     summary = "Ask a person whether two statements describe the same party."
     outcomes = {
