@@ -21,8 +21,8 @@ const configuration = { type: "object", properties: {
   threshold: { type: "integer", label: "Threshold", defaultValue: 1 },
 }, required: ["target"] };
 const choices = [
-  { key: "echo", label: "Echo", icon: "", category: "", defaults: { config: { threshold: 1 } }, config_schema: configuration, internal: false, outcomes: { done: "Done", error: "Error" } },
-  { key: "internal", label: "Internal", icon: "", category: "", defaults: {}, config_schema: null, internal: true, outcomes: { done: "Done", error: "Error" } },
+  { key: "echo", label: "Echo", icon: "", category: "", summary: "Return the input unchanged.", defaults: { config: { threshold: 1 } }, config_schema: configuration, internal: false, outcomes: { done: "Done", error: "Error" } },
+  { key: "internal", label: "Internal", icon: "", category: "", summary: "", defaults: {}, config_schema: null, internal: true, outcomes: { done: "Done", error: "Error" } },
 ];
 
 export function StudioStory({ appearance, conflict = false, invalid = false, unrenderedIssues = false, failLatest = false, readOnly = false, outcomesGate, retained = false, linked = false,

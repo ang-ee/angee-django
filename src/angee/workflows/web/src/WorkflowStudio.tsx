@@ -3,8 +3,8 @@ import * as v from "valibot";
 import { publicGraphQLErrorsFromUnknown, useAuthoredMutation, useAuthoredQuery, stableSerialize } from "@angee/refine";
 import type { DocumentType } from "@angee/gql/console";
 import {
-  ActionFormProvider, Alert, Button, Chip, DescriptorFieldList, Dialog, ErrorBanner, GraphEditor,
-  JsonValueSchema, LoadingPanel, MetaGrid, PaneToolbar, PrimaryPanePublisher, RailPanel, applyFormErrors, createKeyedEntry,
+  ActionFormProvider, Alert, Button, Chip, Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, DescriptorFieldList, Dialog, ErrorBanner, GraphEditor,
+  JsonValueSchema, LoadingPanel, MetaGrid, MetaSection, PaneToolbar, PrimaryPanePublisher, RailPanel, RecordIssues, SectionEyebrow, applyFormErrors, createKeyedEntry,
   deserializeFormSpec, errorMessage, formSubmitError, savedFormSubmitResult, useActionForm, useAppRuntime, useConfirm, useWatch, useFormState, useChatter, useChatterContent, useFormHistory,
   pathnameChanges, useRuntimeViewAs, useUnsavedChangesNavigationGuard,
   type FormSpecFieldDescriptor, type GraphEditorLayout, type GraphEditorLink, type GraphEditorSelection, type GraphViewPosition,
@@ -14,8 +14,8 @@ import {
 import { PublishWorkflowDocument, SaveWorkflowDraftDocument, WorkflowStepOutcomesDocument, WorkflowStudioDocument } from "./documents.console";
 import { useWorkflowsT } from "./i18n";
 import { EMPTY_ISSUES, OutcomesProjection, captureStudioIssues, diagnosticErrors, dropStudioIssue, projectStudioIssues, studioSnapshot, studioValues,
-  studioPointNames, studioPublication,
-  type IssueOrigin, type StudioContribution, type StudioIssues, type StudioPublication, type StudioValues, type StudioNode } from "./studio-state";
+  studioInputSources, studioPointNames, studioPredecessors, studioProblems, studioPublication,
+  type IssueOrigin, type StudioProblem, type StudioContribution, type StudioIssues, type StudioPublication, type StudioValues, type StudioNode } from "./studio-state";
 
 const MODEL = "workflows.Workflow";
 const INSPECTOR_TAB = "workflow-inspector";
@@ -23,6 +23,7 @@ type StudioRead = DocumentType<typeof WorkflowStudioDocument>;
 type Choice = StudioRead["workflow_step_choices"][number];
 type Acknowledgement = DocumentType<typeof SaveWorkflowDraftDocument>["save_workflow_draft"];
 type Form = UseActionFormResult<StudioValues>["form"];
+type Offered = ReadonlyMap<string, Record<string, string>>;
 type AddIntent = { from?: string; port?: string; link?: GraphEditorLink; position?: GraphViewPosition };
 const EMPTY_SELECTION: GraphEditorSelection = { nodes: [], link: null };
 const ConfigDefaults = v.object({ config: v.optional(v.record(v.string(), v.unknown()), {}) });
@@ -95,6 +96,11 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
   const savedKeys = React.useRef(new Map(initialValues.entries.map((entry) => [entry.key, entry.clientId])));
   const usedKeys = React.useRef(new Set(initialValues.entries.map((entry) => entry.key)));
   const usedIds = React.useRef(new Set(initialValues.entries.map((entry) => entry.clientId)));
+  const outcomes = useAuthoredQuery(WorkflowStepOutcomesDocument, { id: recordId, configurations }, {
+    models: [MODEL], enabled: active, keepPreviousData: true,
+  });
+  const offered: Offered = React.useMemo(() => new Map((outcomes.data?.workflow_step_outcomes ?? [])
+    .map((entry) => [entry.node, v.parse(OutcomesProjection, entry.outcomes)])), [outcomes.data]);
   const [save] = useAuthoredMutation(SaveWorkflowDraftDocument, { invalidateModels: [MODEL] });
   const [publish, publishing] = useAuthoredMutation(PublishWorkflowDocument, { invalidateModels: [MODEL, "workflows.WorkflowVersion"] });
   const capture = (errors: ValidationErrors, keys: ReadonlyMap<string, string>, origin: IssueOrigin) => setIssues(captureStudioIssues(errors, keys, origin));
@@ -219,14 +225,16 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
     setIntent(null);
   }, [intent, update, select]);
   const palette = React.useMemo(() => <RailPanel title={t("studio.palette")}>
-    <div className="grid gap-2 p-3">{initial.workflow_step_choices.filter((choice) => !choice.internal).map((choice) =>
-      <Button key={choice.key} type="button" disabled={disabled} variant="ghost" onClick={() => add(choice)}>{choice.label}</Button>)}</div>
+    <StepPalette choices={initial.workflow_step_choices} disabled={disabled} add={add} />
   </RailPanel>, [initial.workflow_step_choices, disabled, add, t]);
   const commit = React.useCallback((group: string) => { history.commit(group); commitConfigurations(); }, [history.commit, commitConfigurations]);
+  const problems = React.useMemo(() => studioProblems(issues, (outcomes.data?.workflow_step_outcomes ?? [])
+    .flatMap((node) => node.issues.map((issue) => ({ node: node.node, message: issue.message })))), [issues, outcomes.data]);
   const inspector = React.useMemo(() => ({ tabs: [{ id: INSPECTOR_TAB, label: t("studio.inspector"), icon: "settings",
-    children: <StudioInspector index={index} form={form} configForm={configForm}
+    children: <StudioInspector index={index} form={form} configForm={configForm} choices={initial.workflow_step_choices}
+      offered={offered}
       contribution={contribution} disabled={disabled} start={history.start} commit={commit} />,
-  }] }), [form, index, contribution, configForm, disabled, history.start, commit, t]);
+  }] }), [form, index, contribution, configForm, initial.workflow_step_choices, offered, disabled, history.start, commit, t]);
   useChatterContent(active ? inspector : null);
 
   async function discard(): Promise<void> {
@@ -258,11 +266,9 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
       setVersion(response.publish_workflow.number); setDependents(response.publish_workflow.dependents);
     } catch (cause) { refusal(cause, savedKeys.current, t("studio.publishFailed"), "publish"); }
   }
-  const projected = projectStudioIssues(issues, form.getValues().entries, configFields);
-  const issueIds = Object.keys(issues.nodes);
-  const hasIssues = Object.keys(projected.fieldErrors).length || projected.formErrors.length;
   const issueMessage = issues.origin === "saved" ? t("studio.savedWithIssues") : issues.origin === "publish"
-    ? t("studio.publishRefused") : issues.origin === "local" ? t("studio.duplicateKeys") : t("studio.saveRefused");
+    ? t("studio.publishRefused") : issues.origin === "local" ? t("studio.duplicateKeys")
+    : issues.origin === "save" ? t("studio.saveRefused") : t("studio.problemsFound");
   return <ActionFormProvider {...form}>
     <PrimaryPanePublisher node={active ? palette : null} />
     <div className="flex min-h-0 flex-1 flex-col gap-3">
@@ -281,7 +287,8 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
         ]}
       />
       {!conflict || !action.saveConflict ? <ErrorBanner {...action.banner} messages={action.formErrors} /> : null}
-      {hasIssues ? <ErrorBanner description={[issueMessage, ...projected.formErrors].join("\n")} /> : null}
+      {problems.length ? <StudioProblems problems={problems} message={issueMessage} form={form}
+        select={(node) => select({ nodes: [node], link: null })} /> : null}
       {conflict ? <Alert tone="warning" title={conflict.message} actions={<>
         <Button type="button" size="sm" disabled={disabled || conflict.revision == null} onClick={() => {
           if (conflict.revision == null) return;
@@ -291,8 +298,10 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
         <Button type="button" size="sm" variant="danger" disabled={disabled} onClick={() => void discard()}>{t("studio.discard")}</Button>
       </>} /> : null}
       {dependents.length ? <Alert tone="info">{t("studio.dependents", { names: dependents.join(", ") })}</Alert> : null}
-      <StudioGraph form={form} recordId={recordId} topology={topology} publication={published} selection={selection} configurations={configurations}
-        select={select} active={active} disabled={disabled} update={update} add={setIntent} issueIds={issueIds} layoutResolved={layoutResolved} />
+      <StudioGraph form={form} ready={Boolean(outcomes.data)} outcomesError={outcomes.error} offered={offered}
+        problemIds={problems.flatMap((problem) => problem.node === undefined ? [] : [problem.node])}
+        topology={topology} publication={published} selection={selection}
+        select={select} disabled={disabled} update={update} add={setIntent} layoutResolved={layoutResolved} />
     </div>
     <Dialog.Root open={intent !== null} onOpenChange={(open) => { if (!open) setIntent(null); }}>
       <Dialog.Portal><Dialog.Backdrop /><Dialog.Content>
@@ -304,9 +313,41 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
   </ActionFormProvider>;
 }
 
+/** Step types grouped by their category, searched by name, key and summary. */
+function StepPalette({ choices, disabled, add }: {
+  choices: readonly Choice[]; disabled: boolean; add: (choice: Choice) => void;
+}): React.ReactElement {
+  const t = useWorkflowsT();
+  const groups = React.useMemo(() => {
+    const grouped = new Map<string, Choice[]>();
+    for (const choice of choices) {
+      if (choice.internal) continue;
+      const heading = choice.category || t("studio.otherSteps");
+      grouped.set(heading, [...grouped.get(heading) ?? [], choice]);
+    }
+    return [...grouped].sort(([a], [b]) => a.localeCompare(b));
+  }, [choices, t]);
+  return <Command label={t("studio.palette")}>
+    <CommandInput placeholder={t("studio.searchSteps")} />
+    <CommandList>
+      <CommandEmpty>{t("studio.noStepsFound")}</CommandEmpty>
+      {groups.map(([heading, members]) => <CommandGroup key={heading} heading={heading}>
+        {members.map((choice) => <CommandItem key={choice.key} value={choice.key} keywords={[choice.label, choice.summary]}
+          disabled={disabled} onSelect={() => add(choice)}>
+          <span className="grid gap-0.5">
+            <span>{choice.label}</span>
+            {choice.summary ? <span className="text-12 text-fg-muted">{choice.summary}</span> : null}
+          </span>
+        </CommandItem>)}
+      </CommandGroup>)}
+    </CommandList>
+  </Command>;
+}
+
 type ConfigForm = (step: string) => { fields: readonly FormSpecFieldDescriptor[]; error?: string };
-function StudioInspector({ index, contribution, form, configForm, disabled, start, commit }: {
+function StudioInspector({ index, contribution, form, configForm, choices, offered, disabled, start, commit }: {
   index: number; contribution?: StudioContribution; form: Form; configForm: ConfigForm; disabled: boolean;
+  choices: readonly Choice[]; offered: Offered;
   start: (group: string) => void; commit: (group: string) => void;
 }): React.ReactElement {
   const state = useFormState({ control: form.control });
@@ -318,47 +359,101 @@ function StudioInspector({ index, contribution, form, configForm, disabled, star
         [t("studio.key"), contribution.key],
         [t("studio.addon"), contribution.sourceAddon],
         [t("studio.point"), contribution.point],
-      ]} /></div> : index < 0 ? null : <NodeInspector index={index} form={form} configForm={configForm} disabled={disabled} start={start} commit={commit} />}
+      ]} /></div> : index < 0 ? null : <NodeInspector index={index} form={form} configForm={configForm} choices={choices} offered={offered}
+        disabled={disabled} start={start} commit={commit} />}
     </RailPanel>
   </ActionFormProvider>;
 }
 
-function NodeInspector({ index, form, configForm, disabled, start, commit }: {
-  index: number; form: Form; configForm: ConfigForm; disabled: boolean;
+/** One step, read the same way for every type: what it is, what it receives, how it is set, where it leads. */
+function NodeInspector({ index, form, configForm, choices, offered, disabled, start, commit }: {
+  index: number; form: Form; configForm: ConfigForm; choices: readonly Choice[]; offered: Offered;
+  disabled: boolean;
   start: (group: string) => void; commit: (group: string) => void;
 }): React.ReactElement {
   const t = useWorkflowsT();
-  const entry = useWatch({ control: form.control, compute: (values: StudioValues) => values.entries[index] });
+  const entries = useWatch({ control: form.control, compute: (values: StudioValues) => values.entries });
+  const entry = entries[index];
   const config = configForm(entry?.value.step ?? "");
   const prefix = `entries.${index}`;
-  const fields: readonly FormSpecFieldDescriptor[] = [
-    { name: `${prefix}.key`, label: t("studio.key"), widget: "text" },
-    { name: `${prefix}.value.label`, label: t("studio.label"), widget: "text" },
-    { name: `${prefix}.value.config`, label: t("studio.config"), widget: "object", objectTemplate: config.fields },
-  ];
+  const name = (ref: string) => {
+    if (ref === "input") return t("studio.runInput");
+    if (ref === "item") return t("studio.currentItem");
+    const node = entries.find((candidate) => candidate.key === ref || candidate.clientId === ref);
+    return node ? node.value.label || node.key : ref;
+  };
+  const inputRows = (): readonly (readonly [string, string])[] => {
+    if (!entry) return [];
+    const sources = studioInputSources(entry.value.input);
+    if (sources === undefined) return [[t("studio.inputFrom"), t("studio.inputUnreadable")]];
+    if (sources === null) {
+      const before = studioPredecessors(entries, entry.clientId);
+      return [[t("studio.inputFrom"), before.length === 0 ? t("studio.runInput")
+        : before.length === 1 ? t("studio.previousOutput", { step: name(before[0]!.clientId) }) : t("studio.inputNeedsBinding")]];
+    }
+    return sources.map((source) => [source.field ?? t("studio.wholeInput"), source.kind === "value"
+      ? t("studio.fixedValue", { value: JSON.stringify(source.value) })
+      : [source.sources.map(name).join(t("studio.orSeparator")), ...source.path.map(String)].join(" › ")]);
+  };
+  const outcomeRows = Object.entries(offered.get(entry?.clientId ?? "") ?? {}).map(([outcome, label]) => {
+    const targets = entry?.value.next[outcome];
+    const list = targets === undefined ? [] : typeof targets === "string" ? [targets] : targets;
+    return [label, list.length ? list.map(name).join(", ")
+      : outcome === "error" ? t("studio.failsRun") : t("studio.notConnected")] as const;
+  });
+  const stepType = choices.find((choice) => choice.key === entry?.value.step)?.label ?? entry?.value.step ?? "";
   return <div className="grid gap-4 p-3" onFocusCapture={() => start(prefix)}
     onBlurCapture={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) commit(prefix); }}>
-    <DescriptorFieldList fields={fields} readOnly={disabled} />
-    {config.error ? <ErrorBanner description={config.error} /> : null}
+    <MetaSection title={t("studio.stepSection")}>
+      <MetaGrid rows={[[t("studio.stepType"), stepType]]} />
+      <DescriptorFieldList fields={[
+        { name: `${prefix}.value.label`, label: t("studio.label"), widget: "text" },
+        { name: `${prefix}.key`, label: t("studio.key"), widget: "text" },
+      ]} readOnly={disabled} />
+    </MetaSection>
+    <MetaSection title={t("studio.inputSection")}><MetaGrid rows={inputRows()} /></MetaSection>
+    <MetaSection title={t("studio.settingsSection")}>
+      {config.fields.length
+        ? <DescriptorFieldList fields={[{ name: `${prefix}.value.config`, label: t("studio.config"), widget: "object", objectTemplate: config.fields }]} readOnly={disabled} />
+        : <p className="text-13 text-fg-muted">{t("studio.noSettings")}</p>}
+      {config.error ? <ErrorBanner description={config.error} /> : null}
+    </MetaSection>
+    <MetaSection title={t("studio.outcomesSection")}>
+      {outcomeRows.length ? <MetaGrid rows={outcomeRows} /> : <p className="text-13 text-fg-muted">{t("studio.noOutcomes")}</p>}
+    </MetaSection>
   </div>;
+}
+
+/** The draft's problems in one list; choosing one opens its step. */
+function StudioProblems({ problems, message, form, select }: {
+  problems: readonly StudioProblem[]; message: string; form: Form; select: (node: string) => void;
+}): React.ReactElement {
+  const t = useWorkflowsT();
+  const entries = form.getValues().entries;
+  const label = (node: string) => {
+    const entry = entries.find((candidate) => candidate.clientId === node);
+    return entry ? `${entry.value.label || entry.key} (${entry.key})` : undefined;
+  };
+  return <section aria-label={t("studio.problems")} className="grid gap-2">
+    <SectionEyebrow as="h2">{message}</SectionEyebrow>
+    <RecordIssues items={problems.map((problem, position) => ({ id: String(position), tone: "danger",
+      message: problem.message, field: problem.node }))} onFocusField={select} fieldLabel={label} />
+  </section>;
 }
 
 const StructureProjection = v.array(v.object({
   clientId: v.string(), key: v.string(), step: v.string(), label: v.string(),
   next: v.record(v.string(), v.union([v.string(), v.array(v.string())])),
 }));
-function StudioGraph({ form, recordId, topology, publication, selection, select, configurations, active, disabled, update, add, issueIds, layoutResolved }: {
-  form: Form; recordId: string; topology: string; selection: GraphEditorSelection;
+function StudioGraph({ form, ready, outcomesError, offered, problemIds, topology, publication, selection, select, disabled, update, add, layoutResolved }: {
+  form: Form; ready: boolean; outcomesError: unknown; offered: Offered; problemIds: readonly string[];
+  topology: string; selection: GraphEditorSelection;
   publication: StudioPublication;
-  select: (value: GraphEditorSelection) => void; disabled: boolean; active: boolean;
-  configurations: ReturnType<typeof configurationsFor>; issueIds: readonly string[];
+  select: (value: GraphEditorSelection) => void; disabled: boolean;
   layoutResolved: (layout: GraphEditorLayout) => void;
   update: (change: (values: StudioValues) => void) => void; add: (intent: AddIntent) => void;
 }): React.ReactElement {
   const t = useWorkflowsT();
-  const outcomes = useAuthoredQuery(WorkflowStepOutcomesDocument, { id: recordId, configurations }, {
-    models: [MODEL], enabled: active, keepPreviousData: true,
-  });
   const layout = useWatch({ control: form.control, compute: (values: StudioValues) => values.layout });
   const graph = React.useMemo(() => {
     const authored = v.parse(StructureProjection, JSON.parse(topology));
@@ -384,7 +479,6 @@ function StudioGraph({ form, recordId, topology, publication, selection, select,
         next: remapTargets(entry.value.next), sourceAddon: entry.sourceAddon,
       })),
     ];
-    const offered = new Map((outcomes.data?.workflow_step_outcomes ?? []).map((entry) => [entry.node, v.parse(OutcomesProjection, entry.outcomes)]));
     const ids = new Set(entries.map((entry) => entry.clientId));
     return {
       nodes: entries.map((entry) => ({ id: entry.clientId, kind: entry.step, title: `${entry.label || entry.step} (${entry.key})`,
@@ -395,9 +489,8 @@ function StudioGraph({ form, recordId, topology, publication, selection, select,
         Object.hasOwn(offered.get(entry.clientId) ?? {}, port) ? (typeof targets === "string" ? [targets] : targets)
           .filter((to) => ids.has(to)).map((to) => ({ from: entry.clientId, port, to })) : [])),
     };
-  }, [topology, publication, outcomes.data, t]);
-  const outcomeIssues = (outcomes.data?.workflow_step_outcomes ?? []).flatMap((node) => node.issues.map((issue) => ({ node: node.node, message: issue.message })));
-  const status = Object.fromEntries([...issueIds, ...outcomeIssues.map((issue) => issue.node)].map((id) => [id, { label: t("studio.issues"), tone: "danger" as const }]));
+  }, [topology, publication, offered, t]);
+  const status = Object.fromEntries(problemIds.map((id) => [id, { label: t("studio.issues"), tone: "danger" as const }]));
   const canLink = React.useCallback((from: string, _port: string, to: string) => {
     const visited = new Set<string>();
     const reaches = (id: string): boolean => id === from || (!visited.has(id) && (visited.add(id), graph.links.some((edge) => edge.from === id && reaches(edge.to))));
@@ -415,12 +508,8 @@ function StudioGraph({ form, recordId, topology, publication, selection, select,
     });
   }
   return <div className="flex min-h-0 flex-1 flex-col" data-testid="workflow-studio-canvas">
-    {outcomes.error ? <ErrorBanner description={errorMessage(outcomes.error, t("studio.outcomesFailed"))} /> : null}
-    {outcomeIssues.length ? <ErrorBanner description={outcomeIssues.map((issue) => {
-      const entry = form.getValues().entries.find((entry) => entry.clientId === issue.node);
-      return `${entry?.key ?? issue.node}: ${issue.message}`;
-    }).join("\n")} /> : null}
-    <GraphEditor {...graph} layoutOptions={{ rankdir: "LR" }} initialView={{ minZoom: 0.65, ready: Boolean(outcomes.data) }} miniMap layout={layout} selected={selection} onSelectionChange={select} readOnly={disabled || !outcomes.data}
+    {outcomesError ? <ErrorBanner description={errorMessage(outcomesError, t("studio.outcomesFailed"))} /> : null}
+    <GraphEditor {...graph} layoutOptions={{ rankdir: "LR" }} initialView={{ minZoom: 0.65, ready }} miniMap layout={layout} selected={selection} onSelectionChange={select} readOnly={disabled || !ready}
       className="min-h-0 flex-1" status={status} canLink={canLink} onLink={(value) => link(value)} onUnlink={(value) => link(value, true)}
       onLayoutResolved={(value) => layoutResolved(Object.fromEntries(Object.entries(value).filter(([id]) => !contributionIds(publication).has(id))))}
       onLayoutChange={(value) => update((values) => { values.layout = Object.fromEntries(Object.entries(value).filter(([id]) => !contributionIds(publication).has(id))); })}

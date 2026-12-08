@@ -134,3 +134,51 @@ export function diagnosticErrors(diagnostics: unknown): ValidationErrors {
   }
   return { fieldErrors, formErrors };
 }
+
+const SourceBindingProjection = v.object({
+  from: v.union([v.string(), v.array(v.string())]),
+  path: v.optional(v.array(v.union([v.string(), v.number()])), []),
+  project: v.optional(v.boolean()),
+});
+const ValueBindingProjection = v.object({ value: v.unknown() });
+/** One declared input binding read for display; Definition validates and resolves it. */
+export type StudioInputSource = { field?: string } & (
+  | { kind: "source"; sources: readonly string[]; path: readonly (string | number)[] }
+  | { kind: "value"; value: unknown }
+);
+
+/** Read a node's declared input: null when it takes its default input, undefined when the shape is unreadable. */
+export function studioInputSources(input: unknown): readonly StudioInputSource[] | null | undefined {
+  if (input === undefined || input === null) return null;
+  const read = (value: unknown, field?: string): StudioInputSource | undefined => {
+    const source = v.safeParse(SourceBindingProjection, value);
+    if (source.success) return { field, kind: "source",
+      sources: typeof source.output.from === "string" ? [source.output.from] : source.output.from, path: source.output.path };
+    const fixed = v.safeParse(ValueBindingProjection, value);
+    return fixed.success ? { field, kind: "value", value: fixed.output.value } : undefined;
+  };
+  const whole = read(input);
+  if (whole?.kind === "source") return [whole];
+  if (typeof input !== "object" || Array.isArray(input)) return undefined;
+  const fields = Object.entries(input).map(([field, value]) => read(value, field));
+  return fields.every((field) => field !== undefined) ? fields : undefined;
+}
+
+/** The nodes whose routes lead to a node, by client id or authored key. */
+export function studioPredecessors(entries: StudioValues["entries"], id: string): StudioValues["entries"] {
+  const key = entries.find((entry) => entry.clientId === id)?.key;
+  return entries.filter((entry) => Object.values(entry.value.next).some((targets) =>
+    (typeof targets === "string" ? [targets] : targets).some((target) => target === id || target === key)));
+}
+
+/** One problem a person can act on, addressed to its node's client id when it has one. */
+export type StudioProblem = { node?: string; message: string };
+
+/** Every retained refusal and live outcome issue, node by node, then the draft-wide ones. */
+export function studioProblems(issues: StudioIssues, outcomeIssues: readonly { node: string; message: string }[]): readonly StudioProblem[] {
+  return [
+    ...Object.entries(issues.nodes).flatMap(([node, fields]) => Object.values(fields).flat().map((message) => ({ node, message }))),
+    ...outcomeIssues.map(({ node, message }) => ({ node, message })),
+    ...issues.formErrors.map((message) => ({ message })),
+  ];
+}

@@ -7,6 +7,7 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass, replace
 from typing import Any, ClassVar, Protocol, cast
 
+from django.apps import apps
 from django.conf import settings
 from django.core import checks
 from django.core.exceptions import ImproperlyConfigured, ValidationError
@@ -127,6 +128,13 @@ class ImplBase:
         return cls.key.replace("_", " ").title() if cls.key else (cls.label or cls.__name__)
 
     @classmethod
+    def addon_label(cls) -> str:
+        """The contributing addon's name: a picker's group when the impl declares no ``category``."""
+
+        config = apps.get_containing_app_config(cls.__module__)
+        return str(config.verbose_name) if config is not None else ""
+
+    @classmethod
     def choice(cls) -> ImplChoice:
         """Return this impl's pickable choice metadata for forms."""
 
@@ -135,7 +143,7 @@ class ImplBase:
             key=cls.key,
             label=cls.display_label(),
             icon=cls.icon,
-            category=cls.category,
+            category=cls.category or cls.addon_label(),
             defaults=cls.effective_defaults(config_schema=schema),
             config_schema=cls.config_form_spec(config_schema=schema),
             summary=cls.summary,

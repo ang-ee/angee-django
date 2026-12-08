@@ -33,7 +33,7 @@ export function timelineFixture(state: TimelineState = "decision"): TimelineSele
   review.decision = decision;
   review.records = [{ id: "wsrec_7", label: "Review notes", operation: "read", record_model: "notes.Note", record_id: "nte_7" }];
   const run: Run = {
-    id: "wfr_review", display_name: "Record review", status: "WAITING", hold: "decision", origin: "MANUAL", outcome_label: "", summary: "", failure_reason: null,
+    id: "wfr_review", display_name: "Record review", status: "WAITING", hold: "decision", origin: "MANUAL", outcome_label: "", outcome_reads_as: "success", summary: "", failure_reason: null,
     version: { workflow: { display_name: "Record review" } },
     created_at: at, finished_at: null, stopped_at: null, output: {}, can_cancel: true, run_as: { display_name: "River" },
     subject_model: null, subject_id: null,
