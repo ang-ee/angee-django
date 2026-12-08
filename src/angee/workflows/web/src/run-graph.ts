@@ -73,6 +73,8 @@ export function projectRunGraph(graph: RunGraphData, selected: string | undefine
   const edges: GraphViewEdge<"taken" | "idle">[] = graph.edges.map((edge) => ({
     id: JSON.stringify([edge.source, edge.outcome, edge.target]), source: edge.source, target: edge.target,
     sourceHandle: edge.outcome, kind: edge.taken ? "taken" : "idle",
+    // A taken route says how many items it carried; an untaken one carries none.
+    ...(edge.taken && edge.item_count != null ? { label: t("run.graphEdgeItems", { count: edge.item_count }) } : {}),
   }));
   const kinds = new Set(["unreached", ...statusOptions.map((option) => optionToken(option.value)), ...nodes.map((node) => node.kind)]);
   const nodeStyles = Object.fromEntries([...kinds].map((kind) => {

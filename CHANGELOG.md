@@ -37,6 +37,9 @@ live in code docstrings.
   "in use", groups show their count, and a panel opened from a route says
   "Adds after {step} › {outcome}".
 
+- `angee.workflows`: **Run graph routes count their items.** A taken edge reads
+  `WorkflowRunGraphEdge.item_count` and labels the route ("30 items").
+
 - `angee.workflows_*`: **Every step type names an icon.** `Step.icon` defaults
   to the workflows glyph (`versions`); steps declare a base-registry glyph where
   one fits (`agent`, `filter`, `link`, …), as other implementations do.

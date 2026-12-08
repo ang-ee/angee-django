@@ -138,5 +138,16 @@ test("routing uses declared outcome ports and stable edge identity across progre
   const taken = projectRunGraph(graph, undefined, options);
   expect(taken.edges[0]).toMatchObject({ source: "inspect", target: "finish", sourceHandle: "done", kind: "taken" });
   expect(taken.edges[0]?.id).toBe(idle.edges[0]?.id);
+  expect(idle.edges[0]?.label).toBeUndefined();
   expect(RUN_GRAPH_EDGE_STYLES).toEqual({ taken: { stroke: "var(--brand)", strokeWidth: 2, curve: "bezier" }, idle: { stroke: "var(--border-subtle)", strokeWidth: 1, curve: "bezier" } });
+});
+
+test("a taken edge names how many items it carried; an untaken one stays bare", () => {
+  const graph = runGraphFixture();
+  graph.edges[0] = { ...graph.edges[0]!, taken: true, item_count: 30 };
+  expect(projectRunGraph(graph, undefined, options).edges[0]?.label).toBe("30 items");
+  graph.edges[0] = { ...graph.edges[0]!, item_count: 1 };
+  expect(projectRunGraph(graph, undefined, options).edges[0]?.label).toBe("1 item");
+  graph.edges[0] = { ...graph.edges[0]!, taken: false, item_count: 30 };
+  expect(projectRunGraph(graph, undefined, options).edges[0]?.label).toBeUndefined();
 });
