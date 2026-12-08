@@ -25,6 +25,13 @@ live in code docstrings.
   "Remove route", all by keyboard. The `jsonSchemaFields` widget now reads as a
   field list (name, type, required) instead of raw JSON.
 
+- `angee.ui`, `angee.workflows`: **Studio and run graphs share one look.**
+  `GraphViewEdgeStyle.curve` draws bezier edges whose arrow takes the edge's
+  colour; a routed port is filled and an unrouted one hollow; a status chip
+  carries its tone's icon. The Studio and the run graph both curve their edges.
+  A run graph node's status says how long a settled step took, and untaken
+  routes fade.
+
 - `angee.workflows_agents`, `angee.agents`: **Agent steps share one contract.**
   `AgentPromptConfig` and `AgentStep` own the agent, prompt, named inputs, the
   `output` answer schema and the access checks of `agent_call` and

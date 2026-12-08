@@ -135,6 +135,7 @@ export const enWorkflowsMessages = {
   "run.graphProgress": "Progress",
   "run.graphPending": "Not reached",
   "run.graphStatusCount": "{count} {status}",
+  "run.graphStatusTime": "{status} · {time}",
   "run.graphAttempts_one": "{count} attempt",
   "run.graphAttempts_other": "{count} attempts",
   "run.status": "Status",

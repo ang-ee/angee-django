@@ -74,8 +74,17 @@ test.each(["READY", "RUNNING", "WAITING"] as const)("a current %s node keeps pag
 test.each(["FAILED", "CANCELED", "SUCCEEDED", "SKIPPED"] as const)("a %s paged node shows its status without page progress", (status) => {
   const projection = projectRunGraph(runGraphFixture(stepRunFixture({ status, page_index: 576,
     failure_reason: null, waiting_kind: null, outcome_label: "" })), undefined, options);
-  expect(projection.status.inspect?.label).toBe(status[0] + status.slice(1).toLowerCase());
+  const word = status[0] + status.slice(1).toLowerCase();
+  expect(projection.status.inspect?.label).toBe(status === "SKIPPED" ? word : `${word} · 1m`);
   expect(projection.nodes[0]?.detail).toBe("");
+});
+
+test("a settled step shows how long it took in seconds, minutes or hours; a running one does not", () => {
+  const took = (created: string, updated: string, status: "SUCCEEDED" | "RUNNING" = "SUCCEEDED") => projectRunGraph(runGraphFixture(stepRunFixture({
+    status, created_at: created, updated_at: updated })), undefined, options).status.inspect?.label;
+  expect(took("2026-01-01T00:00:00Z", "2026-01-01T00:00:01.25Z")).toBe("Succeeded · 1.3s");
+  expect(took("2026-01-01T00:00:00Z", "2026-01-01T02:30:00Z")).toBe("Succeeded · 2.5h");
+  expect(took("2026-01-01T00:00:00Z", "2026-01-01T00:00:05Z", "RUNNING")).toBe("Running");
 });
 
 test("waiting pages stay secondary, and canceled nodes anchor while settled runs fit the graph", () => {
@@ -129,5 +138,5 @@ test("routing uses declared outcome ports and stable edge identity across progre
   const taken = projectRunGraph(graph, undefined, options);
   expect(taken.edges[0]).toMatchObject({ source: "inspect", target: "finish", sourceHandle: "done", kind: "taken" });
   expect(taken.edges[0]?.id).toBe(idle.edges[0]?.id);
-  expect(RUN_GRAPH_EDGE_STYLES.taken).toEqual({ stroke: "var(--brand)", strokeWidth: 2 });
+  expect(RUN_GRAPH_EDGE_STYLES).toEqual({ taken: { stroke: "var(--brand)", strokeWidth: 2, curve: "bezier" }, idle: { stroke: "var(--border-subtle)", strokeWidth: 1, curve: "bezier" } });
 });
