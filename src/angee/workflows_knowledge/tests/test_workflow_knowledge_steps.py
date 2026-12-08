@@ -291,6 +291,14 @@ def test_read_page_reads_its_configured_page_without_a_run_subject(
     assert run.output["folder"] == public_id_of(folder)
 
 
+def test_a_configured_page_needs_no_workflow_subject_but_an_unconfigured_read_does() -> None:
+    configured = {"nodes": {"read": {"step": "knowledge_read_page", "config": {"page": "pg_invented"}}}}
+    unconfigured = {"nodes": {"read": {"step": "knowledge_read_page"}}}
+
+    assert Definition.check(configured, subject_model="")[1] == []
+    assert any(issue.code == "subject" for issue in Definition.check(unconfigured, subject_model="")[1])
+
+
 def test_read_page_refuses_a_configured_page_the_actor_cannot_read(
     page_tree: tuple[Any, Any, Any, Any],
 ) -> None:

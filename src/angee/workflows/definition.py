@@ -18,7 +18,7 @@ from angee.base.fields.text import ModelLabelField
 from angee.base.implementations import impl_registry
 from angee.base.refs import generic_pointer_model
 from angee.base.schemas.forms import relation_positions
-from angee.base.schemas.references import schemas_match
+from angee.base.schemas.references import schema_assignable
 from angee.base.serialization import canonical_json, canonical_json_sha256
 from angee.base.validators import validate, validator
 from angee.provenance.evidence import EvidenceReference
@@ -1077,7 +1077,9 @@ class Definition(WorkflowGraph[Node]):
                 issues.append(Issue(node=key, path=path, code="body", message="A map requires one non-map body."))
             if isinstance(node, Node) and node.body is not None and step is not Map:
                 issues.append(Issue(node=key, path=[*path, "body"], code="body", message="Only a map has a body."))
-            required_subject = step.subject
+            required_subject = step.subject_for(
+                node.parsed_config if isinstance(node, Node) and not node_issues else None
+            )
             if (
                 subject_model is not None
                 and required_subject is not None
@@ -1191,7 +1193,7 @@ class Definition(WorkflowGraph[Node]):
                 )
             elif mapped:
                 actual = schema_at(self.map_items_schema(parent), [0])
-                if target_schema and (actual is None or not schemas_match(actual, target_schema)):
+                if target_schema and (actual is None or not schema_assignable(actual, target_schema)):
                     issues.append(Issue(
                         node=key, path=[*path, "input"], code="input",
                         message="Incompatible default item input; bind explicitly.",
@@ -1215,7 +1217,7 @@ class Definition(WorkflowGraph[Node]):
                     if (
                         routed_outcomes - source_step.empty_outcomes
                         and target_schema
-                        and not schemas_match(source_schema, target_schema)
+                        and not schema_assignable(source_schema, target_schema)
                     ):
                         issues.append(
                             Issue(
@@ -1359,7 +1361,7 @@ class Definition(WorkflowGraph[Node]):
                     messages.extend(
                         f"Projection cannot supply field {name!r}." for name in unmatched_properties(actual, expected)
                     )
-                elif expected and not schemas_match(actual, expected):
+                elif expected and not schema_assignable(actual, expected):
                     messages.append("Source and target schemas differ; compatibility is unproven.")
             issues.extend(Issue(node=node, path=location, code="binding", message=message) for message in messages)
         return issues

@@ -10,7 +10,7 @@ import pytest
 from django.core.exceptions import ValidationError
 
 from angee.base.schemas.forms import materialize_schema, relation_positions
-from angee.base.schemas.references import LocalSchemaReferences, schemas_match
+from angee.base.schemas.references import LocalSchemaReferences, schema_assignable, schemas_match
 from angee.base.serialization import MAX_JSON_DEPTH, MAX_JSON_MEMBERS
 from angee.base.validators import check_schema, validate, validation_issues, validator
 from angee.workflows.schemas import embed_schema, schema_at, union_schema, unmatched_properties
@@ -530,3 +530,45 @@ def test_a_form_spec_is_the_same_bytes_whatever_the_hash_seed():
         for seed in range(8)
     }
     assert len(specs) == 1
+
+
+STRING = {"type": "string"}
+BOUNDED = {"type": "string", "minLength": 1, "maxLength": 120, "title": "Title"}
+ITEM = {
+    "type": "object", "additionalProperties": False, "required": ["title", "url"],
+    "properties": {"title": STRING, "url": STRING, "score": {"type": "integer"}},
+}
+
+
+@pytest.mark.parametrize("source,target", [
+    (BOUNDED, STRING),
+    (BOUNDED, {}),
+    ({"type": "array", "items": ITEM}, {"title": "Items"}),
+    ({"type": "integer", "minimum": 1}, {"type": "number", "minimum": 0}),
+    ({"type": "string", "enum": ["json", "rss"]}, {"type": "string", "enum": ["json", "rss", "csv"]}),
+    (STRING, {"anyOf": [STRING, {"type": "null"}]}),
+    (ITEM, {"type": "object", "required": ["url"], "properties": {"url": STRING}}),
+    ({"type": "object", "$defs": {"Item": ITEM}, "properties": {"item": {"$ref": "#/$defs/Item"}},
+      "required": ["item"]},
+     {"type": "object", "properties": {"item": {"type": "object", "required": ["url"],
+                                                  "properties": {"url": STRING}}}}),
+])
+def test_a_narrower_source_fits_its_target(source, target):
+    assert schema_assignable(source, target)
+
+
+@pytest.mark.parametrize("source,target", [
+    (STRING, BOUNDED),
+    ({}, STRING),
+    ({"type": "number"}, {"type": "integer"}),
+    ({"anyOf": [STRING, {"type": "null"}]}, STRING),
+    ({"type": "string", "enum": ["json", "csv"]}, {"type": "string", "enum": ["json"]}),
+    ({"type": "object", "properties": {"url": STRING}}, {"type": "object", "required": ["url"],
+                                                         "properties": {"url": STRING}}),
+    (ITEM, {"type": "object", "additionalProperties": False, "properties": {"url": STRING}}),
+    ({"type": "object", "properties": {"url": STRING}},
+     {"type": "object", "properties": {"title": STRING}}),
+    ({"type": "string", "pattern": "^a"}, {"type": "string", "pattern": "^b"}),
+])
+def test_a_wider_or_unknown_source_does_not_fit(source, target):
+    assert not schema_assignable(source, target)
