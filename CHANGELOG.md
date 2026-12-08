@@ -49,6 +49,10 @@ live in code docstrings.
   went, then its error, its input and output (`StepRunResult`, read only for the
   selected step), and Retry when `can_retry`; attempts, page and dates follow.
 
+- `angee.workflows`: **Steps panel shows each step's glyph.** A step reads its
+  `workflow_step_choices.icon` through the icon registry, and its group heading
+  is the server's `category` as given.
+
 - `angee.workflows_*`: **Every step type names an icon.** `Step.icon` defaults
   to the workflows glyph (`versions`); steps declare a base-registry glyph where
   one fits (`agent`, `filter`, `link`, …), as other implementations do.
