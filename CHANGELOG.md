@@ -54,7 +54,8 @@ live in code docstrings.
   **Upgrade:** after `parent_link`, copy
   `src/angee/messaging/compose_migrations/messaging/chatter_kind.py` into the
   host's messaging history and replace its placeholder with that explicit leaf,
-  before automatic migration authoring or provisioning. It classifies threads,
+  before automatic migration authoring or provisioning. It classifies threads
+  (a parentless chatter thread adopts its only chatter edge's record as parent),
   retains follower receipts and notifications, then removes live chatter edges;
   reversal recreates those edges with new ids. Keep this template until hosts
   carrying chatter attachments have crossed the upgrade. Fresh hosts use their
