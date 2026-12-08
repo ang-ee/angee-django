@@ -3083,9 +3083,12 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
 
     def post(
         self, text: str, *, context: Mapping[str, Any] = MappingProxyType({}), actor: Any = None,
-        dispatch_expires: datetime | None = None,
+        dispatch_expires: datetime | None = None, output_schema: Mapping[str, Any] | None = None,
     ) -> Any:
         """Queue a prompt with this message's view context under the posting actor.
+
+        ``output_schema``, an object JSON schema, makes the agent end the turn with a
+        matching object instead of text.
 
         Context must be an object; omission retains no view context and never
         inherits the session's starting view. Broker failure leaves the turn pending.
@@ -3099,6 +3102,9 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
         prompt = text.strip()
         if not prompt:
             raise ValidationError({"text": "A message is required."})
+        object_schema = isinstance(output_schema, Mapping) and output_schema.get("type") == "object"
+        if output_schema is not None and not object_schema:
+            raise ValidationError({"output_schema": "The output schema must be a JSON schema of type object."})
         with transaction.atomic():
             locked = type(self).system_queryset(lock=("self",)).get(pk=self.pk)
             actor = locked.require_access("post", actor)
@@ -3110,6 +3116,7 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
             turn = self.turn_model()(
                 session=locked, index=next_index, prompt=prompt,
                 context=admitted_view_context(locked.agent, context, session=locked),
+                output_schema=None if output_schema is None else dict(output_schema),
             )
             turn.require_access("create", actor)
             turn.sudo(reason="agents.turn.post").save(force_insert=True)
@@ -3233,7 +3240,7 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
             if outcome.kind == "completed":
                 locked.replay_state = outcome.replay_state
                 fields.append("replay_state")
-                current.mark_completed(text=outcome.text, usage=outcome.usage)
+                current.mark_completed(text=outcome.text, usage=outcome.usage, output=outcome.output)
                 locked.mark_idle()
             else:
                 error = (
@@ -3343,7 +3350,7 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
     """One prompt-to-response cycle with append-only ACP updates."""
 
     sqid_prefix = "atn_"
-    immutable_fields = ("session_id", "index", "created_by_id", "prompt", "context")
+    immutable_fields = ("session_id", "index", "created_by_id", "prompt", "context", "output_schema")
     session = models.ForeignKey("agents.AgentSession", on_delete=models.CASCADE, related_name="turns")
     index = models.PositiveIntegerField()
     prompt = models.TextField()
@@ -3352,6 +3359,10 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
     status = StateField(choices_enum=TurnStatus, default=TurnStatus.PENDING)
     updates = models.JSONField(default=list, blank=True)
     text = models.TextField(blank=True)
+    output_schema = models.JSONField(null=True, blank=True, editable=False)
+    """An object JSON schema the turn's answer must match; ``None`` asks for text."""
+    output = models.JSONField(null=True, blank=True)
+    """The answer under ``output_schema``; ``text`` shows it as formatted JSON."""
     usage = models.JSONField(default=dict, blank=True)
     error = DiagnosticTextField(blank=True)
 
@@ -3690,13 +3701,14 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
         target=TurnStatus.COMPLETED,
         on_success=save_state,
     )
-    def mark_completed(self, *, text: str, usage: Mapping[str, int]) -> None:
+    def mark_completed(self, *, text: str, usage: Mapping[str, int], output: Any = None) -> None:
         """Persist the final response projection for a completed turn."""
 
         self.text = text
+        self.output = output
         self.usage = dict(usage)
         self.error = ""
-        self.transition_fields = {"text", "usage", "error"}
+        self.transition_fields = {"text", "output", "usage", "error"}
 
     @transition(
         status,
