@@ -10,6 +10,11 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- `angee.mcp`, `angee.workflows_agents`: **A refused tool call keeps its cause.**
+  A form-level validation error and any other expected refusal now reach the
+  agent and the `call_tool` failure reason with their public message; only an
+  internal error stays "The operation could not be completed."
+
 - `angee.workflows`, `angee.ui`: **Studio graph reads once.** A node shows its
   label (or its step type) over its key, with the type badge only when it adds
   something. An `error` outcome gets a port only when the draft routes it. The
