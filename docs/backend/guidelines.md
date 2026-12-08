@@ -954,7 +954,7 @@ data through REBAC, never a queryset bypass.
   Unbounded queries use the native policy compiler without discovering parents;
   bounded proofs retain lazy readable-parent subqueries. Internal read capture
   writes no bypass audit and the `base.parent.read` scope cannot persist changes;
-  delivered instances retain their reader and field gates. Each fetch shares a
+  delivered instances retain their reader and batched native field guards. Each fetch shares a
   native schema-operation scope and retains any caller-owned evaluator. Owner write
   verbs use `parent_write` with an allow-listed persistence reason, after binding a
   candidate's canonical parent. Keep the full `.zed` rule
@@ -2160,10 +2160,11 @@ open fresh evaluator scopes for authorization and change-feed reads.
   combines their common columns with Django's `union(all=True)` in one
   statement-local `django-cte` relation. Each branch keeps its permissions and
   attention; one statement applies folding, cursors and the page limit and reads
-  every kind's totals and the page's children. Each eligible kind's `occurs(record)`
-  checks the same owner-declared record predicate as its readable queryset through
-  `_base_manager` before the read owner builds any scoped branch: one structural
-  existence query, no REBAC scope or
+  every kind's totals and the page's children. Each eligible kind's `occurrences(record)`
+  declares the same owner-declared record predicate as its readable queryset through
+  `_base_manager`. Before building scoped branches, the reader batches these native
+  `Exists` expressions in one structural query. `occurs(record)` probes one kind
+  through the same queryset. Neither probe adds a REBAC scope or
   system-context audit row. Rows elsewhere in the source table do not admit a
   branch. A positive probe still requires the kind's normal read authorization.
   The kind's `waiting_on(record, actor)` probes structural attention candidates
@@ -2359,7 +2360,9 @@ authority on the edge rows.
 reader's scope. A hidden target yields null identity fields; its model and ID
 must also stay unavailable through resource filters and aggregate counts. Addon
 resources declare their record-reference filter axes through the shared Hasura
-resource owner instead of reimplementing this projection.
+resource owner instead of reimplementing this projection. Reference fields use
+`annotate=RECORD_REFERENCE_READ` to select the node's lazy guard only when the
+reference is requested; unrelated selections perform no target discovery.
 The [record-reference guard owner](../../src/angee/graphql/relations.py) keeps
 declarations and optimizer probes query-free. A used guard may read its represented
 content types in one bounded statement per compile, counted by statement budgets,

@@ -31,6 +31,7 @@ from rebac.backends import backend
 from rebac.field_backing import canonical_model
 from rebac.resources import model_for_resource_type
 from rebac.schema import Definition, FieldBinding, Schema
+from rebac.schema.cache import schema_operation
 
 from angee.base.identity import public_data_id_field
 from angee.base.models.identity import public_id_for
@@ -419,6 +420,7 @@ _effective_edges: tuple[Schema, list[type[models.Model]], RecordEdgeIndex] | Non
 """The last effective index, with the schema revision and installed-model set it was read from."""
 
 
+@schema_operation
 def record_edges_by_target(
     *, definition_for: Callable[[type[models.Model]], Definition | None] = effective_rebac_definition,
 ) -> RecordEdgeIndex:

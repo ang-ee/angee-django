@@ -2439,7 +2439,10 @@ class Message(
         if self.pk is None:
             raise ValidationError("Cannot deliver an unsaved message.")
         with system_context(reason="messaging.delivery.queue"), transaction.atomic():
-            row = type(self).objects.sudo(reason="messaging.delivery.queue").lock_if_supported().get(pk=self.pk)
+            row = (
+                type(self).objects.including_trashed().sudo(reason="messaging.delivery.queue")
+                .lock_if_supported().get(pk=self.pk)
+            )
             if row.status != row.MessageStatus.UNCERTAIN:
                 row.validate_delivery()
             now = timezone.now()

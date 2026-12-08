@@ -61,9 +61,9 @@ class ChecklistResultKind(TimelineKind):
     def _rows(self) -> Any:
         return apps.get_model("checklists", "ChecklistResult")
 
-    def occurs(self, record: Any) -> bool:
+    def occurrences(self, record: Any) -> models.QuerySet:
         results = self._rows()
-        return bool(results._base_manager.filter(results.record_filter(record)).exists())
+        return results._base_manager.filter(results.record_filter(record))
 
     def _readable(self, record: Any, actor: Any) -> Any:
         results = self._rows()

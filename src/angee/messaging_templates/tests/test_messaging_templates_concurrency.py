@@ -59,7 +59,7 @@ def _overrides(key: str = "base") -> list[Any]:
 
 
 def _release(baseline: Any) -> None:
-    with system_context(reason="tests.messaging_templates.concurrency.release"):
+    with system_context(reason="resources.load"):
         released = MessageTemplate.objects.get(pk=baseline.pk)
         released.source = "<div>Released</div>"
         released.save()

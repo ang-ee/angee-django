@@ -44,6 +44,7 @@ from angee.graphql.impl import ImplChoice
 from angee.graphql.node import AngeeNode
 from angee.graphql.related_counts import RelatedCount
 from angee.graphql.relations import (
+    RECORD_REFERENCE_READ,
     RecordReferenceNode,
     actor_scoped_to_many,
     actor_scoped_to_one,
@@ -255,12 +256,15 @@ class WorkflowRunType(RecordReferenceNode):
 
     subject_model: str | None = strawberry_django.field(
         resolver=RecordReferenceNode.reference_model, only=["subject_content_type_id", "subject_object_id"],
+        annotate=RECORD_REFERENCE_READ,
     )
     subject_id: PublicID | None = strawberry_django.field(
         resolver=RecordReferenceNode.reference_id, only=["subject_content_type_id", "subject_object_id"],
+        annotate=RECORD_REFERENCE_READ,
     )
     subject_label: str | None = strawberry_django.field(
         resolver=RecordReferenceNode.reference_label, only=["subject_content_type_id", "subject_object_id"],
+        annotate=RECORD_REFERENCE_READ,
         prefetch_related=[record_reference_targets],
     )
 
@@ -486,9 +490,11 @@ class StepWatchType(RecordReferenceNode):
 
     record_model: str | None = strawberry_django.field(
         resolver=RecordReferenceNode.reference_model, only=["content_type_id", "object_id"],
+        annotate=RECORD_REFERENCE_READ,
     )
     record_id: PublicID | None = strawberry_django.field(
         resolver=RecordReferenceNode.reference_id, only=["content_type_id", "object_id"],
+        annotate=RECORD_REFERENCE_READ,
     )
 
 
@@ -505,9 +511,11 @@ class StepRecordType(RecordReferenceNode):
 
     record_model: str | None = strawberry_django.field(
         resolver=RecordReferenceNode.reference_model, only=["content_type_id", "object_id"],
+        annotate=RECORD_REFERENCE_READ,
     )
     record_id: PublicID | None = strawberry_django.field(
         resolver=RecordReferenceNode.reference_id, only=["content_type_id", "object_id"],
+        annotate=RECORD_REFERENCE_READ,
     )
 
 
@@ -607,9 +615,11 @@ class TriggerEventType(RecordReferenceNode):
 
     record_model: str | None = strawberry_django.field(
         resolver=RecordReferenceNode.reference_model, only=["record_content_type_id", "record_object_id"],
+        annotate=RECORD_REFERENCE_READ,
     )
     record_id: PublicID | None = strawberry_django.field(
         resolver=RecordReferenceNode.reference_id, only=["record_content_type_id", "record_object_id"],
+        annotate=RECORD_REFERENCE_READ,
     )
 
 

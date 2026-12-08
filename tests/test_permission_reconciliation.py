@@ -93,7 +93,7 @@ def test_reconcile_prunes_old_iam_company_rows_after_schema_removal(
 ) -> None:
     """Old ``iam/company`` rows are pruned when IAM's current zed no longer declares them."""
 
-    from rebac import ObjectRef, RelationshipTuple, SubjectRef, write_relationships
+    from rebac import ObjectRef, RelationshipTuple, to_subject_ref, write_relationships
     from rebac.models import (
         PackageManagedRecord,
         SchemaDefinition,
@@ -114,13 +114,13 @@ def test_reconcile_prunes_old_iam_company_rows_after_schema_removal(
     assert company.relations.filter(name="direct_member").exists()
     assert company.permissions.filter(name="member").exists()
     assert PackageManagedRecord.objects.filter(package=iam.name, external_id="definition:iam/company").exists()
-    member = create_user("old-company-member")
+    old_member = to_subject_ref(create_user("old-company-member"))
     write_relationships(
         [
             RelationshipTuple(
                 resource=ObjectRef("iam/company", "old-company"),
                 relation="direct_member",
-                subject=SubjectRef.of("auth/user", str(member.pk)),
+                subject=old_member,
             )
         ]
     )
@@ -130,7 +130,7 @@ def test_reconcile_prunes_old_iam_company_rows_after_schema_removal(
         resource_id="old-company",
         relation="direct_member",
         subject_type="auth/user",
-        subject_id=str(member.pk),
+        subject_id=old_member.subject_id,
     )
     assert old_direct_member.exists()
 

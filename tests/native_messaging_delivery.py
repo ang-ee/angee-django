@@ -604,9 +604,9 @@ class DeliveryContracts(DeliveryFixtures):
             backend.apply_record(None, self.post("live"))
             hidden = self.post("hidden", hidden=True)
             backend.apply_record(None, hidden)
-            self.assertTrue(Message.objects.with_external_ids(["hidden"]).get().is_trashed)
+            self.assertTrue(Message.objects.including_trashed().with_external_ids(["hidden"]).get().is_trashed)
             backend.apply_record(None, replace(hidden, hidden=False))
-            self.assertFalse(Message.objects.with_external_ids(["hidden"]).get().is_trashed)
+            self.assertFalse(Message.objects.including_trashed().with_external_ids(["hidden"]).get().is_trashed)
         self.assertEqual(seen, [("live", True, False)])
 
     def test_comment_overlay_preserves_the_original_posts_thread_url(self):
@@ -1658,7 +1658,9 @@ class FeedDeliveryContracts(DeliveryFixtures):
             self.assertEqual(row.status, "uncertain")
             self.assertEqual(row.delivery_lease_until, claimed.delivery_lease_until)
             self.assertTrue(row.reply_to.reply_state())
-            Message.objects.filter(pk=row.pk).update(delivery_lease_until=timezone.now() - timedelta(seconds=1))
+            Message.objects.including_trashed().filter(pk=row.pk).update(
+                delivery_lease_until=timezone.now() - timedelta(seconds=1),
+            )
             self.assertEqual(Message.objects.release_held_messages(), 1)
             self.assertTrue(self.run_delivery(row)["delivered"])
             row.refresh_from_db()
@@ -1684,7 +1686,9 @@ class FeedDeliveryContracts(DeliveryFixtures):
                 row.refresh_from_db()
                 row = row.with_actor(self.operator)
                 row.trash()
-                Message.objects.filter(pk=row.pk).update(delivery_lease_until=timezone.now() - timedelta(seconds=1))
+                Message.objects.including_trashed().filter(pk=row.pk).update(
+                    delivery_lease_until=timezone.now() - timedelta(seconds=1),
+                )
                 row.refresh_from_db()
                 self.assertTrue(comment.reply_state())
             with actor_context(self.operator):
@@ -1835,7 +1839,9 @@ class FeedDeliveryContracts(DeliveryFixtures):
             ))], owner_id=self.operator.pk)[0]
             row.refresh_from_db()
             row.with_actor(self.operator).trash(reason="Removed locally during publication.")
-            Message.objects.filter(pk=row.pk).update(delivery_lease_until=timezone.now() - timedelta(seconds=1))
+            Message.objects.including_trashed().filter(pk=row.pk).update(
+                delivery_lease_until=timezone.now() - timedelta(seconds=1),
+            )
             self.assertEqual(Message.objects.release_held_messages(), 1)
             self.assertTrue(self.run_delivery(row)["delivered"])
             row.refresh_from_db()

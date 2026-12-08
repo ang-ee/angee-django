@@ -9,7 +9,7 @@ from tests.composed_host import run_composed_tests
 
 def test_composed_examples(tmp_path: Path, subtests: pytest.Subtests) -> None:
     run_composed_tests(
-        tmp_path, subtests, app=("example.notes", "angee.nexus", "angee.workflows_celery"),
+        tmp_path, subtests, app=("example.notes", "angee.nexus", "angee.workflows_celery", "angee.money"),
         sqlite=(
             "example.notes.tests",
             "angee.projects.tests.test_query_budgets",

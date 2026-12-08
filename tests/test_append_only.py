@@ -11,28 +11,14 @@ from django.db import models
 from django.db.migrations.writer import MigrationWriter
 from rebac import system_context
 
-from angee.base.models.append_only import AppendOnlyBaseQuerySet, AppendOnlyModel, AppendOnlyQuerySet
-from angee.base.models.audit import AuditMixin, retained_set_null
+from angee.base.models.append_only import AppendOnlyBaseQuerySet, AppendOnlyQuerySet
+from angee.base.models.audit import retained_set_null
 from angee.base.models.hierarchy import HierarchyQuerySet
 from angee.base.querysets import AngeeQuerySet, ClosedUpdateQuerySet
 from angee.provenance.contrib.angee.querysets import AngeeHistoryUnscopedQuerySet
 from tests.conftest import create_user
 from tests.hierdemo.models import HierNode
-
-
-class RetainedEvidenceQuerySet(AppendOnlyQuerySet["RetainedEvidence"], AngeeQuerySet["RetainedEvidence"]):
-    """Compose append-only policy with the ordinary authorization chain."""
-
-
-class RetainedEvidence(AppendOnlyModel, AuditMixin, models.Model):
-    """Minimal audited row exercising the shared collection policy."""
-
-    name = models.CharField(max_length=64)
-    objects = models.Manager.from_queryset(RetainedEvidenceQuerySet)()
-
-    class Meta:
-        app_label = "base"
-        db_table = "test_append_only_evidence"
+from tests.scopedemo.models import RetainedEvidence, RetainedEvidenceQuerySet
 
 
 def test_append_only_base_manager_and_instance_writes_are_guarded(db: Any) -> None:
@@ -153,7 +139,7 @@ def test_owner_delete_runs_the_native_delete_and_admits_only_its_own_raw_path(db
         with pytest.raises(ValidationError):
             RetainedEvidence._base_manager.filter(pk=kept.pk)._raw_delete(RetainedEvidence._base_manager.db)
         total, by_model = RetainedEvidence._base_manager.filter(pk=deleted.pk).owner_delete()
-        assert (total, by_model) == (1, {"base.RetainedEvidence": 1})
+        assert (total, by_model) == (1, {"scopedemo.RetainedEvidence": 1})
         assert list(RetainedEvidence._base_manager.values_list("name", flat=True)) == ["kept"]
         with pytest.raises(ValidationError):
             RetainedEvidence._base_manager.filter(pk=kept.pk)._raw_delete(RetainedEvidence._base_manager.db)

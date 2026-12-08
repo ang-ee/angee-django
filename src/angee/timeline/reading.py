@@ -123,9 +123,16 @@ class Timeline:
         self.actor = to_subject_ref(actor) if actor is not None else None
         self.kinds = tuple(kind for kind in timeline_kinds() if kind.eligible(type(record)))
         self.sources: dict[str, models.QuerySet] = {}
+        probes = {f"kind_{index}": models.Exists(kind.occurrences(record)) for index, kind in enumerate(self.kinds)}
+        # The record was authorized by the caller. Only existence leaves these
+        # structural subqueries; each admitted branch still applies its own policy.
+        present = (
+            type(record)._base_manager.using(record._state.db).filter(pk=record.pk).values(**probes).first()
+            if probes else {}
+        )
         branches = []
-        for kind in self.kinds:
-            if not kind.occurs(record):
+        for index, kind in enumerate(self.kinds):
+            if not present or not present[f"kind_{index}"]:
                 continue
             rows = kind.queryset(record, actor).order_by()
             if isinstance(rows, models.query.EmptyQuerySet):

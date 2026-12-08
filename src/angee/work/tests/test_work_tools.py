@@ -171,14 +171,14 @@ class WorkCampaignTests(TransactionTestCase):
             self.Stage.objects.filter(queue=self.queue, category="duplicate").delete()
         with actor_context(self.actor):
             source.with_actor(self.actor)
-            link = apps.get_model("projects", "Link").objects.create(target=source, url="https://example.com/reference")
+            link = apps.get_model("projects", "Link").objects.create(parent=source, url="https://example.com/reference")
         before = (source.stage_id, source.status)
         with actor_context(self.actor), self.assertRaisesMessage(ValidationError, "Queue has no duplicate stage"):
             source.mark_duplicate(canonical)
         source.refresh_from_db()
         link.refresh_from_db()
         self.assertEqual((source.stage_id, source.status), before)
-        self.assertEqual(link.target, source)
+        self.assertEqual(link.parent, source)
         self.assertFalse(self.Relation._base_manager.exists())
 
     def test_task_permission_scopes_follow_queue_membership(self):

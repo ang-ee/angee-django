@@ -16,8 +16,9 @@ from django.db.models.functions import Coalesce, RowNumber
 from django.db.models.query import ModelIterable
 from rebac import PermissionDenied, current_actor, generic_target
 from rebac.field_backing import canonical_model
+from rebac.field_visibility import apply_field_visibility
 from rebac.managers import RebacQuerySet, TrackedQuerySet
-from rebac.relation_loading import selected_related_paths
+from rebac.relation_loading import guard_selected_related_instances, selected_related_paths
 from rebac.resources import model_resource_type
 from rebac.schema.cache import schema_operation
 from rebac.watch import KEY_CHUNK
@@ -36,31 +37,18 @@ class _ParentReadIterable(ModelIterable):
     """Deliver admitted rows as their reader, with native instance field gates."""
 
     def __iter__(self) -> Iterator[models.Model]:
-        seen: set[int] = set()
         actor = self.queryset.actor()
-
-        def bind(row: models.Model, *, related: bool = False) -> None:
-            if id(row) in seen:
-                return
-            seen.add(id(row))
-            if model_resource_type(type(row)):
-                row.with_actor(actor)
-                if related:
-                    row.require_access("read", actor)
-                row.redacted()
+        mode = self.queryset._effective_field_mode()
         paths = selected_related_paths(self.queryset.model, self.queryset.query.select_related)
-        for row in super().__iter__():
-            seen.clear()
-            bind(row)
-            for path in paths:
-                current = row
-                for name in path.split("__"):
-                    field = current._meta.get_field(name)
-                    current = field.get_cached_value(current, default=None)
-                    if current is None:
-                        break
-                    bind(current, related=True)
-            yield row
+        for rows in batched(super().__iter__(), self.chunk_size):
+            for row in rows:
+                row.with_actor(actor)
+                row.with_field_deny(mode)
+            apply_field_visibility(rows, model=self.queryset.model, actor=actor, mode=mode)
+            guard_selected_related_instances(
+                rows, root_model=self.queryset.model, paths=paths, actor=actor, mode=mode,
+            )
+            yield from rows
 
 
 class ClosedUpdateQuerySet(models.QuerySet[_ModelT]):

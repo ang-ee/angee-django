@@ -16,7 +16,8 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from django.apps import apps
 from django.core.exceptions import BadRequest
 from django.db import connection
-from django.db.models import Count, Exists, OuterRef, Q, Subquery
+from django.db.models import Count, Exists, OuterRef, Q, Subquery, TextField, Value
+from django.db.models.functions import Cast
 from django.utils import timezone
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from rebac import current_actor
@@ -400,10 +401,11 @@ class MessageInbox:
 
         kind, _, public_id = target.partition(":")
         if kind == "file":
-            file = self.collection("storage", "File").from_public_id(public_id)
+            files = self.collection("storage", "File")
+            file = files.from_public_id(public_id)
             if file is None:
                 raise ValueError("Related content unavailable.")
-            parts = self.parts.filter(file=file)
+            parts = self.parts.filter(file__in=files.with_same_content(files.filter(pk=file.pk)))
         elif kind == "fragment":
             parts = self.parts.filter(fragment__sqid=public_id)
         else:
@@ -416,33 +418,39 @@ class MessageInbox:
         """Batch both target counts; selecting more parts does not add count queries."""
 
         parts = list(self.parts.filter(message=message).select_related("fragment"))
-        files = {
-            row.pk: str(row.sqid)
-            for row in self.collection("storage", "File").filter(
-                pk__in=[part.file_id for part in parts if part.file_id]
-            )
+        file_rows = self.collection("storage", "File").filter(pk__in=[part.file_id for part in parts if part.file_id])
+        files = {row.pk: row for row in file_rows}
+        targets = {
+            "file__content_hash": self.parts.filter(
+                file__in=self.collection("storage", "File").with_same_content(file_rows),
+            ),
+            "fragment_id": self.parts.filter(fragment_id__in=[part.fragment_id for part in parts if part.fragment_id]),
         }
-        targets = {"file_id": list(files), "fragment_id": [part.fragment_id for part in parts if part.fragment_id]}
+        populations = [
+            rows.scoped().order_by()
+            .values(kind=Value(field), target=Cast(field, TextField()))
+            .annotate(total=Count("message_id", distinct=True))
+            .values_list("kind", "target", "total")
+            for field, rows in targets.items()
+        ]
         counts = {
-            field: dict(
-                self.parts.order_by()
-                .filter(**{f"{field}__in": ids})
-                .values(field)
-                .annotate(total=Count("message_id", distinct=True))
-                .values_list(field, "total")
-            )
-            for field, ids in targets.items()
+            (kind, target): total
+            for kind, target, total in populations[0].union(*populations[1:], all=True).order_by("kind", "target")
         }
         result = []
         for part in parts:
             if part.file_id in files:
                 result.append(
-                    InboxPartUse(str(part.sqid), f"file:{files[part.file_id]}", counts["file_id"].get(part.file_id, 0))
+                    InboxPartUse(
+                        str(part.sqid), f"file:{files[part.file_id].sqid}",
+                        counts.get(("file__content_hash", files[part.file_id].content_hash), 0),
+                    )
                 )
             if part.fragment_id:
                 result.append(
                     InboxPartUse(
-                        str(part.sqid), f"fragment:{part.fragment.sqid}", counts["fragment_id"].get(part.fragment_id, 0)
+                        str(part.sqid), f"fragment:{part.fragment.sqid}",
+                        counts.get(("fragment_id", str(part.fragment_id)), 0),
                     )
                 )
         return result

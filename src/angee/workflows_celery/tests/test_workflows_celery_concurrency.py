@@ -260,11 +260,10 @@ def test_commit_dispatch_skips_a_locked_row_and_reserves_its_stamp_once(celery_e
     workflow = load_workflow(document("entry"), key="dispatch_locked_row", actor=actor)
     run = WorkflowRun.objects.start(workflow, actor=actor)
     # Its first copy is old enough to count as lost, so a scope that passes by would send another.
-    with system_context(reason="test.dispatch_locked_row"):
-        with system_context(reason="fixtures.load"):
-            StepRun.objects.filter(run=run).update(dispatched_at=Now() - timedelta(seconds=61))
+    with system_context(reason="fixtures.load"):
+        StepRun.objects.filter(run=run).update(dispatched_at=Now() - timedelta(seconds=61))
     step_run = row(run)
-    with system_context(reason="test unreserved delivery"):
+    with system_context(reason="fixtures.load"):
         rows = StepRun.objects.filter(pk=step_run.pk)
         rows.update(dispatches=0)
         ready = tuple(rows.ready_stamps())

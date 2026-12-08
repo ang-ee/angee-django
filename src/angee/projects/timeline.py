@@ -19,9 +19,9 @@ class ActivityKind(TimelineKind):
     def eligible(self, model: type[models.Model]) -> bool:
         return apps.get_model("projects", "Activity").declares_target(model)
 
-    def occurs(self, record: Any) -> bool:
+    def occurrences(self, record: Any) -> models.QuerySet:
         activity = apps.get_model("projects", "Activity")
-        return activity._base_manager.filter(activity.record_filter(record)).exists()
+        return activity._base_manager.filter(activity.record_filter(record))
 
     def queryset(self, record: Any, actor: Any) -> models.QuerySet:
         rows = apps.get_model("projects", "Activity").objects.with_actor(actor).for_record(record)
@@ -29,7 +29,9 @@ class ActivityKind(TimelineKind):
 
     def waiting_on(self, record: Any, actor: Any) -> models.QuerySet:
         activity = apps.get_model("projects", "Activity")
-        return activity.objects.assigned_to(actor).for_record(record, include_done=False)
+        return activity._base_manager.filter(
+            activity.record_filter(record), activity.objects.assigned_to_filter(actor), state=activity.State.OPEN,
+        )
 
     def present(self, rows: Iterable[Any]) -> dict[int, Presentation]:
         result = {}

@@ -20,6 +20,8 @@ from rebac.models import active_relationship_model
 from rebac.resources import model_resource_type
 
 from angee.base.managers import AngeeManager
+from angee.base.models.append_only import AppendOnlyModel, AppendOnlyQuerySet
+from angee.base.models.audit import AuditMixin
 from angee.base.models.base import AngeeDataModel
 from angee.base.models.identity import instance_from_public_id
 from angee.base.models.ownership import OwnerMixin
@@ -29,6 +31,20 @@ from angee.decisions.mixins import DecisionTargetMixin
 
 SCOPE_MEMBER_RELATION = "direct_member"
 """Direct membership relation on the local ``scopedemo/scope`` test resource."""
+
+
+class RetainedEvidenceQuerySet(AppendOnlyQuerySet["RetainedEvidence"], AngeeQuerySet["RetainedEvidence"]):
+    """Compose append-only policy with the ordinary authorization chain."""
+
+
+class RetainedEvidence(AppendOnlyModel, AuditMixin, models.Model):
+    """Minimal audited row exercising the shared collection policy."""
+
+    name = models.CharField(max_length=64)
+    objects = models.Manager.from_queryset(RetainedEvidenceQuerySet)()
+
+    class Meta:
+        db_table = "test_append_only_evidence"
 
 
 class ProposalTarget(DecisionTargetMixin, OwnerMixin, AngeeDataModel):

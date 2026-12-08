@@ -32,9 +32,9 @@ class DecisionKind(TimelineKind):
                 scope |= models.Q(pk__in=rows.filter(pk=record.pk).order_by().values("_decision_id"))
         return scope
 
-    def occurs(self, record: Any) -> bool:
+    def occurrences(self, record: Any) -> models.QuerySet:
         decision = apps.get_model("decisions", "Decision")
-        return decision._base_manager.filter(self._record_filter(record)).exists()
+        return decision._base_manager.filter(self._record_filter(record))
 
     def _record_filter(self, record: Any) -> models.Q:
         return apps.get_model("decisions", "Decision").objects.for_records_filter(record) | self._requested_by(record)
@@ -92,9 +92,9 @@ class DecisionReminderKind(DecisionKind):
     occurrence = "reminder"
     at = models.F("reminded_at")
 
-    def occurs(self, record: Any) -> bool:
+    def occurrences(self, record: Any) -> models.QuerySet:
         decision = apps.get_model("decisions", "Decision")
-        return decision._base_manager.filter(self._record_filter(record), reminded_at__isnull=False).exists()
+        return decision._base_manager.filter(self._record_filter(record), reminded_at__isnull=False)
 
     def queryset(self, record: Any, actor: Any) -> models.QuerySet:
         """Reminded questions only; the line names its kind, so it loads no answerer or assignees."""

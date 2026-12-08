@@ -10,10 +10,10 @@ import os
 from pathlib import Path
 
 from django.core.exceptions import ImproperlyConfigured
-from django_compose.components import installed_components
 
 from angee.base.conf import configure
 from tests.composed_host import COMPOSED_TEST_TIMEOUT as composed_test_timeout
+from tests.composed_host import framework_apps
 
 if os.environ.get("ANGEE_PROJECT_DIR"):
     raise ImproperlyConfigured(
@@ -36,7 +36,7 @@ BASE_DIR = Path(__file__).resolve().parents[1]
 SECRET_KEY = "framework-type-checking"
 COMPOSE_OUTPUT_DIR = BASE_DIR / ".mypy_cache" / "typing_runtime"
 COMPOSE_OUTPUT_MODULE = "typing_runtime"
-INSTALLED_APPS = sorted(name for name in installed_components("angee.addons").providers if name.startswith("angee."))
+INSTALLED_APPS = framework_apps()
 DATABASES = {"default": {"ENGINE": "django.db.backends.sqlite3", "NAME": ":memory:"}}
 ANGEE_MONEY_REFERENCE_CURRENCY = "USD"
 configure(globals())

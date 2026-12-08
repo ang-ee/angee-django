@@ -43,6 +43,7 @@ User = get_user_model()
 _BASE = """
 // @rebac_package: base
 // @rebac_schema_revision: 4
+definition auth/user {}
 definition demo/thing {
     relation owner: auth/user
 
@@ -281,7 +282,9 @@ def test_render_round_trips_a_real_backed_schema() -> None:
     source = Path(apps.get_app_config("scopedemo").path) / "permissions.zed"
     schema = parse_zed(source.read_text(encoding="utf-8"))
     reparsed = parse_zed(render_zed("tests.scopedemo", schema))
-    assert not validate_schema(reparsed, allow_undefined_types=True)
+    iam_source = Path(apps.get_app_config("iam").path) / "permissions.zed"
+    combined = iam_source.read_text(encoding="utf-8") + render_zed("tests.scopedemo", schema)
+    assert not validate_schema(parse_zed(combined))
 
     original = schema.get_definition("scopedemo/scope")
     roundtripped = reparsed.get_definition("scopedemo/scope")
@@ -302,10 +305,10 @@ def test_agents_tool_grants_accept_user_group_and_role_subjects() -> None:
 
     grant = schema.get_definition("agents/tool_grant")
     assignee = next(relation for relation in grant.relations if relation.name == "assignee")
-    assert assignee.backing == FieldBinding("agents__user")
     assert {(subject.type, subject.id, subject.relation) for subject in assignee.allowed_subjects} == {
         ("auth/user", "", "")
     }
+    assert assignee.backing == FieldBinding(path="agents__user")
     grantee = next(relation for relation in grant.relations if relation.name == "grantee")
     assert {(subject.type, subject.id, subject.relation) for subject in grantee.allowed_subjects} == {
         ("auth/user", "", ""),

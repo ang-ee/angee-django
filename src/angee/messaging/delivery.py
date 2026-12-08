@@ -141,7 +141,7 @@ def run_message_delivery(model_label: str, pk: Any, external_id: str) -> dict[st
     with system_context(reason="messaging.delivery.run"), task_lock(lock_key) as acquired:
         if not acquired:
             return {"ok": True, "skipped": True, "reason": "delivery-already-running"}
-        candidate = model.objects.sudo(reason="messaging.delivery.candidate").filter(
+        candidate = model.objects.including_trashed().sudo(reason="messaging.delivery.candidate").filter(
             pk=pk, external_id=external_id, status__in=("queued", "uncertain"),
         ).first()
         skipped = {"ok": True, "skipped": True, "reason": "missing-or-stale-or-held"}

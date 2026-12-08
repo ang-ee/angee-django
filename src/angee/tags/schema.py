@@ -116,7 +116,7 @@ def _tag_edges_prefetch(info: strawberry.Info) -> models.Prefetch:
     assignments = cast("TagAssignmentQuerySet[Any]", require_rebac_queryset(TagAssignment, actor=actor))
     edges = (
         assignments.with_action("read")
-        .through_parent()
+        .scoped()
         .by_tag()
         .prefetch_related(
             models.Prefetch("tag", queryset=tags),

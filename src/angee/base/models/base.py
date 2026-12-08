@@ -596,7 +596,9 @@ class AngeeModel(
 
         The resolved requester is retained as the instance binding. Missing actors
         are denied in every strict mode unless an explicit sudo scope is active.
-        A concrete requester always clears instance sudo and scopes the check.
+        An explicit requester clears instance sudo. Otherwise native instance and
+        ambient scope precedence applies, including admitted system scopes.
+        Requester identity is retained even when enforcement is disabled.
         """
 
         if actor is None:

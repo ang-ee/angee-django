@@ -1023,7 +1023,7 @@ class ThreadQuerySet[ThreadT: Thread](
         of threads; each call costs a fixed number of queries.
         """
 
-        rows = list(self.through_parent().order_by().select_related("title").only("pk", "modality", "title__text"))
+        rows = list(self.order_by().select_related("title").only("pk", "modality", "title__text"))
         labels = {thread.pk: thread.display_title for thread in rows}
         untitled = {thread.pk: thread.modality for thread in rows if not labels[thread.pk]}
         actor = self.actor() or current_actor()
@@ -2724,7 +2724,7 @@ class MessageQuerySet[MessageT: Message](
     def for_thread(self, thread: Any) -> Self:
         """Return messages belonging to one thread."""
 
-        return self.filter(thread_id__in=thread.member_threads().values("pk")).through_parent()
+        return self.filter(thread_id__in=thread.member_threads().values("pk"))
 
     def for_channel(self, channel: Any) -> Self:
         """Return the messages that belong to ``channel`` — the purge-scope predicate.
@@ -4012,7 +4012,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
         """
 
         with system_context(reason="messaging.delivery.claim"), transaction.atomic():
-            eligible = self.sudo(reason="messaging.delivery.claim").filter(
+            eligible = self.including_trashed().sudo(reason="messaging.delivery.claim").filter(
                 pk=pk, external_id=token, status__in=("queued", "uncertain"),
             )
             refusal = candidate = None
@@ -4143,9 +4143,12 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
             return
         stopped: str | None = None
         with system_context(reason="messaging.delivery.effect"), transaction.atomic():
-            candidate = self.sudo(reason="messaging.delivery.effect").get(pk=message.pk)
+            candidate = self.including_trashed().sudo(reason="messaging.delivery.effect").get(pk=message.pk)
             refusal = self._fresh_delivery_admission(candidate)
-            row = self.sudo(reason="messaging.delivery.effect").lock_if_supported().get(pk=message.pk)
+            row = (
+                self.including_trashed().sudo(reason="messaging.delivery.effect")
+                .lock_if_supported().get(pk=message.pk)
+            )
             if (message.delivery_claim is None or row.delivery_claim != message.delivery_claim
                     or row.external_id != message.external_id):
                 stopped = "stale-delivery-token"
@@ -4179,7 +4182,10 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
         stopped: str | None = None
         with system_context(reason="messaging.delivery.absent"), transaction.atomic():
             refusal = self._fresh_delivery_admission(message)
-            row = self.sudo(reason="messaging.delivery.absent").lock_if_supported().get(pk=message.pk)
+            row = (
+                self.including_trashed().sudo(reason="messaging.delivery.absent")
+                .lock_if_supported().get(pk=message.pk)
+            )
             if row.delivery_claim != message.delivery_claim or row.external_id != message.external_id:
                 raise DeliveryUncertain("The delivery claim changed during reconciliation.")
             if refusal == "denied" or row.delivery_superseded:
@@ -4220,7 +4226,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
 
         provider_id = outcome.provider_id if outcome is not None else None
         with system_context(reason="messaging.delivery.settle"), transaction.atomic():
-            row = self.sudo(reason="messaging.delivery.settle").lock_if_supported().filter(
+            row = self.including_trashed().sudo(reason="messaging.delivery.settle").lock_if_supported().filter(
                 pk=pk, external_id=token, delivery_claim=claim, status__in=("queued", "uncertain"),
             ).first()
             if row is None:
@@ -4319,7 +4325,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
                     row.save(update_fields=fields)
             except IntegrityError:
                 collision = provider_id is not None and _external_id_annotated(
-                    self.sudo(reason="messaging.delivery.collision"),
+                    self.including_trashed().sudo(reason="messaging.delivery.collision"),
                 ).filter(_external_id_q(provider_id), channel_id=row.channel_id).exclude(pk=pk).exists()
                 if not collision:
                     raise
@@ -4348,7 +4354,7 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
             raise PermissionDenied("Authentication required.")
         with transaction.atomic():
             row = (
-                self.with_actor(actor).with_action(self.model.delivery_action_permission).scoped().lock_if_supported()
+                self.including_trashed().with_actor(actor).with_action(self.model.delivery_action_permission).scoped().lock_if_supported()
                 .get(pk=message.pk)
             )
             row.require_revision(expected_revision)
@@ -4441,12 +4447,14 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
             raise ValueError("Release limit must be between 1 and 1000.")
         count = 0
         with system_context(reason="messaging.delivery.release"), transaction.atomic():
-            expired = self.sudo(reason="messaging.delivery.reap").expired_delivery_claims(now=moment).lock_if_supported(
+            expired = self.including_trashed().sudo(reason="messaging.delivery.reap").expired_delivery_claims(
+                now=moment,
+            ).lock_if_supported(
                 skip_locked=True,
             ).order_by("pk")[:limit]
             for row in expired:
                 self._mark_delivery_uncertain(row, now=moment)
-            uncertain = self.sudo(reason="messaging.delivery.reconcile").filter(
+            uncertain = self.including_trashed().sudo(reason="messaging.delivery.reconcile").filter(
                 status="uncertain", delivery_operator_only=False, delivery_possibly_accepted=True,
             ).filter(
                 models.Q(delivery_lease_until__isnull=True) | models.Q(delivery_lease_until__lte=moment),
