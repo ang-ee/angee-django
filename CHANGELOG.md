@@ -10,6 +10,11 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- `angee.mcp`, `angee.workflows_agents`: **A refused tool call keeps its cause.**
+  A form-level validation error and any other expected refusal now reach the
+  agent and the `call_tool` failure reason with their public message; only an
+  internal error stays "The operation could not be completed."
+
 - `angee.workflows_agents`, `angee.agents`: **Agent steps share one contract.**
   `AgentPromptConfig` and `AgentStep` own the agent, prompt, named inputs, the
   `output` answer schema and the access checks of `agent_call` and
