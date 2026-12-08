@@ -4,7 +4,7 @@ import { publicGraphQLErrorsFromUnknown, useAuthoredMutation, useAuthoredQuery, 
 import type { DocumentType } from "@angee/gql/console";
 import {
   ActionFormProvider, Alert, Button, Chip, Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, DescriptorFieldList, Dialog, ErrorBanner, GraphEditor,
-  JsonValueSchema, LoadingPanel, MetaGrid, MetaSection, PaneToolbar, PrimaryPanePublisher, RailPanel, RecordIssues, SectionEyebrow, applyFormErrors, createKeyedEntry,
+  JsonValueSchema, LoadingPanel, MetaGrid, MetaSection, PaneToolbar, PrimaryPanePublisher, RailPanel, RecordIssues, SectionEyebrow, applyFormErrors, titleCase, createKeyedEntry,
   deserializeFormSpec, errorMessage, formSubmitError, savedFormSubmitResult, useActionForm, useAppRuntime, useConfirm, useWatch, useFormState, useChatter, useChatterContent, useFormHistory,
   pathnameChanges, useRuntimeViewAs, useUnsavedChangesNavigationGuard,
   type FormSpecFieldDescriptor, type GraphEditorLayout, type GraphEditorLink, type GraphEditorSelection, type GraphViewPosition,
@@ -322,7 +322,7 @@ function StepPalette({ choices, disabled, add }: {
     const grouped = new Map<string, Choice[]>();
     for (const choice of choices) {
       if (choice.internal) continue;
-      const heading = choice.category || t("studio.otherSteps");
+      const heading = choice.category ? titleCase(choice.category) : t("studio.otherSteps");
       grouped.set(heading, [...grouped.get(heading) ?? [], choice]);
     }
     return [...grouped].sort(([a], [b]) => a.localeCompare(b));

@@ -1,4 +1,4 @@
-import { useState, type ReactElement } from "react";
+import { useEffect, useState, type ReactElement } from "react";
 
 import { useUiT } from "../i18n";
 import { Button } from "../ui/button";
@@ -7,7 +7,7 @@ import { Input } from "../ui/input";
 import { Select } from "../ui/select";
 import { jsonWidget } from "./json";
 import { widgetLabel } from "./label";
-import type { WidgetDefinition, WidgetRenderProps } from "./types";
+import type { WidgetDefinition, WidgetFocusTarget, WidgetRenderProps } from "./types";
 
 /** The field types a row edits; any other property schema is kept as written. */
 export const SCHEMA_FIELD_TYPES = ["text", "number", "integer", "boolean", "textList"] as const;
@@ -61,12 +61,33 @@ function rowSchema(row: SchemaFieldRow): unknown {
   return { ...TYPE_SCHEMAS[row.type], ...description };
 }
 
-/** Write rows back into ``base``, keeping its other keywords; a row with no name is left out. */
+/** Write rows (with unique, non-empty names) back into ``base``, keeping its other keywords. */
 export function schemaFromFieldRows(base: unknown, rows: readonly SchemaFieldRow[]): ObjectSchema {
   const kept: ObjectSchema = isRecord(base) && base.type === "object" ? { ...base } : { additionalProperties: false };
-  const named = rows.filter((row) => row.name.trim() !== "");
-  const properties = Object.fromEntries(named.map((row) => [row.name, rowSchema(row)]));
-  return { ...kept, type: "object", properties, required: named.filter((row) => row.required).map((row) => row.name) };
+  const properties = Object.fromEntries(rows.map((row) => [row.name, rowSchema(row)]));
+  return { ...kept, type: "object", properties, required: rows.filter((row) => row.required).map((row) => row.name) };
+}
+
+/** The first ``field_N`` no row uses. */
+export function newFieldName(rows: readonly SchemaFieldRow[]): string {
+  const names = new Set(rows.map((row) => row.name));
+  let number = rows.length + 1;
+  while (names.has(`field_${number}`)) number += 1;
+  return `field_${number}`;
+}
+
+/** A field's name, edited as a draft and written on blur; an empty or repeated name is refused and the name restored. */
+function FieldName({ name, taken, readOnly, label, controlRef, onRename }: {
+  name: string; taken: (name: string) => boolean; readOnly?: boolean; label: string;
+  controlRef?: (target: WidgetFocusTarget | null) => void; onRename: (name: string) => void;
+}): ReactElement {
+  const [draft, setDraft] = useState(name);
+  useEffect(() => setDraft(name), [name]);
+  const next = draft.trim();
+  const invalid = next === "" || (next !== name && taken(next));
+  return <Input ref={controlRef} className="basis-full" aria-label={label} placeholder={label} value={draft} readOnly={readOnly}
+    invalid={invalid} onChange={(event) => setDraft(event.target.value)}
+    onBlur={() => { if (invalid) setDraft(name); else if (next !== name) onRename(next); }} />;
 }
 
 function SchemaFieldsEdit(props: WidgetRenderProps<unknown>): ReactElement {
@@ -86,11 +107,12 @@ function SchemaFieldsEdit(props: WidgetRenderProps<unknown>): ReactElement {
   const change = (index: number, patch: Partial<SchemaFieldRow>) =>
     write(rows.map((row, position) => position === index ? { ...row, ...patch } : row));
   const options = SCHEMA_FIELD_TYPES.map((type) => ({ value: type, label: t(TYPE_LABELS[type]) }));
-  return <div className="grid gap-2" role="group" aria-label={label}>
+  return <div className="grid gap-2" role="group" aria-label={label} aria-invalid={field?.controlProps?.["aria-invalid"]}
+    aria-describedby={field?.controlProps?.["aria-describedby"]}>
     {rows.length === 0 ? <p className="text-13 text-fg-muted">{t("schemaFields.empty")}</p> : null}
-    {rows.map((row, index) => <div key={index} className="flex flex-wrap items-center gap-2">
-      <Input className="basis-full" aria-label={t("schemaFields.name")} value={row.name} readOnly={readOnly} placeholder={t("schemaFields.name")}
-        onChange={(event) => change(index, { name: event.target.value })} />
+    {rows.map((row, index) => <div key={row.name} className="flex flex-wrap items-center gap-2">
+      <FieldName name={row.name} readOnly={readOnly} label={t("schemaFields.name")} controlRef={index === 0 ? props.controlRef : undefined}
+        taken={(name) => rows.some((other) => other.name === name)} onRename={(name) => change(index, { name })} />
       {row.type === "custom"
         ? <p className="text-13 text-fg-muted">{t("schemaFields.type.custom")}</p>
         : <Select aria-label={t("schemaFields.type")} value={row.type} options={options} disabled={readOnly}
@@ -104,7 +126,7 @@ function SchemaFieldsEdit(props: WidgetRenderProps<unknown>): ReactElement {
     </div>)}
     <div className="flex gap-2">
       <Button type="button" size="sm" disabled={readOnly}
-        onClick={() => write([...rows, { name: `field_${rows.length + 1}`, type: "text", required: true }])}>{t("schemaFields.add")}</Button>
+        onClick={() => write([...rows, { name: newFieldName(rows), type: "text", required: true }])}>{t("schemaFields.add")}</Button>
       <Button type="button" size="sm" variant="ghost" onClick={() => setRaw(true)}>{t("schemaFields.editJson")}</Button>
     </div>
   </div>;
