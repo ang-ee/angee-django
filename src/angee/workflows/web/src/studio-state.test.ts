@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { createKeyedEntry, defaultWidgets, deserializeFormSpec } from "@angee/ui";
-import { captureStudioIssues, dropStudioIssue, projectStudioIssues, studioSnapshot, studioValues } from "./studio-state";
+import { captureStudioIssues, dropStudioIssue, projectStudioIssues, studioCanLink, studioSnapshot, studioTargets, studioValues } from "./studio-state";
 
 const configFields = new Map([["echo", deserializeFormSpec({ type: "object", properties: {
   target: { type: "string" }, hidden: { type: "string", hidden: true },
@@ -69,4 +69,14 @@ test("editing drops only that node's path and retains the issue origin and form 
   expect(edited.nodes.second).toEqual({ "config.target": ["Other"] });
   expect(edited.origin).toBe("publish");
   expect(edited.formErrors).toEqual(["Load failed"]);
+});
+
+test("a route's targets read as a list and a route may not close a cycle", () => {
+  expect(studioTargets(undefined)).toEqual([]);
+  expect(studioTargets("b")).toEqual(["b"]);
+  expect(studioTargets(["b", "c"])).toEqual(["b", "c"]);
+  const links = [{ from: "a", to: "b" }, { from: "b", to: "c" }];
+  expect(studioCanLink(links, "a", "c")).toBe(true);
+  expect(studioCanLink(links, "c", "a")).toBe(false);
+  expect(studioCanLink(links, "a", "a")).toBe(false);
 });

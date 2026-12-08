@@ -16,6 +16,15 @@ live in code docstrings.
   Studio turns off `GraphEditor`'s new `connectionList`, so the canvas fills the
   tab and links carry no repeated port name.
 
+- `angee.workflows`, `angee.ui`: **Studio inspector edits routes.** The step
+  inspector reads header (title, key, summary), Settings, Inputs, Output and
+  Next. Each bound input shows its source as a "node / field" pill. Output lists
+  the step's fields (`workflow_step_choices.output_schema`), closed for a fixed
+  output. Next picks each outcome's target (another step, a new step, or no
+  route; an unrouted error "Ends the run") and offers "Insert a step here" and
+  "Remove route", all by keyboard. The `jsonSchemaFields` widget now reads as a
+  field list (name, type, required) instead of raw JSON.
+
 - `angee.workflows_agents`, `angee.agents`: **Agent steps share one contract.**
   `AgentPromptConfig` and `AgentStep` own the agent, prompt, named inputs, the
   `output` answer schema and the access checks of `agent_call` and

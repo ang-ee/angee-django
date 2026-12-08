@@ -124,7 +124,7 @@ export const WorkflowStudioDocument = graphql(`
       id permissions draft draft_revision layout published { number document }
     }
     workflow_step_choices(id: $target) {
-      key label icon category summary defaults config_schema internal outcomes
+      key label icon category summary defaults config_schema internal outcomes output_schema schema_depends_on_config
     }
   }
 `);

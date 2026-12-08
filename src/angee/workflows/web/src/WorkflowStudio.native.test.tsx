@@ -499,3 +499,44 @@ test("a node reads its label, else its step type, over its key; an unrouted erro
   act(() => editor().onLink({ from: "entry", port: "error", to: nodeId("echo")! }));
   await waitFor(() => expect(editor().nodes.find((node) => node.code === "entry")?.ports.map((port) => port.id)).toEqual(["done", "error"]));
 });
+
+test("the inspector reads header, settings, inputs, output and next, with each input's source and the fixed output closed", async () => {
+  render(<StudioStory linked />);
+  await waitFor(() => expect(hasLink("entry", "done", "second")).toBe(true));
+  fireEvent.click(screen.getByTestId("rf__node-second"));
+  const label = await screen.findByRole("textbox", { name: "Label" });
+  const inspector = label.closest("header")!.parentElement!;
+  expect(within(inspector).getAllByRole("heading").map((heading) => heading.textContent))
+    .toEqual(["Second", "Settings", "Input", "Output", "Next"]);
+  expect(within(inspector).getByText("second")).toBeTruthy();
+  expect(within(inspector).getByText("Return the input unchanged.")).toBeTruthy();
+  expect(within(inspector).getByText("Entry / data")).toBeTruthy();
+  const output = within(inspector).getByRole("button", { name: "Output" });
+  expect(output.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(output);
+  expect(await within(inspector).findByText("Required")).toBeTruthy();
+  expect(within(inspector).getByRole("combobox", { name: "Next step for Error" }).textContent).toContain("Ends the run");
+});
+
+test("Next reroutes, removes and inserts on a route from the inspector", async () => {
+  render(<StudioStory linked />);
+  await waitFor(() => expect(hasLink("entry", "done", "second")).toBe(true));
+  await selectEntry();
+  const done = screen.getByRole("combobox", { name: "Next step for Done" });
+  expect(done.textContent).toContain("Second (second)");
+  fireEvent.click(screen.getByRole("button", { name: "More for Done" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Remove route" }));
+  await waitFor(() => expect(hasLink("entry", "done", "second")).toBe(false));
+  expect(screen.queryByRole("button", { name: "Delete selection" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("combobox", { name: "Next step for Done" }));
+  const second = await screen.findByRole("option", { name: "Second (second)" });
+  fireEvent.pointerDown(second, { pointerType: "mouse" });
+  fireEvent.click(second);
+  await waitFor(() => expect(hasLink("entry", "done", "second")).toBe(true));
+  fireEvent.click(screen.getByRole("button", { name: "More for Done" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Insert a step here" }));
+  fireEvent.click(await screen.findByRole("option", { name: /^Echo/ }));
+  await waitFor(() => expect(hasLink("entry", "done", "echo")).toBe(true));
+  await waitFor(() => expect(hasLink("echo", "done", "second")).toBe(true));
+  expect(hasLink("entry", "done", "second")).toBe(false);
+});
