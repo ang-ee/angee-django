@@ -296,7 +296,11 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
 
     @staticmethod
     def _admission_issues(definition: Definition, actor: Any, *, skip: set[str | None]) -> list[Issue]:
-        """Validate each parsable config with the actor in context; ``Definition.check`` owns the rest."""
+        """Validate each parsable config with the actor in context, and check the records it names.
+
+        A node's ``grant_targets`` are refused while the publisher cannot delegate
+        them; ``Definition.check`` owns the rest.
+        """
         issues: list[Issue] = []
         for key, node, path in definition.declarations():
             if key in skip:
@@ -316,6 +320,20 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
                     Issue(node=key, path=[*path, *field.split(".")], code="config_reference", message=message)
                     for field, messages in error.message_dict.items() for message in messages
                 )
+                continue
+            try:
+                targets = node.implementation.grant_targets(node.parsed_config)
+            except ValidationError as error:
+                issues.extend(Issue(node=key, path=[*path, "config"], code="publisher_access", message=message)
+                              for message in error.messages)
+                continue
+            issues.extend(
+                Issue(
+                    node=key, path=[*path, "config"], code="publisher_access",
+                    message=f"You cannot give this workflow {target.relation} on {target.target_label(actor=actor)}.",
+                )
+                for target in targets if not target.permits(actor)
+            )
         return issues
 
     def published_step_config(self, key: str, step: str) -> Any:

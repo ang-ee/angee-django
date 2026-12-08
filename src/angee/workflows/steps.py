@@ -380,6 +380,17 @@ class Step[I, O, C](ImplBase):
         return cls.subject
 
     @classmethod
+    def grant_targets(cls, config: Any) -> tuple[Any, ...]:
+        """The records this node's config names that the workflow principal acts on.
+
+        Returns ``TriggerGrantTarget`` values. Publication refuses the node while its
+        publisher cannot delegate one; the body rechecks them on every run, since the
+        publisher's access can change after publication.
+        """
+        del config
+        return ()
+
+    @classmethod
     def outcomes_for(cls, config: Any) -> dict[Outcome, str]:
         """Return this step's outcomes for its parsed config."""
         return cls.outcomes
