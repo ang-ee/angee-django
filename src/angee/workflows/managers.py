@@ -1300,6 +1300,7 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
             _failure_reason=self.model.failure_reason_expression(),
             _map_total=self.model.map_total_expression(),
             _map_settled=self.model.map_settled_expression(),
+            _output_items=self.model.output_items_expression(),
         )
 
     def item_counts(self) -> Any:

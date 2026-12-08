@@ -476,6 +476,12 @@ class WorkflowRunGraphEdge:
     outcome: str
     target: str
     taken: bool
+    item_count: int | None = strawberry.field(
+        description=(
+            "Items a taken edge carried: into a map, the items it admitted; otherwise the length of the "
+            "source's `items` output list. Null when not taken or not known."
+        ),
+    )
 
 
 @strawberry.type
