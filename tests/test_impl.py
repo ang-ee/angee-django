@@ -925,6 +925,21 @@ def test_typed_config_rejects_exclusive_number_bounds_and_free_form_structured_f
         NestedDeclaredExtensibleImpl.config_form_spec()
 
 
+def test_typed_config_keeps_an_authored_schema_fields_widget_over_raw_json() -> None:
+    """An object JSON schema member keeps its field-list editor and carries raw JSON."""
+
+    class SchemaConfig(BaseModel):
+        output: dict[str, object] = Field(json_schema_extra={"widget": "jsonSchemaFields"})
+
+    class SchemaImpl(ImplBase):
+        config_model = SchemaConfig
+
+    spec = SchemaImpl.config_form_spec()
+    assert spec is not None
+    assert spec["properties"]["output"] == {
+        "type": "object", "widget": "jsonSchemaFields", "label": "Output", "presenceRequired": True}
+
+
 def test_typed_config_projects_explicit_dynamic_json_and_datetime_widgets() -> None:
     """Dynamic JSON is opt-in while Pydantic datetimes use the native picker."""
 
