@@ -269,7 +269,43 @@ def test_read_page_refuses_a_missing_run_subject_readably(execution: Any) -> Non
         run = execute(SubjectlessReadKnowledgePage, actor)
 
     assert run.status == "failed"
-    assert run.failure_reason == "The workflow subject must be a knowledge page."
+    assert run.failure_reason == "Choose a page, or start the workflow on a knowledge page."
+
+
+def test_read_page_reads_its_configured_page_without_a_run_subject(
+    page_tree: tuple[Any, Any, Any, Any],
+) -> None:
+    actor, vault, folder, page = page_tree
+
+    class SubjectlessReadKnowledgePage(ReadKnowledgePage):
+        key = "test_knowledge_read_configured_page"
+        subject = None
+
+    with register_steps(SubjectlessReadKnowledgePage):
+        run = execute(SubjectlessReadKnowledgePage, actor, config={"page": public_id_of(page)})
+
+    assert_succeeded(run)
+    assert run.output["title"] == "Brief"
+    assert run.output["vault"] == public_id_of(vault)
+    assert run.output["folder"] == public_id_of(folder)
+
+
+def test_read_page_refuses_a_configured_page_the_actor_cannot_read(
+    page_tree: tuple[Any, Any, Any, Any],
+) -> None:
+    owner, _vault, _folder, page = page_tree
+    stranger = create_user("read-page-stranger@example.com")
+
+    class SubjectlessReadKnowledgePage(ReadKnowledgePage):
+        key = "test_knowledge_read_unreadable_page"
+        subject = None
+
+    with register_steps(SubjectlessReadKnowledgePage):
+        run = execute(
+            SubjectlessReadKnowledgePage, stranger, config={"page": public_id_of(page)}, workflow_owner=owner,
+        )
+
+    assert run.status == "failed"
 
 
 def test_shipped_workflows_start_on_the_console_base_page_subject(
