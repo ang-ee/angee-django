@@ -107,7 +107,7 @@ def test_reprocess_from_a_step_reuses_what_it_cannot_reach_and_reruns_the_rest(e
     for key in ("entry", "right"):
         assert copied[key].status == StepRunStatus.SUCCEEDED and copied[key].attempt == 0
         assert copied[key].output == rows(run)[key].output
-        assert copied[key].notes == rows(run)[key].notes
+        assert copied[key].reused_from_id == rows(run)[key].pk
         assert copied[key].decision_id is None and copied[key].awaited_run_id is None
     assert copied["left"].status == StepRunStatus.READY
     finished = run_until(replacement)

@@ -236,6 +236,8 @@ class AttemptRecord:
     retryable: bool = False
     timed_out: bool = False
     retry_reason: str = ""
+    notes: tuple[dict[str, Any], ...] = ()
+    """The body's notes, written to its attempt whether it succeeded or failed."""
 
     @classmethod
     def from_settlement(cls, settlement: Settlement) -> AttemptRecord:

@@ -25,6 +25,7 @@ from angee.workflows.testing.drivers import (
     replay_decision_wakes,
     run_until,
     start_run,
+    step_notes,
 )
 from angee.workflows_knowledge.steps import (
     CheckKnowledgeContribution,
@@ -414,10 +415,9 @@ def test_installed_call_grant_lets_a_nonadministrator_reach_no_answer_without_a_
     )
     plan = StepRun.system_queryset().get(run=run, node_key="plan")
     assert plan.outcome == "no_answer"
-    assert plan.notes == [{
+    assert step_notes(plan) == [{
         "tone": "warning",
         "message": "Agent is not running — provision it first. The fallback was used.",
-        "attempt": 1,
     }]
     assert not Page.system_queryset().filter(vault=source_vault, title__startswith="Question:").exists()
 
@@ -659,13 +659,12 @@ def test_contribution_grants_source_read_then_the_editor_accepts_and_owns_the_co
         operation="created",
     ).exists()
     step.refresh_from_db()
-    assert step.notes == [{
+    assert step_notes(step) == [{
         "tone": "info",
         "message": (
             "People who can write 'Shared handbook' can now read and clone all of "
             '"Contributor\'s vault".'
         ),
-        "attempt": 1,
     }]
 
 

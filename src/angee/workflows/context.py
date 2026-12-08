@@ -186,12 +186,12 @@ class StepContext:
         """Retain a reader-facing note with this attempt, whether it succeeds or fails.
 
         ``kind`` names a typed note (such as ``tool_call``) that readers may render
-        from ``data``; the message stays the plain reading. ``StepRun.keep_notes``
+        from ``data``; the message stays the plain reading. ``StepAttempt.keep_notes``
         owns the per-step cap.
         """
         if tone not in NoteTone.values or not message.strip():
             raise ValidationError("A note needs a message and a supported tone.")
-        note: dict[str, Any] = {"tone": tone, "message": message, "attempt": self.attempt.number}
+        note: dict[str, Any] = {"tone": tone, "message": message}
         if kind:
             note["kind"] = kind
         if data is not None:

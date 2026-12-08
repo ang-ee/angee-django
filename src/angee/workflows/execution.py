@@ -61,7 +61,6 @@ class WorkflowExecutor:
         settlement: AttemptRecord | None = None,
         *,
         records: list[Any] | None = None,
-        notes: list[dict[str, str]] | None = None,
         limits: ExecutionLimits | None = None,
     ) -> None:
         """Advance a locked run, classifying a failure for the run to record durably.
@@ -73,7 +72,7 @@ class WorkflowExecutor:
         if limits is None:
             limits = get_scheduler().execution_limits()
         try:
-            run.advance(step_run, settlement, records=records, notes=notes)
+            run.advance(step_run, settlement, records=records)
         except Superseded:
             raise
         except Exception as failure:
@@ -144,9 +143,11 @@ class WorkflowExecutor:
                     with isolate_failure("run change publication"):
                         publish_change(run, action="update", update_fields=None)
                 if settlement is not None:
+                    if ctx is not None:
+                        settlement = replace(settlement, notes=tuple(ctx.pending_notes))
                     self.advance(
                         run, step_run, settlement, records=ctx.pending_records if ctx is not None else None,
-                        notes=ctx.pending_notes if ctx is not None else None, limits=limits,
+                        limits=limits,
                     )
             if settlement is None:
                 assert ctx is not None
@@ -214,8 +215,8 @@ class WorkflowExecutor:
             try:
                 with self._fenced(ctx.step_run) as current:
                     self.advance(
-                        current.run, current, settlement, records=ctx.pending_records,
-                        notes=ctx.pending_notes, limits=limits,
+                        current.run, current, replace(settlement, notes=tuple(ctx.pending_notes)),
+                        records=ctx.pending_records, limits=limits,
                     )
                     return True
             except Superseded:
