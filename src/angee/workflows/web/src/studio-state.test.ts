@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { createKeyedEntry, defaultWidgets, deserializeFormSpec } from "@angee/ui";
-import { captureStudioIssues, dropStudioIssue, projectStudioIssues, studioCanLink, studioFieldReaders, studioSnapshot, studioTargets, studioValues } from "./studio-state";
+import { captureStudioIssues, dropStudioIssue, projectStudioIssues, studioCanLink, studioFieldReaders, studioBody, studioSnapshot, studioTargets, studioValues } from "./studio-state";
 
 const configFields = new Map([["echo", deserializeFormSpec({ type: "object", properties: {
   target: { type: "string" }, hidden: { type: "string", hidden: true },
@@ -40,6 +40,15 @@ test("captured issues stay on the same node after earlier deletion and unrendere
   values.entries[0]!.key = "renamed";
   expect(projectStudioIssues(issues, values.entries, (step) => configFields.get(step) ?? [])).toEqual({ fieldErrors: { "entries.0.value.config.target": ["Missing"] },
     formErrors: ["renamed: Bad binding", "renamed: Retired implementation", "renamed: Hidden value", "renamed: Unknown config"] });
+});
+
+test("a map body's settings issues land on its body fields; its unrendered paths reach the summary", () => {
+  const values = studioValues({ nodes: { fetch: { step: "map", body: { step: "echo", config: {} } } } }, {});
+  const issues = captureStudioIssues({ fieldErrors: { "nodes.fetch.body.config.target": ["Missing"], "nodes.fetch.body.step": ["Unknown step"],
+    "nodes.fetch.body.input": ["Bad binding"] }, formErrors: [] }, new Map([["fetch", "fetch"]]));
+  expect(projectStudioIssues(issues, values.entries, (step) => configFields.get(step) ?? [])).toEqual({ fieldErrors: {
+    "entries.0.value.body.config.target": ["Missing"], "entries.0.value.body.step": ["Unknown step"] }, formErrors: ["fetch: Bad binding"] });
+  expect(studioBody(values.entries[0]!.value)?.step).toBe("echo");
 });
 
 test("new client references remain opaque until Definition rekeys the submission", () => {

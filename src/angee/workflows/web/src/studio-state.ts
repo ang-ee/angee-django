@@ -24,6 +24,8 @@ const DiagnosticsProjection = v.array(v.object({
   node: v.nullable(v.string()), path: v.array(v.union([v.string(), v.number()])), code: v.string(), message: v.string(),
 }));
 export type StudioNode = v.InferOutput<typeof NodeProjection>;
+/** A map node's body: a step and its settings and input, with no routes of its own. */
+export type StudioBody = { step: string; label?: string; config?: Record<string, unknown>; input?: unknown };
 export type StudioContribution = { key: string; value: StudioNode; sourceAddon: string; point: string };
 export type StudioPublication = { nodes: Record<string, StudioNode>; contributions: readonly StudioContribution[] };
 export type StudioValues = {
@@ -34,6 +36,12 @@ export type StudioValues = {
 export type IssueOrigin = "saved" | "save" | "publish" | "local";
 export type StudioIssues = { nodes: Record<string, Record<string, readonly string[]>>; formErrors: readonly string[]; origin?: IssueOrigin };
 export const EMPTY_ISSUES: StudioIssues = { nodes: {}, formErrors: [] };
+
+/** A map node's body: the step that runs for each item, when the node declares one. */
+export function studioBody(value: StudioNode): StudioBody | undefined {
+  const body = (value as { body?: unknown }).body;
+  return typeof body === "object" && body !== null && typeof (body as { step?: unknown }).step === "string" ? body as StudioBody : undefined;
+}
 
 /** Loaded authored keys also serve as the session's initial client identities. */
 export function studioValues(draft: unknown, layout: unknown): StudioValues {
@@ -116,8 +124,13 @@ export function projectStudioIssues(issues: StudioIssues, entries: StudioValues[
     if (!entry) continue;
     for (const [path, messages] of Object.entries(fields)) {
       const suffix = path === "[key]" ? "key" : `value.${path}`;
+      // A map body's settings are edited under the node too: `body.config.*` against the body step's fields.
+      const body = (entry.value as { body?: { step?: unknown; config?: Record<string, unknown> } }).body;
+      const bodyStep = typeof body?.step === "string" ? body.step : undefined;
       if (path === "[key]" || path === "label" || path === "config"
-          || (path.startsWith("config.") && formSpecHasControlForPath(configFields(entry.value.step), path.slice("config.".length), entry.value.config))) {
+          || (path.startsWith("config.") && formSpecHasControlForPath(configFields(entry.value.step), path.slice("config.".length), entry.value.config))
+          || (bodyStep !== undefined && (path === "body.step" || path === "body.config"
+            || (path.startsWith("body.config.") && formSpecHasControlForPath(configFields(bodyStep), path.slice("body.config.".length), body?.config ?? {}))))) {
         fieldErrors[`entries.${index}.${suffix}`] = messages;
       } else formErrors.push(...messages.map((message) => `${entry.key}: ${message}`));
     }

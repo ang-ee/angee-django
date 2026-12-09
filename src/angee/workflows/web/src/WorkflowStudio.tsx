@@ -16,7 +16,7 @@ import { PublishWorkflowDocument, SaveWorkflowDraftDocument, WorkflowStepOutcome
 import { useWorkflowsT } from "./i18n";
 import { EMPTY_ISSUES, OutcomesProjection, captureStudioIssues, diagnosticErrors, dropStudioIssue, projectStudioIssues, studioSnapshot, studioValues,
   studioCanLink, studioFieldReaders, studioInputSources, studioPointNames, studioPredecessors, studioProblems, studioPublication, studioTargets,
-  type IssueOrigin, type StudioProblem, type StudioContribution, type StudioIssues, type StudioPublication, type StudioValues, type StudioNode } from "./studio-state";
+  type IssueOrigin, type StudioProblem, type StudioContribution, type StudioIssues, type StudioPublication, type StudioValues, type StudioNode, type StudioBody, studioBody } from "./studio-state";
 
 const MODEL = "workflows.Workflow";
 const INSPECTOR_TAB = "workflow-inspector";
@@ -156,7 +156,7 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
   useUnsavedChangesNavigationGuard({ isDirty: form.formState.isDirty, isDirtyNow, readOnly, leaves: pathnameChanges });
   const history = useFormHistory(form, { readOnly: disabled });
   const topology = useWatch({ control: form.control, compute: (values: StudioValues) => JSON.stringify(values.entries.map(({ clientId, key, value }) => ({
-    clientId, key, step: value.step, label: value.label, next: value.next,
+    clientId, key, step: value.step, label: value.label, next: value.next, bodyStep: studioBody(value)?.step,
   }))) });
   const entryIds = useWatch({ control: form.control, compute: (values: StudioValues) => values.entries.map((entry) => entry.clientId) });
   const pointNames = useWatch({ control: form.control, compute: (values: StudioValues) => studioPointNames(values) });
@@ -450,54 +450,13 @@ function NodeInspector({ index, form, configForm, choices, offered, route, addSt
   start: (group: string) => void; commit: (group: string) => void;
 } & InspectorActions): React.ReactElement {
   const t = useWorkflowsT();
-  const confirm = useConfirm();
-  const { widgets } = useAppRuntime();
   const entries = useWatch({ control: form.control, compute: (values: StudioValues) => values.entries });
-  const [editingOutput, setEditingOutput] = React.useState(false);
   const entry = entries[index];
-  const config = configForm(entry?.value.step ?? "");
   const prefix = `entries.${index}`;
   const stepLabel = (step: string) => choices.find((choice) => choice.key === step)?.label ?? step;
-  const name = (ref: string) => {
-    if (ref === "input") return t("studio.runInput");
-    if (ref === "item") return t("studio.currentItem");
-    const node = entries.find((candidate) => candidate.key === ref || candidate.clientId === ref);
-    return node ? node.value.label || node.key : ref;
-  };
   if (!entry) return <></>;
   const choice = choices.find((candidate) => candidate.key === entry.value.step);
-  const inputRows = (): readonly (readonly [string, React.ReactNode])[] => {
-    const sources = studioInputSources(entry.value.input);
-    if (sources === undefined) return [[t("studio.inputFrom"), t("studio.inputUnreadable")]];
-    if (sources === null) {
-      const before = studioPredecessors(entries, entry.clientId);
-      return [[t("studio.inputFrom"), before.length === 0 ? t("studio.runInput")
-        : before.length === 1 ? t("studio.previousOutput", { step: name(before[0]!.clientId) }) : t("studio.inputNeedsBinding")]];
-    }
-    // Each bound input reads as its source, "node / field", or its fixed value.
-    return sources.map((source) => [source.field ?? t("studio.wholeInput"), source.kind === "value"
-      ? t("studio.fixedValue", { value: JSON.stringify(source.value) })
-      : <span className="flex flex-wrap gap-1">{source.sources.map((from) => <Chip key={from} tone="neutral">
-        {[name(from), source.path.map(String).join(".")].filter(Boolean).join(" / ")}</Chip>)}</span>]);
-  };
-  // Output comes from the step type, or from the config field that edits an output schema.
-  const outputField = config.fields.find((field) => field.widget === OUTPUT_SCHEMA_WIDGET);
-  // A field the output editor shows as its value column is not edited a second time.
-  const valueField = outputField?.widgetOptions?.valueField;
-  // The output schema and its value column are edited in the Output section, not with the settings.
-  // A list setting clears by removing its tags, so it shows no separate "Not set" action.
-  const settings = config.fields.filter((field) => field.name !== valueField && field.name !== outputField?.name)
-    .map((field) => field.kind === "array" ? { ...field, hideOmitAction: true } : field);
-  const configured = entry.value.config as Record<string, unknown> | undefined;
-  // Removing an output field a later step reads asks first, naming those steps.
-  const confirmRemoval = async (field: string) => {
-    const readers = studioFieldReaders(entries, entry.clientId, field);
-    return readers.length === 0 || await confirm({ title: t("studio.removeUsedField", { field }),
-      body: t("studio.removeUsedFieldBody", { steps: readers.map((node) => node.value.label || node.key).join(", ") }),
-      confirm: t("studio.removeField"), danger: true });
-  };
-  const OutputRead = widgets[OUTPUT_SCHEMA_WIDGET]?.read;
-  const output = outputField ? configured?.[outputField.name] : choice?.schema_depends_on_config ? undefined : choice?.output_schema;
+  const body = studioBody(entry.value);
   const links = entries.flatMap((node) => Object.values(node.value.next).flatMap((targets) =>
     studioTargets(targets).map((to) => ({ from: node.clientId, to: entries.find((other) => other.key === to)?.clientId ?? to }))));
   const title = (node: StudioValues["entries"][number]) => `${node.value.label || stepLabel(node.value.step)} (${node.key})`;
@@ -532,12 +491,93 @@ function NodeInspector({ index, form, configForm, choices, offered, route, addSt
         { name: `${prefix}.key`, label: t("studio.key"), widget: "text" },
       ]} readOnly={disabled} />
     </header>
+    <StepSections path={`${prefix}.value`} value={entry.value} clientId={entry.clientId} entries={entries}
+      configForm={configForm} choices={choices} disabled={disabled} />
+    {entry.value.step === MAP_STEP ? <MetaSection title={t("studio.forEachSection")}>
+      {/* The body is one more step, set the same way, that runs once per item; it has no routes of its own. */}
+      <Select size="sm" disabled={disabled} aria-label={t("studio.bodyStep")} value={body?.step ?? NO_BODY}
+        options={[{ value: NO_BODY, label: t("studio.chooseBodyStep"), disabled: true },
+          ...choices.filter((candidate) => !candidate.internal && candidate.key !== MAP_STEP)
+            .map((candidate) => ({ value: candidate.key, label: candidate.label }))]}
+        onValueChange={(step) => {
+          if (step === NO_BODY || step === body?.step) return;
+          const picked = choices.find((candidate) => candidate.key === step);
+          form.setValue(`${prefix}.value.body` as never, { step, config: (picked?.defaults ?? {}) as Record<string, unknown>,
+            ...(body?.input !== undefined ? { input: body.input } : {}) } as never, { shouldDirty: true });
+          commit(prefix);
+        }} />
+      {body ? <StepSections path={`${prefix}.value.body`} value={body} clientId={entry.clientId} entries={entries} item
+        configForm={configForm} choices={choices} disabled={disabled} /> : null}
+    </MetaSection> : null}
+    {nextRows.length ? <MetaSection title={t("studio.nextSection")}><MetaGrid rows={nextRows} /></MetaSection> : null}
+  </div>;
+}
+
+
+const MAP_STEP = "map";
+const NO_BODY = ":none";
+
+/**
+ * How one step is set, what it receives and what it gives: a node's own, or a map body's under
+ * `path`, the same sections either way. A body's input reads from the current item by default.
+ */
+function StepSections({ path, value, clientId, entries, configForm, choices, disabled, item = false }: {
+  path: string; value: StudioBody; clientId: string; entries: StudioValues["entries"];
+  configForm: ConfigForm; choices: readonly Choice[]; disabled: boolean; item?: boolean;
+}): React.ReactElement {
+  const t = useWorkflowsT();
+  const confirm = useConfirm();
+  const { widgets } = useAppRuntime();
+  const [editingOutput, setEditingOutput] = React.useState(false);
+  const config = configForm(value.step);
+  const choice = choices.find((candidate) => candidate.key === value.step);
+  const entry = entries.find((candidate) => candidate.clientId === clientId)!;
+  const name = (ref: string) => {
+    if (ref === "input") return t("studio.runInput");
+    if (ref === "item") return t("studio.currentItem");
+    const node = entries.find((candidate) => candidate.key === ref || candidate.clientId === ref);
+    return node ? node.value.label || node.key : ref;
+  };
+  const inputRows = (): readonly (readonly [string, React.ReactNode])[] => {
+    const sources = studioInputSources(value.input);
+    if (sources === undefined) return [[t("studio.inputFrom"), t("studio.inputUnreadable")]];
+    if (sources === null) {
+      if (item) return [[t("studio.inputFrom"), t("studio.currentItem")]];
+      const before = studioPredecessors(entries, entry.clientId);
+      return [[t("studio.inputFrom"), before.length === 0 ? t("studio.runInput")
+        : before.length === 1 ? t("studio.previousOutput", { step: name(before[0]!.clientId) }) : t("studio.inputNeedsBinding")]];
+    }
+    // Each bound input reads as its source, "node / field", or its fixed value.
+    return sources.map((source) => [source.field ?? t("studio.wholeInput"), source.kind === "value"
+      ? t("studio.fixedValue", { value: JSON.stringify(source.value) })
+      : <span className="flex flex-wrap gap-1">{source.sources.map((from) => <Chip key={from} tone="neutral">
+        {[name(from), source.path.map(String).join(".")].filter(Boolean).join(" / ")}</Chip>)}</span>]);
+  };
+  // Output comes from the step type, or from the config field that edits an output schema.
+  const outputField = config.fields.find((field) => field.widget === OUTPUT_SCHEMA_WIDGET);
+  // A field the output editor shows as its value column is not edited a second time.
+  const valueField = outputField?.widgetOptions?.valueField;
+  // The output schema and its value column are edited in the Output section, not with the settings.
+  // A list setting clears by removing its tags, so it shows no separate "Not set" action.
+  const settings = config.fields.filter((field) => field.name !== valueField && field.name !== outputField?.name)
+    .map((field) => field.kind === "array" ? { ...field, hideOmitAction: true } : field);
+  const configured = value.config as Record<string, unknown> | undefined;
+  // Removing an output field a later step reads asks first, naming those steps.
+  const confirmRemoval = async (field: string) => {
+    const readers = studioFieldReaders(entries, entry.clientId, field);
+    return readers.length === 0 || await confirm({ title: t("studio.removeUsedField", { field }),
+      body: t("studio.removeUsedFieldBody", { steps: readers.map((node) => node.value.label || node.key).join(", ") }),
+      confirm: t("studio.removeField"), danger: true });
+  };
+  const OutputRead = widgets[OUTPUT_SCHEMA_WIDGET]?.read;
+  const output = outputField ? configured?.[outputField.name] : choice?.schema_depends_on_config ? undefined : choice?.output_schema;
+  return <>
     {config.fields.length || config.error ? <MetaSection title={t("studio.settingsSection")}>
       {config.fields.length
         ? <SchemaFieldRemovalProvider confirm={confirmRemoval}>
           {/* One object field owns the config value (omitted settings stay absent); the section heading
               names it, so the object draws no label or frame of its own. */}
-          <DescriptorFieldList showLabels={false} fields={[{ name: `${prefix}.value.config`, label: t("studio.settingsSection"), widget: "object",
+          <DescriptorFieldList showLabels={false} fields={[{ name: `${path}.config`, label: t("studio.settingsSection"), widget: "object",
             objectTemplate: settings, widgetOptions: { frame: false } }]} readOnly={disabled} />
         </SchemaFieldRemovalProvider>
         : null}
@@ -554,7 +594,7 @@ function NodeInspector({ index, form, configForm, choices, offered, route, addSt
         </div>
         {editingOutput && !disabled
           ? <SchemaFieldRemovalProvider confirm={confirmRemoval}>
-            <DescriptorFieldList showLabels={false} fields={[{ name: `${prefix}.value.config`, label: t("studio.outputSection"), widget: "object", widgetOptions: { frame: false },
+            <DescriptorFieldList showLabels={false} fields={[{ name: `${path}.config`, label: t("studio.outputSection"), widget: "object", widgetOptions: { frame: false },
               objectTemplate: config.fields.filter((field) => field.name === outputField.name) }]} />
           </SchemaFieldRemovalProvider>
           : OutputRead ? <OutputRead value={output} row={configured} field={{ label: outputField.label, widgetOptions: outputField.widgetOptions }} readOnly />
@@ -565,8 +605,7 @@ function NodeInspector({ index, form, configForm, choices, offered, route, addSt
         <Collapsible.Panel><FieldValue value={v.parse(JsonValueSchema, output)} widget={OUTPUT_SCHEMA_WIDGET} /></Collapsible.Panel>
       </Collapsible.Root>}
     </section> : null}
-    {nextRows.length ? <MetaSection title={t("studio.nextSection")}><MetaGrid rows={nextRows} /></MetaSection> : null}
-  </div>;
+  </>;
 }
 
 /** How many fields an object schema declares; zero for any other shape. */
@@ -593,7 +632,7 @@ function StudioProblems({ problems, message, form, select }: {
 }
 
 const StructureProjection = v.array(v.object({
-  clientId: v.string(), key: v.string(), step: v.string(), label: v.string(),
+  clientId: v.string(), key: v.string(), step: v.string(), label: v.string(), bodyStep: v.optional(v.string()),
   next: v.record(v.string(), v.union([v.string(), v.array(v.string())])),
 }));
 function StudioGraph({ form, choices, ready, outcomesError, offered, problemIds, topology, publication, selection, select, disabled, update, route, add, layoutResolved, toolbar }: {
@@ -627,7 +666,7 @@ function StudioGraph({ form, choices, ready, outcomesError, offered, problemIds,
         };
       }),
       ...publication.contributions.map((entry) => ({
-        clientId: entry.key, key: entry.key, step: entry.value.step, label: entry.value.label,
+        clientId: entry.key, key: entry.key, step: entry.value.step, label: entry.value.label, bodyStep: studioBody(entry.value)?.step,
         next: remapTargets(entry.value.next), sourceAddon: entry.sourceAddon,
       })),
     ];
@@ -639,7 +678,9 @@ function StudioGraph({ form, choices, ready, outcomesError, offered, problemIds,
         const stepLabel = stepChoice?.label ?? entry.step;
         const title = entry.label || stepLabel;
         return { id: entry.clientId, kind: entry.step, kindLabel: stepLabel, title, icon: stepChoice?.icon || "versions", ariaLabel: `${title} (${entry.key})`,
-          code: entry.key, detail: entry.sourceAddon === undefined ? undefined : t("studio.contributedBy", { addon: entry.sourceAddon }),
+          // A map names the step it runs for each item in the node's existing detail line.
+          code: entry.key, detail: entry.sourceAddon !== undefined ? t("studio.contributedBy", { addon: entry.sourceAddon })
+            : entry.bodyStep !== undefined ? t("studio.forEach", { step: choices.find((choice) => choice.key === entry.bodyStep)?.label ?? entry.bodyStep }) : undefined,
           readOnly: entry.sourceAddon !== undefined,
           // An unrouted error ends the run; it gets a port only once the draft routes it.
           ports: Object.entries(offered.get(entry.clientId) ?? {})
