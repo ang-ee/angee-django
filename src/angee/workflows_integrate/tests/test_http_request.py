@@ -89,7 +89,9 @@ def test_xml_to_json_keeps_attributes_text_and_local_names() -> None:
         b'<feed xmlns="http://www.w3.org/2005/Atom"><entry><link href="a"/><link href="b"/>'
         b'<title type="text">T</title></entry></feed>'
     )
-    assert xml_to_json(root) == {"entry": {"link": [{"@href": "a"}, {"@href": "b"}], "title": {"@type": "text", "#text": "T"}}}
+    assert xml_to_json(root) == {
+        "entry": {"link": [{"@href": "a"}, {"@href": "b"}], "title": {"@type": "text", "#text": "T"}},
+    }
 
 
 def test_a_dtd_fails_the_step(execution: Any) -> None:
@@ -129,7 +131,8 @@ def test_a_redirect_is_not_followed(execution: Any) -> None:
 
 def test_a_private_address_without_a_connection_is_never_sent(execution: Any) -> None:
     actor, _sent = execution
-    workflow = load_workflow(request_node({"url": "https://127.0.0.1/x"}, {}), key="test-private", actor=actor, subject_model="")
+    document = request_node({"url": "https://127.0.0.1/x"}, {})
+    workflow = load_workflow(document, key="test-private", actor=actor, subject_model="")
     run = run_until(start_run(workflow, actor=actor, input={}))
     assert run.status == RunStatus.FAILED
 

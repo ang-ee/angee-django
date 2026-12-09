@@ -10,8 +10,8 @@ from xml.parsers import expat
 
 from django.apps import apps
 from django.core.exceptions import ValidationError
-from rebac import to_object_ref
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
+from rebac import to_object_ref
 
 from angee.base.models.identity import instance_from_public_id
 from angee.base.validators import validate
@@ -219,7 +219,9 @@ class HttpRequest(Step[HttpInput, None, HttpRequestConfig]):
         if config.query:
             pairs = [(row.name, render_format_text(row.value, values=values, label="query")) for row in config.query]
             url = f"{url}{'&' if urlsplit(url).query else '?'}{urlencode(pairs)}"
-        headers = {row.name.strip(): render_format_text(row.value, values=values, label="header") for row in config.headers}
+        headers = {
+            row.name.strip(): render_format_text(row.value, values=values, label="header") for row in config.headers
+        }
         if {name.lower() for name in headers} & {name.lower() for name in auth}:
             raise ValidationError("Set auth on the connection, not as a header.")
         content, kind = self.body(config, values)
@@ -231,7 +233,9 @@ class HttpRequest(Step[HttpInput, None, HttpRequestConfig]):
             if refusal.cause == "oversized":
                 return ValidationError(f"The answer from {host} is over {_size(config.max_bytes)}.")
             message = refusal.public_message(host)
-            return Retryable(message, reader_reason=message) if idempotent and refusal.transient else ValidationError(message)
+            if idempotent and refusal.transient:
+                return Retryable(message, reader_reason=message)
+            return ValidationError(message)
 
         ctx.begin_effect()
         response = HttpClient().request(

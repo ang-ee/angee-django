@@ -7296,7 +7296,8 @@ class RecordLink(
         indexes = (models.Index(fields=("target_content_type", "target_object_id")),)
 
 
-_HOSTNAME = re.compile(r"^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*$")
+_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_HOSTNAME = re.compile(rf"^(?=.{{1,253}}$){_LABEL}(?:\.{_LABEL})*$")
 
 
 class HttpApiConnection(Bridge, inherits="integrate.Integration"):
@@ -7309,9 +7310,12 @@ class HttpApiConnection(Bridge, inherits="integrate.Integration"):
 
     integration_create_mode: ClassVar[IntegrationCreateMode | None] = IntegrationCreateMode.FORM
     backend_class = ImplClassField(HttpApiImpl, default=HttpApiImpl.key, create_only=True)
-    base_url = models.URLField(max_length=2048, help_text="The https URL a request path joins, such as https://api.example.com/v1.")
+    base_url = models.URLField(
+        max_length=2048, help_text="The https URL a request path joins, such as https://api.example.com/v1.",
+    )
     allowed_hosts = models.JSONField(
-        default=list, blank=True, help_text="Other exact host names a full URL may use. The base URL's host is always allowed.",
+        default=list, blank=True,
+        help_text="Other exact host names a full URL may use. The base URL's host is always allowed.",
     )
 
     class Meta(Bridge.Meta):
@@ -7330,7 +7334,9 @@ class HttpApiConnection(Bridge, inherits="integrate.Integration"):
         if not isinstance(self.allowed_hosts, list) or not all(
             isinstance(host, str) and _HOSTNAME.match(host) for host in self.allowed_hosts
         ):
-            raise ValidationError({"allowed_hosts": "Allowed hosts must be exact lower-case host names, with no wildcards."})
+            raise ValidationError(
+                {"allowed_hosts": "Allowed hosts must be exact lower-case host names, with no wildcards."},
+            )
 
     @property
     def hosts(self) -> frozenset[str]:
