@@ -881,8 +881,8 @@ class WorkflowActionMutation:
     @strawberry.mutation
     @action_guard("Start workflow failed.", camel_case_keys=False)
     def start_workflow_run(
-        self, info: strawberry.Info, workflow_id: PublicID, input: JSON, request_key: str,
-        subject: WorkflowRunSubjectInput | None = None,
+        self, info: strawberry.Info, workflow_id: PublicID, subject: WorkflowRunSubjectInput | None = None,
+        *, input: JSON, request_key: str,
     ) -> ActionResult:
         """Admit or replay a manual run through the start and record read scopes.
 

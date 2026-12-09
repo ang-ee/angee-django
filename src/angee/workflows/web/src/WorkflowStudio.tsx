@@ -472,6 +472,7 @@ function NodeInspector({ index, form, configForm, choices, offered, route, addSt
   const entries = useWatch({ control: form.control, compute: (values: StudioValues) => values.entries });
   const entry = entries[index];
   const prefix = `entries.${index}`;
+  const [adding, setAdding] = React.useState<string | null>(null);
   const stepLabel = (step: string) => choices.find((choice) => choice.key === step)?.label ?? step;
   if (!entry) return <></>;
   const setInput = (at: string) => (input: unknown) => bind(entry.clientId, at.endsWith(".body"), input);
@@ -482,7 +483,10 @@ function NodeInspector({ index, form, configForm, choices, offered, route, addSt
   const title = (node: StudioValues["entries"][number]) => `${node.value.label || stepLabel(node.value.step)} (${node.key})`;
   const nextRows = Object.entries(offered.get(entry.clientId) ?? {}).flatMap(([outcome, label]) => {
     const targets = studioTargets(entry.value.next[outcome]);
-    return (targets.length ? targets : [undefined]).map((target) => ({ id: `${outcome}:${target ?? ""}`, label,
+    // One outcome may lead to several steps that then run side by side; "Also go to" opens one more row.
+    const rows: (string | undefined)[] = targets.length ? [...targets] : [undefined];
+    if (adding === outcome && targets.length) rows.push(undefined);
+    return rows.map((target) => ({ id: `${outcome}:${target ?? ""}`, label,
       value: <span className="flex min-w-0 items-center gap-1">
         <Select className="min-w-0 flex-1" size="sm" disabled={disabled} aria-label={t("studio.routeTarget", { outcome: label })}
           value={target ?? NO_ROUTE} options={[
@@ -491,12 +495,16 @@ function NodeInspector({ index, form, configForm, choices, offered, route, addSt
             { value: ADD_STEP, label: t("studio.addNewStep") },
             { value: NO_ROUTE, label: outcome === "error" ? t("studio.endsRun") : t("studio.noRoute") },
           ]}
-          onValueChange={(value) => value === ADD_STEP ? addStep({ from: entry.clientId, port: outcome, replace: target })
-            : route(entry.clientId, outcome, target, value === NO_ROUTE ? undefined : value)} />
+          onValueChange={(value) => {
+            if (target === undefined) setAdding(null);
+            if (value === ADD_STEP) addStep({ from: entry.clientId, port: outcome, replace: target });
+            else route(entry.clientId, outcome, target, value === NO_ROUTE ? undefined : value);
+          }} />
         <ActionMenu label={null} size="iconSm" align="end" disabled={disabled} aria-label={t("studio.routeActions", { outcome: label })}>
           <ActionTrigger disabled={!target} onClick={() => target && addStep({ from: entry.clientId, port: outcome,
             link: { from: entry.clientId, port: outcome, to: target } })}>{t("studio.insertStep")}</ActionTrigger>
           <ActionTrigger disabled={!target} onClick={() => route(entry.clientId, outcome, target)}>{t("studio.removeRoute")}</ActionTrigger>
+          <ActionTrigger disabled={!target || adding === outcome} onClick={() => setAdding(outcome)}>{t("studio.alsoRoute")}</ActionTrigger>
         </ActionMenu>
       </span> }));
   });

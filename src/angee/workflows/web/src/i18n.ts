@@ -140,6 +140,7 @@ export const enWorkflowsMessages = {
   "studio.endsRun": "Ends the run",
   "studio.insertStep": "Insert a step here",
   "studio.removeRoute": "Remove route",
+  "studio.alsoRoute": "Also go to another step",
 
   "runs.empty": "No runs in this view.",
   "related.records": "Records",
