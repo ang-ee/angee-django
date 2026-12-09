@@ -1,8 +1,9 @@
 """PostgreSQL races of checklist recordings, each worker on its own connection.
 
 A recording against a known token locks the record before it compares, and the
-completion test runs under that lock. SQLite takes no row locks, so only
-PostgreSQL can show either.
+completion test runs under that lock. A recording keeps the record's stored
+state under that state's own lock. SQLite takes no row locks, so only
+PostgreSQL can show any of them.
 """
 
 from __future__ import annotations
@@ -25,6 +26,7 @@ from angee.checklists.signals import checklist_completed
 from angee.iam.testing import create_user
 
 ChecklistResult = apps.get_model("checklists", "ChecklistResult")
+ChecklistState = apps.get_model("checklists", "ChecklistState")
 
 pytestmark = [
     pytest.mark.django_db(transaction=True),
@@ -302,3 +304,75 @@ def test_the_records_lock_holds_back_a_row_that_refers_to_it(shipped: tuple[Any,
         release.set()
         holding.result(timeout=15)
         assert referring.result(timeout=15)
+
+
+@pytest.fixture
+def kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Inspections keep their checklist state, as a model whose refresh reaches every token change does."""
+
+    monkeypatch.setattr(Inspection, "checklist_state_kept", True)
+
+
+def _state_items(inspection: Any) -> dict[str, str]:
+    return ChecklistState._base_manager.get(parent_object_id=inspection.pk).items
+
+
+def test_two_recordings_on_one_record_each_reach_its_stored_state(checked: tuple[Any, Any], kept: None) -> None:
+    """Without a token neither takes the record's lock; the state's own lock orders them."""
+
+    writer, inspection = checked
+    appended, release = Event(), Event()
+
+    def record_and_hold() -> None:
+        with actor_context(writer), transaction.atomic():
+            Inspection._base_manager.get(pk=inspection.pk).checklist_record("owner", "passed")
+            appended.set()
+            assert release.wait(15)
+
+    def record() -> None:
+        assert appended.wait(15)
+        with actor_context(writer):
+            Inspection._base_manager.get(pk=inspection.pk).checklist_record("signature", "risk")
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        holding = pool.submit(in_connection, record_and_hold)
+        recording = pool.submit(in_connection, record)
+        assert appended.wait(15)
+        with pytest.raises(TimeoutError):
+            recording.result(timeout=1)
+        release.set()
+        holding.result(timeout=20)
+        recording.result(timeout=20)
+    items = _state_items(inspection)
+    assert (items["owner"], items["signature"]) == ("passed", "risk")
+
+
+def test_a_refresh_leaves_a_state_a_recording_holds_to_it(checked: tuple[Any, Any], kept: None) -> None:
+    writer, inspection = checked
+    with actor_context(writer):
+        inspection.checklist_record("owner", "passed")
+    with system_context(reason="tests.checklists.concurrent_edit"):
+        Inspection._base_manager.filter(pk=inspection.pk).update(notes="Revised survey")
+    appended, release = Event(), Event()
+
+    def record_and_hold() -> None:
+        with actor_context(writer), transaction.atomic():
+            Inspection._base_manager.get(pk=inspection.pk).checklist_record("signature", "passed")
+            appended.set()
+            assert release.wait(15)
+
+    def refresh() -> dict[Any, dict[str, Any]]:
+        assert appended.wait(15)
+        return ChecklistState.objects.refresh(Inspection._base_manager.filter(pk=inspection.pk))
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        holding = pool.submit(in_connection, record_and_hold)
+        refreshing = pool.submit(in_connection, refresh)
+        assert appended.wait(15)
+        # It does not wait for the recording: the state it holds reads incomplete and is left to it.
+        assert refreshing.result(timeout=10)[inspection.pk]["complete"] is False
+        release.set()
+        holding.result(timeout=20)
+    items = _state_items(inspection)
+    # The recording assessed the state at the revised token: the earlier pass is stale, the new one current.
+    assert (items["owner"], items["signature"]) == ("unresolved", "passed")

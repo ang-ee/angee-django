@@ -198,7 +198,8 @@ reuse the same tokens through `ChecklistAssessment.revision`; they do not embed
 the token expression again. These are page input snapshots, not mutation
 guards. Single-record assessments, filters and mutation checks keep the token
 expression in their own statement, and recording retains its lock and fresh
-revision check.
+revision check. A model that keeps its checklist state reads the page, its
+filters and its counts from that state instead ([Stored state](#stored-state)).
 
 Checklist results use bounded parent admission only; ordinary result queries and
 mutations retain native REBAC checks. The parent owner verifies the declared read
@@ -220,13 +221,14 @@ These readers share the rule:
   Empty scopes skip the status expression. Populated scopes read both sets of
   counts in one grouped statement. Every scope returns each declared category
   with its label, in declared order.
-- `ChecklistResultManager.assess`, for one record.
+- `ChecklistResultManager.assess`, for one record, always at its current token.
 - `checklist_completion(rows)`, for a caller that selects the records still to
   check: each record's token and whether every declared item has a result at
   it, as one JSON object, without categories or retired keys. It is the
   completion test as one statement over many records. A system caller reads it
   under a named system context, whoever could read the results.
-- `ChecklistNode`, a donor for the type's node. It reads status and latest
+- `ChecklistNode`, a donor for the type's node, whether the node is listed or
+  read alone. It reads status and latest
   evidence in one statement after bounded parent admission for the materialized page. An empty page issues
   no assessment statement and its root query carries no assessment expression.
   Citation identities pass one source-read batch per cited model; labels reuse
@@ -234,8 +236,9 @@ These readers share the rule:
   page calls `ChecklistMixin.checklist_waiting_page(records, actor=...)`. A
   model that can read the waits of many records together overrides that
   classmethod; the default asks each record's `checklist_waiting`. A list that
-  selects statuses alone costs one token read, one assessment statement and the
-  citation source batches, with no structural-read audit writes. Other page consumers call
+  selects statuses alone costs one token read (none where the state is kept),
+  one assessment statement and the citation source batches, with no
+  structural-read audit writes. Other page consumers call
   `_remember_checklist_page` on the same listed instances. A second call for
   those rows and reader reuses the assessment within the current native
   evaluator scope; a new GraphQL operation assesses again. Without an active
@@ -253,6 +256,49 @@ Merging a checked record keeps its results on the merged record. The survivor's
 statuses read only its own results, since its content token differs and a
 carried-over pass would read stale anyway; the timeline still shows the merged
 record's results through the survivor's redirect group.
+
+## Stored state
+
+A model whose every change of its content token reaches a refresh sets
+`ChecklistMixin.checklist_state_kept`; `ChecklistRunSubject` does. Each of its
+records with results then keeps a `ChecklistState`: the status rule's answer for a
+reader who may read every result, at the token it was assessed at. It holds the
+summary, each category, the first blocking item not yet passed, whether every
+declared item has a result at that token, and each item's status and staleness.
+A multi-table child that declares further items keeps its own state beside its
+parent's, on the same row.
+
+`checklist_status`, `checklist_<category>`, `checklist_next_blocking`,
+`ChecklistResultManager.counts` and the `ChecklistNode` page read that state as one
+indexed subquery per row and build no token, as long as the reader may read every
+result of a record they may read: under a named system context, with
+`REBAC_ENABLED` off, or when the result's `read` is provably its record's (the
+bounded parent proof above). Under a stricter authored or overridden result
+policy they read the rule itself. A record with no state reads as nothing
+recorded. The state is internal: no sqid, no GraphQL type, no REBAC resource type.
+It is only read beside a record the reader's queryset already admits.
+
+The state is recorded, never derived. Recording a result and deleting results
+assess the state again in their own transaction, under the state's own row lock:
+of two recordings that commit together, the later sees the earlier's result. A
+record whose results are all gone loses its state; a deleted record's state goes
+with its results. A change of the token reaches the state through
+`ChecklistStateManager.refresh`, which `ChecklistRunSubject`'s refresh and its sweep
+call, so between a change and that refresh a list, a filter, a count and the
+node show what was assessed before. `ChecklistResultManager.assess`
+(`checklist_assessment()`), the completion test (`checklist_completion` and
+`announce_completion`) and recording never read it: a gate decides on the current
+token.
+
+A new declaration of the checklist changes its digest; the state under the old
+one is assessed again by the next refresh and on every provision.
+`manage.py checklist_states` assesses the states that are behind (a record with
+results and no state, another declaration, a state with no results); `--all`
+assesses every state from the recorded results again, and `--check` writes
+nothing and ends non-zero when a stored state differs from what the results say
+now, a state its refresh has not reached yet included. A closed record's results
+read as recorded, so its state no longer follows its token: neither a refresh nor
+`--check` compares the token of a state assessed as closed.
 
 ## Timeline
 
