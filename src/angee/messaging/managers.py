@@ -5963,7 +5963,9 @@ class PartQuerySet[PartT: Part](_PartContentWrites[PartT], ThreadBindingWrites, 
 
     def _attached_file_reason(self) -> AttachedFileSkipReason:
         actor, bypass = self.effective_actor(strict=True)
-        tree = self.model.objects.filter(message_id__in=self.through_parent().order_by().values("message_id"))
+        # The classifier already correlates each row to its own message; pre-filtering by the parent set
+        # only made the planner materialise that set inside every correlated use.
+        tree = self.model.objects.all()
         readable = (tree.system_context(reason="messaging attached-file lineage for an elevated queryset")
                     if bypass else tree.with_actor(actor)).scoped_for_aggregate()
         return AttachedFileSkipReason(readable)
