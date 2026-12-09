@@ -3,9 +3,10 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Iterable, Iterator, Sequence
-from typing import Any
+from typing import Annotated, Any
 
 from django.core.exceptions import ValidationError
+from pydantic import StringConstraints
 
 from angee.base.schemas.references import (
     SCHEMA_ANNOTATIONS,
@@ -225,3 +226,24 @@ def compose_schema(
     if not definitions:
         result.pop("$defs")
     return result
+
+
+InputName = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,39}$")]
+RESERVED_INPUT_NAMES = frozenset({"data", "session", "label"})
+
+
+def unique_input_names(names: list[str]) -> list[str]:
+    """Refuse repeated names and the input fields the step already owns."""
+    if len(set(names)) != len(names):
+        raise ValueError("Input names must be unique.")
+    if reserved := RESERVED_INPUT_NAMES.intersection(names):
+        raise ValueError(f"Input names cannot be {', '.join(sorted(reserved))}.")
+    return names
+
+
+def named_input_schema(base: dict[str, Any], names: list[str], *, keep_data: bool = False) -> dict[str, Any]:
+    """Add one required field per configured input name, replacing ``data`` unless ``keep_data``."""
+    properties = {key: value for key, value in base.get("properties", {}).items() if keep_data or key != "data"}
+    properties.update({name: {"title": name.replace("_", " ").capitalize()} for name in names})
+    required = [name for name in base.get("required", []) if keep_data or name != "data"] + names
+    return {**base, "properties": properties, "required": required, "additionalProperties": False}
