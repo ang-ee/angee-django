@@ -10,6 +10,10 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- `angee.workflows_agents`: **`call_tool` runs only for its publisher, reads included.**
+  A read-only tool also runs as the run's actor and its result lands in a run the
+  publisher can read, so a delegated starter is refused for every tool, not only
+  for writes.
 - `angee.workflows_agents`, `angee.agents`: **Agent steps share one contract.**
   `AgentPromptConfig` and `AgentStep` own the agent, prompt, named inputs, the
   `output` answer schema and the access checks of `agent_call` and
