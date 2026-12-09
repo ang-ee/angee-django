@@ -102,3 +102,8 @@ test("a field's readers are the other nodes whose input binds it, at the field o
   expect(studioFieldReaders(entries, "write", "markdown").map((entry) => entry.key)).toEqual(["note"]);
   expect(studioFieldReaders(entries, "write", "unused")).toEqual([]);
 });
+
+test("a new workflow's empty draft opens as a graph with no steps", () => {
+  const values = studioValues({}, {});
+  expect(values.entries).toEqual([]);
+});

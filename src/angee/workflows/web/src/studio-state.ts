@@ -11,7 +11,8 @@ const NodeProjection = v.looseObject({
   config: v.optional(v.record(v.string(), v.unknown()), {}),
   next: v.optional(v.record(v.string(), v.union([v.string(), v.array(v.string())])), {}),
 });
-const DocumentProjection = v.looseObject({ nodes: v.record(v.string(), NodeProjection) });
+// A new workflow starts with an empty draft: no nodes yet.
+const DocumentProjection = v.looseObject({ nodes: v.optional(v.record(v.string(), NodeProjection), {}) });
 const PublicationProjection = v.looseObject({
   nodes: v.record(v.string(), NodeProjection),
   contributions: v.optional(v.array(v.looseObject({
