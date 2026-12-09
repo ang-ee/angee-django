@@ -4,7 +4,7 @@ import { publicGraphQLErrorsFromUnknown, useAuthoredMutation, useAuthoredQuery, 
 import type { DocumentType } from "@angee/gql/console";
 import {
   ActionFormProvider, ActionMenu, ActionTrigger, Alert, Button, Chip, Code, Collapsible, Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, DescriptorFieldList, Dialog, ErrorBanner, FieldValue, Glyph, GraphEditor,
-  JsonValueSchema, LoadingPanel, MetaGrid, MetaSection, PaneToolbar, PrimaryPanePublisher, RailPanel, RecordIssues, SectionEyebrow, Select, applyFormErrors, createKeyedEntry,
+  JsonValueSchema, LoadingPanel, MetaGrid, MetaSection, PaneToolbar, PrimaryPanePublisher, RailPanel, RecordIssues, SchemaFieldRemovalProvider, SectionEyebrow, Select, applyFormErrors, createKeyedEntry,
   placeGraphNodeBeside,
   deserializeFormSpec, errorMessage, formSubmitError, savedFormSubmitResult, useActionForm, useAppRuntime, useConfirm, useWatch, useFormState, useChatter, useChatterContent, useFormHistory,
   pathnameChanges, useRuntimeViewAs, useUnsavedChangesNavigationGuard,
@@ -15,7 +15,7 @@ import {
 import { PublishWorkflowDocument, SaveWorkflowDraftDocument, WorkflowStepOutcomesDocument, WorkflowStudioDocument } from "./documents.console";
 import { useWorkflowsT } from "./i18n";
 import { EMPTY_ISSUES, OutcomesProjection, captureStudioIssues, diagnosticErrors, dropStudioIssue, projectStudioIssues, studioSnapshot, studioValues,
-  studioCanLink, studioInputSources, studioPointNames, studioPredecessors, studioProblems, studioPublication, studioTargets,
+  studioCanLink, studioFieldReaders, studioInputSources, studioPointNames, studioPredecessors, studioProblems, studioPublication, studioTargets,
   type IssueOrigin, type StudioProblem, type StudioContribution, type StudioIssues, type StudioPublication, type StudioValues, type StudioNode } from "./studio-state";
 
 const MODEL = "workflows.Workflow";
@@ -411,6 +411,8 @@ function NodeInspector({ index, form, configForm, choices, offered, route, addSt
   start: (group: string) => void; commit: (group: string) => void;
 } & InspectorActions): React.ReactElement {
   const t = useWorkflowsT();
+  const confirm = useConfirm();
+  const { widgets } = useAppRuntime();
   const entries = useWatch({ control: form.control, compute: (values: StudioValues) => values.entries });
   const entry = entries[index];
   const config = configForm(entry?.value.step ?? "");
@@ -440,7 +442,18 @@ function NodeInspector({ index, form, configForm, choices, offered, route, addSt
   };
   // Output comes from the step type, or from the config field that edits an output schema.
   const outputField = config.fields.find((field) => field.widget === OUTPUT_SCHEMA_WIDGET);
+  // A field the output editor shows as its value column is not edited a second time.
+  const valueField = outputField?.widgetOptions?.valueField;
+  const settings = config.fields.filter((field) => field.name !== valueField);
   const configured = entry.value.config as Record<string, unknown> | undefined;
+  // Removing an output field a later step reads asks first, naming those steps.
+  const confirmRemoval = async (field: string) => {
+    const readers = studioFieldReaders(entries, entry.clientId, field);
+    return readers.length === 0 || await confirm({ title: t("studio.removeUsedField", { field }),
+      body: t("studio.removeUsedFieldBody", { steps: readers.map((node) => node.value.label || node.key).join(", ") }),
+      confirm: t("studio.removeField"), danger: true });
+  };
+  const OutputRead = widgets[OUTPUT_SCHEMA_WIDGET]?.read;
   const output = outputField ? configured?.[outputField.name] : choice?.schema_depends_on_config ? undefined : choice?.output_schema;
   const links = entries.flatMap((node) => Object.values(node.value.next).flatMap((targets) =>
     studioTargets(targets).map((to) => ({ from: node.clientId, to: entries.find((other) => other.key === to)?.clientId ?? to }))));
@@ -478,7 +491,9 @@ function NodeInspector({ index, form, configForm, choices, offered, route, addSt
     </header>
     {config.fields.length || config.error ? <MetaSection title={t("studio.settingsSection")}>
       {config.fields.length
-        ? <DescriptorFieldList fields={[{ name: `${prefix}.value.config`, label: t("studio.config"), widget: "object", objectTemplate: config.fields }]} readOnly={disabled} />
+        ? <SchemaFieldRemovalProvider confirm={confirmRemoval}>
+          <DescriptorFieldList fields={[{ name: `${prefix}.value.config`, label: t("studio.config"), widget: "object", objectTemplate: settings }]} readOnly={disabled} />
+        </SchemaFieldRemovalProvider>
         : null}
       {config.error ? <ErrorBanner description={config.error} /> : null}
     </MetaSection> : null}
@@ -487,7 +502,9 @@ function NodeInspector({ index, form, configForm, choices, offered, route, addSt
       {/* A step type's fixed output is reference: read-only and closed until asked for. */}
       <Collapsible.Root defaultOpen={Boolean(outputField)}>
         <SectionEyebrow as="h3"><Collapsible.Trigger><Collapsible.Icon />{t("studio.outputSection")}</Collapsible.Trigger></SectionEyebrow>
-        <Collapsible.Panel><FieldValue value={v.parse(JsonValueSchema, output)} widget={OUTPUT_SCHEMA_WIDGET} /></Collapsible.Panel>
+        <Collapsible.Panel>{outputField && OutputRead
+          ? <OutputRead value={output} row={configured} field={{ label: outputField.label, widgetOptions: outputField.widgetOptions }} readOnly />
+          : <FieldValue value={v.parse(JsonValueSchema, output)} widget={OUTPUT_SCHEMA_WIDGET} />}</Collapsible.Panel>
       </Collapsible.Root>
     </section> : null}
     {nextRows.length ? <MetaSection title={t("studio.nextSection")}><MetaGrid rows={nextRows} /></MetaSection> : null}

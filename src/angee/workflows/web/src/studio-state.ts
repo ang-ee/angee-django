@@ -164,6 +164,19 @@ export function studioInputSources(input: unknown): readonly StudioInputSource[]
   return fields.every((field) => field !== undefined) ? fields : undefined;
 }
 
+/**
+ * The other nodes whose input reads one output field of a node: a source naming the node
+ * (by key or client id) whose path starts at the field, or at the step's ``output`` object.
+ */
+export function studioFieldReaders(entries: StudioValues["entries"], id: string, field: string): StudioValues["entries"] {
+  const node = entries.find((entry) => entry.clientId === id || entry.key === id);
+  if (!node) return [];
+  const names = new Set([node.clientId, node.key]);
+  return entries.filter((entry) => entry.clientId !== node.clientId && (studioInputSources(entry.value.input) ?? []).some((source) =>
+    source.kind === "source" && source.sources.some((from) => names.has(from))
+    && (source.path[0] === field || (source.path[0] === "output" && source.path[1] === field))));
+}
+
 /** A route's targets as a list, whatever form the draft holds them in. */
 export function studioTargets(targets: StudioNode["next"][string] | undefined): readonly string[] {
   return targets === undefined ? [] : typeof targets === "string" ? [targets] : targets;

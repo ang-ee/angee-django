@@ -399,7 +399,10 @@ def require_run_turn(ctx: Any, identity: ConversationIdentity) -> Any:
 class AgentCallConfig(AgentPromptConfig):
     """Select an agent, plain format text, the object schema of its answer and the answer used without one."""
 
-    output: dict[str, Any] = Field(json_schema_extra={"widget": "jsonSchemaFields"})
+    output: dict[str, Any] = Field(
+        json_schema_extra={"widget": "jsonSchemaFields", "widgetOptions": {"valueField": "fallback"}},
+    )
+    """Edited with ``fallback`` beside it: one value column per output field."""
     fallback: dict[str, Any]
 
     @model_validator(mode="after")

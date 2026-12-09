@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { createKeyedEntry, defaultWidgets, deserializeFormSpec } from "@angee/ui";
-import { captureStudioIssues, dropStudioIssue, projectStudioIssues, studioCanLink, studioSnapshot, studioTargets, studioValues } from "./studio-state";
+import { captureStudioIssues, dropStudioIssue, projectStudioIssues, studioCanLink, studioFieldReaders, studioSnapshot, studioTargets, studioValues } from "./studio-state";
 
 const configFields = new Map([["echo", deserializeFormSpec({ type: "object", properties: {
   target: { type: "string" }, hidden: { type: "string", hidden: true },
@@ -79,4 +79,17 @@ test("a route's targets read as a list and a route may not close a cycle", () =>
   expect(studioCanLink(links, "a", "c")).toBe(true);
   expect(studioCanLink(links, "c", "a")).toBe(false);
   expect(studioCanLink(links, "a", "a")).toBe(false);
+});
+
+test("a field's readers are the other nodes whose input binds it, at the field or under output", () => {
+  const { entries } = studioValues({ nodes: {
+    write: { step: "agent_call", next: { done: "save" } },
+    save: { step: "call_tool", label: "Call assistant tool", input: { title: { from: "write", path: ["output", "title"] } } },
+    note: { step: "echo", input: { from: "write", path: ["markdown"] } },
+    other: { step: "echo", input: { title: { from: "input", path: ["title"] } } },
+  } }, {});
+  const write = entries.find((entry) => entry.key === "write")!;
+  expect(studioFieldReaders(entries, write.clientId, "title").map((entry) => entry.value.label)).toEqual(["Call assistant tool"]);
+  expect(studioFieldReaders(entries, "write", "markdown").map((entry) => entry.key)).toEqual(["note"]);
+  expect(studioFieldReaders(entries, "write", "unused")).toEqual([]);
 });
