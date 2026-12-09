@@ -2731,8 +2731,7 @@ class Fragment(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True):
         pending = [fragment for fragment in fragments if cls._use_answers.get(fragment, "uses", actor) is None]
         if not pending:
             return
-        parts = apps.get_model("messaging", "Part").objects.with_actor(actor)
-        counts = parts.fragment_use_counts([fragment.pk for fragment in pending])
+        counts = cls._countable_parts(actor).fragment_use_counts([fragment.pk for fragment in pending])
         for fragment in pending:
             cls._use_answers.remember(fragment, "uses", actor, counts.get(fragment.pk, (0, 0)))
 
@@ -2742,10 +2741,14 @@ class Fragment(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True):
         remembered = self._use_answers.get(self, "uses", actor)
         if remembered is not None:
             return remembered
+        return self._countable_parts(actor).fragment_use_counts([self.pk]).get(self.pk, (0, 0))
+
+    @staticmethod
+    def _countable_parts(actor: Any) -> Any:
+        """Parts the actor may read; with no ambient actor (permissions off) the manager's own scope."""
+
         parts = apps.get_model("messaging", "Part").objects
-        if actor is not None:
-            parts = parts.with_actor(actor)
-        return parts.fragment_use_counts([self.pk]).get(self.pk, (0, 0))
+        return parts if actor is None else parts.with_actor(actor)
 
     def __str__(self) -> str:
         """Return a truncated preview for Django displays."""
