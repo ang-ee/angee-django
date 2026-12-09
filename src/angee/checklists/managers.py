@@ -1392,10 +1392,7 @@ def checklist_next_blocking(rows: models.QuerySet[Any]) -> models.Expression:
     return ChecklistStatuses.for_rows(rows, "next_blocking")
 
 
-def checklist_completion(
-    rows: models.QuerySet[Any], *, record_ids: Sequence[Any] | None = None,
-    revisions: Mapping[Any, str | None] | None = None,
-) -> models.Expression:
+def checklist_completion(rows: models.QuerySet[Any]) -> models.Expression:
     """Each record's content token and whether every declared item has a result at it.
 
     One JSON object per row, ``{"revision": ..., "complete": ...}``: the test
@@ -1408,7 +1405,7 @@ def checklist_completion(
     whoever could read the results.
     """
 
-    return ChecklistStatuses.for_rows(rows, "completion", record_ids=record_ids, revisions=revisions)
+    return ChecklistStatuses.for_rows(rows, "completion")
 
 
 class ChecklistEvidenceQuerySet(AppendOnlyQuerySet[Any], AngeeQuerySet[Any]):

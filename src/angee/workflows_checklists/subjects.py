@@ -156,7 +156,7 @@ class ChecklistRunSubject:
 
     @classmethod
     def checklist_in_flight_page(
-        cls, records: Sequence[Any], *, actor: Any = None, revisions: Mapping[Any, str | None] | None = None,
+        cls, records: Sequence[Any], *, actor: Any = None,
     ) -> dict[Any, str]:
         """For each of ``records`` whose checks are under way, by primary key: ``running`` or ``pending``.
 
@@ -169,12 +169,8 @@ class ChecklistRunSubject:
         it, it reads the stored state, so a change of the token the sweep has not
         reached yet is not pending yet. Read as the system, in two statements
         whatever the number of records: it is no reader's fact which run is open.
-
-        ``revisions`` is accepted and not read: the stored state needs no page
-        tokens. It stays until its callers stop passing it.
         """
 
-        del revisions
         if not records:
             return {}
         if actor is not None:

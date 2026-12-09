@@ -1049,8 +1049,7 @@ def test_in_flight_page_admits_parents_but_keeps_system_completion(world: Any) -
     with system_context(reason="tests.workflows_checklists.complete"):
         for item in survey.checklist().items:
             survey.checklist_record(item.key, "passed")
-    revisions = {survey.pk: _token(survey)}
-    assert Survey.checklist_in_flight_page([survey], actor=world.admin, revisions=revisions) == {}
+    assert Survey.checklist_in_flight_page([survey], actor=world.admin) == {}
     target = SchemaPermission.objects.get(definition__resource_type="checklists/result", name="read")
     override = SchemaOverride.objects.create(
         kind=SchemaOverride.KIND_TIGHTEN, target=target, expression="nil", reason="tests.workflows_checklists",
@@ -1058,7 +1057,7 @@ def test_in_flight_page_admits_parents_but_keeps_system_completion(world: Any) -
     try:
         assert not ChecklistResult.objects.for_parents(Survey, [survey.pk], actor=world.admin).exists()
         # A reader-hidden result must not turn completed system work into pending work.
-        assert Survey.checklist_in_flight_page([survey], actor=world.admin, revisions=revisions) == {}
+        assert Survey.checklist_in_flight_page([survey], actor=world.admin) == {}
     finally:
         override.delete()
 
