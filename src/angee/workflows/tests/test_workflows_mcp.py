@@ -14,6 +14,8 @@ from rebac import actor_context
 
 from angee.graphql.schema import SCHEMA_PART_KEYS, GraphQLSchemas
 from angee.graphql.testing.schemas import schema_addon as SchemaAddon
+from angee.iam.testing import create_user
+from django.apps import apps
 from angee.workflows.testing.drivers import load_workflow, run_until, start_run
 
 workflows_schema = importlib.import_module("angee.workflows.schema")
@@ -44,8 +46,50 @@ def _call(tools: dict[str, Any], name: str, arguments: dict[str, Any]) -> Any:
 
 def test_the_tools_compile_and_none_publishes() -> None:
     tools = _tools()
-    assert set(tools) == {"list_step_types", "read_workflow", "edit_draft", "explain_run"}
-    assert {name for name, tool in tools.items() if not tool.annotations.readOnlyHint} == {"edit_draft"}
+    assert set(tools) == {
+        "create_workflow", "list_step_types", "read_workflow", "edit_draft", "start_run", "explain_run",
+    }
+    assert {name for name, tool in tools.items() if not tool.annotations.readOnlyHint} == {
+        "create_workflow", "edit_draft", "start_run",
+    }
+
+
+def test_the_workflow_reads_tell_the_assistant_to_check_the_fit() -> None:
+    tools = _tools()
+    for name in ("create_workflow", "read_workflow"):
+        assert "say so plainly" in tools[name].description
+
+
+@pytest.mark.django_db(transaction=True)
+def test_an_assistant_creates_an_unpublished_workflow_that_refuses_a_start(execution: Any) -> None:
+    actor, _sent = execution
+    tools = _tools()
+    arguments = {"key": "assistant_made", "name": "Assistant made", "description": "From chat."}
+    with actor_context(create_user("workflow-tool-outsider")):
+        with pytest.raises(ToolError, match="permission"):
+            _call(tools, "create_workflow", arguments)
+    with actor_context(actor):
+        created = _call(tools, "create_workflow", arguments)
+        assert (created["key"], created["name"]) == ("assistant_made", "Assistant made")
+        with pytest.raises(ToolError, match="published version"):
+            _call(tools, "start_run", {"workflow_id": created["sqid"], "input": {}, "request_key": "first"})
+
+
+@pytest.mark.django_db(transaction=True)
+def test_an_assistant_starts_a_published_run_as_itself(execution: Any) -> None:
+    actor, _sent = execution
+    workflow = load_workflow(ECHO, key="assistant_starts", actor=actor)
+    tools = _tools()
+    arguments = {"workflow_id": workflow.sqid, "input": {"value": 1}, "request_key": "once"}
+    with actor_context(create_user("workflow-start-outsider")):
+        with pytest.raises(ToolError):
+            _call(tools, "start_run", arguments)
+    with actor_context(actor):
+        started = _call(tools, "start_run", arguments)
+        assert started["ok"] is True
+        assert _call(tools, "start_run", arguments)["sqid"] == started["sqid"]
+    run = apps.get_model("workflows", "WorkflowRun").objects.with_actor(actor).get(sqid=started["sqid"])
+    assert run.version.workflow_id == workflow.pk
 
 
 @pytest.mark.django_db(transaction=True)
