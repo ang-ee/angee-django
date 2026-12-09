@@ -265,7 +265,7 @@ export type StudioInputMode = "default" | "fields" | "whole" | "custom";
 export function studioInputMode(input: unknown): StudioInputMode {
   if (input === undefined || input === null) return "default";
   const sources = studioInputSources(input);
-  if (sources === undefined) return "custom";
+  if (!sources) return "custom";
   return sources.length === 1 && sources[0]!.field === undefined ? "whole" : "fields";
 }
 
