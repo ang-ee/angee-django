@@ -114,6 +114,26 @@ def _record_results(model: type[models.Model], record: str = "pk") -> models.Que
     )
 
 
+def _superseded() -> models.Exists:
+    """Whether a result row has a later result for its record and key: it is not that item's latest.
+
+    The later row is found structurally, whoever reads, so an unreadable latest
+    result still hides an older readable one. One probe of the result index per
+    row, :data:`LATEST_ORDER` deciding ties, keeps a record's read linear in its
+    results however a planner joins it; a ranking correlated to each row
+    re-ranked the record's results once per row.
+    """
+
+    return models.Exists(_result_model()._base_manager.filter(
+        parent_content_type_id=models.OuterRef("parent_content_type_id"),
+        parent_object_id=models.OuterRef("parent_object_id"),
+        key=models.OuterRef("key"),
+    ).filter(
+        models.Q(created_at__gt=models.OuterRef("created_at"))
+        | models.Q(created_at=models.OuterRef("created_at"), pk__gt=models.OuterRef("pk")),
+    ))
+
+
 def _target_content_type(model: type[models.Model]) -> ContentType:
     """The content type a model's results key on: its topmost REBAC-typed ancestor's."""
 
@@ -223,10 +243,6 @@ class _LatestReadable(models.Expression):
         model = _result_model()
         app_label, model_name = self.record_type
         record = {"parent_content_type__app_label": app_label, "parent_content_type__model": model_name}
-        # Each row's own record's structurally latest result per key, before the reader's scope applies.
-        latest = model._base_manager.filter(
-            **record, parent_object_id=models.OuterRef("parent_object_id")
-        ).first_per_group("key", order_by=LATEST_ORDER, limit=1)
         scope = _ReadScope.compiling(
             self.actor, model=apps.get_model(app_label, model_name), record_ids=self.record_ids,
         ).results
@@ -239,7 +255,8 @@ class _LatestReadable(models.Expression):
         )
         columns = {field.attname: models.F(field.attname) for field in model._meta.concrete_fields}
         rows = (
-            readable.filter(**record, parent_object_id=models.OuterRef("pk"), pk__in=latest.values("pk"))
+            # Each item's structurally latest result, then the reader's scope: never an older readable one.
+            readable.filter(~_superseded(), **record, parent_object_id=models.OuterRef("pk"))
             .order_by("pk")
             .values(_item=JSONObject(**columns, evidence=JSONArraySubquery(links)))
         )
@@ -412,11 +429,6 @@ class ChecklistStatuses(models.Func):
     def _retired_status(self) -> models.Subquery:
         """The strongest attention status among the readable latest results of retired keys."""
 
-        latest = (
-            self._results("parent_object_id")
-            .exclude(key__in=self.checklist.keys)
-            .first_per_group("key", order_by=LATEST_ORDER, limit=1)
-        )
         strength = models.Case(
             *(models.When(status=status, then=models.Value(rank)) for rank, status in enumerate(ATTENTION_STATUSES)),
             output_field=models.IntegerField(),
@@ -424,7 +436,7 @@ class ChecklistStatuses(models.Func):
         alerting = (
             self._results()
             .exclude(key__in=self.checklist.keys)
-            .filter(self._shown(), status__in=ATTENTION_STATUSES, pk__in=latest.values("pk"))
+            .filter(~_superseded(), self._shown(), status__in=ATTENTION_STATUSES)
             .annotate(_strength=strength)
             .order_by("_strength")
         )

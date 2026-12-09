@@ -8,6 +8,7 @@ under the actor that holds the inspection's write and reads the report.
 
 from __future__ import annotations
 
+import json
 from typing import Any, cast
 from unittest.mock import patch
 
@@ -1902,3 +1903,49 @@ def test_a_closed_records_state_reads_its_results_as_recorded_whatever_its_token
         ("INSERT", "UPDATE", "DELETE")) for query in captured)
     call_command("checklist_states", "--check")
     assert _assert_parity(world, world.writer).closed
+
+
+def _processed(plan: Any) -> float:
+    """The tuples a plan's nodes produced, over all their loops, from ``EXPLAIN (ANALYZE, FORMAT JSON)``."""
+
+    return plan["Actual Rows"] * plan["Actual Loops"] + sum(_processed(child) for child in plan.get("Plans", ()))
+
+
+@pytest.mark.skipif(connection.vendor != "postgresql", reason="Counts the tuples PostgreSQL's executed plan processed.")
+@pytest.mark.parametrize("keeps", [False, True], ids=["by-rule", "stored"])
+def test_a_page_reads_each_records_results_in_time_linear_in_their_number(
+    world: Any, monkeypatch: pytest.MonkeyPatch, keeps: bool,
+) -> None:
+    """The latest result per item, and per retired key, costs a probe per result, never a pass per result row."""
+
+    monkeypatch.setattr(Inspection, "checklist_state_kept", keeps)
+    declared = Inspection.checklist()
+    retiring = declared.extend(items=(ChecklistItem("seal", "Seal intact"), ChecklistItem("plate", "Plate fixed")))
+    records = [world.inspection]
+    with system_context(reason="tests.checklists.linear"):
+        records += [Inspection.objects.create(name=f"Crane {index}", notes="") for index in range(2)]
+
+    def record_rounds(rounds: int) -> None:
+        monkeypatch.setattr(Inspection, "checklist", classmethod(lambda cls: retiring))
+        with system_context(reason="tests.checklists.linear"):
+            for record in records:
+                for round_ in range(rounds):
+                    for key in retiring.keys:
+                        record.checklist_record(key, "risk" if round_ % 2 else "passed")
+        monkeypatch.setattr(Inspection, "checklist", classmethod(lambda cls: declared))
+
+    def processed() -> float:
+        with system_context(reason="tests.checklists.linear"), CaptureQueriesContext(connection) as captured:
+            ChecklistResult.objects.assess_page(Inspection, [record.pk for record in records])
+        (statement,) = (query["sql"] for query in captured if '"_latest"' in query["sql"])
+        with connection.cursor() as cursor:
+            cursor.execute(f"EXPLAIN (ANALYZE, FORMAT JSON) {statement}")
+            [[explained]] = cursor.fetchall()
+        return _processed((json.loads(explained) if isinstance(explained, str) else explained)[0]["Plan"])
+
+    record_rounds(8)
+    fewer = processed()
+    record_rounds(8)
+    more = processed()
+    # Twice the results: about twice the work. A pass per result row would make it about four times.
+    assert more / fewer < 2.6, (fewer, more)
