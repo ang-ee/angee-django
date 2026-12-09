@@ -33,6 +33,11 @@ export {
   type WikilinkResolver,
   type WikilinkTarget,
 } from "./wikilink";
+export {
+  SchemaFieldRemovalProvider,
+  useSchemaFieldRemoval,
+  type ConfirmSchemaFieldRemoval,
+} from "./schema-field-removal";
 
 export type {
   FieldPresentation,

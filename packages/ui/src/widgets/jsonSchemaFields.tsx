@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactElement } from "react";
+import { useEffect, useMemo, useState, type ReactElement } from "react";
 
 import { useUiT } from "../i18n";
 import { Button } from "../ui/button";
@@ -6,9 +6,11 @@ import { Checkbox } from "../ui/checkbox";
 import { Code } from "../ui/code";
 import { Input } from "../ui/input";
 import { Select } from "../ui/select";
+import { createJsonSchemaAjv } from "../views/form/json-schema-validator";
 import { jsonWidget } from "./json";
 import { widgetLabel } from "./label";
-import type { WidgetDefinition, WidgetFocusTarget, WidgetRenderProps } from "./types";
+import { useSchemaFieldRemoval } from "./schema-field-removal";
+import type { WidgetDefinition, WidgetField, WidgetFocusTarget, WidgetRenderProps } from "./types";
 
 /** The field types a row edits; any other property schema is kept as written. */
 export const SCHEMA_FIELD_TYPES = ["text", "number", "integer", "boolean", "textList"] as const;
@@ -69,6 +71,67 @@ export function schemaFromFieldRows(base: unknown, rows: readonly SchemaFieldRow
   return { ...kept, type: "object", properties, required: rows.filter((row) => row.required).map((row) => row.name) };
 }
 
+/**
+ * The sibling field holding one value per schema field, from ``widgetOptions.valueField``
+ * (a fallback answer, defaults); its values show as a column beside each field.
+ */
+function valueFieldOf(field: WidgetField | undefined): string | undefined {
+  const valueField = field?.widgetOptions?.valueField;
+  return typeof valueField === "string" && valueField ? valueField : undefined;
+}
+
+/** The sibling values object; an absent or other value reads as no values. */
+function siblingValues(row: unknown, valueField: string | undefined): Record<string, unknown> | undefined {
+  if (!valueField) return undefined;
+  const values = isRecord(row) ? row[valueField] : undefined;
+  return isRecord(values) ? values : {};
+}
+
+/** Each row's value after an edit of the rows: renamed values follow their field, others are dropped. */
+export function valuesForFieldRows(values: Readonly<Record<string, unknown>>, before: readonly SchemaFieldRow[],
+  after: readonly SchemaFieldRow[]): Record<string, unknown> {
+  // Rows keep their position on rename, type and required edits; a removal or addition changes the length.
+  const sameRows = before.length === after.length;
+  return Object.fromEntries(after.flatMap((row, index) => {
+    const previous = sameRows ? before[index] : before.find((candidate) => candidate.name === row.name);
+    if (!previous || previous.type !== row.type || !Object.hasOwn(values, previous.name)) return [];
+    return [[row.name, values[previous.name]]];
+  }));
+}
+
+/** Whether ``value`` is valid under ``schema``: null when it is, else the first problem. */
+function useValidity(schema: unknown, value: unknown, enabled: boolean): string | null | undefined {
+  const validate = useMemo(() => {
+    if (!enabled || !isRecord(schema)) return undefined;
+    try { return createJsonSchemaAjv().compile(schema); } catch (error) { return error instanceof Error ? error.message : String(error); }
+  }, [enabled, schema]);
+  if (validate === undefined) return undefined;
+  if (typeof validate === "string") return validate;
+  if (validate(value)) return null;
+  const error = validate.errors?.[0];
+  return error ? `${error.instancePath || "/"} ${error.message ?? ""}`.trim() : "";
+}
+
+/** One row's value: typed for text, numbers and yes/no, JSON otherwise. */
+function FieldValueControl({ row, value, has, readOnly, label, onChange }: {
+  row: SchemaFieldRow; value: unknown; has: boolean; readOnly?: boolean; label: string;
+  onChange: (value: unknown) => void;
+}): ReactElement {
+  if (row.type === "boolean") {
+    return <Checkbox aria-label={label} checked={value === true} disabled={readOnly} onCheckedChange={(checked) => onChange(checked === true)} />;
+  }
+  if (row.type === "text" || row.type === "number" || row.type === "integer") {
+    const numeric = row.type !== "text";
+    return <Input className="min-w-0 flex-1" aria-label={label} placeholder={label} readOnly={readOnly}
+      type={numeric ? "number" : "text"} value={has && value !== null ? String(value) : ""}
+      onChange={(event) => {
+        const text = event.target.value;
+        onChange(numeric ? (text === "" ? undefined : Number(text)) : text);
+      }} />;
+  }
+  return <Code tone="muted">{has ? JSON.stringify(value) : "—"}</Code>;
+}
+
 /** The first ``field_N`` no row uses. */
 export function newFieldName(rows: readonly SchemaFieldRow[]): string {
   const names = new Set(rows.map((row) => row.name));
@@ -91,22 +154,56 @@ function FieldName({ name, taken, readOnly, label, controlRef, onRename }: {
     onBlur={() => { if (invalid) setDraft(name); else if (next !== name) onRename(next); }} />;
 }
 
-function SchemaFieldsEdit(props: WidgetRenderProps<unknown>): ReactElement {
-  const { value, onChange, onCommit, field, readOnly } = props;
+/** The validity of the sibling values under the schema, in one line. */
+function ValidityLine({ problem }: { problem: string | null | undefined }): ReactElement | null {
   const t = useUiT();
+  if (problem === undefined) return null;
+  return <p role="status" className={problem === null ? "text-13 text-fg-muted" : "text-13 text-danger-text"}>
+    {problem === null ? t("schemaFields.valuesValid") : t("schemaFields.valuesInvalid", { problem })}</p>;
+}
+
+function SchemaFieldsEdit(props: WidgetRenderProps<unknown>): ReactElement {
+  const { value, onChange, onRowChange, onCommit, field, readOnly } = props;
+  const t = useUiT();
+  const confirmRemoval = useSchemaFieldRemoval();
   const rows = schemaFieldRows(value);
   const [raw, setRaw] = useState(rows === null);
   const label = widgetLabel(field, t("schemaFields.label"));
+  // A value column needs a host that writes siblings; without one the option is ignored.
+  const valueField = onRowChange || readOnly ? valueFieldOf(field) : undefined;
+  const values = siblingValues(props.row, valueField);
+  const problem = useValidity(value, values, values !== undefined);
+  const writeValues = (next: Record<string, unknown>) => { if (valueField) onRowChange?.({ [valueField]: next }); };
   if (raw || rows === null) {
     return <div className="grid gap-2">
       <jsonWidget.edit {...props} />
+      {values !== undefined && valueField ? <jsonWidget.edit value={values} readOnly={readOnly} disabled={props.disabled}
+        field={{ label: t("schemaFields.valuesJson") }}
+        onChange={(next) => writeValues(isRecord(next) ? next : {})} onCommit={onCommit} /> : null}
+      <ValidityLine problem={problem} />
       {rows !== null ? <Button type="button" size="sm" variant="ghost" onClick={() => setRaw(false)}>
         {t("schemaFields.editFields")}</Button> : null}
     </div>;
   }
-  const write = (next: readonly SchemaFieldRow[]) => { onChange?.(schemaFromFieldRows(value, next)); onCommit?.(); };
+  // The schema first, then the values: the host composes both into one change.
+  const write = (next: readonly SchemaFieldRow[]) => {
+    onChange?.(schemaFromFieldRows(value, next));
+    if (values !== undefined) writeValues(valuesForFieldRows(values, rows, next));
+    onCommit?.();
+  };
   const change = (index: number, patch: Partial<SchemaFieldRow>) =>
     write(rows.map((row, position) => position === index ? { ...row, ...patch } : row));
+  const remove = async (index: number) => {
+    const name = rows[index]!.name;
+    if (confirmRemoval && !await confirmRemoval(name, field?.name)) return;
+    write(rows.filter((_, position) => position !== index));
+  };
+  const setValue = (name: string, next: unknown) => {
+    if (!values) return;
+    const { [name]: _, ...rest } = values;
+    writeValues(next === undefined ? rest : { ...values, [name]: next });
+    onCommit?.();
+  };
   const options = SCHEMA_FIELD_TYPES.map((type) => ({ value: type, label: t(TYPE_LABELS[type]) }));
   return <div className="grid gap-2" role="group" aria-label={label} aria-invalid={field?.controlProps?.["aria-invalid"]}
     aria-describedby={field?.controlProps?.["aria-describedby"]}>
@@ -122,14 +219,17 @@ function SchemaFieldsEdit(props: WidgetRenderProps<unknown>): ReactElement {
         <Checkbox aria-label={t("schemaFields.required")} checked={row.required} disabled={readOnly} onCheckedChange={(checked) => change(index, { required: checked === true })} />
         <span aria-hidden="true">{t("schemaFields.required")}</span>
       </label>
+      {values !== undefined ? <FieldValueControl row={row} value={values[row.name]} has={Object.hasOwn(values, row.name)} readOnly={readOnly}
+        label={t("schemaFields.value", { name: row.name })} onChange={(next) => setValue(row.name, next)} /> : null}
       <Button type="button" size="sm" variant="ghost" disabled={readOnly} aria-label={t("schemaFields.remove", { name: row.name })}
-        onClick={() => write(rows.filter((_, position) => position !== index))}>{t("schemaFields.removeShort")}</Button>
+        onClick={() => void remove(index)}>{t("schemaFields.removeShort")}</Button>
     </div>)}
     <div className="flex gap-2">
       <Button type="button" size="sm" disabled={readOnly}
         onClick={() => write([...rows, { name: newFieldName(rows), type: "text", required: true }])}>{t("schemaFields.add")}</Button>
       <Button type="button" size="sm" variant="ghost" onClick={() => setRaw(true)}>{t("schemaFields.editJson")}</Button>
     </div>
+    <ValidityLine problem={problem} />
   </div>;
 }
 
@@ -137,6 +237,7 @@ function SchemaFieldsEdit(props: WidgetRenderProps<unknown>): ReactElement {
 function SchemaFieldsRead(props: WidgetRenderProps<unknown>): ReactElement {
   const t = useUiT();
   const rows = schemaFieldRows(props.value);
+  const values = siblingValues(props.row, valueFieldOf(props.field));
   if (rows === null) return <jsonWidget.read {...props} />;
   if (rows.length === 0) return <p className="text-13 text-fg-muted">{t("schemaFields.empty")}</p>;
   return <ul className="grid gap-1 text-13">
@@ -144,11 +245,16 @@ function SchemaFieldsRead(props: WidgetRenderProps<unknown>): ReactElement {
       <Code>{row.name}</Code>
       <span className="text-fg-muted">{t(row.type === "custom" ? "schemaFields.type.customRead" : TYPE_LABELS[row.type])}</span>
       {row.required ? <span className="text-fg-muted">{t("schemaFields.required")}</span> : null}
+      {values && Object.hasOwn(values, row.name)
+        ? <span className="text-fg-muted">{t("schemaFields.valueRead", { value: JSON.stringify(values[row.name]) })}</span> : null}
     </li>)}
   </ul>;
 }
 
-/** An object JSON schema edited as a list of fields (name, type, required), with raw JSON for any other shape. */
+/**
+ * An object JSON schema edited as a list of fields (name, type, required), with raw JSON for any other shape.
+ * ``widgetOptions.valueField`` names a sibling object holding one value per field, shown and edited beside it.
+ */
 export const jsonSchemaFieldsWidget = {
   edit: SchemaFieldsEdit,
   read: SchemaFieldsRead,
