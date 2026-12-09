@@ -77,6 +77,8 @@ class HttpFetch(Step[FeedSource, FeedItems, FetchConfig]):
     mode = StepMode.IO
     timeout = timedelta(seconds=30)
     effect_idempotent = True
+    internal = True
+    """Retired from the palette: HTTP request and Transform data replace it. Kept while a version or run uses it."""
 
     def run(self, ctx: Any) -> Settlement:
         source = ctx.input
