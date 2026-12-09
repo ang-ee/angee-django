@@ -646,7 +646,7 @@ function StudioGraph({ form, choices, ready, outcomesError, offered, problemIds,
   const canLink = React.useCallback((from: string, _port: string, to: string) => studioCanLink(graph.links, from, to), [graph.links]);
   return <div className="flex min-h-0 flex-1 flex-col" data-testid="workflow-studio-canvas">
     {outcomesError ? <ErrorBanner description={errorMessage(outcomesError, t("studio.outcomesFailed"))} /> : null}
-    <GraphEditor {...graph} layoutOptions={{ rankdir: "LR", ranksep: 50 }} initialView={{ minZoom: 0.65, ready }} connectionList={false}
+    <GraphEditor {...graph} layoutOptions={{ rankdir: "LR", ranksep: 50 }} initialView={{ minZoom: 0.6, ready }} connectionList={false}
       leadingActions={leadingActions} trailingActions={trailingActions} layout={layout} selected={selection} onSelectionChange={select} readOnly={disabled || !ready}
       className="min-h-0 flex-1" status={status} canLink={canLink} onLink={(value) => route(value.from, value.port, value.to, value.to)} onUnlink={(value) => route(value.from, value.port, value.to)}
       onLayoutResolved={(value) => layoutResolved(Object.fromEntries(Object.entries(value).filter(([id]) => !contributionIds(publication).has(id))))}

@@ -480,7 +480,8 @@ function GraphCanvas<
       const padding = fitViewOptions.padding ?? 0.18;
       const floor = initialView.minZoom ?? 0.65;
       // The whole graph when it fits at a readable zoom.
-      const whole = getViewportForBounds(bounds, width, height, DEFAULT_FIT_VIEW_OPTIONS.minZoom!, fitViewOptions.maxZoom ?? 1, padding);
+      // A fixed inset rather than the proportional padding, so a wide graph is not shrunk twice.
+      const whole = getViewportForBounds(bounds, width, height, DEFAULT_FIT_VIEW_OPTIONS.minZoom!, fitViewOptions.maxZoom ?? 1, `${INITIAL_INSET}px`);
       if (whole.zoom >= floor) void setViewport(whole);
       else {
         // Otherwise the readable floor, with the anchor at the start of the flow axis
@@ -772,7 +773,7 @@ function GraphNodeLabel<TKind extends string>({
         </span> : null}
         <div className="min-w-0 flex-1">
           <div className="flex min-w-0 items-center justify-between gap-2">
-            <span className="min-w-0 flex-1 truncate text-sm font-semibold text-fg">
+            <span className="line-clamp-2 min-w-0 flex-1 break-words text-sm font-semibold text-fg">
               {node.title}
             </span>
             {kindLabel !== node.title ? <Chip className="max-w-[50%]" tone={style.badgeTone ?? "neutral"}>

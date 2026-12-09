@@ -46,7 +46,7 @@ function problemsList(): Promise<HTMLElement> {
 test("Studio composes the native readable initial view in a filling canvas without a minimap", async () => {
   render(<StudioStory linked />);
   await waitFor(() => expect(hasLink("entry", "done", "second")).toBe(true));
-  expect(graph.props).toMatchObject({ layoutOptions: { rankdir: "LR" }, initialView: { minZoom: 0.65, ready: true }, connectionList: false });
+  expect(graph.props).toMatchObject({ layoutOptions: { rankdir: "LR" }, initialView: { minZoom: 0.6, ready: true }, connectionList: false });
   expect(graph.props?.miniMap).toBeUndefined();
   expect(screen.queryByRole("heading", { name: "Connections" })).toBeNull();
   expect(document.querySelector(".react-flow__minimap")).toBeNull();
