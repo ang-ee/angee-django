@@ -1,5 +1,5 @@
 import { useAuthoredQuery } from "@angee/refine";
-import { MetaGrid, MetaSection, RecordReference, optionToken, useWatch } from "@angee/ui";
+import { MetaGrid, MetaSection, RecordReference, optionToken } from "@angee/ui";
 import { useMemo, type ReactElement } from "react";
 
 import { RUN_MODEL, RUN_MODELS, RunRelatedDocument } from "./documents.console";
@@ -12,12 +12,7 @@ import { useStepRunResult, ValueRows } from "./RunGraph";
  * What the open run delivered, first in its sheet: the records it created or changed, and the answer of its
  * last settled step; a failed run says it has no result and names the step it failed at.
  */
-export function RunResult(): ReactElement | null {
-  const id = useWatch({ name: "id" }) as unknown;
-  return typeof id === "string" && id ? <RunResultSection runId={id} /> : null;
-}
-
-function RunResultSection({ runId }: { runId: string }): ReactElement | null {
+export function RunResult({ runId }: { runId: string }): ReactElement | null {
   const t = useWorkflowsT();
   const related = useAuthoredQuery(RunRelatedDocument, useMemo(() => ({ run: runId }), [runId]), {
     models: [...RUN_MODELS, "decisions.Decision"], records: [{ model: RUN_MODEL, id: runId }],

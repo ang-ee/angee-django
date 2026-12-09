@@ -78,7 +78,7 @@ export function RunsList({ baseFilter, embedded = false }: {
       // The source the run started from and the record it produced, beside the title.
       headerExtras={({ record }) => typeof record?.id === "string" ? <RunHeaderRecords runId={record.id} /> : null}
       // What the run delivered leads the sheet.
-      beforeBody={<RunResult />}>
+      beforeBody={({ record }) => typeof record?.id === "string" ? <RunResult runId={record.id} /> : null}>
       <Field name="status" widget="statusbar" status />
       <Group label={t("run.facts")} columns={2}>
         <Field name="outcome" hidden readOnly />

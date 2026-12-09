@@ -506,6 +506,7 @@ function NodeInspector({ index, form, configForm, choices, offered, route, addSt
             ...(body?.input !== undefined ? { input: body.input } : {}) } as never, { shouldDirty: true });
           commit(prefix);
         }} />
+      {body ? <p className="text-13 text-fg-muted">{t("studio.mapCollects", { step: stepLabel(body.step) })}</p> : null}
       {body ? <StepSections path={`${prefix}.value.body`} value={body} clientId={entry.clientId} entries={entries} item
         configForm={configForm} choices={choices} disabled={disabled} /> : null}
     </MetaSection> : null}
@@ -584,7 +585,8 @@ function StepSections({ path, value, clientId, entries, configForm, choices, dis
       {config.error ? <ErrorBanner description={config.error} /> : null}
     </MetaSection> : null}
     <MetaSection title={t("studio.inputSection")}><MetaGrid rows={inputRows()} /></MetaSection>
-    {output != null ? <section className="grid gap-2">
+    {/* An output with no fields (a map's collected list) has nothing to list; a map says what it collects instead. */}
+    {output != null && (outputField || fieldCount(output) > 0) ? <section className="grid gap-2">
       {outputField ? <>
         {/* An output the step's config declares reads as a table; Edit opens the field editor. */}
         <div className="flex items-center gap-2">

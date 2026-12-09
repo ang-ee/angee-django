@@ -107,6 +107,7 @@ export const enWorkflowsMessages = {
   "studio.bodyStep": "Step run for each item",
   "studio.chooseBodyStep": "Choose a step",
   "studio.forEach": "for each · {step}",
+  "studio.mapCollects": "Its output is the list of each item's {step} output, in order.",
   "studio.previousOutput": "The output of {step}",
   "studio.inputNeedsBinding": "Several steps lead here: choose where each input field comes from.",
   "studio.inputUnreadable": "A custom input declaration",
