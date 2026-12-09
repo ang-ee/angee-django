@@ -45,7 +45,9 @@ export function PaneToolbarHost({ children, back, title, align = "pane", classNa
     <div className={cn("flex h-full min-h-0 min-w-0 flex-1 flex-col", className)} {...rest}>
       {/* The row shows only while something sits in it: a way back, a title or a published band. */}
       {align === "record" ? (
-        <div className="hidden h-8 shrink-0 items-center border-b border-border-subtle bg-sheet has-[>div>*:not(:empty)]:flex">
+        // A record row sits under the record's tab strip, so it keeps a gap from the strip's underline;
+        // the row itself is the pane row's 32px with its 28px controls.
+        <div className="mt-2 hidden h-8 shrink-0 items-center border-b border-border-subtle bg-sheet has-[>div>*:not(:empty)]:flex">
           <div className={cn(FORM_VIEW_COLUMN_CLASS, "flex min-w-0 items-center gap-1")}>
             <div ref={setHost} className="flex min-w-0 flex-1 items-center gap-1" />
           </div>

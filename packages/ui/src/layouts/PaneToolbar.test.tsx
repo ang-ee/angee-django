@@ -39,3 +39,12 @@ test("an action is ghost by default and primary only when it opts in", () => {
   expect(screen.getByRole("button", { name: "Add step" }).className).toContain("bg-brand");
   expect(screen.getByRole("button", { name: "Save draft" }).className).not.toContain("bg-brand");
 });
+
+test("a record row keeps the pane row's height and stands off the tab strip above it", () => {
+  const { container } = render(<PaneToolbarHost align="record"><span>content</span></PaneToolbarHost>);
+  const row = container.firstElementChild?.firstElementChild as HTMLElement;
+  expect(row.className.split(" ")).toEqual(expect.arrayContaining(["h-8", "mt-2", "border-b"]));
+  const pane = render(<PaneToolbarHost><span>content</span></PaneToolbarHost>).container.firstElementChild?.firstElementChild as HTMLElement;
+  expect(pane.className.split(" ")).toEqual(expect.arrayContaining(["h-8"]));
+  expect(pane.className.split(" ")).not.toContain("mt-2");
+});
