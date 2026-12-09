@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { useRouter } from "@tanstack/react-router";
 import { StudioStory } from "./WorkflowStudio.stories";
+import { studioRunBlocked } from "./WorkflowStudio";
 import type { GraphEditorProps } from "@angee/ui";
 import { recordFocusCalls } from "@angee/ui/testing";
 const guards = vi.hoisted(() => ({ callbacks: [] as unknown[] }));
@@ -576,4 +577,33 @@ test("the steps panel marks steps in use, counts each group and says where a ste
   expect(group.getAttribute("aria-expanded")).toBe("true");
   expect(within(dialog).getByText("in use")).toBeTruthy();
   expect(within(dialog).getByRole("option", { name: /Echo/ })).toBeTruthy();
+});
+
+test("one outcome leads to several steps that then run side by side", async () => {
+  render(<StudioStory linked />);
+  await waitFor(() => expect(hasLink("entry", "done", "second")).toBe(true));
+  fireEvent.click(screen.getByRole("button", { name: "Add step" }));
+  fireEvent.click(await screen.findByRole("option", { name: /^Echo/ }));
+  await waitFor(() => expect(nodeId("echo")).toBeTruthy());
+  await selectEntry();
+  fireEvent.click(screen.getByRole("button", { name: "More for Done" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Also go to another step" }));
+  const routes = await screen.findAllByRole("combobox", { name: "Next step for Done" });
+  expect(routes).toHaveLength(2);
+  fireEvent.click(routes[1]!);
+  const echo = await screen.findByRole("option", { name: "Echo (echo)" });
+  fireEvent.pointerDown(echo, { pointerType: "mouse" });
+  fireEvent.click(echo);
+  await waitFor(() => expect(hasLink("entry", "done", "echo")).toBe(true));
+  expect(hasLink("entry", "done", "second")).toBe(true);
+});
+
+test("Run starts the published version only where the Studio can start it", () => {
+  const record = { permissions: ["read", "start"], subject_model: "", published: { number: 1, document: {}, input_schema: {} } };
+  expect(studioRunBlocked(record, 1)).toBeNull();
+  expect(studioRunBlocked(record, null)).toBe("studio.runUnpublished");
+  expect(studioRunBlocked({ ...record, permissions: ["read"] }, 1)).toBe("studio.runNotAllowed");
+  expect(studioRunBlocked({ ...record, subject_model: "notes.Note" }, 1)).toBe("studio.runFromRecord");
+  expect(studioRunBlocked({ ...record, published: { ...record.published, input_schema: { required: ["topic"] } } }, 1))
+    .toBe("studio.runNeedsInput");
 });

@@ -866,6 +866,15 @@ _TRIGGER_EVENT_RESOURCE = hasura_model_resource(
 )
 
 
+def _start_manual_run(info: strawberry.Info, workflow_id: Any, record: Any, input: Any, request_key: str) -> "ActionResult":
+    """One manual start under the workflow's start scope; the subject is checked against its model."""
+    workflow = authorized_permission_target(info, Workflow, workflow_id, 'comment')
+    run = WorkflowRun.objects.start(
+        workflow, actor=get_current_user(info), subject=record, input=input, request_key=request_key,
+    )
+    return ActionResult(ok=True, message=f"{workflow.name} started", id=run.sqid)
+
+
 @strawberry.input
 class WorkflowRunSubjectInput:
     """The actor-readable record a manual run works on."""
@@ -881,20 +890,19 @@ class WorkflowActionMutation:
     @strawberry.mutation
     @action_guard("Start workflow failed.", camel_case_keys=False)
     def start_workflow_run(
-        self, info: strawberry.Info, workflow_id: PublicID, subject: WorkflowRunSubjectInput | None = None,
-        *, input: JSON, request_key: str,
+        self, info: strawberry.Info, workflow_id: PublicID, subject: WorkflowRunSubjectInput,
+        input: JSON, request_key: str,
     ) -> ActionResult:
-        """Admit or replay a manual run through the start and record read scopes.
+        """Admit or replay a manual run through the start and record read scopes."""
+        record = authorized_permission_target(info, apps.get_model(subject.model), subject.id, "read")
+        return _start_manual_run(info, workflow_id, record, input, request_key)
 
-        A workflow without a subject model starts with no subject, as from its Studio.
-        """
-        workflow = authorized_permission_target(info, Workflow, workflow_id, 'comment')
-        record = None if subject is None else authorized_permission_target(
-            info, apps.get_model(subject.model), subject.id, "read")
-        run = WorkflowRun.objects.start(
-            workflow, actor=get_current_user(info), subject=record, input=input, request_key=request_key,
-        )
-        return ActionResult(ok=True, message=f"{workflow.name} started", id=run.sqid)
+    @strawberry.mutation
+    def start_workflow_run_without_subject(
+        self, info: strawberry.Info, workflow_id: PublicID, input: JSON, request_key: str,
+    ) -> ActionResult:
+        """Admit or replay a manual run of a workflow that works on no record, as its Studio's Run starts it."""
+        return _start_manual_run(info, workflow_id, None, input, request_key)
 
     @strawberry.mutation
     @action_guard("Enable trigger failed.")

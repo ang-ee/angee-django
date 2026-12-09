@@ -855,7 +855,7 @@ export function studioRunBlocked(record: Pick<NonNullable<StudioRecord>, "permis
 /** Start the published version with no record and open the run it started. */
 function useStudioRun(recordId: string): () => Promise<void> {
   const t = useWorkflowsT();
-  const [start] = useActionOutcomeMutation<ActionFieldName>("start_workflow_run", {
+  const [start] = useActionOutcomeMutation<ActionFieldName>("start_workflow_run_without_subject", {
     idArgument: "workflow_id", dataProviderName: "console", invalidateModels: [...RUN_MODELS],
   });
   const settle = useActionResultRun({ linkTo: RUN_MODEL, noResultTitle: t("action.startFailed") });

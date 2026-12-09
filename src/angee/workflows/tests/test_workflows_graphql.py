@@ -84,6 +84,7 @@ def test_execution_resources_expose_reads_without_engine_crud(schema):
     fields = set(schema._schema.mutation_type.fields)
     assert fields == {
         "start_workflow_run",
+        "start_workflow_run_without_subject",
         "cancel_workflow_run",
         "reprocess_workflow_run",
         "reprocess_workflow_run_from_step",
@@ -1308,11 +1309,11 @@ def test_a_workflow_without_a_subject_model_starts_with_no_subject(schema, calle
     workflow = load_workflow(document("entry"), actor=admin)
     workflow.with_actor(admin).grant_record_access("starter", actor)
     query = """mutation($workflow: ID!, $key: String!) {
-      start_workflow_run(workflow_id: $workflow, input: {}, request_key: $key) { ok id }
+      start_workflow_run_without_subject(workflow_id: $workflow, input: {}, request_key: $key) { ok id }
     }"""
     started = result_data(execute_schema(schema, query, {"workflow": workflow.sqid, "key": str(uuid4())}, user=actor))
-    run = WorkflowRun.objects.with_actor(actor).get(sqid=started["start_workflow_run"]["id"])
-    assert run.subject_id is None or run.subject_id == ""
+    run = WorkflowRun.objects.with_actor(actor).get(sqid=started["start_workflow_run_without_subject"]["id"])
+    assert run.subject is None
 
 
 def test_a_workflow_with_a_subject_model_refuses_a_start_without_its_record(schema, callers):
@@ -1321,6 +1322,6 @@ def test_a_workflow_with_a_subject_model_refuses_a_start_without_its_record(sche
     workflow = load_workflow(document("entry"), actor=admin, subject_model=subject._meta.label)
     workflow.with_actor(admin).grant_record_access("starter", actor)
     result = execute_schema(schema, """mutation($workflow: ID!) {
-      start_workflow_run(workflow_id: $workflow, input: {}, request_key: "k") { ok }
+      start_workflow_run_without_subject(workflow_id: $workflow, input: {}, request_key: "k") { ok }
     }""", {"workflow": workflow.sqid}, user=actor)
     assert result.errors and "wrong model" in str(result.errors[0])
