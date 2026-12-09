@@ -240,6 +240,14 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
     if (next.length) source.value.next[port] = next;
     else delete source.value.next[port];
   }), [update]);
+  // An input binding is one structural edit, undone as one.
+  const bind: Bind = React.useCallback((node, body, input) => update((values) => {
+    const target = values.entries.find((entry) => entry.clientId === node)?.value;
+    const declared = (body ? studioBody(target as StudioNode) : target) as { input?: unknown } | undefined;
+    if (!declared) return;
+    if (input === undefined) delete declared.input;
+    else declared.input = input;
+  }), [update]);
   const beside = React.useCallback((from: string): GraphViewPosition | undefined => {
     const layout = displayLayout.current ?? {};
     const anchor = layout[from];
@@ -261,9 +269,9 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
     .flatMap((node) => node.issues.map((issue) => ({ node: node.node, message: issue.message })))), [issues, outcomes.data]);
   const inspector = React.useMemo(() => ({ tabs: [{ id: INSPECTOR_TAB, label: t("studio.inspector"), icon: "settings",
     children: <StudioInspector index={index} form={form} configForm={configForm} choices={initial.workflow_step_choices}
-      offered={offered} route={route} addStep={(next) => setIntent({ ...next, position: next.from ? beside(next.from) : undefined })}
+      offered={offered} route={route} bind={bind} addStep={(next) => setIntent({ ...next, position: next.from ? beside(next.from) : undefined })}
       contribution={contribution} disabled={disabled} start={history.start} commit={commit} issues={issues} schemas={schemas} />,
-  }] }), [form, index, contribution, configForm, initial.workflow_step_choices, offered, route, beside, disabled, history.start, commit, issues, schemas, t]);
+  }] }), [form, index, contribution, configForm, initial.workflow_step_choices, offered, route, bind, beside, disabled, history.start, commit, issues, schemas, t]);
   useChatterContent(active ? inspector : null);
 
   async function discard(): Promise<void> {
@@ -418,8 +426,10 @@ function StepPalette({ choices, used, where, disabled, add }: {
 }
 
 type ConfigForm = (step: string) => { fields: readonly FormSpecFieldDescriptor[]; error?: string };
-type InspectorActions = { route: Route; addStep: (intent: AddIntent) => void };
-function StudioInspector({ index, contribution, form, configForm, choices, offered, route, addStep, disabled, start, commit, issues, schemas }: {
+type InspectorActions = { route: Route; addStep: (intent: AddIntent) => void; bind: Bind };
+/** Set one node's input declaration, or its map body's: absent restores the default input. */
+type Bind = (node: string, body: boolean, input: unknown) => void;
+function StudioInspector({ index, contribution, form, configForm, choices, offered, route, addStep, bind, disabled, start, commit, issues, schemas }: {
   index: number; contribution?: StudioContribution; form: Form; configForm: ConfigForm; disabled: boolean; issues: StudioIssues; schemas: NodeSchemas;
   choices: readonly Choice[]; offered: Offered;
   start: (group: string) => void; commit: (group: string) => void;
@@ -435,7 +445,7 @@ function StudioInspector({ index, contribution, form, configForm, choices, offer
         [t("studio.addon"), contribution.sourceAddon],
         [t("studio.point"), contribution.point],
       ]} /></div> : index < 0 ? null : <NodeInspector index={index} form={form} configForm={configForm} choices={choices} offered={offered}
-        route={route} addStep={addStep} disabled={disabled} start={start} commit={commit} issues={issues} schemas={schemas} />}
+        route={route} addStep={addStep} bind={bind} disabled={disabled} start={start} commit={commit} issues={issues} schemas={schemas} />}
       {!contribution && index < 0 ? <p className="px-5 py-6 text-center text-13 text-fg-muted">{t("studio.selectNode")}</p> : null}
     </div>
   </ActionFormProvider>;
@@ -447,7 +457,7 @@ const NO_ROUTE = ":none";
 const ADD_STEP = ":add";
 
 /** One step, read the same way for every type: what it is, how it is set, what it receives and gives, where it leads. */
-function NodeInspector({ index, form, configForm, choices, offered, route, addStep, disabled, start, commit, issues, schemas }: {
+function NodeInspector({ index, form, configForm, choices, offered, route, addStep, bind, disabled, start, commit, issues, schemas }: {
   index: number; form: Form; configForm: ConfigForm; choices: readonly Choice[]; offered: Offered; issues: StudioIssues; schemas: NodeSchemas;
   disabled: boolean;
   start: (group: string) => void; commit: (group: string) => void;
@@ -458,11 +468,7 @@ function NodeInspector({ index, form, configForm, choices, offered, route, addSt
   const prefix = `entries.${index}`;
   const stepLabel = (step: string) => choices.find((choice) => choice.key === step)?.label ?? step;
   if (!entry) return <></>;
-  // An input binding is one edit: set the declaration (absent for the default) and record it for undo.
-  const setInput = (at: string) => (input: unknown) => {
-    form.setValue(`${at}.input` as never, input as never, { shouldDirty: true });
-    commit(prefix);
-  };
+  const setInput = (at: string) => (input: unknown) => bind(entry.clientId, at.endsWith(".body"), input);
   const choice = choices.find((candidate) => candidate.key === entry.value.step);
   const body = studioBody(entry.value);
   const links = entries.flatMap((node) => Object.values(node.value.next).flatMap((targets) =>

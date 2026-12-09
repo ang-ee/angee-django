@@ -13,7 +13,7 @@ test("opens a workflow from the catalogue with its retained versions and recent 
   render(<CatalogueStory list />);
   const workflow = await screen.findByRole("link", { name: /record_review/ });
   expect(new URL(workflow.getAttribute("href")!, "https://example.test").pathname).toBe("/workflows/wfl_review");
-  expect(screen.queryByRole("button", { name: /New/ })).toBeNull();
+  expect(screen.getByRole("button", { name: "New workflow" })).toBeTruthy();
   fireEvent.click(workflow);
   expect(await screen.findByRole("heading", { level: 1, name: "Record review" })).toBeTruthy();
   fireEvent.click(screen.getByRole("tab", { name: "Versions" }));
