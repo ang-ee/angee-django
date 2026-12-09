@@ -30,3 +30,34 @@ test("multiple pane toolbars remain intrinsic rows when they fall back inline ab
     expect(toolbar.classList.contains("shrink-0")).toBe(true);
   }
 });
+
+test("an action is ghost by default and primary only when it opts in", () => {
+  render(<PaneToolbar actions={[
+    { icon: "plus", label: "Add step", text: true, tone: "primary" },
+    { icon: "check", label: "Save draft", text: true },
+  ]} />);
+  expect(screen.getByRole("button", { name: "Add step" }).className).toContain("bg-brand");
+  expect(screen.getByRole("button", { name: "Save draft" }).className).not.toContain("bg-brand");
+});
+
+test("a record row centres its controls: equal space above and below, no fixed height or outer margin", () => {
+  const { container } = render(<PaneToolbarHost align="record"><span>content</span></PaneToolbarHost>);
+  const row = container.firstElementChild?.firstElementChild as HTMLElement;
+  const classes = row.className.split(" ");
+  expect(classes).toEqual(expect.arrayContaining(["py-1.5", "items-center", "border-b"]));
+  expect(classes).not.toContain("mt-2");
+  expect(classes).not.toContain("h-8");
+});
+
+test("a disabled reason keeps the verb as the label and explains it as the button's description", () => {
+  render(
+    <PaneToolbarHost>
+      <PaneToolbar actions={[{ icon: "play", label: "Run", text: true, disabledReason: "Publish the workflow before running it." }]} />
+    </PaneToolbarHost>,
+  );
+  const run = screen.getByRole("button", { name: "Run" });
+  expect(run.getAttribute("aria-disabled")).toBe("true");
+  const described = (run.getAttribute("aria-describedby") ?? "").split(" ").filter(Boolean)
+    .map((id) => document.getElementById(id)?.textContent ?? "").join(" ");
+  expect(described).toContain("Publish the workflow before running it.");
+});

@@ -580,7 +580,7 @@ export const onePagerFixture = {
    "summary": "Fetch one JSON or RSS feed over HTTPS and return its items.",
    "defaults": {},
    "config_schema": null,
-   "internal": false,
+   "internal": true,
    "outcomes": {
     "done": "Done",
     "error": "Error"

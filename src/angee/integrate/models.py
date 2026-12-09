@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import secrets
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -111,7 +112,7 @@ from angee.integrate.errors import (
 )
 from angee.integrate.events import EventKind
 from angee.integrate.fields import OAuthClientIdField, OAuthClientSecretField
-from angee.integrate.impl import BridgeImpl, IntegrationImpl, LiveBridgeImpl, OAuthConnectIntent
+from angee.integrate.impl import BridgeImpl, HttpApiImpl, IntegrationImpl, LiveBridgeImpl, OAuthConnectIntent
 from angee.integrate.live import PairingProjection, PairingState, armed_material_key
 from angee.integrate.mixins import SyncStateMixin
 from angee.integrate.net import validate_public_url
@@ -7293,3 +7294,70 @@ class RecordLink(
         rebac_id_attr = "pk"
         constraints = (models.UniqueConstraint(fields=("stream", "external_key"), name="uniq_stream_record_key"),)
         indexes = (models.Index(fields=("target_content_type", "target_object_id")),)
+
+
+_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_HOSTNAME = re.compile(rf"^(?=.{{1,253}}$){_LABEL}(?:\.{_LABEL})*$")
+
+
+class HttpApiConnection(Bridge, inherits="integrate.Integration"):
+    """A saved credential for one HTTP API: its https base URL and the exact hosts it may send to.
+
+    Workflow requests read only :meth:`request_url` and :meth:`auth_headers`. The
+    base URL's host is always allowed; ``allowed_hosts`` adds exact names, with no
+    wildcards. A connection never reaches a private address.
+    """
+
+    integration_create_mode: ClassVar[IntegrationCreateMode | None] = IntegrationCreateMode.FORM
+    backend_class = ImplClassField(HttpApiImpl, default=HttpApiImpl.key, create_only=True)
+    base_url = models.URLField(
+        max_length=2048, help_text="The https URL a request path joins, such as https://api.example.com/v1.",
+    )
+    allowed_hosts = models.JSONField(
+        default=list, blank=True,
+        help_text="Other exact host names a full URL may use. The base URL's host is always allowed.",
+    )
+
+    class Meta(Bridge.Meta):
+        """Compose a native integration child with inherited access and lifecycle."""
+
+        abstract = True
+        verbose_name = "HTTP API connection"
+        rebac_resource_type = "integrate/http_api_connection"
+
+    def clean(self) -> None:
+        """Require an https base URL and exact, lower-case host names."""
+        super().clean()
+        parts = urlsplit(self.base_url or "")
+        if parts.scheme != "https" or not parts.hostname:
+            raise ValidationError({"base_url": "The base URL must use https."})
+        if not isinstance(self.allowed_hosts, list) or not all(
+            isinstance(host, str) and _HOSTNAME.match(host) for host in self.allowed_hosts
+        ):
+            raise ValidationError(
+                {"allowed_hosts": "Allowed hosts must be exact lower-case host names, with no wildcards."},
+            )
+
+    @property
+    def hosts(self) -> frozenset[str]:
+        """The hosts a request through this connection may reach."""
+        return frozenset([urlsplit(self.base_url).hostname or "", *self.allowed_hosts]) - {""}
+
+    def request_url(self, target: str) -> str:
+        """Join a path to the base URL, or accept a full https URL to an allowed host; refuse anything else."""
+        if "://" in target:
+            url = target
+        else:
+            url = f"{self.base_url.rstrip('/')}/{target.lstrip('/')}" if target else self.base_url
+        parts = urlsplit(url)
+        if parts.scheme != "https":
+            raise ValidationError("A request URL must use https.")
+        if parts.username is not None or parts.password is not None:
+            raise ValidationError("A request URL cannot carry a user name or password.")
+        if (parts.hostname or "") not in self.hosts:
+            raise ValidationError(f"The host {parts.hostname or '(none)'} is not allowed by this connection.")
+        return url
+
+    def auth_headers(self) -> dict[str, str]:
+        """Return the credential's auth headers; a connection with no credential sends none."""
+        return self.credential.auth_headers() if self.credential is not None else {}

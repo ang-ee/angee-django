@@ -20,7 +20,7 @@ import { fieldWidgetId, type FieldDescriptor } from "../page";
 import { directDottedPathMessages } from "./validation-errors";
 import { fieldErrorMessages, isCompositeFieldDescriptor, missingDraftValues, pathHolding, seedPreset, visibleFields, type FormValues } from "./form-view-model";
 import { usePresetMemory } from "./ActionFormProvider";
-import { DescriptorPresenceControl } from "./descriptor-presence-control";
+import { DescriptorPresenceControl, presentedValue } from "./descriptor-presence-control";
 import {
   RecordFieldMarkControl, UnregisteredImplementationExplanation, explainsBeside, useUnregisteredImplementationExplanation,
 } from "./record-field-marks";
@@ -292,12 +292,13 @@ export function LabeledDescriptorField({
     </FieldLabel>
     <RecordFieldMarkControl field={field.name} label={field.label} /></div>
   ) : null;
+  const shown = presentedValue(field, value);
   const control = (
     <DescriptorPresenceControl field={field} value={value} readOnly={readOnly || disabled} onChange={onChange} onCommit={onCommit} controlRef={controlRef}>
     {field.control ? (
       field.control({
         id: controlId,
-        value,
+        value: shown,
         readOnly: Boolean(readOnly || disabled),
         invalid,
         controlRef,
@@ -314,7 +315,7 @@ export function LabeledDescriptorField({
         invalid={invalid}
         field={field}
         relation={field.relation}
-        value={value}
+        value={shown}
         readOnly={readOnly || disabled}
         onChange={onChange}
         onCommit={onCommit}
@@ -323,7 +324,7 @@ export function LabeledDescriptorField({
     ) : (
       <FieldDescriptorControl
         field={field}
-        value={value}
+        value={shown}
         row={dialogValues}
         messages={messages}
         readOnly={readOnly}

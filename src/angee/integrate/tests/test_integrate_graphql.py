@@ -1799,6 +1799,7 @@ def test_every_update_input_carries_its_model_s_create_only_selectors_and_the_me
     # (creatable, updatable) where the console writes a create-only selector.
     assert published["console"] == {
         ("agents.InferenceProvider", "backend_class"): (True, True),
+        ("integrate.HttpApiConnection", "backend_class"): (False, True),
         ("integrate_vcs.VcsBridge", "backend_class"): (True, True),
         ("knowledge_integrate_notion.NotionConnection", "backend_class"): (False, True),
         ("messaging.Channel", "backend_class"): (False, True),
@@ -1881,6 +1882,7 @@ def test_an_administrator_only_resource_admits_its_insert_and_update_by_its_own_
 # three without (no update root, so no read in any schema).
 _REPAIR_READS = (
     ("agents", "InferenceProvider", "backend_class", "inference_providers"),
+    ("integrate", "HttpApiConnection", "backend_class", "http_api_connections"),
     ("integrate_vcs", "VcsBridge", "backend_class", "vcs_bridges"),
     ("knowledge_integrate_notion", "NotionConnection", "backend_class", "notion_connections"),
     ("messaging", "Channel", "backend_class", "channels"),
@@ -1900,8 +1902,12 @@ _ADMINISTRATOR_WRITES = frozenset({"inference_providers", "vcs_bridges"})
 # Who may choose the class when creating, through the console: its insert takes the selector, and the create's
 # own gate (the resource's permission classes, or REBAC's create) admits administrators only; or the insert does
 # not take it (a connect flow chooses it), or there is no insert root.
+_REQUIRED_FIELDS = {"integrate.HttpApiConnection": {"base_url": "https://api.example.com"}}
+"""Fields a capability row needs that the shared record factory does not set."""
+
 _CHOSEN_ON_CREATE = {
     ("inference_providers", "backend_class"): "administrators",
+    ("http_api_connections", "backend_class"): "not by the insert",
     ("vcs_bridges", "backend_class"): "administrators",
     ("notion_connections", "backend_class"): "not by the insert",
     ("channels", "backend_class"): "no insert root",
@@ -1973,7 +1979,7 @@ def test_a_repair_read_answers_as_the_update_does_for_whom_the_create_flow_admit
 
     def side_by_side(actor_kind: str) -> tuple[Any, Any, str]:
         slug = f"agree-{root[:12]}-{selector[:4]}-{admission}-{actor_kind}".replace("_", "-")
-        row = make_integration(slug, model=model)
+        row = make_integration(slug, model=model, **_REQUIRED_FIELDS.get(model._meta.label, {}))
         store_column(field.model, row.pk, field.column, "retired")
         actor = {
             "admin": lambda: _platform_admin(f"{slug}-admin"),
@@ -2099,7 +2105,7 @@ def test_a_selector_resource_without_an_update_root_has_no_repair_read_in_any_sc
         assert f"update_{root}_by_pk" not in sdl, (name, root)
 
 
-def test_the_six_repair_reads_are_the_console_s_and_its_metadata_names_each_beside_its_update() -> None:
+def test_the_repair_reads_are_the_console_s_and_its_metadata_names_each_beside_its_update() -> None:
     """The generated read is ``<res>_repair_choices(id: ID!, field: String!): [ImplChoice!]!`` in the console only."""
 
     schemas = GraphQLSchemas.from_discovery()

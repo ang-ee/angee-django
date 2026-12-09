@@ -28,6 +28,7 @@ import { cn } from "../lib/cn";
 import { useValueStable } from "../lib/use-value-stable";
 import { type Tone } from "../lib/tones";
 import { Chip } from "../ui/chip";
+import { Spinner } from "../ui/spinner";
 import { Code } from "../ui/code";
 import { Glyph } from "../chrome/Glyph";
 import { textRoleVariants } from "../ui/text";
@@ -82,6 +83,8 @@ export interface GraphViewPort {
 export interface GraphViewStatus {
   label: React.ReactNode;
   tone?: Tone;
+  /** Opt-in: the node is working now; its status chip leads with the shared spinner (still under reduced motion). */
+  busy?: boolean;
 }
 
 export interface GraphViewNodeStyle {
@@ -773,7 +776,10 @@ function GraphNodeLabel<TKind extends string>({
           <span className="min-w-0 truncate">{kindLabel}</span>
         </Chip> : null}
       </div>
-      {status ? <Chip className="absolute -top-3 right-2" mark="icon" tone={status.tone ?? "neutral"}>{status.label}</Chip> : null}
+      {status ? <Chip className="absolute -top-3 right-2" mark={status.busy ? "none" : "icon"} tone={status.tone ?? "neutral"}
+        aria-busy={status.busy || undefined}>
+        {status.busy ? <Spinner size="sm" /> : null}{status.label}
+      </Chip> : null}
       {node.code ? (
         <Code truncate tone="muted">
           {node.code}
@@ -847,5 +853,5 @@ function sameNodeContent(left: GraphViewNode, right: GraphViewNode): boolean {
 }
 
 function sameStatus(left: GraphViewStatus | undefined, right: GraphViewStatus | undefined): boolean {
-  return left?.label === right?.label && left?.tone === right?.tone;
+  return left?.label === right?.label && left?.tone === right?.tone && left?.busy === right?.busy;
 }

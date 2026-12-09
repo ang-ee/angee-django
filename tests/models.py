@@ -13,6 +13,7 @@ from angee.iam_integrate_oidc.models import CredentialOidc as AbstractCredential
 from angee.iam_integrate_oidc.models import OAuthClientOidc as AbstractOAuthClientOidc
 from angee.integrate.models import Credential as AbstractCredential
 from angee.integrate.models import ExternalAccount as AbstractExternalAccount
+from angee.integrate.models import HttpApiConnection as AbstractHttpApiConnection
 from angee.integrate.models import OAuthClient as AbstractOAuthClient
 from angee.integrate.models import Vendor as AbstractVendor
 from angee.integrate.models import WebhookSubscription as AbstractWebhookSubscription
@@ -173,6 +174,15 @@ class MarkdownPage(AbstractMarkdownPage, Page):
         app_label = "knowledge"
         db_table = "test_knowledge_markdown_page"
         rebac_resource_type = "knowledge/markdown_page"
+
+
+class HttpApiConnection(AbstractHttpApiConnection, Integration):
+    """HTTP API connection child, so the integrate console schema composes."""
+
+    class Meta(AbstractHttpApiConnection.Meta):
+        abstract = False
+        app_label = "integrate"
+        db_table = "test_integrate_http_api_connection"
 
 
 class NotionConnection(AbstractNotionConnection, Integration):

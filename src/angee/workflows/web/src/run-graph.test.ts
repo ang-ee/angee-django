@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { createAngeeI18nInstance, statusTone, type Tone, type UiTranslate } from "@angee/ui";
 import { enWorkflowsMessages } from "./i18n";
-import { projectRunGraph, RUN_GRAPH_EDGE_STYLES } from "./run-graph";
+import { projectRunGraph, RUN_GRAPH_EDGE_STYLES, deliveredOutput } from "./run-graph";
 import { mappedRunGraphFixture, runGraphFixture, stepRunFixture, stepRunResourceFixture } from "./testing";
 import { WORKFLOW_STATUS_TONES } from "./status-tones";
 import { formatStepPage } from "./step-page";
@@ -19,10 +19,11 @@ test("map summaries use full counts and attempts, with separate selection and cu
   const node = projection.nodes[0]!;
   expect(node).toMatchObject({ id: "reviews", kind: "waiting", title: "Review items", kindLabel: "Map",
     selected: true, highlighted: true, ports: [{ id: "done", label: "Done" }, { id: "error", label: "Needs attention" }] });
-  expect(projection.status.reviews).toEqual({ label: "Waiting", tone: "warning" });
+  expect(projection.status.reviews).toEqual({ label: "Waiting", tone: "warning", busy: false });
   expect(typeof node.detail).toBe("string");
   expect(node.detail).toBe(new Intl.ListFormat("en", { style: "short", type: "unit" })
-    .format(["119/122", "118 Succeeded", "3 Running", "1 Failed", "141 attempts"]));
+    .format(["119/122 items · " + new Intl.ListFormat("en", { style: "short", type: "unit" })
+      .format(["118 Succeeded", "3 Running", "1 Failed"]) + " · 19 retries"]));
   expect(node.ariaLabel).toContain("Review items");
   expect(node.ariaLabel).toContain("Waiting");
   expect(node.ariaLabel).toContain(String(node.detail));
@@ -86,6 +87,14 @@ test("a settled step shows how long it took in seconds, minutes or hours; a runn
   expect(took("2026-01-01T00:00:00Z", "2026-01-01T00:00:05Z", "RUNNING")).toBe("Running");
 });
 
+test("only a running step is busy: waiting and settled steps show no spinner", () => {
+  const busy = (status: "RUNNING" | "WAITING" | "SUCCEEDED") => projectRunGraph(runGraphFixture(stepRunFixture({ status })),
+    undefined, options).status.inspect?.busy;
+  expect(busy("RUNNING")).toBe(true);
+  expect(busy("WAITING")).toBe(false);
+  expect(busy("SUCCEEDED")).toBe(false);
+});
+
 test("waiting pages stay secondary", () => {
   const waiting = projectRunGraph(runGraphFixture(stepRunFixture({ status: "WAITING", page_index: 3,
     failure_reason: null, waiting_kind: "RECORD", wait_reason: "Waiting for a change." })), undefined, options);
@@ -129,4 +138,17 @@ test("a taken edge names how many items it carried; an untaken one stays bare", 
   expect(projectRunGraph(graph, undefined, options).edges[0]?.label).toBe("1 item");
   graph.edges[0] = { ...graph.edges[0]!, taken: false, item_count: 30 };
   expect(projectRunGraph(graph, undefined, options).edges[0]?.label).toBeUndefined();
+});
+
+test("a map whose items all succeeded reads as all done, without retries", () => {
+  const graph = mappedRunGraphFixture();
+  graph.nodes[0] = { ...graph.nodes[0]!, item_counts: [{ status: "SUCCEEDED", count: 3 }], item_attempts: 3,
+    step_run: { ...graph.nodes[0]!.step_run!, map_settled: 3, map_total: 3, attempt: 2 } };
+  expect(projectRunGraph(graph, undefined, options).nodes[0]!.detail).toBe("3 items · all done");
+});
+
+test("a run that created records shows them, not the last step's raw answer", () => {
+  const output = { kind: "note", sqid: "pg_1", markdown: { body_hash: "x" } };
+  expect(deliveredOutput(1, output)).toBeNull();
+  expect(deliveredOutput(0, output)).toBe(output);
 });

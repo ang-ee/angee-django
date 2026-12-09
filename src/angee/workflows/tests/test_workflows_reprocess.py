@@ -334,3 +334,41 @@ def test_a_possible_duplicate_outside_the_reach_needs_acknowledgement(execution,
     replacement = WorkflowRun.objects.reprocess(run, actor=actor, from_node="left", accept_duplicate=True)
     assert set(rows(replacement)) == {"entry", "left", "right"}
     assert not rows(run)["right"].reprocess_requires_duplicate_acknowledgement
+
+
+class EffectConfig(BaseModel):
+    """Choose whether the effect is a write."""
+
+    write: bool = False
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("write", [False, True])
+def test_duplicate_acknowledgement_follows_the_nodes_config(execution, register_step, write):
+    actor, _sent = execution
+
+    class ByConfig(Step[Value, Value, EffectConfig]):
+        """Mark an effect whose idempotency its config decides, then time out."""
+
+        key = "reprocess_by_config"
+        mode = StepMode.IO
+
+        @classmethod
+        def effect_idempotent_for(cls, config):
+            return not config.write
+
+        def run(self, ctx):
+            ctx.begin_effect()
+            raise TimeoutError()
+
+    register_step(ByConfig)
+    node = {"step": ByConfig.key, "config": {"write": write}, "next": {"done": "join"}}
+    effectful = {**FORK, "nodes": {**FORK["nodes"], "right": node}}
+    run = run_until(start_run(load_workflow(effectful, key=f"fork-config-{write}", actor=actor), actor=actor))
+    assert run.policy_version.definition.effect_idempotent("right") is not write
+    assert rows(run)["left"].reprocess_requires_duplicate_acknowledgement is write
+    if write:
+        with pytest.raises(ValidationError, match="possible duplicate"):
+            WorkflowRun.objects.reprocess(run, actor=actor, from_node="left")
+    else:
+        WorkflowRun.objects.reprocess(run, actor=actor, from_node="left")

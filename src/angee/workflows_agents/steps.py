@@ -27,7 +27,7 @@ from angee.base.models.identity import instance_from_public_id, public_id_of
 from angee.base.validators import validate
 from angee.jobs.timeouts import task_time_budget
 from angee.workflows.formatting import render_format_text
-from angee.workflows.schemas import embed_schema
+from angee.workflows.schemas import InputName, embed_schema, named_input_schema, unique_input_names
 from angee.workflows.steps import Done, Fail, RetryPolicy, Settlement, Step, StepMode
 from angee.workflows.triggers import TriggerGrantTarget
 
@@ -85,27 +85,6 @@ class GroundingPolicy(BaseModel):
             return None
         made = ", ".join(f"{name} ({status})" for name, status in calls) or "no tools"
         return f"The agent answer is ungrounded: {'; '.join(missing)}. The turn called {made}."
-
-
-InputName = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,39}$")]
-RESERVED_INPUT_NAMES = frozenset({"data", "session", "label"})
-
-
-def unique_input_names(names: list[str]) -> list[str]:
-    """Refuse repeated names and the input fields the step already owns."""
-    if len(set(names)) != len(names):
-        raise ValueError("Input names must be unique.")
-    if reserved := RESERVED_INPUT_NAMES.intersection(names):
-        raise ValueError(f"Input names cannot be {', '.join(sorted(reserved))}.")
-    return names
-
-
-def named_input_schema(base: dict[str, Any], names: list[str]) -> dict[str, Any]:
-    """Replace the single ``data`` field with one required field per configured input name."""
-    properties = {key: value for key, value in base.get("properties", {}).items() if key != "data"}
-    properties.update({name: {"title": name.replace("_", " ").capitalize()} for name in names})
-    required = [name for name in base.get("required", []) if name != "data"] + names
-    return {**base, "properties": properties, "required": required, "additionalProperties": False}
 
 
 class AgentPromptConfig(BaseModel):

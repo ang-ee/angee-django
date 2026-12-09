@@ -23,7 +23,7 @@ from strawberry_django.queryset import run_type_get_queryset
 from angee.base.implementations import resolve_all_impl_classes
 from angee.base.models.base import record_display_label
 from angee.base.models.identity import public_id_for
-from angee.base.permissions import require_rebac_queryset
+from angee.base.permissions import relation_read_queryset, require_rebac_queryset
 from angee.base.prefetch import prefetched
 from angee.decisions.schema import DecisionType
 from angee.graphql.actions import (
@@ -54,7 +54,7 @@ from angee.graphql.subscriptions import changes
 from angee.iam.identity import user_public_id
 from angee.iam.schema import UserType
 from angee.provenance.evidence import readable_evidence
-from angee.workflows.definition import Body, Definition, Issue
+from angee.workflows.definition import Body, Definition, DefinitionInvalid, Issue
 from angee.workflows.managers import StepRunQuerySet
 from angee.workflows.models import RunGraphNode
 from angee.workflows.states import RunOrigin, StepRunStatus, WaitingKind
@@ -149,6 +149,12 @@ class WorkflowType(AngeeNode):
     description: auto
     subject_model: auto
     permissions = permissions_field(('read', "write", 'comment'))
+
+    @strawberry_django.field(only=["id"])
+    def editable_fields(self) -> list[str]:
+        """Project which identity fields the workflow still lets a person change."""
+
+        return cast(list[str], cast(Any, self).editable_fields)
     draft: JSON | None
     draft_revision: int | None
     layout: JSON | None
@@ -449,6 +455,17 @@ class WorkflowRunGraphStatusCount:
 
 
 @strawberry.type
+class WorkflowRunGraphBody:
+    """A map's published body step, read-only: its step, its config and the form that config fills."""
+
+    step: str
+    step_label: str
+    config: JSON | None
+    """Null unless the reader can read the run's version; a record the reader cannot read is nulled in it."""
+    config_schema: JSON | None
+
+
+@strawberry.type
 class WorkflowRunGraphNode:
     """Published topology composed with one summary row and complete item counts."""
 
@@ -486,6 +503,28 @@ class WorkflowRunGraphNode:
     def body_key(self) -> str | None:
         """Identify the optional item execution node."""
         return cast(RunGraphNode, self).node.body_key
+
+    @strawberry.field
+    def body(self, info: strawberry.Info) -> WorkflowRunGraphBody | None:
+        """The step a map runs for each item, as its version published it; null for other nodes.
+
+        Its config and form follow the version's own read, as ``WorkflowVersionType.document`` does,
+        and each record the config names that the reader cannot read reads as null.
+        """
+        node = cast(RunGraphNode, self)
+        body = node.node.body
+        if body is None:
+            return None
+        config = schema = None
+        actor = get_current_user(info)
+        run = node.run
+        versions = relation_read_queryset(WorkflowVersion, WorkflowVersion._default_manager.all())
+        if run is not None and versions.filter(pk=run.version_id).exists():
+            definition = run.policy_version.definition
+            readable = readable_evidence(list(definition.body_config_evidence(node.node.key)), actor)
+            config, schema = definition.redacted_body_config(
+                node.node.key, {(ref.model.lower(), ref.id) for ref in readable})
+        return WorkflowRunGraphBody(step=body.step, step_label=body.step_label, config=config, config_schema=schema)
 
     @strawberry.field
     def outcomes(self) -> list[WorkflowRunGraphOutcome]:
@@ -666,8 +705,10 @@ _WORKFLOW_RESOURCE = hasura_model_resource(
     record_search_fields=("name", "key"),
     sortable=["key", "name", "created_at"],
     aggregatable=["id"],
-    insert=False,
-    update=False,
+    # A workflow starts in the Studio: its key, name and description; the graph is the draft the Studio saves.
+    insertable=["key", "name", "description", "subject_model"],
+    # The subject model stays updatable only until the first version; the model refuses it after.
+    updatable=["name", "description", "subject_model"],
     delete=False,
     filter_expressions={
         "can_start": partial(permission_expression, name="comment"),
@@ -832,6 +873,15 @@ _TRIGGER_EVENT_RESOURCE = hasura_model_resource(
 )
 
 
+def _start_manual_run(info: strawberry.Info, workflow_id: Any, record: Any, input: Any, request_key: str) -> "ActionResult":
+    """One manual start under the workflow's start scope; the subject is checked against its model."""
+    workflow = authorized_permission_target(info, Workflow, workflow_id, 'comment')
+    run = WorkflowRun.objects.start(
+        workflow, actor=get_current_user(info), subject=record, input=input, request_key=request_key,
+    )
+    return ActionResult(ok=True, message=f"{workflow.name} started", id=run.sqid)
+
+
 @strawberry.input
 class WorkflowRunSubjectInput:
     """The actor-readable record a manual run works on."""
@@ -851,12 +901,16 @@ class WorkflowActionMutation:
         input: JSON, request_key: str,
     ) -> ActionResult:
         """Admit or replay a manual run through the start and record read scopes."""
-        workflow = authorized_permission_target(info, Workflow, workflow_id, 'comment')
         record = authorized_permission_target(info, apps.get_model(subject.model), subject.id, "read")
-        run = WorkflowRun.objects.start(
-            workflow, actor=get_current_user(info), subject=record, input=input, request_key=request_key,
-        )
-        return ActionResult(ok=True, message=f"{workflow.name} started", id=run.sqid)
+        return _start_manual_run(info, workflow_id, record, input, request_key)
+
+    @strawberry.mutation
+    @action_guard("Start workflow failed.", camel_case_keys=False)
+    def start_workflow_run_without_subject(
+        self, info: strawberry.Info, workflow_id: PublicID, input: JSON, request_key: str,
+    ) -> ActionResult:
+        """Admit or replay a manual run of a workflow that works on no record, as its Studio's Run starts it."""
+        return _start_manual_run(info, workflow_id, None, input, request_key)
 
     @strawberry.mutation
     @action_guard("Enable trigger failed.")
@@ -959,6 +1013,9 @@ class WorkflowStepChoice(ImplChoice):
     schema_depends_on_config: bool = strawberry.field(
         description="True when a node's config changes its input or output; a configured node has the exact contract.",
     )
+    example: JSON = strawberry.field(
+        description="The smallest node of this step that a draft saves: its key and its default config.",
+    )
 
     @classmethod
     def from_step(cls, step: type[Step]) -> WorkflowStepChoice:
@@ -972,6 +1029,7 @@ class WorkflowStepChoice(ImplChoice):
             input_schema=step.unconfigured_schema("input_schema"),
             output_schema=step.unconfigured_schema("output_schema"),
             schema_depends_on_config=step.schema_depends_on_config(),
+            example={"step": step.key, "config": choice.defaults.get("config", {})},
         )
 
 
@@ -998,6 +1056,8 @@ class WorkflowConfiguredOutcomes:
     node: str
     outcomes: JSON
     issues: list[WorkflowIssue]
+    input_schema: JSON | None = strawberry.field(description="The node's input schema under its config.")
+    output_schema: JSON | None = strawberry.field(description="The node's output schema under its config.")
 
 
 @strawberry.type
@@ -1007,13 +1067,18 @@ class WorkflowStudioQuery:
     @strawberry.field
     def workflow_step_choices(
         self, info: strawberry.Info, id: PublicID, offset: int = 0, limit: int | None = None,
+        category: str | None = None,
     ) -> list[WorkflowStepChoice]:
         """Offer registered steps in key order, including internal metadata for retained nodes.
 
-        ``offset`` and ``limit`` page the list for a bounded reader; Studio reads it whole.
+        ``offset`` and ``limit`` page the list for a bounded reader, and ``category`` keeps one palette
+        group; Studio reads it whole.
         """
         authorized_permission_target(info, Workflow, id, 'read')
-        steps = sorted(resolve_all_impl_classes(Step), key=lambda step: step.key)
+        steps = sorted(
+            (step for step in resolve_all_impl_classes(Step) if category is None or step.choice().category == category),
+            key=lambda step: step.key,
+        )
         end = None if limit is None else offset + max(limit, 0)
         return [WorkflowStepChoice.from_step(step) for step in steps[max(offset, 0):end]]
 
@@ -1031,8 +1096,10 @@ class WorkflowStudioQuery:
                 node=node,
                 outcomes=cast(JSON, outcomes),
                 issues=cast(list[WorkflowIssue], issues),
+                input_schema=cast(JSON, input_schema),
+                output_schema=cast(JSON, output_schema),
             )
-            for node, outcomes, issues in Workflow.objects.authoring_outcomes(
+            for node, outcomes, issues, input_schema, output_schema in Workflow.objects.authoring_outcomes(
                 [{"node": entry.node, "step": entry.step, "config": entry.config}
                  for entry in configurations],
                 actor=get_current_user(info),
@@ -1040,11 +1107,21 @@ class WorkflowStudioQuery:
         ]
 
 
+def _count(number: int, noun: str) -> str:
+    """``1 node`` or ``2 nodes``: a count for a one-line summary."""
+    return f"{number} {noun}{'' if number == 1 else 's'}"
+
+
 @strawberry.type
 class WorkflowDraftAcknowledgement:
-    """Revision accepted by this save and its non-blocking diagnostics."""
+    """Whether the draft saved, its revision, a one-line summary, and its diagnostics.
 
+    A blocked save is ``ok: false`` with the unchanged revision and the blocking issues.
+    """
+
+    ok: bool
     revision: int
+    summary: str
     diagnostics: list[WorkflowIssue]
 
 
@@ -1073,16 +1150,27 @@ class WorkflowStudioMutation:
     ) -> WorkflowDraftAcknowledgement:
         """Save the authored document and layout against the observed revision."""
         workflow = authorized_permission_target(info, Workflow, id, "write")
-        saved = Workflow.objects.save_draft(
-            workflow,
-            draft=draft,
-            layout=layout,
-            expected_revision=expected_revision,
-            node_keys=node_keys,
-            actor=get_current_user(info),
-        )
+        try:
+            saved = Workflow.objects.save_draft(
+                workflow,
+                draft=draft,
+                layout=layout,
+                expected_revision=expected_revision,
+                node_keys=node_keys,
+                actor=get_current_user(info),
+            )
+        except DefinitionInvalid as blocked:
+            return WorkflowDraftAcknowledgement(
+                ok=False, revision=expected_revision,
+                summary=f"Not saved: {_count(len(blocked.issues), 'issue')} must be fixed first.",
+                diagnostics=cast(list[WorkflowIssue], blocked.issues),
+            )
+        nodes = draft.get("nodes") if isinstance(draft, dict) else None
+        results = draft.get("results") if isinstance(draft, dict) else None
         return WorkflowDraftAcknowledgement(
-            revision=saved.revision,
+            ok=True, revision=saved.revision,
+            summary=f"Saved revision {saved.revision}: {_count(len(nodes or {}), 'node')}, "
+            f"{_count(len(results or []), 'result')}, {_count(len(saved.issues), 'issue')} to fix before publishing.",
             diagnostics=cast(list[WorkflowIssue], saved.issues),
         )
 
@@ -1234,7 +1322,8 @@ def related_counts() -> tuple[RelatedCount, ...]:
 schemas = {
     "console": {
         "query": [WorkflowStudioQuery, RecordTimelineQuery, *(resource.query for resource in _RESOURCES)],
-        "mutation": [WorkflowStudioMutation, WorkflowActionMutation, _TRIGGER_RESOURCE.mutation],
+        "mutation": [WorkflowStudioMutation, WorkflowActionMutation, _WORKFLOW_RESOURCE.mutation,
+                     _TRIGGER_RESOURCE.mutation],
         "subscription": [changes(WorkflowRun, field="workflowRunChanged"), changes(StepRun, field="stepRunChanged")],
         "types": [
             RunOrigin,

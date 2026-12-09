@@ -9,7 +9,7 @@ import { AppRuntimeProvider } from "../runtime";
 import { LabeledDescriptorField } from "../views/form/DescriptorFieldList";
 import { deserializeFormSpec } from "../views/form/form-spec";
 import { defaultWidgets } from ".";
-import { jsonSchemaFieldsWidget, newFieldName, schemaFieldRows, schemaFromFieldRows } from "./jsonSchemaFields";
+import { jsonSchemaFieldsWidget, newFieldName, schemaFieldRows, schemaFromFieldRows, withNestedFieldRows } from "./jsonSchemaFields";
 import { SchemaFieldRemovalProvider, type ConfirmSchemaFieldRemoval } from "./schema-field-removal";
 
 const schema = {
@@ -39,6 +39,42 @@ test("rows write back unchanged, and a changed type drops the old constraints bu
     properties: { title: { type: "integer", description: "Headline." } } });
   expect(schemaFromFieldRows(null, [{ name: "ok", type: "boolean", required: true }])).toEqual(
     { additionalProperties: false, type: "object", properties: { ok: { type: "boolean" } }, required: ["ok"] });
+});
+
+const nestedSchema = {
+  type: "object", additionalProperties: false, required: ["items"],
+  properties: {
+    source: { type: "object", description: "Where it came from.", properties: { name: { type: "string" } }, required: ["name"] },
+    items: { type: "array", minItems: 1, items: { type: "object", additionalProperties: false, required: ["title"], properties: {
+      title: { type: "string" },
+      author: { type: "object", properties: { name: { type: "string" },
+        address: { type: "object", properties: { city: { type: "string" } } } } },
+    } } },
+  },
+};
+
+test("an object and a list of objects read as nested rows, and write back without loss", () => {
+  const rows = schemaFieldRows(nestedSchema)!;
+  expect(rows.map(({ name, type }) => [name, type])).toEqual([["source", "object"], ["items", "objectList"]]);
+  expect(schemaFromFieldRows(nestedSchema, rows)).toEqual(nestedSchema);
+  const items = schemaFieldRows(nestedSchema.properties.items.items, 2)!;
+  expect(items.map(({ name, type }) => [name, type])).toEqual([["title", "text"], ["author", "object"]]);
+  const author = schemaFieldRows(nestedSchema.properties.items.items.properties.author, 3)!;
+  // The third table is the deepest: an object inside it stays custom and keeps its schema.
+  expect(author.map(({ name, type }) => [name, type])).toEqual([["name", "text"], ["address", "custom"]]);
+  expect(schemaFromFieldRows(nestedSchema.properties.items.items.properties.author, author))
+    .toEqual({ ...nestedSchema.properties.items.items.properties.author, required: [] });
+  // An object with no named properties stays custom: rows would close it.
+  expect(schemaFieldRows({ type: "object", properties: { any: { type: "object" } } })![0]!.type).toBe("custom");
+});
+
+test("a nested row writes its table back into the object or the list's item, keeping its keywords", () => {
+  const [source, items] = schemaFieldRows(nestedSchema)!;
+  const added = withNestedFieldRows(source!, [...schemaFieldRows(source!.schema, 2)!, { name: "url", type: "text", required: false }]);
+  expect(added.schema).toEqual({ ...nestedSchema.properties.source, properties: { name: { type: "string" }, url: { type: "string" } } });
+  const emptied = withNestedFieldRows(items!, []);
+  expect(emptied.schema).toEqual({ type: "array", minItems: 1,
+    items: { type: "object", additionalProperties: false, required: [], properties: {} } });
 });
 
 test("a new field's name is one no field uses", () => {
@@ -146,4 +182,30 @@ test("a host confirms a removal; declining keeps the field and its value", async
   fireEvent.click(remove);
   await waitFor(() => expect(config().output.properties).toEqual({}));
   expect(config().fallback).toEqual({});
+});
+
+function NestedHarness() {
+  const [value, setValue] = useState<unknown>(nestedSchema);
+  const Edit = jsonSchemaFieldsWidget.edit;
+  return <><Edit value={value} onChange={setValue} field={{ label: "Output" }} />
+    <output data-testid="nested">{JSON.stringify(value)}</output></>;
+}
+
+test("an object row edits its own fields in a nested table, three tables deep at most", () => {
+  render(<NestedHarness />);
+  const items = screen.getByRole("group", { name: "Fields of items" });
+  expect(screen.getByRole("group", { name: "Fields of author" })).toBeTruthy();
+  expect(screen.queryByRole("group", { name: "Fields of address" })).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Add field to items" }));
+  const written = JSON.parse(screen.getByTestId("nested").textContent!) as typeof nestedSchema;
+  expect(Object.keys(written.properties.items.items.properties)).toEqual(["title", "author", "field_3"]);
+  expect(written.properties.items.minItems).toBe(1);
+  expect(items).toBeTruthy();
+});
+
+test("the read view shows an object's fields beneath its type", () => {
+  const Read = jsonSchemaFieldsWidget.read;
+  render(<Read value={nestedSchema} readOnly />);
+  expect(screen.getAllByRole("table")).toHaveLength(4);
+  expect(screen.getByText("List of objects, required")).toBeTruthy();
 });

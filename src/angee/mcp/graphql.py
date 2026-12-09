@@ -28,7 +28,8 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field
 from functools import partial
 from types import SimpleNamespace
-from typing import Any
+from weakref import WeakKeyDictionary
+from typing import Any, Literal
 
 from asgiref.sync import sync_to_async
 from django.contrib.auth import get_user_model
@@ -71,7 +72,8 @@ from angee.graphql.access import assert_no_gated_read_fields
 from angee.graphql.actions import ActionResult
 from angee.graphql.introspection import django_model
 from angee.graphql.schema import GraphQLSchemas
-from angee.mcp.protocol import PUBLIC_SOURCES_META
+from angee.mcp.protocol import PUBLIC_SOURCES_META, WRITTEN_RECORDS_META
+from angee.mcp.tool_tags import RESOURCE_READER_TOOL_TAG
 from mcp.types import ToolAnnotations
 
 _SCALAR_JSON = {
@@ -274,13 +276,32 @@ class GraphQLTool:
     tags: frozenset[str] = frozenset()
     result_metadata: dict[str, tuple[str, ...]] = field(default_factory=dict)
     source_label: str | None = None
+    writes: Literal["created", "changed", "created_or_changed"] | None = None
+    """On a mutation with ``source_label``: the record it returns was created or changed, published under
+    :data:`WRITTEN_RECORDS_META` so a caller (a workflow step) can record what the call wrote.
+    ``created_or_changed`` reads the projected native ``revision``: a first revision was created by the call."""
+
+
+_GENERATED_READERS: WeakKeyDictionary[Any, set[str]] = WeakKeyDictionary()
+"""Per server, the names its generated resource readers hold until a curated tool claims one."""
 
 
 def register_graphql_tools(server: Any, specs: list[GraphQLTool]) -> None:
-    """Compile each spec against its schema bucket and add it to the FastMCP server."""
+    """Compile each spec against its schema bucket and add it to the FastMCP server.
 
+    A curated tool named like a generated resource reader takes its place: the reader is removed
+    first, so the curated tool is the one served and the one ``list_resources`` names.
+    """
+
+    generated = _GENERATED_READERS.setdefault(server, set())
     for spec in specs:
-        server.add_tool(_compile(spec))
+        tool = _compile(spec)
+        if RESOURCE_READER_TOOL_TAG in spec.tags:
+            generated.add(spec.name)
+        elif spec.name in generated:
+            server.local_provider.remove_tool(spec.name)
+            generated.discard(spec.name)
+        server.add_tool(tool)
 
 
 class _Projection(BaseModel):
@@ -375,6 +396,13 @@ class _CompiledTool(Tool):
     search_fields: tuple[str, ...] = ()
     result_metadata: dict[str, tuple[str, ...]] = {}
     record_source: tuple[str, str] | None = None
+    writes: str | None = None
+
+    def _written(self, row: dict[str, Any]) -> str:
+        """Whether the call created or changed one returned record."""
+        if self.writes != "created_or_changed":
+            return str(self.writes)
+        return "created" if row.get("revision") == 1 else "changed"
 
     async def run(self, arguments: dict[str, Any]) -> ToolResult:
         """Return the actor-scoped projection with any declared result metadata."""
@@ -396,13 +424,17 @@ class _CompiledTool(Tool):
         }
         if self.record_source is not None:
             model, label_field = self.record_source
-            references = [
-                {"model": model, "id": sqid, "label": label}
+            written = [
+                ({"model": model, "id": sqid, "label": label}, row)
                 for row in projected
                 if isinstance(sqid := row["sqid"], str) and sqid
                 and isinstance(label := row[label_field], str) and label.strip()
             ]
-            if references:
+            references = [reference for reference, _ in written]
+            if references and self.writes is not None:
+                metadata[WRITTEN_RECORDS_META] = {"references": [
+                    {**reference, "operation": self._written(row)} for reference, row in written]}
+            elif references:
                 metadata[PUBLIC_SOURCES_META] = {"references": references}
         return ToolResult(structured_content=structured_content, meta=metadata or None)
 
@@ -503,6 +535,7 @@ def _compile(spec: GraphQLTool) -> _CompiledTool:
         search_fields=spec.search_fields,
         result_metadata=spec.result_metadata,
         record_source=_record_source(spec, schemas, node, leaves, op_type),
+        writes=spec.writes,
     )
 
 
@@ -514,11 +547,14 @@ def _record_source(
     label = spec.source_label
     if label is None:
         return None
-    if op_type != "query" or PUBLIC_SOURCES_META in spec.result_metadata:
+    if (op_type == "query") == (spec.writes is not None) or PUBLIC_SOURCES_META in spec.result_metadata:
         raise ImproperlyConfigured(
-            f"MCP tool {spec.name!r}: source_label requires a query without explicit source metadata."
+            f"MCP tool {spec.name!r}: source_label requires a query without explicit source metadata, "
+            "or a mutation that declares what it writes."
         )
     fields = {leaf.key: node.fields[leaf.wire] for leaf in leaves if not leaf.children and leaf.wire in node.fields}
+    if spec.writes == "created_or_changed" and "revision" not in fields:
+        raise ImproperlyConfigured(f"MCP tool {spec.name!r}: created_or_changed reads the projected revision.")
     sqid_field = fields.get("sqid")
     label_field = fields.get(label)
     if (

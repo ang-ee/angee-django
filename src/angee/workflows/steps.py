@@ -392,6 +392,16 @@ class Step[I, O, C](ImplBase):
         return ()
 
     @classmethod
+    def effect_idempotent_for(cls, config: Any) -> bool:
+        """Whether this node's effect may run twice without harm, for its parsed config.
+
+        The default is the class's ``effect_idempotent``. A step whose effect depends on
+        its config, such as an HTTP request's method, overrides this.
+        """
+        del config
+        return cls.effect_idempotent
+
+    @classmethod
     def outcomes_for(cls, config: Any) -> dict[Outcome, str]:
         """Return this step's outcomes for its parsed config."""
         return cls.outcomes

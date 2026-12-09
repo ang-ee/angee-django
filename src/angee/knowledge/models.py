@@ -1473,6 +1473,13 @@ class MarkdownPageManager[MarkdownT: MarkdownPage](_MarkdownPageManager[Markdown
                 sender=self.model, instances=copies, using=self.db, knowledge_backlinks_rebuilt=True,
             )
 
+    def titled_in(self, vault: Any, title: str) -> MarkdownT | None:
+        """The actor-readable, untrashed markdown page with this title in a vault, if any."""
+
+        actor = current_actor()
+        rows = self.with_actor(actor) if actor is not None else self.all()
+        return rows.filter(vault=vault, title=title, is_trashed=False).first()
+
     def write_body(
         self, page: Any, body: str, *, expected_hash: str | None = None, title: str | None = None,
         expected_revision: int | None = None,

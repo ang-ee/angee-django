@@ -14,8 +14,13 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from ".
 import type { WidgetDefinition, WidgetField, WidgetFocusTarget, WidgetRenderProps } from "./types";
 
 /** The field types a row edits; any other property schema is kept as written. */
-export const SCHEMA_FIELD_TYPES = ["text", "number", "integer", "boolean", "textList"] as const;
+export const SCHEMA_FIELD_TYPES = ["text", "number", "integer", "boolean", "textList", "object", "objectList"] as const;
 export type SchemaFieldType = (typeof SCHEMA_FIELD_TYPES)[number];
+
+/** The deepest field table: an object row nests a table one level down, to this depth at most. */
+export const MAX_SCHEMA_FIELD_DEPTH = 3;
+
+const NESTED_TYPES: ReadonlySet<SchemaFieldType> = new Set(["object", "objectList"]);
 
 /** One property of an object schema, read for editing. ``schema`` is the property as read, kept while its type is unchanged. */
 export type SchemaFieldRow = { name: string; type: SchemaFieldType | "custom"; required: boolean; schema?: unknown };
@@ -28,6 +33,8 @@ const TYPE_SCHEMAS: Record<SchemaFieldType, Record<string, unknown>> = {
   integer: { type: "integer" },
   boolean: { type: "boolean" },
   textList: { type: "array", items: { type: "string" } },
+  object: { type: "object", additionalProperties: false, properties: {}, required: [] },
+  objectList: { type: "array", items: { type: "object", additionalProperties: false, properties: {}, required: [] } },
 };
 
 const TYPE_LABELS = {
@@ -36,31 +43,59 @@ const TYPE_LABELS = {
   integer: "schemaFields.type.integer",
   boolean: "schemaFields.type.boolean",
   textList: "schemaFields.type.textList",
+  object: "schemaFields.type.object",
+  objectList: "schemaFields.type.objectList",
 } as const satisfies Record<SchemaFieldType, string>;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
-function rowType(schema: unknown): SchemaFieldType | "custom" {
-  if (!isRecord(schema)) return "custom";
-  if (schema.type === "array") return isRecord(schema.items) && schema.items.type === "string" ? "textList" : "custom";
-  return SCHEMA_FIELD_TYPES.find((type) => TYPE_SCHEMAS[type].type === schema.type) ?? "custom";
+/** An object schema whose fields a nested table edits: it names its properties. */
+function isFieldObject(schema: unknown): schema is ObjectSchema {
+  return isRecord(schema) && schema.type === "object" && isRecord(schema.properties);
 }
 
-/** Read an object schema as rows; null when it is not an object schema the rows can edit. */
-export function schemaFieldRows(value: unknown): readonly SchemaFieldRow[] | null {
+/** A property's row type in a table at ``depth``; an object nests only above the deepest table. */
+function rowType(schema: unknown, depth: number): SchemaFieldType | "custom" {
+  if (!isRecord(schema)) return "custom";
+  const nests = depth < MAX_SCHEMA_FIELD_DEPTH;
+  if (schema.type === "array") {
+    if (isRecord(schema.items) && schema.items.type === "string") return "textList";
+    return nests && isFieldObject(schema.items) ? "objectList" : "custom";
+  }
+  if (schema.type === "object") return nests && isFieldObject(schema) ? "object" : "custom";
+  return SCHEMA_FIELD_TYPES.find((type) => !NESTED_TYPES.has(type) && TYPE_SCHEMAS[type].type === schema.type) ?? "custom";
+}
+
+/** Read an object schema as rows of a table at ``depth`` (1 is the top); null when the rows cannot edit it. */
+export function schemaFieldRows(value: unknown, depth = 1): readonly SchemaFieldRow[] | null {
   if (value === null || value === undefined) return [];
   if (!isRecord(value) || value.type !== "object") return null;
   const properties = value.properties ?? {};
   if (!isRecord(properties)) return null;
   const required = Array.isArray(value.required) ? value.required : [];
-  return Object.entries(properties).map(([name, schema]) => ({ name, type: rowType(schema), required: required.includes(name), schema }));
+  return Object.entries(properties).map(([name, schema]) => ({ name, type: rowType(schema, depth), required: required.includes(name), schema }));
+}
+
+/** The object schema whose fields a nested row's table edits: the object itself, or a list's item. */
+export function nestedFieldSchema(row: SchemaFieldRow): unknown {
+  if (row.type === "object") return row.schema;
+  if (row.type === "objectList" && isRecord(row.schema)) return row.schema.items;
+  return undefined;
+}
+
+/** A nested row with its table's rows written back, keeping the row's other keywords. */
+export function withNestedFieldRows(row: SchemaFieldRow, rows: readonly SchemaFieldRow[]): SchemaFieldRow {
+  const inner = schemaFromFieldRows(nestedFieldSchema(row), rows);
+  const schema = row.type === "objectList" && isRecord(row.schema) ? { ...row.schema, items: inner } : inner;
+  return { ...row, schema };
 }
 
 /** The property a row writes: its read schema while the type is unchanged (keeping constraints), else the type's plain schema. */
 function rowSchema(row: SchemaFieldRow): unknown {
-  if (row.type === "custom" || rowType(row.schema) === row.type) return row.schema;
+  // The top table allows every type, so this asks only whether the read schema already has the row's type.
+  if (row.type === "custom" || rowType(row.schema, 1) === row.type) return row.schema;
   const description = isRecord(row.schema) && typeof row.schema.description === "string" ? { description: row.schema.description } : {};
   return { ...TYPE_SCHEMAS[row.type], ...description };
 }
@@ -163,10 +198,61 @@ function ValidityLine({ problem }: { problem: string | null | undefined }): Reac
     {problem === null ? t("schemaFields.valuesValid") : t("schemaFields.valuesInvalid", { problem })}</p>;
 }
 
+/** One table of fields at ``depth``; an object row nests the same table for its own fields one level down. */
+function FieldRowsEditor({ rows, depth, label, owner, readOnly, removalField, controlRef, values, onWrite, onSetValue }: {
+  rows: readonly SchemaFieldRow[]; depth: number; label: string; owner?: string; readOnly?: boolean; removalField?: string;
+  controlRef?: (target: WidgetFocusTarget | null) => void; values?: Record<string, unknown>;
+  onWrite: (rows: readonly SchemaFieldRow[]) => void; onSetValue?: (name: string, value: unknown) => void;
+}): ReactElement {
+  const t = useUiT();
+  const confirmRemoval = useSchemaFieldRemoval();
+  const change = (index: number, patch: Partial<SchemaFieldRow>) =>
+    onWrite(rows.map((row, position) => position === index ? { ...row, ...patch } : row));
+  const remove = async (index: number) => {
+    const name = rows[index]!.name;
+    if (confirmRemoval && !await confirmRemoval(name, removalField)) return;
+    onWrite(rows.filter((_, position) => position !== index));
+  };
+  const nests = depth < MAX_SCHEMA_FIELD_DEPTH;
+  const options = SCHEMA_FIELD_TYPES.filter((type) => nests || !NESTED_TYPES.has(type))
+    .map((type) => ({ value: type, label: t(TYPE_LABELS[type]) }));
+  return <div className="grid gap-2" role="group" aria-label={label}>
+    {rows.length === 0 ? <p className="text-13 text-fg-muted">{t("schemaFields.empty")}</p> : null}
+    {rows.map((row, index) => {
+      const nested = NESTED_TYPES.has(row.type as SchemaFieldType) ? schemaFieldRows(nestedFieldSchema(row), depth + 1) : null;
+      return <div key={row.name} className="grid gap-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <FieldName name={row.name} readOnly={readOnly} label={t("schemaFields.name")} controlRef={index === 0 ? controlRef : undefined}
+            taken={(name) => rows.some((other) => other.name === name)} onRename={(name) => change(index, { name })} />
+          {row.type === "custom"
+            ? <p className="text-13 text-fg-muted">{t("schemaFields.type.custom")}</p>
+            : <Select aria-label={t("schemaFields.type")} value={row.type} options={options} disabled={readOnly}
+              onValueChange={(next) => change(index, { type: next as SchemaFieldType })} />}
+          <label className="inline-flex items-center gap-2 text-13">
+            <Checkbox aria-label={t("schemaFields.required")} checked={row.required} disabled={readOnly} onCheckedChange={(checked) => change(index, { required: checked === true })} />
+            <span aria-hidden="true">{t("schemaFields.required")}</span>
+          </label>
+          {values !== undefined && onSetValue ? <FieldValueControl row={row} value={values[row.name]} has={Object.hasOwn(values, row.name)} readOnly={readOnly}
+            label={t("schemaFields.value", { name: row.name })} onChange={(next) => onSetValue(row.name, next)} /> : null}
+          <Button type="button" size="sm" variant="ghost" disabled={readOnly} aria-label={t("schemaFields.remove", { name: row.name })}
+            onClick={() => void remove(index)}>{t("schemaFields.removeShort")}</Button>
+        </div>
+        {nested !== null ? <div className="border-l border-border-subtle pl-4">
+          <FieldRowsEditor rows={nested} depth={depth + 1} label={t("schemaFields.nested", { name: row.name })} owner={row.name} readOnly={readOnly}
+            removalField={removalField} onWrite={(next) => change(index, withNestedFieldRows(row, next))} />
+        </div> : null}
+      </div>;
+    })}
+    <div className="flex gap-2">
+      <Button type="button" size="sm" disabled={readOnly} aria-label={owner ? t("schemaFields.addTo", { name: owner }) : undefined}
+        onClick={() => onWrite([...rows, { name: newFieldName(rows), type: "text", required: true }])}>{t("schemaFields.add")}</Button>
+    </div>
+  </div>;
+}
+
 function SchemaFieldsEdit(props: WidgetRenderProps<unknown>): ReactElement {
   const { value, onChange, onRowChange, onCommit, field, readOnly } = props;
   const t = useUiT();
-  const confirmRemoval = useSchemaFieldRemoval();
   const rows = schemaFieldRows(value);
   const [raw, setRaw] = useState(rows === null);
   const label = widgetLabel(field, t("schemaFields.label"));
@@ -192,46 +278,46 @@ function SchemaFieldsEdit(props: WidgetRenderProps<unknown>): ReactElement {
     if (values !== undefined) writeValues(valuesForFieldRows(values, rows, next));
     onCommit?.();
   };
-  const change = (index: number, patch: Partial<SchemaFieldRow>) =>
-    write(rows.map((row, position) => position === index ? { ...row, ...patch } : row));
-  const remove = async (index: number) => {
-    const name = rows[index]!.name;
-    if (confirmRemoval && !await confirmRemoval(name, field?.name)) return;
-    write(rows.filter((_, position) => position !== index));
-  };
   const setValue = (name: string, next: unknown) => {
     if (!values) return;
     const { [name]: _, ...rest } = values;
     writeValues(next === undefined ? rest : { ...values, [name]: next });
     onCommit?.();
   };
-  const options = SCHEMA_FIELD_TYPES.map((type) => ({ value: type, label: t(TYPE_LABELS[type]) }));
-  return <div className="grid gap-2" role="group" aria-label={label} aria-invalid={field?.controlProps?.["aria-invalid"]}
+  return <div className="grid gap-2" aria-invalid={field?.controlProps?.["aria-invalid"]}
     aria-describedby={field?.controlProps?.["aria-describedby"]}>
-    {rows.length === 0 ? <p className="text-13 text-fg-muted">{t("schemaFields.empty")}</p> : null}
-    {rows.map((row, index) => <div key={row.name} className="flex flex-wrap items-center gap-2">
-      <FieldName name={row.name} readOnly={readOnly} label={t("schemaFields.name")} controlRef={index === 0 ? props.controlRef : undefined}
-        taken={(name) => rows.some((other) => other.name === name)} onRename={(name) => change(index, { name })} />
-      {row.type === "custom"
-        ? <p className="text-13 text-fg-muted">{t("schemaFields.type.custom")}</p>
-        : <Select aria-label={t("schemaFields.type")} value={row.type} options={options} disabled={readOnly}
-          onValueChange={(next) => change(index, { type: next as SchemaFieldType })} />}
-      <label className="inline-flex items-center gap-2 text-13">
-        <Checkbox aria-label={t("schemaFields.required")} checked={row.required} disabled={readOnly} onCheckedChange={(checked) => change(index, { required: checked === true })} />
-        <span aria-hidden="true">{t("schemaFields.required")}</span>
-      </label>
-      {values !== undefined ? <FieldValueControl row={row} value={values[row.name]} has={Object.hasOwn(values, row.name)} readOnly={readOnly}
-        label={t("schemaFields.value", { name: row.name })} onChange={(next) => setValue(row.name, next)} /> : null}
-      <Button type="button" size="sm" variant="ghost" disabled={readOnly} aria-label={t("schemaFields.remove", { name: row.name })}
-        onClick={() => void remove(index)}>{t("schemaFields.removeShort")}</Button>
-    </div>)}
+    <FieldRowsEditor rows={rows} depth={1} label={label} readOnly={readOnly} removalField={field?.name}
+      controlRef={props.controlRef} values={values} onWrite={write} onSetValue={setValue} />
     <div className="flex gap-2">
-      <Button type="button" size="sm" disabled={readOnly}
-        onClick={() => write([...rows, { name: newFieldName(rows), type: "text", required: true }])}>{t("schemaFields.add")}</Button>
       <Button type="button" size="sm" variant="ghost" onClick={() => setRaw(true)}>{t("schemaFields.editJson")}</Button>
     </div>
     <ValidityLine problem={problem} />
   </div>;
+}
+
+/** One table of fields read as name and type; an object row shows its own fields' table beneath its type. */
+function FieldRowsTable({ rows, depth, values, valueLabel }: {
+  rows: readonly SchemaFieldRow[]; depth: number; values?: Record<string, unknown>; valueLabel?: string;
+}): ReactElement {
+  const t = useUiT();
+  return <Table density="compact">
+    <TableHeader><TableRow>
+      <TableHead>{t("schemaFields.column.name")}</TableHead>
+      <TableHead>{t("schemaFields.column.type")}</TableHead>
+      {values ? <TableHead>{valueLabel}</TableHead> : null}
+    </TableRow></TableHeader>
+    <TableBody>{rows.map((row) => {
+      const nested = NESTED_TYPES.has(row.type as SchemaFieldType) ? schemaFieldRows(nestedFieldSchema(row), depth + 1) : null;
+      return <TableRow key={row.name}>
+        <TableCell><Code>{row.name}</Code></TableCell>
+        <TableCell wrap={nested !== null}>{t(row.type === "custom" ? "schemaFields.type.customRead" : TYPE_LABELS[row.type])}
+          {row.required ? `, ${t("schemaFields.required").toLowerCase()}` : null}
+          {nested !== null && nested.length > 0 ? <FieldRowsTable rows={nested} depth={depth + 1} /> : null}</TableCell>
+        {values ? <TableCell wrap>{Object.hasOwn(values, row.name)
+          ? typeof values[row.name] === "string" ? values[row.name] as string : JSON.stringify(values[row.name]) : null}</TableCell> : null}
+      </TableRow>;
+    })}</TableBody>
+  </Table>;
 }
 
 /** The fields read as name, type and whether each is required; any other shape reads as JSON. */
@@ -243,20 +329,7 @@ function SchemaFieldsRead(props: WidgetRenderProps<unknown>): ReactElement {
   if (rows.length === 0) return <p className="text-13 text-fg-muted">{t("schemaFields.empty")}</p>;
   const valueLabel = typeof props.field?.widgetOptions?.valueLabel === "string" ? props.field.widgetOptions.valueLabel : t("schemaFields.column.value");
   // A table: name, type (with "required" when it is), and the value column when the field has one.
-  return <Table density="compact">
-    <TableHeader><TableRow>
-      <TableHead>{t("schemaFields.column.name")}</TableHead>
-      <TableHead>{t("schemaFields.column.type")}</TableHead>
-      {values ? <TableHead>{valueLabel}</TableHead> : null}
-    </TableRow></TableHeader>
-    <TableBody>{rows.map((row) => <TableRow key={row.name}>
-      <TableCell><Code>{row.name}</Code></TableCell>
-      <TableCell>{t(row.type === "custom" ? "schemaFields.type.customRead" : TYPE_LABELS[row.type])}
-        {row.required ? `, ${t("schemaFields.required").toLowerCase()}` : null}</TableCell>
-      {values ? <TableCell wrap>{Object.hasOwn(values, row.name)
-        ? typeof values[row.name] === "string" ? values[row.name] as string : JSON.stringify(values[row.name]) : null}</TableCell> : null}
-    </TableRow>)}</TableBody>
-  </Table>;
+  return <FieldRowsTable rows={rows} depth={1} values={values} valueLabel={valueLabel} />;
 }
 
 /**

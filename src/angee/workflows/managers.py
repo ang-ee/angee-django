@@ -365,8 +365,12 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
 
     def authoring_outcomes(
         self, configurations: list[dict[str, Any]], *, actor: Any
-    ) -> list[tuple[str, dict[str, str], list[Issue]]]:
-        """Resolve each unfinished node independently under the viewer's read scope."""
+    ) -> list[tuple[str, dict[str, str], list[Issue], dict[str, Any] | None, dict[str, Any] | None]]:
+        """Resolve each unfinished node independently under the viewer's read scope.
+
+        Each node also gives its configured input and output schemas, so an editor can offer
+        the fields a binding may name; a node whose config does not parse gives none.
+        """
         try:
             entries = _CONFIGURATIONS.validate_python(configurations)
         except PydanticValidationError as error:
@@ -381,7 +385,9 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
         projected = []
         for key, node, path in declarations:
             outcomes, issues = Definition.node_outcomes(key, node, path)
-            projected.append((key, outcomes, [issue for issue in resolved_issues if issue.node == key] + issues))
+            issues = [issue for issue in resolved_issues if issue.node == key] + issues
+            input_schema, output_schema = Definition.node_schemas(node) if not issues else (None, None)
+            projected.append((key, outcomes, issues, input_schema, output_schema))
         return projected
 
     def _published_dependents(self, workflow: Any, actor: Any) -> tuple[str, ...]:
@@ -423,8 +429,6 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
                 workflow, _ = self.get_or_create(key=key, defaults=identity)
                 workflow.require_access("write", actor)
                 workflow = self.filter(pk=workflow.pk).lock_if_supported(no_key=True).get()
-                if workflow.subject_model != subject_model and workflow.versions.exists():
-                    raise ValidationError("The subject model cannot change after a workflow version exists.")
                 workflow.name = name
                 workflow.description = description
                 workflow.subject_model = subject_model

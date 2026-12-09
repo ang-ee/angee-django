@@ -106,6 +106,7 @@ class RunGraphNode:
     item_counts: tuple[StepRunStatusCount, ...]
     item_attempts: int
     plan: str
+    run: Any = None
 
 
 @dataclass(frozen=True)
@@ -250,7 +251,7 @@ class Workflow(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, An
     name = models.CharField(max_length=200)
     description = models.TextField(blank=True, default="")
     subject_model = ModelLabelField(max_length=200, blank=True, default="")
-    draft = models.JSONField(default=dict)
+    draft = models.JSONField(default=dict, blank=True)
     draft_revision = models.PositiveIntegerField(default=0, editable=False)
     layout = models.JSONField(default=dict, blank=True)
     published = models.ForeignKey(
@@ -309,6 +310,11 @@ class Workflow(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, An
                 ).values("name", "publication_hold", "published_id", "key", "subject_model").first()
                 if current is not None:
                     previous_name = current["name"]
+                    subject_written = "subject_model" in self.__dict__ if update_fields is None else "subject_model" in update_fields
+                    if subject_written and self.subject_model != current["subject_model"] and self.versions.exists():
+                        raise ValidationError(
+                            {"subject_model": "The subject model cannot change after a workflow version exists."},
+                        )
                     self.publication_hold = current["publication_hold"]
                     if self.publication_hold is not None and any(
                         getattr(self, attname) != retained
@@ -329,6 +335,12 @@ class Workflow(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, An
                 if creating:
                     with system_context(reason="workflows.service_user"):
                         self.system_grant_record_access("commenter", user)
+
+    @property
+    def editable_fields(self) -> list[str]:
+        """The identity fields a person may still change: the subject model only until the first version."""
+
+        return ["name", "description"] + ([] if self.versions.exists() else ["subject_model"])
 
     def __str__(self) -> str:
         """Return the authored workflow name."""
@@ -891,7 +903,7 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
         )
         return RunGraph(
             nodes=tuple(RunGraphNode(
-                node=node, step_run=rows.get(node.key), plan=plan.get(node.key, "not_run"),
+                node=node, step_run=rows.get(node.key), plan=plan.get(node.key, "not_run"), run=self,
                 item_counts=tuple(counts.get((self.pk, node.body_key), ())) if node.body_key else (),
                 item_attempts=attempts.get((self.pk, node.body_key), 0) if node.body_key else 0,
             ) for node in topology.nodes),

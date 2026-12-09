@@ -1,4 +1,4 @@
-import { Column, Field, Form, Group, List, PaneToolbarHost, ResourceList } from "@angee/ui";
+import { Column, Field, Form, Group, List, PaneToolbarHost, ResourceList, type FieldDescriptor } from "@angee/ui";
 import { holdsPermission } from "@angee/metadata";
 
 import { WORKFLOW_MODEL, WORKFLOW_VERSION_MODEL, WORKFLOW_STUDIO_TAB_ID } from "./catalogue/resources";
@@ -7,10 +7,21 @@ import { WorkflowStudio } from "./WorkflowStudio";
 import { RunsList } from "./RunsPage";
 import { TriggersList } from "./TriggersPage";
 
-/** Readable workflow identities; publication and authoring remain backend-owned. */
+/** The identity fields the workflow still lets a person change, as its owner projects them. */
+function editable(row: Readonly<Record<string, unknown>>): string[] {
+  return Array.isArray(row.editable_fields) ? row.editable_fields.filter((field: unknown): field is string => typeof field === "string") : [];
+}
+
+/** Editable on create, and on a saved workflow only while the owner lists it (no version yet). */
+export const subjectModelField: NonNullable<FieldDescriptor["resolve"]> = (record) => ({
+  // A saved workflow projects `editable_fields` (always with its name); New has none, so the picker stays editable.
+  readOnly: editable(record).length > 0 && !editable(record).includes("subject_model"),
+});
+
+/** Workflow identities: an admin starts one here (key, name, description); the Studio authors and publishes its graph. */
 export function WorkflowsPage() {
   const t = useWorkflowsT();
-  return <ResourceList resource={WORKFLOW_MODEL} hideCreate placement="inline" routed defaultRecordTab={WORKFLOW_STUDIO_TAB_ID} recordTabs={[
+  return <ResourceList resource={WORKFLOW_MODEL} placement="inline" routed defaultRecordTab={WORKFLOW_STUDIO_TAB_ID} recordTabs={[
     { id: WORKFLOW_STUDIO_TAB_ID, label: t("studio.title"), visibleWhen: (record) => holdsPermission(record, "read"),
       presentation: "full-bleed", keepMounted: true, // The studio's controls publish into this tab's own pane toolbar row.
       render: ({ recordId, active }) => <PaneToolbarHost align="record"><WorkflowStudio recordId={recordId} active={active} /></PaneToolbarHost> },
@@ -31,14 +42,22 @@ export function WorkflowsPage() {
       <Column field="subject_model" header={t("catalogue.subjectModel")} />
       <Column field="published.number" header={t("catalogue.publishedVersion")} />
     </List>
-    <Form readOnly eyebrow={t("catalogue.eyebrow")}>
+    <Form eyebrow={t("catalogue.eyebrow")}>
       <Field name="name" label={t("catalogue.name")} title />
+      {/* A normal full-width field, as on the agent sheet, not the form's auto-detected body. */}
+      <Group columns={1}>
+        <Field name="description" label={t("catalogue.description")} widget="textarea" body={false} />
+      </Group>
       <Group columns={2}>
         <Field name="key" label={t("catalogue.key")} />
-        <Field name="subject_model" label={t("catalogue.subjectModel")} />
-        <Field name="published.number" label={t("catalogue.publishedVersion")} />
+        {/* Empty read-only fields are hidden, as on the trigger and form-version sheets. */}
+        {/* Optional on create; on a saved workflow editable until its first version, as the record says. */}
+        <Field name="subject_model" label={t("catalogue.subjectModel")} resolve={subjectModelField}
+          showWhen={(row) => Boolean(row.subject_model) || editable(row).length === 0 || editable(row).includes("subject_model")} />
+        <Field name="editable_fields" hidden readOnly />
+        <Field name="published.number" label={t("catalogue.publishedVersion")} readOnly
+          showWhen={(row) => Boolean((row.published as { number?: number } | null | undefined)?.number)} />
       </Group>
-      <Field name="description" label={t("catalogue.description")} widget="textarea" />
     </Form>
   </ResourceList>;
 }

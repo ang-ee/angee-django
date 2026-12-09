@@ -1,6 +1,7 @@
 /**
- * Fixed-N array-of-objects composition for the `rows` widget. The server owns
- * row count; this view edits cells in place through immutable controlled-value
+ * Array-of-objects composition for the `rows` widget. By default the server owns
+ * row count; `widgetOptions.addRemove` (off by default) lets the user add and
+ * remove rows with the same actions and look as {@link EditableLines}. This view edits cells in place through immutable controlled-value
  * updates, renders every cell through the shared labeled descriptor/relation
  * path, and scopes validation by dotted paths such as `rows.0.target`.
  *
@@ -13,7 +14,10 @@
  */
 import type { ReactElement, ReactNode } from "react";
 
+import { Glyph } from "../../chrome/Glyph";
 import { DetailSection } from "../../fragments/DetailSurface";
+import { useUiT } from "../../i18n";
+import { Button } from "../../ui/button";
 import {
   Table,
   TableBody,
@@ -68,9 +72,12 @@ export function RowsField({
 }: WidgetRenderProps<RowsValue> & {
   rowTitle?: (row: Readonly<Record<string, unknown>>, index: number) => ReactNode;
 }): ReactElement {
+  const t = useUiT();
   const rows = rowsValue(value);
   const fieldName = rowsFieldName(field);
-  const columns = rowTemplate(field).filter((column) =>
+  const addRemove = !readOnly && !rowTitle && field?.widgetOptions?.addRemove === true;
+  const template = rowTemplate(field);
+  const columns = template.filter((column) =>
     !rows.length ? !column.hidden : rows.some((row) => isFieldControlVisible(column, row)),
   );
   const rowFields = (row: Record<string, unknown>, rowIndex: number) => {
@@ -141,20 +148,37 @@ export function RowsField({
                 <RequiredMark required={column.required} className="ml-1" />
               </TableHead>
             ))}
+            {addRemove ? <TableHead scope="col"><span className="sr-only">{t("lines.remove")}</span></TableHead> : null}
           </TableRow>
         </TableHeader>
         <TableBody>
           {rows.map((row, rowIndex) => (
-            // The server fixes N in v1, so the index is a stable row identity:
-            // rows are edited in place and are never inserted, removed, or sorted.
+            // Rows are edited in place and never sorted; an added row goes last and a removed
+            // row shifts the rest, so the index stays the row identity.
             <TableRow key={rowIndex}>
               {rowFields(row, rowIndex)}
+              {addRemove ? <TableCell className="w-0 align-top">
+                <Button type="button" variant="ghost" size="sm" aria-label={t("lines.remove")} disabled={disabled}
+                  onClick={() => onChange?.(rows.filter((_row, index) => index !== rowIndex))}>
+                  <Glyph name="trash" decorative />
+                </Button>
+              </TableCell> : null}
             </TableRow>
           ))}
         </TableBody>
       </Table>
+      {addRemove ? <Button type="button" variant="ghost" size="sm" disabled={disabled}
+        onClick={() => onChange?.([...rows, emptyRow(template)])}>
+        <Glyph name="plus" decorative />{t("lines.add")}
+      </Button> : null}
     </div>
   );
+}
+
+function emptyRow(template: readonly FormSpecFieldDescriptor[]): Record<string, unknown> {
+  return Object.fromEntries(template.flatMap((column) =>
+    column.defaultValue === undefined ? [] : [[column.name, column.defaultValue]],
+  ));
 }
 
 function rowsFieldName(field: WidgetField | undefined): string {

@@ -642,3 +642,71 @@ def test_edge_counts_read_no_payload_and_cost_no_query_per_listed_run(execution)
             # Into the map: the items it admitted. Out of it: its output has no items list.
             assert edges == {("entry", "each"): size, ("each", "after"): None}
     assert costs[0] == costs[1], costs
+
+
+BODY = """query($id: String!) { workflowrun_by_pk(id: $id) { graph { nodes { key body {
+  step step_label config config_schema
+} } } } }"""
+
+
+def _body(schema, run, actor):
+    read = result_data(execute_schema(schema, BODY, {"id": run.sqid}, user=actor))
+    nodes = read["workflowrun_by_pk"]["graph"]["nodes"]
+    return next(node["body"] for node in nodes if node["body"] is not None)
+
+
+def _vault_body_step(register_step):
+    from typing import Annotated
+
+    from pydantic import Field
+
+    class VaultConfig(BaseModel):
+        vault: str = Field(json_schema_extra={"relation": {"resource": "knowledge.Vault"}})
+        vaults: list[Annotated[str, Field(json_schema_extra={"relation": {"resource": "knowledge.Vault"}})]] = []
+        note: str = ""
+
+    class VaultItem(Step[None, None, VaultConfig]):
+        key = "graph_body_vault_item"
+
+        def run(self, ctx):
+            return ctx.done(ctx.input)
+
+    register_step(VaultItem)
+    return VaultItem
+
+
+def test_map_body_config_hides_unreadable_records(schema, execution, register_step):
+    """A workflow viewer reads the run and its version, so it gets the body config with each record
+    it cannot read nulled."""
+    actor, _ = execution
+    step = _vault_body_step(register_step)
+    mine, theirs = vault_for(actor, name="Readable"), vault_for(actor, name="Private")
+    config = {"vault": theirs.sqid, "vaults": [mine.sqid, theirs.sqid], "note": "kept"}
+    items = {"items": {"from": "input", "path": ["items"]}}
+    workflow = load_workflow({"nodes": {"items": {"step": "map", "input": items,
+        "body": {"step": step.key, "config": config}}}}, key="graph-body-config", actor=actor)
+    run = start_run(workflow, actor=actor, input={"items": []})
+    run_until(run)
+    version_reader = create_user("body-version-reader")
+    workflow.with_actor(actor).grant_record_access("viewer", version_reader)
+    mine.with_actor(actor).grant_record_access("viewer", version_reader)
+
+    body = _body(schema, run, version_reader)
+    assert body["config"] == {"vault": None, "vaults": [mine.sqid, None], "note": "kept"}
+    assert body["config_schema"]["properties"]["note"]
+    assert _body(schema, run, actor)["config"] == config
+
+
+def test_map_body_config_is_null_once_its_step_is_unregistered(schema, execution, register_step, settings):
+    """An unregistered body step's references are unknown, so its config is not returned."""
+    actor, _ = execution
+    step = _vault_body_step(register_step)
+    vault = vault_for(actor, name="Gone")
+    items = {"items": {"from": "input", "path": ["items"]}}
+    workflow = load_workflow({"nodes": {"items": {"step": "map", "input": items,
+        "body": {"step": step.key, "config": {"vault": vault.sqid}}}}}, key="graph-body-gone", actor=actor)
+    run = start_run(workflow, actor=actor, input={"items": []})
+    run_until(run)
+    without_step(settings, step.key)
+    body = _body(schema, run, actor)
+    assert body["step"] == step.key and body["config"] is None and body["config_schema"] is None

@@ -14,7 +14,9 @@ from rebac.actors import to_subject_ref
 
 from angee.base.permissions import actor_user_id
 from angee.mcp.graphql import require_actor_tool
+from angee.mcp.protocol import WRITTEN_RECORDS_META
 from angee.mcp.server import mcp_server
+from angee.provenance.evidence import EvidenceReference, readable_evidence_records
 from angee.workflows.steps import Settlement, Step, StepMode
 
 
@@ -90,5 +92,17 @@ class CallTool(Step[dict[str, JsonValue], Any, CallToolConfig]):
         output = result.structured_content
         if output is None:
             raise ValidationError(f"The tool {ctx.config.tool!r} returned no structured result.")
+        self._record_written(ctx, result.meta or {})
         ctx.note(f"Called {ctx.config.tool}.")
         return ctx.done(output)
+
+    @staticmethod
+    def _record_written(ctx: Any, meta: dict[str, Any]) -> None:
+        """Retain each record the tool says it created or changed, and the actor can read, as a run record."""
+        written = meta.get(WRITTEN_RECORDS_META)
+        references = written.get("references", []) if isinstance(written, dict) else []
+        operations = {(item["model"].lower(), item["id"]): item for item in references}
+        refs = [EvidenceReference(model=item["model"], id=item["id"]) for item in references]
+        for ref, record in readable_evidence_records(refs, ctx.actor):
+            item = operations[(ref.model.lower(), ref.id)]
+            ctx.record(record, str(item.get("label") or ""), operation=item["operation"])

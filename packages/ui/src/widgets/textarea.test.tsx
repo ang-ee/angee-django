@@ -1,6 +1,7 @@
 // @vitest-environment happy-dom
 
 import { render, screen } from "@testing-library/react";
+import { EditorView } from "@codemirror/view";
 import { describe, expect, test } from "vitest";
 
 import { templatePlaceholders } from "./template-placeholders";
@@ -38,5 +39,16 @@ describe("textarea template mode", () => {
     rerender(<Edit value="Hi {input[focus]}" field={{ label: "Prompt" }} />);
     expect(container.querySelector("textarea")).not.toBeNull();
     expect(container.querySelector(".cm-template-placeholder")).toBeNull();
+  });
+
+  test("a single-line template keeps its marks and turns a pasted newline into a space", () => {
+    const changes: string[] = [];
+    const { container } = render(<Edit value="https://x.test/{input[id]}" row={{ inputs: ["id"] }} onChange={(value) => changes.push(value)}
+      field={{ label: "URL", widgetOptions: { template: { inputs: "inputs", singleLine: true } } }} />);
+    expect([...container.querySelectorAll(".cm-template-placeholder")].map((mark) => mark.textContent)).toEqual(["{input[id]}"]);
+    const view = EditorView.findFromDOM(container.querySelector(".cm-editor") as HTMLElement)!;
+    view.dispatch({ changes: { from: view.state.doc.length, insert: "\n?a=1" } });
+    expect(view.state.doc.lines).toBe(1);
+    expect(changes.at(-1)).toBe("https://x.test/{input[id]} ?a=1");
   });
 });

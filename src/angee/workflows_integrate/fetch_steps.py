@@ -6,15 +6,16 @@ import json
 from datetime import timedelta
 from typing import Any, Literal
 from urllib.parse import urlsplit
-from xml.etree import ElementTree
 from xml.parsers import expat
 
 from django.core.exceptions import ValidationError
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from angee.integrate.http import HttpClient
 from angee.workflows.maps import MapItem
+from angee.workflows.schemas import InputName, named_input_schema, unique_input_names
 from angee.workflows.steps import Settlement, Step, StepMode
+from angee.workflows_integrate.xml_reader import DtdRefused, parse_xml_without_dtd
 
 MAX_FEED_BYTES = 2_000_000
 """Largest feed body one fetch reads; a bigger feed fails instead of being truncated."""
@@ -77,6 +78,8 @@ class HttpFetch(Step[FeedSource, FeedItems, FetchConfig]):
     mode = StepMode.IO
     timeout = timedelta(seconds=30)
     effect_idempotent = True
+    internal = True
+    """Retired from the palette: HTTP request and Transform data replace it. Kept while a version or run uses it."""
 
     def run(self, ctx: Any) -> Settlement:
         source = ctx.input
@@ -117,36 +120,6 @@ def parse_json_items(body: bytes, source: FeedSource) -> list[FeedItem]:
             published = _text(entry.get(source.published_field)) if source.published_field else ""
             items.append(FeedItem(title=title, url=url, source=source.name, published_at=published or None))
     return items
-
-
-class DtdRefused(Exception):
-    """A document declared a DTD; nothing it declares is expanded or fetched."""
-
-
-def parse_xml_without_dtd(body: bytes) -> ElementTree.Element:
-    """Build an ElementTree from expat with every DTD refused at its first declaration.
-
-    The C-accelerated ``XMLParser`` hides its expat handlers, so the tree is built
-    here from the same expat parser; namespaced names keep ElementTree's ``{uri}local``.
-    """
-    builder = ElementTree.TreeBuilder()
-    parser = expat.ParserCreate(namespace_separator=" ")
-
-    def name(raw: str) -> str:
-        uri, _, local = raw.rpartition(" ")
-        return f"{{{uri}}}{local}" if uri else local
-
-    def refuse(*_args: Any) -> None:
-        raise DtdRefused()
-
-    parser.StartDoctypeDeclHandler = refuse
-    parser.EntityDeclHandler = refuse
-    parser.ExternalEntityRefHandler = refuse
-    parser.StartElementHandler = lambda tag, attrs: builder.start(name(tag), {name(k): v for k, v in attrs.items()})
-    parser.EndElementHandler = lambda tag: builder.end(name(tag))
-    parser.CharacterDataHandler = builder.data
-    parser.Parse(body, True)
-    return builder.close()
 
 
 def parse_rss_items(body: bytes, source: FeedSource) -> list[FeedItem]:
@@ -200,6 +173,8 @@ class FeedSourcesFromMarkdown(Step[BriefInput, Brief, None]):
     """
 
     key = "feed_sources_from_markdown"
+    # Kept for graphs already published with it; new graphs read the table with the general Read table step.
+    internal = True
     icon = "list"
     label = "Read sources table"
     summary = "Read the sources table and focus text from a brief page."
@@ -244,17 +219,25 @@ class FeedSourcesFromMarkdown(Step[BriefInput, Brief, None]):
 
 
 class DedupeInput(BaseModel):
-    """The fetch map's per-source results; failed sources are skipped."""
+    """A fetch map's per-source results, and the item lists configured as named inputs; failed sources are skipped."""
 
-    model_config = ConfigDict(extra="forbid")
-    batches: list[MapItem[FeedItems]]
+    model_config = ConfigDict(extra="allow")
+    batches: list[MapItem[FeedItems]] = Field(default=[], title="Fetched item lists")
 
 
 class DedupeConfig(BaseModel):
     """Bound how many items continue."""
 
     model_config = ConfigDict(extra="forbid")
+    inputs: list[InputName] = Field(default=[], json_schema_extra={"widget": "tagInput"})
+    """Item lists beside ``batches``, each bound on its own to one step's ``{"items": [...]}``: one per branch."""
     limit: int = Field(default=30, ge=1, le=200)
+
+    @field_validator("inputs")
+    @classmethod
+    def unique_inputs(cls, names: list[str]) -> list[str]:
+        """Refuse repeated or reserved input names at publication."""
+        return unique_input_names(names)
 
 
 class DedupeItems(Step[DedupeInput, FeedItems, DedupeConfig]):
@@ -269,15 +252,34 @@ class DedupeItems(Step[DedupeInput, FeedItems, DedupeConfig]):
     summary = "Merge fetched item lists, remove duplicates and keep the newest."
     outcomes = {"done": "Items ready", "empty": "No items"}
 
+    @classmethod
+    def input_schema(cls, *, config: Any = None) -> dict[str, Any]:
+        """Take a map's ``batches``, or one optional item list per configured input: parallel branches joining here.
+
+        A branch that failed binds nothing, so its input is absent and skipped like a failed batch.
+        """
+        base = super().input_schema()
+        if config is None or not config.inputs:
+            return base
+        lists = FeedItems.model_json_schema()
+        defs = {**base.get("$defs", {}), **lists.pop("$defs", {}), "FeedItems": lists}
+        named = named_input_schema(base, config.inputs, keep_data=True)
+        properties = {**named["properties"], **{
+            name: {"$ref": "#/$defs/FeedItems", "title": named["properties"][name]["title"]} for name in config.inputs}}
+        return {**named, "properties": properties, "required": [], "additionalProperties": False, "$defs": defs}
+
     def run(self, ctx: Any) -> Settlement:
         seen: set[str] = set()
         items: list[FeedItem] = []
+        named = [FeedItems.model_validate(extra) if isinstance(extra := (ctx.input.model_extra or {}).get(name), dict)
+                 else None for name in ctx.config.inputs]
         failed = 0
-        for batch in ctx.input.batches:
-            if not isinstance(batch.output, FeedItems):
+        batches = [batch.output for batch in ctx.input.batches] + named
+        for batch in batches:
+            if not isinstance(batch, FeedItems):
                 failed += 1
                 continue
-            for item in batch.output.items:
+            for item in batch.items:
                 key = item.url.rstrip("/")
                 if key not in seen:
                     seen.add(key)

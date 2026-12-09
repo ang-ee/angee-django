@@ -11,7 +11,8 @@ const NodeProjection = v.looseObject({
   config: v.optional(v.record(v.string(), v.unknown()), {}),
   next: v.optional(v.record(v.string(), v.union([v.string(), v.array(v.string())])), {}),
 });
-const DocumentProjection = v.looseObject({ nodes: v.record(v.string(), NodeProjection) });
+// A new workflow starts with an empty draft: no nodes yet.
+const DocumentProjection = v.looseObject({ nodes: v.optional(v.record(v.string(), NodeProjection), {}) });
 const PublicationProjection = v.looseObject({
   nodes: v.record(v.string(), NodeProjection),
   contributions: v.optional(v.array(v.looseObject({
@@ -24,6 +25,8 @@ const DiagnosticsProjection = v.array(v.object({
   node: v.nullable(v.string()), path: v.array(v.union([v.string(), v.number()])), code: v.string(), message: v.string(),
 }));
 export type StudioNode = v.InferOutput<typeof NodeProjection>;
+/** A map node's body: a step and its settings and input, with no routes of its own. */
+export type StudioBody = { step: string; label?: string; config?: Record<string, unknown>; input?: unknown };
 export type StudioContribution = { key: string; value: StudioNode; sourceAddon: string; point: string };
 export type StudioPublication = { nodes: Record<string, StudioNode>; contributions: readonly StudioContribution[] };
 export type StudioValues = {
@@ -34,6 +37,20 @@ export type StudioValues = {
 export type IssueOrigin = "saved" | "save" | "publish" | "local";
 export type StudioIssues = { nodes: Record<string, Record<string, readonly string[]>>; formErrors: readonly string[]; origin?: IssueOrigin };
 export const EMPTY_ISSUES: StudioIssues = { nodes: {}, formErrors: [] };
+
+/** A map node's body: the step that runs for each item, when the node declares one. */
+export function studioBody(value: StudioNode): StudioBody | undefined {
+  const body = (value as { body?: unknown }).body;
+  return typeof body === "object" && body !== null && typeof (body as { step?: unknown }).step === "string" ? body as StudioBody : undefined;
+}
+
+const BodyDefaults = v.object({ config: v.optional(v.record(v.string(), v.unknown()), {}) });
+
+/** A map's new body: the picked step with its type's default settings, keeping an input already bound. */
+export function studioBodyFor(step: string, defaults: unknown, input: unknown): StudioBody {
+  const config = v.parse(BodyDefaults, defaults ?? {}).config as StudioBody["config"];
+  return { step, config, ...(input !== undefined ? { input } : {}) } as StudioBody;
+}
 
 /** Loaded authored keys also serve as the session's initial client identities. */
 export function studioValues(draft: unknown, layout: unknown): StudioValues {
@@ -116,8 +133,13 @@ export function projectStudioIssues(issues: StudioIssues, entries: StudioValues[
     if (!entry) continue;
     for (const [path, messages] of Object.entries(fields)) {
       const suffix = path === "[key]" ? "key" : `value.${path}`;
+      // A map body's settings are edited under the node too: `body.config.*` against the body step's fields.
+      const body = (entry.value as { body?: { step?: unknown; config?: Record<string, unknown> } }).body;
+      const bodyStep = typeof body?.step === "string" ? body.step : undefined;
       if (path === "[key]" || path === "label" || path === "config"
-          || (path.startsWith("config.") && formSpecHasControlForPath(configFields(entry.value.step), path.slice("config.".length), entry.value.config))) {
+          || (path.startsWith("config.") && formSpecHasControlForPath(configFields(entry.value.step), path.slice("config.".length), entry.value.config))
+          || (bodyStep !== undefined && (path === "body.step" || path === "body.config"
+            || (path.startsWith("body.config.") && formSpecHasControlForPath(configFields(bodyStep), path.slice("body.config.".length), body?.config ?? {}))))) {
         fieldErrors[`entries.${index}.${suffix}`] = messages;
       } else formErrors.push(...messages.map((message) => `${entry.key}: ${message}`));
     }
@@ -195,6 +217,110 @@ export function studioPredecessors(entries: StudioValues["entries"], id: string)
   const key = entries.find((entry) => entry.clientId === id)?.key;
   return entries.filter((entry) => Object.values(entry.value.next).some((targets) =>
     studioTargets(targets).some((target) => target === id || target === key)));
+}
+
+/** Every node that runs before a node: its predecessors and theirs, nearest first. */
+export function studioAncestors(entries: StudioValues["entries"], id: string): StudioValues["entries"] {
+  const seen = new Set<string>();
+  const order: StudioValues["entries"][number][] = [];
+  let frontier = [id];
+  while (frontier.length) {
+    const next: string[] = [];
+    for (const current of frontier) for (const node of studioPredecessors(entries, current)) {
+      if (seen.has(node.clientId) || node.clientId === id) continue;
+      seen.add(node.clientId);
+      order.push(node);
+      next.push(node.clientId);
+    }
+    frontier = next;
+  }
+  return order;
+}
+
+/** One place an input can read from: a node (by key), the current item or the run input, and a path in it. */
+export type StudioBindingSource = { from: string; path: readonly string[] };
+
+const SchemaProperties = v.object({ properties: v.optional(v.record(v.string(), v.unknown()), {}) });
+function schemaProperties(schema: unknown): Record<string, unknown> {
+  const read = v.safeParse(SchemaProperties, schema);
+  return read.success ? read.output.properties : {};
+}
+
+const SchemaRef = v.object({ $ref: v.string() });
+const SchemaDefs = v.object({ $defs: v.optional(v.record(v.string(), v.unknown()), {}) });
+/** A schema with a local `$ref` read from its root's `$defs`. */
+function resolved(schema: unknown, root: unknown): unknown {
+  const ref = v.safeParse(SchemaRef, schema);
+  if (!ref.success || !ref.output.$ref.startsWith("#/$defs/")) return schema;
+  const defs = v.safeParse(SchemaDefs, root);
+  return defs.success ? defs.output.$defs[ref.output.$ref.slice("#/$defs/".length)] : schema;
+}
+
+/** The paths of an output schema a binding can name: the whole output, then its fields, nested up to three deep. */
+export function studioOutputPaths(schema: unknown, depth = 3): readonly (readonly string[])[] {
+  const walk = (node: unknown, prefix: readonly string[]): (readonly string[])[] => prefix.length >= depth ? []
+    : Object.entries(schemaProperties(resolved(node, schema))).flatMap(([field, child]) =>
+      [[...prefix, field], ...walk(child, [...prefix, field])]);
+  return [[], ...walk(schema, [])];
+}
+
+/** One input a step declares, as its inspector lists it: the key, its title, and whether it is a named input. */
+export type StudioInputRow = { key: string; label: string; named: boolean };
+
+const PropertyTitle = v.object({ title: v.optional(v.string()) });
+/** The inputs a step declares, titled from its input schema; named inputs are the configured `inputs`. */
+export function studioInputRows(inputSchema: unknown, config: unknown, input: unknown): readonly StudioInputRow[] {
+  const properties = schemaProperties(inputSchema);
+  const named = new Set(studioInputNames(config));
+  return studioInputFields(inputSchema, config, input).map((key) => {
+    const title = v.safeParse(PropertyTitle, properties[key]);
+    return { key, label: (title.success && title.output.title) || key, named: named.has(key) };
+  });
+}
+
+/** The configured named inputs of a step: its `inputs` setting. */
+export function studioInputNames(config: unknown): readonly string[] {
+  const names = typeof config === "object" && config !== null ? (config as { inputs?: unknown }).inputs : undefined;
+  return Array.isArray(names) ? names.filter((name): name is string => typeof name === "string") : [];
+}
+
+/** The input fields a step names: its input schema's fields, its configured input names, and any already bound. */
+export function studioInputFields(inputSchema: unknown, config: unknown, input: unknown): readonly string[] {
+  const named = typeof config === "object" && config !== null && Array.isArray((config as { inputs?: unknown }).inputs)
+    ? ((config as { inputs: unknown[] }).inputs).filter((name): name is string => typeof name === "string") : [];
+  const bound = (studioInputSources(input) ?? []).flatMap((source) => source.field === undefined ? [] : [source.field]);
+  return [...new Set([...Object.keys(schemaProperties(inputSchema)), ...named, ...bound])];
+}
+
+/** How a step's input is declared: the default, field by field (none bound is "no input"), or one whole source. */
+export type StudioInputMode = "default" | "fields" | "whole" | "custom";
+export function studioInputMode(input: unknown): StudioInputMode {
+  if (input === undefined || input === null) return "default";
+  const sources = studioInputSources(input);
+  if (!sources) return "custom";
+  return sources.length === 1 && sources[0]!.field === undefined ? "whole" : "fields";
+}
+
+/** The input with one field bound to a source, or unbound when `source` is undefined. */
+export function studioBindField(input: unknown, field: string, source: StudioBindingSource | undefined): Record<string, unknown> {
+  const fields = studioInputMode(input) === "fields" ? { ...(input as Record<string, unknown>) } : {};
+  if (source) fields[field] = studioBinding(source);
+  else delete fields[field];
+  return fields;
+}
+
+/** Give one input field a fixed value: typed text that reads as JSON is kept as that JSON, other text as text. */
+export function studioFixField(input: unknown, field: string, text: string): Record<string, unknown> {
+  const fields = studioInputMode(input) === "fields" ? { ...(input as Record<string, unknown>) } : {};
+  let value: unknown = text;
+  try { value = JSON.parse(text); } catch { /* plain text */ }
+  fields[field] = { value };
+  return fields;
+}
+
+/** The binding shape `save_workflow_draft` takes for one source. */
+export function studioBinding(source: StudioBindingSource): { from: string; path?: string[] } {
+  return source.path.length ? { from: source.from, path: [...source.path] } : { from: source.from };
 }
 
 /** One problem a person can act on, addressed to its node's client id when it has one. */

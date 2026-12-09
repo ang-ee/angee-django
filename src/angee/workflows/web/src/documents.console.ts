@@ -26,6 +26,12 @@ export const StepRunResultDocument = graphql(`
   }
 `);
 
+export const MapItemResultsDocument = graphql(`
+  query MapItemResults($ids: [String!]!) {
+    steprun(where: { id: { _in: $ids } }) { id output created_at updated_at }
+  }
+`);
+
 export const RecordTimelineDocument = graphql(`
   query RecordTimeline($records: [TimelineRecordInput!]!, $runLimit: Int = 20, $run: String) {
     record_timeline(records: $records, run_limit: $runLimit, run: $run) {
@@ -100,6 +106,7 @@ export const WorkflowRunGraphDocument = graphql(`
       graph {
         nodes {
           key label step_label rank body_key outcomes { outcome label }
+          body { step step_label config config_schema }
           item_counts { status count } item_attempts step_run_id
         }
         edges { source outcome target taken item_count }
@@ -128,24 +135,24 @@ export const RevokeWorkflowTriggerGrantDocument = graphql(`
 export const WorkflowStudioDocument = graphql(`
   query WorkflowStudio($id: String!, $target: ID!) {
     workflow_by_pk(id: $id) {
-      id permissions draft draft_revision layout published { number document }
+      id permissions subject_model draft draft_revision layout published { number document input_schema }
     }
     workflow_step_choices(id: $target) {
-      key label icon category summary defaults config_schema internal outcomes output_schema schema_depends_on_config
+      key label icon category summary defaults config_schema internal outcomes input_schema output_schema schema_depends_on_config
     }
   }
 `);
 
 export const WorkflowStepOutcomesDocument = graphql(`
   query WorkflowStepOutcomes($id: ID!, $configurations: [WorkflowStepConfiguration!]!) {
-    workflow_step_outcomes(id: $id, configurations: $configurations) { node outcomes issues { node path code message } }
+    workflow_step_outcomes(id: $id, configurations: $configurations) { node outcomes input_schema output_schema issues { node path code message } }
   }
 `);
 
 export const SaveWorkflowDraftDocument = graphql(`
   mutation SaveWorkflowDraft($id: ID!, $draft: JSON!, $layout: JSON!, $revision: Int!, $nodeKeys: JSON!) {
     save_workflow_draft(id: $id, draft: $draft, layout: $layout, expected_revision: $revision, node_keys: $nodeKeys) {
-      revision diagnostics { node path code message }
+      ok revision diagnostics { node path code message }
     }
   }
 `);
