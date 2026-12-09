@@ -170,11 +170,12 @@ export const onePagerFixture = {
       "type": "string",
       "minLength": 1,
       "label": "Prompt Template",
+       "widget": "textarea",
       "presenceRequired": true
      },
      "inputs": {
       "type": "array",
-      "widget": "list",
+      "widget": "tagInput",
       "items": {
        "type": "any",
        "widget": "json"
