@@ -94,6 +94,6 @@ test("transport errors offer the shared reload action", async () => {
 
 test("the subject model is editable on New and before a version, read-only after", () => {
   expect(subjectModelField({})).toEqual({ readOnly: false });
-  expect(subjectModelField({ id: "wfl_a", editable_fields: ["name", "description", "subject_model"] })).toEqual({ readOnly: false });
-  expect(subjectModelField({ id: "wfl_a", editable_fields: ["name", "description"] })).toEqual({ readOnly: true });
+  expect(subjectModelField({ editable_fields: ["name", "description", "subject_model"] })).toEqual({ readOnly: false });
+  expect(subjectModelField({ editable_fields: ["name", "description"] })).toEqual({ readOnly: true });
 });
