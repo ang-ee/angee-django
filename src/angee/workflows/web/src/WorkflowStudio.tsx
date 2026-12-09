@@ -646,7 +646,7 @@ function StepSections({ path, value, clientId, entries, configForm, choices, dis
     </MetaSection> : null}
     <MetaSection title={t("studio.inputSection")}>
       {disabled || studioInputMode(value.input) === "custom" ? <MetaGrid rows={inputRows()} />
-        : <InputBindings input={value.input} rows={studioInputRows((item ? undefined : schemas.get(clientId)?.input) ?? choice?.input_schema, value.config, value.input)}
+        : <InputBindings key={clientId} input={value.input} rows={studioInputRows((item ? undefined : schemas.get(clientId)?.input) ?? choice?.input_schema, value.config, value.input)}
           names={namesField ? studioInputNames(value.config) : null} onNames={setNames}
           sources={bindingSources()} defaultLabel={defaultLabel()} onChange={setInput} />}
       {issues.length ? <ErrorBanner messages={[...issues]} /> : null}
@@ -818,6 +818,8 @@ function InputBindings({ input, rows, names, onNames, sources, defaultLabel, onC
   const t = useWorkflowsT();
   const [advanced, setAdvanced] = React.useState<ReadonlySet<string>>(new Set());
   const [adding, setAdding] = React.useState("");
+  // Picking "Fixed value" opens an empty box; the binding changes only once a value is typed.
+  const [fixing, setFixing] = React.useState<ReadonlySet<string>>(new Set());
   const mode = studioInputMode(input);
   const bound = new Map((studioInputSources(input) ?? []).map((source) => [source.field, source]));
   const options = sources.map((source) => ({ value: sourceValue(source), label: source.label }));
@@ -862,7 +864,7 @@ function InputBindings({ input, rows, names, onNames, sources, defaultLabel, onC
     const source = bound.get(row.key);
     const label = <span className="grid gap-0.5"><span>{row.label}</span>
       {row.label !== row.key ? <Code tone="muted">{row.key}</Code> : null}</span>;
-    const fixed = source?.kind === "value";
+    const fixed = source?.kind === "value" || fixing.has(row.key);
     const picked = chosen(source);
     const bind = (next: StudioBindingSource | undefined) => onChange(studioBindField(input, row.key, next));
     grid.push([label, <span className="grid min-w-0 gap-1">
@@ -875,14 +877,21 @@ function InputBindings({ input, rows, names, onNames, sources, defaultLabel, onC
             ...options, ...picked.extra,
           ]}
           onValueChange={(value) => value === DEFAULT_INPUT ? undefined
-            : value === FIXED ? onChange(studioFixField(input, row.key, ""))
-            : bind(value === UNBOUND ? undefined : parse(value))} />
+            : value === FIXED ? setFixing((open) => new Set(open).add(row.key))
+            : (setFixing((open) => { const next = new Set(open); next.delete(row.key); return next; }),
+              bind(value === UNBOUND ? undefined : parse(value)))} />
         {row.named && names ? <Button type="button" variant="ghost" size="iconSm" aria-label={t("studio.inputRemove", { field: row.label })}
           onClick={() => onNames(names.filter((name) => name !== row.key))}><Glyph name="x" /></Button> : null}
       </span>
-      {fixed ? <Input key={JSON.stringify(source.value)} size="sm" aria-label={t("studio.inputFixedValue", { field: row.label })}
-        defaultValue={typeof source.value === "string" ? source.value : JSON.stringify(source.value)}
-        onBlur={(event) => onChange(studioFixField(input, row.key, event.currentTarget.value))} /> : null}
+      {fixed ? <Input key={source?.kind === "value" ? JSON.stringify(source.value) : ":new"} size="sm"
+        aria-label={t("studio.inputFixedValue", { field: row.label })}
+        defaultValue={source?.kind !== "value" ? "" : typeof source.value === "string" ? source.value : JSON.stringify(source.value)}
+        onBlur={(event) => {
+          const text = event.currentTarget.value;
+          // An empty or unchanged box writes nothing: the binding it shows stays as stored.
+          if (text === event.currentTarget.defaultValue || (text === "" && source?.kind !== "value")) return;
+          onChange(studioFixField(input, row.key, text));
+        }} /> : null}
       {advancedToggle(row.key, source)}
       {freePath(row.key, source, bind)}
     </span>]);

@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { createKeyedEntry, defaultWidgets, deserializeFormSpec } from "@angee/ui";
-import { captureStudioIssues, dropStudioIssue, projectStudioIssues, studioCanLink, studioFieldReaders, studioAncestors, studioBindField, studioBody, studioBodyFor, studioInputFields, studioFixField, studioInputMode, studioInputRows, studioOutputPaths, studioSnapshot, studioTargets, studioValues } from "./studio-state";
+import { captureStudioIssues, dropStudioIssue, projectStudioIssues, studioCanLink, studioFieldReaders, studioAncestors, studioBindField, studioBody, studioBodyFor, studioInputFields, studioFixField, studioInputMode, studioInputSources, studioInputRows, studioOutputPaths, studioSnapshot, studioTargets, studioValues } from "./studio-state";
 
 const configFields = new Map([["echo", deserializeFormSpec({ type: "object", properties: {
   target: { type: "string" }, hidden: { type: "string", hidden: true },
@@ -153,4 +153,10 @@ test("a fixed value keeps JSON as JSON and other text as text", () => {
   expect(studioFixField({ body: { from: "write" } }, "if_exists", "UPDATE"))
     .toEqual({ body: { from: "write" }, if_exists: { value: "UPDATE" } });
   expect(studioFixField({}, "limit", "3")).toEqual({ limit: { value: 3 } });
+});
+
+test("a source binding with a deep or unlisted path still reads as a source, never as a fixed value", () => {
+  expect(studioInputSources({ data: { from: "get_lobsters", path: ["body", "channel", "item", 0] } }))
+    .toEqual([{ field: "data", kind: "source", sources: ["get_lobsters"], path: ["body", "channel", "item", 0] }]);
+  expect(studioInputMode({ data: { other: 1 } })).toBe("custom");
 });

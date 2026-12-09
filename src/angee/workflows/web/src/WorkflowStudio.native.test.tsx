@@ -463,6 +463,28 @@ test("an input binds field by field from an earlier step's output", async () => 
 });
 
 
+test("picking Fixed value keeps the stored binding until a value is typed", async () => {
+  const requests = vi.fn();
+  render(<StudioStory linked onRequest={requests} />);
+  fireEvent.click(await screen.findByTestId("rf__node-second"));
+  const source = await screen.findByRole("combobox", { name: "Source of focus" });
+  fireEvent.click(source);
+  const fixed = await screen.findByRole("option", { name: "Fixed value" });
+  fireEvent.pointerDown(fixed, { pointerType: "mouse" });
+  fireEvent.click(fixed);
+  const box = await screen.findByRole("textbox", { name: "Fixed value of focus" });
+  // An empty box written nowhere: the draft is still clean, so nothing is saved.
+  fireEvent.blur(box);
+  expect((screen.getByRole("button", { name: "Save draft" }) as HTMLButtonElement).getAttribute("aria-disabled")).toBe("true");
+  fireEvent.change(box, { target: { value: "UPDATE" } });
+  fireEvent.blur(box);
+  fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
+  await waitFor(() => expect(requests.mock.calls.some(([request]) => request.fields.includes("save_workflow_draft"))).toBe(true));
+  const save = requests.mock.calls.map(([request]) => request).find((request) => request.fields.includes("save_workflow_draft"));
+  expect(save.variables.draft.nodes.second.input).toEqual({ focus: { value: "UPDATE" } });
+});
+
+
 test("config issues are reapplied after history resets the form", async () => {
   render(<StudioStory invalid />);
   await selectEntry();
