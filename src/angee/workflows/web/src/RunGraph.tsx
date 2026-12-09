@@ -155,8 +155,10 @@ function BodySettings({ body }: { body: NonNullable<RunGraphNode["body"]> }) {
   }, [body.config_schema, widgets]);
   // A setting holding nothing reads as its default; a setting its form hides (`showWhen`) stays hidden.
   const shown = Object.fromEntries(fields.map((field) => [field.name, config[field.name] ?? field.defaultValue]));
-  const rows = fields.filter((field) => !field.hidden && (!field.showWhen || field.showWhen(shown)) && shown[field.name] !== undefined
-    && !(Array.isArray(shown[field.name]) && (shown[field.name] as unknown[]).length === 0))
+  // A setting that holds nothing (null, empty text, an empty list or object) has no row.
+  const empty = (value: unknown) => value == null || value === ""
+    || (typeof value === "object" && Object.keys(value as object).length === 0);
+  const rows = fields.filter((field) => !field.hidden && (!field.showWhen || field.showWhen(shown)) && !empty(shown[field.name]))
     .map((field) => {
       const value = shown[field.name];
       const inline = inlineValue(value);
