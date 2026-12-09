@@ -311,8 +311,7 @@ test("Studio projects extension points and immutable contributed nodes with thei
   fireEvent.click(contributed);
   expect(screen.getAllByText("Contributed by tests.extcontrib").length).toBeGreaterThan(0);
   expect(screen.getByText("after_entry")).toBeTruthy();
-  // A read-only contributed node offers no Delete.
-  expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
+  expect(screen.getByRole("button", { name: "Delete selection" }).matches("[disabled], [aria-disabled='true']")).toBe(true);
 
   fireEvent.click(screen.getByTestId("rf__node-entry"));
   fireEvent.change(await screen.findByRole("textbox", { name: "Label" }), { target: { value: "Edited entry" } });
@@ -340,7 +339,7 @@ test("typing config keeps graph outcomes and editing available until the history
   fireEvent.blur(threshold);
   await waitFor(() => expect(requests.mock.calls.filter(([request]) => request.fields.includes("workflow_step_outcomes"))).toHaveLength(count + 1));
   expect(editor().readOnly).toBe(false);
-  expect(screen.getByRole("button", { name: "Delete" }).matches("[disabled], [aria-disabled='true']")).toBe(false);
+  expect(screen.getByRole("button", { name: "Delete selection" }).matches("[disabled], [aria-disabled='true']")).toBe(false);
   release?.();
 });
 
@@ -480,7 +479,7 @@ test("undo removes an added step and redo brings it back", async () => {
 test("undo brings back a deleted step and redo removes it again", async () => {
   render(<StudioStory linked />);
   fireEvent.click(await screen.findByTestId("rf__node-second"));
-  fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Delete selection" }));
   await waitFor(() => expect(nodeId("second")).toBeUndefined());
   fireEvent.click(screen.getByRole("button", { name: "Undo" }));
   await waitFor(() => expect(nodeId("second")).toBeTruthy());
@@ -508,14 +507,14 @@ test("the inspector reads header, settings, inputs, output and next, with each i
   const label = await screen.findByRole("textbox", { name: "Label" });
   const inspector = label.closest("header")!.parentElement!;
   expect(within(inspector).getAllByRole("heading").map((heading) => heading.textContent))
-    .toEqual(["Second", "Settings", "Input", "Output", "Next"]);
+    .toEqual(["Second", "Settings", "Input", "Output · 1 field, read-only", "Next"]);
   expect(within(inspector).getByText("second")).toBeTruthy();
   expect(within(inspector).getByText("Return the input unchanged.")).toBeTruthy();
   expect(within(inspector).getByText("Entry / data")).toBeTruthy();
-  const output = within(inspector).getByRole("button", { name: "Output" });
+  const output = within(inspector).getByRole("button", { name: /^Output/ });
   expect(output.getAttribute("aria-expanded")).toBe("false");
   fireEvent.click(output);
-  expect(await within(inspector).findByText("Required")).toBeTruthy();
+  expect(await within(inspector).findByText(/required/)).toBeTruthy();
   expect(within(inspector).getByRole("combobox", { name: "Next step for Error" }).textContent).toContain("Ends the run");
 });
 
@@ -528,7 +527,7 @@ test("Next reroutes, removes and inserts on a route from the inspector", async (
   fireEvent.click(screen.getByRole("button", { name: "More for Done" }));
   fireEvent.click(await screen.findByRole("menuitem", { name: "Remove route" }));
   await waitFor(() => expect(hasLink("entry", "done", "second")).toBe(false));
-  expect(screen.queryByRole("button", { name: "Delete" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Delete selection" })).toBeTruthy();
   fireEvent.click(screen.getByRole("combobox", { name: "Next step for Done" }));
   const second = await screen.findByRole("option", { name: "Second (second)" });
   fireEvent.pointerDown(second, { pointerType: "mouse" });

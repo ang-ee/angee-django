@@ -119,12 +119,14 @@ export interface DescriptorFieldListProps {
    * controls also unmount for tabs and sections.
    */
   unregisterHidden?: boolean;
+  /** Draw each field's label. Off when a surrounding heading already names a single field. Defaults to on. */
+  showLabels?: boolean;
 }
 
 /** Render descriptors in the value tree of the enclosing ActionFormProvider's React Hook Form form.
  * @kind surface
  */
-export function DescriptorFieldList({ fields, readOnly = false, unregisterHidden = false }: DescriptorFieldListProps): React.ReactElement {
+export function DescriptorFieldList({ fields, readOnly = false, unregisterHidden = false, showLabels = true }: DescriptorFieldListProps): React.ReactElement {
   const form = useFormContext<Record<string, unknown>>();
   const memory = usePresetMemory();
   if (!form) throw new Error("DescriptorFieldList requires a React Hook Form FormProvider.");
@@ -156,6 +158,7 @@ export function DescriptorFieldList({ fields, readOnly = false, unregisterHidden
         <LabeledDescriptorField
           key={field.controlKey}
           field={field}
+          showLabel={showLabels}
           value={control.value}
           dialogValues={values}
           messages={fieldState.error ? fieldErrorMessages(

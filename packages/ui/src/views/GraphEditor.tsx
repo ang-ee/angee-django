@@ -58,9 +58,6 @@ export interface GraphEditorProps {
    * ports carry their names and the caller edits routes elsewhere. Defaults to on. */
   connectionList?: boolean;
   readOnly?: boolean;
-  /** Caller buttons in the floating action group, before and after Tidy. */
-  leadingActions?: React.ReactNode;
-  trailingActions?: React.ReactNode;
   selected?: GraphEditorSelection;
   onSelectionChange?: (selected: GraphEditorSelection) => void;
   canLink: (from: string, port: string, to: string) => boolean;
@@ -80,11 +77,10 @@ export interface GraphEditorProps {
   className?: string;
 }
 
-/** 200 wide; 104 high is padding, the title row and one outcome row. */
-const DEFAULT_NODE_STYLE = graphNodeStyle("var(--border-default)", "neutral", { width: 200, height: 104 });
+const DEFAULT_NODE_STYLE = graphNodeStyle("var(--border-strong)", "neutral", { height: 100 });
 const EMPTY_SELECTION: GraphEditorSelection = { nodes: [], link: null };
 /** Links leave named ports, so they curve from port to input. */
-const EDGE_STYLE: GraphViewEdgeStyle = { curve: "bezier", strokeWidth: 1.5 };
+const EDGE_STYLE: GraphViewEdgeStyle = { curve: "bezier" };
 
 /** Controlled graph editing. Connection policy and every data mutation belong to the caller.
  * @kind surface
@@ -92,7 +88,7 @@ const EDGE_STYLE: GraphViewEdgeStyle = { curve: "bezier", strokeWidth: 1.5 };
 export function GraphEditor({
   nodes, links, layout, layoutOptions, canLink, onLink, onUnlink, onDelete, onLayoutChange, onLayoutResolved,
   onInsertOnLink, onAddFromPort, nodeActions, status, nodeStyles, ariaLabel, className, initialView, miniMap,
-  connectionList = true, readOnly = false, leadingActions, trailingActions, selected: controlledSelection, onSelectionChange,
+  connectionList = true, readOnly = false, selected: controlledSelection, onSelectionChange,
 }: GraphEditorProps): React.ReactElement {
   const t = useUiT();
   const resolvedLayoutOptions = useValueStable(layoutOptions);
@@ -198,22 +194,20 @@ export function GraphEditor({
         deleteSelection();
       }}
     >
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border-subtle p-2">
+        <Button type="button" size="sm" onClick={autoLayout} disabled={readOnly || !nodes.length}>
+          {t("graph.autoLayout")}
+        </Button>
+        <Button type="button" size="sm" onClick={deleteSelection}
+          disabled={readOnly || (!editableSelected.length && (!selectedLink || linkReadOnly(selectedLink)))}>
+          {t("graph.deleteSelected")}
+        </Button>
+      </div>
       <GraphView
         className="min-h-0 flex-[3]"
         layout={resolvedLayoutOptions}
         initialView={initialView}
         miniMap={miniMap}
-        actions={<>
-          {leadingActions}
-          <Button type="button" variant="ghost" size="sm" onClick={autoLayout} disabled={readOnly || !nodes.length}>
-            {t("graph.autoLayout")}
-          </Button>
-          {/* Shown only while something deletable is selected; Delete and Backspace do the same. */}
-          {readOnly || (!editableSelected.length && (!selectedLink || linkReadOnly(selectedLink))) ? null : <Button type="button" variant="ghost" size="sm" onClick={deleteSelection}>
-            {t("graph.deleteSelected")}
-          </Button>}
-          {trailingActions}
-        </>}
         fitViewRequest={fitViewRequest}
         nodes={renderedNodes}
         edges={renderedEdges}

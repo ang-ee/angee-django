@@ -73,16 +73,24 @@ test("adding a text field writes a required string property; a name commits once
   expect(commit).toHaveBeenCalledTimes(1);
 });
 
-test("the read view lists each field with its type and whether it is required; another shape reads as JSON", () => {
+test("the read view tables each field with its type and whether it is required; another shape reads as JSON", () => {
   const Read = jsonSchemaFieldsWidget.read;
   const { unmount } = render(<Read value={{ type: "object", required: ["title"],
     properties: { title: { type: "string" }, tags: { type: "array", items: { type: "string" } }, data: { type: "object" } } }} readOnly />);
-  const items = screen.getAllByRole("listitem").map((item) => item.textContent);
-  expect(items).toEqual(["titleTextRequired", "tagsList of text", "dataCustom"]);
+  const rows = screen.getAllByRole("row").slice(1).map((row) => row.textContent);
+  expect(rows).toEqual(["titleText, required", "tagsList of text", "dataCustom"]);
   unmount();
   render(<Read value={["not", "a", "schema"]} readOnly />);
-  expect(screen.queryByRole("listitem")).toBeNull();
+  expect(screen.queryByRole("table")).toBeNull();
   expect(screen.getByText(/"not"/)).toBeTruthy();
+});
+
+test("the read view's value column is headed by widgetOptions.valueLabel and reads text plainly", () => {
+  const Read = jsonSchemaFieldsWidget.read;
+  render(<Read value={{ type: "object", properties: { title: { type: "string" } } }} row={{ fallback: { title: "None yet" } }}
+    field={{ widgetOptions: { valueField: "fallback", valueLabel: "If no answer" } }} readOnly />);
+  expect(screen.getByRole("columnheader", { name: "If no answer" })).toBeTruthy();
+  expect(screen.getByRole("cell", { name: "None yet" })).toBeTruthy();
 });
 
 const configSpec = { type: "object", properties: {

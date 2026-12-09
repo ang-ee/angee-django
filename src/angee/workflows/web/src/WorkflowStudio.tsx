@@ -3,8 +3,8 @@ import * as v from "valibot";
 import { publicGraphQLErrorsFromUnknown, useAuthoredMutation, useAuthoredQuery, stableSerialize } from "@angee/refine";
 import type { DocumentType } from "@angee/gql/console";
 import {
-  ActionFormProvider, ActionMenu, ActionTrigger, Alert, Button, Chip, Code, Collapsible, Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSearch, DescriptorFieldList, Dialog, ErrorBanner, FieldValue, Glyph, GraphEditor,
-  JsonValueSchema, LoadingPanel, MetaGrid, PaneToolbar, PrimaryPanePublisher, RecordIssues, SchemaFieldRemovalProvider, SectionEyebrow, Select, applyFormErrors, createKeyedEntry,
+  ActionFormProvider, ActionMenu, ActionTrigger, Alert, Button, Chip, Code, Collapsible, Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSearch, DescriptorFieldList, Dialog, ErrorBanner, FieldValue, GraphEditor,
+  JsonValueSchema, LoadingPanel, MetaGrid, MetaSection, PaneToolbar, PrimaryPanePublisher, RecordIssues, SchemaFieldRemovalProvider, SectionEyebrow, Select, applyFormErrors, createKeyedEntry,
   placeGraphNodeBeside,
   deserializeFormSpec, errorMessage, formSubmitError, savedFormSubmitResult, useActionForm, useAppRuntime, useConfirm, useWatch, useFormState, useChatter, useChatterContent, useFormHistory,
   pathnameChanges, useRuntimeViewAs, useUnsavedChangesNavigationGuard,
@@ -30,7 +30,7 @@ type AddIntent = { from?: string; port?: string; replace?: string; link?: GraphE
 /** Route one port: drop `previous`, add `to`. */
 type Route = (from: string, port: string, previous?: string, to?: string) => void;
 /** GraphEditor's default node box, used to place a step added from the inspector beside its source. */
-const NODE_SIZE = { width: 200, height: 104 };
+const NODE_SIZE = { width: 188, height: 100 };
 const EMPTY_SELECTION: GraphEditorSelection = { nodes: [], link: null };
 const ConfigDefaults = v.object({ config: v.optional(v.record(v.string(), v.unknown()), {}) });
 const emptyConfigSchema = { type: "object", properties: {} };
@@ -303,11 +303,13 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
       {/* The studio's own band: the draft's state as scope, the editing verbs as the pane's actions. */}
       <PaneToolbar
         scope={<>
-          {/* Plain muted text, as the board's draft line; not a chip. */}
-          <span className="text-13 text-fg-muted">{[version == null ? t("studio.unpublished") : t("studio.version", { number: version }),
-            pointNames.length ? t("studio.extensionPoints", { names: pointNames.join(", ") }) : null].filter(Boolean).join(" · ")}</span>
+          <Chip tone={version == null ? "muted" : "neutral"}>{version == null ? t("studio.unpublished") : t("studio.version", { number: version })}</Chip>
+          {pointNames.length ? <Chip tone="muted">{t("studio.extensionPoints", { names: pointNames.join(", ") })}</Chip> : null}
         </>}
         actions={[
+          { icon: "undo-2", label: t("studio.undo"), disabled: disabled || !history.canUndo, onClick: () => { history.undo(); applyIssues(); commitConfigurations(); } },
+          { icon: "redo-2", label: t("studio.redo"), disabled: disabled || !history.canRedo, onClick: () => { history.redo(); applyIssues(); commitConfigurations(); } },
+          { icon: "plus", label: t("studio.addStep"), text: true, disabled, onClick: () => setIntent({}) },
           { icon: "check", label: t("studio.save"), text: true, disabled: disabled || !form.formState.isDirty, onClick: () => void action.run() },
           { icon: "arrow-up-right", label: t("studio.publish"), text: true, disabled: disabled || form.formState.isDirty || conflict !== null, onClick: () => void publishSaved() },
         ]}
@@ -327,15 +329,7 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
       <StudioGraph form={form} choices={initial.workflow_step_choices} ready={Boolean(outcomes.data)} outcomesError={outcomes.error} offered={offered}
         problemIds={problems.flatMap((problem) => problem.node === undefined ? [] : [problem.node])}
         topology={topology} publication={published} selection={selection}
-        select={select} disabled={disabled} update={update} route={route} add={setIntent} layoutResolved={layoutResolved}
-        leadingActions={<Button type="button" variant="ghost" size="sm" disabled={disabled} onClick={() => setIntent({})}>
-          <Glyph name="plus" />{t("studio.addStep")}</Button>}
-        trailingActions={<>
-          <Button type="button" variant="ghost" size="iconSm" aria-label={t("studio.undo")} disabled={disabled || !history.canUndo}
-            onClick={() => { history.undo(); applyIssues(); commitConfigurations(); }}><Glyph name="undo-2" /></Button>
-          <Button type="button" variant="ghost" size="iconSm" aria-label={t("studio.redo")} disabled={disabled || !history.canRedo}
-            onClick={() => { history.redo(); applyIssues(); commitConfigurations(); }}><Glyph name="redo-2" /></Button>
-        </>} />
+        select={select} disabled={disabled} update={update} route={route} add={setIntent} layoutResolved={layoutResolved} />
     </div>
     <Dialog.Root open={intent !== null} onOpenChange={(open) => { if (!open) setIntent(null); }}>
       <Dialog.Portal><Dialog.Backdrop /><Dialog.Content>
@@ -378,43 +372,46 @@ function StepPalette({ choices, used, where, disabled, add, titled = true }: {
   const [expanded, setExpanded] = React.useState<ReadonlySet<string>>(new Set());
   const searching = search.trim() !== "";
   return <section aria-label={t("studio.palette")} className="flex h-full min-h-0 flex-col bg-sheet">
-    <header className="grid gap-1 px-5 pt-5">
-      {titled ? <h2 className="text-lg font-semibold text-fg">{t("studio.palette")}</h2> : null}
-      {where ? <p className="text-13 text-fg-2">{t("studio.addsAfter", { where })}</p> : null}
-    </header>
+    {titled ? <h2 className="p-3 text-sm font-semibold text-fg">{t("studio.palette")}</h2> : null}
+    {where ? <p className="px-3 py-2 text-13 text-fg-muted">{t("studio.addsAfter", { where })}</p> : null}
     <Command label={t("studio.palette")} className="min-h-0 flex-1">
-      <div className="border-b border-border-subtle px-5 pb-4 pt-3">
-        <CommandSearch icon={null} className="h-9 gap-0 rounded-8 border-0 bg-inset px-3">
-          <CommandInput placeholder={t("studio.searchStepsCount", { count: offered.length })} value={search} onValueChange={setSearch} />
-        </CommandSearch>
-      </div>
-      <CommandList className="max-h-none flex-1 px-2 py-3">
+      <CommandSearch>
+        <CommandInput placeholder={t("studio.searchStepsCount", { count: offered.length })} value={search} onValueChange={setSearch} />
+      </CommandSearch>
+      {/* The list takes the pane's height; the pane scrolls it once. */}
+      <CommandList className="max-h-none flex-1">
         <CommandEmpty>{t("studio.noStepsFound")}</CommandEmpty>
         {groups.map(([heading, members]) => {
           const inUse = members.filter((choice) => used.has(choice.key)).length;
           const open = searching || (inUse > 0) !== toggled.has(heading);
           const preview = members.length > PALETTE_GROUP_PREVIEW && !expanded.has(heading) && !searching
             ? Math.max(inUse, PALETTE_PREVIEW_ROWS) : members.length;
-          return <CommandGroup key={heading} className="pb-2">
-            <button type="button" aria-expanded={open} disabled={searching}
-              className="flex h-9 w-full items-center gap-1 rounded-8 px-3 text-left text-13"
-              onClick={() => setToggled((current) => { const next = new Set(current); if (next.has(heading)) next.delete(heading); else next.add(heading); return next; })}>
-              <span className="font-semibold text-fg">{heading}</span>
-              <span className="text-fg-muted">{members.length}</span>
-              <Glyph name={open ? "chevron-down" : "chevron-right"} className="ml-auto size-3.5 text-fg-muted" />
-            </button>
-            {open ? members.slice(0, preview).map((choice) => <CommandItem key={choice.key} value={choice.key} keywords={[choice.label, choice.summary]}
-              disabled={disabled} onSelect={() => add(choice)} className="h-auto min-h-[34px] rounded-8 px-3 py-2">
-              {/* Names only; the highlighted step shows its summary. */}
-              <span className="grid min-w-0 flex-1 gap-0.5">
-                <span className="flex items-center gap-2 text-13 text-fg">{choice.label}
-                  {used.has(choice.key) ? <span className="ml-auto text-2xs text-fg-muted">{t("studio.inUse")}</span> : null}</span>
-                {choice.summary ? <span className="hidden text-12 text-fg-muted [[data-selected=true]_&]:block">{choice.summary}</span> : null}
-              </span>
-            </CommandItem>) : null}
-            {open && preview < members.length ? <Button type="button" variant="link" size="sm" className="ml-1"
-              onClick={() => setExpanded((current) => new Set(current).add(heading))}>
-              {t("studio.showMore", { count: members.length - preview })}</Button> : null}
+          const toggle = () => setToggled((current) => {
+            const next = new Set(current);
+            if (next.has(heading)) next.delete(heading); else next.add(heading);
+            return next;
+          });
+          return <CommandGroup key={heading}>
+            {/* The shared section disclosure; a search keeps every group open. */}
+            <Collapsible.Root open={open} onOpenChange={() => { if (!searching) toggle(); }} variant="section">
+              <Collapsible.Trigger disabled={searching}>
+                <Collapsible.Icon />{heading}<span className="text-fg-muted">{members.length}</span>
+              </Collapsible.Trigger>
+              <Collapsible.Panel>
+                {members.slice(0, preview).map((choice) => <CommandItem key={choice.key} value={choice.key} keywords={[choice.label, choice.summary]}
+                  disabled={disabled} onSelect={() => add(choice)}>
+                  {/* Names only; the highlighted step shows its summary. */}
+                  <span className="grid min-w-0 flex-1 gap-0.5">
+                    <span className="flex items-center gap-2">{choice.label}
+                      {used.has(choice.key) ? <Chip tone="muted">{t("studio.inUse")}</Chip> : null}</span>
+                    {choice.summary ? <span className="hidden text-12 text-fg-muted [[data-selected=true]_&]:block">{choice.summary}</span> : null}
+                  </span>
+                </CommandItem>)}
+                {preview < members.length ? <Button type="button" variant="link" size="sm"
+                  onClick={() => setExpanded((current) => new Set(current).add(heading))}>
+                  {t("studio.showMore", { count: members.length - preview })}</Button> : null}
+              </Collapsible.Panel>
+            </Collapsible.Root>
           </CommandGroup>;
         })}
       </CommandList>
@@ -461,6 +458,7 @@ function NodeInspector({ index, form, configForm, choices, offered, route, addSt
   const confirm = useConfirm();
   const { widgets } = useAppRuntime();
   const entries = useWatch({ control: form.control, compute: (values: StudioValues) => values.entries });
+  const [editingOutput, setEditingOutput] = React.useState(false);
   const entry = entries[index];
   const config = configForm(entry?.value.step ?? "");
   const prefix = `entries.${index}`;
@@ -491,7 +489,8 @@ function NodeInspector({ index, form, configForm, choices, offered, route, addSt
   const outputField = config.fields.find((field) => field.widget === OUTPUT_SCHEMA_WIDGET);
   // A field the output editor shows as its value column is not edited a second time.
   const valueField = outputField?.widgetOptions?.valueField;
-  const settings = config.fields.filter((field) => field.name !== valueField);
+  // The output schema and its value column are edited in the Output section, not with the settings.
+  const settings = config.fields.filter((field) => field.name !== valueField && field.name !== outputField?.name);
   const configured = entry.value.config as Record<string, unknown> | undefined;
   // Removing an output field a later step reads asks first, naming those steps.
   const confirmRemoval = async (field: string) => {
@@ -525,48 +524,58 @@ function NodeInspector({ index, form, configForm, choices, offered, route, addSt
         </ActionMenu>
       </span> }));
   });
-  return <div className="grid divide-y divide-border-subtle" onFocusCapture={() => start(prefix)}
+  return <div className="grid gap-4 p-3" onFocusCapture={() => start(prefix)}
     onBlurCapture={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) commit(prefix); }}>
-    <header className="grid gap-1 px-5 pb-4 pt-5">
-      <h3 className="text-lg font-semibold text-fg">{entry.value.label || stepLabel(entry.value.step)}</h3>
-      <Code tone="muted" className="text-2xs">{entry.key}</Code>
-      {choice?.summary ? <p className="mt-2 text-13 text-fg-2">{choice.summary}</p> : null}
+    <header className="grid gap-1">
+      <h3 className="text-13 font-semibold text-fg">{entry.value.label || stepLabel(entry.value.step)}</h3>
+      <Code tone="muted">{entry.key}</Code>
+      {choice?.summary ? <p className="text-13 text-fg-muted">{choice.summary}</p> : null}
       <DescriptorFieldList fields={[
         { name: `${prefix}.value.label`, label: t("studio.label"), widget: "text" },
         { name: `${prefix}.key`, label: t("studio.key"), widget: "text" },
       ]} readOnly={disabled} />
     </header>
-    {config.fields.length || config.error ? <InspectorSection title={t("studio.settingsSection")}>
+    {config.fields.length || config.error ? <MetaSection title={t("studio.settingsSection")}>
       {config.fields.length
         ? <SchemaFieldRemovalProvider confirm={confirmRemoval}>
           {/* One object field owns the config value (omitted settings stay absent); the section heading
               names it, so the object draws no label or frame of its own. */}
-          <DescriptorFieldList fields={[{ name: `${prefix}.value.config`, widget: "object", objectTemplate: settings,
-            widgetOptions: { frame: false } }]} readOnly={disabled} />
+          <DescriptorFieldList showLabels={false} fields={[{ name: `${prefix}.value.config`, label: t("studio.settingsSection"), widget: "object",
+            objectTemplate: settings, widgetOptions: { frame: false } }]} readOnly={disabled} />
         </SchemaFieldRemovalProvider>
         : null}
       {config.error ? <ErrorBanner description={config.error} /> : null}
-    </InspectorSection> : null}
-    <InspectorSection title={t("studio.inputSection")}><MetaGrid rows={inputRows()} /></InspectorSection>
-    {output != null ? <section className="grid gap-3 px-5 py-4">
-      {/* A step type's fixed output is reference: read-only and closed until asked for. */}
-      <Collapsible.Root defaultOpen={Boolean(outputField)}>
-        <h3 className="text-13 font-semibold text-fg"><Collapsible.Trigger className="flex w-full items-center gap-1">{t("studio.outputSection")}<Collapsible.Icon className="ml-auto" /></Collapsible.Trigger></h3>
-        <Collapsible.Panel>{outputField && OutputRead
-          ? <OutputRead value={output} row={configured} field={{ label: outputField.label, widgetOptions: outputField.widgetOptions }} readOnly />
-          : <FieldValue value={v.parse(JsonValueSchema, output)} widget={OUTPUT_SCHEMA_WIDGET} />}</Collapsible.Panel>
-      </Collapsible.Root>
+    </MetaSection> : null}
+    <MetaSection title={t("studio.inputSection")}><MetaGrid rows={inputRows()} /></MetaSection>
+    {output != null ? <section className="grid gap-2">
+      {outputField ? <>
+        {/* An output the step's config declares reads as a table; Edit opens the field editor. */}
+        <div className="flex items-center gap-2">
+          <SectionEyebrow as="h3">{t("studio.outputSection")} · {t("studio.fieldCount", { count: fieldCount(output) })}</SectionEyebrow>
+          {!disabled ? <Button type="button" variant="link" size="sm" aria-expanded={editingOutput}
+            onClick={() => setEditingOutput((value) => !value)}>{editingOutput ? t("studio.done") : t("studio.edit")}</Button> : null}
+        </div>
+        {editingOutput && !disabled
+          ? <SchemaFieldRemovalProvider confirm={confirmRemoval}>
+            <DescriptorFieldList showLabels={false} fields={[{ name: `${prefix}.value.config`, label: t("studio.outputSection"), widget: "object", widgetOptions: { frame: false },
+              objectTemplate: config.fields.filter((field) => field.name === outputField.name) }]} />
+          </SchemaFieldRemovalProvider>
+          : OutputRead ? <OutputRead value={output} row={configured} field={{ label: outputField.label, widgetOptions: outputField.widgetOptions }} readOnly />
+          : <FieldValue value={v.parse(JsonValueSchema, output)} widget={OUTPUT_SCHEMA_WIDGET} />}
+      </> : <Collapsible.Root>
+        {/* A step type's fixed output is reference: read-only and closed until asked for. */}
+        <SectionEyebrow as="h3"><Collapsible.Trigger><Collapsible.Icon />{t("studio.outputSection")} · {t("studio.fieldCountReadOnly", { count: fieldCount(output) })}</Collapsible.Trigger></SectionEyebrow>
+        <Collapsible.Panel><FieldValue value={v.parse(JsonValueSchema, output)} widget={OUTPUT_SCHEMA_WIDGET} /></Collapsible.Panel>
+      </Collapsible.Root>}
     </section> : null}
-    {nextRows.length ? <InspectorSection title={t("studio.nextSection")}><MetaGrid rows={nextRows} /></InspectorSection> : null}
+    {nextRows.length ? <MetaSection title={t("studio.nextSection")}><MetaGrid rows={nextRows} /></MetaSection> : null}
   </div>;
 }
 
-/** One inspector section: a 13px semibold heading over its content, ruled from the one above. */
-function InspectorSection({ title, children }: { title: React.ReactNode; children: React.ReactNode }): React.ReactElement {
-  return <section className="grid gap-3 px-5 py-4">
-    <h3 className="text-13 font-semibold text-fg">{title}</h3>
-    {children}
-  </section>;
+/** How many fields an object schema declares; zero for any other shape. */
+function fieldCount(schema: unknown): number {
+  const properties = typeof schema === "object" && schema !== null ? (schema as { properties?: unknown }).properties : undefined;
+  return typeof properties === "object" && properties !== null ? Object.keys(properties).length : 0;
 }
 
 /** The draft's problems in one list; choosing one opens its step. */
@@ -590,8 +599,7 @@ const StructureProjection = v.array(v.object({
   clientId: v.string(), key: v.string(), step: v.string(), label: v.string(),
   next: v.record(v.string(), v.union([v.string(), v.array(v.string())])),
 }));
-function StudioGraph({ form, choices, ready, outcomesError, offered, problemIds, topology, publication, selection, select, disabled, update, route, add, layoutResolved, leadingActions, trailingActions }: {
-  leadingActions: React.ReactNode; trailingActions: React.ReactNode;
+function StudioGraph({ form, choices, ready, outcomesError, offered, problemIds, topology, publication, selection, select, disabled, update, route, add, layoutResolved }: {
   form: Form; choices: readonly Choice[]; ready: boolean; outcomesError: unknown; offered: Offered; problemIds: readonly string[];
   topology: string; selection: GraphEditorSelection;
   publication: StudioPublication;
@@ -649,8 +657,7 @@ function StudioGraph({ form, choices, ready, outcomesError, offered, problemIds,
   const canLink = React.useCallback((from: string, _port: string, to: string) => studioCanLink(graph.links, from, to), [graph.links]);
   return <div className="flex min-h-0 flex-1 flex-col" data-testid="workflow-studio-canvas">
     {outcomesError ? <ErrorBanner description={errorMessage(outcomesError, t("studio.outcomesFailed"))} /> : null}
-    <GraphEditor {...graph} layoutOptions={{ rankdir: "LR", ranksep: 50 }} initialView={{ minZoom: 0.6, ready }} connectionList={false}
-      leadingActions={leadingActions} trailingActions={trailingActions} layout={layout} selected={selection} onSelectionChange={select} readOnly={disabled || !ready}
+    <GraphEditor {...graph} layoutOptions={{ rankdir: "LR" }} initialView={{ minZoom: 0.6, ready }} connectionList={false} layout={layout} selected={selection} onSelectionChange={select} readOnly={disabled || !ready}
       className="min-h-0 flex-1" status={status} canLink={canLink} onLink={(value) => route(value.from, value.port, value.to, value.to)} onUnlink={(value) => route(value.from, value.port, value.to)}
       onLayoutResolved={(value) => layoutResolved(Object.fromEntries(Object.entries(value).filter(([id]) => !contributionIds(publication).has(id))))}
       onLayoutChange={(value) => update((values) => { values.layout = Object.fromEntries(Object.entries(value).filter(([id]) => !contributionIds(publication).has(id))); })}

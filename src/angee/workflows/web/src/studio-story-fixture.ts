@@ -188,7 +188,8 @@ export const onePagerFixture = {
       "label": "Output",
       "widget": "jsonSchemaFields",
       "widgetOptions": {
-       "valueField": "fallback"
+       "valueField": "fallback",
+        "valueLabel": "If no answer"
       },
       "presenceRequired": true
      },

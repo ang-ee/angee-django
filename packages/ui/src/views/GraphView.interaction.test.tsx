@@ -61,22 +61,22 @@ describe("GraphView interactions", () => {
     const view = render(graph(true));
     const node = await screen.findByTestId("rf__node-a");
     expect(node.className).toContain("selected");
-    // Selection is a 2px brand border; the padding gives back the extra pixel.
-    expect(node.style.borderColor).toBe("var(--brand)");
+    expect(node.style.borderColor).toBe("var(--border-subtle)");
     expect(node.style.background).toBe("var(--surface-sheet)");
-    expect(node.style.borderWidth).toBe("2px");
-    expect(node.style.padding).toBe("13px");
+    expect(node.style.borderWidth).toBe("1px");
+    expect(node.style.boxShadow).toBe("0 0 0 3px var(--surface-sheet), 0 0 0 5px var(--brand)");
     expect(node.style.outline).toBe("");
 
     view.rerender(graph(true, true));
-    await waitFor(() => expect(node.style.background).toBe("var(--brand-soft)"));
-    expect(node.style.borderColor).toBe("var(--brand)");
-    expect(node.style.borderWidth).toBe("2px");
+    await waitFor(() => expect(node.style.borderColor).toBe("var(--brand)"));
+    expect(node.style.borderWidth).toBe("1px");
+    expect(node.style.background).toBe("var(--brand-soft)");
+    expect(node.style.boxShadow).toBe("0 0 0 3px var(--surface-sheet), 0 0 0 5px var(--brand)");
 
     view.rerender(graph(false, true));
     await waitFor(() => expect(node.className).not.toContain("selected"));
     expect(node.style.borderWidth).toBe("1px");
-    expect(node.style.boxShadow).toBe("var(--elevation-xs)");
+    expect(node.style.boxShadow).toBe("");
 
     view.rerender(graph(false));
     await waitFor(() => expect(node.className).not.toContain("selected"));

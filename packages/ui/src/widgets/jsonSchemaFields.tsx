@@ -10,6 +10,7 @@ import { createJsonSchemaAjv } from "../views/form/json-schema-validator";
 import { jsonWidget } from "./json";
 import { widgetLabel } from "./label";
 import { useSchemaFieldRemoval } from "./schema-field-removal";
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from "../ui/table";
 import type { WidgetDefinition, WidgetField, WidgetFocusTarget, WidgetRenderProps } from "./types";
 
 /** The field types a row edits; any other property schema is kept as written. */
@@ -240,15 +241,22 @@ function SchemaFieldsRead(props: WidgetRenderProps<unknown>): ReactElement {
   const values = siblingValues(props.row, valueFieldOf(props.field));
   if (rows === null) return <jsonWidget.read {...props} />;
   if (rows.length === 0) return <p className="text-13 text-fg-muted">{t("schemaFields.empty")}</p>;
-  return <ul className="grid gap-1 text-13">
-    {rows.map((row) => <li key={row.name} className="flex min-w-0 flex-wrap items-baseline gap-x-2">
-      <Code>{row.name}</Code>
-      <span className="text-fg-muted">{t(row.type === "custom" ? "schemaFields.type.customRead" : TYPE_LABELS[row.type])}</span>
-      {row.required ? <span className="text-fg-muted">{t("schemaFields.required")}</span> : null}
-      {values && Object.hasOwn(values, row.name)
-        ? <span className="text-fg-muted">{t("schemaFields.valueRead", { value: JSON.stringify(values[row.name]) })}</span> : null}
-    </li>)}
-  </ul>;
+  const valueLabel = typeof props.field?.widgetOptions?.valueLabel === "string" ? props.field.widgetOptions.valueLabel : t("schemaFields.column.value");
+  // A table: name, type (with "required" when it is), and the value column when the field has one.
+  return <Table density="compact">
+    <TableHeader><TableRow>
+      <TableHead>{t("schemaFields.column.name")}</TableHead>
+      <TableHead>{t("schemaFields.column.type")}</TableHead>
+      {values ? <TableHead>{valueLabel}</TableHead> : null}
+    </TableRow></TableHeader>
+    <TableBody>{rows.map((row) => <TableRow key={row.name}>
+      <TableCell><Code>{row.name}</Code></TableCell>
+      <TableCell>{t(row.type === "custom" ? "schemaFields.type.customRead" : TYPE_LABELS[row.type])}
+        {row.required ? `, ${t("schemaFields.required").toLowerCase()}` : null}</TableCell>
+      {values ? <TableCell wrap>{Object.hasOwn(values, row.name)
+        ? typeof values[row.name] === "string" ? values[row.name] as string : JSON.stringify(values[row.name]) : null}</TableCell> : null}
+    </TableRow>)}</TableBody>
+  </Table>;
 }
 
 /**
