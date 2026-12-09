@@ -78,6 +78,9 @@ function ValueRows({ value }: { value: unknown }) {
   const t = useWorkflowsT();
   const fields = value && typeof value === "object" && !Array.isArray(value) ? Object.entries(value) : null;
   if (!fields) return <JsonValueView value={value} />;
+  // A value wrapped in one object field (an agent's `output`) lists that object's own fields.
+  const [only] = fields;
+  if (fields.length === 1 && only![1] && typeof only![1] === "object" && !Array.isArray(only![1])) return <ValueRows value={only![1]} />;
   if (!fields.length) return <InlineEmpty label={t("run.noFields")} />;
   return <MetaGrid rows={fields.map(([name, entry]) => {
     const inline = inlineValue(entry);
