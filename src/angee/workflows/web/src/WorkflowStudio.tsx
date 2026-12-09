@@ -1,6 +1,6 @@
 import * as React from "react";
 import * as v from "valibot";
-import { publicGraphQLErrorsFromUnknown, useAuthoredMutation, useAuthoredQuery, stableSerialize } from "@angee/refine";
+import { publicGraphQLErrorsFromUnknown, useAuthoredQuery, stableSerialize } from "@angee/refine";
 import type { DocumentType } from "@angee/gql/console";
 import type { ActionFieldName } from "@angee/gql/console/actions";
 import {
@@ -11,6 +11,7 @@ import {
   pathnameChanges, useRuntimeViewAs, useUnsavedChangesNavigationGuard,
   useResolvedWidget, type FormSpecFieldDescriptor, type GraphEditorControls, type GraphEditorLayout, type GraphEditorLink, type GraphEditorSelection, type GraphViewPosition,
   type UseActionFormResult, type ValidationErrors,
+  useAuthoredResourceMutation,
 } from "@angee/ui";
 
 import { RUN_MODEL, RUN_MODELS, PublishWorkflowDocument, SaveWorkflowDraftDocument, WorkflowStepOutcomesDocument, WorkflowStudioDocument } from "./documents.console";
@@ -115,8 +116,9 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
   // Each node's configured input and output schemas: the fields its bindings may name and offer.
   const schemas: NodeSchemas = React.useMemo(() => new Map((outcomes.data?.workflow_step_outcomes ?? [])
     .map((entry) => [entry.node, { input: entry.input_schema, output: entry.output_schema }])), [outcomes.data]);
-  const [save] = useAuthoredMutation(SaveWorkflowDraftDocument, { invalidateModels: [MODEL] });
-  const [publish, publishing] = useAuthoredMutation(PublishWorkflowDocument, { invalidateModels: [MODEL, "workflows.WorkflowVersion"] });
+  // Both refresh the workflow's own record views too, so its published version shows the new number.
+  const [save] = useAuthoredResourceMutation(SaveWorkflowDraftDocument, { invalidateModels: [MODEL] });
+  const [publish, publishing] = useAuthoredResourceMutation(PublishWorkflowDocument, { invalidateModels: [MODEL, "workflows.WorkflowVersion"] });
   const capture = (errors: ValidationErrors, keys: ReadonlyMap<string, string>, origin: IssueOrigin) => setIssues(captureStudioIssues(errors, keys, origin));
   function refusal(cause: unknown, keys: ReadonlyMap<string, string>, fallback: string, origin: IssueOrigin) {
     const result = formSubmitError(cause, fallback);
