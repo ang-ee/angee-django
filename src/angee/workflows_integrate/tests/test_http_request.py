@@ -1,0 +1,196 @@
+"""HTTP request: placeholders, connection and host rules, secrets, parsing, limits and retry by method."""
+
+from __future__ import annotations
+
+import json
+from typing import Any
+
+import httpx2
+import pytest
+from django.apps import apps
+from rebac import system_context
+
+from angee.base.models.identity import public_id_of
+from angee.integrate.credentials import CredentialKind
+from angee.integrate.testing.http import mock_transport
+from angee.workflows.states import RunStatus
+from angee.workflows.testing.drivers import load_workflow, run_until, start_run
+from angee.workflows_integrate.http_steps import HttpRequestConfig
+from angee.workflows_integrate.xml_reader import parse_xml_without_dtd, xml_to_json
+
+StepRun = apps.get_model("workflows", "StepRun")
+Credential = apps.get_model("integrate", "Credential")
+HttpApiConnection = apps.get_model("integrate", "HttpApiConnection")
+Vendor = apps.get_model("integrate", "Vendor")
+
+pytestmark = pytest.mark.django_db(transaction=True)
+
+RSS = b"""<?xml version="1.0"?><rss version="2.0"><channel><title>Blog</title>
+<item><title>One</title><link>https://example.com/1</link></item>
+<item><title>Two</title><link>https://example.com/2</link></item>
+</channel></rss>"""
+
+
+def request_node(config: dict[str, Any], inputs: dict[str, Any]) -> dict[str, Any]:
+    names = [name for name in inputs if name != "context"]
+    return {
+        "nodes": {"call": {
+            "step": "http_request", "config": {"inputs": names, **config},
+            "input": {name: {"from": "input", "path": [name]} for name in inputs},
+        }},
+        "results": [{"from": "call"}],
+    }
+
+
+def send(actor: Any, config: dict[str, Any], inputs: dict[str, Any], handler: Any, key: str = "test-http") -> Any:
+    workflow = load_workflow(request_node(config, inputs), key=key, actor=actor, subject_model="")
+    with mock_transport(handler) as requests:
+        run = run_until(start_run(workflow, actor=actor, input=inputs))
+    return StepRun.system_queryset().get(run=run, node_key="call"), run, requests
+
+
+def answer(status: int = 200, content: bytes = b"{}", kind: str = "application/json", **headers: str) -> Any:
+    return lambda request: httpx2.Response(status, content=content, headers={"content-type": kind, **headers})
+
+
+def test_defaults() -> None:
+    config = HttpRequestConfig(url="https://example.com")
+    assert (config.method, config.connection, config.response_format) == ("GET", None, "auto")
+    assert (config.timeout, config.max_bytes) == (30, 2_000_000)
+
+
+def test_body_only_for_post_put_patch() -> None:
+    with pytest.raises(ValueError, match="A GET request cannot have a body."):
+        HttpRequestConfig(url="https://x", body_type="json", body="{}")
+    assert HttpRequestConfig(url="https://x", method="POST", body_type="json", body='{"a": "{input[a]}"}')
+
+
+def test_auth_header_rows_are_refused() -> None:
+    with pytest.raises(ValueError, match="Set auth on the connection, not as a header."):
+        HttpRequestConfig(url="https://x", headers=[{"name": "authorization", "value": "x"}])
+
+
+def test_url_from_input_rss_body_and_context_echo(execution: Any) -> None:
+    actor, _sent = execution
+    source = {"name": "Blog", "items_path": "channel.item"}
+    row, run, requests = send(
+        actor, {"url": "{input[url]}", "query": [{"name": "q", "value": "{input[url]}"}]},
+        {"url": "https://example.com/feed.xml", "context": source}, answer(content=RSS, kind="application/rss+xml"),
+    )
+    assert run.status == RunStatus.SUCCEEDED
+    assert str(requests[0].url) == "https://example.com/feed.xml?q=https%3A%2F%2Fexample.com%2Ffeed.xml"
+    assert requests[0].extensions["allow_private"] is False
+    assert row.output["context"] == source
+    assert [item["title"] for item in row.output["body"]["channel"]["item"]] == ["One", "Two"]
+
+
+def test_xml_to_json_keeps_attributes_text_and_local_names() -> None:
+    root = parse_xml_without_dtd(
+        b'<feed xmlns="http://www.w3.org/2005/Atom"><entry><link href="a"/><link href="b"/>'
+        b'<title type="text">T</title></entry></feed>'
+    )
+    assert xml_to_json(root) == {"entry": {"link": [{"@href": "a"}, {"@href": "b"}], "title": {"@type": "text", "#text": "T"}}}
+
+
+def test_a_dtd_fails_the_step(execution: Any) -> None:
+    actor, _sent = execution
+    evil = b'<?xml version="1.0"?><!DOCTYPE r [<!ENTITY a "a">]><r>&a;</r>'
+    row, run, _requests = send(actor, {"url": "https://example.com/x"}, {}, answer(content=evil, kind="text/xml"))
+    assert run.status == RunStatus.FAILED
+    assert "The response declares a DTD, which is not read." in row.output["error"]
+
+
+def test_a_body_not_matching_the_output_schema_fails(execution: Any) -> None:
+    actor, _sent = execution
+    schema = {"type": "object", "properties": {"hits": {"type": "array"}}, "required": ["hits"]}
+    row, run, _requests = send(actor, {"url": "https://example.com/x", "output": schema}, {}, answer())
+    assert run.status == RunStatus.FAILED
+    assert "The response does not match the output schema." in row.output["error"]
+
+
+def test_too_large_fails_with_the_cap(execution: Any) -> None:
+    actor, _sent = execution
+    row, run, _requests = send(
+        actor, {"url": "https://example.com/x", "max_bytes": 1_000_000}, {},
+        answer(content=b'"' + b"a" * 1_500_000 + b'"'),
+    )
+    assert run.status == RunStatus.FAILED
+    assert "over 1 MB" in row.output["error"]
+
+
+def test_a_redirect_is_not_followed(execution: Any) -> None:
+    actor, _sent = execution
+    row, run, requests = send(
+        actor, {"url": "https://example.com/x"}, {}, answer(302, location="https://elsewhere.example.net/"),
+    )
+    assert run.status == RunStatus.FAILED and len(requests) == 1
+    assert "redirect to elsewhere.example.net" in row.output["error"]
+
+
+def test_a_private_address_without_a_connection_is_never_sent(execution: Any) -> None:
+    actor, _sent = execution
+    workflow = load_workflow(request_node({"url": "https://127.0.0.1/x"}, {}), key="test-private", actor=actor, subject_model="")
+    run = run_until(start_run(workflow, actor=actor, input={}))
+    assert run.status == RunStatus.FAILED
+
+
+def connection(actor: Any, *, hosts: list[str] | None = None) -> Any:
+    with system_context(reason="test HTTP API connection"):
+        Vendor.objects.get_or_create(slug="http_api", defaults={"display_name": "HTTP API"})
+        credential = Credential.objects.create_local_credential(
+            actor, kind=CredentialKind.STATIC_TOKEN, name="API key", material={"api_key": "tok"},
+        )
+        return HttpApiConnection.objects.create_capability(
+            owner=actor, credential=credential, display_name="Example API",
+            base_url="https://api.example.com/v1", allowed_hosts=hosts or [],
+        )
+
+
+def test_a_connection_joins_paths_and_adds_auth_last(execution: Any) -> None:
+    actor, _sent = execution
+    api = public_id_of(connection(actor))
+    row, run, requests = send(
+        actor, {"url": "/search", "connection": api, "headers": [{"name": "Accept", "value": "application/json"}]},
+        {}, answer(content=json.dumps({"hits": []}).encode()),
+    )
+    assert run.status == RunStatus.SUCCEEDED, row.output
+    assert str(requests[0].url) == "https://api.example.com/v1/search"
+    assert requests[0].headers["authorization"] == "Bearer tok"
+    assert requests[0].extensions["allow_private"] is False
+    assert row.output["body"] == {"hits": []}
+
+
+def test_a_host_the_connection_does_not_allow_fails_before_sending(execution: Any) -> None:
+    actor, _sent = execution
+    api = public_id_of(connection(actor))
+    row, run, requests = send(actor, {"url": "https://other.example.net/x", "connection": api}, {}, answer())
+    assert run.status == RunStatus.FAILED and requests == []
+    assert "other.example.net is not allowed" in row.output["error"]
+
+
+def test_a_private_address_with_a_connection_is_never_sent(execution: Any) -> None:
+    actor, _sent = execution
+    with system_context(reason="test"):
+        api = connection(actor)
+        api.base_url = "https://127.0.0.1"
+        api.save()
+    workflow = load_workflow(
+        request_node({"url": "/x", "connection": public_id_of(api)}, {}), key="test-private-conn", actor=actor,
+        subject_model="",
+    )
+    run = run_until(start_run(workflow, actor=actor, input={}))
+    assert run.status == RunStatus.FAILED
+
+
+@pytest.mark.parametrize(("method", "acknowledge"), [("GET", False), ("POST", True)])
+def test_retry_by_method(execution: Any, method: str, acknowledge: bool) -> None:
+    actor, _sent = execution
+    row, run, requests = send(
+        actor, {"url": "https://example.com/x", "method": method}, {}, answer(503), key=f"test-retry-{method}",
+    )
+    assert run.policy_version.definition.effect_idempotent("call") is not acknowledge
+    assert len(requests) == 1
+    assert row.requires_duplicate_acknowledgement is acknowledge
+    # GET waits for its automatic retry; POST fails and a manual retry asks to accept a possible duplicate.
+    assert (run.status == RunStatus.FAILED) is acknowledge
+
