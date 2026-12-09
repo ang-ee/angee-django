@@ -149,7 +149,6 @@ export const enWorkflowsMessages = {
   "run.graphInspector": "Node inspector",
   "run.graphSelectNode": "Select a node to inspect its progress and retained evidence.",
   "run.graphStep": "Step",
-  "run.result": "Result",
   "run.inputGot": "Input it got",
   "run.wentTo": "went to {steps}",
   "run.endedRun": "ended the run",
