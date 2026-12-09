@@ -16,6 +16,7 @@ from django.conf import settings
 from django.core.management import call_command
 from django.db import DEFAULT_DB_ALIAS, connections, transaction
 from django.db.backends.base.base import BaseDatabaseWrapper
+from django.db.models import Manager, Model
 from django.db.models.fields.related_descriptors import ReverseManyToOneDescriptor, ReverseOneToOneDescriptor
 from django.db.models.signals import post_migrate
 from django.test import override_settings
@@ -135,8 +136,8 @@ def relationship_storage(mode: str) -> Iterator[None]:
     if mode == app_settings.REBAC_LOCAL_BACKEND_STORAGE:
         yield
         return
-    table = RelationshipRegistry if mode == "registry" else Relationship
-    rows = table._base_manager
+    table: type[Model] = RelationshipRegistry if mode == "registry" else Relationship
+    rows: Manager[Model] = table._base_manager
     kept = list(rows.values())
     call_command("rebac", "migrate-storage", "--to", mode, "--replace", verbosity=0, stdout=StringIO())
     try:
