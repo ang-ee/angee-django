@@ -39,8 +39,10 @@ export function WorkflowsPage() {
       </Group>
       <Group columns={2}>
         <Field name="key" label={t("catalogue.key")} />
-        <Field name="subject_model" label={t("catalogue.subjectModel")} readOnly />
-        <Field name="published.number" label={t("catalogue.publishedVersion")} readOnly />
+        {/* Empty read-only fields are hidden, as on the trigger and form-version sheets. */}
+        <Field name="subject_model" label={t("catalogue.subjectModel")} readOnly showWhen={(row) => Boolean(row.subject_model)} />
+        <Field name="published.number" label={t("catalogue.publishedVersion")} readOnly
+          showWhen={(row) => Boolean((row.published as { number?: number } | null | undefined)?.number)} />
       </Group>
     </Form>
   </ResourceList>;
