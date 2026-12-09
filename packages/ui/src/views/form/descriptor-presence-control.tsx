@@ -82,14 +82,14 @@ export function DescriptorPresenceControl({ field, value, readOnly, onChange, on
 /**
  * Whether `field`, holding nothing (`undefined`) or `null`, shows its own control with a hint rather
  * than a placeholder: a plain optional input (`isCompactOptionalScalar`), or a field whose empty value
- * is `null` (`emptyValueForField`: a number, a date, an untyped value), which has no "present but
- * empty" state, holding `null`, or nothing with no default to use.
+ * is `null` (`emptyValueForField`: a number, a date, a relation, an untyped value), which has no
+ * "present but empty" state, holding `null`, or nothing with no default other than `null` to use.
  */
 function showsOwnControl(field: FieldDescriptor, value: unknown): boolean {
   if (value !== undefined && value !== null) return false;
   if (isCompactOptionalScalar(field)) return true;
   return Boolean(field.omittable || field.nullable) && emptyValueForField(field) === null
-    && (value === null || !field.hasDefault);
+    && (value === null || !hasShownDefault(field));
 }
 
 /** Plain optional inputs stay usable while retaining distinct omitted/null values. */

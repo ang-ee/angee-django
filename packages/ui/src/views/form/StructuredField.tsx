@@ -7,7 +7,9 @@ import type { WidgetDefinition, WidgetField, WidgetRenderProps } from "../../wid
 import type { FormSpecFieldDescriptor } from "./form-spec";
 import { initialFormSpecValue } from "./form-spec";
 import { LabeledDescriptorField } from "./DescriptorFieldList";
+import { presentedValue } from "./descriptor-presence-control";
 import { updatedRecord } from "./field-values";
+import { isFieldControlVisible } from "./form-view-model";
 import { messagesForDottedPath } from "./validation-errors";
 
 type StructuredWidgetField = WidgetField & {
@@ -22,8 +24,10 @@ type StructuredWidgetField = WidgetField & {
 function ObjectField({ value, field, messages = [], readOnly = false, disabled, onChange, onCommit, controlRef }: WidgetRenderProps): React.ReactElement {
   const objectTemplate = structuredField(field).objectTemplate;
   if (!objectTemplate) throw new Error('The "object" widget requires field.objectTemplate.');
-  const template = objectTemplate.filter((child) => !child.hidden);
   const objectValue = recordValue(value);
+  // A child's `showWhen` reads its siblings as shown: a sibling holding nothing reads as its default.
+  const shownValues = { ...objectValue, ...Object.fromEntries(objectTemplate.map((child) => [child.name, presentedValue(child, objectValue[child.name])])) };
+  const template = objectTemplate.filter((child) => isFieldControlVisible(child, shownValues));
   // Writes in one interaction compose: a child that changes its value and a sibling's builds on both.
   const latest = React.useRef(objectValue);
   latest.current = objectValue;
