@@ -47,7 +47,7 @@ test("Studio composes the native readable initial view in a filling canvas witho
   render(<StudioStory linked />);
   await waitFor(() => expect(hasLink("entry", "done", "second")).toBe(true));
   expect(graph.props).toMatchObject({ layoutOptions: { rankdir: "LR" }, initialView: { minZoom: 0.65, ready: true }, connectionList: false });
-  expect(graph.props.miniMap).toBeUndefined();
+  expect(graph.props?.miniMap).toBeUndefined();
   expect(screen.queryByRole("heading", { name: "Connections" })).toBeNull();
   expect(document.querySelector(".react-flow__minimap")).toBeNull();
   const canvas = screen.getByTestId("workflow-studio-canvas");
@@ -229,7 +229,7 @@ test("the palette finds a step by its summary and says when nothing matches", as
   render(<StudioStory />);
   await screen.findByTestId("rf__node-entry");
   fireEvent.click(screen.getByRole("button", { name: "Add step" }));
-  const search = await screen.findByPlaceholderText("Search steps");
+  const search = await screen.findByPlaceholderText("Search 1 steps");
   fireEvent.change(search, { target: { value: "unchanged" } });
   expect(await screen.findByRole("option", { name: /^Echo/ })).toBeTruthy();
   fireEvent.change(search, { target: { value: "no such step" } });
@@ -303,7 +303,7 @@ test("monitor-only Studio displays the draft and inspector without editing contr
 test("Studio projects extension points and immutable contributed nodes with their source addon", async () => {
   const requests = vi.fn();
   render(<StudioStory extended onRequest={requests} />);
-  expect(await screen.findByText("Extension points: after_entry")).toBeTruthy();
+  expect(await screen.findByText(/Extension points: after_entry/)).toBeTruthy();
   const contributed = await screen.findByTestId("rf__node-contributed_review");
   expect(graph.props?.nodes.find((node) => node.id === "contributed_review")).toMatchObject({
     readOnly: true, detail: "Contributed by tests.extcontrib",
@@ -550,8 +550,9 @@ test("the steps panel marks steps in use, counts each group and says where a ste
   fireEvent.click(await screen.findByRole("menuitem", { name: "Insert a step here" }));
   const dialog = await screen.findByRole("dialog");
   expect(within(dialog).getByText("Adds after Entry › Done")).toBeTruthy();
-  // The server's category reads as given; the step shows its declared glyph.
-  expect(within(dialog).getByText("Core steps (1)")).toBeTruthy();
+  // The server's category reads as given, its count beside it; a group with a step in use is open.
+  const group = within(dialog).getByRole("button", { name: "Core steps 1" });
+  expect(group.getAttribute("aria-expanded")).toBe("true");
   expect(within(dialog).getByText("in use")).toBeTruthy();
-  expect(within(dialog).getByRole("option", { name: /Echo/ }).querySelector("svg.glyph")).toBeTruthy();
+  expect(within(dialog).getByRole("option", { name: /Echo/ })).toBeTruthy();
 });

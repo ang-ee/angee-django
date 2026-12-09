@@ -3,7 +3,7 @@ import * as v from "valibot";
 import { publicGraphQLErrorsFromUnknown, useAuthoredMutation, useAuthoredQuery, stableSerialize } from "@angee/refine";
 import type { DocumentType } from "@angee/gql/console";
 import {
-  ActionFormProvider, ActionMenu, ActionTrigger, Alert, Button, Chip, Code, Collapsible, Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, DescriptorFieldList, Dialog, ErrorBanner, FieldValue, Glyph, GraphEditor,
+  ActionFormProvider, ActionMenu, ActionTrigger, Alert, Button, Chip, Code, Collapsible, Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSearch, DescriptorFieldList, Dialog, ErrorBanner, FieldValue, Glyph, GraphEditor,
   JsonValueSchema, LoadingPanel, MetaGrid, MetaSection, PaneToolbar, PrimaryPanePublisher, RailPanel, RecordIssues, SchemaFieldRemovalProvider, SectionEyebrow, Select, applyFormErrors, createKeyedEntry,
   placeGraphNodeBeside,
   deserializeFormSpec, errorMessage, formSubmitError, savedFormSubmitResult, useActionForm, useAppRuntime, useConfirm, useWatch, useFormState, useChatter, useChatterContent, useFormHistory,
@@ -253,9 +253,8 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
     const step = initial.workflow_step_choices.find((choice) => choice.key === node.value.step)?.label ?? node.value.step;
     return `${node.value.label || step} › ${offered.get(node.clientId)?.[intent.port] ?? intent.port}`;
   }, [intent, form, offered, initial.workflow_step_choices]);
-  const palette = React.useMemo(() => <RailPanel title={t("studio.palette")}>
-    <StepPalette choices={initial.workflow_step_choices} used={usedSteps} where={where} disabled={disabled} add={add} />
-  </RailPanel>, [initial.workflow_step_choices, usedSteps, where, disabled, add, t]);
+  const palette = React.useMemo(() => <StepPalette choices={initial.workflow_step_choices} used={usedSteps} where={where} disabled={disabled} add={add} />,
+    [initial.workflow_step_choices, usedSteps, where, disabled, add]);
   const commit = React.useCallback((group: string) => { history.commit(group); commitConfigurations(); }, [history.commit, commitConfigurations]);
   const problems = React.useMemo(() => studioProblems(issues, (outcomes.data?.workflow_step_outcomes ?? [])
     .flatMap((node) => node.issues.map((issue) => ({ node: node.node, message: issue.message })))), [issues, outcomes.data]);
@@ -304,8 +303,9 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
       {/* The studio's own band: the draft's state as scope, the editing verbs as the pane's actions. */}
       <PaneToolbar
         scope={<>
-          <Chip tone={version == null ? "muted" : "neutral"}>{version == null ? t("studio.unpublished") : t("studio.version", { number: version })}</Chip>
-          {pointNames.length ? <Chip tone="muted">{t("studio.extensionPoints", { names: pointNames.join(", ") })}</Chip> : null}
+          {/* Plain muted text, as the board's draft line; not a chip. */}
+          <span className="text-13 text-fg-muted">{[version == null ? t("studio.unpublished") : t("studio.version", { number: version }),
+            pointNames.length ? t("studio.extensionPoints", { names: pointNames.join(", ") }) : null].filter(Boolean).join(" · ")}</span>
         </>}
         actions={[
           { icon: "check", label: t("studio.save"), text: true, disabled: disabled || !form.formState.isDirty, onClick: () => void action.run() },
@@ -339,47 +339,87 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
     </div>
     <Dialog.Root open={intent !== null} onOpenChange={(open) => { if (!open) setIntent(null); }}>
       <Dialog.Portal><Dialog.Backdrop /><Dialog.Content>
-        <Dialog.Header><Dialog.Title>{t("studio.palette")}</Dialog.Title></Dialog.Header>
-        <Dialog.Body>{palette}</Dialog.Body>
+        <Dialog.Header><Dialog.Title>{t("studio.addAStep")}</Dialog.Title></Dialog.Header>
+        <Dialog.Body className="h-[32rem] p-0">
+          <StepPalette titled={false} choices={initial.workflow_step_choices} used={usedSteps} where={where} disabled={disabled} add={add} />
+        </Dialog.Body>
         <Dialog.Footer><Dialog.Close>{t("studio.close")}</Dialog.Close></Dialog.Footer>
       </Dialog.Content></Dialog.Portal>
     </Dialog.Root>
   </ActionFormProvider>;
 }
 
-/** Step types grouped by their category, searched by name, key and summary. */
-function StepPalette({ choices, used, where, disabled, add }: {
-  choices: readonly Choice[]; used: ReadonlySet<string>; where?: string; disabled: boolean; add: (choice: Choice) => void;
+/** Groups longer than this open on their steps in use (at least three) and a "Show more" row. */
+const PALETTE_GROUP_PREVIEW = 5;
+const PALETTE_PREVIEW_ROWS = 3;
+
+/** Step types grouped by their category, searched by name, key and summary. Groups with steps in use
+ * come first and open; the rest start closed. A search opens every group and lists each match. */
+function StepPalette({ choices, used, where, disabled, add, titled = true }: {
+  titled?: boolean; choices: readonly Choice[]; used: ReadonlySet<string>; where?: string; disabled: boolean; add: (choice: Choice) => void;
 }): React.ReactElement {
   const t = useWorkflowsT();
+  const [search, setSearch] = React.useState("");
+  const offered = React.useMemo(() => choices.filter((choice) => !choice.internal), [choices]);
   const groups = React.useMemo(() => {
     const grouped = new Map<string, Choice[]>();
-    for (const choice of choices) {
-      if (choice.internal) continue;
+    for (const choice of offered) {
       // The server names each category for readers (the addon's verbose name).
       const heading = choice.category || t("studio.otherSteps");
       grouped.set(heading, [...grouped.get(heading) ?? [], choice]);
     }
-    return [...grouped].sort(([a], [b]) => a.localeCompare(b));
-  }, [choices, t]);
-  return <Command label={t("studio.palette")}>
-    {where ? <p className="px-3 py-2 text-13 text-fg-muted">{t("studio.addsAfter", { where })}</p> : null}
-    <CommandInput placeholder={t("studio.searchSteps")} />
-    <CommandList>
-      <CommandEmpty>{t("studio.noStepsFound")}</CommandEmpty>
-      {groups.map(([heading, members]) => <CommandGroup key={heading} heading={t("studio.stepGroup", { heading, count: members.length })}>
-        {members.map((choice) => <CommandItem key={choice.key} value={choice.key} keywords={[choice.label, choice.summary]}
-          disabled={disabled} onSelect={() => add(choice)}>
-          {/* Names only; the highlighted step shows its summary. */}
-          <span className="grid min-w-0 flex-1 gap-0.5">
-            <span className="flex items-center gap-2"><Glyph name={choice.icon} fallbackName="versions" className="size-4 shrink-0 text-fg-muted" />{choice.label}
-              {used.has(choice.key) ? <Chip tone="muted">{t("studio.inUse")}</Chip> : null}</span>
-            {choice.summary ? <span className="hidden text-12 text-fg-muted [[data-selected=true]_&]:block">{choice.summary}</span> : null}
-          </span>
-        </CommandItem>)}
-      </CommandGroup>)}
-    </CommandList>
-  </Command>;
+    const inUse = (members: readonly Choice[]) => members.some((choice) => used.has(choice.key));
+    return [...grouped].map(([heading, members]) => [heading,
+      // Steps in use lead their group.
+      [...members].sort((a, b) => Number(used.has(b.key)) - Number(used.has(a.key)))] as const)
+      .sort(([a, left], [b, right]) => Number(inUse(right)) - Number(inUse(left)) || a.localeCompare(b));
+  }, [offered, used, t]);
+  const [toggled, setToggled] = React.useState<ReadonlySet<string>>(new Set());
+  const [expanded, setExpanded] = React.useState<ReadonlySet<string>>(new Set());
+  const searching = search.trim() !== "";
+  return <section aria-label={t("studio.palette")} className="flex h-full min-h-0 flex-col bg-sheet">
+    <header className="grid gap-1 px-5 pt-5">
+      {titled ? <h2 className="text-lg font-semibold text-fg">{t("studio.palette")}</h2> : null}
+      {where ? <p className="text-13 text-fg-2">{t("studio.addsAfter", { where })}</p> : null}
+    </header>
+    <Command label={t("studio.palette")} className="min-h-0 flex-1">
+      <div className="border-b border-border-subtle px-5 pb-4 pt-3">
+        <CommandSearch icon={null} className="h-9 gap-0 rounded-8 border-0 bg-inset px-3">
+          <CommandInput placeholder={t("studio.searchStepsCount", { count: offered.length })} value={search} onValueChange={setSearch} />
+        </CommandSearch>
+      </div>
+      <CommandList className="max-h-none flex-1 px-2 py-3">
+        <CommandEmpty>{t("studio.noStepsFound")}</CommandEmpty>
+        {groups.map(([heading, members]) => {
+          const inUse = members.filter((choice) => used.has(choice.key)).length;
+          const open = searching || (inUse > 0) !== toggled.has(heading);
+          const preview = members.length > PALETTE_GROUP_PREVIEW && !expanded.has(heading) && !searching
+            ? Math.max(inUse, PALETTE_PREVIEW_ROWS) : members.length;
+          return <CommandGroup key={heading} className="pb-2">
+            <button type="button" aria-expanded={open} disabled={searching}
+              className="flex h-9 w-full items-center gap-1 rounded-8 px-3 text-left text-13"
+              onClick={() => setToggled((current) => { const next = new Set(current); if (next.has(heading)) next.delete(heading); else next.add(heading); return next; })}>
+              <span className="font-semibold text-fg">{heading}</span>
+              <span className="text-fg-muted">{members.length}</span>
+              <Glyph name={open ? "chevron-down" : "chevron-right"} className="ml-auto size-3.5 text-fg-muted" />
+            </button>
+            {open ? members.slice(0, preview).map((choice) => <CommandItem key={choice.key} value={choice.key} keywords={[choice.label, choice.summary]}
+              disabled={disabled} onSelect={() => add(choice)} className="h-auto min-h-[34px] rounded-8 px-3 py-2">
+              {/* Names only; the highlighted step shows its summary. */}
+              <span className="grid min-w-0 flex-1 gap-0.5">
+                <span className="flex items-center gap-2 text-13 text-fg">{choice.label}
+                  {used.has(choice.key) ? <span className="ml-auto text-2xs text-fg-muted">{t("studio.inUse")}</span> : null}</span>
+                {choice.summary ? <span className="hidden text-12 text-fg-muted [[data-selected=true]_&]:block">{choice.summary}</span> : null}
+              </span>
+            </CommandItem>) : null}
+            {open && preview < members.length ? <Button type="button" variant="link" size="sm" className="ml-1"
+              onClick={() => setExpanded((current) => new Set(current).add(heading))}>
+              {t("studio.showMore", { count: members.length - preview })}</Button> : null}
+          </CommandGroup>;
+        })}
+      </CommandList>
+    </Command>
+  </section>;
 }
 
 type ConfigForm = (step: string) => { fields: readonly FormSpecFieldDescriptor[]; error?: string };
