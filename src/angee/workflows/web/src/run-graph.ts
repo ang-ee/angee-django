@@ -103,14 +103,7 @@ export function projectRunGraph(graph: RunGraphData, selected: string | undefine
   return { nodes, edges, nodeStyles, status };
 }
 
-/**
- * A step's answer that names a record the run produced (``sqid`` plus ``kind`` or ``title``) already shows as that
- * record's link above; drop those naming fields so the rest of the answer reads alone.
- */
-export function withoutProducedReference(output: unknown, produced: readonly string[]): unknown {
-  if (!output || typeof output !== "object" || Array.isArray(output)) return output;
-  const value = output as Record<string, unknown>;
-  if (typeof value.sqid !== "string" || !produced.includes(value.sqid)) return output;
-  const { sqid: _sqid, kind: _kind, title: _title, ...rest } = value;
-  return Object.keys(rest).length ? rest : null;
+/** Records the run created or changed are what it delivered; the last step's raw answer reads only when there are none. */
+export function deliveredOutput(producedCount: number, output: unknown): unknown {
+  return producedCount > 0 ? null : output;
 }

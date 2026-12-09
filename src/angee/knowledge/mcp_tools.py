@@ -39,8 +39,7 @@ def register(server: FastMCP) -> None:
             GraphQLTool(
                 operation="create_page",
                 name="create_page",
-                # The created page is the answer; read_page gives its body and the hash for a later edit.
-                fields=("sqid", "title", "kind"),
+                fields=("sqid", "title", "kind", _MARKDOWN),
                 source_label="title",
                 writes="created",
                 args=("vault", "title", "body"),

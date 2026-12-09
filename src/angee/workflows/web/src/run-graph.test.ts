@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { createAngeeI18nInstance, statusTone, type Tone, type UiTranslate } from "@angee/ui";
 import { enWorkflowsMessages } from "./i18n";
-import { projectRunGraph, RUN_GRAPH_EDGE_STYLES, withoutProducedReference } from "./run-graph";
+import { projectRunGraph, RUN_GRAPH_EDGE_STYLES, deliveredOutput } from "./run-graph";
 import { mappedRunGraphFixture, runGraphFixture, stepRunFixture, stepRunResourceFixture } from "./testing";
 import { WORKFLOW_STATUS_TONES } from "./status-tones";
 import { formatStepPage } from "./step-page";
@@ -138,9 +138,9 @@ test("a map whose items all succeeded reads as all done, without retries", () =>
     step_run: { ...graph.nodes[0]!.step_run!, map_settled: 3, map_total: 3, attempt: 2 } };
   expect(projectRunGraph(graph, undefined, options).nodes[0]!.detail).toBe("3 items · all done");
 });
-test("an answer naming a produced record keeps only what the link does not show", () => {
-  const output = { kind: "note", sqid: "pg_1", title: "Brief", markdown: { body: "# Brief" } };
-  expect(withoutProducedReference(output, ["pg_1"])).toEqual({ markdown: { body: "# Brief" } });
-  expect(withoutProducedReference(output, ["pg_2"])).toBe(output);
-  expect(withoutProducedReference({ sqid: "pg_1", kind: "note" }, ["pg_1"])).toBeNull();
+
+test("a run that created records shows them, not the last step's raw answer", () => {
+  const output = { kind: "note", sqid: "pg_1", markdown: { body_hash: "x" } };
+  expect(deliveredOutput(1, output)).toBeNull();
+  expect(deliveredOutput(0, output)).toBe(output);
 });

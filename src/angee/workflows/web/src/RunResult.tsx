@@ -7,7 +7,7 @@ import { useWorkflowsT } from "./i18n";
 import { useRecordTimelineQuery } from "./RecordTimeline";
 import { runRecords } from "./related";
 import { useStepRunResult, ValueRows } from "./RunGraph";
-import { withoutProducedReference } from "./run-graph";
+import { deliveredOutput } from "./run-graph";
 
 /**
  * What the open run delivered, first in its sheet: the records it created or changed, and the answer of its
@@ -31,7 +31,7 @@ export function RunResult({ runId }: { runId: string }): ReactElement | null {
   const finished = Boolean(run?.finished_at || run?.stopped_at);
   const answer = useStepRunResult(failedAt || !finished ? undefined : last?.id);
   if (!run || (!finished && !produced.length && !failedAt)) return null;
-  const output = withoutProducedReference(answer?.output, produced.map((entry) => entry.id));
+  const output = deliveredOutput(produced.length, answer?.output);
   // The sheet's own sections sit 1.5rem apart; this section keeps that gap to the first of them.
   return <div className="pb-6"><MetaSection title={t("run.result")}>
     {failedAt ? <p className="text-13 text-fg-muted">{t("run.noResult", { step: failedAt.label })}</p> : null}

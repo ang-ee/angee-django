@@ -15,6 +15,7 @@ from rebac import RelationshipTuple, system_context, to_object_ref, to_subject_r
 from angee.base.models.base import record_display_label
 from angee.graphql.schema import SCHEMA_PART_KEYS, GraphQLSchemas
 from angee.graphql.testing.documents import execute_schema, result_data
+from angee.graphql.testing.schemas import addon_schema
 from angee.graphql.testing.schemas import schema_addon as SchemaAddon
 from angee.knowledge.testing import vault_for
 from angee.workflows import schema as workflow_schema
@@ -1255,3 +1256,25 @@ def test_every_step_choice_names_an_icon() -> None:
 
     assert all(step.choice().icon for step in resolve_all_impl_classes(Step))
     assert Map.choice().icon == "list-ordered"
+
+
+@pytest.mark.django_db(transaction=True)
+def test_an_admin_starts_a_workflow_with_key_name_and_description(execution: Any) -> None:
+    """The Studio's New form creates the identity; the graph stays the Studio's draft, and others cannot create."""
+    admin, _sent = execution
+    schema = addon_schema(workflow_schema.schemas, "console")
+    create = """mutation { insert_workflow_one(object: {
+      key: "morning_fixed", name: "Morning one-pager", description: "Fixed URLs."
+    }) { id key name description } }"""
+    assert execute_schema(schema, create, user=create_user("workflow-outsider")).errors
+    created = result_data(execute_schema(schema, create, user=admin))["insert_workflow_one"]
+    assert {key: created[key] for key in ("key", "name", "description")} == {
+        "key": "morning_fixed", "name": "Morning one-pager", "description": "Fixed URLs.",
+    }
+    row = Workflow.system_queryset().get(sqid=created["id"])
+    assert (row.draft, row.published_id) == ({}, None)
+    rename = """mutation($id: String!) { update_workflow_by_pk(pk_columns: {id: $id}, _set: {name: "Renamed"}) { name } }"""
+    assert result_data(execute_schema(schema, rename, {"id": row.sqid}, user=admin))["update_workflow_by_pk"] == {
+        "name": "Renamed"}
+    rekey = """mutation($id: String!) { update_workflow_by_pk(pk_columns: {id: $id}, _set: {key: "other"}) { key } }"""
+    assert execute_schema(schema, rekey, {"id": row.sqid}, user=admin).errors

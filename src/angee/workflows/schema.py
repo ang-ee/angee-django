@@ -699,8 +699,9 @@ _WORKFLOW_RESOURCE = hasura_model_resource(
     record_search_fields=("name", "key"),
     sortable=["key", "name", "created_at"],
     aggregatable=["id"],
-    insert=False,
-    update=False,
+    # A workflow starts in the Studio: its key, name and description; the graph is the draft the Studio saves.
+    insertable=["key", "name", "description"],
+    updatable=["name", "description"],
     delete=False,
     filter_expressions={
         "can_start": partial(permission_expression, name="comment"),
@@ -1267,7 +1268,8 @@ def related_counts() -> tuple[RelatedCount, ...]:
 schemas = {
     "console": {
         "query": [WorkflowStudioQuery, RecordTimelineQuery, *(resource.query for resource in _RESOURCES)],
-        "mutation": [WorkflowStudioMutation, WorkflowActionMutation, _TRIGGER_RESOURCE.mutation],
+        "mutation": [WorkflowStudioMutation, WorkflowActionMutation, _WORKFLOW_RESOURCE.mutation,
+                     _TRIGGER_RESOURCE.mutation],
         "subscription": [changes(WorkflowRun, field="workflowRunChanged"), changes(StepRun, field="stepRunChanged")],
         "types": [
             RunOrigin,

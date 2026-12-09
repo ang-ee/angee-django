@@ -251,7 +251,7 @@ class Workflow(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, An
     name = models.CharField(max_length=200)
     description = models.TextField(blank=True, default="")
     subject_model = ModelLabelField(max_length=200, blank=True, default="")
-    draft = models.JSONField(default=dict)
+    draft = models.JSONField(default=dict, blank=True)
     draft_revision = models.PositiveIntegerField(default=0, editable=False)
     layout = models.JSONField(default=dict, blank=True)
     published = models.ForeignKey(
