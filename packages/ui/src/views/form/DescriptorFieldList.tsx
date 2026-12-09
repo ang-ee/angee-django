@@ -225,6 +225,7 @@ export function LabeledDescriptorField({
   showDescription = true,
   loading = false,
   onChange: changeValue,
+  onRowChange: changeRow,
   onCommit,
   controlRef,
 }: {
@@ -246,6 +247,8 @@ export function LabeledDescriptorField({
   /** The control's own pending state (the record form's repair: its answer, or a save, is pending). */
   loading?: boolean;
   onChange: (value: unknown) => void;
+  /** Patch sibling values in `dialogValues` together with this field's own. */
+  onRowChange?: (patch: Record<string, unknown>) => void;
   onCommit?: () => void;
   controlRef?: (target: WidgetFocusTarget | null) => void;
 }): React.ReactElement | null {
@@ -254,6 +257,9 @@ export function LabeledDescriptorField({
   const onChange = (next: unknown) => {
     if (!readOnly && !disabled) changeValue(next);
   };
+  const onRowChange = changeRow && ((patch: Record<string, unknown>) => {
+    if (!readOnly && !disabled) changeRow(patch);
+  });
   const controlId = `mutation-field-${generatedId}`;
   const labelId = `${controlId}-label`;
   const isCompositeField = isCompositeFieldDescriptor(field);
@@ -319,6 +325,7 @@ export function LabeledDescriptorField({
         messages={messages}
         readOnly={readOnly}
         disabled={disabled}
+        onRowChange={onRowChange}
         controlProps={{
           id: controlId,
           "aria-invalid": invalid || undefined,

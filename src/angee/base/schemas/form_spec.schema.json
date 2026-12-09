@@ -308,6 +308,9 @@
         "relation": {
           "$ref": "#/$defs/Annotations/properties/relation"
         },
+        "widgetOptions": {
+          "$ref": "#/$defs/Annotations/properties/widgetOptions"
+        },
         "minLength": {
           "type": "integer",
           "minimum": 0
@@ -483,6 +486,12 @@
         },
         "relation": {
           "$ref": "#/$defs/Relation"
+        },
+        "widgetOptions": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          }
         }
       },
       "title": "Annotations"

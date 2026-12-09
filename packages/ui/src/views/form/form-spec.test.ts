@@ -12,7 +12,7 @@ import {
 test("FormSpec registers only its presentation annotations with JSON Schema validators", () => {
   expect(FORM_SPEC_ANNOTATIONS).toEqual([
     "propertyOrder", "widget", "label", "addLabel", "removeLabel", "placeholder",
-    "hidden", "layout", "omittable", "presenceRequired", "defaultValue", "options", "relation",
+    "hidden", "layout", "omittable", "presenceRequired", "defaultValue", "options", "relation", "widgetOptions",
   ]);
 });
 
