@@ -1,4 +1,4 @@
-import { Column, Field, Form, Group, List, PaneToolbarHost, ResourceList, type FieldDescriptor, type Row } from "@angee/ui";
+import { Column, Field, Form, Group, List, PaneToolbarHost, ResourceList, type FieldDescriptor } from "@angee/ui";
 import { holdsPermission } from "@angee/metadata";
 
 import { WORKFLOW_MODEL, WORKFLOW_VERSION_MODEL, WORKFLOW_STUDIO_TAB_ID } from "./catalogue/resources";
@@ -8,8 +8,8 @@ import { RunsList } from "./RunsPage";
 import { TriggersList } from "./TriggersPage";
 
 /** The identity fields the workflow still lets a person change, as its owner projects them. */
-function editable(row: Row): string[] {
-  return Array.isArray(row.editable_fields) ? row.editable_fields.filter((field): field is string => typeof field === "string") : [];
+function editable(row: Readonly<Record<string, unknown>>): string[] {
+  return Array.isArray(row.editable_fields) ? row.editable_fields.filter((field: unknown): field is string => typeof field === "string") : [];
 }
 
 /** Editable on create, and on a saved workflow only while the owner lists it (no version yet). */
