@@ -6,7 +6,6 @@ import json
 from datetime import timedelta
 from typing import Any, Literal
 from urllib.parse import urlsplit
-from xml.etree import ElementTree
 from xml.parsers import expat
 
 from django.core.exceptions import ValidationError
@@ -15,6 +14,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from angee.integrate.http import HttpClient
 from angee.workflows.maps import MapItem
 from angee.workflows.steps import Settlement, Step, StepMode
+from angee.workflows_integrate.xml_reader import DtdRefused, parse_xml_without_dtd
 
 MAX_FEED_BYTES = 2_000_000
 """Largest feed body one fetch reads; a bigger feed fails instead of being truncated."""
@@ -117,36 +117,6 @@ def parse_json_items(body: bytes, source: FeedSource) -> list[FeedItem]:
             published = _text(entry.get(source.published_field)) if source.published_field else ""
             items.append(FeedItem(title=title, url=url, source=source.name, published_at=published or None))
     return items
-
-
-class DtdRefused(Exception):
-    """A document declared a DTD; nothing it declares is expanded or fetched."""
-
-
-def parse_xml_without_dtd(body: bytes) -> ElementTree.Element:
-    """Build an ElementTree from expat with every DTD refused at its first declaration.
-
-    The C-accelerated ``XMLParser`` hides its expat handlers, so the tree is built
-    here from the same expat parser; namespaced names keep ElementTree's ``{uri}local``.
-    """
-    builder = ElementTree.TreeBuilder()
-    parser = expat.ParserCreate(namespace_separator=" ")
-
-    def name(raw: str) -> str:
-        uri, _, local = raw.rpartition(" ")
-        return f"{{{uri}}}{local}" if uri else local
-
-    def refuse(*_args: Any) -> None:
-        raise DtdRefused()
-
-    parser.StartDoctypeDeclHandler = refuse
-    parser.EntityDeclHandler = refuse
-    parser.ExternalEntityRefHandler = refuse
-    parser.StartElementHandler = lambda tag, attrs: builder.start(name(tag), {name(k): v for k, v in attrs.items()})
-    parser.EndElementHandler = lambda tag: builder.end(name(tag))
-    parser.CharacterDataHandler = builder.data
-    parser.Parse(body, True)
-    return builder.close()
 
 
 def parse_rss_items(body: bytes, source: FeedSource) -> list[FeedItem]:

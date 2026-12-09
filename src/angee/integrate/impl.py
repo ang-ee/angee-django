@@ -502,3 +502,13 @@ class LiveBridgeImpl(BridgeImpl):
         """Return the runtime error raised when the linked account removes this session."""
 
         return SessionLoggedOut("The linked account removed this session.")
+
+
+class HttpApiImpl(BridgeImpl):
+    """A plain HTTP API: no sync and no discovery; workflow requests read its connection."""
+
+    key = "http_api"
+    registry_setting = "ANGEE_HTTP_API_CONNECTION_CLASSES"
+    label = "HTTP API"
+    icon = "link"
+    defaults = {"vendor": "http_api"}
