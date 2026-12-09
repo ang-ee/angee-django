@@ -7,6 +7,7 @@ import { ActionMenu, ActionTrigger } from "../toolbars/ActionMenu";
 import { Button } from "../ui/button";
 import { DropdownMenu } from "../ui/dropdown-menu";
 import { ToolbarButton, ToolbarRoot } from "../ui/toolbar";
+import { FORM_VIEW_COLUMN_CLASS } from "./record-column";
 import { createLayoutBand } from "./layout-band";
 
 /**
@@ -26,26 +27,40 @@ export interface PaneToolbarHostProps extends Pick<React.HTMLAttributes<HTMLDivE
   back?: { label: React.ReactNode; onClick: () => void };
   /** The pane's title, after the way back; strip tabs name themselves in the strip. */
   title?: React.ReactNode;
+  /**
+   * `record` lines the row's content up with the record form's column (its tab strip and fields),
+   * for a full-bleed record tab; the row's border still spans the pane. A record row has no way
+   * back or title. Defaults to `pane`.
+   */
+  align?: "pane" | "record";
   className?: string;
 }
 
 /** A side pane's frame: the toolbar row, then the pane's content filling the rest.
  * @owner PaneToolbar
  */
-export function PaneToolbarHost({ children, back, title, className, ...rest }: PaneToolbarHostProps): React.ReactElement {
+export function PaneToolbarHost({ children, back, title, align = "pane", className, ...rest }: PaneToolbarHostProps): React.ReactElement {
   const [host, setHost] = React.useState<HTMLElement | null>(null);
   return (
     <div className={cn("flex h-full min-h-0 min-w-0 flex-1 flex-col", className)} {...rest}>
       {/* The row shows only while something sits in it: a way back, a title or a published band. */}
-      <div className="hidden h-8 shrink-0 items-center gap-1 border-b border-border-subtle bg-sheet px-2 has-[>*:not(:empty)]:flex">
-        {back ? (
-          <Button type="button" variant="link" size="sm" onClick={back.onClick} className="shrink-0 gap-0 px-0 text-13 hover:underline">
-            <Glyph name="chevron-left" />{back.label}
-          </Button>
-        ) : null}
-        {title ? <span className="min-w-0 shrink truncate text-13 font-semibold">{title}</span> : null}
-        <div ref={setHost} className="flex min-w-0 flex-1 items-center gap-1" />
-      </div>
+      {align === "record" ? (
+        <div className="hidden h-8 shrink-0 items-center border-b border-border-subtle bg-sheet has-[>div>*:not(:empty)]:flex">
+          <div className={cn(FORM_VIEW_COLUMN_CLASS, "flex min-w-0 items-center gap-1")}>
+            <div ref={setHost} className="flex min-w-0 flex-1 items-center gap-1" />
+          </div>
+        </div>
+      ) : (
+        <div className="hidden h-8 shrink-0 items-center gap-1 border-b border-border-subtle bg-sheet px-2 has-[>*:not(:empty)]:flex">
+          {back ? (
+            <Button type="button" variant="link" size="sm" onClick={back.onClick} className="shrink-0 gap-0 px-0 text-13 hover:underline">
+              <Glyph name="chevron-left" />{back.label}
+            </Button>
+          ) : null}
+          {title ? <span className="min-w-0 shrink truncate text-13 font-semibold">{title}</span> : null}
+          <div ref={setHost} className="flex min-w-0 flex-1 items-center gap-1" />
+        </div>
+      )}
       <band.Provider host={host}>{children}</band.Provider>
     </div>
   );

@@ -150,6 +150,12 @@ export interface GraphViewInitialView {
   anchorNodeId?: string;
   /** Readable initial zoom floor. Does not restrict subsequent whole-graph fits. Defaults to 0.65. */
   minZoom?: number;
+  /**
+   * Where the graph sits across the flow axis at first: `center` (the default) centres it; `start`
+   * places it at the canvas's top (or left) edge with the anchor inset, so a long flow opens at its
+   * beginning in the top-left corner and the person pans for the rest.
+   */
+  align?: "center" | "start";
 }
 
 export interface GraphViewProps<
@@ -473,7 +479,13 @@ function GraphCanvas<
       const floor = initialView.minZoom ?? 0.65;
       // The whole graph when it fits at a readable zoom, inset a fixed margin.
       const whole = getViewportForBounds(bounds, width, height, DEFAULT_FIT_VIEW_OPTIONS.minZoom!, fitViewOptions.maxZoom ?? 1, `${INITIAL_INSET}px`);
-      if (whole.zoom >= floor) void setViewport(whole);
+      if (initialView.align === "start" && (rankdir === "LR" || rankdir === "TB")) {
+        // The flow's first nodes at the top-left, inset the same margin on both axes.
+        const zoom = whole.zoom >= floor ? whole.zoom : floor;
+        void setViewport(rankdir === "LR"
+          ? { zoom, x: INITIAL_INSET - anchorBounds.x * zoom, y: INITIAL_INSET - bounds.y * zoom }
+          : { zoom, x: INITIAL_INSET - bounds.x * zoom, y: INITIAL_INSET - anchorBounds.y * zoom });
+      } else if (whole.zoom >= floor) void setViewport(whole);
       else {
         // Otherwise the cross-axis fit at or above the floor, with the anchor starting the flow axis;
         // the cross-axis centred, or on the anchor when even that is cropped.

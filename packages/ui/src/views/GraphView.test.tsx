@@ -155,6 +155,18 @@ test("a graph that fits at the readable floor shows whole", () => {
   expect(viewport.x + middle * viewport.zoom).toBeCloseTo(800);
 });
 
+test.each(["LR", "TB"] as const)("%s start alignment opens the flow at the top-left at the floor", (rankdir) => {
+  const graphNodes = [
+    { id: "entry", kind: "handler", title: "Entry", position: { x: 50, y: 80 } },
+    { id: "far", kind: "handler", title: "Far", position: { x: 3000, y: 3000 } },
+  ];
+  render(<GraphView nodes={graphNodes} edges={[]} nodeStyles={nodeStyles} layout={{ rankdir }} initialView={{ anchorNodeId: "entry", minZoom: 1, align: "start" }} />);
+  const viewport = reactFlowMock.setViewport.mock.calls[0]![0];
+  expect(viewport.zoom).toBe(1);
+  expect(viewport.x + 50).toBeCloseTo(24);
+  expect(viewport.y + 80).toBeCloseTo(24);
+});
+
 test("anchored view waits for projection, measurement, and a visible initialized viewport", () => {
   reactFlowMock.viewportInitialized = false;
   reactFlowMock.width = 0;
