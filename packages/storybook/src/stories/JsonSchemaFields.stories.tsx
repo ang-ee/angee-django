@@ -7,8 +7,17 @@ const fields = deserializeFormSpec({ type: "object", properties: {
   output: { type: "object", title: "Output", widget: "jsonSchemaFields", widgetOptions: { valueField: "fallback" } },
 } }, defaultWidgets);
 
-function JsonSchemaFieldsWithValues({ confirmRemoval }: { confirmRemoval: boolean }): React.ReactElement {
-  const [value, setValue] = React.useState<unknown>({
+// An object row and a list of objects each edit their own fields in a nested table, three tables deep at most.
+const nestedOutput = { type: "object", additionalProperties: false, required: ["items"], properties: {
+  items: { type: "array", items: { type: "object", additionalProperties: false, required: ["title", "url"], properties: {
+    title: { type: "string" }, url: { type: "string" }, published_at: { type: "string" },
+    source: { type: "object", additionalProperties: false, required: ["name"], properties: { name: { type: "string" } } },
+  } } },
+  sources_failed: { type: "integer" },
+} };
+
+function JsonSchemaFieldsWithValues({ confirmRemoval, nested }: { confirmRemoval: boolean; nested: boolean }): React.ReactElement {
+  const [value, setValue] = React.useState<unknown>(nested ? { output: nestedOutput, fallback: {} } : {
     output: { type: "object", additionalProperties: false, required: ["title", "markdown"], properties: {
       title: { type: "string", minLength: 1, maxLength: 120 }, markdown: { type: "string" } } },
     fallback: { title: "Morning one-pager (not written)", markdown: "The writer gave no answer." },
@@ -27,9 +36,10 @@ const meta = {
   title: "Widgets/JsonSchemaFields",
   component: JsonSchemaFieldsWithValues,
   parameters: { layout: "centered" },
-  args: { confirmRemoval: false },
+  args: { confirmRemoval: false, nested: false },
 } satisfies Meta<typeof JsonSchemaFieldsWithValues>;
 export default meta;
 
 export const ValueColumn: StoryObj<typeof meta> = {};
 export const ConfirmRemoval: StoryObj<typeof meta> = { args: { confirmRemoval: true } };
+export const NestedObjects: StoryObj<typeof meta> = { args: { nested: true } };
