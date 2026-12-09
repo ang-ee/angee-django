@@ -488,4 +488,4 @@ def test_publication_refuses_an_agent_its_publisher_cannot_call(execution: Any, 
 
     [issue] = [issue for issue in refused.value.issues if issue.code == "publisher_access"]
     assert issue.node == "agent"
-    assert "caller" in issue.message
+    assert "commenter" in issue.message

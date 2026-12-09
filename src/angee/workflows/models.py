@@ -1079,7 +1079,7 @@ class StepRun(AngeeDataModel, concrete=True):
 
     run = models.ForeignKey("workflows.WorkflowRun", on_delete=models.CASCADE, related_name="step_runs")
     reused_from = models.ForeignKey(
-        "self", on_delete=models.SET_NULL, null=True, blank=True, related_name="+", editable=False,
+        "self", on_delete=models.PROTECT, null=True, blank=True, related_name="+", editable=False,
         help_text="The step run whose attempts produced this reprocessed row's reused result.",
     )
     node_key = models.CharField(

@@ -116,7 +116,7 @@ def test_a_write_tool_is_refused_when_someone_other_than_the_publisher_runs_it(
     publisher, _sent = execution
     starter = create_user("call-tool-starter")
     workflow = load_workflow(graph("create_note"), key="test-call-tool-delegated", actor=publisher, subject_model="")
-    workflow.with_actor(publisher).grant_record_access("starter", starter)
+    workflow.with_actor(publisher).grant_record_access("commenter", starter)
 
     run = run_until(start_run(workflow, actor=starter, input={"title": "Morning one-pager"}))
 

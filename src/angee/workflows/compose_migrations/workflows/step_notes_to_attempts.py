@@ -112,7 +112,7 @@ class Migration(migrations.Migration):
             model_name="steprun",
             name="reused_from",
             field=models.ForeignKey(
-                blank=True, editable=False, null=True, on_delete=django.db.models.deletion.SET_NULL,
+                blank=True, editable=False, null=True, on_delete=django.db.models.deletion.PROTECT,
                 related_name="+", to="workflows.steprun",
                 help_text="The step run whose attempts produced this reprocessed row's reused result.",
             ),
