@@ -3,6 +3,7 @@
 import { render, screen } from "@testing-library/react";
 import { describe, expect, test } from "vitest";
 
+import { templatePlaceholders } from "./template-placeholders";
 import { textareaWidget } from "./textarea";
 
 const Edit = textareaWidget.edit;
@@ -13,5 +14,29 @@ describe("textarea widget", () => {
     expect((screen.getByLabelText("Key file") as HTMLTextAreaElement).placeholder).toBe("Paste the key file");
     rerender(<Edit value="" field={{ label: "Notes" }} />);
     expect((screen.getByLabelText("Notes") as HTMLTextAreaElement).placeholder).toBe("Notes");
+  });
+});
+
+describe("textarea template mode", () => {
+  test("marks format fields, skips escaped braces, and flags inputs not declared", () => {
+    const text = "Brief {input[focus]} for {subject[sqid]} {{literal}} {input[ghost]}";
+    expect(templatePlaceholders(text, ["focus"]).map(({ from, to, unknown }) => [text.slice(from, to), unknown])).toEqual([
+      ["{input[focus]}", false], ["{subject[sqid]}", false], ["{input[ghost]}", true],
+    ]);
+    // Without declared inputs the template reads `data`; no input is unknown.
+    expect(templatePlaceholders(text, []).some((field) => field.unknown)).toBe(false);
+  });
+
+  test("renders the shared editor with marked fields only when opted in", () => {
+    const { container, rerender } = render(<Edit value="Hi {input[focus]} {input[ghost]}" row={{ inputs: ["focus"] }}
+      field={{ label: "Prompt", widgetOptions: { template: { inputs: "inputs" } } }} />);
+    expect(container.querySelector("textarea")).toBeNull();
+    const marks = [...container.querySelectorAll(".cm-template-placeholder")];
+    expect(marks.map((mark) => [mark.textContent, mark.hasAttribute("data-unknown")])).toEqual([
+      ["{input[focus]}", false], ["{input[ghost]}", true],
+    ]);
+    rerender(<Edit value="Hi {input[focus]}" field={{ label: "Prompt" }} />);
+    expect(container.querySelector("textarea")).not.toBeNull();
+    expect(container.querySelector(".cm-template-placeholder")).toBeNull();
   });
 });
