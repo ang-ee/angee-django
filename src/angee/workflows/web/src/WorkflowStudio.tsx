@@ -324,7 +324,7 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
             { icon: "redo-2", label: t("studio.redo"), disabled: disabled || !history.canRedo, onClick: () => { history.redo(); applyIssues(); commitConfigurations(); } },
             { icon: "layout-grid", label: t("studio.autoLayout"), disabled: !controls.canAutoLayout, onClick: controls.autoLayout },
             { icon: "trash", label: t("studio.deleteSelection"), disabled: !controls.canDelete, onClick: controls.deleteSelection },
-            { icon: "plus", label: t("studio.addStep"), text: true, disabled, onClick: () => setIntent({}) },
+            { icon: "plus", label: t("studio.addStep"), text: true, tone: "primary", disabled, onClick: () => setIntent({}) },
             { icon: "check", label: t("studio.save"), text: true, disabled: disabled || !form.formState.isDirty, onClick: () => void action.run() },
             { icon: "arrow-up-right", label: t("studio.publish"), text: true, disabled: disabled || form.formState.isDirty || conflict !== null, onClick: () => void publishSaved() },
           ]}

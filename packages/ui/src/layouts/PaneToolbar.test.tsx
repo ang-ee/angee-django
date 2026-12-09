@@ -30,3 +30,12 @@ test("multiple pane toolbars remain intrinsic rows when they fall back inline ab
     expect(toolbar.classList.contains("shrink-0")).toBe(true);
   }
 });
+
+test("an action is ghost by default and primary only when it opts in", () => {
+  render(<PaneToolbar actions={[
+    { icon: "plus", label: "Add step", text: true, tone: "primary" },
+    { icon: "check", label: "Save draft", text: true },
+  ]} />);
+  expect(screen.getByRole("button", { name: "Add step" }).className).toContain("bg-brand");
+  expect(screen.getByRole("button", { name: "Save draft" }).className).not.toContain("bg-brand");
+});

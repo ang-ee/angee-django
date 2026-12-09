@@ -70,7 +70,8 @@ export interface PaneToolbarAction {
   icon: string;
   label: string;
   onClick?: () => void;
-  tone?: "danger";
+  /** Opt-in emphasis: `danger` for a destructive verb, `primary` for the one main verb a toolbar offers. */
+  tone?: "danger" | "primary";
   /** Show the label beside the icon; the default is an icon-only button. */
   text?: boolean;
   /** A count on the icon button (unread, needs you). */
@@ -129,13 +130,13 @@ export function PaneToolbar({ scope, selector, search = false, onSearch, actions
 function PaneToolbarButton({ icon, label, text, tone, badge, pressed, disabled, onClick }: Omit<PaneToolbarAction, "items">): React.ReactElement {
   if (text) {
     return (
-      <ToolbarButton size="sm" variant={tone === "danger" ? "danger" : "ghost"} disabled={disabled} onClick={onClick} badge={badge} pressed={pressed} className="h-control-xs whitespace-nowrap px-1.5 text-12">
+      <ToolbarButton size="sm" variant={tone ?? "ghost"} disabled={disabled} onClick={onClick} badge={badge} pressed={pressed} className="h-control-xs whitespace-nowrap px-1.5 text-12">
         <Glyph name={icon} /> {label}
       </ToolbarButton>
     );
   }
   return (
-    <ToolbarButton size="iconSm" variant={tone === "danger" ? "danger" : "ghost"} aria-label={label} title={label} disabled={disabled} onClick={onClick} badge={badge} pressed={pressed}>
+    <ToolbarButton size="iconSm" variant={tone ?? "ghost"} aria-label={label} title={label} disabled={disabled} onClick={onClick} badge={badge} pressed={pressed}>
       <Glyph name={icon} />
     </ToolbarButton>
   );
