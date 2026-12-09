@@ -4,7 +4,7 @@ import { publicGraphQLErrorsFromUnknown, useAuthoredMutation, useAuthoredQuery, 
 import type { DocumentType } from "@angee/gql/console";
 import {
   ActionFormProvider, ActionMenu, ActionTrigger, Alert, Button, Chip, Code, Collapsible, Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSearch, DescriptorFieldList, Dialog, ErrorBanner, FieldValue, Glyph, GraphEditor,
-  JsonValueSchema, LoadingPanel, MetaGrid, MetaSection, PaneToolbar, PrimaryPanePublisher, RailPanel, RecordIssues, SchemaFieldRemovalProvider, SectionEyebrow, Select, applyFormErrors, createKeyedEntry,
+  JsonValueSchema, LoadingPanel, MetaGrid, PaneToolbar, PrimaryPanePublisher, RecordIssues, SchemaFieldRemovalProvider, SectionEyebrow, Select, applyFormErrors, createKeyedEntry,
   placeGraphNodeBeside,
   deserializeFormSpec, errorMessage, formSubmitError, savedFormSubmitResult, useActionForm, useAppRuntime, useConfirm, useWatch, useFormState, useChatter, useChatterContent, useFormHistory,
   pathnameChanges, useRuntimeViewAs, useUnsavedChangesNavigationGuard,
@@ -432,15 +432,17 @@ function StudioInspector({ index, contribution, form, configForm, choices, offer
   const state = useFormState({ control: form.control });
   const t = useWorkflowsT();
   return <ActionFormProvider {...form} formState={state}>
-    <RailPanel title={t("studio.inspector")} empty={t("studio.selectNode")}>
-      {contribution ? <div className="p-3"><MetaGrid rows={[
+    {/* The tab names the panel; the selected step's own header leads it. */}
+    <div className="min-h-0">
+      {contribution ? <div className="px-5 py-4"><MetaGrid rows={[
         [t("studio.label"), contribution.value.label || contribution.value.step],
         [t("studio.key"), contribution.key],
         [t("studio.addon"), contribution.sourceAddon],
         [t("studio.point"), contribution.point],
       ]} /></div> : index < 0 ? null : <NodeInspector index={index} form={form} configForm={configForm} choices={choices} offered={offered}
         route={route} addStep={addStep} disabled={disabled} start={start} commit={commit} />}
-    </RailPanel>
+      {!contribution && index < 0 ? <p className="px-5 py-6 text-center text-13 text-fg-muted">{t("studio.selectNode")}</p> : null}
+    </div>
   </ActionFormProvider>;
 }
 
@@ -523,37 +525,45 @@ function NodeInspector({ index, form, configForm, choices, offered, route, addSt
         </ActionMenu>
       </span> }));
   });
-  return <div className="grid gap-4 p-3" onFocusCapture={() => start(prefix)}
+  return <div className="grid divide-y divide-border-subtle" onFocusCapture={() => start(prefix)}
     onBlurCapture={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) commit(prefix); }}>
-    <header className="grid gap-1">
-      <h3 className="text-13 font-semibold text-fg">{entry.value.label || stepLabel(entry.value.step)}</h3>
-      <Code tone="muted">{entry.key}</Code>
-      {choice?.summary ? <p className="text-13 text-fg-muted">{choice.summary}</p> : null}
+    <header className="grid gap-1 px-5 pb-4 pt-5">
+      <h3 className="text-lg font-semibold text-fg">{entry.value.label || stepLabel(entry.value.step)}</h3>
+      <Code tone="muted" className="text-2xs">{entry.key}</Code>
+      {choice?.summary ? <p className="mt-2 text-13 text-fg-2">{choice.summary}</p> : null}
       <DescriptorFieldList fields={[
         { name: `${prefix}.value.label`, label: t("studio.label"), widget: "text" },
         { name: `${prefix}.key`, label: t("studio.key"), widget: "text" },
       ]} readOnly={disabled} />
     </header>
-    {config.fields.length || config.error ? <MetaSection title={t("studio.settingsSection")}>
+    {config.fields.length || config.error ? <InspectorSection title={t("studio.settingsSection")}>
       {config.fields.length
         ? <SchemaFieldRemovalProvider confirm={confirmRemoval}>
           <DescriptorFieldList fields={[{ name: `${prefix}.value.config`, label: t("studio.config"), widget: "object", objectTemplate: settings }]} readOnly={disabled} />
         </SchemaFieldRemovalProvider>
         : null}
       {config.error ? <ErrorBanner description={config.error} /> : null}
-    </MetaSection> : null}
-    <MetaSection title={t("studio.inputSection")}><MetaGrid rows={inputRows()} /></MetaSection>
-    {output != null ? <section className="grid gap-2">
+    </InspectorSection> : null}
+    <InspectorSection title={t("studio.inputSection")}><MetaGrid rows={inputRows()} /></InspectorSection>
+    {output != null ? <section className="grid gap-3 px-5 py-4">
       {/* A step type's fixed output is reference: read-only and closed until asked for. */}
       <Collapsible.Root defaultOpen={Boolean(outputField)}>
-        <SectionEyebrow as="h3"><Collapsible.Trigger><Collapsible.Icon />{t("studio.outputSection")}</Collapsible.Trigger></SectionEyebrow>
+        <h3 className="text-13 font-semibold text-fg"><Collapsible.Trigger className="flex w-full items-center gap-1">{t("studio.outputSection")}<Collapsible.Icon className="ml-auto" /></Collapsible.Trigger></h3>
         <Collapsible.Panel>{outputField && OutputRead
           ? <OutputRead value={output} row={configured} field={{ label: outputField.label, widgetOptions: outputField.widgetOptions }} readOnly />
           : <FieldValue value={v.parse(JsonValueSchema, output)} widget={OUTPUT_SCHEMA_WIDGET} />}</Collapsible.Panel>
       </Collapsible.Root>
     </section> : null}
-    {nextRows.length ? <MetaSection title={t("studio.nextSection")}><MetaGrid rows={nextRows} /></MetaSection> : null}
+    {nextRows.length ? <InspectorSection title={t("studio.nextSection")}><MetaGrid rows={nextRows} /></InspectorSection> : null}
   </div>;
+}
+
+/** One inspector section: a 13px semibold heading over its content, ruled from the one above. */
+function InspectorSection({ title, children }: { title: React.ReactNode; children: React.ReactNode }): React.ReactElement {
+  return <section className="grid gap-3 px-5 py-4">
+    <h3 className="text-13 font-semibold text-fg">{title}</h3>
+    {children}
+  </section>;
 }
 
 /** The draft's problems in one list; choosing one opens its step. */

@@ -113,8 +113,8 @@ class AgentPromptConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     agent: str = Field(min_length=1, json_schema_extra={"relation": {"resource": "agents.Agent"}})
-    prompt_template: str = Field(min_length=1)
-    inputs: list[InputName] = Field(default_factory=list)
+    prompt_template: str = Field(min_length=1, json_schema_extra={"widget": "textarea"})
+    inputs: list[InputName] = Field(default_factory=list, json_schema_extra={"widget": "tagInput"})
     """Named inputs, each bound on its own; the template reads them as ``input[name]``. Empty keeps ``data``."""
     output: dict[str, Any] | None = Field(default=None, json_schema_extra={"widget": "jsonSchemaFields"})
     """The object JSON schema of the answer, carried as the step result's ``output``; none asks for text."""
