@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { createKeyedEntry, defaultWidgets, deserializeFormSpec } from "@angee/ui";
-import { captureStudioIssues, dropStudioIssue, projectStudioIssues, studioCanLink, studioFieldReaders, studioBody, studioSnapshot, studioTargets, studioValues } from "./studio-state";
+import { captureStudioIssues, dropStudioIssue, projectStudioIssues, studioCanLink, studioFieldReaders, studioBody, studioBodyFor, studioSnapshot, studioTargets, studioValues } from "./studio-state";
 
 const configFields = new Map([["echo", deserializeFormSpec({ type: "object", properties: {
   target: { type: "string" }, hidden: { type: "string", hidden: true },
@@ -106,4 +106,9 @@ test("a field's readers are the other nodes whose input binds it, at the field o
 test("a new workflow's empty draft opens as a graph with no steps", () => {
   const values = studioValues({}, {});
   expect(values.entries).toEqual([]);
+});
+
+test("a map body takes its step's default settings, not the defaults wrapper", () => {
+  expect(studioBodyFor("http_request", { config: { method: "GET" } }, undefined)).toEqual({ step: "http_request", config: { method: "GET" } });
+  expect(studioBodyFor("transform_data", {}, { from: "item" })).toEqual({ step: "transform_data", config: {}, input: { from: "item" } });
 });

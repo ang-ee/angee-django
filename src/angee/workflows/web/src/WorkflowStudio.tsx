@@ -15,7 +15,7 @@ import {
 import { PublishWorkflowDocument, SaveWorkflowDraftDocument, WorkflowStepOutcomesDocument, WorkflowStudioDocument } from "./documents.console";
 import { useWorkflowsT } from "./i18n";
 import { EMPTY_ISSUES, OutcomesProjection, captureStudioIssues, diagnosticErrors, dropStudioIssue, projectStudioIssues, studioSnapshot, studioValues,
-  studioCanLink, studioFieldReaders, studioInputSources, studioPointNames, studioPredecessors, studioProblems, studioPublication, studioTargets,
+  studioBodyFor, studioCanLink, studioFieldReaders, studioInputSources, studioPointNames, studioPredecessors, studioProblems, studioPublication, studioTargets,
   type IssueOrigin, type StudioProblem, type StudioContribution, type StudioIssues, type StudioPublication, type StudioValues, type StudioNode, type StudioBody, studioBody } from "./studio-state";
 
 const MODEL = "workflows.Workflow";
@@ -502,8 +502,7 @@ function NodeInspector({ index, form, configForm, choices, offered, route, addSt
         onValueChange={(step) => {
           if (step === NO_BODY || step === body?.step) return;
           const picked = choices.find((candidate) => candidate.key === step);
-          form.setValue(`${prefix}.value.body` as never, { step, config: (picked?.defaults ?? {}) as Record<string, unknown>,
-            ...(body?.input !== undefined ? { input: body.input } : {}) } as never, { shouldDirty: true });
+          form.setValue(`${prefix}.value.body` as never, studioBodyFor(step, picked?.defaults, body?.input) as never, { shouldDirty: true });
           commit(prefix);
         }} />
       {body ? <p className="text-13 text-fg-muted">{t("studio.mapCollects", { step: stepLabel(body.step) })}</p> : null}
@@ -586,7 +585,8 @@ function StepSections({ path, value, clientId, entries, configForm, choices, dis
     </MetaSection> : null}
     <MetaSection title={t("studio.inputSection")}><MetaGrid rows={inputRows()} /></MetaSection>
     {/* An output with no fields (a map's collected list) has nothing to list; a map says what it collects instead. */}
-    {output != null && (outputField || fieldCount(output) > 0) ? <section className="grid gap-2">
+    {/* An output the config declares is editable even before it has a field: a new Transform data starts empty. */}
+    {outputField || (output != null && fieldCount(output) > 0) ? <section className="grid gap-2">
       {outputField ? <>
         {/* An output the step's config declares reads as a table; Edit opens the field editor. */}
         <div className="flex items-center gap-2">

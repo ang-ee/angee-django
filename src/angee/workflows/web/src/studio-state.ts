@@ -44,6 +44,14 @@ export function studioBody(value: StudioNode): StudioBody | undefined {
   return typeof body === "object" && body !== null && typeof (body as { step?: unknown }).step === "string" ? body as StudioBody : undefined;
 }
 
+const BodyDefaults = v.object({ config: v.optional(v.record(v.string(), v.unknown()), {}) });
+
+/** A map's new body: the picked step with its type's default settings, keeping an input already bound. */
+export function studioBodyFor(step: string, defaults: unknown, input: unknown): StudioBody {
+  const config = v.parse(BodyDefaults, defaults ?? {}).config as StudioBody["config"];
+  return { step, config, ...(input !== undefined ? { input } : {}) } as StudioBody;
+}
+
 /** Loaded authored keys also serve as the session's initial client identities. */
 export function studioValues(draft: unknown, layout: unknown): StudioValues {
   const { nodes, ...document } = v.parse(DocumentProjection, v.parse(JsonValueSchema, draft));
