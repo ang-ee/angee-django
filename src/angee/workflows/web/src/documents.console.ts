@@ -135,7 +135,7 @@ export const RevokeWorkflowTriggerGrantDocument = graphql(`
 export const WorkflowStudioDocument = graphql(`
   query WorkflowStudio($id: String!, $target: ID!) {
     workflow_by_pk(id: $id) {
-      id permissions draft draft_revision layout published { number document }
+      id permissions subject_model draft draft_revision layout published { number document input_schema }
     }
     workflow_step_choices(id: $target) {
       key label icon category summary defaults config_schema internal outcomes input_schema output_schema schema_depends_on_config

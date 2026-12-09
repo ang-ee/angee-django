@@ -1300,3 +1300,27 @@ def test_step_outcomes_give_each_node_its_configured_schemas(schema: Any, caller
     assert {"data", "source"} <= set(by_id["shape"]["input_schema"]["properties"])
     assert by_id["shape"]["output_schema"]["properties"]["items"]["type"] == "array"
     assert by_id["broken"]["input_schema"] is None and by_id["broken"]["output_schema"] is None
+
+
+def test_a_workflow_without_a_subject_model_starts_with_no_subject(schema, callers):
+    """The Studio's Run starts the published version with no record."""
+    admin, actor, _ = callers
+    workflow = load_workflow(document("entry"), actor=admin)
+    workflow.with_actor(admin).grant_record_access("starter", actor)
+    query = """mutation($workflow: ID!, $key: String!) {
+      start_workflow_run(workflow_id: $workflow, input: {}, request_key: $key) { ok id }
+    }"""
+    started = result_data(execute_schema(schema, query, {"workflow": workflow.sqid, "key": str(uuid4())}, user=actor))
+    run = WorkflowRun.objects.with_actor(actor).get(sqid=started["start_workflow_run"]["id"])
+    assert run.subject_id is None or run.subject_id == ""
+
+
+def test_a_workflow_with_a_subject_model_refuses_a_start_without_its_record(schema, callers):
+    admin, actor, _ = callers
+    subject = vault_for(actor)
+    workflow = load_workflow(document("entry"), actor=admin, subject_model=subject._meta.label)
+    workflow.with_actor(admin).grant_record_access("starter", actor)
+    result = execute_schema(schema, """mutation($workflow: ID!) {
+      start_workflow_run(workflow_id: $workflow, input: {}, request_key: "k") { ok }
+    }""", {"workflow": workflow.sqid}, user=actor)
+    assert result.errors and "wrong model" in str(result.errors[0])

@@ -2,8 +2,9 @@ import * as React from "react";
 import * as v from "valibot";
 import { publicGraphQLErrorsFromUnknown, useAuthoredMutation, useAuthoredQuery, stableSerialize } from "@angee/refine";
 import type { DocumentType } from "@angee/gql/console";
+import type { ActionFieldName } from "@angee/gql/console/actions";
 import {
-  ActionFormProvider, ActionMenu, Input, ActionTrigger, Alert, Button, Chip, Code, Collapsible, Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSearch, DescriptorFieldList, Dialog, ErrorBanner, FieldValue, GraphEditor,
+  ActionFormProvider, ActionMenu, Input, useActionOutcomeMutation, useActionResultRun, ActionTrigger, Alert, Button, Chip, Code, Collapsible, Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSearch, DescriptorFieldList, Dialog, ErrorBanner, FieldValue, GraphEditor,
   JsonValueSchema, LoadingPanel, MetaGrid, MetaSection, PaneToolbar, RecordIssues, SchemaFieldRemovalProvider, SectionEyebrow, Select, applyFormErrors, createKeyedEntry,
   placeGraphNodeBeside,
   deserializeFormSpec, errorMessage, formSubmitError, savedFormSubmitResult, useActionForm, useAppRuntime, useConfirm, useWatch, useFormState, useChatter, useChatterContent, useFormHistory,
@@ -12,7 +13,7 @@ import {
   type UseActionFormResult, type ValidationErrors,
 } from "@angee/ui";
 
-import { PublishWorkflowDocument, SaveWorkflowDraftDocument, WorkflowStepOutcomesDocument, WorkflowStudioDocument } from "./documents.console";
+import { RUN_MODEL, RUN_MODELS, PublishWorkflowDocument, SaveWorkflowDraftDocument, WorkflowStepOutcomesDocument, WorkflowStudioDocument } from "./documents.console";
 import { useWorkflowsT } from "./i18n";
 import { EMPTY_ISSUES, OutcomesProjection, captureStudioIssues, diagnosticErrors, dropStudioIssue, projectStudioIssues, studioSnapshot, studioValues,
   studioAncestors, studioBinding, studioBindField, studioBodyFor, studioCanLink, studioInputFields, studioInputMode, studioOutputPaths, type StudioBindingSource, type StudioInputSource, studioFieldReaders, studioInputSources, studioPointNames, studioPredecessors, studioProblems, studioPublication, studioTargets,
@@ -92,6 +93,10 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
   const [selection, setSelection] = React.useState(EMPTY_SELECTION);
   const [intent, setIntent] = React.useState<AddIntent | null>(null);
   const [version, setVersion] = React.useState(initial.workflow_by_pk?.published?.number);
+  const runPublished = useStudioRun(recordId);
+  // Run starts the published version on no record: a workflow with a subject model starts from its record,
+  // and one whose published input asks for fields starts where its form can be filled.
+  const runBlocked = studioRunBlocked(initial.workflow_by_pk, version);
   const [published, setPublished] = React.useState(initialPublication);
   const [dependents, setDependents] = React.useState<readonly string[]>([]);
   const [loadingLatest, setLoadingLatest] = React.useState(false);
@@ -338,6 +343,7 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
             { icon: "plus", label: t("studio.addStep"), text: true, tone: "primary", disabled, onClick: () => setIntent({}) },
             { icon: "check", label: t("studio.save"), text: true, disabled: disabled || !form.formState.isDirty, onClick: () => void action.run() },
             { icon: "arrow-up-right", label: t("studio.publish"), text: true, disabled: disabled || form.formState.isDirty || conflict !== null, onClick: () => void publishSaved() },
+            { icon: "play", label: runBlocked ? t(runBlocked) : t("studio.run"), text: true, disabled: runBlocked !== null, onClick: () => void runPublished() },
           ]}
         />} />
     </div>
@@ -824,4 +830,28 @@ function InputBindings({ input, fields, sources, defaultLabel, onChange }: {
     </span>]);
   }
   return <MetaGrid rows={rows} />;
+}
+
+type StudioRecord = StudioRead["workflow_by_pk"];
+
+/** Why the Studio cannot start the published version itself, as a message key, or null when it can. */
+export function studioRunBlocked(record: Pick<NonNullable<StudioRecord>, "permissions" | "subject_model" | "published"> | null | undefined,
+  version: number | null | undefined): "studio.runUnpublished" | "studio.runNotAllowed" | "studio.runFromRecord" | "studio.runNeedsInput" | null {
+  if (!record || version == null || !record.published) return "studio.runUnpublished";
+  if (!record.permissions.includes("start")) return "studio.runNotAllowed";
+  if (record.subject_model) return "studio.runFromRecord";
+  const required = (record.published.input_schema as { required?: unknown } | null)?.required;
+  return Array.isArray(required) && required.length ? "studio.runNeedsInput" : null;
+}
+
+/** Start the published version with no record and open the run it started. */
+function useStudioRun(recordId: string): () => Promise<void> {
+  const t = useWorkflowsT();
+  const [start] = useActionOutcomeMutation<ActionFieldName>("start_workflow_run", {
+    idArgument: "workflow_id", dataProviderName: "console", invalidateModels: [...RUN_MODELS],
+  });
+  const settle = useActionResultRun({ linkTo: RUN_MODEL, noResultTitle: t("action.startFailed") });
+  return React.useCallback(async () => {
+    await settle(() => start(recordId, { input: {}, request_key: crypto.randomUUID() }));
+  }, [recordId, settle, start]);
 }

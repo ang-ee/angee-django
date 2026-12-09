@@ -881,12 +881,16 @@ class WorkflowActionMutation:
     @strawberry.mutation
     @action_guard("Start workflow failed.", camel_case_keys=False)
     def start_workflow_run(
-        self, info: strawberry.Info, workflow_id: PublicID, subject: WorkflowRunSubjectInput,
-        input: JSON, request_key: str,
+        self, info: strawberry.Info, workflow_id: PublicID, input: JSON, request_key: str,
+        subject: WorkflowRunSubjectInput | None = None,
     ) -> ActionResult:
-        """Admit or replay a manual run through the start and record read scopes."""
+        """Admit or replay a manual run through the start and record read scopes.
+
+        A workflow without a subject model starts with no subject, as from its Studio.
+        """
         workflow = authorized_permission_target(info, Workflow, workflow_id, 'comment')
-        record = authorized_permission_target(info, apps.get_model(subject.model), subject.id, "read")
+        record = None if subject is None else authorized_permission_target(
+            info, apps.get_model(subject.model), subject.id, "read")
         run = WorkflowRun.objects.start(
             workflow, actor=get_current_user(info), subject=record, input=input, request_key=request_key,
         )
