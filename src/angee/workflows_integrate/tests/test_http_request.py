@@ -15,7 +15,7 @@ from angee.integrate.credentials import CredentialKind
 from angee.integrate.testing.http import mock_transport
 from angee.workflows.states import RunStatus
 from angee.workflows.testing.drivers import load_workflow, run_until, start_run
-from angee.workflows_integrate.http_steps import HttpRequestConfig
+from angee.workflows_integrate.http_steps import HttpRequest, HttpRequestConfig
 from angee.workflows_integrate.xml_reader import parse_xml_without_dtd, xml_to_json
 
 StepRun = apps.get_model("workflows", "StepRun")
@@ -197,3 +197,12 @@ def test_retry_by_method(execution: Any, method: str, acknowledge: bool) -> None
     # GET waits for its automatic retry; POST fails and a manual retry asks to accept a possible duplicate.
     assert (run.status == RunStatus.FAILED) is acknowledge
 
+
+
+def test_a_request_row_is_named_by_its_context_and_unnamed_otherwise() -> None:
+    """A map's request rows read by the source they fetch; without a name the node's numbered label stays."""
+    named = {"url": "https://x.test", "context": {"name": " Lobsters "}}
+    assert HttpRequest.row_label(named, subject_model=None) == "Lobsters"
+    assert HttpRequest.row_label({"context": {"title": "Feed"}}, subject_model=None) == "Feed"
+    assert HttpRequest.row_label({"url": "https://x.test", "context": {"name": 3}}, subject_model=None) == ""
+    assert HttpRequest.row_label(None, subject_model=None) == ""

@@ -170,6 +170,17 @@ class HttpRequest(Step[HttpInput, None, HttpRequestConfig]):
         return config is not None and config.method in IDEMPOTENT_METHODS
 
     @classmethod
+    def row_label(cls, input: Any, *, subject_model: Any) -> str:
+        """Name one request by what its context calls it (a source's ``name`` or ``title``), else ``""``."""
+        del subject_model
+        context = input.get("context") if isinstance(input, dict) else None
+        for key in ("name", "title", "label"):
+            named = context.get(key) if isinstance(context, dict) else None
+            if isinstance(named, str) and named.strip():
+                return named.strip()[:200]
+        return ""
+
+    @classmethod
     def input_schema(cls, *, config: Any = None) -> dict[str, Any]:
         """Expose ``context`` and the configured named inputs."""
         base = {**super().input_schema(), "additionalProperties": False}

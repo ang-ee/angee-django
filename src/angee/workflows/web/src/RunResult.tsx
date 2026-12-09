@@ -7,6 +7,7 @@ import { useWorkflowsT } from "./i18n";
 import { useRecordTimelineQuery } from "./RecordTimeline";
 import { runRecords } from "./related";
 import { useStepRunResult, ValueRows } from "./RunGraph";
+import { withoutProducedReference } from "./run-graph";
 
 /**
  * What the open run delivered, first in its sheet: the records it created or changed, and the answer of its
@@ -28,10 +29,12 @@ export function RunResult({ runId }: { runId: string }): ReactElement | null {
     .sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)))[0];
   const answer = useStepRunResult(failedAt ? undefined : last?.id);
   if (!run) return null;
-  return <MetaSection title={t("run.result")}>
+  const output = withoutProducedReference(answer?.output, produced.map((entry) => entry.id));
+  // The sheet's own sections sit 1.5rem apart; this section keeps that gap to the first of them.
+  return <div className="pb-6"><MetaSection title={t("run.result")}>
     {failedAt ? <p className="text-13 text-fg-muted">{t("run.noResult", { step: failedAt.label })}</p> : null}
     {produced.length ? <MetaGrid rows={produced.map((entry) => ({ id: `${entry.model}:${entry.id}`,
       label: t(`related.role.${entry.role}`), value: <RecordReference model={entry.model} id={entry.id} /> }))} /> : null}
-    {answer?.output != null ? <ValueRows value={answer.output} /> : null}
-  </MetaSection>;
+    {output != null ? <ValueRows value={output} /> : null}
+  </MetaSection></div>;
 }

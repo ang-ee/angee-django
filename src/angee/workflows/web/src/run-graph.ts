@@ -40,6 +40,25 @@ export const RUN_GRAPH_EDGE_STYLES = {
   idle: { stroke: "var(--border-subtle)", strokeWidth: 1, curve: "bezier" },
 } satisfies Record<string, GraphViewEdgeStyle>;
 
+/**
+ * A map card's one line: how many items, then "all done" or the count per status, then retries only when
+ * an item ran more than once ("3 items · all done", "119/122 items · 118 Succeeded, 3 Running · 19 retries").
+ */
+function mapSummary(row: NonNullable<RunGraphData["nodes"][number]["step_run"]>, node: RunGraphData["nodes"][number],
+  t: UiTranslate, statusOptions: readonly WidgetOption[], list: Intl.ListFormat): string {
+  const started = node.item_counts.reduce((sum, { count }) => sum + count, 0);
+  const allDone = row.map_settled === row.map_total
+    && node.item_counts.every(({ status }) => optionToken(status) === "succeeded");
+  const retries = Math.max(0, node.item_attempts - started);
+  return [
+    row.map_settled === row.map_total ? t("run.graphEdgeItems", { count: row.map_total })
+      : t("run.graphItemsOf", { settled: row.map_settled, count: row.map_total }),
+    allDone ? t("run.graphAllDone") : list.format(node.item_counts.map(({ status, count }) => t("run.graphStatusCount", {
+      count, status: optionTextLabel(optionLabel(statusOptions, status), status) }))),
+    ...(retries ? [t("run.graphRetries", { count: retries })] : []),
+  ].filter(Boolean).join(" · ");
+}
+
 /** Project the server's pinned topology and complete aggregates into the shared canvas. */
 export function projectRunGraph(graph: RunGraphData, selected: string | undefined, options: {
   t: UiTranslate; statusOptions: readonly WidgetOption[]; waitOptions: readonly WidgetOption[];
@@ -56,10 +75,7 @@ export function projectRunGraph(graph: RunGraphData, selected: string | undefine
     const took = row && !current(node) && kind !== "skipped" ? stepDuration(row, locale) : undefined;
     status[node.key] = { label: took ? t("run.graphStatusTime", { status: optionTextLabel(label, kind), time: took }) : label, tone: resolveTone(kind) };
     const summary = node.body_key
-      ? (row && row.map_total > 0 ? list.format([`${row.map_settled}/${row.map_total}`,
-        ...node.item_counts.map(({ status, count }) => t("run.graphStatusCount", {
-          count, status: optionTextLabel(optionLabel(statusOptions, status), status),
-        })), t("run.graphAttempts", { count: node.item_attempts })]) : undefined)
+      ? (row && row.map_total > 0 ? mapSummary(row, node, t, statusOptions, list) : undefined)
       : row?.failure_reason || row?.wait_reason || (row?.waiting_kind
         ? optionTextLabel(optionLabel(waitOptions, row.waiting_kind), row.waiting_kind) : row?.outcome_label);
     const page = row && current(node) && row.page_index > 0
@@ -85,4 +101,16 @@ export function projectRunGraph(graph: RunGraphData, selected: string | undefine
       highlightedBorderColor: toneColorVar(tone), highlightedBackground: "var(--surface-sheet-2)" })];
   }));
   return { nodes, edges, nodeStyles, status };
+}
+
+/**
+ * A step's answer that names a record the run produced (``sqid`` plus ``kind`` or ``title``) already shows as that
+ * record's link above; drop those naming fields so the rest of the answer reads alone.
+ */
+export function withoutProducedReference(output: unknown, produced: readonly string[]): unknown {
+  if (!output || typeof output !== "object" || Array.isArray(output)) return output;
+  const value = output as Record<string, unknown>;
+  if (typeof value.sqid !== "string" || !produced.includes(value.sqid)) return output;
+  const { sqid: _sqid, kind: _kind, title: _title, ...rest } = value;
+  return Object.keys(rest).length ? rest : null;
 }

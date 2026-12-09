@@ -22,7 +22,8 @@ test("map summaries use full counts and attempts, with separate selection and cu
   expect(projection.status.reviews).toEqual({ label: "Waiting", tone: "warning" });
   expect(typeof node.detail).toBe("string");
   expect(node.detail).toBe(new Intl.ListFormat("en", { style: "short", type: "unit" })
-    .format(["119/122", "118 Succeeded", "3 Running", "1 Failed", "141 attempts"]));
+    .format(["119/122 items · " + new Intl.ListFormat("en", { style: "short", type: "unit" })
+      .format(["118 Succeeded", "3 Running", "1 Failed"]) + " · 19 retries"]));
   expect(node.ariaLabel).toContain("Review items");
   expect(node.ariaLabel).toContain("Waiting");
   expect(node.ariaLabel).toContain(String(node.detail));
@@ -129,4 +130,17 @@ test("a taken edge names how many items it carried; an untaken one stays bare", 
   expect(projectRunGraph(graph, undefined, options).edges[0]?.label).toBe("1 item");
   graph.edges[0] = { ...graph.edges[0]!, taken: false, item_count: 30 };
   expect(projectRunGraph(graph, undefined, options).edges[0]?.label).toBeUndefined();
+});
+
+test("a map whose items all succeeded reads as all done, without retries", () => {
+  const graph = mappedRunGraphFixture();
+  graph.nodes[0] = { ...graph.nodes[0]!, item_counts: [{ status: "SUCCEEDED", count: 3 }], item_attempts: 3,
+    step_run: { ...graph.nodes[0]!.step_run!, map_settled: 3, map_total: 3, attempt: 2 } };
+  expect(projectRunGraph(graph, undefined, options).nodes[0]!.detail).toBe("3 items · all done");
+});
+test("an answer naming a produced record keeps only what the link does not show", () => {
+  const output = { kind: "note", sqid: "pg_1", title: "Brief", markdown: { body: "# Brief" } };
+  expect(withoutProducedReference(output, ["pg_1"])).toEqual({ markdown: { body: "# Brief" } });
+  expect(withoutProducedReference(output, ["pg_2"])).toBe(output);
+  expect(withoutProducedReference({ sqid: "pg_1", kind: "note" }, ["pg_1"])).toBeNull();
 });
