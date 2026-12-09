@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeAll, expect, test, vi } from "vitest";
 
 import { CatalogueStory } from "./WorkflowsPage.stories";
+import { subjectModelField } from "./WorkflowsPage";
 
 beforeAll(() => {
   class ResizeObserverStub { observe(): void {} unobserve(): void {} disconnect(): void {} }
@@ -90,3 +91,9 @@ test("transport errors offer the shared reload action", async () => {
   expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
   expect(screen.queryByText("Record unavailable")).toBeNull();
 }, 15000);
+
+test("the subject model is editable on New and before a version, read-only after", () => {
+  expect(subjectModelField({})).toEqual({ readOnly: false });
+  expect(subjectModelField({ id: "wfl_a", editable_fields: ["name", "description", "subject_model"] })).toEqual({ readOnly: false });
+  expect(subjectModelField({ id: "wfl_a", editable_fields: ["name", "description"] })).toEqual({ readOnly: true });
+});

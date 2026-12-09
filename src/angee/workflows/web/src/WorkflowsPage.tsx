@@ -13,7 +13,7 @@ function editable(row: Readonly<Record<string, unknown>>): string[] {
 }
 
 /** Editable on create, and on a saved workflow only while the owner lists it (no version yet). */
-const subjectModelField: NonNullable<FieldDescriptor["resolve"]> = (record) => ({
+export const subjectModelField: NonNullable<FieldDescriptor["resolve"]> = (record) => ({
   readOnly: Boolean(record.id) && !editable(record).includes("subject_model"),
 });
 
