@@ -247,6 +247,13 @@ const NO_EDGES: never[] = [];
 
 const NODE_TYPES = { angee: GraphNode };
 /** The canvas carries no library attribution. */
+/** React Flow's controls and minimap on the theme's tokens, so they follow light and dark. */
+const GRAPH_THEME = cn(
+  "[--xy-controls-button-background-color:var(--surface-sheet)] [--xy-controls-button-background-color-hover:var(--surface-inset)]",
+  "[--xy-controls-button-color:var(--text-primary)] [--xy-controls-button-color-hover:var(--text-primary)]",
+  "[--xy-controls-button-border-color:var(--border-subtle)]",
+  "[--xy-minimap-background-color:var(--surface-sheet)] [--xy-minimap-mask-background-color:color-mix(in_oklab,var(--surface-inset)_60%,transparent)]",
+);
 const PRO_OPTIONS = { hideAttribution: true };
 /** Screen pixels between the canvas edge and the anchor when the graph does not fit. */
 const INITIAL_INSET = 24;
@@ -532,7 +539,7 @@ function GraphCanvas<
       tabIndex={-1}
       role={ariaLabel ? "region" : undefined}
       aria-label={ariaLabel}
-      className={cn("relative min-h-0 outline-none", className)}
+      className={cn("relative min-h-0 outline-none", GRAPH_THEME, className)}
     >
       {/* React Flow sizes its root to 100% of its parent, which collapses to
           zero under a min-height or flexed wrapper; an absolutely filled box
