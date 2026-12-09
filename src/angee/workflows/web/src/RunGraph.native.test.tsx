@@ -65,21 +65,15 @@ test("retained tabs preserve the canvas and selection while withdrawing their in
   expect(screen.getByTestId("graph-node-selection").textContent).toBe("finish");
 });
 
-test("a map inspector shows complete progress and filters the node and its items", async () => {
+test("a map inspector shows complete progress and lists its items from the run's progress read", async () => {
   const requests: GraphQLWireRequest[] = [];
   render(<RunGraphStory graph={mappedRunGraphFixture()} onRequest={(request) => requests.push(request)} />);
   const node = await screen.findByTestId("rf__node-reviews");
   expect(node.textContent).toContain("Waiting");
   expect(node.textContent).toContain("119/122");
   fireEvent.click(await screen.findByTestId("rf__node-reviews"));
-  await openTechnical();
-  await waitFor(() => expect(requests.some(({ fields }) => fields.includes("steprun"))).toBe(true));
-  // `_and` is commutative; the shared filter owner decides clause order.
-  const where = requests.find(({ fields }) => fields.includes("steprun"))?.variables.where as { _and: unknown[] };
-  expect(where._and).toHaveLength(2);
-  expect(where._and).toEqual(expect.arrayContaining([
-    { run: { _eq: "wfr_review" } }, { node_key: { _in: ["reviews", "reviews.body"] } },
-  ]));
+  await waitFor(() => expect(requests.some(({ operationName }) => operationName === "RecordTimeline")).toBe(true));
+  expect(requests.find(({ operationName }) => operationName === "RecordTimeline")?.variables.run).toBe("wfr_review");
   expect(screen.queryByRole("dialog", { name: "Step Run" })).toBeNull();
   const query = requests.find(({ operationName }) => operationName === "WorkflowRunGraph")!.query;
   expect(query).not.toMatch(/\b(input|output|state|stacktrace)\b/);
@@ -150,11 +144,10 @@ test("a failed step's inspector reads result first: status, error, Retry, then t
   expect(requests.filter(({ operationName }) => operationName === "StepRunResult").map(({ variables }) => variables.id)).toEqual(["wsr_inspect"]);
 });
 
-test("a map node reads no single step result", async () => {
+test("a map node reads its own result for its Input and Output", async () => {
   const requests: GraphQLWireRequest[] = [];
   render(<RunGraphStory graph={mappedRunGraphFixture()} onRequest={(request) => requests.push(request)} />);
   fireEvent.click(await screen.findByTestId("rf__node-reviews"));
-  await openTechnical();
-  await waitFor(() => expect(requests.some(({ fields }) => fields.includes("steprun"))).toBe(true));
-  expect(requests.some(({ operationName }) => operationName === "StepRunResult")).toBe(false);
+  await waitFor(() => expect(requests.filter(({ operationName }) => operationName === "StepRunResult")
+    .map(({ variables }) => variables.id)).toEqual(["wsr_reviews"]));
 });

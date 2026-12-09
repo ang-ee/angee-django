@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useAuthoredQuery } from "@angee/refine";
-import { Alert, Button, Code, Collapsible, ErrorBanner, Tabs, GraphView, InlineEmpty, JsonValueView, LoadingPanel, MetaGrid, MetaSection, RecordActionBar, StatusBadge, errorMessage, formatDateTime, optionToken, routeSearchParam, updateRouteSearch, useAppRuntime, useChatter, useChatterContent, useEnumOptions, useRouteSearch, useStatusTone, type GraphViewNode } from "@angee/ui";
+import { Alert, Button, Code, Collapsible, ErrorBanner, Tabs, GraphView, InlineEmpty, JsonValueView, LoadingPanel, Select, MetaGrid, MetaSection, RecordActionBar, StatusBadge, errorMessage, formatDateTime, optionToken, routeSearchParam, updateRouteSearch, useAppRuntime, useChatter, useChatterContent, useEnumOptions, useRouteSearch, useStatusTone, type GraphViewNode } from "@angee/ui";
 import { RUN_MODEL, STEP_RUN_MODEL, StepRunResultDocument, WorkflowRunGraphDocument } from "./documents.console";
 import { useWorkflowsT } from "./i18n";
 import { joinStepRuns, projectRunGraph, RUN_GRAPH_EDGE_STYLES, stepDuration, type RunGraphData, type RunGraphNode } from "./run-graph";
+import { useRecordTimelineQuery } from "./RecordTimeline";
 import { StepRuns } from "./StepRuns";
 import { formatStepPage } from "./step-page";
 import { useStepRetryActions } from "./step-retry";
@@ -75,7 +76,7 @@ function inlineValue(value: unknown): string | null {
 }
 
 /** One field of a step's input or output: short values inline, longer ones summarised with Show. */
-function ValueRows({ value }: { value: unknown }) {
+export function ValueRows({ value }: { value: unknown }) {
   const t = useWorkflowsT();
   const fields = value && typeof value === "object" && !Array.isArray(value) ? Object.entries(value) : null;
   if (!fields) return <JsonValueView value={value} />;
@@ -103,6 +104,67 @@ function ShowValue({ value }: { value: unknown }) {
   </Collapsible.Root>;
 }
 
+const ALL_ITEMS = "";
+
+type MapItem = { id: string; label: string; node_label: string; map_index: number; status: string; outcome_label: string; failure_reason: string };
+
+/** A map's items as the run's progress read lists them. */
+function useMapItems(runId: string, mapStepId: string | undefined): readonly MapItem[] {
+  const record = useMemo(() => ({ model: RUN_MODEL, id: runId }), [runId]);
+  const query = useRecordTimelineQuery(record, Boolean(mapStepId), 20, runId);
+  return useMemo(() => {
+    const run = query.data?.record_timeline?.records.flatMap((entry) => entry.runs).find((entry) => entry.id === runId);
+    const steps = run?.graph_step_runs.find((step) => step.id === mapStepId)?.map_steps ?? [];
+    return steps.map((step) => ({ id: step.id, label: step.label ?? "", node_label: step.node_label ?? "", map_index: step.map_index ?? 0, status: String(step.status),
+      outcome_label: step.outcome_label ?? "", failure_reason: step.failure_reason ?? "" }));
+  }, [query.data, runId, mapStepId]);
+}
+
+export function useStepRunResult(id: string | undefined) {
+  return useAuthoredQuery(StepRunResultDocument, { id: id ?? "" }, {
+    dataProviderName: "console", models: [STEP_RUN_MODEL], records: id ? [{ model: STEP_RUN_MODEL, id }] : [],
+    enabled: id != null,
+  }).data?.steprun_by_pk;
+}
+
+type StepRunResult = ReturnType<typeof useStepRunResult>;
+
+/** Result | Input | Output for one step run: what happened, its error and Retry, the fields it answered and the
+ * input it got; the raw values in their own tabs, shown only when the step run holds them. */
+function StepResultTabs({ label, status, line, failureReason, progress, result, resultId, children }: {
+  label: string; status?: unknown; line?: string | null; failureReason?: string | null; progress?: ReactNode;
+  /** The result already read; `undefined` with a `resultId` reads it here. */
+  result: StepRunResult; resultId?: string; children?: ReactNode;
+}) {
+  const t = useWorkflowsT();
+  const statuses = useEnumOptions(STEP_RUN_MODEL, "status");
+  const retryActions = useStepRetryActions(true);
+  const own = useStepRunResult(result === undefined ? resultId : undefined);
+  const value = result ?? own;
+  const failed = Boolean(failureReason);
+  return <Tabs defaultValue="result">
+    <Tabs.List aria-label={label}>
+      <Tabs.Tab value="result">{t("run.result")}</Tabs.Tab>
+      {value ? <Tabs.Tab value="input">{t("run.input")}</Tabs.Tab> : null}
+      {value ? <Tabs.Tab value="output">{t("run.output")}</Tabs.Tab> : null}
+    </Tabs.List>
+    <Tabs.Panel value="result" className="grid gap-4 pt-3">
+      <div className="flex flex-wrap items-center gap-2 text-13">
+        <StatusBadge value={status ?? "unreached"} options={statuses}>{status ? undefined : t("run.graphPending")}</StatusBadge>
+        {line ? <span className="text-fg-muted">{line}</span> : null}
+      </div>
+      {failureReason ? <Alert tone="danger">{failureReason}</Alert> : null}
+      {progress ? <p className="text-13 text-fg-muted">{progress}</p> : null}
+      {value ? <RecordActionBar record={value} actions={retryActions} /> : null}
+      {children}
+      {children == null && value && value.output != null && !failed ? <MetaSection title={t("run.output")}><ValueRows value={value.output} /></MetaSection> : null}
+      {children == null && value && value.input != null ? <MetaSection title={t("run.inputGot")}><ValueRows value={value.input} /></MetaSection> : null}
+    </Tabs.Panel>
+    {value ? <Tabs.Panel value="input" className="pt-3"><JsonValueView value={value.input} /></Tabs.Panel> : null}
+    {value ? <Tabs.Panel value="output" className="pt-3"><JsonValueView value={value.output} /></Tabs.Panel> : null}
+  </Tabs>;
+}
+
 /** The step, then Result | Input | Output: what happened and where it went, its error and Retry, the
  * fields it answered and the input it got; the raw values in their own tabs; machinery collapsed last. */
 function RunNodeInspector({ runId, node, graph, detail }: {
@@ -111,52 +173,51 @@ function RunNodeInspector({ runId, node, graph, detail }: {
   const t = useWorkflowsT();
   const { i18n } = useAppRuntime();
   const statuses = useEnumOptions(STEP_RUN_MODEL, "status");
-  const retryActions = useStepRetryActions(true);
   const [technical, setTechnical] = useState(false);
+  const [itemId, setItemId] = useState<string | null>(null);
   const row = node.step_run;
-  // A map's items each carry their own result; the step list below reads them.
-  const single = row && !node.body_key ? row : null;
-  const result = useAuthoredQuery(StepRunResultDocument, { id: single?.id ?? "" }, {
-    dataProviderName: "console", models: [STEP_RUN_MODEL], records: single ? [{ model: STEP_RUN_MODEL, id: single.id }] : [],
-    enabled: single != null,
-  }).data?.steprun_by_pk;
+  const result = useStepRunResult(row?.id);
+  // A map's items, from the run's progress read the Progress tab already holds.
+  const items = useMapItems(runId, node.body_key ? row?.id : undefined);
+  const item = items.find((entry) => entry.id === itemId) ?? null;
   const settled = row && !["ready", "running", "waiting", "skipped"].includes(optionToken(row.status));
   const took = row && settled ? stepDuration(row, i18n?.language) : undefined;
   const labels = new Map(graph.nodes.map((other) => [other.key, other.label]));
   const wentTo = graph.edges.filter((edge) => edge.source === node.key && edge.taken).map((edge) => labels.get(edge.target) ?? edge.target);
   const failed = Boolean(row?.failure_reason);
-  // Progress adds a map's tally or a live step's page; a settled step's reason or outcome already shows.
-  const progress = detail && detail !== row?.failure_reason && detail !== row?.outcome_label ? detail : null;
+  // Progress adds a live step's page; a map lists its items instead, and a settled step's reason or outcome already shows.
+  const progress = !node.body_key && detail && detail !== row?.failure_reason && detail !== row?.outcome_label ? detail : null;
   const line = [
     row?.outcome_label, took,
     wentTo.length ? t("run.wentTo", { steps: wentTo.join(", ") }) : settled && failed ? t("run.endedRun") : null,
   ].filter(Boolean).join(" · ");
+  const itemLabel = (entry: MapItem) => entry.label || t("run.itemN", { number: entry.map_index + 1 });
   return <div className="grid gap-4 p-3">
     <header className="grid gap-1">
       <h3 className="text-13 font-semibold text-fg">{node.label}</h3>
       <Code tone="muted">{[node.key, row ? t("run.attempt", { number: row.attempt }) : null,
         row ? formatDateTime(row.updated_at) : null].filter(Boolean).join(" · ")}</Code>
     </header>
-    <Tabs defaultValue="result">
-      <Tabs.List aria-label={node.label}>
-        <Tabs.Tab value="result">{t("run.result")}</Tabs.Tab>
-        <Tabs.Tab value="input" disabled={!result}>{t("run.input")}</Tabs.Tab>
-        <Tabs.Tab value="output" disabled={!result}>{t("run.output")}</Tabs.Tab>
-      </Tabs.List>
-      <Tabs.Panel value="result" className="grid gap-4 pt-3">
-        <div className="flex flex-wrap items-center gap-2 text-13">
-          <StatusBadge value={row?.status ?? "unreached"} options={statuses}>{row ? undefined : t("run.graphPending")}</StatusBadge>
-          {line ? <span className="text-fg-muted">{line}</span> : null}
-        </div>
-        {row?.failure_reason ? <Alert tone="danger">{row.failure_reason}</Alert> : null}
-        {progress ? <p className="text-13 text-fg-muted">{progress}</p> : null}
-        {result ? <RecordActionBar record={result} actions={retryActions} /> : null}
-        {result && result.output != null && !failed ? <MetaSection title={t("run.output")}><ValueRows value={result.output} /></MetaSection> : null}
-        {result && result.input != null ? <MetaSection title={t("run.inputGot")}><ValueRows value={result.input} /></MetaSection> : null}
-      </Tabs.Panel>
-      <Tabs.Panel value="input" className="pt-3">{result ? <JsonValueView value={result.input} /> : null}</Tabs.Panel>
-      <Tabs.Panel value="output" className="pt-3">{result ? <JsonValueView value={result.output} /> : null}</Tabs.Panel>
-    </Tabs>
+    {items.length ? <Select size="sm" aria-label={t("run.mapItem")} value={item?.id ?? ALL_ITEMS} onValueChange={(value) => setItemId(value === ALL_ITEMS ? null : value)}
+      options={[{ value: ALL_ITEMS, label: t("run.allItems", { count: items.length }) },
+        ...items.map((entry) => ({ value: entry.id, label: itemLabel(entry) }))]} /> : null}
+    {item ? <h4 className="text-13 font-semibold text-fg">{item.node_label || itemLabel(item)}</h4> : null}
+    {item ? <StepResultTabs key={item.id} label={itemLabel(item)} status={item.status} line={item.outcome_label}
+      failureReason={item.failure_reason} result={undefined} resultId={item.id} />
+      : <StepResultTabs label={node.label} status={row?.status} line={line} failureReason={row?.failure_reason}
+        progress={progress} result={result} resultId={row?.id}>
+        {/* A map lists its items in place of its own answer. */}
+        {node.body_key ? <>
+        {items[0]?.node_label ? <p className="text-13 text-fg-muted">{t("run.mapRuns", { step: items[0].node_label, count: items.length })}</p> : null}
+        {items.length ? <MetaSection title={t("run.items")}>
+          <MetaGrid rows={items.map((entry) => ({ id: entry.id, label: itemLabel(entry), value: <span className="flex flex-wrap items-center gap-2">
+            <StatusBadge value={entry.status} options={statuses} />
+            {entry.outcome_label ? <span className="text-fg-muted">{entry.outcome_label}</span> : null}
+            <Button size="sm" variant="link" onClick={() => setItemId(entry.id)}>{t("run.show")}</Button>
+          </span> }))} />
+        </MetaSection> : null}
+        </> : null}
+      </StepResultTabs>}
     <Collapsible.Root open={technical} onOpenChange={setTechnical} variant="section">
       <Collapsible.Trigger><Collapsible.Icon />{t("run.technical")}</Collapsible.Trigger>
       <Collapsible.Panel>{technical ? <div className="grid gap-4">
@@ -168,7 +229,8 @@ function RunNodeInspector({ runId, node, graph, detail }: {
             ...(row.wake_at ? [[t("step.wake"), formatDateTime(row.wake_at)] as const] : [])] as const : []),
           ...(node.body_key ? [[t("step.mapSettled"), row?.map_settled ?? 0], [t("step.mapTotal"), row?.map_total ?? 0]] as const : []),
         ]} />
-        <StepRuns runId={runId} nodeKeys={node.body_key ? [node.key, node.body_key] : [node.key]} />
+        {/* A map's items are listed above; a single step keeps its attempts here. */}
+        {node.body_key ? null : <StepRuns runId={runId} nodeKeys={[node.key]} />}
       </div> : null}</Collapsible.Panel>
     </Collapsible.Root>
   </div>;
