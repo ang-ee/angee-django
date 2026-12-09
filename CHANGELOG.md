@@ -10,6 +10,22 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **The REBAC storage layout default is now `denormalized`** (`angee.base`
+  autoconfig, `REBAC_LOCAL_BACKEND_STORAGE`), and the framework requires
+  django-zed-rebac 0.42.4. Measured on the framework's policy, registry list
+  reads cost about twice as much, and at 40,000 rows per type they exceed five
+  seconds where denormalized stays under 0.6 s; 1.0 of the engine removes the
+  registry layout. **Upgrade:** a stack whose relationships are in the registry
+  tables either pins `REBAC_LOCAL_BACKEND_STORAGE: registry` in its
+  `settings.yaml` (rebac's `W005` then warns that registry is deprecated), or
+  stops writes and runs
+  `python manage.py rebac migrate-storage --to denormalized --replace` before
+  restarting on the new default. Without either, rebac refuses: `rebac.E031`
+  fails startup checks, and the first relationship write raises
+  `ImproperlyConfigured`, so provisioning cannot load grants into the empty
+  table. After a cutover `rebac.W022` reports the retained registry copy until
+  it is cleared.
+
 - **Checklist citations respect source read access.** Scalar, page and GraphQL
   assessments retain readable findings while withholding private citation identities.
   Native field gates also protect evidence identity columns on reverse relations,
