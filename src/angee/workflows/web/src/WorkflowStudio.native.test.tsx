@@ -449,7 +449,10 @@ test("an input binds field by field from an earlier step's output", async () => 
   const source = await screen.findByRole("combobox", { name: "Source of focus" });
   expect(source.textContent).toContain("data");
   fireEvent.click(source);
-  fireEvent.click(await screen.findByRole("option", { name: "Not bound" }));
+  const unbound = await screen.findByRole("option", { name: "Not bound" });
+  fireEvent.pointerDown(unbound, { pointerType: "mouse" });
+  fireEvent.click(unbound);
+  await waitFor(() => expect(screen.getByRole("combobox", { name: "Source of focus" }).textContent).toContain("Not bound"));
   fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
   await waitFor(() => expect(requests.mock.calls.some(([request]) => request.fields.includes("save_workflow_draft"))).toBe(true));
   const save = requests.mock.calls.map(([request]) => request).find((request) => request.fields.includes("save_workflow_draft"));
