@@ -74,6 +74,19 @@ live in code docstrings.
   (`StepRunResult`, read only for the selected step); attempts, page and dates
   follow.
 
+- `angee.base` / `@angee/ui`: **FormSpec `widgetOptions`.** A field annotation
+  (object of JSON values) carries widget-specific options from Python
+  `json_schema_extra` to the widget as `field.widgetOptions`. `jsonSchemaFields`
+  reads `valueField`: the named sibling holds one value per schema field, shown
+  as a value column, written with the schema (rename moves it, remove drops it),
+  shown in the JSON view, with a validity line. A host can confirm a removal
+  through `SchemaFieldRemovalProvider`. The object widget now passes its value as
+  `row` and an `onRowChange` to its children.
+- `angee.workflows_agents` / `angee.workflows`: **Agent call fallback in the
+  output editor.** `AgentCallConfig.output` declares `valueField: "fallback"`;
+  the Studio no longer renders `fallback` as its own JSON field, shows each
+  fallback in Output, and asks before removing a field a later step binds.
+
 - `angee.workflows`: **Steps panel shows each step's glyph.** A step reads its
   `workflow_step_choices.icon` through the icon registry, and its group heading
   is the server's `category` as given.
