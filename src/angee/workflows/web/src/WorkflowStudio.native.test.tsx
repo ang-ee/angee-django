@@ -449,8 +449,9 @@ test("an input binds field by field from an earlier step's output", async () => 
   expect(source.textContent).toContain("data");
   fireEvent.click(source);
   fireEvent.click(await screen.findByRole("option", { name: "Not bound" }));
-  // With its one binding gone the step takes no input at all, which publishes as `input: {}`.
-  await waitFor(() => expect(screen.getByRole("combobox", { name: "Receives" }).textContent).toContain("Nothing"));
+  // The field is unbound; the step still declares its input field by field.
+  await waitFor(() => expect(screen.getByRole("combobox", { name: "Source of focus" }).textContent).toContain("Not bound"));
+  expect(screen.getByRole("combobox", { name: "Receives" }).textContent).toContain("Field by field");
 });
 
 test("config issues are reapplied after history resets the form", async () => {
