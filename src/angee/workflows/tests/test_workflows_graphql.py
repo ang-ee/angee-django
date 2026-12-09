@@ -93,6 +93,9 @@ def test_execution_resources_expose_reads_without_engine_crud(schema):
         "enable_workflow_trigger",
         "disable_workflow_trigger",
         "revoke_workflow_trigger_grant",
+        # A workflow's identity is created and renamed here; its graph only through draft and publish.
+        "insert_workflow_one",
+        "update_workflow_by_pk",
         "insert_trigger_one",
         "update_trigger_by_pk",
         "delete_trigger_by_pk",

@@ -70,7 +70,7 @@ EXPECTED_TYPES = {
     "awaits": "AwaitRun AwaitRunConfig AwaitRunInput",
     "context": "StepContext",
     "maps": "Map MapInput MapItem",
-    "transform_steps": "TransformConfig TransformData TransformInput",
+    "transform_steps": "ReadTable ReadTableConfig ReadTableInput TransformConfig TransformData TransformInput",
     "decision_steps": "AskDecision DecisionConfig DecisionStep",
     "scheduling": "ExecutionLimits MissingWorkflowScheduler WorkflowScheduler",
     "steps": (
