@@ -144,7 +144,7 @@ def test_a_read_tool_is_refused_when_someone_other_than_the_publisher_runs_it(
         "results": [{"from": "find"}],
     }
     workflow = load_workflow(document, key="test-call-tool-delegated-read", actor=publisher, subject_model="")
-    workflow.with_actor(publisher).grant_record_access("starter", starter)
+    workflow.with_actor(publisher).grant_record_access("commenter", starter)
 
     run = run_until(start_run(workflow, actor=starter, input={"title": "Morning one-pager"}))
 
