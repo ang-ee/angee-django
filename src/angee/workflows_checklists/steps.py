@@ -37,6 +37,10 @@ its thirty seconds. An owner that holds the lock for tens of seconds (a
 ledger's company, while a bill is created) leaves room for one wait in the
 queue behind it.
 """
+CHECKLIST_STATEMENT_TIMEOUT = timedelta(seconds=120)
+"""How long one statement of a checklist item may run: an item reads its record's evidence through
+permission-scoped queries that, under a full worker pool, run past the engine's 30-second default."""
+
 RECORD_RETRY = RetryPolicy(max_attempts=3, backoff=timedelta(seconds=2))
 """A step that could not take the lock in time tries twice more, then leaves its work to the next refresh."""
 
@@ -143,6 +147,7 @@ class RunChecklistItem(DecisionStep[ItemInput, ItemOutput, None]):
     empty_outcomes = Step.empty_outcomes | {ItemOutcome.ADVANCED, ItemOutcome.STALE}
     retry = RECORD_RETRY
     lock_timeout = RECORD_LOCK_TIMEOUT
+    timeout = CHECKLIST_STATEMENT_TIMEOUT
 
     @classmethod
     def row_label(cls, input: Any, *, subject_model: Any) -> str:
