@@ -45,9 +45,9 @@ export function PaneToolbarHost({ children, back, title, align = "pane", classNa
     <div className={cn("flex h-full min-h-0 min-w-0 flex-1 flex-col", className)} {...rest}>
       {/* The row shows only while something sits in it: a way back, a title or a published band. */}
       {align === "record" ? (
-        // A record row sits under the record's tab strip, so it keeps a gap from the strip's underline;
-        // the row itself is the pane row's 32px with its 28px controls.
-        <div className="mt-2 hidden h-8 shrink-0 items-center border-b border-border-subtle bg-sheet has-[>div>*:not(:empty)]:flex">
+        // A record row sits between the record's tab strip and its content: its 28px controls get equal
+        // space above and below, so they centre between the strip's underline and the row's own border.
+        <div className="hidden shrink-0 items-center border-b border-border-subtle bg-sheet py-1.5 has-[>div>*:not(:empty)]:flex">
           <div className={cn(FORM_VIEW_COLUMN_CLASS, "flex min-w-0 items-center gap-1")}>
             <div ref={setHost} className="flex min-w-0 flex-1 items-center gap-1" />
           </div>
@@ -81,6 +81,8 @@ export interface PaneToolbarAction {
   /** The control's toggle state (a search field that is open). */
   pressed?: boolean;
   disabled?: boolean;
+  /** Opt-in: why the action cannot run. A reason disables it and is its tooltip; the label stays the verb. */
+  disabledReason?: React.ReactNode;
   /** Make the action a menu: the button opens these items instead of running `onClick`. */
   items?: readonly PaneToolbarMenuItem[];
 }
@@ -118,7 +120,8 @@ export function PaneToolbar({ scope, selector, search = false, onSearch, actions
             badge={action.badge} disabled={action.disabled} items={action.items} />
         ) : (
           <PaneToolbarButton key={action.label} icon={action.icon} label={action.label} text={action.text} tone={action.tone}
-            badge={action.badge} pressed={action.pressed} disabled={action.disabled} onClick={action.onClick} />
+            badge={action.badge} pressed={action.pressed} disabled={action.disabled} onClick={action.onClick}
+            {..."disabledReason" in action ? { disabledReason: action.disabledReason } : {}} />
         )) : (actions as React.ReactNode)}
         {overflow === true ? <PaneToolbarButton icon="more-horizontal" label={t("paneToolbar.more")} onClick={onOverflow} /> : overflow || null}
       </span>
@@ -129,16 +132,17 @@ export function PaneToolbar({ scope, selector, search = false, onSearch, actions
 /** One descriptor control: the toolbar `Button` at `iconSm`, or a small labelled verb.
  * @owner PaneToolbar
  */
-function PaneToolbarButton({ icon, label, text, tone, badge, pressed, disabled, onClick }: Omit<PaneToolbarAction, "items">): React.ReactElement {
+function PaneToolbarButton({ icon, label, text, tone, badge, pressed, disabled, onClick, ...rest }: Omit<PaneToolbarAction, "items">): React.ReactElement {
+  const reason = "disabledReason" in rest ? { disabledReason: rest.disabledReason } : {};
   if (text) {
     return (
-      <ToolbarButton size="sm" variant={tone ?? "ghost"} disabled={disabled} onClick={onClick} badge={badge} pressed={pressed} className="h-control-xs whitespace-nowrap px-1.5 text-12">
+      <ToolbarButton size="sm" variant={tone ?? "ghost"} disabled={disabled} onClick={onClick} badge={badge} pressed={pressed} {...reason} className="h-control-xs whitespace-nowrap px-1.5 text-12">
         <Glyph name={icon} /> {label}
       </ToolbarButton>
     );
   }
   return (
-    <ToolbarButton size="iconSm" variant={tone ?? "ghost"} aria-label={label} title={label} disabled={disabled} onClick={onClick} badge={badge} pressed={pressed}>
+    <ToolbarButton size="iconSm" variant={tone ?? "ghost"} aria-label={label} title={label} disabled={disabled} onClick={onClick} badge={badge} pressed={pressed} {...reason}>
       <Glyph name={icon} />
     </ToolbarButton>
   );

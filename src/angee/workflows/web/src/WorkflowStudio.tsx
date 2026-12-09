@@ -343,7 +343,7 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
             { icon: "plus", label: t("studio.addStep"), text: true, tone: "primary", disabled, onClick: () => setIntent({}) },
             { icon: "check", label: t("studio.save"), text: true, disabled: disabled || !form.formState.isDirty, onClick: () => void action.run() },
             { icon: "arrow-up-right", label: t("studio.publish"), text: true, disabled: disabled || form.formState.isDirty || conflict !== null, onClick: () => void publishSaved() },
-            { icon: "play", label: runBlocked ? t(runBlocked) : t("studio.run"), text: true, disabled: runBlocked !== null, onClick: () => void runPublished() },
+            { icon: "play", label: t("studio.run"), text: true, disabledReason: runBlocked ? t(runBlocked) : null, onClick: () => void runPublished() },
           ]}
         />} />
     </div>
