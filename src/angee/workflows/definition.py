@@ -935,8 +935,14 @@ class Definition(WorkflowGraph[Node]):
         return frozenset(key for key, node, _ in self.declarations() if node.step not in registered)
 
     def effect_idempotent(self, key: str) -> bool:
-        """A node's effect idempotency; an unregistered step keeps the fail-closed Step default."""
-        return Step.effect_idempotent if key in self.unregistered_steps else self.step(key).effect_idempotent
+        """A node's effect idempotency for its config; an unregistered step or invalid config fails closed."""
+        if key in self.unregistered_steps:
+            return Step.effect_idempotent
+        try:
+            config = self.node(key).parsed_config
+        except (ValidationError, PydanticValidationError):
+            return Step.effect_idempotent
+        return self.step(key).effect_idempotent_for(config)
 
     def output_schema(self, key: str, outcomes: set[str] | None = None) -> dict[str, Any]:
         """Resolve node output, including the map body's typed item contract."""
