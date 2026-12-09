@@ -23,7 +23,7 @@ from strawberry_django.queryset import run_type_get_queryset
 from angee.base.implementations import resolve_all_impl_classes
 from angee.base.models.base import record_display_label
 from angee.base.models.identity import public_id_for
-from angee.base.permissions import require_rebac_queryset
+from angee.base.permissions import relation_read_queryset, require_rebac_queryset
 from angee.base.prefetch import prefetched
 from angee.decisions.schema import DecisionType
 from angee.graphql.actions import (
@@ -454,7 +454,8 @@ class WorkflowRunGraphBody:
 
     step: str
     step_label: str
-    config: JSON
+    config: JSON | None
+    """Null unless the reader can read the run's version; a record the reader cannot read is nulled in it."""
     config_schema: JSON | None
 
 
@@ -498,11 +499,26 @@ class WorkflowRunGraphNode:
         return cast(RunGraphNode, self).node.body_key
 
     @strawberry.field
-    def body(self) -> WorkflowRunGraphBody | None:
-        """The step a map runs for each item, as its version published it; null for other nodes."""
-        body = cast(RunGraphNode, self).node.body
-        return None if body is None else WorkflowRunGraphBody(
-            step=body.step, step_label=body.step_label, config=body.config, config_schema=body.config_schema)
+    def body(self, info: strawberry.Info) -> WorkflowRunGraphBody | None:
+        """The step a map runs for each item, as its version published it; null for other nodes.
+
+        Its config and form follow the version's own read, as ``WorkflowVersionType.document`` does,
+        and each record the config names that the reader cannot read reads as null.
+        """
+        node = cast(RunGraphNode, self)
+        body = node.node.body
+        if body is None:
+            return None
+        config = schema = None
+        actor = get_current_user(info)
+        run = node.run
+        versions = relation_read_queryset(WorkflowVersion, WorkflowVersion._default_manager.all())
+        if run is not None and versions.filter(pk=run.version_id).exists():
+            definition = run.policy_version.definition
+            readable = readable_evidence(list(definition.body_config_evidence(node.node.key)), actor)
+            config, schema = definition.redacted_body_config(
+                node.node.key, {(ref.model.lower(), ref.id) for ref in readable})
+        return WorkflowRunGraphBody(step=body.step, step_label=body.step_label, config=config, config_schema=schema)
 
     @strawberry.field
     def outcomes(self) -> list[WorkflowRunGraphOutcome]:

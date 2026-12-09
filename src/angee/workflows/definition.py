@@ -375,12 +375,10 @@ class PublishedContribution(BaseModel):
 
 @dataclass(frozen=True)
 class GraphBody:
-    """A map's published body: the step it runs for each item and how that step is set."""
+    """A map's published body: the step it runs for each item. Its config is read per reader."""
 
     step: str
     step_label: str
-    config: dict[str, Any]
-    config_schema: dict[str, Any] | None
 
 
 @dataclass(frozen=True)
@@ -605,14 +603,38 @@ class Definition(WorkflowGraph[Node]):
         )
 
     def graph_body(self, key: str) -> GraphBody:
-        """Project a map's body as published: its step, the step's label, its config and its form."""
+        """Name a map's body as published: its step and the step's label."""
         body = self.node(map_body_key(key))
+        return GraphBody(step=body.step, step_label=self.node_step_label(map_body_key(key)))
+
+    def body_config_evidence(self, key: str) -> tuple[EvidenceReference, ...]:
+        """The records a map body's config names, by its step's declared relations."""
+        body_key = map_body_key(key)
+        return tuple(sorted({EvidenceReference(model=relation["resource"], id=item)
+                             for node, _, relation, item in self.config_references() if node == body_key},
+                            key=lambda ref: (ref.model, ref.id)))
+
+    def redacted_body_config(self, key: str, readable: set[tuple[str, str]]) -> tuple[Any, Any]:
+        """A map body's config and form for a reader: each record it names that the reader cannot read
+        nulled, as ``redacted_input`` does. An unregistered body step's references are unknown, so
+        neither is returned.
+        """
+        body_key = map_body_key(key)
+        body = self.node(body_key)
         try:
             schema = body.implementation.config_form_spec()
         except ImproperlyConfigured:
-            schema = None
-        return GraphBody(step=body.step, step_label=self.node_step_label(map_body_key(key)),
-                         config=dict(body.config), config_schema=schema)
+            return None, None
+        projected = copy.deepcopy(body.config)
+        hidden = [path for node, path, relation, item in self.config_references()
+                  if node == body_key and (relation["resource"].lower(), item) not in readable]
+        prefix = len(("nodes", key, "body", "config"))
+        for path in sorted(hidden, key=len, reverse=True):
+            parent: Any = projected
+            for part in path[prefix:-1]:
+                parent = parent[part]
+            parent[path[-1]] = None
+        return projected, schema
 
     def node_outcome_label(self, key: str, outcome: str) -> str:
         """Name a node result from its frozen declaration, including old documents."""

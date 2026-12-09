@@ -106,6 +106,7 @@ class RunGraphNode:
     item_counts: tuple[StepRunStatusCount, ...]
     item_attempts: int
     plan: str
+    run: Any = None
 
 
 @dataclass(frozen=True)
@@ -891,7 +892,7 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
         )
         return RunGraph(
             nodes=tuple(RunGraphNode(
-                node=node, step_run=rows.get(node.key), plan=plan.get(node.key, "not_run"),
+                node=node, step_run=rows.get(node.key), plan=plan.get(node.key, "not_run"), run=self,
                 item_counts=tuple(counts.get((self.pk, node.body_key), ())) if node.body_key else (),
                 item_attempts=attempts.get((self.pk, node.body_key), 0) if node.body_key else 0,
             ) for node in topology.nodes),
