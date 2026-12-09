@@ -443,16 +443,20 @@ test("an input issue shows in the summary and on the binding; an unrendered conf
 });
 
 test("an input binds field by field from an earlier step's output", async () => {
-  render(<StudioStory linked />);
+  const requests = vi.fn();
+  render(<StudioStory linked onRequest={requests} />);
   fireEvent.click(await screen.findByTestId("rf__node-second"));
   const source = await screen.findByRole("combobox", { name: "Source of focus" });
   expect(source.textContent).toContain("data");
   fireEvent.click(source);
   fireEvent.click(await screen.findByRole("option", { name: "Not bound" }));
-  // The field is unbound; the step still declares its input field by field.
-  await waitFor(() => expect(screen.getByRole("combobox", { name: "Source of focus" }).textContent).toContain("Not bound"));
-  expect(screen.getByRole("combobox", { name: "Receives" }).textContent).toContain("Field by field");
+  fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
+  await waitFor(() => expect(requests.mock.calls.some(([request]) => request.fields.includes("save_workflow_draft"))).toBe(true));
+  const save = requests.mock.calls.map(([request]) => request).find((request) => request.fields.includes("save_workflow_draft"));
+  // With its one binding gone the step takes no input at all: the draft says so as `input: {}`.
+  expect(save.variables.draft.nodes.second.input).toEqual({});
 });
+
 
 test("config issues are reapplied after history resets the form", async () => {
   render(<StudioStory invalid />);
