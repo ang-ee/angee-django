@@ -14,8 +14,8 @@ function editable(row: Readonly<Record<string, unknown>>): string[] {
 
 /** Editable on create, and on a saved workflow only while the owner lists it (no version yet). */
 export const subjectModelField: NonNullable<FieldDescriptor["resolve"]> = (record) => ({
-  // A saved workflow projects `editable_fields`; New has none yet, so the picker stays editable there.
-  readOnly: Array.isArray(record.editable_fields) && !editable(record).includes("subject_model"),
+  // A saved workflow projects `editable_fields` (always with its name); New has none, so the picker stays editable.
+  readOnly: editable(record).length > 0 && !editable(record).includes("subject_model"),
 });
 
 /** Workflow identities: an admin starts one here (key, name, description); the Studio authors and publishes its graph. */
@@ -53,7 +53,7 @@ export function WorkflowsPage() {
         {/* Empty read-only fields are hidden, as on the trigger and form-version sheets. */}
         {/* Optional on create; on a saved workflow editable until its first version, as the record says. */}
         <Field name="subject_model" label={t("catalogue.subjectModel")} resolve={subjectModelField}
-          showWhen={(row) => Boolean(row.subject_model) || !Array.isArray(row.editable_fields) || editable(row).includes("subject_model")} />
+          showWhen={(row) => Boolean(row.subject_model) || editable(row).length === 0 || editable(row).includes("subject_model")} />
         <Field name="editable_fields" hidden readOnly />
         <Field name="published.number" label={t("catalogue.publishedVersion")} readOnly
           showWhen={(row) => Boolean((row.published as { number?: number } | null | undefined)?.number)} />
