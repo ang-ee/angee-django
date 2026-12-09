@@ -16,7 +16,7 @@ import {
 import { RUN_MODEL, RUN_MODELS, PublishWorkflowDocument, SaveWorkflowDraftDocument, WorkflowStepOutcomesDocument, WorkflowStudioDocument } from "./documents.console";
 import { useWorkflowsT } from "./i18n";
 import { EMPTY_ISSUES, OutcomesProjection, captureStudioIssues, diagnosticErrors, dropStudioIssue, projectStudioIssues, studioSnapshot, studioValues,
-  studioAncestors, studioBinding, studioBindField, studioBodyFor, studioCanLink, studioInputMode, studioInputNames, studioInputRows, studioOutputPaths, type StudioInputRow, type StudioBindingSource, type StudioInputSource, studioFieldReaders, studioInputSources, studioPointNames, studioPredecessors, studioProblems, studioPublication, studioTargets,
+  studioAncestors, studioBinding, studioBindField, studioBodyFor, studioCanLink, studioFixField, studioInputMode, studioInputNames, studioInputRows, studioOutputPaths, type StudioInputRow, type StudioBindingSource, type StudioInputSource, studioFieldReaders, studioInputSources, studioPointNames, studioPredecessors, studioProblems, studioPublication, studioTargets,
   type IssueOrigin, type StudioProblem, type StudioContribution, type StudioIssues, type StudioPublication, type StudioValues, type StudioNode, type StudioBody, studioBody } from "./studio-state";
 
 const MODEL = "workflows.Workflow";
@@ -740,14 +740,16 @@ function StudioGraph({ form, choices, ready, outcomesError, offered, problemIds,
     const ids = new Set(entries.map((entry) => entry.clientId));
     return {
       nodes: entries.map((entry) => {
-        // One title: the node's label, else its step type; the type badge shows only when it adds something.
+        // One title, free to wrap: the node's label, else its step type. The type goes on the detail line, not a
+        // badge beside the title (the shared node hides its badge when it repeats the title).
         const stepChoice = choices.find((choice) => choice.key === entry.step);
         const stepLabel = stepChoice?.label ?? entry.step;
         const title = entry.label || stepLabel;
-        return { id: entry.clientId, kind: entry.step, kindLabel: stepLabel, title, icon: stepChoice?.icon || "versions", ariaLabel: `${title} (${entry.key})`,
+        return { id: entry.clientId, kind: entry.step, kindLabel: title, title, icon: stepChoice?.icon || "versions", ariaLabel: `${title} (${entry.key})`,
           // A map names the step it runs for each item in the node's existing detail line.
           code: entry.key, detail: entry.sourceAddon !== undefined ? t("studio.contributedBy", { addon: entry.sourceAddon })
-            : entry.bodyStep !== undefined ? t("studio.forEach", { step: choices.find((choice) => choice.key === entry.bodyStep)?.label ?? entry.bodyStep }) : undefined,
+            : entry.bodyStep !== undefined ? t("studio.forEach", { step: choices.find((choice) => choice.key === entry.bodyStep)?.label ?? entry.bodyStep })
+            : title !== stepLabel ? stepLabel : undefined,
           readOnly: entry.sourceAddon !== undefined,
           // An unrouted error ends the run; it gets a port only once the draft routes it.
           ports: Object.entries(offered.get(entry.clientId) ?? {})
@@ -799,6 +801,7 @@ function issueMessages(issues: StudioIssues, id: string, path: string): readonly
 const DEFAULT_INPUT = ":default";
 const NO_INPUT = ":none";
 const UNBOUND = ":unbound";
+const FIXED = ":fixed";
 const sourceValue = (source: StudioBindingSource) => JSON.stringify([source.from, ...source.path]);
 
 /**
@@ -857,24 +860,27 @@ function InputBindings({ input, rows, names, onNames, sources, defaultLabel, onC
     const source = bound.get(row.key);
     const label = <span className="grid gap-0.5"><span>{row.label}</span>
       {row.label !== row.key ? <Code tone="muted">{row.key}</Code> : null}</span>;
-    if (source?.kind === "value") {
-      grid.push([label, t("studio.fixedValue", { value: JSON.stringify(source.value) })]);
-      continue;
-    }
+    const fixed = source?.kind === "value";
     const picked = chosen(source);
     const bind = (next: StudioBindingSource | undefined) => onChange(studioBindField(input, row.key, next));
     grid.push([label, <span className="grid min-w-0 gap-1">
       <span className="flex min-w-0 items-center gap-1">
         <Select className="min-w-0 flex-1" size="sm" aria-label={t("studio.inputFieldSource", { field: row.label })}
-          value={mode === "default" ? DEFAULT_INPUT : picked.value ?? UNBOUND}
+          value={mode === "default" ? DEFAULT_INPUT : fixed ? FIXED : picked.value ?? UNBOUND}
           options={[
             ...(mode === "default" ? [{ value: DEFAULT_INPUT, label: defaultLabel }] : []),
-            { value: UNBOUND, label: t("studio.inputUnbound") }, ...options, ...picked.extra,
+            { value: UNBOUND, label: t("studio.inputUnbound") }, { value: FIXED, label: t("studio.inputFixed") },
+            ...options, ...picked.extra,
           ]}
-          onValueChange={(value) => value === DEFAULT_INPUT ? undefined : bind(value === UNBOUND ? undefined : parse(value))} />
+          onValueChange={(value) => value === DEFAULT_INPUT ? undefined
+            : value === FIXED ? onChange(studioFixField(input, row.key, ""))
+            : bind(value === UNBOUND ? undefined : parse(value))} />
         {row.named && names ? <Button type="button" variant="ghost" size="iconSm" aria-label={t("studio.inputRemove", { field: row.label })}
           onClick={() => onNames(names.filter((name) => name !== row.key))}><Glyph name="x" /></Button> : null}
       </span>
+      {fixed ? <Input key={JSON.stringify(source.value)} size="sm" aria-label={t("studio.inputFixedValue", { field: row.label })}
+        defaultValue={typeof source.value === "string" ? source.value : JSON.stringify(source.value)}
+        onBlur={(event) => onChange(studioFixField(input, row.key, event.currentTarget.value))} /> : null}
       {advancedToggle(row.key, source)}
       {freePath(row.key, source, bind)}
     </span>]);

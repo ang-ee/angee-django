@@ -118,6 +118,8 @@ export const enWorkflowsMessages = {
   "studio.runFromRecord": "Run (start it from its record)",
   "studio.runNeedsInput": "Run (this workflow asks for input)",
   "studio.inputAdvanced": "Advanced",
+  "studio.inputFixed": "Fixed value",
+  "studio.inputFixedValue": "Fixed value of {field}",
   "studio.inputRemove": "Remove input {field}",
   "studio.inputNewName": "New input name",
   "studio.inputAdd": "Add input",

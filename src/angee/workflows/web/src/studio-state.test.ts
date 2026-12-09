@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { createKeyedEntry, defaultWidgets, deserializeFormSpec } from "@angee/ui";
-import { captureStudioIssues, dropStudioIssue, projectStudioIssues, studioCanLink, studioFieldReaders, studioAncestors, studioBindField, studioBody, studioBodyFor, studioInputFields, studioInputMode, studioInputRows, studioOutputPaths, studioSnapshot, studioTargets, studioValues } from "./studio-state";
+import { captureStudioIssues, dropStudioIssue, projectStudioIssues, studioCanLink, studioFieldReaders, studioAncestors, studioBindField, studioBody, studioBodyFor, studioInputFields, studioFixField, studioInputMode, studioInputRows, studioOutputPaths, studioSnapshot, studioTargets, studioValues } from "./studio-state";
 
 const configFields = new Map([["echo", deserializeFormSpec({ type: "object", properties: {
   target: { type: "string" }, hidden: { type: "string", hidden: true },
@@ -147,4 +147,10 @@ test("ancestors are every step that runs before, nearest first", () => {
   const node = (clientId: string, next: Record<string, string[]>) => ({ clientId, key: clientId, value: { step: "s", config: {}, next } });
   const entries = [node("a", { done: ["b"] }), node("b", { done: ["c"] }), node("c", {})] as never;
   expect(studioAncestors(entries, "c").map((entry: { key: string }) => entry.key)).toEqual(["b", "a"]);
+});
+
+test("a fixed value keeps JSON as JSON and other text as text", () => {
+  expect(studioFixField({ body: { from: "write" } }, "if_exists", "UPDATE"))
+    .toEqual({ body: { from: "write" }, if_exists: { value: "UPDATE" } });
+  expect(studioFixField({}, "limit", "3")).toEqual({ limit: { value: 3 } });
 });

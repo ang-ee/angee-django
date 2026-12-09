@@ -513,7 +513,7 @@ test("undo brings back a deleted step and redo removes it again", async () => {
 test("a node reads its label, else its step type, over its key; an unrouted error gets no port", async () => {
   render(<StudioStory linked />);
   await waitFor(() => expect(hasLink("entry", "done", "second")).toBe(true));
-  expect(editor().nodes.find((node) => node.code === "entry")).toMatchObject({ title: "Entry", kindLabel: "Echo", ariaLabel: "Entry (entry)" });
+  expect(editor().nodes.find((node) => node.code === "entry")).toMatchObject({ title: "Entry", kindLabel: "Entry", detail: "Echo", ariaLabel: "Entry (entry)" });
   expect(editor().nodes.map((node) => node.ports.map((port) => port.id))).toEqual([["done"], ["done"]]);
   fireEvent.click(screen.getByRole("button", { name: "Add step" }));
   fireEvent.click(await screen.findByRole("option", { name: /^Echo/ }));

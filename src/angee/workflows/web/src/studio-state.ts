@@ -309,6 +309,15 @@ export function studioBindField(input: unknown, field: string, source: StudioBin
   return fields;
 }
 
+/** Give one input field a fixed value: typed text that reads as JSON is kept as that JSON, other text as text. */
+export function studioFixField(input: unknown, field: string, text: string): Record<string, unknown> {
+  const fields = studioInputMode(input) === "fields" ? { ...(input as Record<string, unknown>) } : {};
+  let value: unknown = text;
+  try { value = JSON.parse(text); } catch { /* plain text */ }
+  fields[field] = { value };
+  return fields;
+}
+
 /** The binding shape `save_workflow_draft` takes for one source. */
 export function studioBinding(source: StudioBindingSource): { from: string; path?: string[] } {
   return source.path.length ? { from: source.from, path: [...source.path] } : { from: source.from };
