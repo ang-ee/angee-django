@@ -65,6 +65,12 @@ describe("a field whose empty value is null has no present-but-empty state", () 
     expect(screen.getByRole("slider", { name: "Progress" })).toBeTruthy();
   });
 
+  test("an optional relation whose default is null, holding nothing, shows its own picker with no Use default", () => {
+    renderField({ name: "connection", label: "Connection", kind: "string", relation: { resource: "integrate.HttpApiConnection" }, nullable: true, omittable: true, hasDefault: true, defaultValue: null } as never, undefined);
+    expect(screen.queryByRole("button", { name: "Use default" })).toBeNull();
+    expect(screen.getByText("Optional")).toBeTruthy();
+  });
+
   test("a nullable number holding nothing, with no default, shows its own control and never writes a 0", () => {
     const changes = renderField({ name: "limit", label: "Limit", kind: "integer", widget: "integer", nullable: true }, undefined);
     expect(screen.queryByRole("button", { name: "Set value" })).toBeNull();

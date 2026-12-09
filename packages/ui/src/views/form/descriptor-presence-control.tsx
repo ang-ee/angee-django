@@ -88,6 +88,8 @@ export function DescriptorPresenceControl({ field, value, readOnly, onChange, on
 function showsOwnControl(field: FieldDescriptor, value: unknown): boolean {
   if (value !== undefined && value !== null) return false;
   if (isCompactOptionalScalar(field)) return true;
+  // A nullable field whose default is `null` (an optional relation) holds nothing either way: its control shows it empty.
+  if (value === undefined && field.nullable && field.hasDefault && field.defaultValue === null) return true;
   return Boolean(field.omittable || field.nullable) && emptyValueForField(field) === null
     && (value === null || !hasShownDefault(field));
 }
