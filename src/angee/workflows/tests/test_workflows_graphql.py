@@ -17,6 +17,7 @@ from angee.graphql.schema import SCHEMA_PART_KEYS, GraphQLSchemas
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema
 from angee.graphql.testing.schemas import schema_addon as SchemaAddon
+from angee.iam.testing import create_user
 from angee.knowledge.testing import vault_for
 from angee.workflows import schema as workflow_schema
 from angee.workflows.definition import Definition
@@ -1355,9 +1356,10 @@ def test_a_workflow_with_a_subject_model_refuses_a_start_without_its_record(sche
     workflow = load_workflow(document("entry"), actor=admin, subject_model=subject._meta.label)
     workflow.with_actor(admin).grant_record_access("commenter", actor)
     result = execute_schema(schema, """mutation($workflow: ID!) {
-      start_workflow_run_without_subject(workflow_id: $workflow, input: {}, request_key: "k") { ok }
+      start_workflow_run_without_subject(workflow_id: $workflow, input: {}, request_key: "k") { ok message }
     }""", {"workflow": workflow.sqid}, user=actor)
-    assert result.errors and "wrong model" in str(result.errors[0])
+    refused = result_data(result)["start_workflow_run_without_subject"]
+    assert refused["ok"] is False and "wrong model" in refused["message"]
 
 
 def test_a_model_label_column_projects_the_shared_model_picker() -> None:

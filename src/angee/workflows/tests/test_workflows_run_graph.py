@@ -675,9 +675,9 @@ def _vault_body_step(register_step):
     return VaultItem
 
 
-def test_map_body_config_needs_the_version_read_and_hides_unreadable_records(schema, execution, register_step):
-    """A run reader without the version's read gets the body step but no config; a version reader
-    gets the config with each record it cannot read nulled."""
+def test_map_body_config_hides_unreadable_records(schema, execution, register_step):
+    """A workflow viewer reads the run and its version, so it gets the body config with each record
+    it cannot read nulled."""
     actor, _ = execution
     step = _vault_body_step(register_step)
     mine, theirs = vault_for(actor, name="Readable"), vault_for(actor, name="Private")
@@ -687,15 +687,10 @@ def test_map_body_config_needs_the_version_read_and_hides_unreadable_records(sch
         "body": {"step": step.key, "config": config}}}}, key="graph-body-config", actor=actor)
     run = start_run(workflow, actor=actor, input={"items": []})
     run_until(run)
-    run_reader, version_reader = create_user("body-run-reader"), create_user("body-version-reader")
-    run.with_actor(actor).grant_record_access("reader", run_reader)
-    run.with_actor(actor).grant_record_access("reader", version_reader)
+    version_reader = create_user("body-version-reader")
     workflow.with_actor(actor).grant_record_access("viewer", version_reader)
     mine.with_actor(actor).grant_record_access("viewer", version_reader)
 
-    assert _body(schema, run, run_reader) == {
-        "step": step.key, "step_label": step.display_label(), "config": None, "config_schema": None,
-    }
     body = _body(schema, run, version_reader)
     assert body["config"] == {"vault": None, "vaults": [mine.sqid, None], "note": "kept"}
     assert body["config_schema"]["properties"]["note"]

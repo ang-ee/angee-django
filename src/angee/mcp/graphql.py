@@ -299,7 +299,7 @@ def register_graphql_tools(server: Any, specs: list[GraphQLTool]) -> None:
         if RESOURCE_READER_TOOL_TAG in spec.tags:
             generated.add(spec.name)
         elif spec.name in generated:
-            server.remove_tool(spec.name)
+            server.local_provider.remove_tool(spec.name)
             generated.discard(spec.name)
         server.add_tool(tool)
 
