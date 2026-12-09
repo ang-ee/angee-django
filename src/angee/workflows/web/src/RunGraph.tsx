@@ -84,7 +84,7 @@ function ValueRows({ value }: { value: unknown }) {
   if (!fields.length) return <InlineEmpty label={t("run.noFields")} />;
   return <MetaGrid rows={fields.map(([name, entry]) => {
     const inline = inlineValue(entry);
-    return { id: name, label: <Code tone="muted">{name}</Code>, value: inline ?? <ShowValue value={entry} /> };
+    return { id: name, label: name, value: inline ?? <ShowValue value={entry} /> };
   })} />;
 }
 
