@@ -430,14 +430,27 @@ test("adding a client identity retains issues on existing nodes", async () => {
   expect(screen.getByText("Issues")).toBeTruthy();
 });
 
-test("unrendered document and config issues appear once in the node-prefixed summary", async () => {
+test("an input issue shows in the summary and on the binding; an unrendered config issue only in the summary", async () => {
   render(<StudioStory unrenderedIssues />);
   await selectEntry();
   fireEvent.click(screen.getByRole("button", { name: "Publish" }));
   const problems = await problemsList();
   expect(await within(problems).findByText("Missing binding.")).toBeTruthy();
   expect(within(problems).getByText("Unknown config field.")).toBeTruthy();
-  expect(screen.getAllByText(/Missing binding\./)).toHaveLength(1);
+  // The binding a person edits says what is wrong with it, beside its picker.
+  expect(await screen.findAllByText(/Missing binding\./)).toHaveLength(2);
+  expect(screen.getAllByText(/Unknown config field\./)).toHaveLength(1);
+});
+
+test("an input binds field by field from an earlier step's output", async () => {
+  render(<StudioStory linked />);
+  fireEvent.click(await screen.findByTestId("rf__node-second"));
+  const source = await screen.findByRole("combobox", { name: "Source of focus" });
+  expect(source.textContent).toContain("data");
+  fireEvent.click(source);
+  fireEvent.click(await screen.findByRole("option", { name: "Not bound" }));
+  // With its one binding gone the step takes no input at all, which publishes as `input: {}`.
+  await waitFor(() => expect(screen.getByRole("combobox", { name: "Receives" }).textContent).toContain("Nothing"));
 });
 
 test("config issues are reapplied after history resets the form", async () => {
