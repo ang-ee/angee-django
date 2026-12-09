@@ -784,9 +784,16 @@ def test_studio_save_conflict_precedes_validation_and_publish_checks_revision(sc
     )
     assert unchanged == published
     variables["revision"] = revision + 1
-    invalid = execute_schema(schema, query, variables, user=editor)
-    assert invalid.errors[0].extensions["code"] == "VALIDATION"
-    assert invalid.errors[0].extensions["validationErrors"]
+    blocked = """mutation($id: ID!, $draft: JSON!, $layout: JSON!, $revision: Int!) {
+      save_workflow_draft(id: $id, draft: $draft, layout: $layout, expected_revision: $revision) {
+        ok revision summary diagnostics { code message }
+      }
+    }"""
+    invalid = result_data(execute_schema(schema, blocked, variables, user=editor))["save_workflow_draft"]
+    # A blocked save answers in band: nothing saved, the same revision, and the issues that block it.
+    assert (invalid["ok"], invalid["revision"]) == (False, revision + 1)
+    assert invalid["summary"].startswith("Not saved:") and invalid["diagnostics"]
+    assert Workflow.system_queryset().get(pk=workflow.pk).draft == draft
 
 
 def test_studio_outcomes_resolve_await_contracts_and_isolate_bad_nodes(schema, callers, register_step):
@@ -1333,7 +1340,7 @@ def test_a_workflow_without_a_subject_model_starts_with_no_subject(schema, calle
     """The Studio's Run starts the published version with no record."""
     admin, actor, _ = callers
     workflow = load_workflow(document("entry"), actor=admin)
-    workflow.with_actor(admin).grant_record_access("starter", actor)
+    workflow.with_actor(admin).grant_record_access("commenter", actor)
     query = """mutation($workflow: ID!, $key: String!) {
       start_workflow_run_without_subject(workflow_id: $workflow, input: {}, request_key: $key) { ok id }
     }"""
@@ -1346,7 +1353,7 @@ def test_a_workflow_with_a_subject_model_refuses_a_start_without_its_record(sche
     admin, actor, _ = callers
     subject = vault_for(actor)
     workflow = load_workflow(document("entry"), actor=admin, subject_model=subject._meta.label)
-    workflow.with_actor(admin).grant_record_access("starter", actor)
+    workflow.with_actor(admin).grant_record_access("commenter", actor)
     result = execute_schema(schema, """mutation($workflow: ID!) {
       start_workflow_run_without_subject(workflow_id: $workflow, input: {}, request_key: "k") { ok }
     }""", {"workflow": workflow.sqid}, user=actor)

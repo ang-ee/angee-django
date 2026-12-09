@@ -28,6 +28,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field
 from functools import partial
 from types import SimpleNamespace
+from weakref import WeakKeyDictionary
 from typing import Any, Literal
 
 from asgiref.sync import sync_to_async
@@ -72,6 +73,7 @@ from angee.graphql.actions import ActionResult
 from angee.graphql.introspection import django_model
 from angee.graphql.schema import GraphQLSchemas
 from angee.mcp.protocol import PUBLIC_SOURCES_META, WRITTEN_RECORDS_META
+from angee.mcp.tool_tags import RESOURCE_READER_TOOL_TAG
 from mcp.types import ToolAnnotations
 
 _SCALAR_JSON = {
@@ -280,11 +282,26 @@ class GraphQLTool:
     ``created_or_changed`` reads the projected native ``revision``: a first revision was created by the call."""
 
 
-def register_graphql_tools(server: Any, specs: list[GraphQLTool]) -> None:
-    """Compile each spec against its schema bucket and add it to the FastMCP server."""
+_GENERATED_READERS: WeakKeyDictionary[Any, set[str]] = WeakKeyDictionary()
+"""Per server, the names its generated resource readers hold until a curated tool claims one."""
 
+
+def register_graphql_tools(server: Any, specs: list[GraphQLTool]) -> None:
+    """Compile each spec against its schema bucket and add it to the FastMCP server.
+
+    A curated tool named like a generated resource reader takes its place: the reader is removed
+    first, so the curated tool is the one served and the one ``list_resources`` names.
+    """
+
+    generated = _GENERATED_READERS.setdefault(server, set())
     for spec in specs:
-        server.add_tool(_compile(spec))
+        tool = _compile(spec)
+        if RESOURCE_READER_TOOL_TAG in spec.tags:
+            generated.add(spec.name)
+        elif spec.name in generated:
+            server.remove_tool(spec.name)
+            generated.discard(spec.name)
+        server.add_tool(tool)
 
 
 class _Projection(BaseModel):

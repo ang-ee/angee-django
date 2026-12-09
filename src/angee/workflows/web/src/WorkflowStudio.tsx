@@ -141,8 +141,14 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
       try {
         const response = await save({ id: recordId, draft: snapshot.data.draft, layout: snapshot.data.layout,
           nodeKeys: snapshot.data.nodeKeys, revision: revision.current }, options);
+        const acknowledgement = response?.save_workflow_draft;
+        if (acknowledgement && !acknowledgement.ok) {
+          // A blocked save saved nothing: its issues show where the refusal used to put them.
+          capture(diagnosticErrors(acknowledgement.diagnostics), snapshot.data.clientIdByKey, "save");
+          return { status: "invalid", issues: { fieldErrors: {}, formErrors: [] } };
+        }
         savedKeys.current = new Map(snapshot.data.clientIdByKey);
-        const result = savedFormSubmitResult(response?.save_workflow_draft, t("studio.saveFailed"));
+        const result = savedFormSubmitResult(acknowledgement, t("studio.saveFailed"));
         if (result.status === "invalid") capture(result.issues, snapshot.data.clientIdByKey, "save");
         return result.status === "invalid" ? { ...result, issues: { fieldErrors: {}, formErrors: [] } } : result;
       } catch (cause) {
@@ -918,7 +924,7 @@ type StudioRecord = StudioRead["workflow_by_pk"];
 export function studioRunBlocked(record: Pick<NonNullable<StudioRecord>, "permissions" | "subject_model" | "published"> | null | undefined,
   version: number | null | undefined): "studio.runUnpublished" | "studio.runNotAllowed" | "studio.runFromRecord" | "studio.runNeedsInput" | null {
   if (!record || version == null || !record.published) return "studio.runUnpublished";
-  if (!record.permissions.includes("start")) return "studio.runNotAllowed";
+  if (!record.permissions.includes("comment")) return "studio.runNotAllowed";
   if (record.subject_model) return "studio.runFromRecord";
   const required = (record.published.input_schema as { required?: unknown } | null)?.required;
   return Array.isArray(required) && required.length ? "studio.runNeedsInput" : null;

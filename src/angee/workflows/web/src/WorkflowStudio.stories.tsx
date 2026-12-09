@@ -73,7 +73,7 @@ export function StudioStory({ appearance, conflict = false, invalid = false, unr
           throw new GraphQLError("Draft changed since it was loaded.", { extensions: { code: "STALE_REVISION", current_revision: revision } });
         }
         revision++; draft = args.draft; layout = args.layout;
-        return { revision, diagnostics: savedDiagnostics ? [
+        return { ok: true, revision, diagnostics: savedDiagnostics ? [
           { node: "entry", path: ["nodes", "entry", "config", "threshold"], code: "config", message: "Threshold is too small." },
         ] : [] };
       },

@@ -54,7 +54,7 @@ from angee.graphql.subscriptions import changes
 from angee.iam.identity import user_public_id
 from angee.iam.schema import UserType
 from angee.provenance.evidence import readable_evidence
-from angee.workflows.definition import Body, Definition, Issue
+from angee.workflows.definition import Body, Definition, DefinitionInvalid, Issue
 from angee.workflows.managers import StepRunQuerySet
 from angee.workflows.models import RunGraphNode
 from angee.workflows.states import RunOrigin, StepRunStatus, WaitingKind
@@ -905,6 +905,7 @@ class WorkflowActionMutation:
         return _start_manual_run(info, workflow_id, record, input, request_key)
 
     @strawberry.mutation
+    @action_guard("Start workflow failed.", camel_case_keys=False)
     def start_workflow_run_without_subject(
         self, info: strawberry.Info, workflow_id: PublicID, input: JSON, request_key: str,
     ) -> ActionResult:
@@ -1012,6 +1013,9 @@ class WorkflowStepChoice(ImplChoice):
     schema_depends_on_config: bool = strawberry.field(
         description="True when a node's config changes its input or output; a configured node has the exact contract.",
     )
+    example: JSON = strawberry.field(
+        description="The smallest node of this step that a draft saves: its key and its default config.",
+    )
 
     @classmethod
     def from_step(cls, step: type[Step]) -> WorkflowStepChoice:
@@ -1025,6 +1029,7 @@ class WorkflowStepChoice(ImplChoice):
             input_schema=step.unconfigured_schema("input_schema"),
             output_schema=step.unconfigured_schema("output_schema"),
             schema_depends_on_config=step.schema_depends_on_config(),
+            example={"step": step.key, "config": choice.defaults.get("config", {})},
         )
 
 
@@ -1062,13 +1067,18 @@ class WorkflowStudioQuery:
     @strawberry.field
     def workflow_step_choices(
         self, info: strawberry.Info, id: PublicID, offset: int = 0, limit: int | None = None,
+        category: str | None = None,
     ) -> list[WorkflowStepChoice]:
         """Offer registered steps in key order, including internal metadata for retained nodes.
 
-        ``offset`` and ``limit`` page the list for a bounded reader; Studio reads it whole.
+        ``offset`` and ``limit`` page the list for a bounded reader, and ``category`` keeps one palette
+        group; Studio reads it whole.
         """
         authorized_permission_target(info, Workflow, id, 'read')
-        steps = sorted(resolve_all_impl_classes(Step), key=lambda step: step.key)
+        steps = sorted(
+            (step for step in resolve_all_impl_classes(Step) if category is None or step.choice().category == category),
+            key=lambda step: step.key,
+        )
         end = None if limit is None else offset + max(limit, 0)
         return [WorkflowStepChoice.from_step(step) for step in steps[max(offset, 0):end]]
 
@@ -1097,11 +1107,21 @@ class WorkflowStudioQuery:
         ]
 
 
+def _count(number: int, noun: str) -> str:
+    """``1 node`` or ``2 nodes``: a count for a one-line summary."""
+    return f"{number} {noun}{'' if number == 1 else 's'}"
+
+
 @strawberry.type
 class WorkflowDraftAcknowledgement:
-    """Revision accepted by this save and its non-blocking diagnostics."""
+    """Whether the draft saved, its revision, a one-line summary, and its diagnostics.
 
+    A blocked save is ``ok: false`` with the unchanged revision and the blocking issues.
+    """
+
+    ok: bool
     revision: int
+    summary: str
     diagnostics: list[WorkflowIssue]
 
 
@@ -1130,16 +1150,27 @@ class WorkflowStudioMutation:
     ) -> WorkflowDraftAcknowledgement:
         """Save the authored document and layout against the observed revision."""
         workflow = authorized_permission_target(info, Workflow, id, "write")
-        saved = Workflow.objects.save_draft(
-            workflow,
-            draft=draft,
-            layout=layout,
-            expected_revision=expected_revision,
-            node_keys=node_keys,
-            actor=get_current_user(info),
-        )
+        try:
+            saved = Workflow.objects.save_draft(
+                workflow,
+                draft=draft,
+                layout=layout,
+                expected_revision=expected_revision,
+                node_keys=node_keys,
+                actor=get_current_user(info),
+            )
+        except DefinitionInvalid as blocked:
+            return WorkflowDraftAcknowledgement(
+                ok=False, revision=expected_revision,
+                summary=f"Not saved: {_count(len(blocked.issues), 'issue')} must be fixed first.",
+                diagnostics=cast(list[WorkflowIssue], blocked.issues),
+            )
+        nodes = draft.get("nodes") if isinstance(draft, dict) else None
+        results = draft.get("results") if isinstance(draft, dict) else None
         return WorkflowDraftAcknowledgement(
-            revision=saved.revision,
+            ok=True, revision=saved.revision,
+            summary=f"Saved revision {saved.revision}: {_count(len(nodes or {}), 'node')}, "
+            f"{_count(len(results or []), 'result')}, {_count(len(saved.issues), 'issue')} to fix before publishing.",
             diagnostics=cast(list[WorkflowIssue], saved.issues),
         )
 

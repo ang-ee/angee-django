@@ -152,7 +152,7 @@ export const WorkflowStepOutcomesDocument = graphql(`
 export const SaveWorkflowDraftDocument = graphql(`
   mutation SaveWorkflowDraft($id: ID!, $draft: JSON!, $layout: JSON!, $revision: Int!, $nodeKeys: JSON!) {
     save_workflow_draft(id: $id, draft: $draft, layout: $layout, expected_revision: $revision, node_keys: $nodeKeys) {
-      revision diagnostics { node path code message }
+      ok revision diagnostics { node path code message }
     }
   }
 `);

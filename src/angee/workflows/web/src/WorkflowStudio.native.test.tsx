@@ -621,7 +621,7 @@ test("one outcome leads to several steps that then run side by side", async () =
 });
 
 test("Run starts the published version only where the Studio can start it", () => {
-  const record = { permissions: ["read", "start"], subject_model: "", published: { number: 1, document: {}, input_schema: {} } };
+  const record = { permissions: ["read", "comment"], subject_model: "", published: { number: 1, document: {}, input_schema: {} } };
   expect(studioRunBlocked(record, 1)).toBeNull();
   expect(studioRunBlocked(record, null)).toBe("studio.runUnpublished");
   expect(studioRunBlocked({ ...record, permissions: ["read"] }, 1)).toBe("studio.runNotAllowed");
