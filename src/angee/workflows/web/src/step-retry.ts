@@ -34,8 +34,9 @@ export function useStepRetryActions(inline = false): readonly ActionDescriptor[]
     visibleWhen: (row) => row.can_retry === true && row.requires_duplicate_acknowledgement !== true,
     confirm: inline ? undefined : { title: t("action.retry_step"), body: t("action.retryDescription") },
   }, {
-    id: "retry-duplicate", label: t("action.retry_step_accepting_duplicate"),
-    primary: true, danger: true, args: acknowledgement,
+    // Inline beside a step it is a toolbar verb like Retry; its form still asks for the acknowledgement.
+    id: "retry-duplicate", label: t("action.retry_step_accepting_duplicate"), placement: inline ? "toolbar" : undefined,
+    primary: !inline, danger: !inline, args: acknowledgement,
     visibleWhen: (row) => row.can_retry === true && row.requires_duplicate_acknowledgement === true,
     submit: (_values, { record }, options) => typeof record?.id === "string" ? retryDuplicate(record.id, {}, options) : null,
   }];

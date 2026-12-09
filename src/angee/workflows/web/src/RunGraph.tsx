@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useAuthoredQuery } from "@angee/refine";
-import { Alert, Button, Code, Collapsible, ErrorBanner, Tabs, GraphView, InlineEmpty, JsonValueView, LoadingPanel, MetaGrid, MetaSection, RailPanel, RecordActionBar, StatusBadge, errorMessage, formatDateTime, optionToken, routeSearchParam, updateRouteSearch, useAppRuntime, useChatter, useChatterContent, useEnumOptions, useRouteSearch, useStatusTone, type GraphViewNode } from "@angee/ui";
+import { Alert, Button, Code, Collapsible, ErrorBanner, Tabs, GraphView, InlineEmpty, JsonValueView, LoadingPanel, MetaGrid, MetaSection, RecordActionBar, StatusBadge, errorMessage, formatDateTime, optionToken, routeSearchParam, updateRouteSearch, useAppRuntime, useChatter, useChatterContent, useEnumOptions, useRouteSearch, useStatusTone, type GraphViewNode } from "@angee/ui";
 import { RUN_MODEL, STEP_RUN_MODEL, StepRunResultDocument, WorkflowRunGraphDocument } from "./documents.console";
 import { useWorkflowsT } from "./i18n";
 import { joinStepRuns, projectRunGraph, RUN_GRAPH_EDGE_STYLES, stepDuration, type RunGraphData, type RunGraphNode } from "./run-graph";
@@ -36,10 +36,10 @@ export function RunGraph({ runId, active = true }: { runId: string; active?: boo
   const selected = graph?.nodes.find((node) => node.key === selectedKey);
   const inspector = useMemo(() => active && graph ? { tabs: [{ id: RUN_GRAPH_INSPECTOR_TAB,
     label: t("run.graphInspector"), icon: "info", children:
-      <RailPanel title={t("run.graphInspector")} empty={t("run.graphSelectNode")}>
-        {selected ? <RunNodeInspector key={`${runId}:${selected.key}`} runId={runId} node={selected} graph={graph}
-          detail={projected?.nodes.find((node) => node.id === selected.key)?.detail} /> : null}
-      </RailPanel>,
+      // The pane tab names the inspector; its content needs no card or title of its own.
+      selected ? <RunNodeInspector key={`${runId}:${selected.key}`} runId={runId} node={selected} graph={graph}
+        detail={projected?.nodes.find((node) => node.id === selected.key)?.detail} />
+        : <InlineEmpty label={t("run.graphSelectNode")} />,
   }] } : null, [active, graph, selected, projected, runId, t]);
   useChatterContent(inspector);
   const graphReady = graph != null;
@@ -61,8 +61,9 @@ export function RunGraph({ runId, active = true }: { runId: string; active?: boo
   return <div data-testid="run-graph-canvas" className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
     {errorPanel}
     <GraphView nodes={projected.nodes} edges={projected.edges} nodeStyles={projected.nodeStyles}
-      edgeStyles={RUN_GRAPH_EDGE_STYLES} status={projected.status} layout={{ rankdir: "LR" }} miniMap
-      initialView={projected.anchorNodeId ? { anchorNodeId: projected.anchorNodeId } : undefined}
+      edgeStyles={RUN_GRAPH_EDGE_STYLES} status={projected.status} layout={{ rankdir: "LR" }}
+      // As the Studio opens: the flow's start at the top-left at a readable zoom.
+      initialView={{ minZoom: 1, align: "start" }}
       ariaLabel={t("run.graph")} className="min-h-0 flex-1" onNodeClick={selectNode} />
   </div>;
 }
@@ -130,7 +131,7 @@ function RunNodeInspector({ runId, node, graph, detail }: {
     row?.outcome_label, took,
     wentTo.length ? t("run.wentTo", { steps: wentTo.join(", ") }) : settled && failed ? t("run.endedRun") : null,
   ].filter(Boolean).join(" · ");
-  return <div className="grid gap-4">
+  return <div className="grid gap-4 p-3">
     <header className="grid gap-1">
       <h3 className="text-13 font-semibold text-fg">{node.label}</h3>
       <Code tone="muted">{[node.key, row ? t("run.attempt", { number: row.attempt }) : null,

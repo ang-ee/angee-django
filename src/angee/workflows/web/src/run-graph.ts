@@ -84,9 +84,5 @@ export function projectRunGraph(graph: RunGraphData, selected: string | undefine
     return [kind, graphNodeStyle(border, tone, { width: 244, height: 100,
       highlightedBorderColor: toneColorVar(tone), highlightedBackground: "var(--surface-sheet-2)" })];
   }));
-  const ranked = [...graph.nodes].sort((a, b) => a.rank - b.rank || a.key.localeCompare(b.key));
-  const anchorNodeId = (ranked.find(current)
-    ?? ranked.find((node) => optionToken(node.step_run?.status) === "failed")
-    ?? ranked.find((node) => optionToken(node.step_run?.status) === "canceled"))?.key;
-  return { nodes, edges, nodeStyles, status, anchorNodeId };
+  return { nodes, edges, nodeStyles, status };
 }
