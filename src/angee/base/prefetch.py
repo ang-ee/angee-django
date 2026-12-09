@@ -8,7 +8,7 @@ from typing import Any, ClassVar
 from django.db import models
 from django.db.models.query import EmptyQuerySet
 from rebac import to_subject_ref
-from rebac.actors import is_sudo
+from rebac.actors import current_actor, enforcing, is_sudo
 from rebac.relation_loading import relation_actor
 
 
@@ -36,10 +36,17 @@ class InstancePrefetch:
         ``None`` for an emptied hint (``require_rebac_queryset(..., actor=None)``)
         or when no actor resolves. An owner keys per-reader answers on it; an
         owner that reads related rows composes ``relation_read_queryset`` instead,
-        so an actorless read takes REBAC's ambient scope.
+        so an actorless read takes REBAC's ambient scope. With enforcement off
+        REBAC resolves no related-read actor, as nothing is scoped; the hint's
+        pinned reader, else the ambient requester, still names who is asking, so
+        a page stays one batch read instead of one owner read per row.
         """
 
-        return None if isinstance(queryset, EmptyQuerySet) else relation_actor(queryset)
+        if isinstance(queryset, EmptyQuerySet):
+            return None
+        if not enforcing():
+            return queryset.actor() or current_actor()
+        return relation_actor(queryset)
 
     def related(
         self, instances: list[Any], queryset: models.QuerySet[Any],

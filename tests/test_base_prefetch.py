@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 from django.contrib.auth import get_user_model
+from django.test import override_settings
 from rebac import SubjectRef, actor_context, system_context
 
 from angee.base.prefetch import InstancePrefetch, ReaderMemo, prefetched, prefetched_objects
@@ -69,6 +70,21 @@ def test_instance_prefetch_owns_the_protocol_tuple_and_the_hint_reader() -> None
     with actor_context(ALICE):
         Owner.pairs.get_prefetch_querysets(rows, [get_user_model().objects.none()])
     assert seen == [ALICE, None]
+
+
+def test_a_hint_names_its_reader_while_rebac_enforcement_is_off() -> None:
+    """With enforcement off REBAC resolves no related-read actor; the batch still knows who asks."""
+
+    class Reader(InstancePrefetch):
+        def related(self, instances: list[Any], queryset: Any) -> Any:
+            return instances, id, id
+
+    users = get_user_model().objects
+    with override_settings(REBAC_ENABLED=False):
+        assert Reader.reader(users.with_actor(ALICE)) == ALICE
+        with actor_context(ALICE):
+            assert Reader.reader(users.all()) == ALICE
+        assert Reader.reader(users.none()) is None
 
 
 def test_prefetched_builds_its_hint_only_for_a_row_no_list_read_prefetched() -> None:
