@@ -1,7 +1,7 @@
 import { expect, test } from "vitest";
 import { createAngeeI18nInstance, statusTone, type Tone, type UiTranslate } from "@angee/ui";
 import { enWorkflowsMessages } from "./i18n";
-import { projectRunGraph, RUN_GRAPH_EDGE_STYLES } from "./run-graph";
+import { projectRunGraph, RUN_GRAPH_EDGE_STYLES, withoutProducedReference } from "./run-graph";
 import { mappedRunGraphFixture, runGraphFixture, stepRunFixture, stepRunResourceFixture } from "./testing";
 import { WORKFLOW_STATUS_TONES } from "./status-tones";
 import { formatStepPage } from "./step-page";
