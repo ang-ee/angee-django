@@ -73,7 +73,8 @@ export function projectRunGraph(graph: RunGraphData, selected: string | undefine
     const label = row ? optionLabel(statusOptions, row.status) : t("run.graphPending");
     // A step that ran shows how long it took; a skipped one never ran.
     const took = row && !current(node) && kind !== "skipped" ? stepDuration(row, locale) : undefined;
-    status[node.key] = { label: took ? t("run.graphStatusTime", { status: optionTextLabel(label, kind), time: took }) : label, tone: resolveTone(kind) };
+    status[node.key] = { label: took ? t("run.graphStatusTime", { status: optionTextLabel(label, kind), time: took }) : label, tone: resolveTone(kind),
+      busy: kind === "running" };
     const summary = node.body_key
       ? (row && row.map_total > 0 ? mapSummary(row, node, t, statusOptions, list) : undefined)
       : row?.failure_reason || row?.wait_reason || (row?.waiting_kind

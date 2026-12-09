@@ -19,7 +19,7 @@ test("map summaries use full counts and attempts, with separate selection and cu
   const node = projection.nodes[0]!;
   expect(node).toMatchObject({ id: "reviews", kind: "waiting", title: "Review items", kindLabel: "Map",
     selected: true, highlighted: true, ports: [{ id: "done", label: "Done" }, { id: "error", label: "Needs attention" }] });
-  expect(projection.status.reviews).toEqual({ label: "Waiting", tone: "warning" });
+  expect(projection.status.reviews).toEqual({ label: "Waiting", tone: "warning", busy: false });
   expect(typeof node.detail).toBe("string");
   expect(node.detail).toBe(new Intl.ListFormat("en", { style: "short", type: "unit" })
     .format(["119/122 items · " + new Intl.ListFormat("en", { style: "short", type: "unit" })
@@ -85,6 +85,14 @@ test("a settled step shows how long it took in seconds, minutes or hours; a runn
   expect(took("2026-01-01T00:00:00Z", "2026-01-01T00:00:01.25Z")).toBe("Succeeded · 1.3s");
   expect(took("2026-01-01T00:00:00Z", "2026-01-01T02:30:00Z")).toBe("Succeeded · 2.5h");
   expect(took("2026-01-01T00:00:00Z", "2026-01-01T00:00:05Z", "RUNNING")).toBe("Running");
+});
+
+test("only a running step is busy: waiting and settled steps show no spinner", () => {
+  const busy = (status: "RUNNING" | "WAITING" | "SUCCEEDED") => projectRunGraph(runGraphFixture(stepRunFixture({ status })),
+    undefined, options).status.inspect?.busy;
+  expect(busy("RUNNING")).toBe(true);
+  expect(busy("WAITING")).toBe(false);
+  expect(busy("SUCCEEDED")).toBe(false);
 });
 
 test("waiting pages stay secondary", () => {

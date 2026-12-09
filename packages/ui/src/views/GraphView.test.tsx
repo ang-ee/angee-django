@@ -203,6 +203,17 @@ test("MiniMap is opt-in and uses native pan and zoom navigation", () => {
   expect(reactFlowMock.miniMapProps?.nodeStrokeColor).toBe(props.nodeStrokeColor);
 });
 
+test("a busy status leads its chip with the shared spinner; a plain one does not", () => {
+  reactFlowMock.renderNodes = true;
+  const view = render(<GraphView nodes={nodes} edges={edges} nodeStyles={nodeStyles}
+    status={{ draft: { label: "Running", tone: "success", busy: true } }} />);
+  const chip = screen.getByText("Running").closest("[aria-busy]");
+  expect(chip?.getAttribute("aria-busy")).toBe("true");
+  expect(chip?.querySelector(".motion-safe\\:animate-spin")).not.toBeNull();
+  view.rerender(<GraphView nodes={nodes} edges={edges} nodeStyles={nodeStyles} status={{ draft: { label: "Done", tone: "success" } }} />);
+  expect(screen.getByText("Done").closest("[aria-busy]")).toBeNull();
+});
+
 test("leaves mount and orientation measurement native while updating changed handle declarations", () => {
   reactFlowMock.renderNodes = true;
   const node = { ...nodes[0]!, ports: [{ id: "done", label: "Done" }] };
