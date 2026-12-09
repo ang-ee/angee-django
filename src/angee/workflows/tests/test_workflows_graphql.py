@@ -1281,3 +1281,22 @@ def test_an_admin_starts_a_workflow_with_key_name_and_description(execution: Any
         "name": "Renamed"}
     rekey = """mutation($id: String!) { update_workflow_by_pk(pk_columns: {id: $id}, _set: {key: "other"}) { key } }"""
     assert execute_schema(schema, rekey, {"id": row.sqid}, user=admin).errors
+
+
+def test_step_outcomes_give_each_node_its_configured_schemas(schema: Any, callers: Any) -> None:
+    """An editor offers the fields a binding may name from the node's configured input and output."""
+    admin, _, _ = callers
+    workflow = load_workflow(document("entry"), actor=admin)
+    query = """query($id: ID!, $configurations: [WorkflowStepConfiguration!]!) {
+      workflow_step_outcomes(id: $id, configurations: $configurations) { node input_schema output_schema }
+    }"""
+    configurations = [
+        {"node": "shape", "step": "transform_data",
+         "config": {"inputs": ["source"], "fields": {"type": "object", "properties": {"title": {"type": "string"}}}}},
+        {"node": "broken", "step": "transform_data", "config": {"limit": "many"}},
+    ]
+    by_id = {item["node"]: item for item in result_data(execute_schema(
+        schema, query, {"id": workflow.sqid, "configurations": configurations}, user=admin))["workflow_step_outcomes"]}
+    assert {"data", "source"} <= set(by_id["shape"]["input_schema"]["properties"])
+    assert by_id["shape"]["output_schema"]["properties"]["items"]["type"] == "array"
+    assert by_id["broken"]["input_schema"] is None and by_id["broken"]["output_schema"] is None

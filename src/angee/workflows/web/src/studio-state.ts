@@ -219,6 +219,69 @@ export function studioPredecessors(entries: StudioValues["entries"], id: string)
     studioTargets(targets).some((target) => target === id || target === key)));
 }
 
+/** Every node that runs before a node: its predecessors and theirs, nearest first. */
+export function studioAncestors(entries: StudioValues["entries"], id: string): StudioValues["entries"] {
+  const seen = new Set<string>();
+  const order: StudioValues["entries"][number][] = [];
+  let frontier = [id];
+  while (frontier.length) {
+    const next: string[] = [];
+    for (const current of frontier) for (const node of studioPredecessors(entries, current)) {
+      if (seen.has(node.clientId) || node.clientId === id) continue;
+      seen.add(node.clientId);
+      order.push(node);
+      next.push(node.clientId);
+    }
+    frontier = next;
+  }
+  return order;
+}
+
+/** One place an input can read from: a node (by key), the current item or the run input, and a path in it. */
+export type StudioBindingSource = { from: string; path: readonly string[] };
+
+const SchemaProperties = v.object({ properties: v.optional(v.record(v.string(), v.unknown()), {}) });
+function schemaProperties(schema: unknown): Record<string, unknown> {
+  const read = v.safeParse(SchemaProperties, schema);
+  return read.success ? read.output.properties : {};
+}
+
+/** The paths of an output schema a binding can name: the whole output, its fields and their fields. */
+export function studioOutputPaths(schema: unknown): readonly (readonly string[])[] {
+  return [[], ...Object.entries(schemaProperties(schema)).flatMap(([field, child]) =>
+    [[field], ...Object.keys(schemaProperties(child)).map((inner) => [field, inner])])];
+}
+
+/** The input fields a step names: its input schema's fields, its configured input names, and any already bound. */
+export function studioInputFields(inputSchema: unknown, config: unknown, input: unknown): readonly string[] {
+  const named = typeof config === "object" && config !== null && Array.isArray((config as { inputs?: unknown }).inputs)
+    ? ((config as { inputs: unknown[] }).inputs).filter((name): name is string => typeof name === "string") : [];
+  const bound = (studioInputSources(input) ?? []).flatMap((source) => source.field === undefined ? [] : [source.field]);
+  return [...new Set([...Object.keys(schemaProperties(inputSchema)), ...named, ...bound])];
+}
+
+/** How a step's input is declared: the default, field by field (none bound is "no input"), or one whole source. */
+export type StudioInputMode = "default" | "fields" | "whole" | "custom";
+export function studioInputMode(input: unknown): StudioInputMode {
+  if (input === undefined || input === null) return "default";
+  const sources = studioInputSources(input);
+  if (sources === undefined) return "custom";
+  return sources.length === 1 && sources[0]!.field === undefined ? "whole" : "fields";
+}
+
+/** The input with one field bound to a source, or unbound when `source` is undefined. */
+export function studioBindField(input: unknown, field: string, source: StudioBindingSource | undefined): Record<string, unknown> {
+  const fields = studioInputMode(input) === "fields" ? { ...(input as Record<string, unknown>) } : {};
+  if (source) fields[field] = studioBinding(source);
+  else delete fields[field];
+  return fields;
+}
+
+/** The binding shape `save_workflow_draft` takes for one source. */
+export function studioBinding(source: StudioBindingSource): { from: string; path?: string[] } {
+  return source.path.length ? { from: source.from, path: [...source.path] } : { from: source.from };
+}
+
 /** One problem a person can act on, addressed to its node's client id when it has one. */
 export type StudioProblem = { node?: string; message: string };
 

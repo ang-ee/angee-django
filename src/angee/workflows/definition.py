@@ -949,6 +949,15 @@ class Definition(WorkflowGraph[Node]):
         except ValidationError as error:
             return fallback, [Issue(node=key, path=[*path, "step"], code="outcome", message=str(error))]
 
+    @staticmethod
+    def node_schemas(node: Body) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        """One declaration's configured input and output schemas, or none when its config does not resolve."""
+        try:
+            step, config = node.implementation, node.parsed_config
+            return step.input_schema(config=config), step.output_schema(config=config)
+        except (ImproperlyConfigured, ValidationError, PydanticValidationError):
+            return None, None
+
     def node(self, key: str) -> Body:
         """Return the registered declaration for one stable node key."""
         return cast(Body, super().node(key))

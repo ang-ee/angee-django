@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { createKeyedEntry, defaultWidgets, deserializeFormSpec } from "@angee/ui";
-import { captureStudioIssues, dropStudioIssue, projectStudioIssues, studioCanLink, studioFieldReaders, studioBody, studioBodyFor, studioSnapshot, studioTargets, studioValues } from "./studio-state";
+import { captureStudioIssues, dropStudioIssue, projectStudioIssues, studioCanLink, studioFieldReaders, studioAncestors, studioBindField, studioBody, studioBodyFor, studioInputFields, studioInputMode, studioOutputPaths, studioSnapshot, studioTargets, studioValues } from "./studio-state";
 
 const configFields = new Map([["echo", deserializeFormSpec({ type: "object", properties: {
   target: { type: "string" }, hidden: { type: "string", hidden: true },
@@ -111,4 +111,30 @@ test("a new workflow's empty draft opens as a graph with no steps", () => {
 test("a map body takes its step's default settings, not the defaults wrapper", () => {
   expect(studioBodyFor("http_request", { config: { method: "GET" } }, undefined)).toEqual({ step: "http_request", config: { method: "GET" } });
   expect(studioBodyFor("transform_data", {}, { from: "item" })).toEqual({ step: "transform_data", config: {}, input: { from: "item" } });
+});
+
+test("an input binds field by field, in the shape the draft takes", () => {
+  expect(studioBindField(undefined, "data", { from: "get", path: ["body"] })).toEqual({ data: { from: "get", path: ["body"] } });
+  expect(studioBindField({ data: { from: "get" } }, "data", undefined)).toEqual({});
+  expect(studioBindField({ from: "get" }, "url", { from: "item", path: [] })).toEqual({ url: { from: "item" } });
+  expect(studioInputMode(undefined)).toBe("default");
+  expect(studioInputMode({})).toBe("fields");
+  expect(studioInputMode({ from: "read", path: ["body"] })).toBe("whole");
+  expect(studioInputMode({ url: { from: "item", path: ["url"] } })).toBe("fields");
+});
+
+test("a step's input fields come from its schema, its named inputs and its bindings", () => {
+  expect(studioInputFields({ properties: { batches: {} } }, { inputs: ["hn", "simon"] }, { extra: { value: 1 } }))
+    .toEqual(["batches", "hn", "simon", "extra"]);
+});
+
+test("output paths list the whole output, its fields and their fields", () => {
+  expect(studioOutputPaths({ properties: { output: { properties: { title: {} } }, body: {} } }))
+    .toEqual([[], ["output"], ["output", "title"], ["body"]]);
+});
+
+test("ancestors are every step that runs before, nearest first", () => {
+  const node = (clientId: string, next: Record<string, string[]>) => ({ clientId, key: clientId, value: { step: "s", config: {}, next } });
+  const entries = [node("a", { done: ["b"] }), node("b", { done: ["c"] }), node("c", {})] as never;
+  expect(studioAncestors(entries, "c").map((entry: { key: string }) => entry.key)).toEqual(["b", "a"]);
 });

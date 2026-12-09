@@ -145,7 +145,7 @@ export const WorkflowStudioDocument = graphql(`
 
 export const WorkflowStepOutcomesDocument = graphql(`
   query WorkflowStepOutcomes($id: ID!, $configurations: [WorkflowStepConfiguration!]!) {
-    workflow_step_outcomes(id: $id, configurations: $configurations) { node outcomes issues { node path code message } }
+    workflow_step_outcomes(id: $id, configurations: $configurations) { node outcomes input_schema output_schema issues { node path code message } }
   }
 `);
 

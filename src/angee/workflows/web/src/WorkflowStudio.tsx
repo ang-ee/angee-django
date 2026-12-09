@@ -3,7 +3,7 @@ import * as v from "valibot";
 import { publicGraphQLErrorsFromUnknown, useAuthoredMutation, useAuthoredQuery, stableSerialize } from "@angee/refine";
 import type { DocumentType } from "@angee/gql/console";
 import {
-  ActionFormProvider, ActionMenu, ActionTrigger, Alert, Button, Chip, Code, Collapsible, Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSearch, DescriptorFieldList, Dialog, ErrorBanner, FieldValue, GraphEditor,
+  ActionFormProvider, ActionMenu, Input, ActionTrigger, Alert, Button, Chip, Code, Collapsible, Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSearch, DescriptorFieldList, Dialog, ErrorBanner, FieldValue, GraphEditor,
   JsonValueSchema, LoadingPanel, MetaGrid, MetaSection, PaneToolbar, RecordIssues, SchemaFieldRemovalProvider, SectionEyebrow, Select, applyFormErrors, createKeyedEntry,
   placeGraphNodeBeside,
   deserializeFormSpec, errorMessage, formSubmitError, savedFormSubmitResult, useActionForm, useAppRuntime, useConfirm, useWatch, useFormState, useChatter, useChatterContent, useFormHistory,
@@ -15,7 +15,7 @@ import {
 import { PublishWorkflowDocument, SaveWorkflowDraftDocument, WorkflowStepOutcomesDocument, WorkflowStudioDocument } from "./documents.console";
 import { useWorkflowsT } from "./i18n";
 import { EMPTY_ISSUES, OutcomesProjection, captureStudioIssues, diagnosticErrors, dropStudioIssue, projectStudioIssues, studioSnapshot, studioValues,
-  studioBodyFor, studioCanLink, studioFieldReaders, studioInputSources, studioPointNames, studioPredecessors, studioProblems, studioPublication, studioTargets,
+  studioAncestors, studioBinding, studioBindField, studioBodyFor, studioCanLink, studioInputFields, studioInputMode, studioOutputPaths, type StudioBindingSource, type StudioInputSource, studioFieldReaders, studioInputSources, studioPointNames, studioPredecessors, studioProblems, studioPublication, studioTargets,
   type IssueOrigin, type StudioProblem, type StudioContribution, type StudioIssues, type StudioPublication, type StudioValues, type StudioNode, type StudioBody, studioBody } from "./studio-state";
 
 const MODEL = "workflows.Workflow";
@@ -107,6 +107,9 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
   });
   const offered: Offered = React.useMemo(() => new Map((outcomes.data?.workflow_step_outcomes ?? [])
     .map((entry) => [entry.node, v.parse(OutcomesProjection, entry.outcomes)])), [outcomes.data]);
+  // Each node's configured input and output schemas: the fields its bindings may name and offer.
+  const schemas: NodeSchemas = React.useMemo(() => new Map((outcomes.data?.workflow_step_outcomes ?? [])
+    .map((entry) => [entry.node, { input: entry.input_schema, output: entry.output_schema }])), [outcomes.data]);
   const [save] = useAuthoredMutation(SaveWorkflowDraftDocument, { invalidateModels: [MODEL] });
   const [publish, publishing] = useAuthoredMutation(PublishWorkflowDocument, { invalidateModels: [MODEL, "workflows.WorkflowVersion"] });
   const capture = (errors: ValidationErrors, keys: ReadonlyMap<string, string>, origin: IssueOrigin) => setIssues(captureStudioIssues(errors, keys, origin));
@@ -259,8 +262,8 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
   const inspector = React.useMemo(() => ({ tabs: [{ id: INSPECTOR_TAB, label: t("studio.inspector"), icon: "settings",
     children: <StudioInspector index={index} form={form} configForm={configForm} choices={initial.workflow_step_choices}
       offered={offered} route={route} addStep={(next) => setIntent({ ...next, position: next.from ? beside(next.from) : undefined })}
-      contribution={contribution} disabled={disabled} start={history.start} commit={commit} />,
-  }] }), [form, index, contribution, configForm, initial.workflow_step_choices, offered, route, beside, disabled, history.start, commit, t]);
+      contribution={contribution} disabled={disabled} start={history.start} commit={commit} issues={issues} schemas={schemas} />,
+  }] }), [form, index, contribution, configForm, initial.workflow_step_choices, offered, route, beside, disabled, history.start, commit, issues, schemas, t]);
   useChatterContent(active ? inspector : null);
 
   async function discard(): Promise<void> {
@@ -416,8 +419,8 @@ function StepPalette({ choices, used, where, disabled, add }: {
 
 type ConfigForm = (step: string) => { fields: readonly FormSpecFieldDescriptor[]; error?: string };
 type InspectorActions = { route: Route; addStep: (intent: AddIntent) => void };
-function StudioInspector({ index, contribution, form, configForm, choices, offered, route, addStep, disabled, start, commit }: {
-  index: number; contribution?: StudioContribution; form: Form; configForm: ConfigForm; disabled: boolean;
+function StudioInspector({ index, contribution, form, configForm, choices, offered, route, addStep, disabled, start, commit, issues, schemas }: {
+  index: number; contribution?: StudioContribution; form: Form; configForm: ConfigForm; disabled: boolean; issues: StudioIssues; schemas: NodeSchemas;
   choices: readonly Choice[]; offered: Offered;
   start: (group: string) => void; commit: (group: string) => void;
 } & InspectorActions): React.ReactElement {
@@ -432,7 +435,7 @@ function StudioInspector({ index, contribution, form, configForm, choices, offer
         [t("studio.addon"), contribution.sourceAddon],
         [t("studio.point"), contribution.point],
       ]} /></div> : index < 0 ? null : <NodeInspector index={index} form={form} configForm={configForm} choices={choices} offered={offered}
-        route={route} addStep={addStep} disabled={disabled} start={start} commit={commit} />}
+        route={route} addStep={addStep} disabled={disabled} start={start} commit={commit} issues={issues} schemas={schemas} />}
       {!contribution && index < 0 ? <p className="px-5 py-6 text-center text-13 text-fg-muted">{t("studio.selectNode")}</p> : null}
     </div>
   </ActionFormProvider>;
@@ -444,8 +447,8 @@ const NO_ROUTE = ":none";
 const ADD_STEP = ":add";
 
 /** One step, read the same way for every type: what it is, how it is set, what it receives and gives, where it leads. */
-function NodeInspector({ index, form, configForm, choices, offered, route, addStep, disabled, start, commit }: {
-  index: number; form: Form; configForm: ConfigForm; choices: readonly Choice[]; offered: Offered;
+function NodeInspector({ index, form, configForm, choices, offered, route, addStep, disabled, start, commit, issues, schemas }: {
+  index: number; form: Form; configForm: ConfigForm; choices: readonly Choice[]; offered: Offered; issues: StudioIssues; schemas: NodeSchemas;
   disabled: boolean;
   start: (group: string) => void; commit: (group: string) => void;
 } & InspectorActions): React.ReactElement {
@@ -455,6 +458,11 @@ function NodeInspector({ index, form, configForm, choices, offered, route, addSt
   const prefix = `entries.${index}`;
   const stepLabel = (step: string) => choices.find((choice) => choice.key === step)?.label ?? step;
   if (!entry) return <></>;
+  // An input binding is one edit: set the declaration (absent for the default) and record it for undo.
+  const setInput = (at: string) => (input: unknown) => {
+    form.setValue(`${at}.input` as never, input as never, { shouldDirty: true });
+    commit(prefix);
+  };
   const choice = choices.find((candidate) => candidate.key === entry.value.step);
   const body = studioBody(entry.value);
   const links = entries.flatMap((node) => Object.values(node.value.next).flatMap((targets) =>
@@ -492,6 +500,7 @@ function NodeInspector({ index, form, configForm, choices, offered, route, addSt
       ]} readOnly={disabled} />
     </header>
     <StepSections path={`${prefix}.value`} value={entry.value} clientId={entry.clientId} entries={entries}
+      issues={issueMessages(issues, entry.clientId, "input")} setInput={setInput(`${prefix}.value`)} schemas={schemas}
       configForm={configForm} choices={choices} disabled={disabled} />
     {entry.value.step === MAP_STEP ? <MetaSection title={t("studio.forEachSection")}>
       {/* The body is one more step, set the same way, that runs once per item; it has no routes of its own. */}
@@ -507,6 +516,7 @@ function NodeInspector({ index, form, configForm, choices, offered, route, addSt
         }} />
       {body ? <p className="text-13 text-fg-muted">{t("studio.mapCollects", { step: stepLabel(body.step) })}</p> : null}
       {body ? <StepSections path={`${prefix}.value.body`} value={body} clientId={entry.clientId} entries={entries} item
+        issues={issueMessages(issues, entry.clientId, "body.input")} setInput={setInput(`${prefix}.value.body`)} schemas={schemas}
         configForm={configForm} choices={choices} disabled={disabled} /> : null}
     </MetaSection> : null}
     {nextRows.length ? <MetaSection title={t("studio.nextSection")}><MetaGrid rows={nextRows} /></MetaSection> : null}
@@ -521,8 +531,9 @@ const NO_BODY = ":none";
  * How one step is set, what it receives and what it gives: a node's own, or a map body's under
  * `path`, the same sections either way. A body's input reads from the current item by default.
  */
-function StepSections({ path, value, clientId, entries, configForm, choices, disabled, item = false }: {
+function StepSections({ path, value, clientId, entries, configForm, choices, disabled, issues, setInput, schemas, item = false }: {
   path: string; value: StudioBody; clientId: string; entries: StudioValues["entries"];
+  issues: readonly string[]; setInput: (input: unknown) => void; schemas: NodeSchemas;
   configForm: ConfigForm; choices: readonly Choice[]; disabled: boolean; item?: boolean;
 }): React.ReactElement {
   const t = useWorkflowsT();
@@ -553,6 +564,20 @@ function StepSections({ path, value, clientId, entries, configForm, choices, dis
       : <span className="flex flex-wrap gap-1">{source.sources.map((from) => <Chip key={from} tone="neutral">
         {[name(from), source.path.map(String).join(".")].filter(Boolean).join(" / ")}</Chip>)}</span>]);
   };
+  const defaultLabel = () => {
+    if (item) return t("studio.currentItem");
+    const before = studioPredecessors(entries, entry.clientId);
+    return before.length === 0 ? t("studio.runInput") : before.length === 1
+      ? t("studio.previousOutput", { step: name(before[0]!.clientId) }) : t("studio.inputNeedsBinding");
+  };
+  // What an input can read: the current item in a map body, then every step that ran before, with its output's fields.
+  const bindingSources = (): readonly BindingOption[] => [
+    ...(item ? [{ from: "item", path: [], label: t("studio.currentItem") }] : []),
+    ...studioAncestors(entries, entry.clientId).flatMap((node) => studioOutputPaths(schemas.get(node.clientId)?.output
+      ?? choices.find((candidate) => candidate.key === node.value.step)?.output_schema)
+      .map((path) => ({ from: node.key, path, label: [name(node.clientId), path.join(".")].filter(Boolean).join(" / ") }))),
+    { from: "input", path: [], label: t("studio.runInput") },
+  ];
   // Output comes from the step type, or from the config field that edits an output schema.
   const outputField = config.fields.find((field) => field.widget === OUTPUT_SCHEMA_WIDGET);
   // A field the output editor shows as its value column is not edited a second time.
@@ -583,7 +608,12 @@ function StepSections({ path, value, clientId, entries, configForm, choices, dis
         : null}
       {config.error ? <ErrorBanner description={config.error} /> : null}
     </MetaSection> : null}
-    <MetaSection title={t("studio.inputSection")}><MetaGrid rows={inputRows()} /></MetaSection>
+    <MetaSection title={t("studio.inputSection")}>
+      {disabled || studioInputMode(value.input) === "custom" ? <MetaGrid rows={inputRows()} />
+        : <InputBindings input={value.input} fields={studioInputFields((item ? undefined : schemas.get(clientId)?.input) ?? choice?.input_schema, value.config, value.input)}
+          sources={bindingSources()} defaultLabel={defaultLabel()} onChange={setInput} />}
+      {issues.length ? <ErrorBanner messages={[...issues]} /> : null}
+    </MetaSection>
     {/* An output with no fields (a map's collected list) has nothing to list; a map says what it collects instead. */}
     {/* An output the config declares is editable even before it has a field: a new Transform data starts empty. */}
     {outputField || (output != null && fieldCount(output) > 0) ? <section className="grid gap-2">
@@ -717,4 +747,75 @@ function StudioGraph({ form, choices, ready, outcomesError, offered, problemIds,
 
 function contributionIds(publication: StudioPublication): ReadonlySet<string> {
   return new Set(publication.contributions.map((entry) => entry.key));
+}
+
+/** Each node's configured schemas, by client id, as the outcomes query resolves them. */
+type NodeSchemas = ReadonlyMap<string, { input: unknown; output: unknown }>;
+
+/** One place an input may read, as the picker lists it. */
+type BindingOption = StudioBindingSource & { label: string };
+
+/** The messages of one node's refusals at or under a path, such as its input or its body's input. */
+function issueMessages(issues: StudioIssues, id: string, path: string): readonly string[] {
+  return Object.entries(issues.nodes[id] ?? {}).flatMap(([at, messages]) =>
+    at === path || at.startsWith(`${path}.`) ? messages : []);
+}
+
+const DEFAULT_INPUT = ":default";
+const BY_FIELD = ":fields";
+const UNBOUND = ":unbound";
+const sourceValue = (source: StudioBindingSource) => JSON.stringify([source.from, ...source.path]);
+
+/**
+ * Where a step's input comes from, edited in the binding shape the draft takes: the default (the one
+ * previous step's output), field by field (none bound is no input at all), or one whole source.
+ */
+function InputBindings({ input, fields, sources, defaultLabel, onChange }: {
+  input: unknown; fields: readonly string[]; sources: readonly BindingOption[]; defaultLabel: string;
+  onChange: (input: unknown) => void;
+}): React.ReactElement {
+  const t = useWorkflowsT();
+  const mode = studioInputMode(input);
+  const bound = new Map((studioInputSources(input) ?? []).map((source) => [source.field, source]));
+  const whole = mode === "whole" ? bound.get(undefined) : undefined;
+  const options = sources.map((source) => ({ value: sourceValue(source), label: source.label }));
+  // A source the list does not name (a deeper path typed by hand) still shows as chosen.
+  const choose = (source: StudioInputSource | undefined) => {
+    if (source?.kind !== "source") return undefined;
+    const value = JSON.stringify([source.sources[0], ...source.path.map(String)]);
+    return { value, missing: options.some((option) => option.value === value) ? null
+      : { value, label: [source.sources[0], ...source.path].join(" / ") } };
+  };
+  const parse = (value: string): StudioBindingSource => {
+    const [from, ...path] = JSON.parse(value) as string[];
+    return { from: from!, path };
+  };
+  const wholeChoice = choose(whole);
+  const rows: (readonly [string, React.ReactNode])[] = [[t("studio.inputFrom"), <Select size="sm" aria-label={t("studio.inputFrom")}
+    value={mode === "default" ? DEFAULT_INPUT : mode === "fields" ? BY_FIELD : wholeChoice?.value ?? DEFAULT_INPUT}
+    options={[
+      { value: DEFAULT_INPUT, label: defaultLabel },
+      { value: BY_FIELD, label: fields.length ? t("studio.inputByField") : t("studio.inputNothing") },
+      ...options, ...(wholeChoice?.missing ? [wholeChoice.missing] : []),
+    ]}
+    onValueChange={(value) => onChange(value === DEFAULT_INPUT ? undefined : value === BY_FIELD
+      ? (mode === "fields" ? input : {}) : studioBinding(parse(value)))} />]];
+  if (mode === "fields") for (const field of fields) {
+    const source = bound.get(field);
+    if (source?.kind === "value") {
+      rows.push([field, t("studio.fixedValue", { value: JSON.stringify(source.value) })]);
+      continue;
+    }
+    const picked = choose(source);
+    rows.push([field, <span className="grid min-w-0 gap-1">
+      <Select size="sm" aria-label={t("studio.inputFieldSource", { field })} value={picked?.value ?? UNBOUND}
+        options={[{ value: UNBOUND, label: t("studio.inputUnbound") }, ...options, ...(picked?.missing ? [picked.missing] : [])]}
+        onValueChange={(value) => onChange(studioBindField(input, field, value === UNBOUND ? undefined : parse(value)))} />
+      {source?.kind === "source" ? <Input size="sm" aria-label={t("studio.inputFieldPath", { field })}
+        placeholder={t("studio.inputPathPlaceholder")} defaultValue={source.path.join(".")}
+        onBlur={(event) => onChange(studioBindField(input, field, { from: source.sources[0]!,
+          path: event.currentTarget.value.split(".").map((part) => part.trim()).filter(Boolean) }))} /> : null}
+    </span>]);
+  }
+  return <MetaGrid rows={rows} />;
 }

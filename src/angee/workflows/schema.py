@@ -1032,6 +1032,8 @@ class WorkflowConfiguredOutcomes:
     node: str
     outcomes: JSON
     issues: list[WorkflowIssue]
+    input_schema: JSON | None = strawberry.field(description="The node's input schema under its config.")
+    output_schema: JSON | None = strawberry.field(description="The node's output schema under its config.")
 
 
 @strawberry.type
@@ -1065,8 +1067,10 @@ class WorkflowStudioQuery:
                 node=node,
                 outcomes=cast(JSON, outcomes),
                 issues=cast(list[WorkflowIssue], issues),
+                input_schema=cast(JSON, input_schema),
+                output_schema=cast(JSON, output_schema),
             )
-            for node, outcomes, issues in Workflow.objects.authoring_outcomes(
+            for node, outcomes, issues, input_schema, output_schema in Workflow.objects.authoring_outcomes(
                 [{"node": entry.node, "step": entry.step, "config": entry.config}
                  for entry in configurations],
                 actor=get_current_user(info),
