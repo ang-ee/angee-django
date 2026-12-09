@@ -449,6 +449,16 @@ class WorkflowRunGraphStatusCount:
 
 
 @strawberry.type
+class WorkflowRunGraphBody:
+    """A map's published body step, read-only: its step, its config and the form that config fills."""
+
+    step: str
+    step_label: str
+    config: JSON
+    config_schema: JSON | None
+
+
+@strawberry.type
 class WorkflowRunGraphNode:
     """Published topology composed with one summary row and complete item counts."""
 
@@ -486,6 +496,13 @@ class WorkflowRunGraphNode:
     def body_key(self) -> str | None:
         """Identify the optional item execution node."""
         return cast(RunGraphNode, self).node.body_key
+
+    @strawberry.field
+    def body(self) -> WorkflowRunGraphBody | None:
+        """The step a map runs for each item, as its version published it; null for other nodes."""
+        body = cast(RunGraphNode, self).node.body
+        return None if body is None else WorkflowRunGraphBody(
+            step=body.step, step_label=body.step_label, config=body.config, config_schema=body.config_schema)
 
     @strawberry.field
     def outcomes(self) -> list[WorkflowRunGraphOutcome]:

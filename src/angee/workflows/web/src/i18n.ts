@@ -102,6 +102,7 @@ export const enWorkflowsMessages = {
   "studio.inputFrom": "Receives",
   "studio.runInput": "The run's input",
   "studio.currentItem": "The current item",
+  "run.bodySettings": "{step} settings",
   "studio.forEachSection": "Runs for each item",
   "studio.bodyStep": "Step run for each item",
   "studio.chooseBodyStep": "Choose a step",

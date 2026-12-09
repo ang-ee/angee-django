@@ -26,6 +26,12 @@ export const StepRunResultDocument = graphql(`
   }
 `);
 
+export const MapItemResultsDocument = graphql(`
+  query MapItemResults($ids: [String!]!) {
+    steprun(where: { id: { _in: $ids } }) { id output created_at updated_at }
+  }
+`);
+
 export const RecordTimelineDocument = graphql(`
   query RecordTimeline($records: [TimelineRecordInput!]!, $runLimit: Int = 20, $run: String) {
     record_timeline(records: $records, run_limit: $runLimit, run: $run) {
@@ -100,6 +106,7 @@ export const WorkflowRunGraphDocument = graphql(`
       graph {
         nodes {
           key label step_label rank body_key outcomes { outcome label }
+          body { step step_label config config_schema }
           item_counts { status count } item_attempts step_run_id
         }
         edges { source outcome target taken item_count }

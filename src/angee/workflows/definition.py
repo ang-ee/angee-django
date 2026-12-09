@@ -374,6 +374,16 @@ class PublishedContribution(BaseModel):
 
 
 @dataclass(frozen=True)
+class GraphBody:
+    """A map's published body: the step it runs for each item and how that step is set."""
+
+    step: str
+    step_label: str
+    config: dict[str, Any]
+    config_schema: dict[str, Any] | None
+
+
+@dataclass(frozen=True)
 class GraphNode:
     """A published node's reader vocabulary, ports and execution order."""
 
@@ -383,6 +393,7 @@ class GraphNode:
     rank: int
     outcomes: dict[str, str]
     body_key: str | None
+    body: GraphBody | None = None
 
 
 @dataclass(frozen=True)
@@ -586,11 +597,22 @@ class Definition(WorkflowGraph[Node]):
                 outcomes={outcome: self.node_outcome_label(key, outcome)
                           for outcome in sorted(node.outcome_labels.keys() | node.next.keys())},
                 body_key=map_body_key(key) if node.body is not None else None,
+                body=self.graph_body(key) if node.body is not None else None,
             ) for key, rank in self.ranks.items() for node in (self.nodes[key],)),
             edges=tuple(GraphEdge(source, outcome, target)
                         for source in self.ranks for outcome in sorted(self.nodes[source].next)
                         for target in sorted(self.nodes[source].targets(outcome))),
         )
+
+    def graph_body(self, key: str) -> GraphBody:
+        """Project a map's body as published: its step, the step's label, its config and its form."""
+        body = self.node(map_body_key(key))
+        try:
+            schema = body.implementation.config_form_spec()
+        except ImproperlyConfigured:
+            schema = None
+        return GraphBody(step=body.step, step_label=self.node_step_label(map_body_key(key)),
+                         config=dict(body.config), config_schema=schema)
 
     def node_outcome_label(self, key: str, outcome: str) -> str:
         """Name a node result from its frozen declaration, including old documents."""
