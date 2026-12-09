@@ -40,6 +40,13 @@ describe("field metadata helpers", () => {
     expect(filterFieldType("amount", field)).toBe("number");
   });
 
+  test("resolves a model-label column to the shared model picker, filtering as text", () => {
+    const field = resourceField({ name: "subject_model", kind: "scalar", scalar: "String", widget: "modelLabel" });
+
+    expect(defaultWidgetForModelField(field)).toBe("modelLabel");
+    expect(filterFieldType("subject_model", field)).toBe("text");
+  });
+
   test("resolves status-display metadata to the status widget", () => {
     const field = resourceField({
       name: "runtime_status",

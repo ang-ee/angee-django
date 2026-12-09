@@ -3,6 +3,7 @@ import { useWidget, type WidgetMap } from "../runtime";
 import { booleanBadgeWidget } from "./booleanBadge";
 import { booleanWidget } from "./boolean";
 import { colorWidget } from "./color";
+import { modelLabelWidget } from "./modelLabel";
 import { comboboxWidget } from "./combobox";
 import { dateWidget } from "./date";
 import { datetimeWidget } from "./datetime";
@@ -165,6 +166,7 @@ export const defaultWidgets = {
   booleanBadge: booleanBadgeWidget,
   booleanToggle: booleanToggleWidget,
   color: colorWidget,
+  modelLabel: modelLabelWidget,
   date: dateWidget,
   json: jsonWidget,
   jsonSchemaFields: jsonSchemaFieldsWidget,

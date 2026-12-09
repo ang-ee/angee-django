@@ -1351,3 +1351,12 @@ def test_a_workflow_with_a_subject_model_refuses_a_start_without_its_record(sche
       start_workflow_run_without_subject(workflow_id: $workflow, input: {}, request_key: "k") { ok }
     }""", {"workflow": workflow.sqid}, user=actor)
     assert result.errors and "wrong model" in str(result.errors[0])
+
+
+def test_a_model_label_column_projects_the_shared_model_picker() -> None:
+    """Every ModelLabelField classifies to the shared `modelLabel` widget; owners never name it."""
+    from angee.graphql.data.resource_fields import is_resource_field_widget, resource_field_widget
+
+    assert resource_field_widget(Workflow._meta.get_field("subject_model"), "scalar") == "modelLabel"
+    assert resource_field_widget(apps.get_model("workflows", "Trigger")._meta.get_field("model_label"), "scalar") == "modelLabel"
+    assert is_resource_field_widget("modelLabel")
