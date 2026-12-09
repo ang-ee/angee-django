@@ -539,7 +539,10 @@ function NodeInspector({ index, form, configForm, choices, offered, route, addSt
     {config.fields.length || config.error ? <InspectorSection title={t("studio.settingsSection")}>
       {config.fields.length
         ? <SchemaFieldRemovalProvider confirm={confirmRemoval}>
-          <DescriptorFieldList fields={[{ name: `${prefix}.value.config`, label: t("studio.config"), widget: "object", objectTemplate: settings }]} readOnly={disabled} />
+          {/* One object field owns the config value (omitted settings stay absent); the section heading
+              names it, so the object draws no label or frame of its own. */}
+          <DescriptorFieldList fields={[{ name: `${prefix}.value.config`, widget: "object", objectTemplate: settings,
+            widgetOptions: { frame: false } }]} readOnly={disabled} />
         </SchemaFieldRemovalProvider>
         : null}
       {config.error ? <ErrorBanner description={config.error} /> : null}

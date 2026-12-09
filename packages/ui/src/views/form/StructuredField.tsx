@@ -31,7 +31,7 @@ function ObjectField({ value, field, messages = [], readOnly = false, disabled, 
   const name = requiredName(field, "object");
   const focusIndex = template.findIndex((child) => !child.readOnly);
   return (
-    <fieldset id={field?.controlProps?.id} aria-labelledby={field?.controlProps?.["aria-labelledby"]} aria-describedby={field?.controlProps?.["aria-describedby"]} className="space-y-3 rounded-6 border border-border p-3">
+    <fieldset id={field?.controlProps?.id} aria-labelledby={field?.controlProps?.["aria-labelledby"]} aria-describedby={field?.controlProps?.["aria-describedby"]} className={field?.widgetOptions?.frame === false ? "space-y-3" : "space-y-3 rounded-6 border border-border p-3"}>
       {template.map((child, index) => {
         const path = `${name}.${child.name}`;
         return <LabeledDescriptorField key={child.name} field={{ ...child, name: path }}
