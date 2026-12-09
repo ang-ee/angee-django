@@ -55,10 +55,11 @@ export function DescriptorPresenceControl({ field, value, readOnly, onChange, on
       </div> : null}
     </>;
   }
-  return <>{children}{!readOnly && (field.omittable || field.nullable) ? <div className="mt-1 flex flex-wrap gap-1">
+  const omit = field.omittable && !field.hideOmitAction;
+  return <>{children}{!readOnly && (omit || field.nullable) ? <div className="mt-1 flex flex-wrap gap-1">
     {field.nullable ? <Button type="button" size="sm" variant="ghost"
       onClick={() => { onChange(null); onCommit?.(); }}>{t("form.value.leaveEmpty")}</Button> : null}
-    {field.omittable ? <Button type="button" size="sm" variant="ghost"
+    {omit ? <Button type="button" size="sm" variant="ghost"
       onClick={() => { onChange(undefined); onCommit?.(); }}>{t("form.value.notSet")}</Button> : null}
   </div> : null}</>;
 }

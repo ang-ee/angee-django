@@ -400,12 +400,9 @@ function StepPalette({ choices, used, where, disabled, add, titled = true }: {
               <Collapsible.Panel>
                 {members.slice(0, preview).map((choice) => <CommandItem key={choice.key} value={choice.key} keywords={[choice.label, choice.summary]}
                   disabled={disabled} onSelect={() => add(choice)}>
-                  {/* Names only; the highlighted step shows its summary. */}
-                  <span className="grid min-w-0 flex-1 gap-0.5">
-                    <span className="flex items-center gap-2">{choice.label}
-                      {used.has(choice.key) ? <Chip tone="muted">{t("studio.inUse")}</Chip> : null}</span>
-                    {choice.summary ? <span className="hidden text-12 text-fg-muted [[data-selected=true]_&]:block">{choice.summary}</span> : null}
-                  </span>
+                  {/* One line per step, as in every shared list; search still matches the summary. */}
+                  {choice.label}
+                  {used.has(choice.key) ? <Chip tone="muted">{t("studio.inUse")}</Chip> : null}
                 </CommandItem>)}
                 {preview < members.length ? <Button type="button" variant="link" size="sm"
                   onClick={() => setExpanded((current) => new Set(current).add(heading))}>
@@ -490,7 +487,9 @@ function NodeInspector({ index, form, configForm, choices, offered, route, addSt
   // A field the output editor shows as its value column is not edited a second time.
   const valueField = outputField?.widgetOptions?.valueField;
   // The output schema and its value column are edited in the Output section, not with the settings.
-  const settings = config.fields.filter((field) => field.name !== valueField && field.name !== outputField?.name);
+  // A list setting clears by removing its tags, so it shows no separate "Not set" action.
+  const settings = config.fields.filter((field) => field.name !== valueField && field.name !== outputField?.name)
+    .map((field) => field.kind === "array" ? { ...field, hideOmitAction: true } : field);
   const configured = entry.value.config as Record<string, unknown> | undefined;
   // Removing an output field a later step reads asks first, naming those steps.
   const confirmRemoval = async (field: string) => {
@@ -657,7 +656,7 @@ function StudioGraph({ form, choices, ready, outcomesError, offered, problemIds,
   const canLink = React.useCallback((from: string, _port: string, to: string) => studioCanLink(graph.links, from, to), [graph.links]);
   return <div className="flex min-h-0 flex-1 flex-col" data-testid="workflow-studio-canvas">
     {outcomesError ? <ErrorBanner description={errorMessage(outcomesError, t("studio.outcomesFailed"))} /> : null}
-    <GraphEditor {...graph} layoutOptions={{ rankdir: "LR" }} initialView={{ minZoom: 0.6, ready }} connectionList={false} layout={layout} selected={selection} onSelectionChange={select} readOnly={disabled || !ready}
+    <GraphEditor {...graph} layoutOptions={{ rankdir: "LR" }} initialView={{ minZoom: 1, ready }} connectionList={false} layout={layout} selected={selection} onSelectionChange={select} readOnly={disabled || !ready}
       className="min-h-0 flex-1" status={status} canLink={canLink} onLink={(value) => route(value.from, value.port, value.to, value.to)} onUnlink={(value) => route(value.from, value.port, value.to)}
       onLayoutResolved={(value) => layoutResolved(Object.fromEntries(Object.entries(value).filter(([id]) => !contributionIds(publication).has(id))))}
       onLayoutChange={(value) => update((values) => { values.layout = Object.fromEntries(Object.entries(value).filter(([id]) => !contributionIds(publication).has(id))); })}
