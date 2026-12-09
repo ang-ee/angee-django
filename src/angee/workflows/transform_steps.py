@@ -1,4 +1,4 @@
-"""Reshape bound JSON: pick a list, map each item's fields, and cap the count."""
+"""Reshape bound JSON: map the fields of one object, or of each item of a list, and cap the count."""
 
 from __future__ import annotations
 
@@ -29,7 +29,9 @@ class TransformConfig(BaseModel):
     inputs: list[InputName] = Field(default=[], json_schema_extra={"widget": "tagInput"})
     """Named inputs beside ``data``, each bound on its own; settings read them as ``input[name]``."""
     list_path: str = Field(default="", json_schema_extra=_LINE)
-    """Dotted path to the list in ``data``; empty reads the root. One placeholder may give a list of keys."""
+    """Optional dotted path to a list in ``data``; empty reads the whole of ``data``. An object (an API that
+    answers with one record) is one item, so the output is ``items`` with one element. One placeholder may give
+    a list of keys."""
     fields: dict[str, Any] = Field(
         json_schema_extra={"widget": "jsonSchemaFields", "widgetOptions": {"valueField": "map", "valueLabel": "From"}},
     )
@@ -78,7 +80,9 @@ def read_path(value: Any, path: str | list[Any]) -> Any:
 
 
 class TransformData(Step[TransformInput, None, TransformConfig]):
-    """Read the list at ``list_path``, build one object per entry from ``map``, and keep at most ``limit``.
+    """Read ``data`` (or the list at ``list_path``), build one object per entry from ``map``, keep at most ``limit``.
+
+    A single object, at the path or as the whole of ``data``, is one entry: the output is always ``items``.
 
     An entry missing a required field, or not valid under ``fields``, is skipped and counted in a note.
     """
@@ -86,7 +90,7 @@ class TransformData(Step[TransformInput, None, TransformConfig]):
     key = "transform_data"
     icon = "filter"
     label = "Transform data"
-    summary = "Pick a list, map each item's fields and limit how many continue."
+    summary = "Map the fields of one object, or of each item in a list, and limit how many continue."
 
     @classmethod
     def input_schema(cls, *, config: Any = None) -> dict[str, Any]:

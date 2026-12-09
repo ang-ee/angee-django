@@ -68,6 +68,15 @@ def test_one_object_counts_as_one_item_and_paths_come_from_input(execution: Any)
     assert row.output == {"items": [{"title": "T", "url": "https://a", "source": "Feed"}]}
 
 
+def test_with_no_list_path_one_object_response_maps_once(execution: Any) -> None:
+    """An API that answers with one record (a weather reading) gives ``items`` with one element."""
+    actor, _sent = execution
+    data = {"name": "Dhaka", "main": {"temp": 29.5}}
+    row, run = transform(actor, {"data": data}, map={"title": "name", "url": "=https://w.test", "source": "=Weather"}, limit=1)
+    assert run.status == RunStatus.SUCCEEDED
+    assert row.output == {"items": [{"title": "Dhaka", "url": "https://w.test", "source": "Weather"}]}
+
+
 def test_items_without_a_required_field_are_skipped_and_the_limit_holds(execution: Any) -> None:
     actor, _sent = execution
     hits = [{"title": f"t{n}", "url": "" if n < 2 else f"u{n}"} for n in range(10)]
