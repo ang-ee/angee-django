@@ -16,6 +16,11 @@ beforeAll(() => {
 const { createClient, clearClients } = createRefineTestProviders();
 afterEach(() => { cleanup(); clearClients(); });
 
+/** Step runs sit in the inspector's collapsed technical details. */
+async function openTechnical(): Promise<void> {
+  fireEvent.click(await within(screen.getByTestId("shell-chatter")).findByRole("button", { name: "Technical details" }));
+}
+
 test.each(["click", "Enter"])("%s selects the URL node and expands the native inspector", async (activation) => {
   render(<RunGraphStory retained />);
   fireEvent.click(await screen.findByRole("button", { name: "Collapse inspector" }));
@@ -24,6 +29,7 @@ test.each(["click", "Enter"])("%s selects the URL node and expands the native in
   else fireEvent.keyDown(node, { key: "Enter" });
   await waitFor(() => expect(screen.getByTestId("graph-node-selection").textContent).toBe("inspect"));
   expect(screen.getByTestId("graph-pane-state").textContent).toBe(`false:${RUN_GRAPH_INSPECTOR_TAB}`);
+  await openTechnical();
   expect(await screen.findByRole("button", { name: "Open Inspect source" })).toBeTruthy();
   expect(screen.queryByRole("dialog", { name: "Step Run" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Open Inspect source" }));
@@ -66,6 +72,7 @@ test("a map inspector shows complete progress and filters the node and its items
   expect(node.textContent).toContain("Waiting");
   expect(node.textContent).toContain("119/122");
   fireEvent.click(await screen.findByTestId("rf__node-reviews"));
+  await openTechnical();
   await waitFor(() => expect(requests.some(({ fields }) => fields.includes("steprun"))).toBe(true));
   // `_and` is commutative; the shared filter owner decides clause order.
   const where = requests.find(({ fields }) => fields.includes("steprun"))?.variables.where as { _and: unknown[] };
@@ -114,6 +121,7 @@ test("a node deep link selects the node and opens its inspector without a modal"
   const node = await screen.findByTestId("rf__node-inspect");
   await waitFor(() => expect(node.className).toContain("selected"));
   expect(screen.getByTestId("graph-pane-state").textContent).toBe(`false:${RUN_GRAPH_INSPECTOR_TAB}`);
+  await openTechnical();
   expect(await screen.findByRole("button", { name: "Open Inspect source" })).toBeTruthy();
   expect(screen.queryByRole("dialog", { name: "Step Run" })).toBeNull();
 });
@@ -127,14 +135,14 @@ test("an unknown node deep link opens the empty inspector", async () => {
   expect(screen.getByTestId("graph-node-selection").textContent).toBe("removed");
 });
 
-test("a failed step's inspector reads result first: status, error, input, then Retry", async () => {
+test("a failed step's inspector reads result first: status, error, Retry, then the input it got", async () => {
   const requests: GraphQLWireRequest[] = [];
   render(<RunGraphStory onRequest={(request) => requests.push(request)} />);
   fireEvent.click(await screen.findByTestId("rf__node-inspect"));
   const inspector = within(screen.getByTestId("shell-chatter"));
   const retry = await inspector.findByRole("button", { name: "Retry" });
   const error = inspector.getByText("The operation did not finish.");
-  const input = inspector.getByText(/"reference": "R-7"/);
+  const input = inspector.getByText("R-7");
   // Error before input, input before the machinery.
   expect(error.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
   expect(input.compareDocumentPosition(inspector.getByText("Technical details")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
@@ -146,6 +154,7 @@ test("a map node reads no single step result", async () => {
   const requests: GraphQLWireRequest[] = [];
   render(<RunGraphStory graph={mappedRunGraphFixture()} onRequest={(request) => requests.push(request)} />);
   fireEvent.click(await screen.findByTestId("rf__node-reviews"));
+  await openTechnical();
   await waitFor(() => expect(requests.some(({ fields }) => fields.includes("steprun"))).toBe(true));
   expect(requests.some(({ operationName }) => operationName === "StepRunResult")).toBe(false);
 });
