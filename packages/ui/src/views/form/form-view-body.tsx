@@ -115,8 +115,7 @@ function WrappingTitleEditor({
 }
 
 /** Shared centered body width for the form and its saved-record panels. */
-export const FORM_VIEW_COLUMN_CLASS =
-  "mx-auto w-full max-w-[1100px] px-6 sm:px-8";
+export { FORM_VIEW_COLUMN_CLASS } from "../../layouts/record-column";
 
 /** The form's record header on the shared `RecordHeader`: eyebrow · title (read, editable, or a
  * relation) with its marks · statusbar on the title row · facts line · header extras.

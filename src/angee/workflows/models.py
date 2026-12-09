@@ -17,7 +17,6 @@ from django.db import DatabaseError, models, router, transaction
 from django.db.models.fields.json import KeyTextTransform, KeyTransform
 from django.db.models.functions import Coalesce, Concat, Length, Now, Substr
 from django.db.models.lookups import IsNull
-from django.utils import timezone
 from django.utils.functional import cached_property
 from django_compose.models import Composable
 from rebac import system_context, to_subject_ref
@@ -111,9 +110,14 @@ class RunGraphNode:
 
 @dataclass(frozen=True)
 class RunGraphEdge(GraphEdge):
-    """A routed edge and whether its source retained that outcome."""
+    """A routed edge, whether its source retained that outcome, and the items it carried when known.
+
+    ``item_count`` is known only for a taken edge: into a map, the items that map admitted;
+    otherwise the length of the source's ``items`` output list, when it produced one.
+    """
 
     taken: bool
+    item_count: int | None = None
 
 
 @dataclass(frozen=True)
@@ -178,6 +182,29 @@ class _JSONArrayLength(models.Func):
             compiler, connection, function="jsonb_array_length",
             template="%(function)s(CASE WHEN jsonb_typeof(%(expressions)s) = 'array' "
                      "THEN %(expressions)s ELSE '[]'::jsonb END)",
+            **extra_context,
+        )
+        return sql, (*params, *params)
+
+
+class _JSONListLength(models.Func):
+    """Length of a JSON array; null for any other JSON value or a missing one."""
+
+    output_field = models.IntegerField()
+
+    def as_sqlite(self, compiler: Any, connection: Any, **extra_context: Any) -> Any:
+        sql, params = super().as_sql(
+            compiler, connection, function="json_array_length",
+            template="CASE WHEN json_valid(%(expressions)s) THEN CASE WHEN json_type(%(expressions)s) = 'array' "
+                     "THEN %(function)s(%(expressions)s) END END",
+            **extra_context,
+        )
+        return sql, (*params, *params, *params)
+
+    def as_postgresql(self, compiler: Any, connection: Any, **extra_context: Any) -> Any:
+        sql, params = super().as_sql(
+            compiler, connection, function="jsonb_array_length",
+            template="CASE WHEN jsonb_typeof(%(expressions)s) = 'array' THEN %(function)s(%(expressions)s) END",
             **extra_context,
         )
         return sql, (*params, *params)
@@ -399,15 +426,15 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
         return self.records.all().change_related_records()
 
     def __str__(self) -> str:
-        """Identify an execution by its workflow and start time."""
+        """Name an execution by its workflow.
+
+        The name carries no start time: the server has no reader time zone, and a
+        time rendered here disagreed with the page's own ``created_at``, which the
+        client formats in the reader's zone.
+        """
         if self.version_id is None:
             return str(self._meta.verbose_name)
-        name = self.workflow_name
-        # In the reader's active time zone, as every other time on the page is; the stored instant is UTC.
-        started = (
-            timezone.localtime(self.created_at).strftime("%Y-%m-%d %H:%M") if self.created_at else "not started"
-        )
-        return f"{name} · {started}"
+        return self.workflow_name
 
     @property
     def workflow_name(self) -> str:
@@ -858,6 +885,7 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
         """Compose the pinned topology with this run's batched rows and item summaries."""
         definition = self.policy_version.definition
         topology = definition.topology()
+        maps = {node.key for node in topology.nodes if node.body_key}
         plan = definition.plan(
             rows.values(), terminal=self.stopped_at is not None or self.is_terminal and self.status != RunStatus.FAILED,
         )
@@ -867,10 +895,25 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
                 item_counts=tuple(counts.get((self.pk, node.body_key), ())) if node.body_key else (),
                 item_attempts=attempts.get((self.pk, node.body_key), 0) if node.body_key else 0,
             ) for node in topology.nodes),
-            edges=tuple(RunGraphEdge(
-                source=edge.source, outcome=edge.outcome, target=edge.target,
-                taken=edge.source in rows and definition.edge_live(rows[edge.source], {edge.outcome}),
-            ) for edge in topology.edges),
+            edges=tuple(self._graph_edge(edge, rows, maps, definition) for edge in topology.edges),
+        )
+
+    @staticmethod
+    def _graph_edge(edge: GraphEdge, rows: dict[str, Any], maps: set[str], definition: Any) -> RunGraphEdge:
+        """Compose one edge with whether it was taken and, when known, the items it carried.
+
+        Both counts come from the rows' ``graph_rows`` annotations, so no payload is read.
+        """
+        source, target = rows.get(edge.source), rows.get(edge.target)
+        taken = source is not None and definition.edge_live(source, {edge.outcome})
+        count = None
+        if taken and edge.target in maps and target is not None:
+            count = target.__dict__.get("_map_total")
+        elif taken:
+            count = source.__dict__.get("_output_items")
+        return RunGraphEdge(
+            source=edge.source, outcome=edge.outcome, target=edge.target, taken=taken,
+            item_count=None if count is None else int(count),
         )
 
     @classmethod
@@ -1337,6 +1380,11 @@ class StepRun(AngeeDataModel, concrete=True):
     def map_total_expression(cls) -> Coalesce:
         """Count admitted input items in one portable expression for bulk reads."""
         return Coalesce(_JSONArrayLength(KeyTransform("items", "input")), 0, output_field=models.IntegerField())
+
+    @classmethod
+    def output_items_expression(cls) -> _JSONListLength:
+        """Count the ``items`` list a row produced, without loading its output; null when it has none."""
+        return _JSONListLength(KeyTransform("items", "output"))
 
     @classmethod
     def map_settled_expression(cls) -> Coalesce:

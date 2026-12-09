@@ -104,6 +104,7 @@ class ReadKnowledgePage(Step[None, ReadPageOutput, ReadPageConfig]):
     """Read the configured or subject Markdown page and the place beside it where drafts belong."""
 
     key = "knowledge_read_page"
+    icon = "file"
     label = "Read knowledge page"
     summary = "Read a knowledge page's text and where it is filed."
     subject = "knowledge.Page"
@@ -213,6 +214,7 @@ class FileKnowledgePages(Step[FilePagesInput, FilePagesOutput, FilePagesConfig])
     """Render ordered titles, then dispatch one all-or-none Markdown batch."""
 
     key = "knowledge_file_pages"
+    icon = "files"
     label = "File knowledge pages"
     summary = "Create the written pages in a vault, all or none."
     mode = StepMode.DATABASE
@@ -271,6 +273,7 @@ class CheckKnowledgeContribution(Step[CheckContributionInput, None, None]):
     """Offer the subject vault before later workflow work begins."""
 
     key = "knowledge_check_contribution"
+    icon = "circle-check"
     label = "Check knowledge contribution"
     summary = "Check that the brief's vault can be offered before work starts."
     subject = "knowledge.Page"
@@ -306,6 +309,7 @@ class ContributeKnowledgePages(DecisionStep[ContributePagesInput, ContributePage
     """Ask destination writers to copy contributed Markdown pages into their vault."""
 
     key = "knowledge_contribute_pages"
+    icon = "help"
     label = "Contribute knowledge pages"
     summary = "Ask the destination's writers to accept the new pages."
     subject = "knowledge.Page"

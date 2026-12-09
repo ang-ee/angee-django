@@ -45,6 +45,7 @@ class CallTool(Step[dict[str, JsonValue], Any, CallToolConfig]):
     """
 
     key = "call_tool"
+    icon = "terminal"
     label = "Call assistant tool"
     summary = "Run one assistant tool with the arguments bound to it, as the run's actor."
     mode = StepMode.IO

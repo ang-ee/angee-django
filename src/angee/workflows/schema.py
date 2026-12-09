@@ -186,7 +186,7 @@ class WorkflowRunType(RecordReferenceNode):
     """Execution state, admission and result visible through the run's policy."""
 
     display_name: str = strawberry_django.field(
-        resolver=AngeeNode.display_name, annotate=_RUN_LABEL, only=["created_at", "version_id"],
+        resolver=AngeeNode.display_name, annotate=_RUN_LABEL, only=["version_id"],
     )
     workflow_name: str = strawberry_django.field(annotate=_RUN_LABEL, only=["version_id"])
     """The run's workflow by name, readable with the run, as its own name carries it."""
@@ -502,6 +502,12 @@ class WorkflowRunGraphEdge:
     outcome: str
     target: str
     taken: bool
+    item_count: int | None = strawberry.field(
+        description=(
+            "Items a taken edge carried: into a map, the items it admitted; otherwise the length of the "
+            "source's `items` output list. Null when not taken or not known."
+        ),
+    )
 
 
 @strawberry.type

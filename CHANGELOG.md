@@ -10,6 +10,111 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- `angee.workflows_*`: **Every step type names an icon.** `Step.icon` defaults
+  to the workflows glyph (`versions`); steps declare a base-registry glyph where
+  one fits (`agent`, `filter`, `link`, …), as other implementations do.
+
+- `angee.workflows_*`: **Step addons name themselves.** The agents,
+  checklists, extraction, integrate, knowledge, parties and posts workflow
+  addons declare an `AppConfig.verbose_name`, so a step's palette `category`
+  reads "Agents" instead of Django's default "Workflows_Agents".
+
+- `angee.workflows`: **Run graph edges carry an item count.**
+  `WorkflowRunGraphEdge.item_count` gives, for a taken edge into a map, the
+  items that map admitted; for any other taken edge, the length of the
+  source's `items` output list. Both are read as row annotations, never the
+  payload; the count is null when the edge was not taken or no list is known.
+
+- `angee.workflows`: **A run's name is its workflow's name.** It no longer
+  carries a start time: the server has no reader time zone, so the time in the
+  name disagreed with the page's own start time. Read `created_at` for the time.
+
+- `angee.mcp`, `angee.workflows_agents`: **A refused tool call keeps its cause.**
+  A form-level validation error and any other expected refusal now reach the
+  agent and the `call_tool` failure reason with their public message; only an
+  internal error stays "The operation could not be completed."
+
+- `angee.workflows`, `angee.ui`: **Studio graph reads once.** A node shows its
+  label (or its step type) over its key, with the type badge only when it adds
+  something. An `error` outcome gets a port only when the draft routes it. The
+  Studio turns off `GraphEditor`'s new `connectionList`, so the canvas fills the
+  tab and links carry no repeated port name.
+
+- `angee.workflows`, `angee.ui`: **Studio inspector edits routes.** The step
+  inspector reads header (title, key, summary), Settings, Inputs, Output and
+  Next. Each bound input shows its source as a "node / field" pill. Output lists
+  the step's fields (`workflow_step_choices.output_schema`), closed for a fixed
+  output. Next picks each outcome's target (another step, a new step, or no
+  route; an unrouted error "Ends the run") and offers "Insert a step here" and
+  "Remove route", all by keyboard. The `jsonSchemaFields` widget now reads as a
+  field list (name, type, required) instead of raw JSON.
+
+- `angee.ui`, `angee.workflows`: **Studio and run graphs share one look.**
+  `GraphViewEdgeStyle.curve` draws bezier edges whose arrow takes the edge's
+  colour; a routed port is filled and an unrouted one hollow; a status chip
+  carries its tone's icon. The Studio and the run graph both curve their edges.
+  A run graph node's status says how long a settled step took, and untaken
+  routes fade.
+
+- `angee.workflows`: **Steps panel reads calmly.** Steps show their name; only
+  the highlighted one shows its summary. Steps the workflow uses are marked
+  "in use", groups show their count, and a panel opened from a route says
+  "Adds after {step} › {outcome}".
+
+- `angee.workflows`: **Run graph routes count their items.** A taken edge reads
+  `WorkflowRunGraphEdge.item_count` and labels the route ("30 items").
+
+- `angee.workflows`: **A failed run closes as handled.** `can_cancel` still
+  settles a failed run's error hold; on a failed run the action reads "Close as
+  handled", while a running run keeps "Stop and do it manually".
+
+- `angee.workflows`: **The run graph's step inspector reads result first.**
+  Selecting a step shows its status, outcome, how long it took and where it
+  went, then its error and Retry when `can_retry`, then its input and output
+  (`StepRunResult`, read only for the selected step); attempts, page and dates
+  follow.
+
+- `angee.base` / `@angee/ui`: **FormSpec `widgetOptions`.** A field annotation
+  (object of JSON values) carries widget-specific options from Python
+  `json_schema_extra` to the widget as `field.widgetOptions`. `jsonSchemaFields`
+  reads `valueField`: the named sibling holds one value per schema field, shown
+  as a value column, written with the schema (rename moves it, remove drops it),
+  shown in the JSON view, with a validity line. A host can confirm a removal
+  through `SchemaFieldRemovalProvider`. The object widget now passes its value as
+  `row` and an `onRowChange` to its children.
+- `angee.workflows_agents` / `angee.workflows`: **Agent call fallback in the
+  output editor.** `AgentCallConfig.output` declares `valueField: "fallback"`;
+  the Studio no longer renders `fallback` as its own JSON field, shows each
+  fallback in Output, and asks before removing a field a later step binds.
+
+- `angee.workflows`: **Steps panel shows each step's glyph.** A step reads its
+  `workflow_step_choices.icon` through the icon registry, and its group heading
+  is the server's `category` as given.
+
+- `angee.workflows_*`: **Every step type names an icon.** `Step.icon` defaults
+  to the workflows glyph (`versions`); steps declare a base-registry glyph where
+  one fits (`agent`, `filter`, `link`, …), as other implementations do.
+
+- `angee.workflows_*`: **Step addons name themselves.** The agents,
+  checklists, extraction, integrate, knowledge, parties and posts workflow
+  addons declare an `AppConfig.verbose_name`, so a step's palette `category`
+  reads "Agents" instead of Django's default "Workflows_Agents".
+
+- `angee.workflows`: **Run graph edges carry an item count.**
+  `WorkflowRunGraphEdge.item_count` gives, for a taken edge into a map, the
+  items that map admitted; for any other taken edge, the length of the
+  source's `items` output list. Both are read as row annotations, never the
+  payload; the count is null when the edge was not taken or no list is known.
+
+- `angee.workflows`: **A run's name is its workflow's name.** It no longer
+  carries a start time: the server has no reader time zone, so the time in the
+  name disagreed with the page's own start time. Read `created_at` for the time.
+
+- `angee.mcp`, `angee.workflows_agents`: **A refused tool call keeps its cause.**
+  A form-level validation error and any other expected refusal now reach the
+  agent and the `call_tool` failure reason with their public message; only an
+  internal error stays "The operation could not be completed."
+
 - `angee.workflows_agents`, `angee.agents`: **Agent steps share one contract.**
   `AgentPromptConfig` and `AgentStep` own the agent, prompt, named inputs, the
   `output` answer schema and the access checks of `agent_call` and

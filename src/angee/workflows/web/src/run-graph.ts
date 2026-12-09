@@ -1,6 +1,6 @@
 import type { DocumentType } from "@angee/gql/console";
 import {
-  graphNodeStyle, optionLabel, optionTextLabel, optionToken,
+  formatNumber, graphNodeStyle, optionLabel, optionTextLabel, optionToken,
   type GraphViewEdge, type GraphViewEdgeStyle, type GraphViewNode, type GraphViewStatus, type Tone, type UiTranslate, type WidgetOption,
 } from "@angee/ui";
 import { toneColorVar } from "@angee/ui/lib/tones";
@@ -24,10 +24,20 @@ export function joinStepRuns<N extends { step_run_id?: string | null }, S extend
   return nodes.map((node) => ({ ...node, step_run: (node.step_run_id ? byId.get(node.step_run_id) : undefined) ?? null }));
 }
 
+/** How long a settled step took, from its row's creation to its last update, in the reader's locale. */
+export function stepDuration(row: RunGraphStepRun, locale?: string): string | undefined {
+  const took = Date.parse(row.updated_at) - Date.parse(row.created_at);
+  if (!Number.isFinite(took) || took < 0) return undefined;
+  const [value, unit] = took < 60_000 ? [took / 1000, "second"] : took < 3_600_000 ? [took / 60_000, "minute"] : [took / 3_600_000, "hour"];
+  return formatNumber(value, { locale, style: "unit", unit, unitDisplay: "narrow", maximumFractionDigits: value < 10 ? 1 : 0 });
+}
+
 const current = (node: RunGraphNode) => ["ready", "running", "waiting"].includes(optionToken(node.step_run?.status));
 
+/** A taken route stands out; an untaken one fades. Both curve from port to input, as in the Studio. */
 export const RUN_GRAPH_EDGE_STYLES = {
-  taken: { stroke: "var(--brand)", strokeWidth: 2 },
+  taken: { stroke: "var(--brand)", strokeWidth: 2, curve: "bezier" },
+  idle: { stroke: "var(--border-subtle)", strokeWidth: 1, curve: "bezier" },
 } satisfies Record<string, GraphViewEdgeStyle>;
 
 /** Project the server's pinned topology and complete aggregates into the shared canvas. */
@@ -42,7 +52,9 @@ export function projectRunGraph(graph: RunGraphData, selected: string | undefine
     const row = node.step_run;
     const kind = row ? optionToken(row.status) : "unreached";
     const label = row ? optionLabel(statusOptions, row.status) : t("run.graphPending");
-    status[node.key] = { label, tone: resolveTone(kind) };
+    // A step that ran shows how long it took; a skipped one never ran.
+    const took = row && !current(node) && kind !== "skipped" ? stepDuration(row, locale) : undefined;
+    status[node.key] = { label: took ? t("run.graphStatusTime", { status: optionTextLabel(label, kind), time: took }) : label, tone: resolveTone(kind) };
     const summary = node.body_key
       ? (row && row.map_total > 0 ? list.format([`${row.map_settled}/${row.map_total}`,
         ...node.item_counts.map(({ status, count }) => t("run.graphStatusCount", {
@@ -55,12 +67,14 @@ export function projectRunGraph(graph: RunGraphData, selected: string | undefine
     const detail = list.format([...(page ? [page] : []), ...(summary ? [summary] : [])]);
     return { id: node.key, kind, title: node.label, kindLabel: node.step_label,
       highlighted: current(node), selected: node.key === selected, detail,
-      ariaLabel: list.format([node.label, optionTextLabel(label, kind), ...(detail ? [detail] : [])]),
+      ariaLabel: list.format([node.label, optionTextLabel(label, kind), ...(took ? [took] : []), ...(detail ? [detail] : [])]),
       ports: node.outcomes.map(({ outcome, label }) => ({ id: outcome, label })) };
   });
   const edges: GraphViewEdge<"taken" | "idle">[] = graph.edges.map((edge) => ({
     id: JSON.stringify([edge.source, edge.outcome, edge.target]), source: edge.source, target: edge.target,
     sourceHandle: edge.outcome, kind: edge.taken ? "taken" : "idle",
+    // A taken route says how many items it carried; an untaken one carries none.
+    ...(edge.taken && edge.item_count != null ? { label: t("run.graphEdgeItems", { count: edge.item_count }) } : {}),
   }));
   const kinds = new Set(["unreached", ...statusOptions.map((option) => optionToken(option.value)), ...nodes.map((node) => node.kind)]);
   const nodeStyles = Object.fromEntries([...kinds].map((kind) => {
@@ -70,9 +84,5 @@ export function projectRunGraph(graph: RunGraphData, selected: string | undefine
     return [kind, graphNodeStyle(border, tone, { width: 244, height: 100,
       highlightedBorderColor: toneColorVar(tone), highlightedBackground: "var(--surface-sheet-2)" })];
   }));
-  const ranked = [...graph.nodes].sort((a, b) => a.rank - b.rank || a.key.localeCompare(b.key));
-  const anchorNodeId = (ranked.find(current)
-    ?? ranked.find((node) => optionToken(node.step_run?.status) === "failed")
-    ?? ranked.find((node) => optionToken(node.step_run?.status) === "canceled"))?.key;
-  return { nodes, edges, nodeStyles, status, anchorNodeId };
+  return { nodes, edges, nodeStyles, status };
 }

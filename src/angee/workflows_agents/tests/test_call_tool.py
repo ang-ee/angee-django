@@ -123,3 +123,7 @@ def test_a_write_tool_is_refused_when_someone_other_than_the_publisher_runs_it(
     assert run.status == RunStatus.FAILED
     assert "publisher" in (run.failure_reason or "")
     assert "args" not in registry
+
+
+def test_the_step_is_grouped_under_its_addons_readable_name() -> None:
+    assert tool_steps.CallTool.choice().category == "Agents"

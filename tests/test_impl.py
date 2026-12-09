@@ -940,6 +940,31 @@ def test_typed_config_keeps_an_authored_schema_fields_widget_over_raw_json() -> 
         "type": "object", "widget": "jsonSchemaFields", "label": "Output", "presenceRequired": True}
 
 
+def test_typed_config_carries_widget_options_and_refuses_a_non_object() -> None:
+    """``widgetOptions`` reaches the FormSpec as written; a non-object value is an invalid annotation."""
+
+    class OptionsConfig(BaseModel):
+        output: dict[str, object] = Field(
+            json_schema_extra={"widget": "jsonSchemaFields", "widgetOptions": {"valueField": "fallback"}})
+        fallback: dict[str, object] = Field(json_schema_extra={"widget": "json"})
+
+    class OptionsImpl(ImplBase):
+        config_model = OptionsConfig
+
+    spec = OptionsImpl.config_form_spec()
+    assert spec is not None
+    assert spec["properties"]["output"]["widgetOptions"] == {"valueField": "fallback"}
+
+    class BadOptionsConfig(BaseModel):
+        output: dict[str, object] = Field(json_schema_extra={"widget": "jsonSchemaFields", "widgetOptions": "fallback"})
+
+    class BadOptionsImpl(ImplBase):
+        config_model = BadOptionsConfig
+
+    with pytest.raises(ImproperlyConfigured, match="invalid form annotation"):
+        BadOptionsImpl.config_form_spec()
+
+
 def test_typed_config_projects_explicit_dynamic_json_and_datetime_widgets() -> None:
     """Dynamic JSON is opt-in while Pydantic datetimes use the native picker."""
 

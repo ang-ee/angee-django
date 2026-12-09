@@ -9,6 +9,7 @@ import {
   GraphView,
   graphNodeStyle,
   type GraphViewConnection,
+  type GraphViewEdgeStyle,
   type GraphViewNode,
   type GraphViewLayout,
   type GraphViewInitialView,
@@ -44,6 +45,14 @@ export interface GraphEditorNodeAction {
   onSelect: (node: GraphEditorNode) => void;
 }
 
+/** The editor's own commands, for a caller that places them in its own toolbar (`toolbar`). */
+export interface GraphEditorControls {
+  autoLayout: () => void;
+  canAutoLayout: boolean;
+  deleteSelection: () => void;
+  canDelete: boolean;
+}
+
 export interface GraphEditorProps {
   nodes: readonly GraphEditorNode[];
   links: readonly GraphEditorLink[];
@@ -53,6 +62,9 @@ export interface GraphEditorProps {
   layoutOptions?: GraphViewLayout;
   initialView?: GraphViewInitialView;
   miniMap?: boolean;
+  /** The text Connections list under the canvas and port names on links. Turn off when
+   * ports carry their names and the caller edits routes elsewhere. Defaults to on. */
+  connectionList?: boolean;
   readOnly?: boolean;
   selected?: GraphEditorSelection;
   onSelectionChange?: (selected: GraphEditorSelection) => void;
@@ -71,10 +83,17 @@ export interface GraphEditorProps {
   nodeStyles?: Readonly<Partial<Record<string, GraphViewNodeStyle>>>;
   ariaLabel?: string;
   className?: string;
+  /**
+   * Render the editor's commands elsewhere, such as the pane toolbar, in place of the editor's own
+   * control row. Off by default: the editor shows its own row.
+   */
+  toolbar?: (controls: GraphEditorControls) => React.ReactNode;
 }
 
 const DEFAULT_NODE_STYLE = graphNodeStyle("var(--border-strong)", "neutral", { height: 100 });
 const EMPTY_SELECTION: GraphEditorSelection = { nodes: [], link: null };
+/** Links leave named ports, so they curve from port to input. */
+const EDGE_STYLE: GraphViewEdgeStyle = { curve: "bezier" };
 
 /** Controlled graph editing. Connection policy and every data mutation belong to the caller.
  * @kind surface
@@ -82,7 +101,7 @@ const EMPTY_SELECTION: GraphEditorSelection = { nodes: [], link: null };
 export function GraphEditor({
   nodes, links, layout, layoutOptions, canLink, onLink, onUnlink, onDelete, onLayoutChange, onLayoutResolved,
   onInsertOnLink, onAddFromPort, nodeActions, status, nodeStyles, ariaLabel, className, initialView, miniMap,
-  readOnly = false, selected: controlledSelection, onSelectionChange,
+  connectionList = true, readOnly = false, selected: controlledSelection, onSelectionChange, toolbar,
 }: GraphEditorProps): React.ReactElement {
   const t = useUiT();
   const resolvedLayoutOptions = useValueStable(layoutOptions);
@@ -119,9 +138,10 @@ export function GraphEditor({
   ])), [nodeStyles, nodes]);
   const renderedEdges = React.useMemo(() => links.map((link) => ({
     id: linkId(link), source: link.from, target: link.to, sourceHandle: link.port,
-    kind: "default", label: nodes.find((node) => node.id === link.from)?.ports.find((port) => port.id === link.port)?.label ?? link.port,
+    kind: "default", label: connectionList
+      ? nodes.find((node) => node.id === link.from)?.ports.find((port) => port.id === link.port)?.label ?? link.port : undefined,
     selected: Boolean(selection.link && linkId(link) === linkId(selection.link)), meta: { link },
-  })), [links, nodes, selection.link]);
+  })), [links, nodes, selection.link, connectionList]);
   const dimensions = useValueStable(nodes.map((node) => {
     const style = styles[node.kind] ?? DEFAULT_NODE_STYLE;
     return { id: node.id, width: style.width, height: style.height };
@@ -159,6 +179,8 @@ export function GraphEditor({
     if (editableSelected.length) onDelete(editableSelected.map((node) => node.id));
     if (selectedLink && !linkReadOnly(selectedLink)) onUnlink(selectedLink);
   }
+  const canAutoLayout = !readOnly && nodes.length > 0;
+  const canDelete = !readOnly && (editableSelected.length > 0 || (selectedLink != null && !linkReadOnly(selectedLink)));
   const nodeLabel = (id: string) => {
     const node = nodes.find((entry) => entry.id === id);
     return node?.ariaLabel ?? (typeof node?.title === "string" ? node.title : id);
@@ -187,15 +209,14 @@ export function GraphEditor({
         deleteSelection();
       }}
     >
-      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border-subtle p-2">
-        <Button type="button" size="sm" onClick={autoLayout} disabled={readOnly || !nodes.length}>
+      {toolbar ? toolbar({ autoLayout, canAutoLayout, deleteSelection, canDelete }) : <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border-subtle p-2">
+        <Button type="button" size="sm" onClick={autoLayout} disabled={!canAutoLayout}>
           {t("graph.autoLayout")}
         </Button>
-        <Button type="button" size="sm" onClick={deleteSelection}
-          disabled={readOnly || (!editableSelected.length && (!selectedLink || linkReadOnly(selectedLink)))}>
+        <Button type="button" size="sm" onClick={deleteSelection} disabled={!canDelete}>
           {t("graph.deleteSelected")}
         </Button>
-      </div>
+      </div>}
       <GraphView
         className="min-h-0 flex-[3]"
         layout={resolvedLayoutOptions}
@@ -205,6 +226,7 @@ export function GraphEditor({
         nodes={renderedNodes}
         edges={renderedEdges}
         nodeStyles={styles}
+        defaultEdgeStyle={EDGE_STYLE}
         status={status}
         nodesDraggable={!readOnly}
         onNodesSelect={(entries) => select({ nodes: entries.map((node) => node.id) })}
@@ -217,7 +239,7 @@ export function GraphEditor({
         isValidConnection={(connection) => allowed(connectionLink(connection))}
         onReconnect={readOnly ? undefined : (edge, connection) => connect(connectionLink(connection), edge.meta?.link)}
       />
-      <div className="min-h-0 max-h-36 flex-1 overflow-auto border-t border-border-subtle p-3">
+      {connectionList ? <div className="min-h-0 max-h-36 flex-1 overflow-auto border-t border-border-subtle p-3">
         <h3 className="mb-2 text-13 font-semibold">{t("graph.connections")}</h3>
         <div className="mb-3 flex flex-wrap gap-2">
           {nodes.map((node) => (
@@ -325,7 +347,7 @@ export function GraphEditor({
             </li>
           ))}
         </ul>
-      </div>
+      </div> : null}
       <Dialog.Root open={!readOnly && draft !== null} onOpenChange={(open) => { if (!open) setDraft(null); }}>
         <Dialog.Portal>
           <Dialog.Backdrop />

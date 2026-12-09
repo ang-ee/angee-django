@@ -376,6 +376,7 @@ function deserializeField(
     ...(choices?.valueCodec && (widget === "select" || widget === "selection" || widget === "combobox")
       ? { valueCodec: choices.valueCodec } : {}),
     ...(relation ? { relation: { ...relation, filters: relation.filters?.map(relationFilter) } } : {}),
+    ...(field.widgetOptions ? { widgetOptions: field.widgetOptions } : {}),
     ...(rowTemplate ? { rowTemplate } : {}),
     ...(objectTemplate ? { objectTemplate } : {}),
     ...(itemTemplate ? { itemTemplate } : {}),

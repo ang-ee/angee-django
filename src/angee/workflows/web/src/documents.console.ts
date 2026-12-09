@@ -19,6 +19,13 @@ export const StepDecisionDocument = graphql(`
   }
 `);
 
+/** The selected run-graph step's result: what it took and gave, and whether it may run again. */
+export const StepRunResultDocument = graphql(`
+  query StepRunResult($id: String!) {
+    steprun_by_pk(id: $id) { id input output can_retry requires_duplicate_acknowledgement }
+  }
+`);
+
 export const RecordTimelineDocument = graphql(`
   query RecordTimeline($records: [TimelineRecordInput!]!, $runLimit: Int = 20, $run: String) {
     record_timeline(records: $records, run_limit: $runLimit, run: $run) {
@@ -95,7 +102,7 @@ export const WorkflowRunGraphDocument = graphql(`
           key label step_label rank body_key outcomes { outcome label }
           item_counts { status count } item_attempts step_run_id
         }
-        edges { source outcome target taken }
+        edges { source outcome target taken item_count }
       }
     }
   }
@@ -124,7 +131,7 @@ export const WorkflowStudioDocument = graphql(`
       id permissions draft draft_revision layout published { number document }
     }
     workflow_step_choices(id: $target) {
-      key label icon category summary defaults config_schema internal outcomes
+      key label icon category summary defaults config_schema internal outcomes output_schema schema_depends_on_config
     }
   }
 `);

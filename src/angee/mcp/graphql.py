@@ -189,7 +189,9 @@ def _tool_error(error: Any) -> ToolError:
 
     ``AngeeSchema.process_errors`` has already classified rebac denials and Django
     validation onto ``error.extensions``; reuse that instead of forwarding the raw
-    message, which can carry ORM/model internals. FastMCP masks every *other* exception
+    message, which can carry ORM/model internals. A form-level validation error and any
+    other expected refusal keep the public message ``process_errors`` already set; only an
+    ``INTERNAL`` error stays generic. FastMCP masks every *other* exception
     (``mask_error_details``), so only this curated text reaches the agent.
     """
 
@@ -200,11 +202,17 @@ def _tool_error(error: Any) -> ToolError:
         return ToolError("This operation requires an authenticated actor.")
     if extensions.get("validationErrors"):
         return ToolError(f"Invalid input: {extensions['validationErrors']}.")
+    if extensions.get("formErrors"):
+        return ToolError(f"Invalid input: {' '.join(extensions['formErrors'])}")
     if extensions.get("code") == "STALE_REVISION":
         current = extensions.get("current_revision")
         if current is None:
             return ToolError("The record no longer exists.")
         return ToolError(f"The record changed since it was read: its revision is now {current}. Read it again.")
+    if extensions.get("code") not in (None, "INTERNAL") and error.path is not None and error.message:
+        # A resolver's expected refusal already carries the public text ``process_errors`` gave every
+        # client. A request-level error (no path) can echo submitted values, so it stays generic.
+        return ToolError(error.message)
     return ToolError("The operation could not be completed.")
 
 

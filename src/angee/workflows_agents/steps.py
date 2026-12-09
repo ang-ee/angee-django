@@ -113,8 +113,10 @@ class AgentPromptConfig(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
     agent: str = Field(min_length=1, json_schema_extra={"relation": {"resource": "agents.Agent"}})
-    prompt_template: str = Field(min_length=1)
-    inputs: list[InputName] = Field(default_factory=list)
+    prompt_template: str = Field(
+        min_length=1, json_schema_extra={"widget": "textarea", "widgetOptions": {"template": {"inputs": "inputs"}}}
+    )
+    inputs: list[InputName] = Field(default_factory=list, json_schema_extra={"widget": "tagInput"})
     """Named inputs, each bound on its own; the template reads them as ``input[name]``. Empty keeps ``data``."""
     output: dict[str, Any] | None = Field(default=None, json_schema_extra={"widget": "jsonSchemaFields"})
     """The object JSON schema of the answer, carried as the step result's ``output``; none asks for text."""
@@ -276,6 +278,7 @@ class StartConversation(AgentStep[ConversationInput, ConversationOutput, StartCo
     """Post atomically, then observe status or recover bounded task-delivery loss."""
 
     key = "start_conversation"
+    icon = "comments"
     label = "Start conversation"
     summary = "Ask an agent in a conversation where it can use its tools, and wait for its answer."
     outcomes = {"done": "Answer prepared", "no_reply": "No answer"}
@@ -398,7 +401,10 @@ def require_run_turn(ctx: Any, identity: ConversationIdentity) -> Any:
 class AgentCallConfig(AgentPromptConfig):
     """Select an agent, plain format text, the object schema of its answer and the answer used without one."""
 
-    output: dict[str, Any] = Field(json_schema_extra={"widget": "jsonSchemaFields"})
+    output: dict[str, Any] = Field(
+        json_schema_extra={"widget": "jsonSchemaFields", "widgetOptions": {"valueField": "fallback", "valueLabel": "If no answer"}},
+    )
+    """Edited with ``fallback`` beside it: one value column per output field."""
     fallback: dict[str, Any]
 
     @model_validator(mode="after")
@@ -421,6 +427,7 @@ class AgentCall(AgentStep[PromptInput, Any, AgentCallConfig]):
     """
 
     key = "agent_call"
+    icon = "agent"
     label = "Call agent"
     summary = "Ask an agent once, without tools, for an answer that matches a schema."
     mode = StepMode.IO

@@ -16,6 +16,9 @@ import { WORKFLOW_STATUS_TONES } from "./status-tones";
 export default { title: "Workflows/Run page", parameters: { angeeOwnRuntime: true, layout: "fullscreen" }, excludeStories: ["RunStory"] };
 export const Recovery = { render: (_args: unknown, { globals }: { globals: Record<string, unknown> }) => <RunStory appearance={storyAppearance(globals)} /> };
 export const Runs = { render: (_args: unknown, { globals }: { globals: Record<string, unknown> }) => <RunStory appearance={storyAppearance(globals)} list /> };
+/** A failed run whose error hold is open: the cancellation reads "Close as handled". */
+export const FailedOpenHold = { render: (_args: unknown, { globals }: { globals: Record<string, unknown> }) => <RunStory appearance={storyAppearance(globals)}
+  run={runFixture({ status: "FAILED", can_cancel: true })} /> };
 export const Waiting = { render: (_args: unknown, { globals }: { globals: Record<string, unknown> }) => <RunStory appearance={storyAppearance(globals)} waiting /> };
 export const Watching = { render: (_args: unknown, { globals }: { globals: Record<string, unknown> }) => <RunStory appearance={storyAppearance(globals)}
   run={runFixture({ status: "WAITING", can_cancel: true, can_reprocess: false, finished_at: null })}

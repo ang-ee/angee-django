@@ -104,6 +104,7 @@ export interface FormSpecWire {
   defaultValue?: JsonValue;
   options?: Options;
   relation?: Relation;
+  widgetOptions?: WidgetOptions;
   minLength?: number;
   maxLength?: number;
   minItems?: number;
@@ -147,6 +148,9 @@ export interface Relation {
     title?: string;
   };
 }
+export interface WidgetOptions {
+  [k: string]: JsonValue;
+}
 /**
  * This interface was referenced by `undefined`'s JSON-Schema
  * via the `definition` "Annotations".
@@ -168,5 +172,6 @@ export interface Annotations {
   defaultValue?: JsonValue;
   options?: Options;
   relation?: Relation;
+  widgetOptions?: WidgetOptions;
   [k: string]: unknown;
 }

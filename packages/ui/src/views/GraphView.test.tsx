@@ -110,14 +110,15 @@ afterEach(() => {
   reactFlowMock.miniMapProps = undefined;
 });
 
-test("a long graph initially fits only its cross-axis and anchors the source rather than array order", () => {
+test("a long graph that cannot fit whole starts at its source, not array order, at the cross-axis zoom", () => {
   const chain = Array.from({ length: 13 }, (_, index) => ({ id: `step-${index}`, kind: "handler", title: `Step ${index}`, position: { x: index * 280, y: 100 } }));
   const connections = chain.slice(1).map((node, index) => ({ id: `link-${index}`, source: chain[index]!.id, target: node.id, kind: "next" }));
   const props = { nodes: [...chain.slice(1), chain[0]!], edges: connections, nodeStyles, layout: { rankdir: "LR" as const } };
   const view = render(<GraphView {...props} initialView={{ minZoom: 0.65 }} />);
   const viewport = reactFlowMock.setViewport.mock.calls[0]![0];
   expect(viewport.zoom).toBe(1);
-  expect(viewport.x + nodeStyles.handler.width / 2 * viewport.zoom).toBeCloseTo(800);
+  // The source's leading edge sits 24px inside the canvas.
+  expect(viewport.x).toBeCloseTo(24);
   expect(viewport.y + (100 + nodeStyles.handler.height / 2) * viewport.zoom).toBeCloseTo(300);
   expect(reactFlowMock.fitView).not.toHaveBeenCalled();
   expect(reactFlowMock.lastProps?.minZoom).toBe(0.05);
@@ -136,11 +137,34 @@ test.each(["LR", "TB"] as const)("%s anchored fitting respects the readable floo
   const viewport = reactFlowMock.setViewport.mock.calls[0]![0];
   expect(viewport.zoom).toBe(0.7);
   const axis = rankdir === "LR" ? "x" : "y";
-  const extent = rankdir === "LR" ? nodeStyles.handler.width : nodeStyles.handler.height;
-  expect(viewport[axis] + (3000 + extent / 2) * viewport.zoom).toBeCloseTo(rankdir === "LR" ? 800 : 300);
+  expect(viewport[axis] + 3000 * viewport.zoom).toBeCloseTo(24);
   const crossAxis = rankdir === "LR" ? "y" : "x";
   const crossExtent = rankdir === "LR" ? nodeStyles.handler.height : nodeStyles.handler.width;
   expect(viewport[crossAxis] + (3000 + crossExtent / 2) * viewport.zoom).toBeCloseTo(rankdir === "LR" ? 300 : 800);
+});
+
+test("a graph that fits at the readable floor shows whole", () => {
+  const pair = [
+    { id: "a", kind: "handler", title: "A", position: { x: 0, y: 0 } },
+    { id: "b", kind: "handler", title: "B", position: { x: 300, y: 0 } },
+  ];
+  render(<GraphView nodes={pair} edges={[]} nodeStyles={nodeStyles} layout={{ rankdir: "LR" }} initialView={{ minZoom: 0.65 }} />);
+  const viewport = reactFlowMock.setViewport.mock.calls[0]![0];
+  expect(viewport.zoom).toBe(1);
+  const middle = (300 + nodeStyles.handler.width) / 2;
+  expect(viewport.x + middle * viewport.zoom).toBeCloseTo(800);
+});
+
+test.each(["LR", "TB"] as const)("%s start alignment opens the flow at the top-left at the floor", (rankdir) => {
+  const graphNodes = [
+    { id: "entry", kind: "handler", title: "Entry", position: { x: 50, y: 80 } },
+    { id: "far", kind: "handler", title: "Far", position: { x: 3000, y: 3000 } },
+  ];
+  render(<GraphView nodes={graphNodes} edges={[]} nodeStyles={nodeStyles} layout={{ rankdir }} initialView={{ anchorNodeId: "entry", minZoom: 1, align: "start" }} />);
+  const viewport = reactFlowMock.setViewport.mock.calls[0]![0];
+  expect(viewport.zoom).toBe(1);
+  expect(viewport.x + 50).toBeCloseTo(24);
+  expect(viewport.y + 80).toBeCloseTo(24);
 });
 
 test("anchored view waits for projection, measurement, and a visible initialized viewport", () => {
@@ -213,6 +237,17 @@ test("initial fit waits for native measurement and does not depend on edges", ()
   view.rerender(graph());
   expect(reactFlowMock.lastProps?.edges).toHaveLength(1);
   expect(reactFlowMock.fitView).toHaveBeenCalledOnce();
+});
+
+test("edges are steps by default and curve with an arrow in their stroke when their style asks", () => {
+  reactFlowMock.initialized = true;
+  reactFlowMock.handlesReady = true;
+  const view = render(<GraphView nodes={nodes} edges={edges} nodeStyles={nodeStyles} />);
+  const flowEdge = () => (reactFlowMock.lastProps?.edges as Array<{ type: string; markerEnd: { color: string } }>)[0]!;
+  expect(flowEdge().type).toBe("smoothstep");
+  view.rerender(<GraphView nodes={nodes} edges={edges} nodeStyles={nodeStyles} defaultEdgeStyle={{ curve: "bezier", stroke: "var(--brand)" }} />);
+  expect(flowEdge().type).toBe("default");
+  expect(flowEdge().markerEnd.color).toBe("var(--brand)");
 });
 
 test("topology, outcome, and layout updates preserve the viewport until a fit is requested", () => {

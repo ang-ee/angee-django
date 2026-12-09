@@ -164,11 +164,37 @@ export function studioInputSources(input: unknown): readonly StudioInputSource[]
   return fields.every((field) => field !== undefined) ? fields : undefined;
 }
 
+/**
+ * The other nodes whose input reads one output field of a node: a source naming the node
+ * (by key or client id) whose path starts at the field, or at the step's ``output`` object.
+ */
+export function studioFieldReaders(entries: StudioValues["entries"], id: string, field: string): StudioValues["entries"] {
+  const node = entries.find((entry) => entry.clientId === id || entry.key === id);
+  if (!node) return [];
+  const names = new Set([node.clientId, node.key]);
+  return entries.filter((entry) => entry.clientId !== node.clientId && (studioInputSources(entry.value.input) ?? []).some((source) =>
+    source.kind === "source" && source.sources.some((from) => names.has(from))
+    && (source.path[0] === field || (source.path[0] === "output" && source.path[1] === field))));
+}
+
+/** A route's targets as a list, whatever form the draft holds them in. */
+export function studioTargets(targets: StudioNode["next"][string] | undefined): readonly string[] {
+  return targets === undefined ? [] : typeof targets === "string" ? [targets] : targets;
+}
+
+/** Whether a route from one node to another keeps the graph acyclic: the target must not already lead back. */
+export function studioCanLink(links: readonly { from: string; to: string }[], from: string, to: string): boolean {
+  const visited = new Set<string>();
+  const reaches = (id: string): boolean => id === from
+    || (!visited.has(id) && (visited.add(id), links.some((edge) => edge.from === id && reaches(edge.to))));
+  return !reaches(to);
+}
+
 /** The nodes whose routes lead to a node, by client id or authored key. */
 export function studioPredecessors(entries: StudioValues["entries"], id: string): StudioValues["entries"] {
   const key = entries.find((entry) => entry.clientId === id)?.key;
   return entries.filter((entry) => Object.values(entry.value.next).some((targets) =>
-    (typeof targets === "string" ? [targets] : targets).some((target) => target === id || target === key)));
+    studioTargets(targets).some((target) => target === id || target === key)));
 }
 
 /** One problem a person can act on, addressed to its node's client id when it has one. */

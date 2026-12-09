@@ -24,19 +24,24 @@ function ObjectField({ value, field, messages = [], readOnly = false, disabled, 
   if (!objectTemplate) throw new Error('The "object" widget requires field.objectTemplate.');
   const template = objectTemplate.filter((child) => !child.hidden);
   const objectValue = recordValue(value);
+  // Writes in one interaction compose: a child that changes its value and a sibling's builds on both.
+  const latest = React.useRef(objectValue);
+  latest.current = objectValue;
+  const write = (next: Record<string, unknown>) => { latest.current = next; onChange?.(next); };
   const name = requiredName(field, "object");
   const focusIndex = template.findIndex((child) => !child.readOnly);
   return (
-    <fieldset id={field?.controlProps?.id} aria-labelledby={field?.controlProps?.["aria-labelledby"]} aria-describedby={field?.controlProps?.["aria-describedby"]} className="space-y-3 rounded-6 border border-border p-3">
+    <fieldset id={field?.controlProps?.id} aria-labelledby={field?.controlProps?.["aria-labelledby"]} aria-describedby={field?.controlProps?.["aria-describedby"]} className={field?.widgetOptions?.frame === false ? "space-y-3" : "space-y-3 rounded-6 border border-border p-3"}>
       {template.map((child, index) => {
         const path = `${name}.${child.name}`;
         return <LabeledDescriptorField key={child.name} field={{ ...child, name: path }}
-          value={objectValue[child.name]} messages={messagesForDottedPath(messages, path)}
+          value={objectValue[child.name]} dialogValues={objectValue} messages={messagesForDottedPath(messages, path)}
           readOnly={readOnly || child.readOnly}
           disabled={disabled}
           controlRef={index === focusIndex ? controlRef : undefined}
           onCommit={onCommit}
-          onChange={(next) => onChange?.(updatedRecord(objectValue, child.name, next))} />;
+          onChange={(next) => write(updatedRecord(latest.current, child.name, next))}
+          onRowChange={(patch) => write({ ...latest.current, ...patch })} />;
       })}
     </fieldset>
   );

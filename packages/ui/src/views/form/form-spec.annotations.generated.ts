@@ -3,4 +3,4 @@
  * @kind null
  * @reason Generated codec vocabulary consumed by the optional schema validator.
  */
-export const FORM_SPEC_ANNOTATIONS: readonly string[] = ["propertyOrder","widget","label","addLabel","removeLabel","placeholder","hidden","layout","omittable","presenceRequired","defaultValue","options","relation"];
+export const FORM_SPEC_ANNOTATIONS: readonly string[] = ["propertyOrder","widget","label","addLabel","removeLabel","placeholder","hidden","layout","omittable","presenceRequired","defaultValue","options","relation","widgetOptions"];
