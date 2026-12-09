@@ -894,3 +894,28 @@ function InputBindings({ input, rows, names, onNames, sources, defaultLabel, onC
     </form> : null}
   </div>;
 }
+
+type StudioRecord = StudioRead["workflow_by_pk"];
+
+/** Why the Studio cannot start the published version itself, as a message key, or null when it can. */
+export function studioRunBlocked(record: Pick<NonNullable<StudioRecord>, "permissions" | "subject_model" | "published"> | null | undefined,
+  version: number | null | undefined): "studio.runUnpublished" | "studio.runNotAllowed" | "studio.runFromRecord" | "studio.runNeedsInput" | null {
+  if (!record || version == null || !record.published) return "studio.runUnpublished";
+  if (!record.permissions.includes("start")) return "studio.runNotAllowed";
+  if (record.subject_model) return "studio.runFromRecord";
+  const required = (record.published.input_schema as { required?: unknown } | null)?.required;
+  return Array.isArray(required) && required.length ? "studio.runNeedsInput" : null;
+}
+
+/** Start the published version with no record and open the run it started. */
+function useStudioRun(recordId: string): () => Promise<void> {
+  const t = useWorkflowsT();
+  const [start] = useActionOutcomeMutation<ActionFieldName>("start_workflow_run_without_subject", {
+    idArgument: "workflow_id", dataProviderName: "console", invalidateModels: [...RUN_MODELS],
+  });
+  const settle = useActionResultRun({ linkTo: RUN_MODEL, noResultTitle: t("action.startFailed") });
+  return React.useCallback(async () => {
+    await settle(() => start(recordId, { input: {}, request_key: crypto.randomUUID() }));
+  }, [recordId, settle, start]);
+}
+
