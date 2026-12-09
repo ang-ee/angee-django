@@ -4,7 +4,7 @@ import { publicGraphQLErrorsFromUnknown, useAuthoredMutation, useAuthoredQuery, 
 import type { DocumentType } from "@angee/gql/console";
 import {
   ActionFormProvider, ActionMenu, ActionTrigger, Alert, Button, Chip, Code, Collapsible, Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSearch, DescriptorFieldList, Dialog, ErrorBanner, FieldValue, GraphEditor,
-  JsonValueSchema, LoadingPanel, MetaGrid, MetaSection, PaneToolbar, PrimaryPanePublisher, RecordIssues, SchemaFieldRemovalProvider, SectionEyebrow, Select, applyFormErrors, createKeyedEntry,
+  JsonValueSchema, LoadingPanel, MetaGrid, MetaSection, PaneToolbar, RecordIssues, SchemaFieldRemovalProvider, SectionEyebrow, Select, applyFormErrors, createKeyedEntry,
   placeGraphNodeBeside,
   deserializeFormSpec, errorMessage, formSubmitError, savedFormSubmitResult, useActionForm, useAppRuntime, useConfirm, useWatch, useFormState, useChatter, useChatterContent, useFormHistory,
   pathnameChanges, useRuntimeViewAs, useUnsavedChangesNavigationGuard,
@@ -253,8 +253,6 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
     const step = initial.workflow_step_choices.find((choice) => choice.key === node.value.step)?.label ?? node.value.step;
     return `${node.value.label || step} › ${offered.get(node.clientId)?.[intent.port] ?? intent.port}`;
   }, [intent, form, offered, initial.workflow_step_choices]);
-  const palette = React.useMemo(() => <StepPalette choices={initial.workflow_step_choices} used={usedSteps} where={where} disabled={disabled} add={add} />,
-    [initial.workflow_step_choices, usedSteps, where, disabled, add]);
   const commit = React.useCallback((group: string) => { history.commit(group); commitConfigurations(); }, [history.commit, commitConfigurations]);
   const problems = React.useMemo(() => studioProblems(issues, (outcomes.data?.workflow_step_outcomes ?? [])
     .flatMap((node) => node.issues.map((issue) => ({ node: node.node, message: issue.message })))), [issues, outcomes.data]);
@@ -298,7 +296,6 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
     ? t("studio.publishRefused") : issues.origin === "local" ? t("studio.duplicateKeys")
     : issues.origin === "save" ? t("studio.saveRefused") : t("studio.problemsFound");
   return <ActionFormProvider {...form}>
-    <PrimaryPanePublisher node={active ? palette : null} />
     <div className="flex min-h-0 flex-1 flex-col gap-3">
       {!conflict || !action.saveConflict ? <ErrorBanner {...action.banner} messages={action.formErrors} /> : null}
       {problems.length ? <StudioProblems problems={problems} message={issueMessage} form={form}
@@ -337,7 +334,7 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
       <Dialog.Portal><Dialog.Backdrop /><Dialog.Content>
         <Dialog.Header><Dialog.Title>{t("studio.addAStep")}</Dialog.Title></Dialog.Header>
         <Dialog.Body className="h-[32rem] p-0">
-          <StepPalette titled={false} choices={initial.workflow_step_choices} used={usedSteps} where={where} disabled={disabled} add={add} />
+          <StepPalette choices={initial.workflow_step_choices} used={usedSteps} where={where} disabled={disabled} add={add} />
         </Dialog.Body>
         <Dialog.Footer><Dialog.Close>{t("studio.close")}</Dialog.Close></Dialog.Footer>
       </Dialog.Content></Dialog.Portal>
@@ -351,8 +348,8 @@ const PALETTE_PREVIEW_ROWS = 3;
 
 /** Step types grouped by their category, searched by name, key and summary. Groups with steps in use
  * come first and open; the rest start closed. A search opens every group and lists each match. */
-function StepPalette({ choices, used, where, disabled, add, titled = true }: {
-  titled?: boolean; choices: readonly Choice[]; used: ReadonlySet<string>; where?: string; disabled: boolean; add: (choice: Choice) => void;
+function StepPalette({ choices, used, where, disabled, add }: {
+  choices: readonly Choice[]; used: ReadonlySet<string>; where?: string; disabled: boolean; add: (choice: Choice) => void;
 }): React.ReactElement {
   const t = useWorkflowsT();
   const [search, setSearch] = React.useState("");
@@ -374,7 +371,6 @@ function StepPalette({ choices, used, where, disabled, add, titled = true }: {
   const [expanded, setExpanded] = React.useState<ReadonlySet<string>>(new Set());
   const searching = search.trim() !== "";
   return <section aria-label={t("studio.palette")} className="flex h-full min-h-0 flex-col bg-sheet">
-    {titled ? <h2 className="p-3 text-sm font-semibold text-fg">{t("studio.palette")}</h2> : null}
     {where ? <p className="px-3 py-2 text-13 text-fg-muted">{t("studio.addsAfter", { where })}</p> : null}
     <Command label={t("studio.palette")} className="min-h-0 flex-1">
       <CommandSearch>
