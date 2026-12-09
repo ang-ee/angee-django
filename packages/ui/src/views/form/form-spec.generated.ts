@@ -98,6 +98,7 @@ export interface FormSpecWire {
   removeLabel?: string;
   placeholder?: string;
   hidden?: boolean;
+  showWhen?: ShowWhen;
   layout?: "context" | "input";
   omittable?: boolean;
   presenceRequired?: boolean;
@@ -129,6 +130,16 @@ export interface FormSpecWire {
   $ref?: string;
   additionalProperties?: boolean | FormSpecWire;
   prefixItems?: FormSpecWire[];
+}
+/**
+ * Show the field only while the sibling field holds one of the listed values.
+ */
+export interface ShowWhen {
+  field: string;
+  /**
+   * @minItems 1
+   */
+  in: [JsonValue, ...JsonValue[]];
 }
 /**
  * This interface was referenced by `undefined`'s JSON-Schema
@@ -166,6 +177,7 @@ export interface Annotations {
   removeLabel?: string;
   placeholder?: string;
   hidden?: boolean;
+  showWhen?: ShowWhen;
   layout?: "context" | "input";
   omittable?: boolean;
   presenceRequired?: boolean;

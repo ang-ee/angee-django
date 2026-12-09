@@ -327,7 +327,7 @@ function deserializeField(
     : undefined;
   const {
     relation, widget: authoredWidget, addLabel, removeLabel,
-    description, placeholder, readOnly, hidden, layout,
+    description, placeholder, readOnly, hidden, layout, showWhen,
   } = field;
   const label = field.label ?? field.title ?? titleCase(name);
   const choices = optionsFrom(field);
@@ -369,6 +369,8 @@ function deserializeField(
     ...(field.maxItems !== undefined ? { maxItems: field.maxItems } : {}),
     ...(readOnly ? { readOnly: true } : {}),
     ...(hidden ? { hidden: true } : {}),
+    // The declarative `showWhen` becomes the form's own row predicate: a sibling value among `in`.
+    ...(showWhen ? { showWhen: (values: Record<string, unknown>) => showWhen.in.includes(values[showWhen.field] as never) } : {}),
     ...(layout ? { layout } : {}),
     ...(Object.hasOwn(field, "defaultValue") ? { defaultValue: field.defaultValue, hasDefault: true }
       : Object.hasOwn(field, "default") ? { defaultValue: field.default, hasDefault: true } : {}),

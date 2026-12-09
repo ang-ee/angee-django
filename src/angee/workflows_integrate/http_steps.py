@@ -29,6 +29,8 @@ IDEMPOTENT_METHODS = frozenset({"GET", "HEAD"})
 BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})
 REFUSED_HEADERS = frozenset({"authorization", "proxy-authorization", "cookie", "host"})
 _TEMPLATE = {"widget": "textarea", "widgetOptions": {"template": {"inputs": "inputs"}}}
+_LINE = {"widget": "textarea", "widgetOptions": {"template": {"inputs": "inputs", "singleLine": True}}}
+_WITH_BODY = {"showWhen": {"field": "method", "in": ["POST", "PUT", "PATCH"]}}
 
 
 class NameValue(BaseModel):
@@ -41,7 +43,7 @@ class NameValue(BaseModel):
 
 def _rows(label: str) -> Any:
     return Field(
-        default_factory=list, max_length=50,
+        default=[], max_length=50,
         json_schema_extra={"widget": "rows", "widgetOptions": {"addRemove": True}}, title=label,
     )
 
@@ -62,14 +64,14 @@ class HttpRequestConfig(BaseModel):
         default=None, json_schema_extra={"relation": {"resource": "integrate.HttpApiConnection"}},
     )
     """An HTTP API connection: its base URL, allowed hosts and credential. None sends to a public https URL."""
-    url: str = Field(min_length=1, max_length=4096, json_schema_extra=_TEMPLATE)
+    url: str = Field(min_length=1, max_length=4096, json_schema_extra=_LINE)
     """A path joined to the connection's base URL, or a full https URL."""
-    inputs: list[InputName] = Field(default_factory=list, json_schema_extra={"widget": "tagInput"})
+    inputs: list[InputName] = Field(default=[], json_schema_extra={"widget": "tagInput"})
     """Named inputs beside ``context``, each bound on its own; values read them as ``input[name]``."""
     query: list[NameValue] = _rows("Query")
     headers: list[NameValue] = _rows("Headers")
-    body_type: Literal["none", "json", "form", "raw"] = "none"
-    body: str = Field(default="", max_length=65536, json_schema_extra=_TEMPLATE)
+    body_type: Literal["none", "json", "form", "raw"] = Field(default="none", json_schema_extra=_WITH_BODY)
+    body: str = Field(default="", max_length=65536, json_schema_extra={**_TEMPLATE, **_WITH_BODY})
     """JSON text for ``json`` and ``form`` (an object); its string values render. ``raw`` renders as text."""
     response_format: Literal["auto", "json", "xml", "text"] = "auto"
     output: dict[str, Any] | None = Field(default=None, json_schema_extra={"widget": "jsonSchemaFields"})

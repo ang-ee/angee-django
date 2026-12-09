@@ -98,10 +98,13 @@ describe("a field whose empty value is null has no present-but-empty state", () 
     expect(changes).toHaveBeenLastCalledWith("");
   });
 
-  test("guard: an omittable number with a default, holding nothing, offers Use default, which writes the default", () => {
+  test("an omittable number with a default, holding nothing, shows its control holding the default, with no Use default or Not set", () => {
     const changes = renderField({ name: "limit", label: "Limit", kind: "integer", widget: "integer", omittable: true, hasDefault: true, defaultValue: 60 }, undefined);
-    expect(screen.queryByRole("button", { name: "Set value" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Use default" }));
-    expect(changes).toHaveBeenLastCalledWith(60);
+    expect(screen.queryByRole("button", { name: "Use default" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Not set" })).toBeNull();
+    const input = screen.getByRole("textbox", { name: "Limit" }) as HTMLInputElement;
+    expect(input.value).toBe("60");
+    fireEvent.change(input, { target: { value: "7" } });
+    expect(changes).toHaveBeenLastCalledWith(7);
   });
 });

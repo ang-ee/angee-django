@@ -12,7 +12,7 @@ from angee.workflows.formatting import render_format_value
 from angee.workflows.schemas import InputName, embed_schema, named_input_schema, unique_input_names
 from angee.workflows.steps import Settlement, Step
 
-_TEMPLATE = {"widget": "textarea", "widgetOptions": {"template": {"inputs": "inputs"}}}
+_LINE = {"widget": "textarea", "widgetOptions": {"template": {"inputs": "inputs", "singleLine": True}}}
 
 
 class TransformInput(BaseModel):
@@ -26,15 +26,15 @@ class TransformConfig(BaseModel):
     """Where the list is, how each output field is read, and how many items continue."""
 
     model_config = ConfigDict(extra="forbid")
-    inputs: list[InputName] = Field(default_factory=list, json_schema_extra={"widget": "tagInput"})
+    inputs: list[InputName] = Field(default=[], json_schema_extra={"widget": "tagInput"})
     """Named inputs beside ``data``, each bound on its own; settings read them as ``input[name]``."""
-    list_path: str = Field(default="", json_schema_extra=_TEMPLATE)
+    list_path: str = Field(default="", json_schema_extra=_LINE)
     """Dotted path to the list in ``data``; empty reads the root. One placeholder may give a list of keys."""
     fields: dict[str, Any] = Field(
         json_schema_extra={"widget": "jsonSchemaFields", "widgetOptions": {"valueField": "map", "valueLabel": "From"}},
     )
     """The object schema of each output item, edited with ``map`` beside it."""
-    map: dict[str, str] = Field(default_factory=dict)
+    map: dict[str, str] = Field(default={})
     """Per field: a dotted path in the item, or a constant after ``=``. Placeholders render first."""
     limit: int = Field(default=100, ge=1, le=1000)
 

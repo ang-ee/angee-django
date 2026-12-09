@@ -17,7 +17,7 @@ from angee.base.schemas.references import SCHEMA_ANNOTATIONS, LocalSchemaReferen
 from angee.base.serialization import canonical_json
 from angee.base.validators import check_schema, validate, validation_issues, validator
 
-_SCHEMA_COMMON_KEYS = frozenset({"title", "description", "default", "widget", "relation", "widgetOptions"})
+_SCHEMA_COMMON_KEYS = frozenset({"title", "description", "default", "widget", "relation", "widgetOptions", "showWhen"})
 
 @cache
 def form_spec_schema() -> dict[str, Any]:
@@ -254,6 +254,8 @@ class _ConfigFormSpecProjector:
             result["relation"] = copy.deepcopy(schema["relation"])
         if "widgetOptions" in schema:
             result["widgetOptions"] = copy.deepcopy(schema["widgetOptions"])
+        if "showWhen" in schema:
+            result["showWhen"] = copy.deepcopy(schema["showWhen"])
         return result
 
     def _reject_keywords(self, schema: dict[str, Any], allowed: set[str] | frozenset[str], path: str) -> None:

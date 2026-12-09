@@ -8,6 +8,19 @@ import { NUMBER_WIDGETS, emptyValueForField } from "./field-values";
 import { initialFormSpecValue, type FormSpecFieldDescriptor } from "./form-spec";
 
 /**
+ * The value a field's control shows: what it holds, or, holding nothing, its default. Omitting a field
+ * with a default means that default, so the control shows it instead of a "Not set" placeholder.
+ */
+export function presentedValue(field: FieldDescriptor, value: unknown): unknown {
+  return value === undefined && hasShownDefault(field) ? field.defaultValue : value;
+}
+
+/** A default other than `null`: a `null` default is the field left empty, which keeps its own affordances. */
+function hasShownDefault(field: FieldDescriptor): boolean {
+  return Boolean(field.hasDefault) && field.defaultValue !== null && field.defaultValue !== undefined;
+}
+
+/**
  * Shared omission/null affordances around either form owner's native control. "Set value" writes the
  * field's empty value, or its default with "Use default"; a field holding nothing that shows its own
  * control (`showsOwnControl`) offers neither, so neither ever writes a value the field already holds.
@@ -22,6 +35,8 @@ export function DescriptorPresenceControl({ field, value, readOnly, onChange, on
   children: ReactNode;
 }): ReactElement {
   const t = useUiT();
+  // A field holding nothing shows its default (`presentedValue`); omitting it again would change nothing.
+  if (value === undefined && hasShownDefault(field)) return <>{children}</>;
   if (showsOwnControl(field, value)) {
     return <>{children}{!readOnly ? <div className="mt-1 flex flex-wrap items-center gap-1 text-12 text-fg-subtle">
       <span>{value === null ? t("form.value.leftEmpty") : field.omittable ? t("form.value.optional") : t("form.value.notSet")}</span>
@@ -55,7 +70,7 @@ export function DescriptorPresenceControl({ field, value, readOnly, onChange, on
       </div> : null}
     </>;
   }
-  const omit = field.omittable && !field.hideOmitAction;
+  const omit = field.omittable && !hasShownDefault(field) && !field.hideOmitAction;
   return <>{children}{!readOnly && (omit || field.nullable) ? <div className="mt-1 flex flex-wrap gap-1">
     {field.nullable ? <Button type="button" size="sm" variant="ghost"
       onClick={() => { onChange(null); onCommit?.(); }}>{t("form.value.leaveEmpty")}</Button> : null}

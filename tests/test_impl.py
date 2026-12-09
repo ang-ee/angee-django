@@ -965,6 +965,30 @@ def test_typed_config_carries_widget_options_and_refuses_a_non_object() -> None:
         BadOptionsImpl.config_form_spec()
 
 
+def test_typed_config_carries_show_when_and_refuses_a_malformed_one() -> None:
+    """``showWhen`` reaches the FormSpec as written; one without its sibling's values is refused."""
+
+    class ShowConfig(BaseModel):
+        method: Literal["GET", "POST"] = "GET"
+        body: str = Field(default="", json_schema_extra={"showWhen": {"field": "method", "in": ["POST"]}})
+
+    class ShowImpl(ImplBase):
+        config_model = ShowConfig
+
+    spec = ShowImpl.config_form_spec()
+    assert spec is not None
+    assert spec["properties"]["body"]["showWhen"] == {"field": "method", "in": ["POST"]}
+
+    class BadShowConfig(BaseModel):
+        body: str = Field(default="", json_schema_extra={"showWhen": {"field": "method"}})
+
+    class BadShowImpl(ImplBase):
+        config_model = BadShowConfig
+
+    with pytest.raises(ImproperlyConfigured, match="invalid form annotation"):
+        BadShowImpl.config_form_spec()
+
+
 def test_typed_config_projects_explicit_dynamic_json_and_datetime_widgets() -> None:
     """Dynamic JSON is opt-in while Pydantic datetimes use the native picker."""
 
