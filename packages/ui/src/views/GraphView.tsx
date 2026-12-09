@@ -2,8 +2,8 @@
 import * as React from "react";
 import {
   Background,
-  Controls,
   MiniMap,
+  Panel,
   getIncomers,
   getViewportForBounds,
   MarkerType,
@@ -29,6 +29,8 @@ import { useValueStable } from "../lib/use-value-stable";
 import { type Tone } from "../lib/tones";
 import { Chip } from "../ui/chip";
 import { Code } from "../ui/code";
+import { Glyph } from "../chrome/Glyph";
+import { Button } from "../ui/button";
 import { textRoleVariants } from "../ui/text";
 
 export interface GraphViewNode<
@@ -38,6 +40,8 @@ export interface GraphViewNode<
   id: string;
   kind: TKind;
   kindLabel?: React.ReactNode;
+  /** Icon registry name drawn in a tile before the title. */
+  icon?: string;
   ariaLabel?: string;
   title: React.ReactNode;
   code?: React.ReactNode;
@@ -143,9 +147,10 @@ export interface GraphViewConnection {
 export interface GraphViewInitialView {
   /** Defer the initial viewport while an asynchronous graph projection is incomplete. */
   ready?: boolean;
-  /** Center this node along the flow axis; defaults to a source node, then the first node. */
+  /** Start the flow axis at this node when the graph does not fit; defaults to a source node, then the first node. */
   anchorNodeId?: string;
-  /** Readable initial zoom floor. Does not restrict subsequent whole-graph fits. Defaults to 0.65. */
+  /** Readable initial zoom floor: the whole graph shows when it fits at or above this zoom, else the
+   * anchor starts the flow axis at this zoom. Does not restrict subsequent whole-graph fits. Defaults to 0.65. */
   minZoom?: number;
 }
 
@@ -169,6 +174,8 @@ export interface GraphViewProps<
   initialView?: GraphViewInitialView;
   /** Native overview with pan and zoom navigation. */
   miniMap?: boolean;
+  /** Floating controls drawn beside the zoom group at the canvas's bottom left. */
+  actions?: React.ReactNode;
   /** Accessible name for the focusable graph surface. */
   ariaLabel?: string;
   className?: string;
@@ -235,8 +242,15 @@ const HANDLE_POSITIONS = {
   RL: { source: Position.Left, target: Position.Right },
 };
 const NO_EDGES: never[] = [];
+/** Screen pixels between the canvas edge and the anchor when the graph does not fit. */
+const INITIAL_INSET = 24;
 
 const NODE_TYPES = { angee: GraphNode };
+/** One floating canvas group: a bordered sheet holding ghost buttons. */
+const FLOATING_GROUP = "flex items-center gap-0.5 rounded-10 border border-border bg-sheet p-1 shadow-xs";
+const PORT_STYLE: React.CSSProperties = { width: 10, height: 10, border: "2px solid var(--border-strong)" };
+/** Attribution is shown in the about page; the canvas stays chrome-free. */
+const PRO_OPTIONS = { hideAttribution: true };
 
 function nodeColor(node: Node): string {
   return node.style?.borderColor ?? "var(--border-strong)";
@@ -271,6 +285,7 @@ function GraphCanvas<
   fitViewRequest = 0,
   initialView,
   miniMap = false,
+  actions,
   ariaLabel,
   className,
   onNodeClick,
@@ -462,20 +477,28 @@ function GraphCanvas<
       const bounds = getNodesBounds(measuredNodes);
       const anchorBounds = getNodesBounds([anchor]);
       const horizontal = rankdir === "LR" || rankdir === "RL";
-      // Zero extent on the flow axis lets the native fitter consider only the
-      // cross-axis. Its center on that axis remains the chosen node's center.
-      const crossAxisBounds = horizontal
-        ? { ...bounds, x: anchorBounds.x + anchorBounds.width / 2, width: 0 }
-        : { ...bounds, y: anchorBounds.y + anchorBounds.height / 2, height: 0 };
       const padding = fitViewOptions.padding ?? 0.18;
-      const viewport = getViewportForBounds(crossAxisBounds, width, height,
-        initialView.minZoom ?? 0.65, fitViewOptions.maxZoom ?? 1, padding);
-      // If the readable floor crops even the cross-axis, keep the anchor in
-      // view rather than centering a large branch extent away from its entry.
-      const cropped = horizontal ? bounds.height * viewport.zoom > height : bounds.width * viewport.zoom > width;
-      void setViewport(cropped
-        ? getViewportForBounds(anchorBounds, width, height, viewport.zoom, viewport.zoom, padding)
-        : viewport);
+      const floor = initialView.minZoom ?? 0.65;
+      // The whole graph when it fits at a readable zoom.
+      const whole = getViewportForBounds(bounds, width, height, DEFAULT_FIT_VIEW_OPTIONS.minZoom!, fitViewOptions.maxZoom ?? 1, padding);
+      if (whole.zoom >= floor) void setViewport(whole);
+      else {
+        // Otherwise the readable floor, with the anchor at the start of the flow axis
+        // and the cross-axis centred, or on the anchor when even that is cropped.
+        // Zero extent on the flow axis lets the native fitter consider only the cross-axis.
+        const crossAxisBounds = horizontal
+          ? { ...bounds, x: anchorBounds.x + anchorBounds.width / 2, width: 0 }
+          : { ...bounds, y: anchorBounds.y + anchorBounds.height / 2, height: 0 };
+        const zoom = getViewportForBounds(crossAxisBounds, width, height, floor, fitViewOptions.maxZoom ?? 1, padding).zoom;
+        const inset = INITIAL_INSET;
+        const cropped = horizontal ? bounds.height * zoom > height : bounds.width * zoom > width;
+        const cross = cropped ? anchorBounds : bounds;
+        void setViewport(horizontal
+          ? { zoom, x: rankdir === "LR" ? inset - anchorBounds.x * zoom : width - inset - (anchorBounds.x + anchorBounds.width) * zoom,
+              y: height / 2 - (cross.y + cross.height / 2) * zoom }
+          : { zoom, y: rankdir === "TB" ? inset - anchorBounds.y * zoom : height - inset - (anchorBounds.y + anchorBounds.height) * zoom,
+              x: width / 2 - (cross.x + cross.width / 2) * zoom });
+      }
     } else {
       void fitView({ ...DEFAULT_FIT_VIEW_OPTIONS, ...fitViewOptions });
     }
@@ -581,6 +604,7 @@ function GraphCanvas<
           }}
           minZoom={fitViewOptions.minZoom ?? DEFAULT_FIT_VIEW_OPTIONS.minZoom}
           fitView={false}
+          proOptions={PRO_OPTIONS}
           fitViewOptions={fitViewOptions}
           nodesDraggable={nodesDraggable}
           nodesConnectable={Boolean(onConnect)}
@@ -624,8 +648,11 @@ function GraphCanvas<
               : undefined
           }
         >
-          <Background color="var(--border-subtle)" gap={20} />
-          <Controls showInteractive={false} />
+          <Background color="var(--border-strong)" gap={16} />
+          <Panel position="bottom-left" className="flex items-center gap-3">
+            <ZoomBar />
+            {actions ? <div className={FLOATING_GROUP}>{actions}</div> : null}
+          </Panel>
           {miniMap ? <MiniMap<RenderNode<TNodeKind, TNodeMeta>> pannable zoomable
             nodeColor={nodeColor} nodeStrokeColor={nodeColor} /> : null}
         </ReactFlow>
@@ -676,18 +703,19 @@ function toReactFlowNode<
     style: {
       width: style.width,
       minHeight: style.height,
-      borderColor: emphasized
+      // Selected is a 2px brand border; the padding gives back the extra pixel.
+      borderColor: selected ? "var(--brand)" : emphasized
         ? style.highlightedBorderColor ?? "var(--brand)"
         : style.borderColor,
-      borderWidth: 1,
+      borderWidth: selected ? 2 : 1,
+      padding: selected ? 13 : 14,
       background: emphasized
         ? style.highlightedBackground ?? "var(--brand-soft)"
         : style.background ?? "var(--surface-sheet)",
       color: style.color ?? "var(--text-primary)",
-      boxShadow: selected ? "0 0 0 3px var(--surface-sheet), 0 0 0 5px var(--brand)" : undefined,
-      padding: 0,
+      boxShadow: "var(--elevation-xs)",
       borderStyle: "solid",
-      borderRadius: 6,
+      borderRadius: 12,
     },
   };
 }
@@ -737,21 +765,28 @@ function GraphNodeLabel<TKind extends string>({
 }): React.ReactElement {
   const kindLabel = node.kindLabel ?? node.kind;
   return (
-    <div className="relative min-w-0 px-3 py-2 text-left">
-      <div className="mb-1 flex min-w-0 items-center justify-between gap-2">
-        <span className="min-w-0 flex-1 truncate text-13 font-semibold text-fg">
-          {node.title}
-        </span>
-        {kindLabel !== node.title ? <Chip className="max-w-[50%]" tone={style.badgeTone ?? "neutral"}>
-          <span className="min-w-0 truncate">{kindLabel}</span>
-        </Chip> : null}
+    <div className="relative min-w-0 text-left">
+      <div className="flex min-h-10 min-w-0 items-center gap-2.5">
+        {node.icon ? <span className="grid size-7 shrink-0 place-items-center rounded-8 bg-brand-soft text-brand-soft-text">
+          <Glyph name={node.icon} className="size-3.5" />
+        </span> : null}
+        <div className="min-w-0 flex-1">
+          <div className="flex min-w-0 items-center justify-between gap-2">
+            <span className="min-w-0 flex-1 truncate text-sm font-semibold text-fg">
+              {node.title}
+            </span>
+            {kindLabel !== node.title ? <Chip className="max-w-[50%]" tone={style.badgeTone ?? "neutral"}>
+              <span className="min-w-0 truncate">{kindLabel}</span>
+            </Chip> : null}
+          </div>
+          {node.code ? (
+            <Code truncate tone="muted" className="block text-2xs">
+              {node.code}
+            </Code>
+          ) : null}
+        </div>
       </div>
-      {status ? <Chip className="absolute -top-3 right-2" mark="icon" tone={status.tone ?? "neutral"}>{status.label}</Chip> : null}
-      {node.code ? (
-        <Code truncate tone="muted">
-          {node.code}
-        </Code>
-      ) : null}
+      {status ? <Chip className="absolute -top-6 right-0" mark="icon" tone={status.tone ?? "neutral"}>{status.label}</Chip> : null}
       {node.detail !== undefined ? (
         <div className={cn(textRoleVariants({ role: "caption", truncate: true }), "mt-1 min-h-[1lh]")}>
           {node.detail}
@@ -761,6 +796,20 @@ function GraphNodeLabel<TKind extends string>({
   );
 }
 
+/** Zoom out, the zoom level, zoom in and fit, as one floating group at the canvas's bottom left. */
+function ZoomBar(): React.ReactElement {
+  const t = useUiT();
+  const { zoomIn, zoomOut, fitView } = useReactFlow();
+  const zoom = useStore((state) => state.transform?.[2] ?? 1);
+  return (
+    <div role="group" aria-label={t("graph.controls")} className={FLOATING_GROUP}>
+      <Button type="button" variant="ghost" size="sm" aria-label={t("graph.zoomOut")} onClick={() => void zoomOut()}>−</Button>
+      <span className="min-w-10 px-1 text-center text-13 font-medium text-fg-2 tabular-nums">{Math.round(zoom * 100)}%</span>
+      <Button type="button" variant="ghost" size="sm" aria-label={t("graph.zoomIn")} onClick={() => void zoomIn()}>+</Button>
+      <Button type="button" variant="ghost" size="sm" aria-label={t("graph.fitView")} onClick={() => void fitView(DEFAULT_FIT_VIEW_OPTIONS)}>{t("graph.fit")}</Button>
+    </div>
+  );
+}
 
 function GraphNode({
   id, data, isConnectable, sourcePosition = Position.Bottom, targetPosition = Position.Top,
@@ -780,22 +829,26 @@ function GraphNode({
   }, [id, portsSignature, data.style.type, updateNodeInternals]);
   return (
     <>
-      {data.style.type !== "input" ? <Handle type="target" position={targetPosition} isConnectable={isConnectable} aria-label={t("graph.input")} /> : null}
+      {data.style.type !== "input" ? <Handle type="target" position={targetPosition} isConnectable={isConnectable} aria-label={t("graph.input")}
+        // Level with the title row: 14px padding plus half the 40px header.
+        style={{ ...PORT_STYLE, background: "var(--border-strong)", ...(horizontal ? { top: 34 } : {}) }} /> : null}
       {data.label}
-      {data.node.ports ? <div className={cn("flex gap-1 px-2 pb-2 text-2xs text-fg-muted", horizontal ? "flex-col" : "justify-around")}>
-        {data.node.ports.map((port, index, ports) => <span key={port.id} className={horizontal ? cn("relative w-full", sourcePosition === Position.Right ? "text-right" : "text-left") : undefined}>
+      {data.node.ports ? <div className={cn("mt-2.5 flex text-12 text-fg-2", horizontal ? "flex-col" : "justify-around gap-1")}>
+        {data.node.ports.map((port, index, ports) => <span key={port.id} className={horizontal ? cn("relative flex h-[26px] w-full items-center px-1", sourcePosition === Position.Right ? "justify-end" : "justify-start") : undefined}>
           {port.label ?? port.id}
           <Handle id={port.id} type="source" position={sourcePosition} isConnectable={isConnectable} aria-label={port.label ?? port.id}
             data-routed={data.routed.includes(port.id) || undefined} style={{
               ...(horizontal
-                ? { top: "50%", [sourcePosition === Position.Right ? "right" : "left"]: -8 }
+                // Centred on the node's edge: the node's 14px padding plus half the 10px port.
+                ? { top: "50%", [sourcePosition === Position.Right ? "right" : "left"]: -19 }
                 : { left: ((index + 1) / (ports.length + 1)) * 100 + "%" }),
               // A routed outcome is filled; an unrouted one stays hollow.
-              background: data.routed.includes(port.id) ? "var(--text-muted)" : "var(--surface-sheet)",
-              border: "1px solid var(--text-muted)",
+              ...PORT_STYLE,
+              background: data.routed.includes(port.id) ? "var(--border-strong)" : "var(--surface-sheet)",
             }} />
         </span>)}
-      </div> : data.style.type !== "output" ? <Handle type="source" position={sourcePosition} isConnectable={isConnectable} aria-label={t("graph.output")} /> : null}
+      </div> : data.style.type !== "output" ? <Handle type="source" position={sourcePosition} isConnectable={isConnectable} aria-label={t("graph.output")}
+        style={{ ...PORT_STYLE, background: "var(--border-strong)" }} /> : null}
     </>
   );
 }

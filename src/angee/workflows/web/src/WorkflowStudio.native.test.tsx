@@ -43,12 +43,13 @@ function problemsList(): Promise<HTMLElement> {
   return screen.findByRole("region", { name: "Problems" });
 }
 
-test("Studio composes the native readable initial view and navigable MiniMap in a filling canvas", async () => {
+test("Studio composes the native readable initial view in a filling canvas without a minimap", async () => {
   render(<StudioStory linked />);
   await waitFor(() => expect(hasLink("entry", "done", "second")).toBe(true));
-  expect(graph.props).toMatchObject({ layoutOptions: { rankdir: "LR" }, initialView: { minZoom: 0.65, ready: true }, miniMap: true, connectionList: false });
+  expect(graph.props).toMatchObject({ layoutOptions: { rankdir: "LR" }, initialView: { minZoom: 0.65, ready: true }, connectionList: false });
+  expect(graph.props.miniMap).toBeUndefined();
   expect(screen.queryByRole("heading", { name: "Connections" })).toBeNull();
-  expect(document.querySelector(".react-flow__minimap")).toBeTruthy();
+  expect(document.querySelector(".react-flow__minimap")).toBeNull();
   const canvas = screen.getByTestId("workflow-studio-canvas");
   expect(canvas.className).toContain("flex-1");
   expect(canvas.className).toContain("min-h-0");
@@ -310,7 +311,8 @@ test("Studio projects extension points and immutable contributed nodes with thei
   fireEvent.click(contributed);
   expect(screen.getAllByText("Contributed by tests.extcontrib").length).toBeGreaterThan(0);
   expect(screen.getByText("after_entry")).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Delete selection" }).matches("[disabled], [aria-disabled='true']")).toBe(true);
+  // A read-only contributed node offers no Delete.
+  expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
 
   fireEvent.click(screen.getByTestId("rf__node-entry"));
   fireEvent.change(await screen.findByRole("textbox", { name: "Label" }), { target: { value: "Edited entry" } });
@@ -338,7 +340,7 @@ test("typing config keeps graph outcomes and editing available until the history
   fireEvent.blur(threshold);
   await waitFor(() => expect(requests.mock.calls.filter(([request]) => request.fields.includes("workflow_step_outcomes"))).toHaveLength(count + 1));
   expect(editor().readOnly).toBe(false);
-  expect(screen.getByRole("button", { name: "Delete selection" }).matches("[disabled], [aria-disabled='true']")).toBe(false);
+  expect(screen.getByRole("button", { name: "Delete" }).matches("[disabled], [aria-disabled='true']")).toBe(false);
   release?.();
 });
 
@@ -390,7 +392,6 @@ test("a hidden retained Studio keeps its navigation guard and selection opens th
   expect((await screen.findByRole("textbox", { name: "Key" }) as HTMLInputElement).value).toBe("retained");
   expect(screen.getByTestId("workflow-studio-canvas").className).toContain("flex-1");
   expect(screen.getByTestId("workflow-studio-canvas").className).toContain("min-h-0");
-  expect(document.querySelector(".react-flow__minimap")).toBeTruthy();
 });
 
 test("an edited Studio lets a move within its page through without asking", async () => {
@@ -479,7 +480,7 @@ test("undo removes an added step and redo brings it back", async () => {
 test("undo brings back a deleted step and redo removes it again", async () => {
   render(<StudioStory linked />);
   fireEvent.click(await screen.findByTestId("rf__node-second"));
-  fireEvent.click(await screen.findByRole("button", { name: "Delete selection" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Delete" }));
   await waitFor(() => expect(nodeId("second")).toBeUndefined());
   fireEvent.click(screen.getByRole("button", { name: "Undo" }));
   await waitFor(() => expect(nodeId("second")).toBeTruthy());
@@ -527,7 +528,7 @@ test("Next reroutes, removes and inserts on a route from the inspector", async (
   fireEvent.click(screen.getByRole("button", { name: "More for Done" }));
   fireEvent.click(await screen.findByRole("menuitem", { name: "Remove route" }));
   await waitFor(() => expect(hasLink("entry", "done", "second")).toBe(false));
-  expect(screen.queryByRole("button", { name: "Delete selection" })).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Delete" })).toBeTruthy();
   fireEvent.click(screen.getByRole("combobox", { name: "Next step for Done" }));
   const second = await screen.findByRole("option", { name: "Second (second)" });
   fireEvent.pointerDown(second, { pointerType: "mouse" });

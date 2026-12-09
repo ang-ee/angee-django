@@ -30,7 +30,7 @@ type AddIntent = { from?: string; port?: string; replace?: string; link?: GraphE
 /** Route one port: drop `previous`, add `to`. */
 type Route = (from: string, port: string, previous?: string, to?: string) => void;
 /** GraphEditor's default node box, used to place a step added from the inspector beside its source. */
-const NODE_SIZE = { width: 188, height: 100 };
+const NODE_SIZE = { width: 200, height: 104 };
 const EMPTY_SELECTION: GraphEditorSelection = { nodes: [], link: null };
 const ConfigDefaults = v.object({ config: v.optional(v.record(v.string(), v.unknown()), {}) });
 const emptyConfigSchema = { type: "object", properties: {} };
@@ -308,9 +308,6 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
           {pointNames.length ? <Chip tone="muted">{t("studio.extensionPoints", { names: pointNames.join(", ") })}</Chip> : null}
         </>}
         actions={[
-          { icon: "undo-2", label: t("studio.undo"), disabled: disabled || !history.canUndo, onClick: () => { history.undo(); applyIssues(); commitConfigurations(); } },
-          { icon: "redo-2", label: t("studio.redo"), disabled: disabled || !history.canRedo, onClick: () => { history.redo(); applyIssues(); commitConfigurations(); } },
-          { icon: "plus", label: t("studio.addStep"), text: true, disabled, onClick: () => setIntent({}) },
           { icon: "check", label: t("studio.save"), text: true, disabled: disabled || !form.formState.isDirty, onClick: () => void action.run() },
           { icon: "arrow-up-right", label: t("studio.publish"), text: true, disabled: disabled || form.formState.isDirty || conflict !== null, onClick: () => void publishSaved() },
         ]}
@@ -330,7 +327,15 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
       <StudioGraph form={form} choices={initial.workflow_step_choices} ready={Boolean(outcomes.data)} outcomesError={outcomes.error} offered={offered}
         problemIds={problems.flatMap((problem) => problem.node === undefined ? [] : [problem.node])}
         topology={topology} publication={published} selection={selection}
-        select={select} disabled={disabled} update={update} route={route} add={setIntent} layoutResolved={layoutResolved} />
+        select={select} disabled={disabled} update={update} route={route} add={setIntent} layoutResolved={layoutResolved}
+        leadingActions={<Button type="button" variant="ghost" size="sm" disabled={disabled} onClick={() => setIntent({})}>
+          <Glyph name="plus" />{t("studio.addStep")}</Button>}
+        trailingActions={<>
+          <Button type="button" variant="ghost" size="iconSm" aria-label={t("studio.undo")} disabled={disabled || !history.canUndo}
+            onClick={() => { history.undo(); applyIssues(); commitConfigurations(); }}><Glyph name="undo-2" /></Button>
+          <Button type="button" variant="ghost" size="iconSm" aria-label={t("studio.redo")} disabled={disabled || !history.canRedo}
+            onClick={() => { history.redo(); applyIssues(); commitConfigurations(); }}><Glyph name="redo-2" /></Button>
+        </>} />
     </div>
     <Dialog.Root open={intent !== null} onOpenChange={(open) => { if (!open) setIntent(null); }}>
       <Dialog.Portal><Dialog.Backdrop /><Dialog.Content>
@@ -532,7 +537,8 @@ const StructureProjection = v.array(v.object({
   clientId: v.string(), key: v.string(), step: v.string(), label: v.string(),
   next: v.record(v.string(), v.union([v.string(), v.array(v.string())])),
 }));
-function StudioGraph({ form, choices, ready, outcomesError, offered, problemIds, topology, publication, selection, select, disabled, update, route, add, layoutResolved }: {
+function StudioGraph({ form, choices, ready, outcomesError, offered, problemIds, topology, publication, selection, select, disabled, update, route, add, layoutResolved, leadingActions, trailingActions }: {
+  leadingActions: React.ReactNode; trailingActions: React.ReactNode;
   form: Form; choices: readonly Choice[]; ready: boolean; outcomesError: unknown; offered: Offered; problemIds: readonly string[];
   topology: string; selection: GraphEditorSelection;
   publication: StudioPublication;
@@ -570,9 +576,10 @@ function StudioGraph({ form, choices, ready, outcomesError, offered, problemIds,
     return {
       nodes: entries.map((entry) => {
         // One title: the node's label, else its step type; the type badge shows only when it adds something.
-        const stepLabel = choices.find((choice) => choice.key === entry.step)?.label ?? entry.step;
+        const stepChoice = choices.find((choice) => choice.key === entry.step);
+        const stepLabel = stepChoice?.label ?? entry.step;
         const title = entry.label || stepLabel;
-        return { id: entry.clientId, kind: entry.step, kindLabel: stepLabel, title, ariaLabel: `${title} (${entry.key})`,
+        return { id: entry.clientId, kind: entry.step, kindLabel: stepLabel, title, icon: stepChoice?.icon || "versions", ariaLabel: `${title} (${entry.key})`,
           code: entry.key, detail: entry.sourceAddon === undefined ? undefined : t("studio.contributedBy", { addon: entry.sourceAddon }),
           readOnly: entry.sourceAddon !== undefined,
           // An unrouted error ends the run; it gets a port only once the draft routes it.
@@ -589,7 +596,8 @@ function StudioGraph({ form, choices, ready, outcomesError, offered, problemIds,
   const canLink = React.useCallback((from: string, _port: string, to: string) => studioCanLink(graph.links, from, to), [graph.links]);
   return <div className="flex min-h-0 flex-1 flex-col" data-testid="workflow-studio-canvas">
     {outcomesError ? <ErrorBanner description={errorMessage(outcomesError, t("studio.outcomesFailed"))} /> : null}
-    <GraphEditor {...graph} layoutOptions={{ rankdir: "LR" }} initialView={{ minZoom: 0.65, ready }} miniMap connectionList={false} layout={layout} selected={selection} onSelectionChange={select} readOnly={disabled || !ready}
+    <GraphEditor {...graph} layoutOptions={{ rankdir: "LR", ranksep: 50 }} initialView={{ minZoom: 0.65, ready }} connectionList={false}
+      leadingActions={leadingActions} trailingActions={trailingActions} layout={layout} selected={selection} onSelectionChange={select} readOnly={disabled || !ready}
       className="min-h-0 flex-1" status={status} canLink={canLink} onLink={(value) => route(value.from, value.port, value.to, value.to)} onUnlink={(value) => route(value.from, value.port, value.to)}
       onLayoutResolved={(value) => layoutResolved(Object.fromEntries(Object.entries(value).filter(([id]) => !contributionIds(publication).has(id))))}
       onLayoutChange={(value) => update((values) => { values.layout = Object.fromEntries(Object.entries(value).filter(([id]) => !contributionIds(publication).has(id))); })}

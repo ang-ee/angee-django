@@ -8,7 +8,7 @@ import type { GraphViewProps } from "./GraphView";
 const flow = vi.hoisted(() => ({ props: null as GraphViewProps | null }));
 vi.mock("./GraphView", async (importOriginal) => {
   const actual = await importOriginal<typeof import("./GraphView")>();
-  return { ...actual, GraphView: (props: GraphViewProps) => { flow.props = props; return <div data-testid="canvas"><div data-graph-node-id="a" tabIndex={0}>Canvas node</div></div>; } };
+  return { ...actual, GraphView: (props: GraphViewProps) => { flow.props = props; return <div data-testid="canvas"><div data-graph-node-id="a" tabIndex={0}>Canvas node</div>{props.actions}</div>; } };
 });
 const { Provider } = createUiTestProviders();
 const nodes = [
@@ -36,7 +36,7 @@ describe("GraphEditor", () => {
     expect(beta!.position!.x).toBeGreaterThan(alpha!.position!.x);
     expect(beta!.position!.y).toBe(alpha!.position!.y);
     expect(canvas().fitViewRequest).toBe(0);
-    fireEvent.click(screen.getByRole("button", { name: "Auto-layout" }));
+    fireEvent.click(screen.getByRole("button", { name: "Tidy" }));
     expect(props.onLayoutChange).toHaveBeenCalledOnce();
     expect(canvas().fitViewRequest).toBe(1);
   });
@@ -82,7 +82,9 @@ describe("GraphEditor", () => {
     expect(canvas().nodesDraggable).toBe(false);
     expect(canvas().onConnect).toBeUndefined();
     expect(canvas().onReconnect).toBeUndefined();
-    for (const name of ["Auto-layout", "Delete selection", "Duplicate: Alpha", "Connect First from Alpha", "Add from First on Alpha", "Delete Alpha", "Reconnect Alpha, First, to Beta", "Insert on Alpha, First, to Beta", "Delete link from Alpha, First, to Beta"]) {
+    // Delete appears only while an editable selection exists, so read-only never shows it.
+    expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
+    for (const name of ["Tidy", "Duplicate: Alpha", "Connect First from Alpha", "Add from First on Alpha", "Delete Alpha", "Reconnect Alpha, First, to Beta", "Insert on Alpha, First, to Beta", "Delete link from Alpha, First, to Beta"]) {
       const button = screen.getByRole("button", { name });
       expect(button.hasAttribute("disabled")).toBe(true);
       fireEvent.click(button);
@@ -94,7 +96,7 @@ describe("GraphEditor", () => {
     expect(props.onLink).not.toHaveBeenCalled();
     expect(props.onUnlink).not.toHaveBeenCalled();
     expect(action).not.toHaveBeenCalled();
-    expect(canvas().nodeStyles.node).toEqual(expect.objectContaining({ width: 188, height: 100 }));
+    expect(canvas().nodeStyles.node).toEqual(expect.objectContaining({ width: 200, height: 104 }));
   });
 
   test("node-level read-only keeps contributed nodes selectable but outside every mutation", () => {
@@ -110,7 +112,7 @@ describe("GraphEditor", () => {
       expect(screen.getByRole("button", { name }).hasAttribute("disabled")).toBe(true);
     }
     act(() => canvas().onNodesSelect?.(canvas().nodes.slice(0, 2)));
-    fireEvent.click(screen.getByRole("button", { name: "Delete selection" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     expect(props.onDelete).toHaveBeenCalledExactlyOnceWith(["a"]);
     canvas().onNodesPositionChange?.({ a: { x: 70, y: 80 }, b: { x: 900, y: 900 } });
     expect(props.onLayoutChange).toHaveBeenLastCalledWith(expect.objectContaining({
@@ -149,7 +151,7 @@ describe("GraphEditor", () => {
     view.rerender(<GraphEditor {...props} />);
     expect(canvas().nodes.every((node) => !node.selected)).toBe(true);
     expect(canvas().edges.every((edge) => !edge.selected)).toBe(true);
-    expect(screen.getByRole("button", { name: "Delete selection" }).hasAttribute("disabled")).toBe(true);
+    expect(screen.queryByRole("button", { name: "Delete" })).toBeNull();
   });
 
   test("delegates pointer connections and reconnects through the supplied rule, including self links", () => {
@@ -195,9 +197,9 @@ describe("GraphEditor", () => {
     fireEvent.click(within(screen.getByRole("list")).getByRole("button", { name: "Delete link from Alpha, First, to Beta" }));
     expect(props.onUnlink).toHaveBeenCalledWith(link);
     act(() => canvas().onNodesSelect?.(canvas().nodes.slice(0, 2)));
-    fireEvent.click(screen.getByRole("button", { name: "Delete selection" }));
+    fireEvent.click(screen.getByRole("button", { name: "Delete" }));
     expect(props.onDelete).toHaveBeenLastCalledWith(["a", "b"]);
-    fireEvent.click(screen.getByRole("button", { name: "Auto-layout" }));
+    fireEvent.click(screen.getByRole("button", { name: "Tidy" }));
     expect(props.onLayoutChange).toHaveBeenCalledWith(expect.objectContaining({ a: expect.objectContaining({ x: expect.any(Number), y: expect.any(Number) }), b: expect.any(Object), c: expect.any(Object) }));
   });
 

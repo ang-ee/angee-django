@@ -10,14 +10,14 @@ beforeAll(() => {
 });
 
 test("GraphNodeLabel preserves box geometry and caption rows through highlight and detail changes", () => {
-  const base = { id: "a", kind: "node", title: "Alpha", code: "alpha", selected: true };
+  const base = { id: "a", kind: "node", title: "Alpha", code: "alpha", selected: false };
   const styles = { node: graphNodeStyle("gray", "neutral", { highlightedBorderColor: "blue" }) };
   const graph = (highlighted: boolean, detail: string) => <GraphView
     nodes={[{ ...base, highlighted, detail }]} edges={[]} nodeStyles={styles} />;
   const view = render(graph(false, ""), { wrapper: Provider });
   const geometry = () => {
     const box = screen.getByTestId("rf__node-a");
-    const label = screen.getByText("Alpha").parentElement!.parentElement!;
+    const label = screen.getByText("Alpha").closest(".relative")!;
     return {
       width: box.style.width, minHeight: box.style.minHeight, padding: box.style.padding,
       borderWidth: box.style.borderWidth, borderStyle: box.style.borderStyle, borderRadius: box.style.borderRadius,
@@ -27,16 +27,16 @@ test("GraphNodeLabel preserves box geometry and caption rows through highlight a
   };
   const before = geometry();
   const ring = screen.getByTestId("rf__node-a").style.boxShadow;
-  expect(ring).toContain("5px var(--brand)");
-  expect(before.rows).toHaveLength(3);
-  expect(before.rows[2]?.[1]).toContain("min-h-[1lh]");
+  expect(ring).toBe("var(--elevation-xs)");
+  expect(before.rows).toHaveLength(2);
+  expect(before.rows[1]?.[1]).toContain("min-h-[1lh]");
   for (const [highlighted, detail] of [[true, ""], [true, "Page 4"], [false, "Page 4"], [false, ""]] as const) {
     view.rerender(graph(highlighted, detail));
     expect(geometry()).toEqual(before);
     const box = screen.getByTestId("rf__node-a");
     expect(box.style.borderColor).toBe(highlighted ? "blue" : "gray");
     expect(box.style.boxShadow).toBe(ring);
-    expect(screen.getByText("Alpha").parentElement!.parentElement!.lastElementChild?.textContent).toBe(detail);
+    expect(screen.getByText("Alpha").closest(".relative")!.lastElementChild?.textContent).toBe(detail);
   }
 });
 
@@ -97,7 +97,7 @@ test("a routed port is filled and an unrouted one hollow; status carries its ton
   const view = render(<GraphView {...props} edges={[{ id: "a-b", source: "a", sourceHandle: "done", target: "b", kind: "flow" }]}
     status={{ a: { label: "Failed", tone: "danger" } }} />, { wrapper: Provider });
   expect(screen.getByLabelText("Done").getAttribute("data-routed")).toBe("true");
-  expect(screen.getByLabelText("Done").style.background).toBe("var(--text-muted)");
+  expect(screen.getByLabelText("Done").style.background).toBe("var(--border-strong)");
   expect(screen.getByLabelText("Empty").getAttribute("data-routed")).toBeNull();
   expect(screen.getByLabelText("Empty").style.background).toBe("var(--surface-sheet)");
   expect(screen.getByText("Failed").parentElement?.querySelector("svg, .glyph")).toBeTruthy();
