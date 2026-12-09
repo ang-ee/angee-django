@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import enum
 from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
@@ -669,6 +670,14 @@ class KnowledgeQuery:
         )
 
 
+@strawberry.enum
+class CreatePageIfExists(enum.Enum):
+    """What create_page does when the vault already has a page with the title."""
+
+    FAIL = "fail"
+    UPDATE = "update"
+
+
 @strawberry.type
 class KnowledgeMutation:
     """Vault, binding and markdown writes owned by knowledge."""
@@ -700,10 +709,21 @@ class KnowledgeMutation:
     @strawberry.mutation(name="create_page")
     def create_page(
         self, vault: PublicID, title: str, kind: str = "note", parent: PublicID | None = None, body: str = "",
+        if_exists: CreatePageIfExists = CreatePageIfExists.FAIL,
     ) -> PageType:
-        """Create the requested concrete page, with its optional body, in one vault-owned write."""
+        """Create the requested concrete page, with its optional body, in one vault-owned write.
+
+        ``if_exists=UPDATE`` replaces the body of the vault's page with that title instead of
+        refusing it, so a writer that runs again (a daily workflow) keeps one page.
+        """
 
         vault_row = require_instance_for_id(Vault, vault)
+        if if_exists is CreatePageIfExists.UPDATE:
+            existing = MarkdownPage._default_manager.titled_in(vault_row, title)
+            if existing is not None:
+                written = MarkdownPage._default_manager.write_body(existing, body)
+                # The result is the page row, as on create; its markdown resolves from it.
+                return cast(PageType, Page._default_manager.get(pk=written.pk))
         parent_row = require_instance_for_id(Page, parent) if parent is not None else None
         fields = {"body": body} if body else {}
         return cast(

@@ -4,7 +4,7 @@ import { publicGraphQLErrorsFromUnknown, useAuthoredMutation, useAuthoredQuery, 
 import type { DocumentType } from "@angee/gql/console";
 import type { ActionFieldName } from "@angee/gql/console/actions";
 import {
-  ActionFormProvider, ActionMenu, Input, useActionOutcomeMutation, useActionResultRun, ActionTrigger, Alert, Button, Chip, Code, Collapsible, Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSearch, DescriptorFieldList, Dialog, ErrorBanner, FieldValue, GraphEditor,
+  ActionFormProvider, ActionMenu, Glyph, Input, useActionOutcomeMutation, useActionResultRun, ActionTrigger, Alert, Button, Chip, Code, Collapsible, Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSearch, DescriptorFieldList, Dialog, ErrorBanner, FieldValue, GraphEditor,
   JsonValueSchema, LoadingPanel, MetaGrid, MetaSection, PaneToolbar, RecordIssues, SchemaFieldRemovalProvider, SectionEyebrow, Select, applyFormErrors, createKeyedEntry,
   placeGraphNodeBeside,
   deserializeFormSpec, errorMessage, formSubmitError, savedFormSubmitResult, useActionForm, useAppRuntime, useConfirm, useWatch, useFormState, useChatter, useChatterContent, useFormHistory,
@@ -16,7 +16,7 @@ import {
 import { RUN_MODEL, RUN_MODELS, PublishWorkflowDocument, SaveWorkflowDraftDocument, WorkflowStepOutcomesDocument, WorkflowStudioDocument } from "./documents.console";
 import { useWorkflowsT } from "./i18n";
 import { EMPTY_ISSUES, OutcomesProjection, captureStudioIssues, diagnosticErrors, dropStudioIssue, projectStudioIssues, studioSnapshot, studioValues,
-  studioAncestors, studioBinding, studioBindField, studioBodyFor, studioCanLink, studioInputFields, studioInputMode, studioOutputPaths, type StudioBindingSource, type StudioInputSource, studioFieldReaders, studioInputSources, studioPointNames, studioPredecessors, studioProblems, studioPublication, studioTargets,
+  studioAncestors, studioBinding, studioBindField, studioBodyFor, studioCanLink, studioInputMode, studioInputNames, studioInputRows, studioOutputPaths, type StudioInputRow, type StudioBindingSource, type StudioInputSource, studioFieldReaders, studioInputSources, studioPointNames, studioPredecessors, studioProblems, studioPublication, studioTargets,
   type IssueOrigin, type StudioProblem, type StudioContribution, type StudioIssues, type StudioPublication, type StudioValues, type StudioNode, type StudioBody, studioBody } from "./studio-state";
 
 const MODEL = "workflows.Workflow";
@@ -246,12 +246,10 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
     else delete source.value.next[port];
   }), [update]);
   // An input binding is one structural edit, undone as one.
-  const bind: Bind = React.useCallback((node, body, input) => update((values) => {
+  const bind: Bind = React.useCallback((node, body, change) => update((values) => {
     const target = values.entries.find((entry) => entry.clientId === node)?.value;
-    const declared = (body ? studioBody(target as StudioNode) : target) as { input?: unknown } | undefined;
-    if (!declared) return;
-    if (input === undefined) delete declared.input;
-    else declared.input = input;
+    const declared = body ? studioBody(target as StudioNode) : target;
+    if (declared) change(declared);
   }), [update]);
   const beside = React.useCallback((from: string): GraphViewPosition | undefined => {
     const layout = displayLayout.current ?? {};
@@ -433,8 +431,8 @@ function StepPalette({ choices, used, where, disabled, add }: {
 
 type ConfigForm = (step: string) => { fields: readonly FormSpecFieldDescriptor[]; error?: string };
 type InspectorActions = { route: Route; addStep: (intent: AddIntent) => void; bind: Bind };
-/** Set one node's input declaration, or its map body's: absent restores the default input. */
-type Bind = (node: string, body: boolean, input: unknown) => void;
+/** Edit one node's declaration, or its map body's, as one undoable change. */
+type Bind = (node: string, body: boolean, change: (declared: StudioBody) => void) => void;
 function StudioInspector({ index, contribution, form, configForm, choices, offered, route, addStep, bind, disabled, start, commit, issues, schemas }: {
   index: number; contribution?: StudioContribution; form: Form; configForm: ConfigForm; disabled: boolean; issues: StudioIssues; schemas: NodeSchemas;
   choices: readonly Choice[]; offered: Offered;
@@ -475,7 +473,21 @@ function NodeInspector({ index, form, configForm, choices, offered, route, addSt
   const [adding, setAdding] = React.useState<string | null>(null);
   const stepLabel = (step: string) => choices.find((choice) => choice.key === step)?.label ?? step;
   if (!entry) return <></>;
-  const setInput = (at: string) => (input: unknown) => bind(entry.clientId, at.endsWith(".body"), input);
+  // An input binding or a named input is one edit: absent input restores the default.
+  const setInput = (at: string) => (input: unknown) => bind(entry.clientId, at.endsWith(".body"), (declared) => {
+    if (input === undefined) delete declared.input;
+    else declared.input = input;
+  });
+  const setNames = (at: string) => (names: readonly string[]) => bind(entry.clientId, at.endsWith(".body"), (declared) => {
+    const removed = studioInputNames(declared.config).filter((name) => !names.includes(name));
+    declared.config = { ...(declared.config ?? {}), inputs: [...names] };
+    // A removed name's binding goes with it.
+    if (studioInputMode(declared.input) === "fields") {
+      const fields = { ...(declared.input as Record<string, unknown>) };
+      for (const name of removed) delete fields[name];
+      declared.input = fields;
+    }
+  });
   const choice = choices.find((candidate) => candidate.key === entry.value.step);
   const body = studioBody(entry.value);
   const links = entries.flatMap((node) => Object.values(node.value.next).flatMap((targets) =>
@@ -520,7 +532,7 @@ function NodeInspector({ index, form, configForm, choices, offered, route, addSt
       ]} readOnly={disabled} />
     </header>
     <StepSections path={`${prefix}.value`} value={entry.value} clientId={entry.clientId} entries={entries}
-      issues={issueMessages(issues, entry.clientId, "input")} setInput={setInput(`${prefix}.value`)} schemas={schemas}
+      issues={issueMessages(issues, entry.clientId, "input")} setInput={setInput(`${prefix}.value`)} setNames={setNames(`${prefix}.value`)} schemas={schemas}
       configForm={configForm} choices={choices} disabled={disabled} />
     {entry.value.step === MAP_STEP ? <MetaSection title={t("studio.forEachSection")}>
       {/* The body is one more step, set the same way, that runs once per item; it has no routes of its own. */}
@@ -536,7 +548,7 @@ function NodeInspector({ index, form, configForm, choices, offered, route, addSt
         }} />
       {body ? <p className="text-13 text-fg-muted">{t("studio.mapCollects", { step: stepLabel(body.step) })}</p> : null}
       {body ? <StepSections path={`${prefix}.value.body`} value={body} clientId={entry.clientId} entries={entries} item
-        issues={issueMessages(issues, entry.clientId, "body.input")} setInput={setInput(`${prefix}.value.body`)} schemas={schemas}
+        issues={issueMessages(issues, entry.clientId, "body.input")} setInput={setInput(`${prefix}.value.body`)} setNames={setNames(`${prefix}.value.body`)} schemas={schemas}
         configForm={configForm} choices={choices} disabled={disabled} /> : null}
     </MetaSection> : null}
     {nextRows.length ? <MetaSection title={t("studio.nextSection")}><MetaGrid rows={nextRows} /></MetaSection> : null}
@@ -551,9 +563,9 @@ const NO_BODY = ":none";
  * How one step is set, what it receives and what it gives: a node's own, or a map body's under
  * `path`, the same sections either way. A body's input reads from the current item by default.
  */
-function StepSections({ path, value, clientId, entries, configForm, choices, disabled, issues, setInput, schemas, item = false }: {
+function StepSections({ path, value, clientId, entries, configForm, choices, disabled, issues, setInput, setNames, schemas, item = false }: {
   path: string; value: StudioBody; clientId: string; entries: StudioValues["entries"];
-  issues: readonly string[]; setInput: (input: unknown) => void; schemas: NodeSchemas;
+  issues: readonly string[]; setInput: (input: unknown) => void; setNames: (names: readonly string[]) => void; schemas: NodeSchemas;
   configForm: ConfigForm; choices: readonly Choice[]; disabled: boolean; item?: boolean;
 }): React.ReactElement {
   const t = useWorkflowsT();
@@ -604,7 +616,9 @@ function StepSections({ path, value, clientId, entries, configForm, choices, dis
   const valueField = outputField?.widgetOptions?.valueField;
   // The output schema and its value column are edited in the Output section, not with the settings.
   // A list setting clears by removing its tags, so it shows no separate "Not set" action.
-  const settings = config.fields.filter((field) => field.name !== valueField && field.name !== outputField?.name)
+  // Named inputs are added and bound in the Input section, not listed again with the settings.
+  const namesField = config.fields.find((field) => field.name === "inputs" && field.kind === "array");
+  const settings = config.fields.filter((field) => field.name !== valueField && field.name !== outputField?.name && field !== namesField)
     .map((field) => field.kind === "array" ? { ...field, hideOmitAction: true } : field);
   const configured = value.config as Record<string, unknown> | undefined;
   // Removing an output field a later step reads asks first, naming those steps.
@@ -630,7 +644,8 @@ function StepSections({ path, value, clientId, entries, configForm, choices, dis
     </MetaSection> : null}
     <MetaSection title={t("studio.inputSection")}>
       {disabled || studioInputMode(value.input) === "custom" ? <MetaGrid rows={inputRows()} />
-        : <InputBindings input={value.input} fields={studioInputFields((item ? undefined : schemas.get(clientId)?.input) ?? choice?.input_schema, value.config, value.input)}
+        : <InputBindings input={value.input} rows={studioInputRows((item ? undefined : schemas.get(clientId)?.input) ?? choice?.input_schema, value.config, value.input)}
+          names={namesField ? studioInputNames(value.config) : null} onNames={setNames}
           sources={bindingSources()} defaultLabel={defaultLabel()} onChange={setInput} />}
       {issues.length ? <ErrorBanner messages={[...issues]} /> : null}
     </MetaSection>
@@ -782,84 +797,100 @@ function issueMessages(issues: StudioIssues, id: string, path: string): readonly
 }
 
 const DEFAULT_INPUT = ":default";
-const BY_FIELD = ":fields";
+const NO_INPUT = ":none";
 const UNBOUND = ":unbound";
 const sourceValue = (source: StudioBindingSource) => JSON.stringify([source.from, ...source.path]);
 
 /**
- * Where a step's input comes from, edited in the binding shape the draft takes: the default (the one
- * previous step's output), field by field (none bound is no input at all), or one whole source.
+ * Where each input a step declares comes from, one row per input: a picker of earlier steps' outputs and
+ * their fields (the whole output among them). With no declared inputs one row picks the whole input.
+ * Named inputs are added and removed here; a path the schemas do not know is typed under "Advanced".
  */
-function InputBindings({ input, fields, sources, defaultLabel, onChange }: {
-  input: unknown; fields: readonly string[]; sources: readonly BindingOption[]; defaultLabel: string;
-  onChange: (input: unknown) => void;
+function InputBindings({ input, rows, names, onNames, sources, defaultLabel, onChange }: {
+  input: unknown; rows: readonly StudioInputRow[]; names: readonly string[] | null; onNames: (names: readonly string[]) => void;
+  sources: readonly BindingOption[]; defaultLabel: string; onChange: (input: unknown) => void;
 }): React.ReactElement {
   const t = useWorkflowsT();
+  const [advanced, setAdvanced] = React.useState<ReadonlySet<string>>(new Set());
+  const [adding, setAdding] = React.useState("");
   const mode = studioInputMode(input);
   const bound = new Map((studioInputSources(input) ?? []).map((source) => [source.field, source]));
-  const whole = mode === "whole" ? bound.get(undefined) : undefined;
   const options = sources.map((source) => ({ value: sourceValue(source), label: source.label }));
-  // A source the list does not name (a deeper path typed by hand) still shows as chosen.
-  const choose = (source: StudioInputSource | undefined) => {
-    if (source?.kind !== "source") return undefined;
-    const value = JSON.stringify([source.sources[0], ...source.path.map(String)]);
-    return { value, missing: options.some((option) => option.value === value) ? null
-      : { value, label: [source.sources[0], ...source.path].join(" / ") } };
-  };
   const parse = (value: string): StudioBindingSource => {
     const [from, ...path] = JSON.parse(value) as string[];
     return { from: from!, path };
   };
-  const wholeChoice = choose(whole);
-  const rows: (readonly [string, React.ReactNode])[] = [[t("studio.inputFrom"), <Select size="sm" aria-label={t("studio.inputFrom")}
-    value={mode === "default" ? DEFAULT_INPUT : mode === "fields" ? BY_FIELD : wholeChoice?.value ?? DEFAULT_INPUT}
-    options={[
-      { value: DEFAULT_INPUT, label: defaultLabel },
-      { value: BY_FIELD, label: fields.length ? t("studio.inputByField") : t("studio.inputNothing") },
-      ...options, ...(wholeChoice?.missing ? [wholeChoice.missing] : []),
-    ]}
-    onValueChange={(value) => onChange(value === DEFAULT_INPUT ? undefined : value === BY_FIELD
-      ? (mode === "fields" ? input : {}) : studioBinding(parse(value)))} />]];
-  if (mode === "fields") for (const field of fields) {
-    const source = bound.get(field);
+  // The option a source binding shows as, adding it when the schemas do not list its path.
+  const chosen = (source: StudioInputSource | undefined) => {
+    if (source?.kind !== "source") return { value: undefined, extra: [] };
+    const value = JSON.stringify([source.sources[0], ...source.path.map(String)]);
+    return { value, extra: options.some((option) => option.value === value) ? []
+      : [{ value, label: [sources.find((candidate) => candidate.from === source.sources[0])?.label ?? source.sources[0], ...source.path].join(" / ") }] };
+  };
+  const toggle = (key: string) => setAdvanced((open) => {
+    const next = new Set(open);
+    if (!next.delete(key)) next.add(key);
+    return next;
+  });
+  const freePath = (key: string, source: StudioInputSource | undefined, bind: (source: StudioBindingSource) => void) =>
+    advanced.has(key) && source?.kind === "source" ? <Input size="sm" aria-label={t("studio.inputFieldPath", { field: key })}
+      placeholder={t("studio.inputPathPlaceholder")} defaultValue={source.path.join(".")}
+      onBlur={(event) => bind({ from: source.sources[0]!,
+        path: event.currentTarget.value.split(".").map((part) => part.trim()).filter(Boolean) })} /> : null;
+  const advancedToggle = (key: string, source: StudioInputSource | undefined) => source?.kind === "source"
+    ? <Button type="button" variant="link" size="sm" aria-expanded={advanced.has(key)} onClick={() => toggle(key)}>{t("studio.inputAdvanced")}</Button> : null;
+
+  const grid: (readonly [React.ReactNode, React.ReactNode])[] = [];
+  if (!rows.length || mode === "whole") {
+    // No declared inputs (or one whole source): the step takes the previous output, nothing, or one source.
+    const whole = bound.get(undefined);
+    const picked = chosen(whole);
+    grid.push([t("studio.inputFrom"), <span className="grid min-w-0 gap-1">
+      <Select size="sm" aria-label={t("studio.inputFrom")}
+        value={mode === "default" ? DEFAULT_INPUT : mode === "fields" ? NO_INPUT : picked.value ?? DEFAULT_INPUT}
+        options={[{ value: DEFAULT_INPUT, label: defaultLabel }, { value: NO_INPUT, label: t("studio.inputNothing") }, ...options, ...picked.extra]}
+        onValueChange={(value) => onChange(value === DEFAULT_INPUT ? undefined : value === NO_INPUT ? {} : studioBinding(parse(value)))} />
+      {advancedToggle("", whole)}
+      {freePath("", whole, (source) => onChange(studioBinding(source)))}
+    </span>]);
+  } else for (const row of rows) {
+    const source = bound.get(row.key);
+    const label = <span className="grid gap-0.5"><span>{row.label}</span>
+      {row.label !== row.key ? <Code tone="muted">{row.key}</Code> : null}</span>;
     if (source?.kind === "value") {
-      rows.push([field, t("studio.fixedValue", { value: JSON.stringify(source.value) })]);
+      grid.push([label, t("studio.fixedValue", { value: JSON.stringify(source.value) })]);
       continue;
     }
-    const picked = choose(source);
-    rows.push([field, <span className="grid min-w-0 gap-1">
-      <Select size="sm" aria-label={t("studio.inputFieldSource", { field })} value={picked?.value ?? UNBOUND}
-        options={[{ value: UNBOUND, label: t("studio.inputUnbound") }, ...options, ...(picked?.missing ? [picked.missing] : [])]}
-        onValueChange={(value) => onChange(studioBindField(input, field, value === UNBOUND ? undefined : parse(value)))} />
-      {source?.kind === "source" ? <Input size="sm" aria-label={t("studio.inputFieldPath", { field })}
-        placeholder={t("studio.inputPathPlaceholder")} defaultValue={source.path.join(".")}
-        onBlur={(event) => onChange(studioBindField(input, field, { from: source.sources[0]!,
-          path: event.currentTarget.value.split(".").map((part) => part.trim()).filter(Boolean) }))} /> : null}
+    const picked = chosen(source);
+    const bind = (next: StudioBindingSource | undefined) => onChange(studioBindField(input, row.key, next));
+    grid.push([label, <span className="grid min-w-0 gap-1">
+      <span className="flex min-w-0 items-center gap-1">
+        <Select className="min-w-0 flex-1" size="sm" aria-label={t("studio.inputFieldSource", { field: row.label })}
+          value={mode === "default" ? DEFAULT_INPUT : picked.value ?? UNBOUND}
+          options={[
+            ...(mode === "default" ? [{ value: DEFAULT_INPUT, label: defaultLabel }] : []),
+            { value: UNBOUND, label: t("studio.inputUnbound") }, ...options, ...picked.extra,
+          ]}
+          onValueChange={(value) => value === DEFAULT_INPUT ? undefined : bind(value === UNBOUND ? undefined : parse(value))} />
+        {row.named && names ? <Button type="button" variant="ghost" size="iconSm" aria-label={t("studio.inputRemove", { field: row.label })}
+          onClick={() => onNames(names.filter((name) => name !== row.key))}><Glyph name="x" /></Button> : null}
+      </span>
+      {advancedToggle(row.key, source)}
+      {freePath(row.key, source, bind)}
     </span>]);
   }
-  return <MetaGrid rows={rows} />;
-}
-
-type StudioRecord = StudioRead["workflow_by_pk"];
-
-/** Why the Studio cannot start the published version itself, as a message key, or null when it can. */
-export function studioRunBlocked(record: Pick<NonNullable<StudioRecord>, "permissions" | "subject_model" | "published"> | null | undefined,
-  version: number | null | undefined): "studio.runUnpublished" | "studio.runNotAllowed" | "studio.runFromRecord" | "studio.runNeedsInput" | null {
-  if (!record || version == null || !record.published) return "studio.runUnpublished";
-  if (!record.permissions.includes("start")) return "studio.runNotAllowed";
-  if (record.subject_model) return "studio.runFromRecord";
-  const required = (record.published.input_schema as { required?: unknown } | null)?.required;
-  return Array.isArray(required) && required.length ? "studio.runNeedsInput" : null;
-}
-
-/** Start the published version with no record and open the run it started. */
-function useStudioRun(recordId: string): () => Promise<void> {
-  const t = useWorkflowsT();
-  const [start] = useActionOutcomeMutation<ActionFieldName>("start_workflow_run_without_subject", {
-    idArgument: "workflow_id", dataProviderName: "console", invalidateModels: [...RUN_MODELS],
-  });
-  const settle = useActionResultRun({ linkTo: RUN_MODEL, noResultTitle: t("action.startFailed") });
-  return React.useCallback(async () => {
-    await settle(() => start(recordId, { input: {}, request_key: crypto.randomUUID() }));
-  }, [recordId, settle, start]);
+  return <div className="grid gap-2">
+    <MetaGrid rows={grid} />
+    {names ? <form className="flex items-center gap-1" onSubmit={(event) => {
+      event.preventDefault();
+      const name = adding.trim();
+      if (!name || names.includes(name)) return;
+      onNames([...names, name]);
+      setAdding("");
+    }}>
+      <Input size="sm" aria-label={t("studio.inputNewName")} placeholder={t("studio.inputNewName")} value={adding}
+        onChange={(event) => setAdding(event.currentTarget.value)} />
+      <Button type="submit" size="sm" variant="ghost" disabled={!adding.trim()}>{t("studio.inputAdd")}</Button>
+    </form> : null}
+  </div>;
 }

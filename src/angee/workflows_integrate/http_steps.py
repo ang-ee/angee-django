@@ -52,7 +52,7 @@ class HttpInput(BaseModel):
     """``context`` passes through to the output unchanged; named inputs are read as ``input[name]``."""
 
     model_config = ConfigDict(extra="allow")
-    context: JsonValue = None
+    context: JsonValue = Field(default=None, title="Context passed through")
 
 
 class HttpRequestConfig(BaseModel):

@@ -274,9 +274,10 @@ class GraphQLTool:
     tags: frozenset[str] = frozenset()
     result_metadata: dict[str, tuple[str, ...]] = field(default_factory=dict)
     source_label: str | None = None
-    writes: Literal["created", "changed"] | None = None
+    writes: Literal["created", "changed", "created_or_changed"] | None = None
     """On a mutation with ``source_label``: the record it returns was created or changed, published under
-    :data:`WRITTEN_RECORDS_META` so a caller (a workflow step) can record what the call wrote."""
+    :data:`WRITTEN_RECORDS_META` so a caller (a workflow step) can record what the call wrote.
+    ``created_or_changed`` reads the projected native ``revision``: a first revision was created by the call."""
 
 
 def register_graphql_tools(server: Any, specs: list[GraphQLTool]) -> None:
@@ -380,6 +381,12 @@ class _CompiledTool(Tool):
     record_source: tuple[str, str] | None = None
     writes: str | None = None
 
+    def _written(self, row: dict[str, Any]) -> str:
+        """Whether the call created or changed one returned record."""
+        if self.writes != "created_or_changed":
+            return str(self.writes)
+        return "created" if row.get("revision") == 1 else "changed"
+
     async def run(self, arguments: dict[str, Any]) -> ToolResult:
         """Return the actor-scoped projection with any declared result metadata."""
 
@@ -400,15 +407,16 @@ class _CompiledTool(Tool):
         }
         if self.record_source is not None:
             model, label_field = self.record_source
-            references = [
-                {"model": model, "id": sqid, "label": label}
+            written = [
+                ({"model": model, "id": sqid, "label": label}, row)
                 for row in projected
                 if isinstance(sqid := row["sqid"], str) and sqid
                 and isinstance(label := row[label_field], str) and label.strip()
             ]
+            references = [reference for reference, _ in written]
             if references and self.writes is not None:
                 metadata[WRITTEN_RECORDS_META] = {"references": [
-                    {**reference, "operation": self.writes} for reference in references]}
+                    {**reference, "operation": self._written(row)} for reference, row in written]}
             elif references:
                 metadata[PUBLIC_SOURCES_META] = {"references": references}
         return ToolResult(structured_content=structured_content, meta=metadata or None)
@@ -528,6 +536,8 @@ def _record_source(
             "or a mutation that declares what it writes."
         )
     fields = {leaf.key: node.fields[leaf.wire] for leaf in leaves if not leaf.children and leaf.wire in node.fields}
+    if spec.writes == "created_or_changed" and "revision" not in fields:
+        raise ImproperlyConfigured(f"MCP tool {spec.name!r}: created_or_changed reads the projected revision.")
     sqid_field = fields.get("sqid")
     label_field = fields.get(label)
     if (

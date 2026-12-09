@@ -19,7 +19,7 @@ class TransformInput(BaseModel):
     """The JSON to reshape as ``data``; configured named inputs arrive beside it as ``input[name]``."""
 
     model_config = ConfigDict(extra="allow")
-    data: JsonValue
+    data: JsonValue = Field(title="Data to reshape")
 
 
 class TransformConfig(BaseModel):
@@ -153,7 +153,7 @@ class ReadTableInput(BaseModel):
     """The Markdown text that holds the table, a page body say."""
 
     model_config = ConfigDict(extra="forbid")
-    text: str
+    text: str = Field(title="Text with the table")
 
 
 class ReadTableConfig(BaseModel):

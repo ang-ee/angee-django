@@ -222,7 +222,7 @@ class DedupeInput(BaseModel):
     """A fetch map's per-source results, and the item lists configured as named inputs; failed sources are skipped."""
 
     model_config = ConfigDict(extra="allow")
-    batches: list[MapItem[FeedItems]] = []
+    batches: list[MapItem[FeedItems]] = Field(default=[], title="Fetched item lists")
 
 
 class DedupeConfig(BaseModel):

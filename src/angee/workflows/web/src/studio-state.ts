@@ -246,10 +246,42 @@ function schemaProperties(schema: unknown): Record<string, unknown> {
   return read.success ? read.output.properties : {};
 }
 
-/** The paths of an output schema a binding can name: the whole output, its fields and their fields. */
-export function studioOutputPaths(schema: unknown): readonly (readonly string[])[] {
-  return [[], ...Object.entries(schemaProperties(schema)).flatMap(([field, child]) =>
-    [[field], ...Object.keys(schemaProperties(child)).map((inner) => [field, inner])])];
+const SchemaRef = v.object({ $ref: v.string() });
+const SchemaDefs = v.object({ $defs: v.optional(v.record(v.string(), v.unknown()), {}) });
+/** A schema with a local `$ref` read from its root's `$defs`. */
+function resolved(schema: unknown, root: unknown): unknown {
+  const ref = v.safeParse(SchemaRef, schema);
+  if (!ref.success || !ref.output.$ref.startsWith("#/$defs/")) return schema;
+  const defs = v.safeParse(SchemaDefs, root);
+  return defs.success ? defs.output.$defs[ref.output.$ref.slice("#/$defs/".length)] : schema;
+}
+
+/** The paths of an output schema a binding can name: the whole output, then its fields, nested up to three deep. */
+export function studioOutputPaths(schema: unknown, depth = 3): readonly (readonly string[])[] {
+  const walk = (node: unknown, prefix: readonly string[]): (readonly string[])[] => prefix.length >= depth ? []
+    : Object.entries(schemaProperties(resolved(node, schema))).flatMap(([field, child]) =>
+      [[...prefix, field], ...walk(child, [...prefix, field])]);
+  return [[], ...walk(schema, [])];
+}
+
+/** One input a step declares, as its inspector lists it: the key, its title, and whether it is a named input. */
+export type StudioInputRow = { key: string; label: string; named: boolean };
+
+const PropertyTitle = v.object({ title: v.optional(v.string()) });
+/** The inputs a step declares, titled from its input schema; named inputs are the configured `inputs`. */
+export function studioInputRows(inputSchema: unknown, config: unknown, input: unknown): readonly StudioInputRow[] {
+  const properties = schemaProperties(inputSchema);
+  const named = new Set(studioInputNames(config));
+  return studioInputFields(inputSchema, config, input).map((key) => {
+    const title = v.safeParse(PropertyTitle, properties[key]);
+    return { key, label: (title.success && title.output.title) || key, named: named.has(key) };
+  });
+}
+
+/** The configured named inputs of a step: its `inputs` setting. */
+export function studioInputNames(config: unknown): readonly string[] {
+  const names = typeof config === "object" && config !== null ? (config as { inputs?: unknown }).inputs : undefined;
+  return Array.isArray(names) ? names.filter((name): name is string => typeof name === "string") : [];
 }
 
 /** The input fields a step names: its input schema's fields, its configured input names, and any already bound. */

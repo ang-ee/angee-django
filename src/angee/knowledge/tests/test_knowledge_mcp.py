@@ -200,6 +200,26 @@ def test_create_page_publishes_the_page_it_created(transactional_db: None) -> No
 
 
 @pytest.mark.usefixtures("knowledge_discovery")
+def test_create_page_updates_the_titled_page_only_when_asked(transactional_db: None) -> None:
+    """A writer that runs again keeps one page: it changes it, and says it changed it."""
+    owner = create_user("knowledge-mcp-rewriter")
+    vault = vault_for(owner, name="Daily")
+    create = _registered_tools()["create_page"].run
+    with actor_context(owner):
+        first = async_to_sync(create)({"vault": str(vault.sqid), "title": "Today", "body": "one"})
+        with pytest.raises(ToolError, match="already exists"):
+            async_to_sync(create)({"vault": str(vault.sqid), "title": "Today", "body": "two"})
+        again = async_to_sync(create)({"vault": str(vault.sqid), "title": "Today", "body": "two", "if_exists": "UPDATE"})
+        body = apps.get_model("knowledge", "MarkdownPage").objects.get(sqid=first.structured_content["sqid"]).body
+    sqid = first.structured_content["sqid"]
+    assert again.structured_content["sqid"] == sqid
+    assert again.meta == {WRITTEN_RECORDS_META: {"references": [
+        {"model": "knowledge.Page", "id": sqid, "label": "Today", "operation": "changed"},
+    ]}}
+    assert body == "two"
+
+
+@pytest.mark.usefixtures("knowledge_discovery")
 def test_search_passages_projects_ranked_evidence() -> None:
     tool = _registered_tools()["search_passages"]
     assert tool.annotations.readOnlyHint is True
