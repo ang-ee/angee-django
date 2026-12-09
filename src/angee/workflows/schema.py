@@ -149,6 +149,12 @@ class WorkflowType(AngeeNode):
     description: auto
     subject_model: auto
     permissions = permissions_field(('read', "write", 'comment'))
+
+    @strawberry_django.field(only=["id"])
+    def editable_fields(self) -> list[str]:
+        """Project which identity fields the workflow still lets a person change."""
+
+        return cast(list[str], cast(Any, self).editable_fields)
     draft: JSON | None
     draft_revision: int | None
     layout: JSON | None
@@ -700,8 +706,9 @@ _WORKFLOW_RESOURCE = hasura_model_resource(
     sortable=["key", "name", "created_at"],
     aggregatable=["id"],
     # A workflow starts in the Studio: its key, name and description; the graph is the draft the Studio saves.
-    insertable=["key", "name", "description"],
-    updatable=["name", "description"],
+    insertable=["key", "name", "description", "subject_model"],
+    # The subject model stays updatable only until the first version; the model refuses it after.
+    updatable=["name", "description", "subject_model"],
     delete=False,
     filter_expressions={
         "can_start": partial(permission_expression, name="comment"),

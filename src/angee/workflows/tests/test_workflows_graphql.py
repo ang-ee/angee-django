@@ -1284,6 +1284,32 @@ def test_an_admin_starts_a_workflow_with_key_name_and_description(execution: Any
     assert execute_schema(schema, rekey, {"id": row.sqid}, user=admin).errors
 
 
+@pytest.mark.django_db(transaction=True)
+def test_the_subject_model_is_set_on_create_and_changes_only_until_a_version(execution: Any) -> None:
+    """New takes an optional subject model; it stays editable until the first version, then is refused."""
+    admin, _sent = execution
+    schema = addon_schema(workflow_schema.schemas, "console")
+    create = """mutation { insert_workflow_one(object: {
+      key: "for_records", name: "For records", subject_model: "workflows.Workflow"
+    }) { id subject_model editable_fields } }"""
+    created = result_data(execute_schema(schema, create, user=admin))["insert_workflow_one"]
+    assert created["subject_model"] == "workflows.Workflow"
+    assert "subject_model" in created["editable_fields"]
+    change = """mutation($id: String!, $model: String!) {
+      update_workflow_by_pk(pk_columns: {id: $id}, _set: {subject_model: $model}) { subject_model }
+    }"""
+    changed = execute_schema(schema, change, {"id": created["id"], "model": "workflows.WorkflowRun"}, user=admin)
+    assert result_data(changed)["update_workflow_by_pk"] == {"subject_model": "workflows.WorkflowRun"}
+
+    versioned = load_workflow(document("entry"), key="versioned_subject", actor=admin, subject_model="workflows.Workflow")
+    read = """query($id: String!) { workflow_by_pk(id: $id) { editable_fields } }"""
+    assert "subject_model" not in result_data(
+        execute_schema(schema, read, {"id": versioned.sqid}, user=admin))["workflow_by_pk"]["editable_fields"]
+    refused = execute_schema(schema, change, {"id": versioned.sqid, "model": "workflows.WorkflowRun"}, user=admin)
+    assert refused.errors
+    assert Workflow.system_queryset().get(pk=versioned.pk).subject_model == "workflows.Workflow"
+
+
 def test_step_outcomes_give_each_node_its_configured_schemas(schema: Any, callers: Any) -> None:
     """An editor offers the fields a binding may name from the node's configured input and output."""
     admin, _, _ = callers

@@ -429,8 +429,6 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
                 workflow, _ = self.get_or_create(key=key, defaults=identity)
                 workflow.require_access("write", actor)
                 workflow = self.filter(pk=workflow.pk).lock_if_supported(no_key=True).get()
-                if workflow.subject_model != subject_model and workflow.versions.exists():
-                    raise ValidationError("The subject model cannot change after a workflow version exists.")
                 workflow.name = name
                 workflow.description = description
                 workflow.subject_model = subject_model
