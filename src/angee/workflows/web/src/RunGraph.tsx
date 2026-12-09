@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useAuthoredQuery } from "@angee/refine";
-import { Alert, Button, Code, Collapsible, ErrorBanner, deserializeFormSpec, isFieldControlVisible, Tabs, GraphView, InlineEmpty, JsonValueView, LoadingPanel, Select, MetaGrid, MetaSection, RecordActionBar, StatusBadge, errorMessage, formatDateTime, optionToken, routeSearchParam, updateRouteSearch, useAppRuntime, useChatter, useChatterContent, useEnumOptions, useRouteSearch, useStatusTone, type GraphViewNode } from "@angee/ui";
+import { Alert, Button, Code, Collapsible, ErrorBanner, deserializeFormSpec, Tabs, GraphView, InlineEmpty, JsonValueView, LoadingPanel, Select, MetaGrid, MetaSection, RecordActionBar, StatusBadge, errorMessage, formatDateTime, optionToken, routeSearchParam, updateRouteSearch, useAppRuntime, useChatter, useChatterContent, useEnumOptions, useRouteSearch, useStatusTone, type GraphViewNode } from "@angee/ui";
 import { MapItemResultsDocument, RUN_MODEL, STEP_RUN_MODEL, StepRunResultDocument, WorkflowRunGraphDocument } from "./documents.console";
 import { useWorkflowsT } from "./i18n";
 import { joinStepRuns, projectRunGraph, RUN_GRAPH_EDGE_STYLES, stepDuration, type RunGraphData, type RunGraphNode } from "./run-graph";
@@ -155,7 +155,7 @@ function BodySettings({ body }: { body: NonNullable<RunGraphNode["body"]> }) {
   }, [body.config_schema, widgets]);
   // A setting holding nothing reads as its default; a setting its form hides (`showWhen`) stays hidden.
   const shown = Object.fromEntries(fields.map((field) => [field.name, config[field.name] ?? field.defaultValue]));
-  const rows = fields.filter((field) => isFieldControlVisible(field, shown) && shown[field.name] !== undefined
+  const rows = fields.filter((field) => !field.hidden && (!field.showWhen || field.showWhen(shown)) && shown[field.name] !== undefined
     && !(Array.isArray(shown[field.name]) && (shown[field.name] as unknown[]).length === 0))
     .map((field) => {
       const value = shown[field.name];
@@ -195,7 +195,7 @@ function StepResultTabs({ label, status, line, failureReason, progress, result, 
     </Tabs.List>
     <Tabs.Panel value="result" className="grid gap-4 pt-3">
       <div className="flex flex-wrap items-center gap-2 text-13">
-        <StatusBadge value={status ?? "unreached"} options={statuses}>{status ? undefined : t("run.graphPending")}</StatusBadge>
+        <StatusBadge value={status ? String(status) : "unreached"} options={statuses}>{status ? undefined : t("run.graphPending")}</StatusBadge>
         {line ? <span className="text-fg-muted">{line}</span> : null}
       </div>
       {failureReason ? <Alert tone="danger">{failureReason}</Alert> : null}

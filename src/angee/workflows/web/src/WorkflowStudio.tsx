@@ -8,7 +8,7 @@ import {
   placeGraphNodeBeside,
   deserializeFormSpec, errorMessage, formSubmitError, savedFormSubmitResult, useActionForm, useAppRuntime, useConfirm, useWatch, useFormState, useChatter, useChatterContent, useFormHistory,
   pathnameChanges, useRuntimeViewAs, useUnsavedChangesNavigationGuard,
-  type FormSpecFieldDescriptor, type GraphEditorControls, type GraphEditorLayout, type GraphEditorLink, type GraphEditorSelection, type GraphViewPosition,
+  useResolvedWidget, type FormSpecFieldDescriptor, type GraphEditorControls, type GraphEditorLayout, type GraphEditorLink, type GraphEditorSelection, type GraphViewPosition,
   type UseActionFormResult, type ValidationErrors,
 } from "@angee/ui";
 
@@ -527,7 +527,7 @@ function StepSections({ path, value, clientId, entries, configForm, choices, dis
 }): React.ReactElement {
   const t = useWorkflowsT();
   const confirm = useConfirm();
-  const { widgets } = useAppRuntime();
+  const outputWidget = useResolvedWidget(OUTPUT_SCHEMA_WIDGET);
   const [editingOutput, setEditingOutput] = React.useState(false);
   const config = configForm(value.step);
   const choice = choices.find((candidate) => candidate.key === value.step);
@@ -569,7 +569,7 @@ function StepSections({ path, value, clientId, entries, configForm, choices, dis
       body: t("studio.removeUsedFieldBody", { steps: readers.map((node) => node.value.label || node.key).join(", ") }),
       confirm: t("studio.removeField"), danger: true });
   };
-  const OutputRead = widgets[OUTPUT_SCHEMA_WIDGET]?.read;
+  const OutputRead = outputWidget?.read;
   const output = outputField ? configured?.[outputField.name] : choice?.schema_depends_on_config ? undefined : choice?.output_schema;
   return <>
     {config.fields.length || config.error ? <MetaSection title={t("studio.settingsSection")}>
