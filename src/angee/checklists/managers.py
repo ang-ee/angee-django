@@ -784,6 +784,7 @@ STATE_COLUMNS = ("status", "categories", "items", "stale", "closed", "revision")
 """The stored state's columns a record's assessment reads, in the shape of the rule's projection."""
 
 
+@schema_operation
 def _reads_state(rows: models.QuerySet[Any]) -> bool:
     """Whether ``rows``' reader sees the stored state: their model keeps it and their reader reads every result.
 
@@ -792,7 +793,8 @@ def _reads_state(rows: models.QuerySet[Any]) -> bool:
     does when the result's ``read`` is provably its record's ``read`` (the
     bounded parent proof), so any record row it reads shows the state. Under a
     stricter authored or overridden result policy, and with no actor at all,
-    the rule is read instead.
+    the rule is read instead. The proof's reads of the effective schema share
+    one snapshot, and the snapshot of the operation that asks, where there is one.
     """
 
     model = rows.model
@@ -1267,6 +1269,7 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         rows = model._default_manager.filter(pk=record.pk).order_by()
         return self._assess_rows(rows, [record.pk])[record.pk]
 
+    @schema_operation
     def counts(
         self,
         rows: models.QuerySet[Any],
@@ -1277,7 +1280,8 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         rows exist, one fresh grouped statement reads both sets of counts: from
         the stored states where the model keeps them (:func:`_reads_state`),
         else with all current revisions. The probe supplies no row IDs or status
-        data to that statement.
+        data to that statement. The count is one schema operation: the probe, the
+        decision and the grouped read share one validated policy snapshot.
 
         Summary buckets are the nonempty statuses, summing to the rows counted.
         Attention lists every declared category, in order with its label, and each

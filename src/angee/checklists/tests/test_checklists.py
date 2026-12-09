@@ -606,7 +606,11 @@ def test_a_retired_key_counts_only_while_it_needs_attention(world: Any, status: 
     }
 
 
-def test_counts_group_every_record_in_one_actor_scoped_aggregate(world: Any) -> None:
+@pytest.mark.parametrize("keeps", [False, True], ids=["by-rule", "stored"])
+def test_counts_group_every_record_in_one_actor_scoped_aggregate(
+    world: Any, monkeypatch: pytest.MonkeyPatch, keeps: bool,
+) -> None:
+    monkeypatch.setattr(Inspection, "checklist_state_kept", keeps)
     with system_context(reason="tests.checklists.counts"):
         second = Inspection.objects.create(name="Gantry", notes="")
     _grant(second, "reader", world.writer)
@@ -617,9 +621,10 @@ def test_counts_group_every_record_in_one_actor_scoped_aggregate(world: Any) -> 
         summary, attention = ChecklistResult.objects.counts(rows)
     assert summary == [("conflict", 1), ("not_checked", 1)]
     assert ("identity", "Identity", "conflict", 1) in attention and len(attention) == len(CATEGORIES) * 3
-    # The scoped existence probe and grouped fetch each need at most one
-    # revision guard. The grouped fetch shares its guard with the checklist scopes.
-    assert len(captured) <= 4
+    # One count is one schema operation: the existence probe, the decision to read stored states and the
+    # grouped fetch share one validated policy snapshot, so the revision is read once, outside a request too.
+    revisions = [query for query in captured if query["sql"].startswith('SELECT "rebac_schemageneration"')]
+    assert len(revisions) <= 1 and len(captured) <= 4, [query["sql"][:80] for query in captured]
     assert len([query for query in captured if "COUNT(" in query["sql"].upper()]) == 1
 
 
