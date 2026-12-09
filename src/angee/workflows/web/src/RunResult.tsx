@@ -27,8 +27,10 @@ export function RunResult({ runId }: { runId: string }): ReactElement | null {
   const failedAt = steps.find((step) => optionToken(step.status) === "failed");
   const last = [...steps].filter((step) => optionToken(step.status) === "succeeded")
     .sort((a, b) => String(b.updated_at).localeCompare(String(a.updated_at)))[0];
-  const answer = useStepRunResult(failedAt ? undefined : last?.id);
-  if (!run) return null;
+  // A run still under way has delivered nothing yet; its steps' outputs read on the Progress tab.
+  const finished = Boolean(run?.finished_at || run?.stopped_at);
+  const answer = useStepRunResult(failedAt || !finished ? undefined : last?.id);
+  if (!run || (!finished && !produced.length && !failedAt)) return null;
   const output = withoutProducedReference(answer?.output, produced.map((entry) => entry.id));
   // The sheet's own sections sit 1.5rem apart; this section keeps that gap to the first of them.
   return <div className="pb-6"><MetaSection title={t("run.result")}>
