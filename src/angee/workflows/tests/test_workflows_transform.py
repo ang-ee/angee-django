@@ -7,6 +7,7 @@ from typing import Any
 import pytest
 from django.apps import apps
 
+from angee.workflows.definition import DefinitionInvalid
 from angee.workflows.formatting import render_format_value
 from angee.workflows.states import RunStatus
 from angee.workflows.testing.drivers import load_workflow, run_until, start_run
@@ -82,3 +83,57 @@ def test_no_list_at_the_path_fails(execution: Any) -> None:
     row, run = transform(actor, {"data": {"hits": "x"}}, list_path="hits", map={"title": "title"})
     assert run.status == RunStatus.FAILED
     assert "no list at hits" in str(row.output)
+
+
+BRIEF = """Focus on developer tools.
+
+| name | url | format | items path |
+| --- | --- | --- | --- |
+| Hacker News | https://hn.test/api | json | hits |
+| Lobsters | https://lobsters.test/rss | rss | |
+
+Keep it short.
+
+| other | table |
+| --- | --- |
+| not | read |
+"""
+
+
+def read_table(actor: Any, text: str, columns: list[str]) -> Any:
+    document = {
+        "nodes": {
+            "table": {"step": "read_table", "config": {"columns": columns},
+                      "input": {"text": {"from": "input", "path": ["text"]}}, "next": {"done": "use"}},
+            # A later binding reads a declared column, so publication checks it against the rows' schema.
+            "use": {"step": "map", "input": {"items": {"from": "table", "path": ["rows"]}},
+                    "body": {"step": "read_table", "input": {"text": {"from": "item", "path": ["url"]}}}},
+        },
+        "results": [{"from": "table"}],
+    }
+    workflow = load_workflow(document, key="test-read-table", actor=actor, subject_model="")
+    run = run_until(start_run(workflow, actor=actor, input={"text": text}))
+    return StepRun.system_queryset().get(run=run, node_key="table"), run
+
+
+def test_read_table_returns_the_first_tables_rows_with_any_columns(execution: Any) -> None:
+    actor, _sent = execution
+    row, run = read_table(actor, BRIEF, ["name", "url"])
+    assert run.status == RunStatus.SUCCEEDED
+    assert row.outcome == "done"
+    assert row.output == {"rows": [
+        {"name": "Hacker News", "url": "https://hn.test/api", "format": "json", "items path": "hits"},
+        {"name": "Lobsters", "url": "https://lobsters.test/rss", "format": "rss"},
+    ]}
+
+
+def test_text_without_a_table_reads_as_empty(execution: Any) -> None:
+    actor, _sent = execution
+    row, _run = read_table(actor, "Just focus text.", ["url"])
+    assert (row.outcome, row.output) == ("empty", {"rows": []})
+
+
+def test_a_binding_to_an_undeclared_column_is_refused_at_publication(execution: Any) -> None:
+    actor, _sent = execution
+    with pytest.raises(DefinitionInvalid, match="path"):
+        read_table(actor, BRIEF, ["name"])

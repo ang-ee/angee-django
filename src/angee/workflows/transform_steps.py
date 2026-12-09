@@ -147,3 +147,63 @@ class TransformData(Step[TransformInput, None, TransformConfig]):
             ctx.note(f"{skipped} items skipped.", tone="warning")
         ctx.note(f"{len(items)} items.")
         return ctx.done({"items": items})
+
+
+class ReadTableInput(BaseModel):
+    """The Markdown text that holds the table, a page body say."""
+
+    model_config = ConfigDict(extra="forbid")
+    text: str
+
+
+class ReadTableConfig(BaseModel):
+    """Name the columns later steps read, so publication checks their bindings."""
+
+    model_config = ConfigDict(extra="forbid")
+    columns: list[str] = Field(default=[], json_schema_extra={"widget": "tagInput"})
+    """Header names later steps read, as the table spells them; every other column still arrives as text."""
+
+
+def markdown_table(text: str) -> list[dict[str, str]]:
+    """The rows of the first Markdown table in ``text``, keyed by its header; empty cells are left out."""
+    header: list[str] | None = None
+    rows: list[dict[str, str]] = []
+    for line in text.splitlines():
+        row = line.strip()
+        if not row.startswith("|"):
+            if header is not None:
+                break
+            continue
+        cells = [cell.strip() for cell in row.strip("|").split("|")]
+        if header is None:
+            header = cells
+        elif not all(set(cell) <= set("-: ") for cell in cells):
+            rows.append({name: value for name, value in zip(header, cells, strict=False) if name and value})
+    return rows
+
+
+class ReadTable(Step[ReadTableInput, None, ReadTableConfig]):
+    """Return the rows of the first Markdown table in the text as ``{"rows": [{column: text}]}``.
+
+    Any columns arrive; ``columns`` only declares the ones later bindings read.
+    """
+
+    key = "read_table"
+    icon = "table"
+    label = "Read table"
+    summary = "Read the rows of the first table in a page's text, one object per row."
+    outcomes = {"done": "Rows read", "empty": "No table"}
+
+    @classmethod
+    def output_schema(cls, *, config: Any = None, outcomes: set[str] | None = None) -> dict[str, Any]:
+        """Declare each named column as text beside any others."""
+        columns = config.columns if config is not None else []
+        row = {"type": "object", "properties": {name: {"type": "string"} for name in columns},
+               "additionalProperties": {"type": "string"}}
+        return {"type": "object", "properties": {"rows": {"type": "array", "items": row}},
+                "required": ["rows"], "additionalProperties": False}
+
+    def run(self, ctx: Any) -> Settlement:
+        rows = markdown_table(ctx.input.text)
+        ctx.note(f"{len(rows)} rows." if rows else "The text has no table.")
+        return ctx.done({"rows": rows}, outcome="done" if rows else "empty")
