@@ -8,6 +8,7 @@ import pytest
 from django.apps import apps
 from fastmcp import FastMCP
 from fastmcp.tools import Tool
+from fastmcp.tools.tool import ToolResult
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel
 from rebac import current_actor
@@ -15,6 +16,7 @@ from rebac.actors import to_subject_ref
 
 from angee.iam.testing import create_user
 from angee.mcp.graphql import ACTOR_EXECUTION_META
+from angee.mcp.protocol import WRITTEN_RECORDS_META
 from angee.workflows.definition import DefinitionInvalid
 from angee.workflows.states import RunStatus
 from angee.workflows.testing.drivers import load_workflow, run_until, start_run
@@ -127,3 +129,34 @@ def test_a_write_tool_is_refused_when_someone_other_than_the_publisher_runs_it(
 
 def test_the_step_is_grouped_under_its_addons_readable_name() -> None:
     assert tool_steps.CallTool.choice().category == "Agents"
+
+
+def test_records_the_tool_says_it_wrote_become_run_records(
+    execution: Any, registry: dict[str, Any], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A write tool's published written records land in the run's records, readable ones only."""
+    actor, _sent = execution
+    server = FastMCP("written fixtures")
+
+    def create_written(vault: str, title: str) -> ToolResult:
+        return ToolResult(structured_content={"sqid": workflow.sqid, "title": title}, meta={WRITTEN_RECORDS_META: {
+            "references": [
+                {"model": "workflows.Workflow", "id": workflow.sqid, "label": title, "operation": "created"},
+                {"model": "workflows.Workflow", "id": "wfl_unknown", "label": "Hidden", "operation": "created"},
+            ],
+        }})
+
+    server.add_tool(Tool.from_function(
+        create_written, name="create_written", output_schema=None,
+        annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False), meta=ACTOR_EXECUTION_META,
+    ))
+    monkeypatch.setattr(tool_steps, "mcp_server", lambda: server)
+    workflow = load_workflow(graph("create_written"), key="test-call-tool-written", actor=actor, subject_model="")
+
+    run = run_until(start_run(workflow, actor=actor, input={"title": "Morning one-pager"}))
+
+    assert run.status == RunStatus.SUCCEEDED
+    records = apps.get_model("workflows", "StepRecord").system_queryset().filter(run=run)
+    assert [(row.operation, row.label, row.record_public_id) for row in records] == [
+        ("created", "Morning one-pager", workflow.sqid),
+    ]

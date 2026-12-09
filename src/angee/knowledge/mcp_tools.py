@@ -40,6 +40,8 @@ def register(server: FastMCP) -> None:
                 operation="create_page",
                 name="create_page",
                 fields=("sqid", "title", "kind", _MARKDOWN),
+                source_label="title",
+                writes="created",
                 args=("vault", "title", "body"),
                 description="Create a page in a writable vault. Supply the vault public id and title, "
                 "and optionally its Markdown body.",

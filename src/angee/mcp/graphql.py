@@ -28,7 +28,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field
 from functools import partial
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal
 
 from asgiref.sync import sync_to_async
 from django.contrib.auth import get_user_model
@@ -71,7 +71,7 @@ from angee.graphql.access import assert_no_gated_read_fields
 from angee.graphql.actions import ActionResult
 from angee.graphql.introspection import django_model
 from angee.graphql.schema import GraphQLSchemas
-from angee.mcp.protocol import PUBLIC_SOURCES_META
+from angee.mcp.protocol import PUBLIC_SOURCES_META, WRITTEN_RECORDS_META
 from mcp.types import ToolAnnotations
 
 _SCALAR_JSON = {
@@ -274,6 +274,9 @@ class GraphQLTool:
     tags: frozenset[str] = frozenset()
     result_metadata: dict[str, tuple[str, ...]] = field(default_factory=dict)
     source_label: str | None = None
+    writes: Literal["created", "changed"] | None = None
+    """On a mutation with ``source_label``: the record it returns was created or changed, published under
+    :data:`WRITTEN_RECORDS_META` so a caller (a workflow step) can record what the call wrote."""
 
 
 def register_graphql_tools(server: Any, specs: list[GraphQLTool]) -> None:
@@ -375,6 +378,7 @@ class _CompiledTool(Tool):
     search_fields: tuple[str, ...] = ()
     result_metadata: dict[str, tuple[str, ...]] = {}
     record_source: tuple[str, str] | None = None
+    writes: str | None = None
 
     async def run(self, arguments: dict[str, Any]) -> ToolResult:
         """Return the actor-scoped projection with any declared result metadata."""
@@ -402,7 +406,10 @@ class _CompiledTool(Tool):
                 if isinstance(sqid := row["sqid"], str) and sqid
                 and isinstance(label := row[label_field], str) and label.strip()
             ]
-            if references:
+            if references and self.writes is not None:
+                metadata[WRITTEN_RECORDS_META] = {"references": [
+                    {**reference, "operation": self.writes} for reference in references]}
+            elif references:
                 metadata[PUBLIC_SOURCES_META] = {"references": references}
         return ToolResult(structured_content=structured_content, meta=metadata or None)
 
@@ -503,6 +510,7 @@ def _compile(spec: GraphQLTool) -> _CompiledTool:
         search_fields=spec.search_fields,
         result_metadata=spec.result_metadata,
         record_source=_record_source(spec, schemas, node, leaves, op_type),
+        writes=spec.writes,
     )
 
 
@@ -514,9 +522,10 @@ def _record_source(
     label = spec.source_label
     if label is None:
         return None
-    if op_type != "query" or PUBLIC_SOURCES_META in spec.result_metadata:
+    if (op_type == "query") == (spec.writes is not None) or PUBLIC_SOURCES_META in spec.result_metadata:
         raise ImproperlyConfigured(
-            f"MCP tool {spec.name!r}: source_label requires a query without explicit source metadata."
+            f"MCP tool {spec.name!r}: source_label requires a query without explicit source metadata, "
+            "or a mutation that declares what it writes."
         )
     fields = {leaf.key: node.fields[leaf.wire] for leaf in leaves if not leaf.children and leaf.wire in node.fields}
     sqid_field = fields.get("sqid")
