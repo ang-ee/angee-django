@@ -8,7 +8,7 @@ import {
   placeGraphNodeBeside,
   deserializeFormSpec, errorMessage, formSubmitError, savedFormSubmitResult, useActionForm, useAppRuntime, useConfirm, useWatch, useFormState, useChatter, useChatterContent, useFormHistory,
   pathnameChanges, useRuntimeViewAs, useUnsavedChangesNavigationGuard,
-  type FormSpecFieldDescriptor, type GraphEditorLayout, type GraphEditorLink, type GraphEditorSelection, type GraphViewPosition,
+  type FormSpecFieldDescriptor, type GraphEditorControls, type GraphEditorLayout, type GraphEditorLink, type GraphEditorSelection, type GraphViewPosition,
   type UseActionFormResult, type ValidationErrors,
 } from "@angee/ui";
 
@@ -300,20 +300,6 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
   return <ActionFormProvider {...form}>
     <PrimaryPanePublisher node={active ? palette : null} />
     <div className="flex min-h-0 flex-1 flex-col gap-3">
-      {/* The studio's own band: the draft's state as scope, the editing verbs as the pane's actions. */}
-      <PaneToolbar
-        scope={<>
-          <Chip tone={version == null ? "muted" : "neutral"}>{version == null ? t("studio.unpublished") : t("studio.version", { number: version })}</Chip>
-          {pointNames.length ? <Chip tone="muted">{t("studio.extensionPoints", { names: pointNames.join(", ") })}</Chip> : null}
-        </>}
-        actions={[
-          { icon: "undo-2", label: t("studio.undo"), disabled: disabled || !history.canUndo, onClick: () => { history.undo(); applyIssues(); commitConfigurations(); } },
-          { icon: "redo-2", label: t("studio.redo"), disabled: disabled || !history.canRedo, onClick: () => { history.redo(); applyIssues(); commitConfigurations(); } },
-          { icon: "plus", label: t("studio.addStep"), text: true, disabled, onClick: () => setIntent({}) },
-          { icon: "check", label: t("studio.save"), text: true, disabled: disabled || !form.formState.isDirty, onClick: () => void action.run() },
-          { icon: "arrow-up-right", label: t("studio.publish"), text: true, disabled: disabled || form.formState.isDirty || conflict !== null, onClick: () => void publishSaved() },
-        ]}
-      />
       {!conflict || !action.saveConflict ? <ErrorBanner {...action.banner} messages={action.formErrors} /> : null}
       {problems.length ? <StudioProblems problems={problems} message={issueMessage} form={form}
         select={(node) => select({ nodes: [node], link: null })} /> : null}
@@ -329,7 +315,23 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
       <StudioGraph form={form} choices={initial.workflow_step_choices} ready={Boolean(outcomes.data)} outcomesError={outcomes.error} offered={offered}
         problemIds={problems.flatMap((problem) => problem.node === undefined ? [] : [problem.node])}
         topology={topology} publication={published} selection={selection}
-        select={select} disabled={disabled} update={update} route={route} add={setIntent} layoutResolved={layoutResolved} />
+        select={select} disabled={disabled} update={update} route={route} add={setIntent} layoutResolved={layoutResolved}
+        toolbar={(controls) => <PaneToolbar
+          // The studio's one band: the draft's state as scope, the editing verbs (the editor's own included) as the pane's actions.
+          scope={<>
+            <Chip tone={version == null ? "muted" : "neutral"}>{version == null ? t("studio.unpublished") : t("studio.version", { number: version })}</Chip>
+            {pointNames.length ? <Chip tone="muted">{t("studio.extensionPoints", { names: pointNames.join(", ") })}</Chip> : null}
+          </>}
+          actions={[
+            { icon: "undo-2", label: t("studio.undo"), disabled: disabled || !history.canUndo, onClick: () => { history.undo(); applyIssues(); commitConfigurations(); } },
+            { icon: "redo-2", label: t("studio.redo"), disabled: disabled || !history.canRedo, onClick: () => { history.redo(); applyIssues(); commitConfigurations(); } },
+            { icon: "layout-grid", label: t("studio.autoLayout"), disabled: !controls.canAutoLayout, onClick: controls.autoLayout },
+            { icon: "trash", label: t("studio.deleteSelection"), disabled: !controls.canDelete, onClick: controls.deleteSelection },
+            { icon: "plus", label: t("studio.addStep"), text: true, disabled, onClick: () => setIntent({}) },
+            { icon: "check", label: t("studio.save"), text: true, disabled: disabled || !form.formState.isDirty, onClick: () => void action.run() },
+            { icon: "arrow-up-right", label: t("studio.publish"), text: true, disabled: disabled || form.formState.isDirty || conflict !== null, onClick: () => void publishSaved() },
+          ]}
+        />} />
     </div>
     <Dialog.Root open={intent !== null} onOpenChange={(open) => { if (!open) setIntent(null); }}>
       <Dialog.Portal><Dialog.Backdrop /><Dialog.Content>
@@ -598,12 +600,13 @@ const StructureProjection = v.array(v.object({
   clientId: v.string(), key: v.string(), step: v.string(), label: v.string(),
   next: v.record(v.string(), v.union([v.string(), v.array(v.string())])),
 }));
-function StudioGraph({ form, choices, ready, outcomesError, offered, problemIds, topology, publication, selection, select, disabled, update, route, add, layoutResolved }: {
+function StudioGraph({ form, choices, ready, outcomesError, offered, problemIds, topology, publication, selection, select, disabled, update, route, add, layoutResolved, toolbar }: {
   form: Form; choices: readonly Choice[]; ready: boolean; outcomesError: unknown; offered: Offered; problemIds: readonly string[];
   topology: string; selection: GraphEditorSelection;
   publication: StudioPublication;
   select: (value: GraphEditorSelection) => void; disabled: boolean;
   layoutResolved: (layout: GraphEditorLayout) => void;
+  toolbar: (controls: GraphEditorControls) => React.ReactNode;
   update: (change: (values: StudioValues) => void) => void; route: Route; add: (intent: AddIntent) => void;
 }): React.ReactElement {
   const t = useWorkflowsT();
@@ -656,7 +659,7 @@ function StudioGraph({ form, choices, ready, outcomesError, offered, problemIds,
   const canLink = React.useCallback((from: string, _port: string, to: string) => studioCanLink(graph.links, from, to), [graph.links]);
   return <div className="flex min-h-0 flex-1 flex-col" data-testid="workflow-studio-canvas">
     {outcomesError ? <ErrorBanner description={errorMessage(outcomesError, t("studio.outcomesFailed"))} /> : null}
-    <GraphEditor {...graph} layoutOptions={{ rankdir: "LR" }} initialView={{ minZoom: 1, ready }} connectionList={false} layout={layout} selected={selection} onSelectionChange={select} readOnly={disabled || !ready}
+    <GraphEditor {...graph} layoutOptions={{ rankdir: "LR" }} initialView={{ minZoom: 1, ready }} connectionList={false} toolbar={toolbar} layout={layout} selected={selection} onSelectionChange={select} readOnly={disabled || !ready}
       className="min-h-0 flex-1" status={status} canLink={canLink} onLink={(value) => route(value.from, value.port, value.to, value.to)} onUnlink={(value) => route(value.from, value.port, value.to)}
       onLayoutResolved={(value) => layoutResolved(Object.fromEntries(Object.entries(value).filter(([id]) => !contributionIds(publication).has(id))))}
       onLayoutChange={(value) => update((values) => { values.layout = Object.fromEntries(Object.entries(value).filter(([id]) => !contributionIds(publication).has(id))); })}

@@ -45,6 +45,14 @@ export interface GraphEditorNodeAction {
   onSelect: (node: GraphEditorNode) => void;
 }
 
+/** The editor's own commands, for a caller that places them in its own toolbar (`toolbar`). */
+export interface GraphEditorControls {
+  autoLayout: () => void;
+  canAutoLayout: boolean;
+  deleteSelection: () => void;
+  canDelete: boolean;
+}
+
 export interface GraphEditorProps {
   nodes: readonly GraphEditorNode[];
   links: readonly GraphEditorLink[];
@@ -75,6 +83,11 @@ export interface GraphEditorProps {
   nodeStyles?: Readonly<Partial<Record<string, GraphViewNodeStyle>>>;
   ariaLabel?: string;
   className?: string;
+  /**
+   * Render the editor's commands elsewhere, such as the pane toolbar, in place of the editor's own
+   * control row. Off by default: the editor shows its own row.
+   */
+  toolbar?: (controls: GraphEditorControls) => React.ReactNode;
 }
 
 const DEFAULT_NODE_STYLE = graphNodeStyle("var(--border-strong)", "neutral", { height: 100 });
@@ -88,7 +101,7 @@ const EDGE_STYLE: GraphViewEdgeStyle = { curve: "bezier" };
 export function GraphEditor({
   nodes, links, layout, layoutOptions, canLink, onLink, onUnlink, onDelete, onLayoutChange, onLayoutResolved,
   onInsertOnLink, onAddFromPort, nodeActions, status, nodeStyles, ariaLabel, className, initialView, miniMap,
-  connectionList = true, readOnly = false, selected: controlledSelection, onSelectionChange,
+  connectionList = true, readOnly = false, selected: controlledSelection, onSelectionChange, toolbar,
 }: GraphEditorProps): React.ReactElement {
   const t = useUiT();
   const resolvedLayoutOptions = useValueStable(layoutOptions);
@@ -166,6 +179,8 @@ export function GraphEditor({
     if (editableSelected.length) onDelete(editableSelected.map((node) => node.id));
     if (selectedLink && !linkReadOnly(selectedLink)) onUnlink(selectedLink);
   }
+  const canAutoLayout = !readOnly && nodes.length > 0;
+  const canDelete = !readOnly && (editableSelected.length > 0 || (selectedLink != null && !linkReadOnly(selectedLink)));
   const nodeLabel = (id: string) => {
     const node = nodes.find((entry) => entry.id === id);
     return node?.ariaLabel ?? (typeof node?.title === "string" ? node.title : id);
@@ -194,15 +209,14 @@ export function GraphEditor({
         deleteSelection();
       }}
     >
-      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border-subtle p-2">
-        <Button type="button" size="sm" onClick={autoLayout} disabled={readOnly || !nodes.length}>
+      {toolbar ? toolbar({ autoLayout, canAutoLayout, deleteSelection, canDelete }) : <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border-subtle p-2">
+        <Button type="button" size="sm" onClick={autoLayout} disabled={!canAutoLayout}>
           {t("graph.autoLayout")}
         </Button>
-        <Button type="button" size="sm" onClick={deleteSelection}
-          disabled={readOnly || (!editableSelected.length && (!selectedLink || linkReadOnly(selectedLink)))}>
+        <Button type="button" size="sm" onClick={deleteSelection} disabled={!canDelete}>
           {t("graph.deleteSelected")}
         </Button>
-      </div>
+      </div>}
       <GraphView
         className="min-h-0 flex-[3]"
         layout={resolvedLayoutOptions}

@@ -62,6 +62,8 @@ export const enWorkflowsMessages = {
   "studio.label": "Label",
   "studio.config": "Configuration",
   "studio.undo": "Undo",
+  "studio.autoLayout": "Auto-layout",
+  "studio.deleteSelection": "Delete selection",
   "studio.redo": "Redo",
   "studio.save": "Save draft",
   "studio.publish": "Publish",
