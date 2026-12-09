@@ -941,9 +941,15 @@ class Definition(WorkflowGraph[Node]):
     def output_schema(self, key: str, outcomes: set[str] | None = None) -> dict[str, Any]:
         """Resolve node output, including the map body's typed item contract."""
         step = self.step(key)
-        return Map.output_schema_for(self.step(map_body_key(key))) if step is Map else step.output_schema(
-            config=self.node(key).parsed_config, outcomes=outcomes,
-        )
+        if step is Map:
+            body = map_body_key(key)
+            try:
+                config = self.node(body).parsed_config
+            except (ValidationError, PydanticValidationError):
+                # The body reports its own config issue; its items keep the step's unconfigured contract.
+                config = None
+            return Map.output_schema_for(self.step(body), config)
+        return step.output_schema(config=self.node(key).parsed_config, outcomes=outcomes)
 
     def node_input_schema(self, key: str) -> dict[str, Any]:
         """Give map admission the authored list contract instead of list[Any]."""

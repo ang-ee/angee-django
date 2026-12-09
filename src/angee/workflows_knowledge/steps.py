@@ -155,24 +155,31 @@ class ReadKnowledgePage(Step[None, ReadPageOutput, ReadPageConfig]):
         ))
 
 
-class FilePageText(BaseModel):
-    """The ``text`` of any producer's answer, filed as one Markdown page.
-
-    Other fields of the producer's output are ignored, so a writer's output binds
-    here directly; this addon never imports an agent adapter's output type.
-    """
+class PageMarkdown(BaseModel):
+    """One page's Markdown, as a writer answers it."""
 
     model_config = ConfigDict(extra="ignore")
-    text: str
+    markdown: str
 
-    @field_validator("text")
+    @field_validator("markdown")
     @classmethod
     def non_blank(cls, value: str) -> str:
         """Refuse an empty page without changing authored Markdown whitespace."""
 
         if not value.strip():
-            raise ValueError("Page text must not be blank.")
+            raise ValueError("Page Markdown must not be blank.")
         return value
+
+
+class FilePageText(BaseModel):
+    """A writer's answer, ``output.markdown``, filed as one Markdown page.
+
+    Other fields of the producer's output are ignored, so an agent step whose output
+    schema has ``markdown`` binds here directly; this addon never imports an agent adapter's output type.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+    output: PageMarkdown
 
 
 class FilePagesInput(BaseModel):
@@ -218,7 +225,7 @@ class FileKnowledgePages(Step[FilePagesInput, FilePagesOutput, FilePagesConfig])
         items = cast(list[dict[str, Any]], ctx.input.items)
         prepared = []
         for number, (item, mapped) in enumerate(zip(items, ctx.input.texts), start=1):
-            output = cast(FilePageText, mapped.output)
+            answer = cast(FilePageText, mapped.output)
             prepared.append((
                 render_format_text(
                     ctx.config.title,
@@ -229,7 +236,7 @@ class FileKnowledgePages(Step[FilePagesInput, FilePagesOutput, FilePagesConfig])
                     },
                     label="page title template",
                 ),
-                output.text,
+                answer.output.markdown,
             ))
         created = page_model.objects.create_markdown_pages(
             vault,

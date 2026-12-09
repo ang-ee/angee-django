@@ -4,20 +4,23 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 from collections.abc import Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from time import monotonic
 from typing import Any, TypedDict, cast
 
 from asgiref.sync import async_to_sync, sync_to_async
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import PermissionDenied, ValidationError
 from pydantic_ai import (
     Agent,
     AgentRunResult,
     AgentRunResultEvent,
     DeferredToolRequests,
     DeferredToolResults,
+    ModelRetry,
     RunContext,
+    StructuredDict,
 )
 from pydantic_ai.capabilities import AbstractCapability
 from pydantic_ai.exceptions import ModelAPIError, UnexpectedModelBehavior, UsageLimitExceeded
@@ -50,6 +53,7 @@ from angee.agents_runtime_pydantic.acp import (
     updates_for_part,
 )
 from angee.agents_runtime_pydantic.toolsets import toolsets_for_session
+from angee.base.validators import validate
 
 MAX_RESTRICTED_HISTORY_BYTES = 40_000
 MAX_RESTRICTED_REQUEST_BYTES = 72_000
@@ -62,7 +66,7 @@ _QUESTION_OMITTED = "[Previous question omitted from replay for size.]"
 _ANSWER_OMITTED = "[Previous answer omitted from replay for size.]"
 _DEFERRED_REPLAY_ERROR = "Deferred tools exceed the replay budget."
 
-type SessionOutput = str | DeferredToolRequests
+type SessionOutput = str | dict[str, Any] | DeferredToolRequests
 """The native output handled by both the turn outcome and the ACP transcript."""
 
 
@@ -113,6 +117,7 @@ class PydanticAISessionRunner(SessionRunner):
             prompt = [context, str(turn.prompt)] if context else str(turn.prompt)
         return async_to_sync(self._run_async)(
             prompt=prompt,
+            output_schema=turn.output_schema,
             history=history,
             deferred=deferred,
             instructions=session.agent.instructions.strip(),
@@ -132,6 +137,7 @@ class PydanticAISessionRunner(SessionRunner):
         *,
         prompt: str | list[str] | None,
         history: list[Any],
+        output_schema: dict[str, Any] | None = None,
         deferred: DeferredToolResults | None,
         instructions: str,
         inference_model: AbstractAsyncContextManager[Model],
@@ -153,14 +159,21 @@ class PydanticAISessionRunner(SessionRunner):
             if bounded:
                 buffered_updates = BufferedToolUpdates(updates, deferred)
                 capabilities.append(buffered_updates)
+            output_type = self.agent_output_type()
+            if output_schema is not None:
+                # The answer is an object under the schema instead of text; the validator below asks again on a miss.
+                answer = StructuredDict(output_schema, name="answer")
+                output_type = tuple(answer if kind is str else kind for kind in output_type)
             agent: Agent[None, SessionOutput] = Agent(
                 model=model,
                 model_settings=model_settings,
                 instructions=instructions,
                 toolsets=toolsets,
                 capabilities=capabilities,
-                output_type=self.agent_output_type(),
+                output_type=output_type,
             )
+            if output_schema is not None:
+                agent.output_validator(_matching(output_schema))
             options: _RunOptions = {
                 "message_history": history,
                 "deferred_tool_results": deferred,
@@ -211,8 +224,11 @@ class PydanticAISessionRunner(SessionRunner):
                     approval_requests=requests,
                     replay_state=replay_state,
                 )
-            if not isinstance(output, str):
-                raise TypeError("Pydantic AI session output must be text or a deferred tool request.")
+            answer = None
+            if isinstance(output, dict):
+                answer, output = output, json.dumps(output, indent=2, ensure_ascii=False)
+            elif not isinstance(output, str):
+                raise TypeError("Pydantic AI session output must be text, an object or a deferred tool request.")
             if buffered_updates is not None and not output.strip():
                 return TurnOutcome(
                     kind="failed", usage=usage,
@@ -222,12 +238,27 @@ class PydanticAISessionRunner(SessionRunner):
                 kind="completed",
                 usage=usage,
                 text=output,
+                output=answer,
                 replay_state=replay_state,
             )
         if buffered_updates is not None:
             for update in updates_for_part(TextPart(outcome.text)):
                 await sync_to_async(emit, thread_sensitive=True)(update)
         return outcome
+
+
+def _matching(schema: dict[str, Any]) -> Any:
+    """An output validator that asks the model again, with the reasons, for an object outside ``schema``."""
+
+    def check(output: SessionOutput) -> SessionOutput:
+        if isinstance(output, dict):
+            try:
+                validate(schema, output)
+            except ValidationError as error:
+                raise ModelRetry("The answer does not match the output schema: " + "; ".join(error.messages)) from None
+        return output
+
+    return check
 
 
 async def _failed_outcome(updates: TrackedToolUpdates, message: str) -> TurnOutcome:

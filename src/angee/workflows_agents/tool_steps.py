@@ -71,9 +71,11 @@ class CallTool(Step[dict[str, JsonValue], Any, CallToolConfig]):
         tool = native_tool(ctx.config.tool)
         version = ctx.run.version
         read_only = bool(tool.annotations is not None and tool.annotations.readOnlyHint)
-        if not read_only and version.published_by_id is not None and actor_user_id(to_subject_ref(ctx.actor)) != version.published_by_id:
+        runner = actor_user_id(to_subject_ref(ctx.actor))
+        if not read_only and version.published_by_id is not None and runner != version.published_by_id:
             # A write runs as the run's actor; only the author of these arguments may spend that authority.
-            raise PermissionDenied(f"The write tool {ctx.config.tool!r} runs only when its workflow's publisher runs it.")
+            raise PermissionDenied(
+                f"The write tool {ctx.config.tool!r} runs only when its workflow's publisher runs it.")
         ctx.begin_effect()
 
         async def call() -> Any:

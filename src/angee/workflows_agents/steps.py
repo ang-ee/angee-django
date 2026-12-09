@@ -108,22 +108,43 @@ def named_input_schema(base: dict[str, Any], names: list[str]) -> dict[str, Any]
     return {**base, "properties": properties, "required": required, "additionalProperties": False}
 
 
-class StartConversationConfig(BaseModel):
-    """Select an agent and plain format text over subject identity and bound JSON."""
+class AgentPromptConfig(BaseModel):
+    """The agent both agent steps ask, the plain format text of the prompt, and its named inputs."""
 
     model_config = ConfigDict(extra="forbid")
     agent: str = Field(min_length=1, json_schema_extra={"relation": {"resource": "agents.Agent"}})
     prompt_template: str = Field(min_length=1)
     inputs: list[InputName] = Field(default_factory=list)
     """Named inputs, each bound on its own; the template reads them as ``input[name]``. Empty keeps ``data``."""
-    timeout: timedelta = Field(default_factory=conversation_timeout, gt=timedelta())
-    grounding: GroundingPolicy = Field(default_factory=GroundingPolicy)
+    output: dict[str, Any] | None = Field(default=None, json_schema_extra={"widget": "jsonSchemaFields"})
+    """The object JSON schema of the answer, carried as the step result's ``output``; none asks for text."""
 
     @field_validator("inputs")
     @classmethod
     def unique_inputs(cls, names: list[str]) -> list[str]:
         """Refuse repeated or reserved input names at publication."""
         return unique_input_names(names)
+
+    @field_validator("output")
+    @classmethod
+    def object_schema(cls, schema: dict[str, Any] | None) -> dict[str, Any] | None:
+        """Require a checked JSON schema of type object that the step's output schema can embed."""
+        if schema is None:
+            return None
+        if schema.get("type") != "object":
+            raise ValueError("The output schema must have type object.")
+        try:
+            embed_schema(schema, {})
+        except ValidationError as error:
+            raise ValueError("; ".join(error.messages)) from None
+        return schema
+
+
+class StartConversationConfig(AgentPromptConfig):
+    """Select an agent and plain format text over subject identity and bound JSON."""
+
+    timeout: timedelta = Field(default_factory=conversation_timeout, gt=timedelta())
+    grounding: GroundingPolicy = Field(default_factory=GroundingPolicy)
 
 
 class PromptInput(BaseModel):
@@ -142,14 +163,46 @@ class PromptInput(BaseModel):
         return {name: extra.get(name) for name in names} if names else self.data
 
 
-class NamedInputs:
-    """Expose configured named inputs as the step's input contract."""
+class AgentStep[I: PromptInput, O, C: AgentPromptConfig](Step[I, O, C]):
+    """What every step that asks a configured agent shares: named inputs, the prompt and the agent's access."""
 
     @classmethod
     def input_schema(cls, *, config: Any = None) -> dict[str, Any]:
-        base = super().input_schema()  # type: ignore[misc]
-        base = {**base, "additionalProperties": False}
+        """Expose configured named inputs as the step's input contract."""
+        base = {**super().input_schema(), "additionalProperties": False}
         return named_input_schema(base, config.inputs) if config is not None and config.inputs else base
+
+    @classmethod
+    def output_schema(cls, *, config: Any = None, outcomes: set[str] | None = None) -> dict[str, Any]:
+        """Add the configured answer schema as ``output``, so publication checks later bindings against it."""
+        base = super().output_schema(outcomes=outcomes)
+        if config is None or config.output is None:
+            return base
+        definitions = dict(base.get("$defs", {}))
+        properties = {**base.get("properties", {}), "output": embed_schema(config.output, definitions)}
+        required = [*base.get("required", []), "output"]
+        return {**base, "type": "object", "properties": properties, "required": required,
+                "additionalProperties": False, "$defs": definitions}
+
+    @classmethod
+    def grant_targets(cls, config: Any) -> tuple[TriggerGrantTarget, ...]:
+        """The principal calls the configured agent."""
+        model = apps.get_model("agents", "Agent")
+        agent = instance_from_public_id(model, config.agent, queryset=model.system_queryset())
+        if agent is None:
+            raise ValidationError("The configured agent does not exist.")
+        return (TriggerGrantTarget(to_object_ref(agent), "commenter", grant_permission='comment'),)
+
+    def prompt(self, ctx: Any) -> str:
+        """Render the template over the subject's identity and the bound inputs."""
+        data = ctx.input.prompt_data(ctx.config.inputs)
+        return render_prompt(ctx.config.prompt_template, context=subject_context(ctx.subject), data=data)
+
+    def callable_agent(self, ctx: Any) -> Any:
+        """Load the configured agent the caller may call, and require the publisher may call it too."""
+        agent = ctx.load(apps.get_model("agents", "Agent"), ctx.config.agent, permission='comment')
+        ctx.run.version.require_publisher_access(self.grant_targets(ctx.config))
+        return agent
 
 
 class ConversationInput(PromptInput):
@@ -170,9 +223,14 @@ class ConversationIdentity(BaseModel):
 
 
 class ConversationOutput(ConversationIdentity):
-    """The completed turn's final answer, independent of any tool side effect."""
+    """The completed turn's final answer, independent of any tool side effect.
+
+    With a configured ``output`` schema, ``output`` is the answer object and ``text`` shows it as JSON;
+    the configured step's output schema declares it, so the base schema skips it.
+    """
 
     text: str
+    output: SkipJsonSchema[dict[str, Any] | None] = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ConversationState(ConversationIdentity):
@@ -214,17 +272,12 @@ class _CancelTurnAndFail(Fail):
         return super().transition(rows, step_run, attempt)
 
 
-class StartConversation(NamedInputs, Step[ConversationInput, ConversationOutput, StartConversationConfig]):
+class StartConversation(AgentStep[ConversationInput, ConversationOutput, StartConversationConfig]):
     """Post atomically, then observe status or recover bounded task-delivery loss."""
 
     key = "start_conversation"
     label = "Start conversation"
     summary = "Ask an agent in a conversation where it can use its tools, and wait for its answer."
-
-    @classmethod
-    def grant_targets(cls, config: Any) -> tuple[TriggerGrantTarget, ...]:
-        """The principal calls the configured agent."""
-        return agent_grant_targets(config)
     outcomes = {"done": "Answer prepared", "no_reply": "No answer"}
 
     @classmethod
@@ -239,10 +292,8 @@ class StartConversation(NamedInputs, Step[ConversationInput, ConversationOutput,
         sessions = apps.get_model("agents", "AgentSession")
         turns = apps.get_model("agents", "AgentTurn")
         context = subject_context(ctx.subject)
-        data = ctx.input.prompt_data(ctx.config.inputs)
-        prompt = render_prompt(ctx.config.prompt_template, context=context, data=data)
-        agent = ctx.load(apps.get_model("agents", "Agent"), ctx.config.agent, permission='comment')
-        ctx.run.version.require_publisher_access(self.grant_targets(ctx.config))
+        prompt = self.prompt(ctx)
+        agent = self.callable_agent(ctx)
         retained = ConversationState.model_validate(ctx.state) if ctx.state else None
         ungrounded: str | None = None
         if retained is not None:
@@ -280,7 +331,9 @@ class StartConversation(NamedInputs, Step[ConversationInput, ConversationOutput,
             deadline = ctx.now + ctx.config.timeout
             # A retried ungrounded answer re-asks with its reason, also on a continued session.
             asked = f"{prompt}\n\n{ungrounded}" if ungrounded else prompt
-            turn = session.post(asked, context=context, actor=ctx.actor, dispatch_expires=deadline)
+            turn = session.post(
+                asked, context=context, actor=ctx.actor, dispatch_expires=deadline, output_schema=ctx.config.output,
+            )
             ctx.record(turn, "Agent turn", operation="created")
             retained = ConversationState(
                 session=public_id_of(session), turn=public_id_of(turn),
@@ -290,6 +343,18 @@ class StartConversation(NamedInputs, Step[ConversationInput, ConversationOutput,
             if ungrounded:
                 return ctx.fail(ungrounded)
             ctx.record(turn, "Agent answer")
+            if ctx.config.output is not None:
+                # The runtime asked again with the reasons; an answer still outside the schema fails the step.
+                if turn.output is None:
+                    return ctx.fail("The agent did not answer with the requested object.")
+                try:
+                    validate(ctx.config.output, turn.output)
+                except ValidationError as error:
+                    return ctx.fail("The agent's answer does not match the output schema: " + "; ".join(error.messages))
+                ctx.note("Agent prepared an answer.")
+                return ctx.done(ConversationOutput(
+                    session=retained.session, turn=retained.turn, text=turn.text, output=turn.output,
+                ))
             outcome = "done" if turn.text.strip() else "no_reply"
             ctx.note("Agent prepared an answer." if outcome == "done" else "Agent returned no reply text.")
             return ctx.done(ConversationOutput(
@@ -315,15 +380,6 @@ class StartConversation(NamedInputs, Step[ConversationInput, ConversationOutput,
         return ctx.wait(until=retained.deadline, state=retained.model_dump(mode="json"))
 
 
-def agent_grant_targets(config: Any) -> tuple[TriggerGrantTarget, ...]:
-    """The configured agent, which the workflow principal calls."""
-    model = apps.get_model("agents", "Agent")
-    agent = instance_from_public_id(model, config.agent, queryset=model.system_queryset())
-    if agent is None:
-        raise ValidationError("The configured agent does not exist.")
-    return (TriggerGrantTarget(to_object_ref(agent), "commenter", grant_permission='comment'),)
-
-
 def require_run_turn(ctx: Any, identity: ConversationIdentity) -> Any:
     """Load a completed turn recorded as created by this run, under its read actor."""
     turn = ctx.load(apps.get_model("agents", "AgentTurn"), identity.turn)
@@ -339,48 +395,11 @@ def require_run_turn(ctx: Any, identity: ConversationIdentity) -> Any:
     return turn
 
 
-class CloseConversation(Step[ConversationOutput, ConversationOutput, None]):
-    """Close a completed workflow conversation through ``AgentSession.close``."""
-
-    key = "close_conversation"
-    label = "Close conversation"
-    summary = "Close a conversation this run started, so no one can post in it."
-
-    def run(self, ctx: Any) -> Settlement:
-        turn = require_run_turn(ctx, ctx.input)
-        turn.session.close(actor=ctx.actor)
-        ctx.record(turn.session, "Closed conversation", operation="changed")
-        return ctx.done(ctx.input)
-
-
-class AgentCallConfig(BaseModel):
+class AgentCallConfig(AgentPromptConfig):
     """Select an agent, plain format text, the object schema of its answer and the answer used without one."""
 
-    model_config = ConfigDict(extra="forbid")
-    agent: str = Field(min_length=1, json_schema_extra={"relation": {"resource": "agents.Agent"}})
-    prompt_template: str = Field(min_length=1)
-    inputs: list[InputName] = Field(default_factory=list)
-    """Named inputs, each bound on its own; the template reads them as ``input[name]``. Empty keeps ``data``."""
     output: dict[str, Any] = Field(json_schema_extra={"widget": "jsonSchemaFields"})
     fallback: dict[str, Any]
-
-    @field_validator("inputs")
-    @classmethod
-    def unique_inputs(cls, names: list[str]) -> list[str]:
-        """Refuse repeated or reserved input names at publication."""
-        return unique_input_names(names)
-
-    @field_validator("output")
-    @classmethod
-    def object_schema(cls, schema: dict[str, Any]) -> dict[str, Any]:
-        """Require a checked JSON schema of type object that the step's output schema can embed."""
-        if schema.get("type") != "object":
-            raise ValueError("The output schema must have type object.")
-        try:
-            embed_schema(schema, {})
-        except ValidationError as error:
-            raise ValueError("; ".join(error.messages)) from None
-        return schema
 
     @model_validator(mode="after")
     def fallback_under_output(self) -> Self:
@@ -393,7 +412,7 @@ class AgentCallConfig(BaseModel):
         return self
 
 
-class AgentCall(NamedInputs, Step[PromptInput, Any, AgentCallConfig]):
+class AgentCall(AgentStep[PromptInput, Any, AgentCallConfig]):
     """Ask one agent's model once for an object valid under the configured schema, or settle the fallback.
 
     ``done`` carries the model's answer and ``no_answer`` the configured fallback;
@@ -404,37 +423,16 @@ class AgentCall(NamedInputs, Step[PromptInput, Any, AgentCallConfig]):
     key = "agent_call"
     label = "Call agent"
     summary = "Ask an agent once, without tools, for an answer that matches a schema."
-
-    @classmethod
-    def grant_targets(cls, config: Any) -> tuple[TriggerGrantTarget, ...]:
-        """The principal calls the configured agent."""
-        return agent_grant_targets(config)
     mode = StepMode.IO
     timeout = agent_call_claim()
     retry = RetryPolicy(max_attempts=2)
     outcomes = {"done": "Answered", "no_answer": "Fallback used"}
     effect_idempotent = True
 
-    @classmethod
-    def output_schema(cls, *, config: Any = None, outcomes: set[str] | None = None) -> dict[str, Any]:
-        """Nest the configured schema under ``output`` so publication checks later bindings against it."""
-        if config is None:
-            return {}
-        definitions: dict[str, Any] = {}
-        return {
-            "type": "object",
-            "properties": {"output": embed_schema(config.output, definitions)},
-            "required": ["output"],
-            "additionalProperties": False,
-            "$defs": definitions,
-        }
-
     def run(self, ctx: Any) -> Done:
         """Check access as ``start_conversation`` does, then ask the agent's model once as the agent."""
-        data = ctx.input.prompt_data(ctx.config.inputs)
-        prompt = render_prompt(ctx.config.prompt_template, context=subject_context(ctx.subject), data=data)
-        agent = ctx.load(apps.get_model("agents", "Agent"), ctx.config.agent, permission='comment')
-        ctx.run.version.require_publisher_access(self.grant_targets(ctx.config))
+        prompt = self.prompt(ctx)
+        agent = self.callable_agent(ctx)
         if blocker := agent.chat_blocker():
             return self.fallback(ctx, blocker)
         ctx.heartbeat()

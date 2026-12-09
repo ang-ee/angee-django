@@ -500,12 +500,12 @@ def test_file_pages_creates_ordered_markdown_from_projected_text(
                 {
                     "index": 0,
                     "outcome": "done",
-                    "output": {"text": "Context text."},
+                    "output": {"output": {"markdown": "Context text."}},
                 },
                 {
                     "index": 1,
                     "outcome": "done",
-                    "output": {"text": "Checks text."},
+                    "output": {"output": {"markdown": "Checks text."}},
                 },
             ],
         },
@@ -538,7 +538,7 @@ def test_file_pages_creates_top_level_markdown_beside_a_top_level_brief(
             "folder": None,
             "prefix": "Top-level brief",
             "items": [{"title": "Answer"}],
-            "texts": [{"index": 0, "outcome": "done", "output": {"text": "Answer body."}}],
+            "texts": [{"index": 0, "outcome": "done", "output": {"output": {"markdown": "Answer body."}}}],
         },
         config={"title": "{prefix}: {title}"},
     )
@@ -568,7 +568,7 @@ def test_file_pages_refuses_a_nonfolder_parent_before_creating_any_page(
             "texts": [{
                 "index": 0,
                 "outcome": "done",
-                "output": {"text": "Body."},
+                "output": {"output": {"markdown": "Body."}},
             }],
         },
         config={"title": "{prefix}: {number}. {title}"},
@@ -595,7 +595,7 @@ def test_file_pages_refuses_a_composed_title_over_the_page_limit(
             "texts": [{
                 "index": 0,
                 "outcome": "done",
-                "output": {"text": "Body."},
+                "output": {"output": {"markdown": "Body."}},
             }],
         },
         config={"title": "{prefix}: {title}"},
@@ -988,3 +988,12 @@ def test_both_shipped_workflow_definitions_have_no_issues_with_the_real_steps() 
         "declined": "neutral",
     }
     assert contribution.published_document()["outcome_reads_as"] == {"declined": "neutral"}
+
+
+def test_shipped_workflows_pass_their_declaration_checks() -> None:
+    """The mapped writers' ``output.markdown`` fits the filing step: no shipped workflow is refused."""
+
+    from django.core import checks
+
+    refused = [message.msg for message in checks.run_checks() if message.id == "workflows.E003"]
+    assert refused == []
