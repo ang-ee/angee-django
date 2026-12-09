@@ -44,7 +44,6 @@ SETTINGS: _Settings = {
         "django.middleware.csrf.CsrfViewMiddleware",
         "django.contrib.auth.middleware.AuthenticationMiddleware",
         "rebac.middleware.ActorMiddleware",
-        "angee.iam.middleware.RequesterIdentityMiddleware",
         "angee.iam.middleware.BearerTokenCsrfExemptMiddleware",
         "axes.middleware.AxesMiddleware",
     ],
