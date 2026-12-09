@@ -128,7 +128,7 @@ dev = [
     {include-group = "checks"},
     "angee-base[testing]==3.0.0",
     "daphne>=4.0",
-    "django-zed-rebac[caveats]>=0.42.4,<0.43",
+    "django-zed-rebac[caveats]>=0.50.0,<0.51",
     "faker>=30.0",
     "hypothesis>=6.100",
     "html5lib>=1.1,<2",
