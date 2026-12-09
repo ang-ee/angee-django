@@ -33,12 +33,15 @@ export function WorkflowsPage() {
     </List>
     <Form eyebrow={t("catalogue.eyebrow")}>
       <Field name="name" label={t("catalogue.name")} title />
+      {/* A normal full-width field, as on the agent sheet, not the form's auto-detected body. */}
+      <Group columns={1}>
+        <Field name="description" label={t("catalogue.description")} widget="textarea" body={false} />
+      </Group>
       <Group columns={2}>
         <Field name="key" label={t("catalogue.key")} />
         <Field name="subject_model" label={t("catalogue.subjectModel")} readOnly />
         <Field name="published.number" label={t("catalogue.publishedVersion")} readOnly />
       </Group>
-      <Field name="description" label={t("catalogue.description")} widget="textarea" />
     </Form>
   </ResourceList>;
 }
