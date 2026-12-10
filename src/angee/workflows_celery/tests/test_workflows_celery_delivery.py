@@ -118,7 +118,7 @@ def test_sustained_backlog_retains_the_oldest_delivery_without_an_attempt(celery
     assert not any(execute(**payload["kwargs"]) for payload in copies[1:])
     assert StepAttempt.system_queryset().filter(step_run=step_run).count() == 1
     assert WorkflowRun.system_queryset().get(pk=run.pk).status == RunStatus.SUCCEEDED
-    assert next(payload for name, payload in sent if name == "workflows.wake_run")["queue"] is None
+    assert next(payload for name, payload in sent if name == "workflows.wake_run")["queue"] == "workflows"
     assert settings.CELERY_BEAT_SCHEDULE["workflows.tick"]["options"] == {"expires": 45}
 
     queued = WorkflowRun.objects.start(workflow, actor=actor)

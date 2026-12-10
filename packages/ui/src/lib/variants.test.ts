@@ -17,3 +17,14 @@ describe("recipeAxes", () => {
     expect(recipeAxes(tv({ base: "flex" }))).toEqual({});
   });
 });
+
+describe("Angee spacing tokens merge as sizes", () => {
+  test("a later h-auto replaces a named-token height, so a wrapping control can grow", () => {
+    const base = tv({ base: "", variants: { size: { md: "h-input-h px-2" } } });
+    const grows = tv({ extend: base, variants: { size: { md: "h-auto min-h-input-h" } } });
+    const classes = grows({ size: "md" }).split(" ");
+    expect(classes).toContain("h-auto");
+    expect(classes).not.toContain("h-input-h");
+    expect(classes).toContain("min-h-input-h");
+  });
+});

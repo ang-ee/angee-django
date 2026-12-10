@@ -13,6 +13,7 @@ from pydantic import BaseModel
 from angee.resources.entries import ResourceEntry, ResourceGroup
 from angee.resources.loader import DeclarationReading
 from angee.resources.managers import without_database
+from angee.workflows.awaits import AwaitRunInput
 from angee.workflows.definition import Definition, DefinitionInvalid
 from angee.workflows.resources import WORKFLOW_EXTENSION_KIND, WorkflowDefinitionResource
 from angee.workflows.steps import Step
@@ -45,9 +46,22 @@ class ListUntyped(Step[None, Listing, None]):
     key = "list_untyped"
 
 
+class Runs(BaseModel):
+    """Runs to await, one per item."""
+
+    items: list[AwaitRunInput]
+
+
+class ListRuns(Step[None, Runs, None]):
+    """Produce runs for a mapped await."""
+
+    key = "list_runs"
+
+
 @pytest.fixture(autouse=True)
 def untyped_listing(register_step):
     register_step(ListUntyped)
+    register_step(ListRuns)
 
 
 def check(*workflows: dict[str, Any]) -> list[checks.CheckMessage]:
@@ -100,6 +114,29 @@ def test_an_await_reads_the_outcomes_of_the_workflow_declared_beside_it():
 
     assert check(child, parent) == []
     assert [message.id for message in check(parent)] == ["workflows.W001"]
+
+
+def test_an_await_of_a_workflow_that_maps_its_own_awaits_reads_its_contract():
+    """The awaited workflow's item schema is computed before its own awaits read their contracts."""
+
+    grandchild = {"key": "grandchild", "draft": {"nodes": {"entry": {"step": "echo"}}, "results": [{"from": "entry"}]}}
+    child = {"key": "child", "draft": {
+        "nodes": {
+            "runs": {"step": "list_runs", "next": {"done": "wait"}},
+            "wait": {"step": "map", "input": {"items": {"from": "runs", "path": ["items"]}},
+                     "body": {"step": "await_run", "config": {"expects": "grandchild"}}},
+        },
+        "results": [{"from": "wait"}],
+    }}
+    parent = {"key": "parent", "draft": {
+        "nodes": {"wait": {"step": "await_run", "config": {"expects": "child"}, "next": dict.fromkeys(
+            ("done", "error", "canceled", "interrupted", "failed"), "after",
+        )}, "after": {"step": "list_untyped"}},
+        "results": [{"from": "after"}],
+    }}
+
+    messages = [message.msg.split(": ", 1)[1] for message in check(grandchild, child, parent)]
+    assert messages == [], messages
 
 
 @pytest.mark.django_db

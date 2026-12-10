@@ -5,7 +5,8 @@ import { useMessagingT } from "./i18n";
 
 /** One reply quote for readers, transcripts and the record-discussion composer. */
 export function MessageReplyQuote({ message, href, onOpen, onClear, className }: {
-  message: { preview: string; message_type?: string | null; sender?: SenderIdentity | null };
+  /** A quoted message the reader cannot read is an identity stub: its preview is null. */
+  message: { preview: string | null; message_type?: string | null; sender?: SenderIdentity | null };
   href?: string;
   onOpen?: () => void;
   onClear?: () => void;

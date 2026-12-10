@@ -14,6 +14,13 @@ each item are evaluated once.
 Cells, filters, counts and :meth:`ChecklistResultManager.assess` all read that
 expression; the Python projection only adds each item's recorded detail,
 evidence and time, chosen by the statuses the SQL returned.
+
+A model that keeps its checklist state (``ChecklistMixin.checklist_state_kept``)
+stores the rule's answer per record (:class:`ChecklistStateManager`). Its
+status, category and blocking expressions, counts and node projection then read
+that state, as long as its reader may read every result of a record it may
+read; under a stricter result policy they read the rule itself. Recording, the
+completion test and the single-record assessment always read the rule.
 """
 
 from __future__ import annotations
@@ -24,7 +31,9 @@ from dataclasses import dataclass, replace
 from dataclasses import field as dataclass_field
 from datetime import UTC, datetime
 from functools import cached_property, partial, reduce
-from operator import and_
+from itertools import batched
+from operator import and_, attrgetter
+from time import monotonic
 from typing import TYPE_CHECKING, Any, Literal, Self, cast
 
 from django.apps import apps
@@ -33,13 +42,14 @@ from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import models, router, transaction
 from django.db.models.fields.json import KeyTextTransform, KeyTransform
-from django.db.models.functions import Coalesce, JSONObject
+from django.db.models.functions import Coalesce, JSONObject, NullIf
 from django.db.models.lookups import Exact, In, IsNull
 from django.utils import timezone
 from rebac import current_actor, generic_target, system_context
 from rebac.actors import is_sudo
 from rebac.conf import app_settings
 from rebac.field_backing import canonical_model
+from rebac.managers import RebacQuerySet
 from rebac.relation_loading import relation_actor
 from rebac.schema.cache import schema_operation
 
@@ -50,6 +60,7 @@ from angee.base.models.identity import public_id_for
 from angee.base.models.persistence import lock_subject_of
 from angee.base.permissions import candidate_relationships, require_rebac_queryset
 from angee.base.querysets import AngeeQuerySet
+from angee.base.signals import send_bulk_update
 from angee.checklists.contracts import (
     ATTENTION_STATUSES,
     PASSING_STATUSES,
@@ -64,7 +75,7 @@ if TYPE_CHECKING:
     from django.db.backends.base.base import BaseDatabaseWrapper
     from django.db.models.sql.compiler import SQLCompiler, _AsSqlType
 
-    from angee.checklists.models import ChecklistEvidence, ChecklistMixin, ChecklistResult
+    from angee.checklists.models import ChecklistEvidence, ChecklistMixin, ChecklistResult, ChecklistState
 
 
 NO_RESULT_DETAIL = "No check result is available."
@@ -74,7 +85,29 @@ LATEST_ORDER = ("-created_at", "-id")
 """The order whose first row per item is its result: append order, which the primary key breaks ties in."""
 
 
+def _superseded() -> models.Exists:
+    """Whether a result row has a later result for its record and key, in :data:`LATEST_ORDER`: it is not the latest.
+
+    The same order as :data:`LATEST_ORDER`, spelled as a probe: a later
+    ``created_at``, or the same one and a larger primary key. The later row is
+    found structurally, whoever reads, so an unreadable latest result still
+    hides an older readable one. One probe of the result index per row keeps a
+    record's read linear in its results however a planner joins it; a ranking
+    correlated to each row re-ranked the record's results once per row.
+    """
+
+    return models.Exists(_result_model()._base_manager.filter(
+        parent_content_type_id=models.OuterRef("parent_content_type_id"),
+        parent_object_id=models.OuterRef("parent_object_id"),
+        key=models.OuterRef("key"),
+    ).filter(
+        models.Q(created_at__gt=models.OuterRef("created_at"))
+        | models.Q(created_at=models.OuterRef("created_at"), pk__gt=models.OuterRef("pk")),
+    ))
+
+
 def _mixin() -> type[ChecklistMixin]:
+    # Deferred: models.py imports this module for its managers, so importing the mixin here at load would cycle.
     from angee.checklists.models import ChecklistMixin
 
     return ChecklistMixin
@@ -86,6 +119,24 @@ def _result_model() -> type[ChecklistResult]:
 
 def _evidence_model() -> type[ChecklistEvidence]:
     return cast("type[ChecklistEvidence]", apps.get_model("checklists", "ChecklistEvidence"))
+
+
+def _state_model() -> type[ChecklistState]:
+    return cast("type[ChecklistState]", apps.get_model("checklists", "ChecklistState"))
+
+
+def _record_results(model: type[models.Model], record: str = "pk") -> models.QuerySet[Any]:
+    """The results of ``model``'s record at ``record``, correlated by its content type's natural key.
+
+    Building it reads no rows.
+    """
+
+    target = canonical_model(model) or model
+    return _result_model()._base_manager.filter(
+        parent_content_type__app_label=target._meta.app_label,
+        parent_content_type__model=target._meta.model_name,
+        parent_object_id=models.OuterRef(record),
+    )
 
 
 def _target_content_type(model: type[models.Model]) -> ContentType:
@@ -145,6 +196,13 @@ class _ReadScope:
         return cls(actor, model=model, record_ids=record_ids)
 
 
+recording: ContextVar[bool] = ContextVar("checklists_recording", default=False)
+"""Set while the recorder appends a result: the one path a result is inserted on.
+
+``ChecklistResult.validate_persistence`` refuses any other insert, so every
+result reaches its record's stored state (:meth:`ChecklistStateManager.keep`).
+"""
+
 _compiling: ContextVar[_ReadScope | None] = ContextVar("checklists_compiling", default=None)
 """The read scope of the assessment compiling now, shared by the read gates it nests."""
 
@@ -197,10 +255,6 @@ class _LatestReadable(models.Expression):
         model = _result_model()
         app_label, model_name = self.record_type
         record = {"parent_content_type__app_label": app_label, "parent_content_type__model": model_name}
-        # Each row's own record's structurally latest result per key, before the reader's scope applies.
-        latest = model._base_manager.filter(
-            **record, parent_object_id=models.OuterRef("parent_object_id")
-        ).first_per_group("key", order_by=LATEST_ORDER, limit=1)
         scope = _ReadScope.compiling(
             self.actor, model=apps.get_model(app_label, model_name), record_ids=self.record_ids,
         ).results
@@ -213,7 +267,8 @@ class _LatestReadable(models.Expression):
         )
         columns = {field.attname: models.F(field.attname) for field in model._meta.concrete_fields}
         rows = (
-            readable.filter(**record, parent_object_id=models.OuterRef("pk"), pk__in=latest.values("pk"))
+            # Each item's structurally latest result, then the reader's scope: never an older readable one.
+            readable.filter(~_superseded(), **record, parent_object_id=models.OuterRef("pk"))
             .order_by("pk")
             .values(_item=JSONObject(**columns, evidence=JSONArraySubquery(links)))
         )
@@ -269,10 +324,12 @@ type Selection = (
 
 
 class ChecklistStatuses(models.Func):
-    """Assess one record row's checklist for ``actor``, in one scalar subquery.
+    """Assess one record row's checklist for ``actor``, in one scalar subquery: the status rule.
 
-    Build it through :meth:`for_rows`, which reads the reader a record queryset
-    carries; ``actor`` ``None`` reads through REBAC's ambient scope.
+    Built directly, it is always the rule, as the record's own assessment, the
+    completion test and the stored state's assessment read it. :meth:`for_rows`
+    is the one reader's entry, which reads a model's stored answer where it
+    keeps one. ``actor`` ``None`` reads through REBAC's ambient scope.
 
     ``select`` names the output: ``"status"`` (the record's summary),
     ``("category", key)``, ``"next_blocking"`` (the first blocking item that has
@@ -291,8 +348,6 @@ class ChecklistStatuses(models.Func):
             raise TypeError(f"{model._meta.label} does not compose ChecklistMixin.")
         self.checklist: Checklist = model.checklist()
         self.select = select
-        target = canonical_model(model) or model
-        self.record_type = (target._meta.app_label, target._meta.model_name)
         self.actor = actor
         self.model = model
         self.record_ids = None if record_ids is None else tuple(record_ids)
@@ -322,21 +377,34 @@ class ChecklistStatuses(models.Func):
     @classmethod
     def for_rows(
         cls, rows: models.QuerySet[Any], select: Selection, *, record_ids: Sequence[Any] | None = None,
-        revisions: Mapping[Any, str | None] | None = None,
-    ) -> ChecklistStatuses:
-        """Assess ``rows``' records for the reader the queryset carries."""
+        page_revisions: bool = False,
+    ) -> models.Expression:
+        """Assess ``rows``' records for the reader the queryset carries: the one dispatch of every list read.
 
+        Where :func:`_reads_state` admits the rows, ``select`` reads the stored
+        state's answer, one indexed probe per row in the same vocabulary, which
+        lags a change of the token until the model's refresh reaches it.
+        Otherwise it reads the rule; with ``page_revisions`` the page's tokens
+        are read first, once, in a statement of their own. ``"completion"``
+        always reads the rule: it is the test at the current token that gates
+        and the sweep decide on.
+        """
+
+        if select != "completion" and _reads_state(rows):
+            return _stored_statuses(rows.model, select)
+        revisions = None
+        if page_revisions:
+            revision = rows.model.checklist_revision_expression()
+            if revision is None:
+                revision = models.Value("", output_field=models.CharField())
+            page = rows.order_by().annotate(_checklist_page_revision=revision)
+            revisions = dict(page.values_list("pk", "_checklist_page_revision"))
         return cls(rows.model, actor=relation_actor(rows), select=select, record_ids=record_ids, revisions=revisions)
 
     def _results(self, record: str = "pk") -> Any:
         """The record's results, correlated by its content type's natural key so building reads no rows."""
 
-        app_label, model_name = self.record_type
-        return _result_model()._base_manager.filter(
-            parent_content_type__app_label=app_label,
-            parent_content_type__model=model_name,
-            parent_object_id=models.OuterRef(record),
-        )
+        return _record_results(self.model, record)
 
     def _shown(self) -> models.Q:
         """A result row the reader may read."""
@@ -393,11 +461,6 @@ class ChecklistStatuses(models.Func):
     def _retired_status(self) -> models.Subquery:
         """The strongest attention status among the readable latest results of retired keys."""
 
-        latest = (
-            self._results("parent_object_id")
-            .exclude(key__in=self.checklist.keys)
-            .first_per_group("key", order_by=LATEST_ORDER, limit=1)
-        )
         strength = models.Case(
             *(models.When(status=status, then=models.Value(rank)) for rank, status in enumerate(ATTENTION_STATUSES)),
             output_field=models.IntegerField(),
@@ -405,7 +468,7 @@ class ChecklistStatuses(models.Func):
         alerting = (
             self._results()
             .exclude(key__in=self.checklist.keys)
-            .filter(self._shown(), status__in=ATTENTION_STATUSES, pk__in=latest.values("pk"))
+            .filter(~_superseded(), self._shown(), status__in=ATTENTION_STATUSES)
             .annotate(_strength=strength)
             .order_by("_strength")
         )
@@ -749,6 +812,155 @@ def assessment(
     )
 
 
+@schema_operation
+def _reads_state(rows: models.QuerySet[Any]) -> bool:
+    """Whether ``rows``' reader sees the stored state: their model keeps it and their reader reads every result.
+
+    The state is the rule's answer for a reader who may read every result.
+    ``REBAC_ENABLED`` off reads every result, and so does a named system context
+    the rows read under. Otherwise the rows must be read-scoped, a REBAC queryset
+    whose scope admits each row for the same reader the rule would scope the
+    results for, and the result's ``read`` must provably be its record's
+    (the bounded parent proof): then every row it reads shows its state. Unscoped
+    rows read under a reader, a stricter authored or overridden result policy, and
+    no reader at all read the rule. The proof's reads of the effective schema
+    share one snapshot, and the snapshot of the operation that asks, where there
+    is one.
+    """
+
+    model = rows.model
+    if not issubclass(model, _mixin()) or not model.checklist_state_kept or model._meta.proxy:
+        return False
+    if not app_settings.REBAC_ENABLED:
+        return True
+    pinned = relation_actor(rows)
+    if pinned is None and is_sudo():
+        return True
+    if not isinstance(rows, RebacQuerySet):
+        return False
+    reader, unscoped = rows.effective_actor(strict=False)
+    if unscoped or reader is None or (pinned is not None and pinned != reader):
+        return False
+    result = _result_model()
+    return result.uses_parent_permission("read", bounded=True) and result.bounded_parent_permission_matches(
+        canonical_model(model) or model, "read",
+    )
+
+
+def _states(model: type[models.Model], record: str = "pk") -> models.QuerySet[Any]:
+    """``model``'s stored states of the record at ``record``, correlated by natural keys so building reads no rows."""
+
+    target = canonical_model(model) or model
+    return _state_model()._base_manager.filter(
+        parent_content_type__app_label=target._meta.app_label,
+        parent_content_type__model=target._meta.model_name,
+        parent_object_id=models.OuterRef(record),
+        checklist_type__app_label=model._meta.app_label,
+        checklist_type__model=model._meta.model_name,
+    )
+
+
+class _JSONValue(models.Func):
+    """A stored JSON column nested in a JSON object: SQLite reads its text as JSON only through ``json()``."""
+
+    template = "%(expressions)s"
+    output_field = models.JSONField()
+
+    def as_sqlite(
+        self, compiler: SQLCompiler, connection: BaseDatabaseWrapper, **extra_context: Any,
+    ) -> _AsSqlType:
+        return super().as_sql(compiler, connection, template="json(%(expressions)s)", **extra_context)
+
+
+def _stored_statuses(model: type[models.Model], select: Selection) -> models.Expression:
+    """The stored state's answer for ``select``, in the rule's vocabulary: one indexed probe per record row.
+
+    A record with no state, which has no results, reads the rule's answer for no
+    results (:func:`_unrecorded_state`).
+    """
+
+    unrecorded = _unrecorded_state(cast("type[ChecklistMixin]", model).checklist())
+    output: models.Field
+    value: Any
+    if isinstance(select, tuple):
+        value, default, output = KeyTextTransform(select[1], "categories"), unrecorded["categories"][select[1]], (
+            models.CharField()
+        )
+    elif select == "status":
+        value, default, output = models.F("status"), unrecorded["status"], models.CharField()
+    elif select == "next_blocking":
+        # One probe: an empty string is a state with nothing blocked, NULL a record with no state.
+        probe = _states(model).annotate(_value=Coalesce("next_blocking", models.Value(""))).values("_value")[:1]
+        return NullIf(
+            Coalesce(models.Subquery(probe), models.Value(unrecorded["next_blocking"] or "")),
+            models.Value(""), output_field=models.CharField(null=True),
+        )
+    elif select in ("vector", "projection"):
+        names = ("status", "categories") if select == "vector" else STATE_PROJECTION
+        value = JSONObject(**{
+            name: _JSONValue(models.F(name)) if name in ("categories", "items", "stale") else models.F(name)
+            for name in names
+        })
+        default, output = {name: unrecorded[name] for name in names}, models.JSONField()
+    else:
+        raise ValueError(f"The stored state has no {select!r} answer: completion is read at the current token.")
+    probe = _states(model).annotate(_value=value).values("_value")[:1]
+    return Coalesce(
+        models.Subquery(probe, output_field=output), models.Value(default, output_field=output), output_field=output,
+    )
+
+
+STATE_PROJECTION = ("status", "categories", "items", "stale", "closed", "revision")
+"""The stored state's columns a record's assessment reads, in the shape of the rule's projection."""
+
+
+def _unrecorded(checklist: Checklist) -> dict[str, Any]:
+    """The rule's projection of a record with no results: every item not checked, and a category not applicable
+    only when it has no items."""
+
+    return {
+        "status": ChecklistStatus.NOT_CHECKED.value,
+        "categories": {
+            category.key: (ChecklistStatus.NOT_CHECKED if checklist.category_items(category.key)
+                           else ChecklistStatus.NOT_APPLICABLE).value
+            for category in checklist.categories
+        },
+        "items": dict.fromkeys(checklist.keys, ChecklistStatus.NOT_CHECKED.value),
+        "stale": {},
+        "closed": False,
+        "revision": None,
+    }
+
+
+def _unrecorded_state(checklist: Checklist) -> dict[str, Any]:
+    """The stored columns of a record with no results: every default a stored read falls back to."""
+
+    return _state_fields(checklist, _unrecorded(checklist))
+
+
+def _state_fields(checklist: Checklist, statuses: Mapping[str, Any]) -> dict[str, Any]:
+    """The stored columns of one record's projection by the rule, with completion and the first unmet block.
+
+    Completion is :class:`ChecklistAssessment`'s own reading of a current
+    evaluation, ``complete and not stale``; the first unmet block is its
+    ``blocking_unmet``.
+    """
+
+    assessed = assessment(checklist, statuses, ())
+    unmet = assessed.blocking_unmet
+    return {
+        "digest": checklist.digest,
+        "revision": statuses.get("revision"),
+        "closed": bool(statuses.get("closed")),
+        "status": assessed.status,
+        "next_blocking": unmet[0].key if unmet else None,
+        "complete": assessed.complete and not assessed.stale,
+        "categories": dict(statuses.get("categories") or {}),
+        "items": dict(statuses.get("items") or {}),
+        "stale": {key: bool(value) for key, value in (statuses.get("stale") or {}).items()},
+    }
+
+
 class ChecklistResultQuerySet[ResultT: ChecklistResult](AppendOnlyQuerySet[ResultT], AngeeQuerySet[ResultT]):
     """Results are recorded once, through :meth:`ChecklistResultManager.record`."""
 
@@ -808,6 +1020,7 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
             if revision is not None and revision != token:
                 raise StaleChecklistRevision("The evaluated checklist revision is no longer current.")
             result = self._append(record, finding, token or "", links)
+            _state_model().objects.keep(record, revision=token)
             self._announce_completion(record, checklist, token)
             return result
 
@@ -944,6 +1157,7 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
             if revision is None or revision != self._revision(record):
                 raise StaleChecklistRevision("The evaluated checklist revision is no longer current.")
             appended = tuple(self._append(record, by_key[key], revision, admitted[key]) for key in checklist.keys)
+            _state_model().objects.keep(record, revision=revision)
             self._announce_completion(record, checklist, revision)
             return appended
 
@@ -990,9 +1204,13 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         )
         if not is_sudo():
             result.require_access("create")
-        with system_context(reason="checklists.record"):
-            result.sudo(reason="checklists.record").save(force_insert=True)
-            result.unsudo()
+        appending = recording.set(True)
+        try:
+            with system_context(reason="checklists.record"):
+                result.sudo(reason="checklists.record").save(force_insert=True)
+                result.unsudo()
+        finally:
+            recording.reset(appending)
         if links:
             with system_context(reason="checklists.record_evidence"):
                 evidence_model.objects.bulk_create(
@@ -1004,25 +1222,39 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         return result
 
     def delete_for_record(self, record: models.Model) -> int:
-        """Delete ``record``'s results, with their evidence links, whoever deletes the record.
+        """Delete ``record``'s results, with their evidence links and its stored states, whoever deletes the record.
 
         Only rows keyed on ``record`` itself: rows a merged-away record keeps under
         its own identity stay. Returns the number of results deleted.
         """
 
-        return self._delete(self.for_record(record))
+        deleted = self._delete(self.for_record(record))
+        _state_model().objects.forget(record)
+        return deleted
 
     def delete_supported_by(self, evidence: models.Model) -> int:
         """Delete every result ``evidence`` supports, with all their links, whoever deletes it.
 
         A result with several links goes when any one goes: it must not outlive
-        its supporting evidence. Returns the number of results deleted.
+        its supporting evidence. The stored states of the records those results
+        were on are assessed again. Returns the number of results deleted.
         """
 
         links = _evidence_model()._base_manager.filter(**generic_target(evidence).lookups(_evidence_model(), "record"))
         if not links.exists():
             return 0
-        return self._delete(self.filter(pk__in=links.values("result_id")))
+        parents: dict[int, set[Any]] = {}
+        if _state_model().objects.kept_models():
+            # Whoever deletes the evidence: its results' records are read structurally, as the delete itself runs.
+            supported = self.model._base_manager.filter(pk__in=links.values("result_id"))
+            for content_type_id, object_id in supported.values_list("parent_content_type_id", "parent_object_id"):
+                parents.setdefault(content_type_id, set()).add(object_id)
+        deleted = self._delete(self.filter(pk__in=links.values("result_id")))
+        for content_type_id, object_ids in sorted(parents.items()):
+            target = ContentType.objects.get_for_id(content_type_id).model_class()
+            if target is not None:
+                _state_model().objects.keep_records(target, sorted(object_ids))
+        return deleted
 
     @schema_operation
     def _delete(self, rows: ChecklistResultQuerySet[ResultT]) -> int:
@@ -1041,11 +1273,14 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
     def assess_page(
         self, model: type[models.Model], record_ids: Sequence[Any], *, actor: Any = None,
     ) -> dict[Any, ChecklistAssessment]:
-        """Capture page tokens once, then assess bounded results in one policy snapshot.
+        """Assess a materialized page of records in one policy snapshot, from their stored state where kept.
 
-        The materialized page keeps these input tokens for its other read-only
-        projections. Scalar and mutation reads compute the token in their own
-        assessment statement instead.
+        A model that keeps its state is read from it: the page computes no token,
+        so it can show what was assessed before a change its refresh has not
+        reached yet. Otherwise the page captures its tokens once, then assesses
+        bounded results; it keeps those input tokens for its other read-only
+        projections. The single-record assessment (:meth:`assess`) and mutation
+        checks read the rule at the current token instead.
         """
         if not record_ids:
             return {}
@@ -1053,21 +1288,19 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
             raise TypeError(f"{model._meta.label} does not compose ChecklistMixin.")
         scoped = require_rebac_queryset(model, actor=actor) if actor is not None else model._default_manager.all()
         rows = scoped.filter(pk__in=record_ids).order_by()
-        revision = model.checklist_revision_expression()
-        if revision is None:
-            revision = models.Value("", output_field=models.CharField())
-        revisions = dict(rows.annotate(_checklist_page_revision=revision).values_list("pk", "_checklist_page_revision"))
-        return self._assess_rows(rows, record_ids, revisions=revisions)
+        statuses = ChecklistStatuses.for_rows(rows, "projection", record_ids=record_ids, page_revisions=True)
+        return self._assess_rows(rows, record_ids, statuses)
 
     def _assess_rows(
-        self, rows: models.QuerySet[Any], record_ids: Sequence[Any], *,
-        revisions: Mapping[Any, str | None] | None = None,
+        self, rows: models.QuerySet[Any], record_ids: Sequence[Any], statuses: models.Expression,
     ) -> dict[Any, ChecklistAssessment]:
+        """Project ``statuses`` (a ``"projection"``) beside each record's latest readable results, in one fetch."""
+
         model = rows.model
         target = canonical_model(model) or model
         checklist = model.checklist()
         projected = rows.annotate(
-            _statuses=ChecklistStatuses.for_rows(rows, "projection", record_ids=record_ids, revisions=revisions),
+            _statuses=statuses,
             _latest=_LatestReadable(
                 relation_actor(rows), (target._meta.app_label, target._meta.model_name), record_ids=record_ids,
             ),
@@ -1106,11 +1339,17 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         }
 
     def assess(self, record: ChecklistMixin) -> ChecklistAssessment:
-        """Assess one record for the ambient actor through the same rule its list reads."""
+        """Assess one record for the ambient actor through the rule, at its current content token.
+
+        Gates and reports read this, never a stored state: a verdict waits for
+        the checks of the content it decides on.
+        """
         model = type(record)
         rows = model._default_manager.filter(pk=record.pk).order_by()
-        return self._assess_rows(rows, [record.pk])[record.pk]
+        statuses = ChecklistStatuses(model, actor=relation_actor(rows), select="projection", record_ids=[record.pk])
+        return self._assess_rows(rows, [record.pk], statuses)[record.pk]
 
+    @schema_operation
     def counts(
         self,
         rows: models.QuerySet[Any],
@@ -1118,9 +1357,11 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         """Count records by summary status and by category and attention status.
 
         Probe the actor-scoped rows before constructing the status vector. When
-        rows exist, one fresh grouped statement reads both sets of counts and
-        all current revisions together. The probe supplies no row IDs or status
-        data to that statement.
+        rows exist, one fresh grouped statement reads both sets of counts, as
+        :meth:`ChecklistStatuses.for_rows` reads them: the stored states where the
+        model keeps them, else the rule. The probe supplies no row IDs or status
+        data to that statement. The count is one schema operation: the probe, the
+        decision and the grouped read share one validated policy snapshot.
 
         Summary buckets are the nonempty statuses, summing to the rows counted.
         Attention lists every declared category, in order with its label, and each
@@ -1137,16 +1378,16 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
                 .annotate(count=models.Count("pk"))
                 .order_by()
             )
+        vectors = [(row["_checklist_vector"], row["count"]) for row in grouped]
         summary: dict[str, int] = {}
         attention: dict[tuple[str, str], int] = {}
-        for row in grouped:
-            vector = row["_checklist_vector"]
+        for vector, count in vectors:
             if not isinstance(vector, dict):
                 raise ValueError("The checklist status projection has the wrong shape.")
-            summary[vector["status"]] = summary.get(vector["status"], 0) + row["count"]
+            summary[vector["status"]] = summary.get(vector["status"], 0) + count
             for category, status in (vector.get("categories") or {}).items():
                 if status in ATTENTION_STATUSES:
-                    attention[category, status] = attention.get((category, status), 0) + row["count"]
+                    attention[category, status] = attention.get((category, status), 0) + count
         return sorted(summary.items()), [
             (category.key, category.label, status, attention.get((category.key, status), 0))
             for category in checklist.categories
@@ -1166,13 +1407,16 @@ def _references(links: Iterable[Mapping[str, Any]]) -> tuple[EvidenceReference, 
 
 
 def checklist_status(rows: models.QuerySet[Any]) -> models.Expression:
-    """The record's summary status, for list cells and the ``checklist_status`` filter."""
+    """The record's summary status, for list cells and the ``checklist_status`` filter.
+
+    Read through :meth:`ChecklistStatuses.for_rows`.
+    """
 
     return ChecklistStatuses.for_rows(rows, "status")
 
 
 def checklist_category_status(rows: models.QuerySet[Any], *, category: str) -> models.Expression:
-    """One category's status, for the ``checklist_<category>`` filters."""
+    """One category's status, for the ``checklist_<category>`` filters (:meth:`ChecklistStatuses.for_rows`)."""
 
     if not rows.model.checklist().category_items(category):
         return models.Value(ChecklistStatus.NOT_APPLICABLE, output_field=models.CharField())
@@ -1180,15 +1424,17 @@ def checklist_category_status(rows: models.QuerySet[Any], *, category: str) -> m
 
 
 def checklist_next_blocking(rows: models.QuerySet[Any]) -> models.Expression:
-    """The first blocking item that has not passed, or ``NULL``: records still blocked filter on it."""
+    """The first blocking item that has not passed, or ``NULL``: records still blocked filter on it.
+
+    For a model that keeps its checklist state it is advisory, the stored answer
+    that lags a change of the token until the refresh reaches it; a gate reads
+    :attr:`ChecklistAssessment.blocking_unmet` of the record's own assessment.
+    """
 
     return ChecklistStatuses.for_rows(rows, "next_blocking")
 
 
-def checklist_completion(
-    rows: models.QuerySet[Any], *, record_ids: Sequence[Any] | None = None,
-    revisions: Mapping[Any, str | None] | None = None,
-) -> models.Expression:
+def checklist_completion(rows: models.QuerySet[Any]) -> models.Expression:
     """Each record's content token and whether every declared item has a result at it.
 
     One JSON object per row, ``{"revision": ..., "complete": ...}``: the test
@@ -1201,7 +1447,7 @@ def checklist_completion(
     whoever could read the results.
     """
 
-    return ChecklistStatuses.for_rows(rows, "completion", record_ids=record_ids, revisions=revisions)
+    return ChecklistStatuses.for_rows(rows, "completion")
 
 
 class ChecklistEvidenceQuerySet(AppendOnlyQuerySet[Any], AngeeQuerySet[Any]):
@@ -1209,3 +1455,382 @@ class ChecklistEvidenceQuerySet(AppendOnlyQuerySet[Any], AngeeQuerySet[Any]):
 
 
 ChecklistEvidenceManager = AngeeManager.from_queryset(ChecklistEvidenceQuerySet)
+
+
+@dataclass(frozen=True)
+class ChecklistStateRebuild:
+    """What a rebuild of the stored checklist states wrote, deleted, and, when checking, found different."""
+
+    written: int = 0
+    deleted: int = 0
+    differing: tuple[str, ...] = ()
+    """``"<model label> <record id>"`` of each state that differs from the rule's answer, when checking."""
+
+
+@dataclass(frozen=True)
+class ChecklistRefresh:
+    """One record as :meth:`ChecklistStateManager.refresh` left it.
+
+    ``revision`` is the record's current content token and ``complete`` whether
+    every declared item has a result at it, as :func:`checklist_completion` reads
+    it; a state the refresh left to its writer, or did not reach before its time
+    ran out, reads incomplete. ``values`` holds the caller's own annotations, by
+    name.
+    """
+
+    revision: str | None
+    complete: bool
+    values: Mapping[str, Any]
+
+
+STATE_FIELDS = ("digest", "revision", "closed", "status", "next_blocking", "complete", "categories", "items", "stale")
+"""Every column the rule's answer writes to a stored state."""
+SHOWN_FIELDS = frozenset(STATE_FIELDS) - {"digest", "revision"}
+"""The columns a reader of the state sees: a change of one is published for the record."""
+REBUILD_BATCH = 200
+"""Records assessed together, each batch in its own transaction, by a refresh, a repair or a rebuild."""
+STATE_WRITE_BATCH = 100
+"""States written by one ``UPDATE`` statement."""
+
+
+class ChecklistStateManager[StateT: ChecklistState](AngeeManager[StateT]):
+    """Keeps each record's stored checklist state, and rebuilds it from the recorded results.
+
+    A state is the rule (:class:`ChecklistStatuses`) read for a reader who may
+    read every result. Recording and deleting results assess it again in their
+    own transaction (:meth:`keep`, :meth:`keep_records`, :meth:`forget`); a
+    change of the record's token reaches it through :meth:`refresh`, which the
+    model's refresh owner calls; :meth:`rebuild` assesses it again from results.
+    Every assessment runs in batches of :data:`REBUILD_BATCH` records, each in a
+    transaction of its own, so a mass change of tokens progresses batch by batch.
+    Not a GraphQL surface: the rows are internal, written by the checklist owner
+    whoever the ambient actor is.
+    """
+
+    @staticmethod
+    def kept_models(model: type[models.Model] | None = None) -> tuple[type[ChecklistMixin], ...]:
+        """The models that keep a state, by label; with ``model``, those a row of its canonical type keeps."""
+
+        target = None if model is None else canonical_model(model) or model
+        return tuple(sorted(
+            (
+                candidate for candidate in apps.get_models()
+                if issubclass(candidate, _mixin()) and candidate.checklist_state_kept and not candidate._meta.proxy
+                and (target is None or (canonical_model(candidate) or candidate) is target)
+            ),
+            key=attrgetter("_meta.label"),
+        ))
+
+    def keep(self, record: ChecklistMixin, *, revision: str | None = None) -> None:
+        """Assess ``record``'s stored states again after its results changed, in the caller's transaction.
+
+        Each state is locked first and assessed in a statement of its own, so of
+        two recordings on one record committing together, the later sees the
+        earlier's result. ``revision`` is the token the caller read for the
+        record's own model; it spares reading it again.
+        """
+
+        model = type(record)
+        for kept in self.kept_models(model):
+            if not isinstance(record, kept) and not kept._base_manager.filter(pk=record.pk).exists():
+                continue
+            revisions = {record.pk: revision} if kept is model and revision is not None else None
+            self._assess_batch(kept, [record.pk], revisions=revisions)
+
+    def keep_records(self, model: type[models.Model], object_ids: Sequence[Any]) -> None:
+        """Assess again the stored states of these records of ``model``'s canonical type, whose results changed."""
+
+        for kept in self.kept_models(model):
+            members = kept._base_manager.filter(pk__in=object_ids).order_by("pk").values_list("pk", flat=True)
+            for batch in batched(list(members), REBUILD_BATCH):
+                self._assess_batch(kept, list(batch))
+
+    def forget(self, record: models.Model) -> None:
+        """Delete a deleted record's stored states."""
+
+        target = generic_target(record)
+        states = self.model._base_manager.filter(parent_content_type=target.content_type)
+        states.filter(parent_object_id=target.object_id).delete()
+
+    def records_with_state(self, model: type[models.Model], *, closed: bool | None = None) -> models.QuerySet[Any]:
+        """``model``'s records that have a stored state, unscoped, for the refresh owner's sweep.
+
+        ``closed`` narrows them to the states assessed as closed, or not. A closed
+        record's results read as recorded, so its state no longer depends on its
+        token.
+        """
+
+        target = canonical_model(model) or model
+        states = self.model._base_manager.filter(
+            parent_content_type__app_label=target._meta.app_label,
+            parent_content_type__model=target._meta.model_name,
+            checklist_type__app_label=model._meta.app_label,
+            checklist_type__model=model._meta.model_name,
+        )
+        if closed is not None:
+            states = states.filter(closed=closed)
+        return model._base_manager.filter(pk__in=states.values("parent_object_id"))
+
+    def refresh(
+        self, rows: models.QuerySet[Any], *, until: float | None = None, **annotations: Any,
+    ) -> dict[Any, ChecklistRefresh]:
+        """Bring ``rows``' stored states to each record's current token; answer each record, with ``annotations``.
+
+        One statement reads each record's token and closed state beside its
+        stored state, and the caller's own ``annotations`` (named expressions over
+        the rows, read back in :attr:`ChecklistRefresh.values`), so a caller that
+        decides from completion computes each token once. A state moved when its
+        record's token, closed state or declaration differs from it, or when the
+        record has results and no state, or a state and no results; a closed
+        record's token moving does not move it. Moved states are assessed at the
+        token that statement read, in batches of :data:`REBUILD_BATCH`, each in a
+        transaction of its own; a state some writer holds is left to it. With
+        ``until``, a :func:`time.monotonic` instant, the batches stop once it has
+        passed, after the first, so each call progresses. The records whose shown
+        state changed are published (:meth:`ChecklistState.change_batch_targets`).
+        It reads as the system: the token is no reader's fact.
+        """
+
+        model = rows.model
+        checklist = model.checklist()
+        if collisions := {name for name in annotations if name.startswith("_checklist_")}:
+            raise ValueError(f"Refresh annotations may not use the owner's names: {sorted(collisions)}.")
+        token = model.checklist_revision_expression()
+        closed = model.checklist_closed_expression()
+        stored = _states(model).values(_state=JSONObject(
+            revision=models.F("revision"), closed=models.F("closed"),
+            digest=models.F("digest"), complete=models.F("complete"),
+        ))[:1]
+        with system_context(reason="checklists.state.refresh"):
+            read = list(rows.order_by().annotate(
+                _checklist_token=models.Value("", output_field=models.CharField()) if token is None else token,
+                _checklist_closed=models.Value(False, output_field=models.BooleanField()) if closed is None else closed,
+                _checklist_stored=models.Subquery(stored, output_field=models.JSONField()),
+                _checklist_recorded=models.Exists(_record_results(model)),
+                **annotations,
+            ).values("pk", "_checklist_token", "_checklist_closed", "_checklist_stored", "_checklist_recorded",
+                     *annotations))
+            moved = {
+                row["pk"]: row for row in read
+                if row["_checklist_recorded"] != (row["_checklist_stored"] is not None) or (
+                    row["_checklist_stored"] is not None
+                    and _moved(row["_checklist_stored"], row["_checklist_token"], bool(row["_checklist_closed"]),
+                               checklist.digest)
+                )
+            }
+            assessed: dict[Any, dict[str, Any]] = {}
+            for index, batch in enumerate(batched(sorted(moved), REBUILD_BATCH)):
+                if index and until is not None and monotonic() >= until:
+                    break
+                assessed.update(self._assess_batch(
+                    model, list(batch), revisions={pk: moved[pk]["_checklist_token"] for pk in batch},
+                    expected={pk: moved[pk]["_checklist_stored"] for pk in batch}, wait=False, publish=True,
+                ))
+        return {row["pk"]: ChecklistRefresh(
+            revision=row["_checklist_token"],
+            complete=_refreshed_complete(row, assessed, moved, checklist),
+            values={name: row[name] for name in annotations},
+        ) for row in read}
+
+    def incomplete(self, rows: models.QuerySet[Any]) -> list[Any]:
+        """The keys of ``rows``' records whose checklist lacks a result at a token, by their stored state.
+
+        A record with a state is incomplete when its state says so at a token it
+        has; a record without one, which has no results, when its checklist has
+        items and its current token is set. A record without a token is never
+        incomplete: nothing checks it. At most two statements, the second only
+        for records with no state; read as the system.
+        """
+
+        model = rows.model
+        stored = _states(model).values(_state=JSONObject(revision=models.F("revision"), complete=models.F("complete")))
+        with system_context(reason="checklists.state.incomplete"):
+            read = list(rows.order_by().annotate(
+                _checklist_stored=models.Subquery(stored[:1], output_field=models.JSONField()),
+            ).values_list("pk", "_checklist_stored"))
+            due = [pk for pk, state in read if state is not None and state["revision"] and not state["complete"]]
+            unchecked = [pk for pk, state in read if state is None]
+            token = model.checklist_revision_expression()
+            if unchecked and token is not None and model.checklist().items:
+                due += [
+                    pk for pk, current in model._base_manager.filter(pk__in=unchecked).annotate(
+                        _checklist_token=token,
+                    ).values_list("pk", "_checklist_token") if current
+                ]
+        return due
+
+    def rebuild(self, *, everything: bool = False, check: bool = False) -> ChecklistStateRebuild:
+        """Assess the stored states again from the recorded results, at each record's current token.
+
+        Without ``everything``, only the states that are behind: a record with
+        results and no state, a state under another declaration, and a state
+        whose record has no results, or whose model no longer keeps one. With
+        ``check`` it writes nothing and names every state that differs from the
+        rule's answer now, a missing or extra one included; a state whose refresh
+        has not reached a change of its token yet differs too, unless its record
+        is closed. Every pass runs in batches of :data:`REBUILD_BATCH` records.
+        """
+
+        written = deleted = 0
+        differing: list[str] = []
+        kept_types: set[int] = set()
+        results = _result_model()._base_manager
+        for model in self.kept_models():
+            parent_type = ContentType.objects.get_for_model(canonical_model(model) or model)
+            checklist_type = ContentType.objects.get_for_model(model, for_concrete_model=False)
+            kept_types.add(checklist_type.pk)
+            states = self.model._base_manager.filter(parent_content_type=parent_type, checklist_type=checklist_type)
+            recorded = model._base_manager.filter(
+                pk__in=results.filter(parent_content_type=parent_type).values("parent_object_id"),
+            )
+            if check:
+                recorded_ids = list(recorded.order_by("pk").values_list("pk", flat=True))
+                for batch in batched(sorted(set(recorded_ids) | set(
+                    states.values_list("parent_object_id", flat=True),
+                )), REBUILD_BATCH):
+                    assessed = self._assessed(model, [pk for pk in batch if pk in set(recorded_ids)])
+                    stored = {row.parent_object_id: row for row in states.filter(parent_object_id__in=batch)}
+                    differing.extend(
+                        f"{model._meta.label} {pk}" for pk in batch
+                        if (pk in assessed) != (pk in stored) or (pk in assessed and _differs(stored[pk], assessed[pk]))
+                    )
+                continue
+            behind = recorded if everything else recorded.exclude(
+                pk__in=states.filter(digest=model.checklist().digest).values("parent_object_id"),
+            )
+            for batch in batched(list(behind.order_by("pk").values_list("pk", flat=True)), REBUILD_BATCH):
+                written += len(self._assess_batch(model, list(batch)))
+            orphans = states.exclude(parent_object_id__in=recorded.values("pk"))
+            deleted += orphans.delete()[1].get(self.model._meta.label, 0)
+        stray = self.model._base_manager.exclude(checklist_type__in=kept_types)
+        if check:
+            differing.extend(f"{row.checklist_type_id} {row.parent_object_id}" for row in stray.order_by("pk"))
+        else:
+            deleted += stray.delete()[1].get(self.model._meta.label, 0)
+        return ChecklistStateRebuild(written=written, deleted=deleted, differing=tuple(differing))
+
+    def _assess_batch(
+        self, model: type[ChecklistMixin], object_ids: Sequence[Any], *,
+        revisions: Mapping[Any, str | None] | None = None,
+        expected: Mapping[Any, Mapping[str, Any] | None] | None = None, wait: bool = True, publish: bool = False,
+    ) -> dict[Any, dict[str, Any]]:
+        """Lock one batch of records' states of ``model``, assess them by the rule and write the answers.
+
+        One transaction for the batch, which its caller bounds. A placeholder
+        gives a record without a state a row to lock; a record ``expected`` to
+        have one gets none, since inserting beside a state a writer holds would
+        wait for that writer. The rule is read after the lock, in a statement of
+        its own, so it sees whatever a writer that held the lock committed. A
+        record without results loses its state. ``wait`` false skips a state
+        another writer holds. With ``expected`` (the state each record had when
+        its token was read), a state that changed since is skipped too: its
+        writer assessed it later. With ``publish``, the records whose shown state
+        changed are published once the batch is written. Returns the answers
+        written, by record.
+        """
+
+        if not object_ids:
+            return {}
+        parent_type = ContentType.objects.get_for_model(canonical_model(model) or model)
+        checklist_type = ContentType.objects.get_for_model(model, for_concrete_model=False)
+        states = self.model._base_manager.filter(parent_content_type=parent_type, checklist_type=checklist_type)
+        with transaction.atomic():
+            self.model._base_manager.bulk_create(
+                [
+                    self.model(
+                        parent_content_type=parent_type, parent_object_id=pk, checklist_type=checklist_type,
+                        digest="", status=ChecklistStatus.NOT_CHECKED,
+                    )
+                    for pk in object_ids if expected is None or expected.get(pk) is None
+                ],
+                ignore_conflicts=True,
+            )
+            locked = {
+                row.parent_object_id: row
+                for row in states.filter(parent_object_id__in=object_ids).order_by("parent_object_id")
+                .lock_if_supported(skip_locked=not wait)
+                if expected is None or _unchanged(row, expected.get(row.parent_object_id))
+            }
+            assessed = self._assessed(model, sorted(locked), revisions)
+            shown, written = [], []
+            for pk, row in locked.items():
+                if pk not in assessed:
+                    continue
+                if row.digest == "" or any(getattr(row, name) != assessed[pk][name] for name in SHOWN_FIELDS):
+                    shown.append(row)
+                for name, value in assessed[pk].items():
+                    setattr(row, name, value)
+                written.append(row)
+            if written:
+                self.model._base_manager.bulk_update(written, fields=list(STATE_FIELDS), batch_size=STATE_WRITE_BATCH)
+            if gone := [row.pk for pk, row in locked.items() if pk not in assessed]:
+                self.model._base_manager.filter(pk__in=gone).delete()
+            if publish and shown:
+                send_bulk_update(sender=self.model, instances=shown, update_fields=SHOWN_FIELDS)
+        return {pk: fields for pk, fields in assessed.items() if pk in locked}
+
+    @staticmethod
+    def _assessed(
+        model: type[ChecklistMixin], object_ids: Sequence[Any], revisions: Mapping[Any, str | None] | None = None,
+    ) -> dict[Any, dict[str, Any]]:
+        """The rule's answer, as stored columns, for each of these records that has results.
+
+        One statement, read as the system, at ``revisions`` where given (they
+        cover every record) and else at each record's token.
+        """
+
+        if not object_ids:
+            return {}
+        checklist = model.checklist()
+        with system_context(reason="checklists.state"):
+            rows = model._base_manager.filter(pk__in=object_ids).order_by()
+            read = rows.annotate(
+                _statuses=ChecklistStatuses(model, actor=None, select="projection", revisions=revisions),
+                _recorded=models.Exists(_record_results(model)),
+            ).values_list("pk", "_statuses", "_recorded")
+            return {pk: _state_fields(checklist, statuses or {}) for pk, statuses, recorded in read if recorded}
+
+
+def _refreshed_complete(
+    row: Mapping[str, Any], assessed: Mapping[Any, Mapping[str, Any]], moved: Mapping[Any, Any], checklist: Checklist,
+) -> bool:
+    """Whether a refreshed record's checklist is complete at its token: its assessed, or unmoved, state's answer."""
+
+    pk = row["pk"]
+    if pk in assessed:
+        return bool(assessed[pk]["complete"])
+    if not row["_checklist_recorded"]:
+        return not checklist.items
+    stored = row["_checklist_stored"]
+    return pk not in moved and stored is not None and bool(stored["complete"])
+
+
+def _moved(stored: Mapping[str, Any], token: str | None, closed: bool, digest: str) -> bool:
+    """Whether a stored state is no longer the rule's answer for a record at ``token``, ``closed`` and ``digest``.
+
+    A state assessed as closed and still closed reads its results as recorded,
+    whatever its token now is.
+    """
+
+    if (bool(stored["closed"]), stored["digest"]) != (closed, digest):
+        return True
+    return not closed and stored["revision"] != token
+
+
+def _differs(row: ChecklistState, assessed: Mapping[str, Any]) -> bool:
+    """Whether a stored state says anything else than the rule's answer now, the token of a closed one aside."""
+
+    return _moved(
+        {"closed": row.closed, "digest": row.digest, "revision": row.revision},
+        assessed["revision"], assessed["closed"], assessed["digest"],
+    ) or any(getattr(row, name) != value for name, value in assessed.items() if name != "revision")
+
+
+def _unchanged(row: ChecklistState, expected: Mapping[str, Any] | None) -> bool:
+    """Whether a locked state is still the one read before: a fresh placeholder where there was none."""
+
+    if expected is None:
+        return row.digest == ""
+    return (row.revision, row.closed, row.digest, row.complete) == (
+        expected["revision"], bool(expected["closed"]), expected["digest"], bool(expected["complete"]),
+    )

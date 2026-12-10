@@ -162,10 +162,10 @@ def test_cursor_position_survives_anchor_changes(change: str) -> None:
             Message._base_manager.filter(pk=anchor.pk).update(sent_at=T0 - timedelta(days=1))
         elif change == "revoke":
             private = Thread._base_manager.create(created_by=other, platform="email")
-            Message.objects._bind_source_thread(anchor, private)
+            Message.objects._bind_source_thread(anchor, private, locked_files=frozenset())
         else:
             elsewhere = Thread._base_manager.create(created_by=owner, platform="email")
-            Message.objects._bind_source_thread(anchor, elsewhere)
+            Message.objects._bind_source_thread(anchor, elsewhere, locked_files=frozenset())
     second = _page("thread", owner, thread, before=first["older_cursor"])
     assert _ids(second) == [str(rows[2].sqid), str(rows[1].sqid)]
 
@@ -234,7 +234,7 @@ def test_each_page_rechecks_message_and_root_permissions() -> None:
     first = _page("thread", owner, thread)
     with system_context(reason="fixtures.load"):
         private = Thread._base_manager.create(created_by=other, platform="email")
-        Message.objects._bind_source_thread(rows[2], private)
+        Message.objects._bind_source_thread(rows[2], private, locked_files=frozenset())
     second = _page("thread", owner, thread, before=first["older_cursor"])
     assert _ids(second) == [str(rows[1].sqid), str(rows[0].sqid)]
     assert second["count"] == 4
@@ -421,7 +421,7 @@ def test_revalidation_partitions_current_scope_search_and_moved_rows() -> None:
     with system_context(reason="fixtures.load"):
         private = Thread._base_manager.create(created_by=other, platform="email")
         rows[0].delete()
-        Message.objects._bind_source_thread(rows[1], private)
+        Message.objects._bind_source_thread(rows[1], private, locked_files=frozenset())
         Message._base_manager.filter(pk=rows[2].pk).update(preview="excluded")
         Message._base_manager.filter(pk=rows[3].pk).update(sent_at=T0 - timedelta(days=10), preview="needle moved")
     result = result_data(_revalidate(kind, owner, root, [*ids, ids[-1]], search="  needle\t"))["result"]
@@ -448,7 +448,7 @@ def test_nexus_timeline_rechecks_current_message_scope(kind: str) -> None:
     with system_context(reason="fixtures.load"):
         private = Thread._base_manager.create(created_by=other, platform="email")
         rows[0].delete()
-        Message.objects._bind_source_thread(rows[1], private)
+        Message.objects._bind_source_thread(rows[1], private, locked_files=frozenset())
     page = _correspondence_page(owner, root)
     assert [row["target_id"] for row in page["entries"]] == [str(row.sqid) for row in rows[:1:-1]]
     with system_context(reason="fixtures.load"):

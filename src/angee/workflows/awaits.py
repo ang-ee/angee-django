@@ -62,8 +62,11 @@ class AwaitRun(Step[AwaitRunInput, Any, AwaitRunConfig]):
     """Return a child's terminal outcome/output, or wait for its terminal wake."""
 
     key = "await_run"
+    icon = "bell"
     label = "Await run"
+    summary = "Wait for another workflow run to finish and return its result."
     empty_outcomes = frozenset()
+    schema_depends_on_config = True
 
     @classmethod
     def outcomes_for(cls, config: AwaitRunConfig) -> dict[Outcome, str]:

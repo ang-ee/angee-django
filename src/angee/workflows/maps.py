@@ -1,10 +1,12 @@
 """Bounded map bodies and the typed partial-result contract consumers import."""
 
+import copy
 from dataclasses import dataclass
 from typing import Any, Self
 
 from pydantic import MISSING, BaseModel, ConfigDict, Field, model_validator
 
+from angee.workflows.schemas import embed_schema
 from angee.workflows.states import ERROR_OUTCOME, Outcome, WaitingKind
 from angee.workflows.steps import EmptyOutput, Settlement, Step
 from angee.workflows.values import DONE_OUTCOME, MAP_FAILED_OUTCOME
@@ -65,19 +67,35 @@ class Map(Step[MapInput, list[MapItem[Any]], None]):
     """
 
     key = "map"
+    icon = "list-ordered"
     label = "Map"
+    summary = "Run one step for each item of a list and collect the results in order."
     outcomes = {DONE_OUTCOME: "Done", MAP_FAILED_OUTCOME: "Failed"}
 
     @classmethod
-    def output_schema_for(cls, body_step: type[Step]) -> dict[str, Any]:
-        """Project the body type, including its declared empty-output outcomes.
+    def output_schema_for(cls, body_step: type[Step], config: Any = None) -> dict[str, Any]:
+        """Project the body's output, including its declared empty-output outcomes.
 
         Bodies with declared empty outcomes collect ``MapItem[Output | EmptyOutput]``.
+        A body whose output contract reads its config (an agent step's answer schema)
+        contributes its configured schema as each item's ``output``.
         """
-        model = body_step.output_model or Any
-        if body_step.output_model is not None and body_step.empty_outcomes - {ERROR_OUTCOME}:
-            model = model | EmptyOutput
-        return cls._schema(list[MapItem[model]], "serialization")  # type: ignore[valid-type]
+        empty = body_step.empty_outcomes - {ERROR_OUTCOME}
+        if config is None or not body_step.schema_depends_on_config:
+            model = body_step.output_model or Any
+            if body_step.output_model is not None and empty:
+                model = model | EmptyOutput
+            return cls._schema(list[MapItem[model]], "serialization")  # type: ignore[valid-type]
+        schema = copy.deepcopy(cls._schema(list[MapItem[Any]], "serialization"))
+        definitions = schema.setdefault("$defs", {})
+        item = schema["items"]
+        if "$ref" in item:
+            item = definitions[item["$ref"].rsplit("/", 1)[-1]]
+        output = embed_schema(body_step.output_schema(config=config), definitions)
+        if empty:
+            output = {"anyOf": [output, embed_schema(cls._schema(EmptyOutput, "serialization"), definitions)]}
+        item["properties"]["output"] = output
+        return schema
 
     def run(self, ctx: Any) -> Settlement:
         """Wait for bodies or return ordered typed evidence."""

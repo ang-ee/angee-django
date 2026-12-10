@@ -61,10 +61,12 @@ export function MessageReader({
   const [setStarred, starState] = useAuthoredMutation(SetMessageStarredDocument, { invalidateModels: STAR_MODELS });
   const [starError, setStarError] = React.useState<string>();
   const sender = senderDisplayName(message.sender, t("message.unknownSender"));
-  const recipients = Object.fromEntries(RECIPIENT_ROLES.map((role) => [role, message.recipients
+  // A message the reader cannot read is an identity stub: no recipients, no parts.
+  const parts = message.parts ?? [];
+  const recipients = Object.fromEntries(RECIPIENT_ROLES.map((role) => [role, (message.recipients ?? [])
     .filter((recipient) => recipient.role === role)
     .map((recipient) => senderDisplayName(recipient.handle))]));
-  const preview = previewPartId ? message.parts.find((part) => part.id === previewPartId) : undefined;
+  const preview = previewPartId ? parts.find((part) => part.id === previewPartId) : undefined;
   const previewUrl = preview?.file?.url;
   return (
     <div className={cn("grid min-w-0 gap-6", previewUrl && "lg:grid-cols-2")}>
@@ -96,12 +98,12 @@ export function MessageReader({
           href={onOpenReply ? undefined : recordHref("messaging.Message", message.reply_to.id)}
           onOpen={onOpenReply ? () => onOpenReply(message.reply_to!) : undefined} /> : null}
         <MessagePartsView
-          parts={message.parts}
+          parts={parts}
           activePartId={activePartId ?? previewPartId}
           onPreviewFile={(part) => onPreviewPartChange(part.id ?? null)}
           renderPartActions={renderPartActions}
         />
-        {message.parts.length === 0 ? <p className="whitespace-pre-wrap text-13">{message.preview}</p> : null}
+        {parts.length === 0 ? <p className="whitespace-pre-wrap text-13">{message.preview}</p> : null}
         {children}
         <MessageSourceCopies messageId={message.id} channelName={message.channel?.display_name} />
       </article>
@@ -119,7 +121,7 @@ export function MessageReader({
           </div>
           <PreviewPane
             file={{
-              identity: preview.file ? { id: preview.file.id, version: preview.file.content_hash } : undefined,
+              identity: preview.file?.content_hash ? { id: preview.file.id, version: preview.file.content_hash } : undefined,
               url: previewUrl,
               name: preview.name || preview.file?.filename || t("message.attachment"),
               mime: preview.type || preview.file?.mime_type?.mime_type,

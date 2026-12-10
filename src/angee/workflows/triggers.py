@@ -78,8 +78,11 @@ class TriggerEnablePreview:
 
 
 @dataclass(frozen=True)
-class TriggerGrantTarget:
-    """A source grant and the REBAC permission authorizing its delegation."""
+class DelegationTarget:
+    """A grant a workflow principal receives, and the REBAC permission that authorizes delegating it.
+
+    A trigger source's scope and a step's ``grant_targets`` both declare them.
+    """
 
     resource: ObjectRef
     relation: str
@@ -174,7 +177,7 @@ class TriggerGrantTarget:
         }
 
     @classmethod
-    def from_stored(cls, value: dict[str, str]) -> TriggerGrantTarget:
+    def from_stored(cls, value: dict[str, str]) -> DelegationTarget:
         """Restore the exact tuple target that an enabled trigger contributed."""
         return cls(
             ObjectRef(value["resource_type"], value["resource_id"]), value["relation"],
@@ -184,11 +187,15 @@ class TriggerGrantTarget:
         )
 
 
+TriggerGrantTarget = DelegationTarget
+"""The previous name of :class:`DelegationTarget`, kept for code that imports it."""
+
+
 class RecordChangedOptIn:
     """A model explicitly declares native record capture and its grant scope."""
 
     @classmethod
-    def record_changed_grant_targets(cls, trigger: Any) -> tuple[TriggerGrantTarget, ...]:
+    def record_changed_grant_targets(cls, trigger: Any) -> tuple[DelegationTarget, ...]:
         """Return the bounded source scope; concrete models must implement it."""
         raise NotImplementedError(f"{cls.__name__} must declare record_changed_grant_targets().")
 
@@ -359,7 +366,7 @@ class TriggerSource(ImplBase):
         """Scoped sources recheck their scope on enable and every admission."""
 
     @classmethod
-    def grant_targets(cls, trigger: Any) -> tuple[TriggerGrantTarget, ...]:
+    def grant_targets(cls, trigger: Any) -> tuple[DelegationTarget, ...]:
         """Declare the objects and relations this source grants on enable."""
         raise NotImplementedError(f"{cls.__name__} must declare grant_targets().")
 
@@ -416,7 +423,7 @@ class RecordChanged(TriggerSource):
             raise ValidationError("This model has not opted in to workflow triggers.")
 
     @classmethod
-    def grant_targets(cls, trigger: Any) -> tuple[TriggerGrantTarget, ...]:
+    def grant_targets(cls, trigger: Any) -> tuple[DelegationTarget, ...]:
         """Use the opted-in model's declared permission boundary."""
         model = cls.model(trigger)
         return tuple(model.record_changed_grant_targets(trigger))
@@ -462,7 +469,7 @@ class Schedule(TriggerSource):
         raise ValidationError("A schedule observes no record saves.")
 
     @classmethod
-    def grant_targets(cls, trigger: Any) -> tuple[TriggerGrantTarget, ...]:
+    def grant_targets(cls, trigger: Any) -> tuple[DelegationTarget, ...]:
         """A schedule admits no record, so it delegates no record scope."""
         return ()
 
@@ -641,21 +648,21 @@ class TriggerManager[T: Trigger](_TriggerManagerBase[T]):
         self.lock_grants(trigger.workflow_id)
         return self.model.system_queryset().filter(pk=trigger.pk).lock_if_supported(no_key=True).get()
 
-    def reconcile_grants(self, trigger: Any, targets: tuple[TriggerGrantTarget, ...]) -> None:
+    def reconcile_grants(self, trigger: Any, targets: tuple[DelegationTarget, ...]) -> None:
         """Reconcile this trigger's contributed tuples without dropping shared grants."""
-        old = {TriggerGrantTarget.from_stored(value) for value in trigger.granted_targets}
+        old = {DelegationTarget.from_stored(value) for value in trigger.granted_targets}
         new = set(targets)
         workflow = apps.get_model("workflows", "Workflow").system_queryset().get(pk=trigger.workflow_id)
         user = workflow.sync_service_user()
         subject = to_subject_ref(user)
         retained = {
-            TriggerGrantTarget.from_stored(value)
+            DelegationTarget.from_stored(value)
             for values in self.model.system_queryset().filter(
                 workflow_id=trigger.workflow_id, enabled=True,
             ).exclude(pk=trigger.pk).values_list("granted_targets", flat=True)
             for value in values
         }
-        def order(item: TriggerGrantTarget) -> tuple[str, str, str]:
+        def order(item: DelegationTarget) -> tuple[str, str, str]:
             return item.resource.resource_type, str(item.resource.resource_id), item.relation
 
         with system_context(reason="workflows.trigger_grants"):
@@ -674,7 +681,7 @@ class TriggerManager[T: Trigger](_TriggerManagerBase[T]):
 
     def _enable_targets(
         self, trigger: Any, actor: Any, moment: datetime,
-    ) -> tuple[tuple[TriggerGrantTarget, ...], datetime | None]:
+    ) -> tuple[tuple[DelegationTarget, ...], datetime | None]:
         """Use one permission, source and schedule check for preview and enablement.
 
         Return the source's grant targets and, for a schedule, its first occurrence
@@ -706,7 +713,7 @@ class TriggerManager[T: Trigger](_TriggerManagerBase[T]):
         resource = to_object_ref(trigger.workflow)
         readers: list[str] = []
         for subject_type, label in ((user_subject_type(), "User"), (group_subject_type(), "Group")):
-            refs = backend().lookup_subjects(resource=resource, action='read', subject_type=subject_type)
+            refs = backend().lookup_subjects(resource=resource, action='read_runs', subject_type=subject_type)
             with system_context(reason="workflows.enable_preview readers"):
                 resolved = resolve_subjects(refs)
             readers.extend(f"{label}: {user_label(row) if subject_type == user_subject_type() else row}"
@@ -761,11 +768,11 @@ class TriggerManager[T: Trigger](_TriggerManagerBase[T]):
                 resource_type=resource_type, resource_id=resource_id, relation=relation,
             )
         trigger.workflow.require_access("write", actor)
-        target = TriggerGrantTarget(ObjectRef(resource_type, resource_id), relation)
+        target = DelegationTarget(ObjectRef(resource_type, resource_id), relation)
         with transaction.atomic(), actor_context(actor):
             current = self.lock_stored(trigger)
             current.workflow.require_access("write", actor)
-            held = {TriggerGrantTarget.from_stored(value) for value in current.granted_targets}
+            held = {DelegationTarget.from_stored(value) for value in current.granted_targets}
             if target not in held:
                 raise ValidationError("This trigger does not hold the selected grant.")
             required = next(

@@ -2,13 +2,16 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from django.apps import apps
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import models
+from django.db import InterfaceError, OperationalError, close_old_connections, models
+from django.utils import timezone
+from pydantic import JsonValue
 from rebac.resources import model_resource_type
 
 from angee.base.models.identity import instance_from_public_id, public_id_for
@@ -16,10 +19,12 @@ from angee.base.permissions import require_rebac_queryset
 from angee.base.querysets import row_lock_paths
 from angee.decisions.contracts import DecisionRequest
 from angee.workflows.states import DONE_OUTCOME, NoteTone, RunRelation
-from angee.workflows.steps import Ask, Done, Fail, NextPage, Step, StepMode, Wait
+from angee.workflows.steps import SETTLEMENT_ALLOWANCE, Ask, Done, Fail, NextPage, Step, StepMode, Wait
 
 if TYPE_CHECKING:
     from angee.workflows.execution import WorkflowExecutor
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -40,7 +45,7 @@ class StepContext:
     runner: WorkflowExecutor = field(repr=False)
     _io_deadline_cap: datetime | None = field(default=None, repr=False, kw_only=True)
     pending_records: list[models.Model] = field(default_factory=list, init=False, repr=False)
-    pending_notes: list[dict[str, str]] = field(default_factory=list, init=False, repr=False)
+    pending_notes: list[dict[str, Any]] = field(default_factory=list, init=False, repr=False)
 
     @property
     def state(self) -> Any:
@@ -161,10 +166,38 @@ class StepContext:
         self._require_mode(StepMode.IO)
         self.runner.begin_effect(self.step_run)
 
+    def retract_effect(self) -> None:
+        """Withdraw :meth:`begin_effect` when the external call provably sent nothing, so a write may retry."""
+        self._require_mode(StepMode.IO)
+        self.runner.retract_effect(self.step_run)
+
     def heartbeat(self) -> None:
         """Extend this IO attempt's deadline through the fenced transition owner."""
         self._require_mode(StepMode.IO)
         self.runner.heartbeat(self.step_run, until=self._io_deadline_cap)
+
+    def io_seconds(self) -> float:
+        """Seconds a long external call may take: the claim left, less a reserve to settle its answer.
+
+        The reserve is :data:`~angee.workflows.steps.SETTLEMENT_ALLOWANCE`, at most half the step's timeout.
+        Call :meth:`heartbeat` first, so the claim is fresh, and :meth:`renew` after the call.
+        """
+        self._require_mode(StepMode.IO)
+        reserve = min(SETTLEMENT_ALLOWANCE, self.step.timeout / 2)
+        return (self.step_run.deadline_at - timezone.now() - reserve).total_seconds()
+
+    def renew(self) -> None:
+        """Renew the claim after a long external call; on a database failure, settle on what is left of it.
+
+        The renewal is the first statement on a connection the call left idle. A lost
+        fence (``Superseded``) still propagates.
+        """
+        try:
+            self.heartbeat()
+        except (OperationalError, InterfaceError):
+            logger.warning("Step run %s could not renew its claim; settling on the claim left.", self.step_run.pk,
+                           exc_info=True)
+            close_old_connections()
 
     def raise_if_canceled(self) -> None:
         """Stop cooperative IO work when cancellation or a newer attempt won."""
@@ -181,11 +214,21 @@ class StepContext:
         self.pending_records.append(link)
         return link
 
-    def note(self, message: str, *, tone: str = "info") -> None:
-        """Retain a reader-facing note with this attempt's successful outcome."""
+    def note(self, message: str, *, tone: str = "info", kind: str = "", data: JsonValue = None) -> None:
+        """Retain a reader-facing note with this attempt, whether it succeeds or fails.
+
+        ``kind`` names a typed note (such as ``tool_call``) that readers may render
+        from ``data``; the message stays the plain reading. ``StepAttempt.keep_notes``
+        owns the per-step cap.
+        """
         if tone not in NoteTone.values or not message.strip():
             raise ValidationError("A note needs a message and a supported tone.")
-        self.pending_notes.append({"tone": tone, "message": message})
+        note: dict[str, Any] = {"tone": tone, "message": message}
+        if kind:
+            note["kind"] = kind
+        if data is not None:
+            note["data"] = data
+        self.pending_notes.append(note)
 
     def start_run(self, workflow: Any, *, subject: Any = None, input: Any = None,
                   request_key: str | None = None, relation: str = str(RunRelation.OWNED), version: Any = None) -> Any:

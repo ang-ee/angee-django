@@ -18,7 +18,7 @@ from angee.base.fields.text import ModelLabelField
 from angee.base.implementations import impl_registry
 from angee.base.refs import generic_pointer_model
 from angee.base.schemas.forms import relation_positions
-from angee.base.schemas.references import schemas_match
+from angee.base.schemas.references import schema_assignable
 from angee.base.serialization import canonical_json, canonical_json_sha256
 from angee.base.validators import validate, validator
 from angee.provenance.evidence import EvidenceReference
@@ -374,6 +374,14 @@ class PublishedContribution(BaseModel):
 
 
 @dataclass(frozen=True)
+class GraphBody:
+    """A map's published body: the step it runs for each item. Its config is read per reader."""
+
+    step: str
+    step_label: str
+
+
+@dataclass(frozen=True)
 class GraphNode:
     """A published node's reader vocabulary, ports and execution order."""
 
@@ -383,6 +391,7 @@ class GraphNode:
     rank: int
     outcomes: dict[str, str]
     body_key: str | None
+    body: GraphBody | None = None
 
 
 @dataclass(frozen=True)
@@ -586,11 +595,46 @@ class Definition(WorkflowGraph[Node]):
                 outcomes={outcome: self.node_outcome_label(key, outcome)
                           for outcome in sorted(node.outcome_labels.keys() | node.next.keys())},
                 body_key=map_body_key(key) if node.body is not None else None,
+                body=self.graph_body(key) if node.body is not None else None,
             ) for key, rank in self.ranks.items() for node in (self.nodes[key],)),
             edges=tuple(GraphEdge(source, outcome, target)
                         for source in self.ranks for outcome in sorted(self.nodes[source].next)
                         for target in sorted(self.nodes[source].targets(outcome))),
         )
+
+    def graph_body(self, key: str) -> GraphBody:
+        """Name a map's body as published: its step and the step's label."""
+        body = self.node(map_body_key(key))
+        return GraphBody(step=body.step, step_label=self.node_step_label(map_body_key(key)))
+
+    def body_config_evidence(self, key: str) -> tuple[EvidenceReference, ...]:
+        """The records a map body's config names, by its step's declared relations."""
+        body_key = map_body_key(key)
+        return tuple(sorted({EvidenceReference(model=relation["resource"], id=item)
+                             for node, _, relation, item in self.config_references() if node == body_key},
+                            key=lambda ref: (ref.model, ref.id)))
+
+    def redacted_body_config(self, key: str, readable: set[tuple[str, str]]) -> tuple[Any, Any]:
+        """A map body's config and form for a reader: each record it names that the reader cannot read
+        nulled, as ``redacted_input`` does. An unregistered body step's references are unknown, so
+        neither is returned.
+        """
+        body_key = map_body_key(key)
+        body = self.node(body_key)
+        try:
+            schema = body.implementation.config_form_spec()
+        except ImproperlyConfigured:
+            return None, None
+        projected = copy.deepcopy(body.config)
+        hidden = [path for node, path, relation, item in self.config_references()
+                  if node == body_key and (relation["resource"].lower(), item) not in readable]
+        prefix = len(("nodes", key, "body", "config"))
+        for path in sorted(hidden, key=len, reverse=True):
+            parent: Any = projected
+            for part in path[prefix:-1]:
+                parent = parent[part]
+            parent[path[-1]] = None
+        return projected, schema
 
     def node_outcome_label(self, key: str, outcome: str) -> str:
         """Name a node result from its frozen declaration, including old documents."""
@@ -905,6 +949,15 @@ class Definition(WorkflowGraph[Node]):
         except ValidationError as error:
             return fallback, [Issue(node=key, path=[*path, "step"], code="outcome", message=str(error))]
 
+    @staticmethod
+    def node_schemas(node: Body) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
+        """One declaration's configured input and output schemas, or none when its config does not resolve."""
+        try:
+            step, config = node.implementation, node.parsed_config
+            return step.input_schema(config=config), step.output_schema(config=config)
+        except (ImproperlyConfigured, ValidationError, PydanticValidationError):
+            return None, None
+
     def node(self, key: str) -> Body:
         """Return the registered declaration for one stable node key."""
         return cast(Body, super().node(key))
@@ -935,19 +988,31 @@ class Definition(WorkflowGraph[Node]):
         return frozenset(key for key, node, _ in self.declarations() if node.step not in registered)
 
     def effect_idempotent(self, key: str) -> bool:
-        """A node's effect idempotency; an unregistered step keeps the fail-closed Step default."""
-        return Step.effect_idempotent if key in self.unregistered_steps else self.step(key).effect_idempotent
+        """A node's effect idempotency for its config; an unregistered step or invalid config fails closed."""
+        if key in self.unregistered_steps:
+            return Step.effect_idempotent
+        try:
+            config = self.node(key).parsed_config
+        except (ValidationError, PydanticValidationError):
+            return Step.effect_idempotent
+        return self.step(key).effect_idempotent_for(config)
 
     def output_schema(self, key: str, outcomes: set[str] | None = None) -> dict[str, Any]:
         """Resolve node output, including the map body's typed item contract."""
         step = self.step(key)
-        return Map.output_schema_for(self.step(map_body_key(key))) if step is Map else step.output_schema(
-            config=self.node(key).parsed_config, outcomes=outcomes,
-        )
+        if step is Map:
+            body = map_body_key(key)
+            try:
+                config = self.node(body).parsed_config
+            except (ValidationError, PydanticValidationError):
+                # The body reports its own config issue; its items keep the step's unconfigured contract.
+                config = None
+            return Map.output_schema_for(self.step(body), config)
+        return step.output_schema(config=self.node(key).parsed_config, outcomes=outcomes)
 
     def node_input_schema(self, key: str) -> dict[str, Any]:
         """Give map admission the authored list contract instead of list[Any]."""
-        schema = self.step(key).input_schema()
+        schema = self.step(key).input_schema(config=self.node(key).parsed_config)
         if self.step(key) is Map:
             schema = copy.deepcopy(schema)
             schema["properties"]["items"] = embed_schema(self.map_items_schema(key), schema.setdefault("$defs", {}))
@@ -968,7 +1033,7 @@ class Definition(WorkflowGraph[Node]):
         if node.input is None and self.predecessors[key]:
             source = next(iter(self.predecessors[key]))
             return schema_at(self.output_schema(source), ["items"]) or {}
-        target = self.step(map_body_key(key)).input_schema()
+        target = self.step(map_body_key(key)).input_schema(config=body.parsed_config)
         item = target if body.input is None else compose_schema({}, (
             (value.path, expected, field is None or field in target.get("required", []), value.project)
             for field, value in self._bindings(body.input).items()
@@ -1077,7 +1142,9 @@ class Definition(WorkflowGraph[Node]):
                 issues.append(Issue(node=key, path=path, code="body", message="A map requires one non-map body."))
             if isinstance(node, Node) and node.body is not None and step is not Map:
                 issues.append(Issue(node=key, path=[*path, "body"], code="body", message="Only a map has a body."))
-            required_subject = step.subject
+            required_subject = step.subject_for(
+                node.parsed_config if isinstance(node, Node) and not node_issues else None
+            )
             if (
                 subject_model is not None
                 and required_subject is not None
@@ -1191,7 +1258,7 @@ class Definition(WorkflowGraph[Node]):
                 )
             elif mapped:
                 actual = schema_at(self.map_items_schema(parent), [0])
-                if target_schema and (actual is None or not schemas_match(actual, target_schema)):
+                if target_schema and (actual is None or not schema_assignable(actual, target_schema)):
                     issues.append(Issue(
                         node=key, path=[*path, "input"], code="input",
                         message="Incompatible default item input; bind explicitly.",
@@ -1215,7 +1282,7 @@ class Definition(WorkflowGraph[Node]):
                     if (
                         routed_outcomes - source_step.empty_outcomes
                         and target_schema
-                        and not schemas_match(source_schema, target_schema)
+                        and not schema_assignable(source_schema, target_schema)
                     ):
                         issues.append(
                             Issue(
@@ -1359,7 +1426,7 @@ class Definition(WorkflowGraph[Node]):
                     messages.extend(
                         f"Projection cannot supply field {name!r}." for name in unmatched_properties(actual, expected)
                     )
-                elif expected and not schemas_match(actual, expected):
+                elif expected and not schema_assignable(actual, expected):
                     messages.append("Source and target schemas differ; compatibility is unproven.")
             issues.extend(Issue(node=node, path=location, code="binding", message=message) for message in messages)
         return issues
@@ -1517,7 +1584,7 @@ class Definition(WorkflowGraph[Node]):
 
     def _projected_input_fields(self, key: str) -> Collection[str]:
         """Resolve the registered input's root properties for a whole projection."""
-        return (schema_at(self.step(key).input_schema(), []) or {}).get("properties", {}).keys()
+        return (schema_at(self.node_input_schema(key), []) or {}).get("properties", {}).keys()
 
     def _entry_input(self, value: Any, key: str) -> Any:
         step = self.step(key)

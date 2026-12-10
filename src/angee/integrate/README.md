@@ -494,6 +494,16 @@ settles at once and does not stop a run; and the check before a write is not
 atomic with a re-entry, so an adapter that reads its credential again between
 the check and the send can send that one write with the new secret.
 
+An HTTP API connection (`integrate.HttpApiConnection`, a plain Integration child
+like Tavily's, with no sync) holds an https base URL, the exact hosts a full URL
+may use and a credential (a static token sent in its named header or query
+parameter, or as a bearer token; OAuth; basic auth). Changing where it sends its
+credential, its base URL or allowed hosts, needs write on that credential, as
+does lending it to a workflow principal (`delegate`). Untrusted XML, from CardDAV
+or a workflow request, is parsed by `angee.integrate.xml.parse_untrusted_xml`,
+which refuses any document type; integrate registers the Expat floor check
+`angee.E035`. `HttpClient.request(deadline=)` bounds a whole request.
+
 A vendor's JSON request is `HttpClient.request_model` ([outbound HTTP](http.py)):
 one pinned, size-capped request whose answer is validated into a Pydantic model;
 a capped request asks for an unencoded answer. Whatever brings it no usable

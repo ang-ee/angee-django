@@ -1374,6 +1374,7 @@ def _party_references(merged: Any, actor: Any) -> list[tuple[Any, str]]:
     model = apps.get_model
     now = timezone.now()
     round = model("proposals", "Round")._base_manager.create(
+        call=model("proposals", "Call")._base_manager.create(name="Bids", owner=actor),
         project=Project._base_manager.create(title="Engine"), facilitator=actor, name="Bids",
         requester_party=merged, last_call_at=now, submission_deadline=now + timedelta(days=7),
     )
@@ -1427,6 +1428,10 @@ def test_a_merge_revert_restores_every_moved_kind(
     admin = create_platform_admin(f"merge-moved-{model._meta.model_name}")
     with system_context(reason="fixtures.load"):
         kept, merged = (model._base_manager.create(**values(name)) for name in ("kept", "merged"))
+        if model is Handle:
+            party = Party._base_manager.create(display_name="Contact", owner=admin)
+            for handle in (kept, merged):
+                Party.objects.assert_handle(party, handle, asserted_by=admin)
         rows = references(merged, admin)
         for row, _field in rows:
             type(row).history.filter(id=row.pk).delete()

@@ -5,6 +5,11 @@ import type { Tone } from "@angee/ui";
  * step statuses (skipped, canceled, …) keep the framework's tones. */
 export const WORKFLOW_STATUS_TONES = { unreached: "neutral", plan_running: "neutral", plan_complete: "success", decision: "warning", run: "warning" } satisfies Record<string, Tone>;
 
+/** The server's step statuses (``StepRunStatus``), one list for every place a step's state is read. */
+export const STEP_STATUSES: readonly string[] = ["ready", "running", "waiting", "succeeded", "failed", "canceled", "skipped"];
+/** The statuses of a step still under way. */
+export const LIVE_STEP_STATUSES: ReadonlySet<string> = new Set(["ready", "running", "waiting"]);
+
 const READS_AS_TONES = { neutral: "neutral", attention: "warning" } as const satisfies Record<string, Tone>;
 
 /**

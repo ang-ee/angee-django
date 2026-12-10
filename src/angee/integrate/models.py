@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import secrets
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -111,10 +112,10 @@ from angee.integrate.errors import (
 )
 from angee.integrate.events import EventKind
 from angee.integrate.fields import OAuthClientIdField, OAuthClientSecretField
-from angee.integrate.impl import BridgeImpl, IntegrationImpl, LiveBridgeImpl, OAuthConnectIntent
+from angee.integrate.impl import BridgeImpl, HttpApiImpl, IntegrationImpl, LiveBridgeImpl, OAuthConnectIntent
 from angee.integrate.live import PairingProjection, PairingState, armed_material_key
 from angee.integrate.mixins import SyncStateMixin
-from angee.integrate.net import validate_public_url
+from angee.integrate.net import parse_http_url, validate_public_url
 from angee.integrate.oauth.client import OAuthClientProtocol
 from angee.integrate.oauth.discovery import discovery_document as oidc_metadata_document
 from angee.integrate.oauth.errors import (
@@ -6807,21 +6808,33 @@ class RecordLink(
     presentation_related: ClassVar[tuple[str, ...]] = ("stream__integration",)
 
     def statement_target_keys(self) -> set[tuple[int, str]]:
-        """Canonical targets this persisted receipt can substantiate.
+        """Canonical targets this persisted receipt can substantiate: its own and its aggregate's.
 
-        Protocol addons may add targets from their own retained associations.
-        The statement writer always calls this on a freshly loaded receipt.
+        A mapper that applies one remote record to several local rows retains each
+        further target on a child link of this receipt; the record stays the evidence
+        for all of them. Protocol addons may add targets from their own retained
+        associations. The statement writer always calls this on a freshly loaded receipt.
         """
 
-        if self.target_content_type_id is None:
-            return set()
-        return {(self.target_content_type_id, self.target_object_id)}
+        targets = set(
+            type(self)._base_manager.filter(parent=self, target_content_type__isnull=False)
+            .exclude(target_object_id=None)
+            .values_list("target_content_type_id", "target_object_id")
+        )
+        if self.target_content_type_id is not None:
+            targets.add((self.target_content_type_id, self.target_object_id))
+        return targets
 
     def authorize_statement(self, subject: Any, source: SubjectRef) -> None:
-        """An audited import may assert only through its own persisted target link.
+        """An audited import may assert only about a target its own persisted receipt links.
 
-        This grants no row read/write access to an integration principal. Human
-        assertions keep the ordinary subject-write and evidence-read checks.
+        Those targets are :meth:`statement_target_keys`: the receipt's own target
+        and the targets of its aggregate's child links, which a mapper that
+        applies one remote record to several local rows retains, all read from
+        the stored receipt. The import's integration must be the receipt
+        stream's, and the receipt's recorded asserter. This grants no row
+        read/write access to an integration principal. Human assertions keep the
+        ordinary subject-write and evidence-read checks.
         """
 
         if StatementSourceMixin.is_trusted_system_source(source):
@@ -7293,3 +7306,115 @@ class RecordLink(
         rebac_id_attr = "pk"
         constraints = (models.UniqueConstraint(fields=("stream", "external_key"), name="uniq_stream_record_key"),)
         indexes = (models.Index(fields=("target_content_type", "target_object_id")),)
+
+
+_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_HOSTNAME = re.compile(rf"^(?=.{{1,253}}$){_LABEL}(?:\.{_LABEL})*$")
+_TOKEN_NAME = re.compile(r"^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,128}$")
+_ABSOLUTE_URL = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
+
+
+class HttpApiConnection(ImplDefaultsMixin, Composable, metaclass=RebacModelBase, inherits="integrate.Integration"):
+    """An HTTP API a workflow request sends to: its https base URL, the exact hosts it may reach, and its credential.
+
+    Workflow requests read only :meth:`request_url` and :meth:`auth`. The base URL's
+    host is always allowed; ``allowed_hosts`` adds exact names, with no wildcards. A
+    connection never reaches a private address. Where requests go follows the
+    credential: changing the base URL or the allowed hosts of a connection that holds
+    a credential needs write access to that credential, so an editor of the
+    connection cannot send its owner's key to another host. A static token's key goes
+    in the header or query parameter the connection names, else as a bearer token.
+    """
+
+    integration_create_mode: ClassVar[IntegrationCreateMode | None] = IntegrationCreateMode.FORM
+    backend_class = ImplClassField(HttpApiImpl, default=HttpApiImpl.key, create_only=True)
+    base_url = models.URLField(
+        max_length=2048, help_text="The https URL a request path joins, such as https://api.example.com/v1.",
+    )
+    allowed_hosts = models.JSONField(
+        default=list, blank=True,
+        help_text="Other exact host names a full URL may use. The base URL's host is always allowed.",
+    )
+    api_key_header = models.CharField(
+        max_length=128, blank=True, default="",
+        help_text="The header a static token's key is sent in, such as X-API-Key. Empty sends a bearer token.",
+    )
+    api_key_query = models.CharField(
+        max_length=128, blank=True, default="",
+        help_text="The query parameter a static token's key is sent in, for an API that reads its key there.",
+    )
+
+    class Meta:
+        """Compose a native integration child with inherited access and lifecycle."""
+
+        abstract = True
+        verbose_name = "HTTP API connection"
+        rebac_resource_type = "integrate/http_api_connection"
+
+    def clean(self) -> None:
+        """Require an https base URL, exact host names and header-safe key names; guard the credential's reach."""
+        super().clean()
+        try:
+            parse_http_url(self.base_url or "", secure=True)
+        except ValidationError as error:
+            raise ValidationError({"base_url": error.messages}) from None
+        if not isinstance(self.allowed_hosts, list) or not all(
+            isinstance(host, str) and _HOSTNAME.match(host) for host in self.allowed_hosts
+        ):
+            raise ValidationError(
+                {"allowed_hosts": "Allowed hosts must be exact lower-case host names, with no wildcards."},
+            )
+        for name in ("api_key_header", "api_key_query"):
+            value = getattr(self, name)
+            if value and not _TOKEN_NAME.match(value):
+                raise ValidationError({name: "A key name has only letters, digits and - _ . characters."})
+        if self.api_key_header and self.api_key_query:
+            raise ValidationError({"api_key_query": "Send the key in a header or a query parameter, not both."})
+        self._require_credential_authority()
+
+    def _require_credential_authority(self) -> None:
+        """Refuse moving where the credential goes unless the acting user may write that credential."""
+        if self._state.adding or self.credential_id is None:
+            return
+        saved = type(self)._base_manager.filter(pk=self.pk).values("base_url", "allowed_hosts").first()
+        if saved is None or (saved["base_url"], saved["allowed_hosts"]) == (self.base_url, self.allowed_hosts):
+            return
+        actor = instance_actor(self)
+        if actor is None or is_sudo():
+            return
+        credentials = apps.get_model("integrate", "Credential").objects.for_write().with_actor(actor)
+        if not credentials.filter(pk=self.credential_id).exists():
+            raise PermissionDenied(
+                "Changing where this connection sends its credential needs write access to that credential.",
+            )
+
+    @property
+    def hosts(self) -> frozenset[str]:
+        """The hosts a request through this connection may reach."""
+        return frozenset([urlsplit(self.base_url).hostname or "", *self.allowed_hosts]) - {""}
+
+    def request_url(self, target: str) -> str:
+        """Join a path to the base URL, or accept a full https URL to an allowed host; refuse anything else."""
+        if _ABSOLUTE_URL.match(target):
+            url = target
+        else:
+            url = f"{self.base_url.rstrip('/')}/{target.lstrip('/')}" if target else self.base_url
+        parts = parse_http_url(url, secure=True)
+        if (parts.hostname or "") not in self.hosts:
+            raise ValidationError(f"The host {parts.hostname or '(none)'} is not allowed by this connection.")
+        return url
+
+    def auth(self) -> tuple[dict[str, str], list[tuple[str, str]]]:
+        """Return the credential's auth headers and query parameters; a connection with no credential sends none.
+
+        A static token's key goes in :attr:`api_key_header` or :attr:`api_key_query` when one is named, else
+        the credential's own headers (a bearer token, OAuth or basic auth) are sent.
+        """
+        credential = self.credential
+        if credential is None:
+            return {}, []
+        if credential.kind == CredentialKind.STATIC_TOKEN and self.api_key_header:
+            return {self.api_key_header: credential.secret_value()}, []
+        if credential.kind == CredentialKind.STATIC_TOKEN and self.api_key_query:
+            return {}, [(self.api_key_query, credential.secret_value())]
+        return credential.auth_headers(), []

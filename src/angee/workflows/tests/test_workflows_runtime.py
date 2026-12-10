@@ -572,7 +572,7 @@ def test_workflow_verbs_deny_an_explicit_outsider_and_preserve_the_pinned_actor(
                 expected_revision=workflow.draft_revision,
                 actor=outsider,
             )
-        with pytest.raises(PermissionDenied, match="'write'"):
+        with pytest.raises(PermissionDenied, match="'publish'"):
             Workflow.objects.publish(
                 workflow.with_actor(admin), expected_revision=workflow.draft_revision, actor=outsider
             )

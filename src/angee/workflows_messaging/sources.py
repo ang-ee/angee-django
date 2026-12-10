@@ -7,7 +7,7 @@ from django.core.exceptions import ValidationError
 from rebac import PermissionDenied, to_object_ref
 
 from angee.messaging.events import message_ingested
-from angee.workflows.triggers import TriggerGrantTarget, TriggerSource
+from angee.workflows.triggers import DelegationTarget, TriggerSource
 
 
 class MessageIngested(TriggerSource):
@@ -19,11 +19,11 @@ class MessageIngested(TriggerSource):
     scope_fields = ("channel",)
 
     @classmethod
-    def grant_targets(cls, trigger: Any) -> tuple[TriggerGrantTarget, ...]:
+    def grant_targets(cls, trigger: Any) -> tuple[DelegationTarget, ...]:
         """Grant viewer access on the Integration that owns the source channel's policy."""
         trigger.require_channel_id()
         integration = trigger.channel.integration_ptr
-        return (TriggerGrantTarget(
+        return (DelegationTarget(
             to_object_ref(integration), "viewer", type(integration).record_access_permission("viewer"),
         ),)
 

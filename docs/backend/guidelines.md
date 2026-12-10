@@ -441,7 +441,8 @@ Use these owners instead of maintaining another contract in an addon:
   identifies external ISO reference data; it is not a row lifecycle state.
   `angee.parties.fields.CountryCodeField` therefore retains the GraphQL/string
   boundary while its Django choices supply selector labels through resource
-  metadata. It accepts ISO alpha-2/alpha-3 codes and exact names/aliases,
+  metadata. It accepts ISO alpha-2/alpha-3 codes, also spelled with dots or
+  spaces (`U.S.A.`), and exact names/aliases,
   resolved through the configured django-countries catalogue first (so
   `COUNTRIES_OVERRIDE` names win) and the complete pycountry ISO catalogue only
   as an exact-match fallback; fuzzy or colloquial names fail validation instead
@@ -1175,10 +1176,15 @@ data through REBAC, never a queryset bypass.
 - There is no `rebac_roles` command. Grant writable role memberships through
   `rebac.memberships`; change derived membership at its model field. Bulk-created
   and bulk-updated active superusers have const-admin reach immediately.
-- Never `select_related` a REBAC-guarded relation into an actor-scoped queryset —
-  it fails live ("loaded N rows outside actor scope") while passing unit tests.
-  Resolve the field elevated by FK id under `system_context`, and verify by
-  rendering the live page, not just the test.
+- Load independently guarded relations through their own reader scope with
+  Django `Prefetch` and `reader_queryset` / `relation_read_queryset`.
+  A readable source row does not grant its related row: omit an unreadable target
+  and redact its key with the native field-visibility owner where that key must
+  also remain hidden. A cached absent relation is a complete scoped answer, not
+  a reason to reload it unscoped. See messaging's
+  [`PartManager._parts_for_message`](../../src/angee/messaging/managers.py).
+  Keep `select_related` for unguarded rows or selections already restricted to
+  readable targets; never elevate a reader's relation lookup to make it succeed.
 - The relationship store has two storage modes: composed projects and bare
   `tests/settings.py` both use the FK-backed `registry` mode contributed by
   `angee` autoconfig. Since
@@ -1374,11 +1380,18 @@ non-ASCII space pads.
 the `checklist()` classmethod lists ordered categories and items, which composed
 donors extend through `super()`. `checklist_revision_expression()` names the
 record's content token. Results are append-only rows recorded with their evidence
-through [`ChecklistResultManager.record`](../../src/angee/checklists/managers.py).
-A checked record never carries a second status field or a retained review snapshot.
+through [`ChecklistResultManager.record`](../../src/angee/checklists/managers.py),
+their one insert path. A checked record never carries a second status field.
 [`ChecklistStatuses`](../../src/angee/checklists/managers.py) is the one status rule.
-Cells, filters, counts and record projections read it, so a list cell, its filter
-and a dashboard count cannot disagree. Result access follows the checked record;
+A model whose every token change reaches a refresh (`ChecklistRunSubject`) keeps
+the rule's answer per record, its [`ChecklistState`](../../src/angee/checklists/models.py),
+derived from results, kept by the result writers and the refresh, and rebuilt by
+`manage.py checklist_states`. Its lists, filters, counts, node projection and
+in-flight read that stored answer, and other models' read the rule, both through
+`ChecklistStatuses.for_rows`, so a list cell, its filter and a dashboard count
+cannot disagree. The stored answer lags a change of the token until the refresh
+or the sweep reaches it; gates read the record's own `ChecklistAssessment` at its
+current token. Result access follows the checked record;
 private source identities are withheld without hiding a readable finding, for
 signed-in and anonymous readers. Deleting an evidence record deletes the results
 it supports. The checklist type's addon declares its parent relation

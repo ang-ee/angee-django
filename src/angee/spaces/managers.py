@@ -20,7 +20,7 @@ from rebac.resources import model_resource_type
 from angee.base.fields.state import enum_member_for
 from angee.base.managers import AngeeManager
 from angee.base.models.hierarchy import HierarchyQuerySet
-from angee.base.permissions import candidate_relationships
+from angee.base.permissions import actor_user_id, candidate_relationships
 from angee.base.querysets import AngeeQuerySet
 from angee.messaging.managers import ThreadManager, ThreadQuerySet
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager
@@ -55,6 +55,14 @@ class MembershipQuerySet[MembershipT: Membership](AngeeHistoryQuerySet[Membershi
         """Return accepted roster rows that have not been dismissed."""
 
         return self.filter(is_confirmed=True, is_dismissed=False)
+
+    def held_by(self, actor: SubjectRef | None) -> Self:
+        """Return confirmed seats whose person is the acting user, regardless of roster role."""
+
+        user_id = actor_user_id(actor)
+        if user_id is None:
+            return self.none()
+        return self.confirmed().filter(party__person__user_id=user_id)
 
     def with_can_read(self) -> MembershipQuerySet[WithAnnotations[MembershipT, _MembershipCanRead]]:
         """Annotate ``can_read``: whether the ambient actor may read each membership.

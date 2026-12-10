@@ -16,6 +16,7 @@ from angee.base.implementations import ImplBase
 from angee.base.locks import LockKey
 from angee.base.querysets import row_lock_queryset
 from angee.integrate.constants import RUN_SESSION_TASK, SESSION_START_EXPIRES
+from angee.integrate.credentials import CredentialKind
 from angee.integrate.discovery import ConnectionDiscovery
 from angee.integrate.live import PairingProjection, PairingState, SessionLoggedOut
 from angee.jobs.enqueue import enqueue_task
@@ -502,3 +503,22 @@ class LiveBridgeImpl(BridgeImpl):
         """Return the runtime error raised when the linked account removes this session."""
 
         return SessionLoggedOut("The linked account removed this session.")
+
+
+class HttpApiImpl(IntegrationImpl):
+    """A plain HTTP API: no sync, no streams and no discovery; workflow requests read its connection."""
+
+    key = "http_api"
+    registry_setting = "ANGEE_HTTP_API_CONNECTION_CLASSES"
+    label = "HTTP API"
+    icon = "link"
+    defaults = {"vendor": "http_api"}
+
+    def credential_blocker(self, credential: Any) -> str | None:
+        """Admit the credentials a request can send: a static token, OAuth or basic auth."""
+
+        if credential.kind not in (CredentialKind.STATIC_TOKEN, CredentialKind.OAUTH, CredentialKind.BASIC_AUTH):
+            return "An HTTP API connection signs in with a static token, OAuth or basic auth."
+        if credential.is_reconnect_required:
+            return "This credential must be reconnected before an HTTP API connection can use it."
+        return None

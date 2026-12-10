@@ -39,7 +39,7 @@ def waits_prefetch(actor: Any) -> models.Prefetch:
     questions = decision.objects.with_actor(actor).prefetch_related(*decision.assignee_scopes())
     waiting = apps.get_model("workflows", "StepRun").system_queryset().filter(
         status=StepRunStatus.WAITING,
-    ).defer("output", "state", "notes").order_by("rank", "map_index").prefetch_related(
+    ).defer("output", "state").order_by("rank", "map_index").prefetch_related(
         models.Prefetch("decision", queryset=questions),
     )
     return models.Prefetch("step_runs", queryset=waiting, to_attr=WAITS)

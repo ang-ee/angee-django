@@ -149,8 +149,13 @@ once. Refreshes of one record run one at a time; on SQLite that holds within
 one process only, and the run's request key alone makes a repeated start a
 replay. A record with no run to end and none to start is found so in one
 statement, before any lock is taken. That statement only decides whether to
-take the lock: everything a refresh acts on is read again under it. Otherwise
-the task:
+take the lock: everything a refresh acts on is read again under it. It is the
+checklist owner's refresh of the record's
+[stored checklist state](../checklists/README.md#stored-state): it reads the
+record's token beside that state and its open runs, and brings the state to the
+token, so the record's lists, filters and counts show the change before its run
+records anything.
+Otherwise the task:
 
 1. lets earlier runs [keep open questions for a run at the current token](#limits)
    and attempts to cancel the other runs still open at earlier tokens. Outside
@@ -196,9 +201,23 @@ Inspection.refresh_checklists()   # something a token may cover changed
 After the caller's commit, one sweep reads every record's current token in one
 statement and takes the records a refresh would act on: those with a run open
 at another token, and those with no run open at their token and an item without
-a result at it. It refreshes only those, one after another, as
-`refresh_checklist()` would. An observer of a table the token reads is that one
-call; it keeps no map from the table to the records.
+a result at it. Whether an item has a result at the token is the stored
+checklist state's answer, brought to that token first where it moved, in batches
+that stop at the sweep's time budget. It
+refreshes only those, one after another, as `refresh_checklist()` would. A
+record its model no longer offers, a posted bill say, is closed: the sweep
+assesses its stored state once more, as closed, and starts no run for it. A
+closed record's results read as recorded, so its state no longer follows its
+token.
+An observer of a table the token reads is that one call; it keeps no map from
+the table to the records.
+
+A record's stored state is what its lists, filters, counts and node show, so
+they lag a change of its token until a refresh or a sweep reaches it: as long
+as the task after the writer's commit takes, and at most one scheduled sweep
+for a change nobody asked a refresh for. Its own assessment
+(`checklist_assessment()`), its gates and every recording read the current
+token.
 
 A burst of requests is one sweep. The first request sets a mark for the model
 (`ChecklistSweep`, one internal row per model) and sends the task; the others
@@ -239,8 +258,8 @@ An item records and asks only at the content token its run was started for.
   tests that the question still stands (its kept basis, or the token when it
   has none), then locks the record, applies the answer and records again. It
   never asks twice.
-- It waits five seconds for the record's lock, not the thirty a statement may
-  run, and tries three times (`Step.lock_timeout`, the step's retry policy).
+- It waits up to twenty-five seconds for the record's lock, within the thirty a
+  statement may run, and tries three times (`Step.lock_timeout`, the step's retry policy).
   A check that never got the lock is then no finding: it is run again by the
   next refresh. The step that records failed items waits and retries the same.
 - It reads before it locks. The record's lock is its owner's and may be wider
@@ -285,7 +304,10 @@ receiver.
 Whether a record's checks are under way, for a sentence such as "Checks are
 running.", is `record.checklist_in_flight()` (`checklist_in_flight_page`
 for a list): `running` while a check run is open, `pending` while none is but
-an item of an offered record lacks a result at its token, else `None`.
+the stored state of an offered record says an item lacks a result at its token,
+or the record has none yet and has a token, else `None`. A record without a token
+is never pending: no sweep checks it. Like the statuses beside it, a change of
+the token is pending once a refresh or a sweep reaches it.
 
 A list of records shows which of their items wait on a question through
 `checklist_waiting_page(records, actor=...)`, which the base asks once per
@@ -325,8 +347,9 @@ record is the same read for that record.
   it should have acted on and calls
   `ChecklistResult.objects.announce_completion(record)` for each.
 - **A sweep costs one statement over the records its model offers,** each with
-  its token. A model with many closed records narrows
-  `checklist_sweep_records()`.
+  its token once, and one over the records it stopped offering since their state
+  was last assessed, plus the assessment of the states that moved. A model with
+  many closed records narrows `checklist_sweep_records()`.
 - **A sweep waits for a free worker process, like any task.** While long
   tasks hold every process, the records it would refresh wait as long. The
   scheduled sweep's extra task lapses with its tick, so no backlog gathers;

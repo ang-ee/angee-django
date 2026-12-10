@@ -4,7 +4,7 @@ import { beforeAll, expect, test, vi } from "vitest";
 import { decisionFixture } from "@angee/decisions/testing";
 import type { GraphQLWireRequest } from "@angee/storybook/testing";
 import { TimelineStory } from "./RecordTimeline.stories";
-import { timelineFixture } from "./timeline-testing";
+import { timelineFixture, timelineStep } from "./timeline-testing";
 
 beforeAll(() => {
   Element.prototype.scrollIntoView ??= vi.fn();
@@ -143,23 +143,35 @@ test("question grouping distinguishes kinds that share a label", async () => {
 
 test("an unknown note tone renders with the information treatment", async () => {
   const data = timelineFixture();
-  data.records[0]!.runs[0]!.graph_step_runs.find((step) => step.id === "wsr_review")!.notes.push({ message: "A new note tone", tone: "future_tone" });
+  const step = timelineStep(data, "wsr_review");
+  step.notes = [...(step.notes ?? []), { message: "A new note tone", tone: "future_tone", attempt: 1 }];
   render(<TimelineStory data={data} />);
   const note = await screen.findByText("A new note tone");
   expect(note.closest('[role="status"]')?.classList.contains("bg-info-soft")).toBe(true);
 });
 
+test("notes from several attempts list under each attempt; one attempt's notes stay a flat list", async () => {
+  const data = timelineFixture();
+  const step = timelineStep(data, "wsr_review");
+  step.notes = [...(step.notes ?? []), { message: "The source timed out.", tone: "warning", attempt: 1 },
+    { message: "Read 12 rows.", tone: "info", attempt: 2 }];
+  render(<TimelineStory data={data} />);
+  const second = await screen.findByText("Attempt 2");
+  expect(screen.getByText("Attempt 1")).toBeTruthy();
+  expect(second.parentElement?.textContent).toContain("Read 12 rows.");
+  expect(second.parentElement?.textContent).not.toContain("The source timed out.");
+});
+
 test("a mapping step's items stand in its place, and a step row reads by the name its step gives it", async () => {
   const data = timelineFixture("clean");
-  const steps = data.records[0]!.runs[0]!.graph_step_runs;
-  const items = steps.find((step) => step.id === "wsr_read1")!;
-  const item = (id: string, label: string, map_index: number): (typeof items.map_steps)[number] => ({
+  const items = timelineStep(data, "wsr_read1");
+  const item = (id: string, label: string, map_index: number): NonNullable<typeof items.map_steps>[number] => ({
     id, label, node_label: "Read source", map_index, status: "SUCCEEDED", hold: null, outcome_label: "Checked",
     failure_reason: null, wait_reason: "", notes: [], can_retry: false, requires_duplicate_acknowledgement: false,
     updated_at: "2026-10-03T10:00:00Z", awaited_run: null, child_runs: [], records: [], decision: null,
   });
   items.map_steps = [item("wsr_item_0", "Supplier known", 0), item("wsr_item_1", "Totals agree", 1)];
-  steps.find((step) => step.id === "wsr_read2")!.label = "3 checks could not be completed";
+  timelineStep(data, "wsr_read2").label = "3 checks could not be completed";
   render(<TimelineStory state="clean" data={data} />);
   expect(await screen.findByText("Supplier known")).toBeTruthy();
   expect(screen.getByText("Totals agree")).toBeTruthy();
@@ -169,16 +181,34 @@ test("a mapping step's items stand in its place, and a step row reads by the nam
   expect(screen.queryByText("Identify record")).toBeNull();
 });
 
+test("a step the reader cannot read, an identity stub, keeps its node's row and shows nothing of its own", async () => {
+  const data = timelineFixture("clean");
+  const step = timelineStep(data, "wsr_read1");
+  const stub: typeof step = {
+    id: step.id, label: null, status: null, hold: null, outcome: null, outcome_label: null, failure_reason: null,
+    wait_reason: null, attempt: null, page_index: null, map_total: null, map_settled: null, created_at: null, updated_at: null,
+    can_retry: null, requires_duplicate_acknowledgement: null, notes: null, awaited_run: null, child_runs: null, records: null,
+    decision: null, map_steps: null,
+  };
+  Object.assign(step, stub);
+  render(<TimelineStory state="clean" data={data} />);
+  // The row reads by its node's name and has no time of its own; its neighbours, read in full, keep theirs.
+  const row = (await screen.findByText("Read source")).closest("li");
+  expect(row?.querySelector("time")).toBeNull();
+  expect(screen.getByText("Identify record").closest("li")?.querySelector("time")).not.toBeNull();
+  expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+});
+
 test("a mapping step that holds a note of its own keeps its row above its items", async () => {
   const data = timelineFixture("clean");
-  const items = data.records[0]!.runs[0]!.graph_step_runs.find((step) => step.id === "wsr_read1")!;
+  const items = timelineStep(data, "wsr_read1");
   items.map_steps = [{
     id: "wsr_item_0", label: "Supplier known", node_label: "Read source", map_index: 0, status: "SUCCEEDED", hold: null,
     outcome_label: "Checked", failure_reason: null, wait_reason: "", notes: [], can_retry: false,
     requires_duplicate_acknowledgement: false, updated_at: "2026-10-03T10:00:00Z", awaited_run: null, child_runs: [],
     records: [], decision: null,
   }];
-  items.notes = [{ tone: "warning", message: "Two items were left out." }];
+  items.notes = [{ tone: "warning", message: "Two items were left out.", attempt: 1 }];
   render(<TimelineStory state="clean" data={data} />);
   expect(await screen.findByText("Read source")).toBeTruthy();
   expect(screen.getByText("Two items were left out.")).toBeTruthy();

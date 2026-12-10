@@ -6,7 +6,7 @@ import logging
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, cast
+from typing import Any, ClassVar, cast
 
 from django.apps import apps
 from django.conf import settings
@@ -17,7 +17,6 @@ from django.db import DatabaseError, models, router, transaction
 from django.db.models.fields.json import KeyTextTransform, KeyTransform
 from django.db.models.functions import Coalesce, Concat, Length, Now, Substr
 from django.db.models.lookups import IsNull
-from django.utils import timezone
 from django.utils.functional import cached_property
 from django_compose.models import Composable
 from rebac import system_context, to_subject_ref
@@ -33,12 +32,13 @@ from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.persistence import PersistenceMixin
 from angee.base.models.refs import RecordRefMixin
+from angee.base.models.roles import role_anchor
 from angee.base.models.timestamps import update_fields_with_auto_now
-from angee.base.permissions import require_rebac_queryset
+from angee.base.permissions import actor_user_id, require_rebac_queryset
 from angee.base.prefetch import InstancePrefetch, ReaderBatch, ReaderMemo
 from angee.base.querysets import row_lock_paths
 from angee.base.refs import RecordRef
-from angee.base.serialization import strip_null_bytes
+from angee.base.serialization import canonical_json, strip_null_bytes
 from angee.base.signals import publish_change
 from angee.graphql.mixins import ImplementationChoicesMixin
 from angee.graphql.schema import GraphQLSchemas
@@ -83,8 +83,8 @@ from angee.workflows.subjects import RunSubject
 from angee.workflows.transactions import isolate_failure
 from angee.workflows.triggers import (
     SCHEDULE_PAGE_LIMIT,
+    DelegationTarget,
     TriggerEventManager,
-    TriggerGrantTarget,
     TriggerManager,
     TriggerSource,
 )
@@ -107,13 +107,19 @@ class RunGraphNode:
     item_counts: tuple[StepRunStatusCount, ...]
     item_attempts: int
     plan: str
+    run: Any = None
 
 
 @dataclass(frozen=True)
 class RunGraphEdge(GraphEdge):
-    """A routed edge and whether its source retained that outcome."""
+    """A routed edge, whether its source retained that outcome, and the items it carried when known.
+
+    ``item_count`` is known only for a taken edge: into a map, the items that map admitted;
+    otherwise the length of the source's ``items`` output list, when it produced one.
+    """
 
     taken: bool
+    item_count: int | None = None
 
 
 @dataclass(frozen=True)
@@ -161,23 +167,23 @@ class _MapSteps(InstancePrefetch):
 
 
 class _JSONArrayLength(models.Func):
-    """Length of a JSON array; other JSON values have no admitted items."""
+    """Length of a JSON array; null for any other JSON value or a missing one."""
 
     output_field = models.IntegerField()
 
     def as_sqlite(self, compiler: Any, connection: Any, **extra_context: Any) -> Any:
         sql, params = super().as_sql(
             compiler, connection, function="json_array_length",
-            template="CASE WHEN json_valid(%(expressions)s) THEN %(function)s(%(expressions)s) ELSE 0 END",
+            template="CASE WHEN json_valid(%(expressions)s) THEN CASE WHEN json_type(%(expressions)s) = 'array' "
+                     "THEN %(function)s(%(expressions)s) END END",
             **extra_context,
         )
-        return sql, (*params, *params)
+        return sql, (*params, *params, *params)
 
     def as_postgresql(self, compiler: Any, connection: Any, **extra_context: Any) -> Any:
         sql, params = super().as_sql(
             compiler, connection, function="jsonb_array_length",
-            template="%(function)s(CASE WHEN jsonb_typeof(%(expressions)s) = 'array' "
-                     "THEN %(expressions)s ELSE '[]'::jsonb END)",
+            template="CASE WHEN jsonb_typeof(%(expressions)s) = 'array' THEN %(function)s(%(expressions)s) END",
             **extra_context,
         )
         return sql, (*params, *params)
@@ -223,7 +229,7 @@ class Workflow(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, An
     name = models.CharField(max_length=200)
     description = models.TextField(blank=True, default="")
     subject_model = ModelLabelField(max_length=200, blank=True, default="")
-    draft = models.JSONField(default=dict)
+    draft = models.JSONField(default=dict, blank=True)
     draft_revision = models.PositiveIntegerField(default=0, editable=False)
     layout = models.JSONField(default=dict, blank=True)
     published = models.ForeignKey(
@@ -282,6 +288,13 @@ class Workflow(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, An
                 ).values("name", "publication_hold", "published_id", "key", "subject_model").first()
                 if current is not None:
                     previous_name = current["name"]
+                    subject_written = (
+                        "subject_model" in self.__dict__ if update_fields is None else "subject_model" in update_fields
+                    )
+                    if subject_written and self.subject_model != current["subject_model"] and self.versions.exists():
+                        raise ValidationError(
+                            {"subject_model": "The subject model cannot change after a workflow version exists."},
+                        )
                     self.publication_hold = current["publication_hold"]
                     if self.publication_hold is not None and any(
                         getattr(self, attname) != retained
@@ -302,6 +315,12 @@ class Workflow(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, An
                 if creating:
                     with system_context(reason="workflows.service_user"):
                         self.system_grant_record_access("commenter", user)
+
+    @property
+    def editable_fields(self) -> list[str]:
+        """The identity fields a person may still change: the subject model only until the first version."""
+
+        return ["name", "description"] + ([] if self.versions.exists() else ["subject_model"])
 
     def __str__(self) -> str:
         """Return the authored workflow name."""
@@ -348,11 +367,23 @@ class WorkflowVersion(AppendOnlyModel, AngeeDataModel, concrete=True):
 
         return Definition.model_validate(self.document)
 
-    def require_publisher_access(self, targets: Iterable[TriggerGrantTarget]) -> None:
+    def require_publisher_access(self, targets: Iterable[DelegationTarget]) -> None:
         """Recheck human publication authority; system-installed versions are trusted."""
         if self.published_by_id is not None:
             for target in targets:
                 target.require_publisher_access(self.published_by, self)
+
+    def require_publisher_runs(self, actor: Any, effect: str) -> None:
+        """Refuse ``effect`` unless the run's actor published this version.
+
+        An effect that spends the run actor's own authority with arguments this
+        version's author chose (a tool call) may run only for that author: anyone
+        else would lend their authority to someone else's arguments. A
+        system-installed version has no publisher; its effect's owner checks the
+        actor's own access instead.
+        """
+        if self.published_by_id is not None and actor_user_id(to_subject_ref(actor)) != self.published_by_id:
+            raise PermissionDenied(f"{effect} runs only when its workflow's publisher runs it.")
 
 class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
     """One actor's execution of one immutable graph against an optional record."""
@@ -399,15 +430,15 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
         return self.records.all().change_related_records()
 
     def __str__(self) -> str:
-        """Identify an execution by its workflow and start time."""
+        """Name an execution by its workflow.
+
+        The name carries no start time: the server has no reader time zone, and a
+        time rendered here disagreed with the page's own ``created_at``, which the
+        client formats in the reader's zone.
+        """
         if self.version_id is None:
             return str(self._meta.verbose_name)
-        name = self.workflow_name
-        # In the reader's active time zone, as every other time on the page is; the stored instant is UTC.
-        started = (
-            timezone.localtime(self.created_at).strftime("%Y-%m-%d %H:%M") if self.created_at else "not started"
-        )
-        return f"{name} · {started}"
+        return self.workflow_name
 
     @property
     def workflow_name(self) -> str:
@@ -633,7 +664,6 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
         settlement: AttemptRecord | None = None,
         *,
         records: list[Any] | None = None,
-        notes: list[dict[str, str]] | None = None,
     ) -> None:
         """Settle an attempt, plan the graph and write this locked run's state.
 
@@ -660,8 +690,6 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
                                 content_type_id=record.content_type_id, object_id=record.object_id,
                                 operation=record.operation, defaults={"label": record.label},
                             )
-                        if notes:
-                            step_runs.filter(pk=step_run.pk).update(notes=[*step_run.notes, *notes])
             if terminal:
                 self._publish_update()
                 return
@@ -861,19 +889,35 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
         """Compose the pinned topology with this run's batched rows and item summaries."""
         definition = self.policy_version.definition
         topology = definition.topology()
+        maps = {node.key for node in topology.nodes if node.body_key}
         plan = definition.plan(
             rows.values(), terminal=self.stopped_at is not None or self.is_terminal and self.status != RunStatus.FAILED,
         )
         return RunGraph(
             nodes=tuple(RunGraphNode(
-                node=node, step_run=rows.get(node.key), plan=plan.get(node.key, "not_run"),
+                node=node, step_run=rows.get(node.key), plan=plan.get(node.key, "not_run"), run=self,
                 item_counts=tuple(counts.get((self.pk, node.body_key), ())) if node.body_key else (),
                 item_attempts=attempts.get((self.pk, node.body_key), 0) if node.body_key else 0,
             ) for node in topology.nodes),
-            edges=tuple(RunGraphEdge(
-                source=edge.source, outcome=edge.outcome, target=edge.target,
-                taken=edge.source in rows and definition.edge_live(rows[edge.source], {edge.outcome}),
-            ) for edge in topology.edges),
+            edges=tuple(self._graph_edge(edge, rows, maps, definition) for edge in topology.edges),
+        )
+
+    @staticmethod
+    def _graph_edge(edge: GraphEdge, rows: dict[str, Any], maps: set[str], definition: Any) -> RunGraphEdge:
+        """Compose one edge with whether it was taken and, when known, the items it carried.
+
+        Both counts come from the rows' ``graph_rows`` annotations, so no payload is read.
+        """
+        source, target = rows.get(edge.source), rows.get(edge.target)
+        taken = source is not None and definition.edge_live(source, {edge.outcome})
+        count = None
+        if taken and edge.target in maps and target is not None:
+            count = target.__dict__.get("_map_total")
+        elif taken:
+            count = source.__dict__.get("_output_items")
+        return RunGraphEdge(
+            source=edge.source, outcome=edge.outcome, target=edge.target, taken=taken,
+            item_count=None if count is None else int(count),
         )
 
     @classmethod
@@ -1081,6 +1125,10 @@ class StepRun(AngeeDataModel, concrete=True):
     sqid_prefix = "wsr_"
 
     run = models.ForeignKey("workflows.WorkflowRun", on_delete=models.CASCADE, related_name="step_runs")
+    reused_from = models.ForeignKey(
+        "self", on_delete=models.PROTECT, null=True, blank=True, related_name="+", editable=False,
+        help_text="The step run whose attempts produced this reprocessed row's reused result.",
+    )
     node_key = models.CharField(
         max_length=NAME_MAX_LENGTH + len(MAP_BODY_SUFFIX),
         help_text="A declared node key, with room for a map item's .body suffix.",
@@ -1107,7 +1155,6 @@ class StepRun(AngeeDataModel, concrete=True):
     output = models.JSONField(default=dict)
     outcome = models.CharField(max_length=NAME_MAX_LENGTH, blank=True, default="")
     state = models.JSONField(default=dict)
-    notes = models.JSONField(default=list)
 
     objects = StepRunManager()
 
@@ -1117,6 +1164,11 @@ class StepRun(AngeeDataModel, concrete=True):
         if operation == "update" and reason == "workflows.discard":
             return
         super().validate_persistence_operation(operation, reason)
+
+    @classmethod
+    def has_persistence_validation(cls, *, reason: str | None) -> bool:
+        """Only exact discard needs our value check; extensions retain theirs."""
+        return reason == "workflows.discard" or cls.validate_persistence is not StepRun.validate_persistence
 
     def validate_persistence(self, previous: Any, *, fields: frozenset[str], reason: str | None) -> None:
         """Limit exact discard to clearing the wait edge selected by its run owner."""
@@ -1339,6 +1391,11 @@ class StepRun(AngeeDataModel, concrete=True):
         return Coalesce(_JSONArrayLength(KeyTransform("items", "input")), 0, output_field=models.IntegerField())
 
     @classmethod
+    def output_items_expression(cls) -> _JSONArrayLength:
+        """Count the ``items`` list a row produced, without loading its output; null when it has none."""
+        return _JSONArrayLength(KeyTransform("items", "output"))
+
+    @classmethod
     def map_settled_expression(cls) -> Coalesce:
         """Count terminal body rows in one correlated expression for bulk reads."""
         rows = cast(Any, cls.system_queryset()).for_map(models.OuterRef("run_id"), models.OuterRef("node_key"))
@@ -1542,8 +1599,36 @@ class StepAttempt(AngeeDataModel, concrete=True):
     acknowledged_by = models.ForeignKey(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True, related_name="+",
     )
+    notes = models.JSONField(default=list, help_text="Reader-facing notes this attempt left, kept when it fails.")
 
     objects = _StepAttemptManager()
+
+    MAX_NOTES: ClassVar[int] = 50
+    MAX_NOTE_MESSAGE: ClassVar[int] = 500
+    MAX_NOTE_DATA: ClassVar[int] = 4096
+
+    @classmethod
+    def keep_notes(cls, added: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Bound one attempt's notes; the last kept slot says how many were dropped.
+
+        A long message is shortened, and ``data`` over its size bound is dropped, so
+        one chatty attempt cannot grow its row without bound.
+        """
+        notes: list[dict[str, Any]] = []
+        dropped = 0
+        for note in added:
+            if len(notes) >= cls.MAX_NOTES - 1:
+                dropped += 1
+                continue
+            note = dict(note)
+            if len(note["message"]) > cls.MAX_NOTE_MESSAGE:
+                note["message"] = note["message"][: cls.MAX_NOTE_MESSAGE - 1] + "…"
+            if "data" in note and len(canonical_json(note["data"])) > cls.MAX_NOTE_DATA:
+                note.pop("data")
+            notes.append(note)
+        if dropped:
+            notes.append({"tone": "warning", "message": f"{dropped} more notes were not kept."})
+        return notes
 
     def __str__(self) -> str:
         """Identify this retained claim within its step."""
@@ -2013,3 +2098,7 @@ class TriggerEvent(RecordRefMixin, AngeeDataModel, concrete=True):
             fields=("changed_at", "id"), condition=models.Q(admitted_at__isnull=True, skipped_at__isnull=True),
             name="workflows_event_pending",
         )]
+
+
+WorkflowRole = role_anchor("workflows/role", name="WorkflowRole")
+"""Table-less REBAC type anchor for the workflow ``editor`` and ``runner`` roles."""

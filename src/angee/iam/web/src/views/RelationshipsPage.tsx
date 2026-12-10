@@ -38,8 +38,8 @@ export function RelationshipsPage(): ReactElement {
   // caveat renders through the cell owner's placeholder.
   const relationshipColumns = useMemo<readonly ListColumn<RelationshipResourceRow>[]>(
     () => [
-      { field: "resource_id", header: t("relationships.column.resourceRef"), render: (row) => <Code truncate>{ref(row.resource_type, row.resource_id)}</Code> },
-      { field: "subject_id", header: t("relationships.column.subjectRef"), render: (row) => <Code truncate>{ref(row.subject_type, row.subject_id)}</Code> },
+      { id: "resource_ref", field: "resource_id", header: t("relationships.column.resourceRef"), render: (row) => <Code truncate>{ref(row.resource_type, row.resource_id)}</Code> },
+      { id: "subject_ref", field: "subject_id", header: t("relationships.column.subjectRef"), render: (row) => <Code truncate>{ref(row.subject_type, row.subject_id)}</Code> },
       { field: "resource_type", header: t("relationships.column.resourceType") },
       { field: "resource_id", header: t("relationships.column.resourceId") },
       { field: "relation", header: t("relationships.column.relation"), render: (row) => <Code truncate>{row.relation}</Code> },

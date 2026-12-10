@@ -94,7 +94,7 @@ child runs that exist when it is evaluated. A system caller builds and evaluates
 `system_context(...)`; a `system_queryset()` run set read outside it raises
 `MissingActorError`. A merged record answers as itself; `about(record.canonical())` reads
 back from its survivor. `step.records` lists one step's links.
-`ctx.note(message, tone="info")` adds a small recorded note.
+`ctx.note(message, tone="info", kind="", data=None)` adds a small note to the current attempt, kept when it fails.
 The three reader-facing `StepRun.hold` states are `decision`, `run` and `error`;
 timer, record-change and map scheduling remain internal wait mechanics.
 A run's `hold` is its most urgent step hold: `error`, then `run`, then `decision`.
@@ -161,12 +161,23 @@ record a run only read, including one its input names, stops nothing.
 run's terminal failure audit; its steps cannot be retried after stopping.
 
 The [`permission schema`](permissions.zed) admits starts at workflow `comment`.
-Runs, versions and execution rows inherit their workflow's read and write
-permissions. Cancel, retry and reprocess require workflow `write`; starting a
-run grants no additional authority. Unpublished drafts, draft revisions and
-layout also require `write`. Execution rows and record links remain system
-written even when their workflow grants an actor `write`; the console dispatches
-operations through the engine's authorized action owners.
+Versions inherit their workflow's read and write permissions. A run, and its
+execution rows, is read by the user it runs as (its starter) and by the
+workflow's own viewers, commenters, editors and managers (`read_runs`). Cancel,
+retry and reprocess require workflow `write`; starting a run grants no
+additional authority. Unpublished drafts, draft revisions and layout also
+require `write`; publishing requires `publish`, the workflow's own editors and
+managers. Execution rows and record links remain system written even when their
+workflow grants an actor `write`; the console dispatches operations through the
+engine's authorized action owners.
+
+Two workflow-wide roles (`workflows/role`, granted with `rebac.roles.grant`)
+cover every workflow at once. `workflows/role:editor` writes any workflow's
+draft and creates workflows, but never publishes. `workflows/role:runner` reads
+and starts any workflow. Neither reads another user's runs: a run's output, page
+bodies, HTTP answers and attempt errors stay with its starter and the workflow's
+own members. Never grant a workflow-wide role to a shared assistant's service
+user: every user of that assistant would then edit or start every workflow.
 
 Operator reset uses `WorkflowRun.objects.discard_exact(run_ids, actor=actor)`.
 The actor must manage every selected run; the exact locked set includes every
@@ -244,7 +255,7 @@ Each `TriggerSource` declares grant targets through
 `RecordChangedOptIn` and declares its own grant scope.
 When the actor is a workflow principal, admission also checks the pinned
 version's human publisher against every delegation permission held through that
-principal's enabled triggers. The source-owned `TriggerGrantTarget` stores the
+principal's enabled triggers. The source-owned `DelegationTarget` stores the
 permission and its resource beside each granted tuple. System-installed versions
 have no human publisher and remain trusted. Publication with an actor requires a
 user-backed actor; only an installation without an actor records no publisher.
@@ -261,9 +272,8 @@ record access is gone. Failed steps retain a reader-facing message in their
 output; attempt errors and stacktraces keep diagnostic detail behind run-operator access. Evidence
 edges are pruned with their run and do not protect source records from deletion.
 The trigger's `enable_preview` discloses the source grants and the people and
-groups with workflow monitoring access to an eligible enabler. Monitoring is the
-workflow permission inherited by runs; starters without monitoring access do not
-appear. The console shows this disclosure before it confirms enablement.
+groups who read the workflow's runs (`read_runs`) to an eligible enabler;
+workflow-wide role holders do not read them and do not appear. The console shows this disclosure before it confirms enablement.
 Grant listings identify each target by its model noun and disclose its record
 label only while the reader retains access to that target.
 Retention prunes a cited run only after its continuations and reprocesses are
@@ -316,7 +326,8 @@ with a routed result (succeeded, skipped, or failed through a declared error rou
 and a map item only with its reused map; every other row outside the reach (one that
 never settled, an unrouted failure, an item of a map planned afresh) runs again too.
 The node must be a declared step of the run that ran. Copies keep their status,
-outcome, input, output and notes, and carry no attempts, decision link, awaited run,
+outcome, input and output, link the row that ran (`reused_from`, whose attempts and
+notes they show), and carry no attempts of their own, decision link, awaited run,
 checkpoint or evidence, so a reused decision step grants the new run's actor nothing;
 the replacement's `reprocess_of` names the retained run, which never changes. A run
 with an open replacement refuses another reprocess, whole or from a step, so a repeated

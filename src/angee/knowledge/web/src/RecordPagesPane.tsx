@@ -107,8 +107,8 @@ function RecordPagesGroup({ context, role, label }: { context: ChatterViewContex
       {bindState.error ? <ErrorBanner description={errorMessage(bindState.error, t("record.writeError"))} /> : null}
       <RelationPicker aria-label={t("record.choosePage")} value={pageToBind} onChange={setPageToBind}
         placeholder={t("record.choosePage")} onSearchChange={setSearch}
-        options={(pagesQuery.data?.pages ?? []).map((page) => ({ value: page.id, label: page.title,
-          description: page.vault_label ?? undefined }))}
+        options={(pagesQuery.data?.pages ?? []).flatMap((page) => page.title === null ? [] : [{ value: page.id, label: page.title,
+          description: page.vault_label ?? undefined }])}
         searchState={{ pending: pagesQuery.isFetching, error: pagesQuery.error?.message, retry: () => void pagesQuery.refetch() }} />
       <Button type="button" size="sm" variant="secondary" disabled={!pageToBind || busy || !canBind}
         onClick={() => void changeBinding(pageToBind, false)}>{t("record.bind")}</Button>

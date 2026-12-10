@@ -427,8 +427,10 @@ def test_nested_output_schema_describes_projected_graphql_fields() -> None:
     assert properties["sqid"] == {"type": "string", "description": "Public identity of the page."}
     assert properties["title"] == {"type": "string", "description": "Title as stored in the source."}
     assert properties["kind"] == {"type": "string"}
+    # A page without a Markdown body answers null: the nullable child lists null among its types, so a binding
+    # path still reads its properties.
     assert properties["markdown"] == {
-        "type": "object",
+        "type": ["object", "null"],
         "description": "Markdown source and its revision.",
         "properties": {
             "body": {"type": "string"},
@@ -711,3 +713,31 @@ def test_mcp_cold_schema_error_recycles_connections(monkeypatch: pytest.MonkeyPa
     with pytest.raises(ValueError, match="Broken schema"):
         async_to_sync(execute_under_actor)("public", "query { operation }")
     assert seen == ["recycle", "build", "recycle"]
+
+
+def test_a_stale_revision_tells_the_agent_to_read_again() -> None:
+    from graphql import GraphQLError
+
+    from angee.mcp.graphql import _tool_error
+
+    stale = GraphQLError("STALE_REVISION", extensions={"code": "STALE_REVISION", "current_revision": 4})
+    gone = GraphQLError("STALE_REVISION", extensions={"code": "STALE_REVISION", "current_revision": None})
+    assert str(_tool_error(stale)) == "The record changed since it was read: its revision is now 4. Read it again."
+    assert str(_tool_error(gone)) == "The record no longer exists."
+
+
+def test_a_refusal_keeps_its_public_cause_and_an_internal_error_stays_generic() -> None:
+    from graphql import GraphQLError
+
+    from angee.mcp.graphql import _tool_error
+
+    form = GraphQLError("Title is required.", extensions={
+        "code": "VALIDATION", "validationErrors": {}, "formErrors": ["Title is required."],
+    })
+    refused = GraphQLError("The parent page is archived.", path=["create_page"], extensions={"code": "BAD_USER_INPUT"})
+    echoed = GraphQLError("Variable '$title' got invalid value 'secret'.", extensions={"code": "BAD_USER_INPUT"})
+    internal = GraphQLError("Internal server error.", path=["create_page"], extensions={"code": "INTERNAL"})
+    assert str(_tool_error(form)) == "Invalid input: Title is required."
+    assert str(_tool_error(refused)) == "The parent page is archived."
+    assert str(_tool_error(echoed)) == "The operation could not be completed."
+    assert str(_tool_error(internal)) == "The operation could not be completed."

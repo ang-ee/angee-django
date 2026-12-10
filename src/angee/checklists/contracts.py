@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from functools import cached_property
+from hashlib import sha256
+from json import dumps
 
 from django.db import models
 
@@ -28,6 +31,13 @@ ATTENTION_STATUSES: tuple[ChecklistStatus, ...] = (
 
 PASSING_STATUSES: tuple[ChecklistStatus, ...] = (ChecklistStatus.PASSED, ChecklistStatus.NOT_APPLICABLE)
 """The statuses a content change turns unresolved, and the ones a blocking item needs."""
+
+CHECKLIST_RULE_VERSION = 1
+"""The status rule's version (``angee.checklists.managers.ChecklistStatuses``), part of every :attr:`Checklist.digest`.
+
+Raise it with any change of what the rule answers for the same results, so
+every stored checklist state is assessed again under the new rule.
+"""
 
 RESERVED_CATEGORY_KEYS = frozenset({"status", "next_blocking"})
 """Category keys the record's own ``checklist_status`` and ``checklist_next_blocking`` filters claim."""
@@ -118,6 +128,24 @@ class Checklist:
         """The declared item keys, in declaration order."""
 
         return tuple(item.key for item in self.items)
+
+    @cached_property
+    def digest(self) -> str:
+        """Fingerprint what the status rule reads of this declaration, and the rule's version.
+
+        Categories, items and supersessions, under :data:`CHECKLIST_RULE_VERSION`:
+        a stored checklist state assessed under another declaration or another
+        rule carries another digest, so the state's owner knows to assess it
+        again. Labels are left out: they name, and no status depends on them.
+        """
+
+        declaration = {
+            "rule": CHECKLIST_RULE_VERSION,
+            "categories": [category.key for category in self.categories],
+            "items": [[item.key, item.category, item.blocking] for item in self.items],
+            "supersessions": {key: list(keys) for key, keys in sorted(self.supersessions.items())},
+        }
+        return sha256(dumps(declaration, separators=(",", ":")).encode()).hexdigest()
 
     def item(self, key: str) -> ChecklistItem | None:
         """Return the declared item for ``key``, or ``None`` for an undeclared or retired key."""

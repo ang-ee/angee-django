@@ -9,6 +9,7 @@ import {
 } from "lucide-react";
 
 import { credentialCreateForm } from "./connect/credential-form";
+import { HTTP_API_CONNECTION_MODEL, httpApiConnectionForm } from "./views/http-api-connection-form";
 import {
   CONNECT_CALLBACK_LOOPBACK_PATH,
   CONNECT_CALLBACK_PATH,
@@ -56,6 +57,7 @@ const integrateRoutes: readonly BaseAddonRoute[] = [
     detailComponent: lazyRouteComponent(() => import("./views/IntegrationsPage"), "IntegrationRecordRedirect"),
   }),
   ...resourcePageRoutes("integrate.vendors", "/integrate/vendors", lazyRouteComponent(() => import("./views/VendorsPage"), "VendorsPage"), "integrate.Vendor", { detailName: "integrate.vendor" }),
+  ...resourcePageRoutes("integrate.httpApiConnections", "/integrate/http-api-connections", lazyRouteComponent(() => import("./views/HttpApiConnectionsPage"), "HttpApiConnectionsPage"), HTTP_API_CONNECTION_MODEL, { detailName: "integrate.httpApiConnection" }),
   ...resourcePageRoutes("integrate.webhooks", "/integrate/webhooks", lazyRouteComponent(() => import("./views/WebhooksPage"), "WebhooksPage"), "integrate.WebhookSubscription", { detailName: "integrate.webhook" }),
 
   // --- Connect surface (outbound OAuth) -----------------------------------
@@ -87,6 +89,7 @@ const integrateMenu: MenuDeclarations = {
   "integrate.integrations.group": { label: "Integrations", icon: "integration", parent: INTEGRATE_ID },
   "integrate.integrations": { label: "Integrations", icon: "integration", route: "integrate.integrations", parent: "integrate.integrations.group" },
   "integrate.vendors": { label: "Vendors", icon: "vendor", route: "integrate.vendors", parent: "integrate.integrations.group" },
+  "integrate.httpApiConnections": { label: "HTTP API connections", icon: "link", route: "integrate.httpApiConnections", parent: "integrate.integrations.group" },
   "integrate.webhooks": { label: "Webhooks", icon: "webhook", route: "integrate.webhooks", parent: "integrate.integrations.group" },
   "integrate.oauth.group": { label: "OAuth", icon: "auth", parent: INTEGRATE_ID },
   "integrate.providers": { label: "OAuth providers", route: "integrate.providers", icon: "auth", parent: "integrate.oauth.group" },
@@ -107,6 +110,7 @@ const integrate = defineBaseAddon({
   // relation-picker inline create (e.g. an Integration's credential field).
   forms: {
     "integrate.Credential": credentialCreateForm,
+    [HTTP_API_CONNECTION_MODEL]: httpApiConnectionForm,
   },
   // Saved-record streams and lifecycle verbs target the MTI parent, so every
   // integration subtype's form inherits them. Connecting means a real

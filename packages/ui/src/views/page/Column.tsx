@@ -1,5 +1,6 @@
 import type { ReactNode } from "react";
 import type { QueryField, RelationRepresentationSelection } from "@angee/metadata";
+import { developmentMode } from "../../lib/development-mode";
 import type { Tone } from "../../lib/tones";
 import type { FieldPresentation, StatusDisplay, WidgetOption } from "../../widgets/types";
 
@@ -104,6 +105,33 @@ export function columnTone<TRow extends object>(
   if (!column.tone) return undefined;
   const label = value == null ? "" : String(value);
   return column.tone[label] ?? "neutral";
+}
+
+/**
+ * A column's resolved table identity: its declared `id`, else its `field`. The one owner of that
+ * fallback: table definitions, visibility, selections and relation projection all read it.
+ */
+export function columnId(column: Pick<ColumnDescriptor, "id" | "field">): string {
+  return column.id ?? column.field;
+}
+
+/**
+ * Each column with its resolved identity ({@link columnId}), in their order. Two columns with one
+ * identity would share their visibility, sizing and sorting state, so in development a repeated
+ * identity throws.
+ */
+export function resolvedColumns<TColumn extends Pick<ColumnDescriptor, "id" | "field">>(
+  columns: readonly TColumn[],
+): { id: string; column: TColumn }[] {
+  const resolved = columns.map((column) => ({ id: columnId(column), column }));
+  if (developmentMode()) {
+    const seen = new Set<string>();
+    for (const { id } of resolved) {
+      if (seen.has(id)) throw new Error(`Duplicate column identity: ${id}`);
+      seen.add(id);
+    }
+  }
+  return resolved;
 }
 
 function ColumnMarker<

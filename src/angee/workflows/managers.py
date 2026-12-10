@@ -75,7 +75,7 @@ from angee.workflows.states import (
 )
 from angee.workflows.steps import StepMode, Superseded
 from angee.workflows.transactions import database_timeout, isolate_failure, sqlstate
-from angee.workflows.triggers import TriggerGrantTarget, TriggerSource
+from angee.workflows.triggers import DelegationTarget, TriggerSource
 
 if TYPE_CHECKING:
     from angee.base.querysets import AngeeUnscopedQuerySet
@@ -296,7 +296,11 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
 
     @staticmethod
     def _admission_issues(definition: Definition, actor: Any, *, skip: set[str | None]) -> list[Issue]:
-        """Validate each parsable config with the actor in context; ``Definition.check`` owns the rest."""
+        """Validate each parsable config with the actor in context, and check the records it names.
+
+        A node's ``grant_targets`` are refused while the publisher cannot delegate
+        them; ``Definition.check`` owns the rest.
+        """
         issues: list[Issue] = []
         for key, node, path in definition.declarations():
             if key in skip:
@@ -316,6 +320,20 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
                     Issue(node=key, path=[*path, *field.split(".")], code="config_reference", message=message)
                     for field, messages in error.message_dict.items() for message in messages
                 )
+                continue
+            try:
+                targets = node.implementation.grant_targets(node.parsed_config)
+            except ValidationError as error:
+                issues.extend(Issue(node=key, path=[*path, "config"], code="publisher_access", message=message)
+                              for message in error.messages)
+                continue
+            issues.extend(
+                Issue(
+                    node=key, path=[*path, "config"], code="publisher_access",
+                    message=f"You cannot give this workflow {target.relation} on {target.target_label(actor=actor)}.",
+                )
+                for target in targets if not target.permits(actor)
+            )
         return issues
 
     def published_step_config(self, key: str, step: str) -> Any:
@@ -347,8 +365,12 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
 
     def authoring_outcomes(
         self, configurations: list[dict[str, Any]], *, actor: Any
-    ) -> list[tuple[str, dict[str, str], list[Issue]]]:
-        """Resolve each unfinished node independently under the viewer's read scope."""
+    ) -> list[tuple[str, dict[str, str], list[Issue], dict[str, Any] | None, dict[str, Any] | None]]:
+        """Resolve each unfinished node independently under the viewer's read scope.
+
+        Each node also gives its configured input and output schemas, so an editor can offer
+        the fields a binding may name; a node whose config does not parse gives none.
+        """
         try:
             entries = _CONFIGURATIONS.validate_python(configurations)
         except PydanticValidationError as error:
@@ -363,7 +385,9 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
         projected = []
         for key, node, path in declarations:
             outcomes, issues = Definition.node_outcomes(key, node, path)
-            projected.append((key, outcomes, [issue for issue in resolved_issues if issue.node == key] + issues))
+            issues = [issue for issue in resolved_issues if issue.node == key] + issues
+            input_schema, output_schema = Definition.node_schemas(node) if not issues else (None, None)
+            projected.append((key, outcomes, issues, input_schema, output_schema))
         return projected
 
     def _published_dependents(self, workflow: Any, actor: Any) -> tuple[str, ...]:
@@ -405,8 +429,6 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
                 workflow, _ = self.get_or_create(key=key, defaults=identity)
                 workflow.require_access("write", actor)
                 workflow = self.filter(pk=workflow.pk).lock_if_supported(no_key=True).get()
-                if workflow.subject_model != subject_model and workflow.versions.exists():
-                    raise ValidationError("The subject model cannot change after a workflow version exists.")
                 workflow.name = name
                 workflow.description = description
                 workflow.subject_model = subject_model
@@ -457,9 +479,12 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
         actor: Any = None,
         extensions: Sequence[SourcedWorkflowExtension] | None = None,
     ) -> PublishResult:
-        """Publish as a user, or install without an actor; report readable dependents."""
+        """Publish as a user, or install without an actor; report readable dependents.
 
-        actor = workflow.require_access("write", actor)
+        Publishing needs ``publish``: a workflow's own editors and managers, not the workflow-wide editor role.
+        """
+
+        actor = workflow.require_access("publish", actor)
         publisher_id = actor_user_id(to_subject_ref(actor)) if actor is not None else None
         if actor is not None and publisher_id is None:
             raise ValidationError("Workflow publication requires a user-backed actor.")
@@ -974,7 +999,7 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
                     workflow=principal_workflow, enabled=True,
                 ).order_by("pk").values_list("granted_targets", flat=True)
                 version.require_publisher_access(
-                    TriggerGrantTarget.from_stored(value) for values in granted for value in values
+                    DelegationTarget.from_stored(value) for values in granted for value in values
                 )
             normalized = version.definition.validate_input(payload)
             references = list(version.definition.input_evidence(normalized))
@@ -1001,7 +1026,9 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
                 steps = run.step_runs.system_context(reason="workflows.start")
                 steps.bulk_create([steps.model(
                     run=run, node_key=row.node_key, map_index=row.map_index, rank=row.rank, status=row.status,
-                    outcome=row.outcome, input=row.input, output=row.output, notes=row.notes,
+                    outcome=row.outcome, input=row.input, output=row.output,
+                    # The attempts that produced a reused result stay on the row that ran them.
+                    reused_from_id=row.reused_from_id or row.pk,
                 ) for row in reused])
             with self.lock_run(run.pk) as locked:
                 locked.admit_subject()
@@ -1315,7 +1342,7 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
             keys = list(self.lock_if_supported().order_by("pk").values_list("pk", flat=True))
             changed = sum(batch.update(**values) for batch in by_key(self, keys))
             if changed and not changes_muted():
-                rows = self.model._base_manager.defer("input", "output", "state", "notes")
+                rows = self.model._base_manager.defer("input", "output", "state")
                 for batch in by_key(rows, keys):
                     send_bulk_update(sender=self.model, instances=batch, update_fields=values)
             return changed
@@ -1342,6 +1369,7 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
             _failure_reason=self.model.failure_reason_expression(),
             _map_total=self.model.map_total_expression(),
             _map_settled=self.model.map_settled_expression(),
+            _output_items=self.model.output_items_expression(),
         )
 
     def item_counts(self) -> Any:
@@ -1523,10 +1551,10 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
         if not attempt.settlement.keeps_watches:
             step_run.watches.all().delete()
         if step_run.attempts.filter(number=step_run.attempt).close(
-            attempt.result, attempt.diagnostic_error or attempt.error, attempt.stacktrace,
+            attempt.result, attempt.diagnostic_error or attempt.error, attempt.stacktrace, notes=list(attempt.notes),
         ) != 1:
             raise Superseded
-        current = self.model._base_manager.defer("input", "output", "state", "notes").get(pk=step_run.pk)
+        current = self.model._base_manager.defer("input", "output", "state").get(pk=step_run.pk)
         send_bulk_update(
             sender=self.model, instances=(current,), update_fields=frozenset(("status", "decision_id")),
         )
@@ -1644,12 +1672,16 @@ class StepAttemptQuerySet[T: StepAttempt](AngeeQuerySet[T]):
         """Retain when a live attempt first reaches a possible external effect."""
         return self.filter(effect_started_at__isnull=True).update(effect_started_at=Now(), updated_at=Now())
 
-    def close(self, result: str, error: str = "", stacktrace: str = "") -> int:
-        """Close unfinished attempts once, sanitizing their diagnostic columns."""
+    def retract_effect(self) -> int:
+        """Withdraw the effect marker of an attempt whose external call provably sent nothing."""
+        return self.filter(effect_started_at__isnull=False).update(effect_started_at=None, updated_at=Now())
+
+    def close(self, result: str, error: str = "", stacktrace: str = "", *, notes: Sequence[dict[str, Any]] = ()) -> int:
+        """Close unfinished attempts once, sanitizing their diagnostic columns and bounding their notes."""
         return self.filter(finished_at__isnull=True).update(
             finished_at=Now(), result=result,
             error=error,
-            stacktrace=stacktrace, updated_at=Now(),
+            stacktrace=stacktrace, notes=self.model.keep_notes(list(notes)), updated_at=Now(),
         )
 
 

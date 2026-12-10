@@ -2348,6 +2348,29 @@ def test_mti_grants_follow_ancestor_relation_contract(
 
 
 @pytest.mark.django_db
+def test_mti_grant_of_an_ancestor_only_relation_lands_on_the_ancestor(
+    tmp_path: Path, mti_grant_records
+) -> None:
+    """A role the child type does not declare is granted where the ancestor declares it."""
+
+
+    install_schema("""
+        definition auth/user {}
+        definition mtidemo/parent { relation reviewer: auth/user }
+        definition mtidemo/child {}
+    """)
+    _child, parent, subject = mti_grant_records
+    row = GrantRow(
+        entry=entry(tmp_path, {"path": "grants/demo.yaml", "kind": "grants"}),
+        resource="tests.resource_addon.child", relation="reviewer", subject="tests.resource_addon.reader", index=1,
+    )
+
+    with system_context(reason="test.resources.mti_grants"):
+        tuples = _grant_tuples(row, ResourceLedger, {"tests.resource_addon": "tests.resource_addon"})
+    assert [(grant.resource, grant.relation, grant.subject) for grant in tuples] == [(parent, "reviewer", subject)]
+
+
+@pytest.mark.django_db
 def test_invalid_explicit_mti_grant_still_fails_native_validation(
     tmp_path: Path, mti_grant_records
 ) -> None:

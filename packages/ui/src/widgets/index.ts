@@ -3,6 +3,7 @@ import { useWidget, type WidgetMap } from "../runtime";
 import { booleanBadgeWidget } from "./booleanBadge";
 import { booleanWidget } from "./boolean";
 import { colorWidget } from "./color";
+import { modelLabelWidget } from "./modelLabel";
 import { comboboxWidget } from "./combobox";
 import { dateWidget } from "./date";
 import { datetimeWidget } from "./datetime";
@@ -33,6 +34,11 @@ export {
   type WikilinkResolver,
   type WikilinkTarget,
 } from "./wikilink";
+export {
+  SchemaFieldRemovalProvider,
+  useSchemaFieldRemoval,
+  type ConfirmSchemaFieldRemoval,
+} from "./schema-field-removal";
 
 export type {
   FieldPresentation,
@@ -129,6 +135,10 @@ const rowsWidget = lazyWidget(
   () => import("../views/form/RowsField").then((m) => m.rowsWidget),
   { edit: true, acceptsRowTemplate: true },
 );
+const jsonSchemaFieldsWidget = lazyWidget(
+  () => import("./jsonSchemaFields").then((m) => m.jsonSchemaFieldsWidget),
+  { edit: true },
+);
 const objectWidget = lazyWidget(
   () => import("../views/form/StructuredField").then((m) => m.objectWidget),
   { edit: true },
@@ -156,8 +166,10 @@ export const defaultWidgets = {
   booleanBadge: booleanBadgeWidget,
   booleanToggle: booleanToggleWidget,
   color: colorWidget,
+  modelLabel: modelLabelWidget,
   date: dateWidget,
   json: jsonWidget,
+  jsonSchemaFields: jsonSchemaFieldsWidget,
   datetime: datetimeWidget,
   time: timeWidget,
   combobox: comboboxWidget,

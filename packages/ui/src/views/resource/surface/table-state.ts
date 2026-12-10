@@ -8,7 +8,7 @@ import type { ResourceViewContextValue } from "../resource-view-context";
 import { useArchiveScopeFilter } from "./archive-scope";
 import { Filter, type ResourceListOrder, type ResourceViewGroup } from "../resource-view-model";
 import { buildColumns, tableGroupAxes, withQueryOnlyColumnsHidden } from "../resource-view-list-body";
-import type { ColumnDescriptor } from "../../page";
+import { resolvedColumns, type ColumnDescriptor } from "../../page";
 import { type ResolvedBoardLaneSource } from "../resource-view-board-lanes";
 import { normalisePageSize } from "../page-size";
 import { defaultResourceOrder, leafTableRows, requestedFieldPaths } from "../resource-view-codecs";
@@ -187,12 +187,14 @@ function useResourceViewColumnVisibility<TRow extends Row>(
   columns: readonly ColumnDescriptor<TRow>[],
   savedVisibility: VisibilityState,
 ): VisibilityState {
-  return React.useMemo(() => ({
-    ...Object.fromEntries(columns.map((column) => [column.id ?? column.field, !column.hiddenByDefault])),
-    ...savedVisibility,
-    ...Object.fromEntries(columns.filter((column) => column.hideable === false)
-      .map((column) => [column.id ?? column.field, true])),
-  }), [columns, savedVisibility]);
+  return React.useMemo(() => {
+    const resolved = resolvedColumns(columns);
+    return {
+      ...Object.fromEntries(resolved.map(({ id, column }) => [id, !column.hiddenByDefault])),
+      ...savedVisibility,
+      ...Object.fromEntries(resolved.filter(({ column }) => column.hideable === false).map(({ id }) => [id, true])),
+    };
+  }, [columns, savedVisibility]);
 }
 
 /** Shared URL-to-TanStack state used by every resource-view surface. */

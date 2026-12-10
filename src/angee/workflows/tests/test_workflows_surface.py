@@ -21,15 +21,15 @@ from angee.workflows.managers import PublishResult
 from angee.workflows.states import RunOrigin
 from angee.workflows.steps import Settlement, Step
 from angee.workflows.testing import drivers as test_drivers
-from angee.workflows.triggers import RecordChanged, RecordChangedOptIn, TriggerGrantTarget, TriggerSource
+from angee.workflows.triggers import DelegationTarget, RecordChanged, RecordChangedOptIn, TriggerSource
 
 EXPECTED_MODELS = (
     "HistoricalStepWatch HistoricalWorkflow StepAttempt StepRecord StepRun StepWatch Trigger TriggerEvent "
-    "Workflow WorkflowRun WorkflowVersion"
+    "Workflow WorkflowRole WorkflowRun WorkflowVersion"
 )
 
 EXPECTED_VERBS = {
-    "StepAttempt.queryset": "close mark_effect_started",
+    "StepAttempt.queryset": "close mark_effect_started retract_effect",
     "StepRecord.queryset": "change_related_records",
     "StepRun.manager": "record_await retry_step",
     "StepRun.queryset": (
@@ -70,6 +70,7 @@ EXPECTED_TYPES = {
     "awaits": "AwaitRun AwaitRunConfig AwaitRunInput",
     "context": "StepContext",
     "maps": "Map MapInput MapItem",
+    "transform_steps": "ReadTable ReadTableConfig ReadTableInput TransformConfig TransformData TransformInput",
     "decision_steps": "AskDecision DecisionConfig DecisionStep",
     "scheduling": "ExecutionLimits MissingWorkflowScheduler WorkflowScheduler",
     "steps": (
@@ -81,13 +82,13 @@ EXPECTED_TYPES = {
 EXPECTED_RUNNER = tuple(
     f"WorkflowExecutor.{name}" for name in (
         "advance", "begin_effect", "cancel", "execute", "heartbeat", "raise_if_canceled", "reap", "record", "recover",
-        "redispatch", "tick", "wake", "wake_decisions", "wake_records", "wake_runs",
+        "redispatch", "retract_effect", "tick", "wake", "wake_decisions", "wake_records", "wake_runs",
     )
 )
 
 EXPECTED_TEST_DRIVERS = (
     "RunFactory", "decide", "load_workflow", "publish_draft", "register_steps",
-    "replay_cancel", "replay_decision_wakes", "run_until", "start_run",
+    "replay_cancel", "replay_decision_wakes", "run_until", "start_run", "step_notes",
 )
 
 
@@ -188,7 +189,7 @@ def test_trigger_principal_and_source_grant_surface() -> None:
     assert issubclass(RecordChanged, TriggerSource)
     assert callable(TriggerSource.grant_targets)
     assert callable(RecordChangedOptIn.record_changed_grant_targets)
-    assert tuple(TriggerGrantTarget.__dataclass_fields__) == (
+    assert tuple(DelegationTarget.__dataclass_fields__) == (
         "resource", "relation", "grant_permission", "grant_resource",
     )
 

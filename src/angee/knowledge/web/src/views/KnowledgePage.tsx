@@ -164,7 +164,7 @@ function KnowledgeTreeContent({ pane, toolbarActions, vault, detail, scope, crea
   const source = useMemo(() => metadata ? pageSource(metadata, vault, scope) : null, [metadata, scope, vault]);
   const revealRows = useMemo(() => {
     if (!detail || detail.vault !== vault || detail.is_trashed || (!creating && Object.keys(view.state.filter).length)) return [];
-    return [...detail.ancestors, detail].map((page, index, rows) => ({ ...page,
+    return [...(detail.ancestors ?? []), detail].map((page, index, rows) => ({ ...page,
       parent: index ? rows[index - 1]!.id : null, icon: page.icon || pageIcon(page.kind),
     }));
   }, [creating, detail, vault, view.state.filter]);

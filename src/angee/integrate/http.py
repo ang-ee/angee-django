@@ -612,6 +612,7 @@ class HttpClient:
         same_origin_redirects: int = 0,
         max_bytes: int | None = None,
         timeout: int = HTTP_TIMEOUT_SECONDS,
+        deadline: float | None = None,
         error: Callable[[HttpRefusal], Exception] | None = None,
     ) -> httpx2.Response:
         """Send one pinned request to ``url`` and return the response.
@@ -648,6 +649,9 @@ class HttpClient:
         can be a credential, so its refusal keeps only the owner's own failure.
         ``HttpRefusal.cause`` tells a request not sent from one that may already
         have taken effect.
+        ``deadline`` bounds the whole request in seconds, a capped body's reading
+        included: no operation waits longer than ``timeout`` or what is left, and a
+        capped body still arriving when it passes raises httpx2's ``ReadTimeout``.
         """
 
         if same_origin_redirects < 0 or (same_origin_redirects and follow_redirects):
@@ -656,6 +660,7 @@ class HttpClient:
             raise ValueError("max_bytes must be positive when provided.")
 
         response_seen = False
+        budget = None if deadline is None else OutboundBudgetState(OutboundBudget(deadline_seconds=deadline))
 
         def read_response(response: httpx2.Response) -> None:
             """Read each answer within the cap before httpx2 buffers it or follows its redirect.
@@ -667,7 +672,11 @@ class HttpClient:
             nonlocal response_seen
             response_seen = True
             try:
-                content = response.read() if max_bytes is None else _read_capped(response, max_bytes=max_bytes)
+                content = response.read() if max_bytes is None else _read_capped(
+                    response, max_bytes=max_bytes, state=budget,
+                )
+                if content is None and budget is not None and budget.remaining_seconds() <= 0:
+                    raise httpx2.ReadTimeout("The answer took longer than its deadline.", request=response.request)
                 if content is None:
                     raise ResponseTooLargeError("HTTP response exceeds the byte limit.")
             except (httpx2.DecodingError, ResponseTooLargeError):
@@ -682,7 +691,7 @@ class HttpClient:
         try:
             with httpx2.Client(
                 transport=self.transport_factory(allow_private=allow_private),
-                timeout=timeout,
+                timeout=timeout if budget is None else min(float(timeout), budget.budget.deadline_seconds),
                 event_hooks={"response": [read_response]},
             ) as client:
                 for hop in range(same_origin_redirects + 1):

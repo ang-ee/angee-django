@@ -175,6 +175,16 @@ class PersistenceRulesMixin(models.Model):
             reason in base.__dict__.get("system_write_reasons", ()) for base in cls.__mro__
         )
 
+    @classmethod
+    def has_persistence_validation(cls, *, reason: str | None) -> bool:
+        """Whether this writer needs custom row-value validation and its locked read.
+
+        Custom validators apply to every writer by default. An owner whose
+        additional rules apply only to particular writers may narrow this hook.
+        Declared field rules and operation authority are always checked separately.
+        """
+        return cls.validate_persistence is not PersistenceRulesMixin.validate_persistence
+
     def validate_raw_persistence(self, reason: str | None) -> None:
         if not reason or reason not in self.raw_save_reasons:
             raise ValidationError("Raw persistence requires an audited fixture or import loader scope.")
@@ -267,7 +277,7 @@ class PersistenceRulesMixin(models.Model):
                         )
                     )
                     or (bool(self.system_written) and not self.accepts_system_reason(reason))
-                    or type(self).validate_persistence is not PersistenceRulesMixin.validate_persistence
+                    or type(self).has_persistence_validation(reason=reason)
                 )
                 if self.pk is not None and not force_insert and guarded:
                     with system_context(reason="base.persistence.read"):
@@ -312,7 +322,7 @@ class PersistenceRulesQuerySet[_ModelT: models.Model](models.QuerySet[_ModelT]):
                     "system_fields",
                 )
             )
-            or self.model.validate_persistence is not PersistenceRulesMixin.validate_persistence
+            or self.model.has_persistence_validation(reason=reason)
         )
         if not guarded:
             return super().update(**kwargs)

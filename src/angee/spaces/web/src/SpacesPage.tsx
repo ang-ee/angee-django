@@ -46,6 +46,7 @@ const MODEL = "spaces.Group";
 type MembershipNotifications = DocumentType<typeof SetMembershipNotifications>["set_membership_notifications"];
 interface MembershipRow extends StringIdRow {
   permissions?: readonly string[];
+  viewer_is_holder?: boolean;
   is_confirmed?: boolean;
   is_dismissed?: boolean;
   notification_policy?: MembershipNotifications["notification_policy"];
@@ -236,7 +237,7 @@ export function GroupRosterTab({ recordId, form }: RecordPanelContext): React.Re
         label: t("group.roster.notifications"),
         icon: "bell",
         variant: "ghost",
-        visible: (row: MembershipRow) => holdsPermission(row, "write"),
+        visible: (row: MembershipRow) => row.viewer_is_holder === true,
         disabled: () => busy,
         pendingPolicy: "disable-actions",
         onSelect: (row: MembershipRow) => setNotificationRow(row),
@@ -251,7 +252,7 @@ export function GroupRosterTab({ recordId, form }: RecordPanelContext): React.Re
         presentation="embedded"
         fields={[
           "id", "party.display_name", "role", "is_confirmed", "is_dismissed", "created_at",
-          "permissions", "notification_policy", "subtype_keys",
+          "permissions", "viewer_is_holder", "notification_policy", "subtype_keys",
         ]}
         baseFilter={{ group: { exact: recordId } }}
         columns={columns}
