@@ -17,6 +17,7 @@ export const enDecisionsMessages = {
   "decision.mayAnswer": "May answer: {names}",
   "decision.waitingOn": "Waiting for {names}",
   "decision.cannotAnswer": "You cannot answer this question.",
+  "decision.hidden": "You cannot see this question.",
 
   "inbox.scope": "Decisions",
   "inbox.assigned": "Assigned to me",
