@@ -25,20 +25,52 @@ from django.apps import apps
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
 from django.db import models, transaction
+from django.utils.module_loading import import_string
 
 from angee.base.lineage import concrete_lineage, nearest_lineage_model
 from angee.base.signals import ModelChange, change_observed, connect_observers, disconnect_observers
+from angee.graphql.constants import CHANNEL_LAYER_SOCKET_TIMEOUT_SECONDS
 from angee.graphql.events import ChangePayload, ReadableFields
 from angee.graphql.mixins import ChangeBroadcastMixin
 from angee.graphql.sdl import PUBLISHERS_ARTIFACT
 
-_INMEMORY_CHANNEL_LAYER = "channels.layers.InMemoryChannelLayer"
-
 _publisher_fields: dict[type[models.Model], ReadableFields] = {}
 """Declared feeds and the fields their partial-update payloads may carry."""
 
-_transport_loops: dict[int, asyncio.AbstractEventLoop] = {}
-"""Each process's long-lived event loop for sync sends to a shared channel layer."""
+
+
+class _TransportLoop:
+    """This process's long-lived event loop for sync sends to a shared channel layer, on a daemon thread.
+
+    channels-redis keeps one connection pool per running event loop, and
+    ``async_to_sync`` outside an event loop runs each call on a new loop that it
+    then closes, so each send there would open and drop a Redis connection. A
+    loop that stopped is replaced with a new one. A forked worker inherits its
+    parent's loop but not the thread running it, so the child starts afresh.
+    """
+
+    def __init__(self) -> None:
+        self.reset()
+
+    def reset(self) -> None:
+        self.lock = threading.Lock()
+        self.loop: asyncio.AbstractEventLoop | None = None
+        self.thread: threading.Thread | None = None
+
+    def get(self) -> asyncio.AbstractEventLoop:
+        with self.lock:
+            if self.loop is not None and self.thread is not None and self.thread.is_alive():
+                return self.loop
+            if self.loop is not None and not self.loop.is_closed() and self.thread is not None:
+                self.loop.close()  # Its thread has ended, so nothing runs on it any more.
+            self.loop = asyncio.new_event_loop()
+            self.thread = threading.Thread(target=self.loop.run_forever, name="angee-change-transport", daemon=True)
+            self.thread.start()
+            return self.loop
+
+
+_transport = _TransportLoop()
+os.register_at_fork(after_in_child=_transport.reset)
 
 
 def change_group(model: type[models.Model]) -> str:
@@ -144,9 +176,12 @@ def validate_channel_layer() -> None:
     so a configured ``CELERY_BROKER_URL`` means a worker process broadcasts.
     """
 
-    layer_config = settings.CHANNEL_LAYERS.get("default", {})
-    backend = layer_config.get("BACKEND", "")
-    if backend != _INMEMORY_CHANNEL_LAYER:
+    backend = settings.CHANNEL_LAYERS.get("default", {}).get("BACKEND", "")
+    try:
+        layer_class = import_string(backend) if backend else None
+    except ImportError:
+        return  # Channels reports a backend it cannot import.
+    if layer_class is None or not _in_process(layer_class):
         return
     if settings.ANGEE_GRAPHQL_ALLOW_INMEMORY_CHANNEL_LAYER is True:
         return
@@ -205,42 +240,33 @@ def _broadcast(model: type[models.Model], payload: dict[str, Any]) -> None:
     broadcast_group(change_group(model), payload)
 
 
+def _in_process(layer: Any) -> bool:
+    """Whether a channel layer, or its class, delivers only within this process: the in-memory layer and its kind."""
+
+    return issubclass(layer if isinstance(layer, type) else type(layer), InMemoryChannelLayer)
+
+
 def broadcast_group(group: str, payload: dict[str, Any]) -> None:
     """Send one change notification through the shared channel-layer transport.
 
-    A shared layer is sent on this process's transport loop (:func:`_transport_loop`),
-    so every send from sync code reuses that loop's connections. The in-memory
-    layer wakes its subscribers on their own loop, which ``async_to_sync`` reaches
-    from a ``sync_to_async`` thread.
+    A shared layer is sent on this process's transport loop (:class:`_TransportLoop`),
+    so every send from sync code reuses that loop's connections. A send waits at
+    most the layer's socket timeout (``CHANNEL_LAYER_SOCKET_TIMEOUT_SECONDS``): one
+    that outlasts it is cancelled and raises ``TimeoutError``. The in-memory layer
+    wakes its subscribers on their own loop, which ``async_to_sync`` reaches from a
+    ``sync_to_async`` thread.
     """
 
     layer = change_channel_layer()
     if layer is None:
         return
     message = {"type": "angee.change", "payload": payload}
-    if isinstance(layer, InMemoryChannelLayer):
+    if _in_process(layer):
         async_to_sync(layer.group_send)(group, message)
-    else:
-        asyncio.run_coroutine_threadsafe(layer.group_send(group, message), _transport_loop()).result()
-
-
-def _transport_loop() -> asyncio.AbstractEventLoop:
-    """Return this process's transport loop, started once on a daemon thread.
-
-    channels-redis keeps one connection pool per running event loop, and
-    ``async_to_sync`` outside an event loop runs each call on a new loop that it
-    then closes, so each send there would open and drop a Redis connection. The
-    loop is keyed by process: a forked worker inherits its parent's loop but not
-    the thread running it.
-    """
-
-    pid = os.getpid()
-    loop = _transport_loops.get(pid)
-    if loop is None:
-        created = asyncio.new_event_loop()
-        loop = _transport_loops.setdefault(pid, created)
-        if loop is created:
-            threading.Thread(target=loop.run_forever, name="angee-change-transport", daemon=True).start()
-        else:
-            created.close()
-    return loop
+        return
+    sent = asyncio.run_coroutine_threadsafe(layer.group_send(group, message), _transport.get())
+    try:
+        sent.result(timeout=CHANNEL_LAYER_SOCKET_TIMEOUT_SECONDS)
+    except TimeoutError:
+        sent.cancel()
+        raise
