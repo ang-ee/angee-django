@@ -17,7 +17,7 @@ from typing import Any, ClassVar, cast
 from django.apps import apps
 from django.core import checks
 from django.db import models, transaction
-from rebac import actor_context, system_context
+from rebac import actor_context
 
 from angee.checklists.contracts import ChecklistWait
 from angee.checklists.models import ChecklistMixin
@@ -163,12 +163,15 @@ class ChecklistRunSubject:
         ``running`` while a check run of the record is open. ``pending`` when none
         is, the record is offered (:meth:`checklist_sweep_records`) and its stored
         checklist state says a declared item has no result at its token, or it has
-        no results at all: a refresh is due, and the scheduled sweep starts it
-        within a minute. So a reader is told the checks are being run between one
-        run and the next, not that they are unsettled. Like the statuses beside
+        no results at all and a token (``ChecklistStateManager.incomplete``): a
+        refresh is due, and the scheduled sweep starts it within a minute. A
+        record without a token is never pending, since the sweep never checks
+        it. So a reader is told the checks are being run between one run and the
+        next, not that they are unsettled. Like the statuses beside
         it, it reads the stored state, so a change of the token the sweep has not
         reached yet is not pending yet. Read as the system, in two statements
-        whatever the number of records: it is no reader's fact which run is open.
+        whatever the number of records, and a third for records never checked: it
+        is no reader's fact which run is open.
         """
 
         if not records:
@@ -193,11 +196,8 @@ class ChecklistRunSubject:
         rest = [record.pk for record in records if record.pk not in under_way]
         if rest:
             offered = cls.checklist_sweep_records().filter(pk__in=rest)
-            with system_context(reason="workflows_checklists.in_flight"):
-                due = offered.annotate(
-                    _completion=apps.get_model("checklists", "ChecklistState").objects.completion(offered),
-                ).filter(_completion=False).values_list("pk", flat=True)
-                under_way.update(dict.fromkeys(due, "pending"))
+            due = apps.get_model("checklists", "ChecklistState").objects.incomplete(offered)
+            under_way.update(dict.fromkeys(due, "pending"))
         return under_way
 
     def refresh_checklist(self) -> None:
@@ -281,7 +281,7 @@ def request_sweep(model: type[models.Model], *, recover_within: float | None = N
 
 
 def check_checklist_run_subjects(**kwargs: Any) -> list[checks.CheckMessage]:
-    """Reject a model that opts in without a checklist, an item rule or a workflow key."""
+    """Reject a model that opts in without a checklist, an item rule, a workflow key or its stored state."""
 
     del kwargs
     errors: list[checks.CheckMessage] = []
@@ -299,5 +299,11 @@ def check_checklist_run_subjects(**kwargs: Any) -> list[checks.CheckMessage]:
         if not isinstance(key, str) or not key:
             errors.append(checks.Error(
                 f"{model._meta.label} must declare checklist_workflow_key.", obj=model, id="workflows_checklists.E003",
+            ))
+        if not model.checklist_state_kept:
+            errors.append(checks.Error(
+                f"{model._meta.label} runs its checklist as steps but keeps no checklist state.",
+                hint="Leave checklist_state_kept as ChecklistRunSubject sets it: the sweep and in-flight read it.",
+                obj=model, id="workflows_checklists.E004",
             ))
     return errors

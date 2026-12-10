@@ -6,7 +6,7 @@ import type {
   VisibilityState,
 } from "@tanstack/react-table";
 
-import type { ColumnDescriptor } from "../page";
+import { resolvedColumns, type ColumnDescriptor } from "../page";
 import {
   groupedRowLabel,
   tableGroupAxes,
@@ -55,8 +55,8 @@ export function requestedFieldPaths<TRow extends Row>(
       if (knownNames === null || knownNames.has(head)) paths.add(path);
     }
   };
-  for (const column of columns) {
-    if (columnVisibility?.[column.id ?? column.field] === false) continue;
+  for (const { id, column } of resolvedColumns(columns)) {
+    if (columnVisibility?.[id] === false) continue;
     addSelections(column.field, column.selectionPaths);
     if (column.sublineColumn) {
       addSelections(column.sublineColumn.field, column.sublineColumn.selectionPaths);

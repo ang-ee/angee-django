@@ -10,6 +10,49 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **Stored checklist state.** A model whose every token change reaches a refresh
+  (`ChecklistRunSubject`) keeps the status rule's answer per record in the new
+  `checklists.ChecklistState` table. Its lists, filters, counts, `ChecklistNode`
+  projection and `checklist_in_flight_page` read it through
+  `ChecklistStatuses.for_rows`, one indexed probe per row instead of the token and
+  every item. It is derived from results, kept by the result writers and the
+  refresh, and rebuilt by `manage.py checklist_states` (`--all`, `--check`), which
+  every provision runs. The status rule and `ChecklistAssessment` gates are
+  unchanged.
+  **Upgrade:** hosts that review their own migration history must author the new
+  table (`manage.py makemigrations checklists`) before provisioning; without it
+  provision fails and the services it holds stay stopped. The first provision then
+  assesses a state for every record with results.
+- **Lists lag a token change until the refresh.** For a kept model, a list cell,
+  filter, count, the node projection (record pages and mutation payloads included)
+  and in-flight show what was assessed before a change of the content token,
+  until `refresh_checklist()`, `refresh_checklists()` or the minute sweep reaches
+  the record. `checklist_assessment()`, `blocking_unmet`, `checklist_completion`,
+  `announce_completion` and recording read the current token. In-flight is never
+  `pending` for a record without a token. **Consumer action:** a test that changes a
+  record and then reads those lists brings the state current through the recording
+  verbs or `ChecklistState.objects.rebuild(everything=True)`.
+- **A page's `ChecklistAssessment.revision` is the stored token for a kept model.**
+  It moves with the stored statuses beside it. ARP's
+  `Invoice.bill_next_step_facts` compares it with the asking question's token
+  (`approval_checks_need_attention`) next to the same stored status, so the pair
+  lags together and stays coherent.
+- **Checklist results have one insert path.** `ChecklistResultManager.record` and
+  `record_batch` are the only way to insert a result: a save, bulk insert or
+  fixture load of a `ChecklistResult` is refused, so every result reaches its
+  record's state. **Consumer action:** a fixture that inserted results directly
+  (ARP's `retired()`) records them through the verbs, declaring a retired key for
+  the recording only.
+- **Removed keywords.** `ChecklistRunSubject.checklist_in_flight_page` no longer
+  takes `revisions`, and `checklist_completion` no longer takes `record_ids` or
+  `revisions`; no caller passes them.
+- **A record's latest result per item is one index probe per result.** The page's
+  latest results and the rule's retired-key status no longer re-rank a record's
+  results once per result row, which was quadratic in a record's results.
+- **A change broadcast waits at most the channel layer's socket timeout.** A send
+  that outlasts it is cancelled and raises; a transport loop that stopped is
+  started again, and one predicate decides what is an in-memory layer.
+
 - `angee.workflows_integrate`, `angee.integrate`: **HTTP request step and HTTP API
   connections.** `http_request` sends one request and returns its parsed body
   (JSON, XML through `angee.integrate.xml`, or text). Without a connection its
@@ -218,7 +261,7 @@ live in code docstrings.
 
 - **The REBAC storage layout default is now `denormalized`** (`angee.base`
   autoconfig, `REBAC_LOCAL_BACKEND_STORAGE`), and the framework requires
-  django-zed-rebac 0.50.1. With enforcement off it still resolves the request's
+  django-zed-rebac 0.50.2. With enforcement off it still resolves the request's
   actor; lazily scoped querysets stay scoped when used as CTE bodies, set
   operands or raw SQL; `rebac sync` refuses unsafe relation edits. Measured on the framework's policy, registry list
   reads cost about twice as much, and at 40,000 rows per type they exceed five

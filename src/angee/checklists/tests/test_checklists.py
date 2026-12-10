@@ -9,6 +9,7 @@ under the actor that holds the inspection's write and reads the report.
 from __future__ import annotations
 
 import json
+from time import monotonic
 from typing import Any, cast
 from unittest.mock import patch
 
@@ -26,10 +27,12 @@ from django.db.models import Value
 from django.db.models.lookups import Exact
 from django.test import override_settings
 from django.test.utils import CaptureQueriesContext, isolate_apps
+from django.utils import timezone
 from rebac import (
     RelationshipTuple,
     actor_context,
     evaluator_scope,
+    generic_target,
     system_context,
     to_object_ref,
     to_subject_ref,
@@ -43,6 +46,8 @@ from tests.checklistdemo.models import CraneInspection, Inspection, Notice, Repo
 from tests.mtidemo.models import MtiParent
 
 from angee.base.permissions import bind_rebac_schema
+from angee.base.signals import change_published
+from angee.checklists import contracts as checklist_contracts
 from angee.checklists import managers as checklist_managers
 from angee.checklists.contracts import Checklist, ChecklistCategory, ChecklistFinding, ChecklistItem, ChecklistStatus
 from angee.checklists.managers import (
@@ -573,6 +578,17 @@ def test_categories_take_the_strongest_status_and_all_not_applicable_reads_not_a
     assert assessed.status == "conflict"
 
 
+def _record_retired(world: Any, key: str, status: str) -> None:
+    """Record a result of an item the checklist then stops declaring, as a removed donor leaves one."""
+
+    declared = Inspection.checklist()
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(Inspection, "checklist", classmethod(
+            lambda cls: declared.extend(items=(ChecklistItem(key, "Retired check"),)),
+        ))
+        _record(world, key, status, "Historical finding.")
+
+
 @pytest.mark.parametrize(
     ("status", "summary"),
     [
@@ -586,15 +602,7 @@ def test_categories_take_the_strongest_status_and_all_not_applicable_reads_not_a
 def test_a_retired_key_counts_only_while_it_needs_attention(world: Any, status: str, summary: str) -> None:
     for key in ("owner", "signature", "totals", "marker"):
         _record(world, key, "passed")
-    with system_context(reason="fixtures.load"):
-        ChecklistResult.objects.create(
-            key="retired",
-            status=status,
-            detail="Historical finding.",
-            revision="",
-            parent_content_type=ContentType.objects.get_for_model(Inspection),
-            parent_object_id=world.inspection.pk,
-        )
+    _record_retired(world, "retired", status)
     assessed = _assert_parity(world, world.writer)
     assert assessed.status == summary
     listed = [item.key for item in assessed.items]
@@ -978,9 +986,9 @@ def test_the_node_projection_reads_a_page_in_a_flat_statement_budget(
 
     monkeypatch.setattr(Inspection, "checklist_waiting_page", classmethod(counted))
     monkeypatch.setattr(Inspection, "checklist_state_kept", keeps)
-    # A kept state spares the page its token read.
+    # A kept state spares the page its token read; both read the projection through the one dispatch.
     reads = 2 if keeps else 3
-    projection = '"_state_status"' if keeps else 'AS "_statuses"'
+    projection = 'AS "_statuses"'
 
     def page(size: int, document: str = _DOCUMENT):
         with system_context(reason="tests.checklists.page"):
@@ -1014,6 +1022,8 @@ def test_the_node_projection_reads_a_page_in_a_flat_statement_budget(
     # reads write no audit.
     assert projected.statements == bare.statements + reads
     assert sum(projection in sql for sql in projected.sql) == 1
+    # A kept page reads each row's state through one probe, not one per column.
+    assert sum(sql.count('FROM "checklists_checkliststate"') for sql in projected.sql) == (1 if keeps else 0)
     assert sum('INSERT INTO "rebac_permissionauditevent"' in sql for sql in projected.sql) == 0
     assert waits == [1, 25]
 
@@ -1503,15 +1513,8 @@ def test_explicit_supersession_needs_current_readable_replacement_findings(world
         Inspection, "checklist",
         classmethod(lambda cls: declaration.extend(supersessions={"retired": ("owner", "signature")})),
     )
-    with system_context(reason="fixtures.load"):
-        old = ChecklistResult.objects.create(
-            key="retired",
-            status="risk",
-            detail="Historical finding.",
-            revision="",
-            parent_content_type=ContentType.objects.get_for_model(Inspection),
-            parent_object_id=world.inspection.pk,
-        )
+    _record_retired(world, "retired", "risk")
+    old = ChecklistResult._base_manager.get(key="retired")
     for key in declaration.keys:
         if key != "signature":
             _record(world, key, "passed")
@@ -1712,6 +1715,7 @@ def test_recording_keeps_the_state_the_rule_reads_in_its_transaction(world: Any,
         "digest": Inspection.checklist().digest,
     }}
     assert _stored(world, world.writer) == _rule(world, world.writer)
+    assert _states()[world.inspection.pk]["complete"] == _completed(world) is False
     _assert_parity(world, world.writer)
     with actor_context(world.writer):
         world.inspection.checklist_record_batch(
@@ -1720,6 +1724,15 @@ def test_recording_keeps_the_state_the_rule_reads_in_its_transaction(world: Any,
     state = _states()[world.inspection.pk]
     assert (state["status"], state["complete"], state["next_blocking"]) == ("passed", True, None)
     assert _stored(world, world.writer) == _rule(world, world.writer)
+    assert state["complete"] == _completed(world)
+
+
+def _completed(world: Any) -> bool:
+    """Whether the completion test at the current token says the inspection's checklist is complete."""
+
+    rows = Inspection._base_manager.filter(pk=world.inspection.pk)
+    with system_context(reason="tests.checklists.completed"):
+        return bool(rows.annotate(done=checklist_completion(rows)).values_list("done", flat=True).get()["complete"])
 
 
 def test_lists_filters_and_counts_read_the_state_without_the_token(world: Any, kept: None) -> None:
@@ -1754,7 +1767,9 @@ def test_a_token_change_reaches_the_state_through_its_refresh(world: Any, kept: 
         completions = ChecklistState.objects.refresh(Inspection._base_manager.all())
     with actor_context(world.writer):
         token = world.inspection.checklist_revision()
-    assert completions == {world.inspection.pk: {"revision": token, "complete": False}}
+    assert {pk: (record.revision, record.complete) for pk, record in completions.items()} == {
+        world.inspection.pk: (token, False),
+    }
     # The token is computed once, by the selection; the moved state is assessed at it.
     assert sum("SHA256" in query["sql"].upper() for query in captured) == 1
     assert _stored(world, world.writer) == _rule(world, world.writer)
@@ -1954,3 +1969,124 @@ def test_a_page_reads_each_records_results_in_time_linear_in_their_number(
     more = processed()
     # Twice the results: about twice the work. A pass per result row would make it about four times.
     assert more / fewer < 2.6, (fewer, more)
+
+
+# Review fixes: one insert path, bounded batches, the rule's version.
+
+
+def test_a_result_is_inserted_only_by_its_recorder(world: Any) -> None:
+    """Every result reaches its record's stored state, so no insert goes around the recorder."""
+
+    fields = {"key": "owner", "status": "passed", "detail": "", "revision": "",
+              **generic_target(world.inspection).lookups(ChecklistResult, "parent")}
+    for reason in ("checklists.record", "fixtures.load"):
+        with system_context(reason=reason), pytest.raises(PermissionDenied, match="recorder"):
+            ChecklistResult.objects.create(**fields)
+        with system_context(reason=reason), pytest.raises(PermissionDenied, match="recorder"):
+            ChecklistResult.objects.bulk_create([ChecklistResult(**fields)])
+    assert not ChecklistResult._base_manager.exists()
+    _record(world, "owner", "passed")
+    assert ChecklistResult._base_manager.count() == 1
+
+
+def test_a_new_status_rule_version_assesses_every_state_again(
+    world: Any, kept: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _record(world, "owner", "passed")
+    before = Inspection.checklist().digest
+    assert ChecklistState.objects.rebuild().written == 0
+    monkeypatch.setattr(checklist_contracts, "CHECKLIST_RULE_VERSION", checklist_contracts.CHECKLIST_RULE_VERSION + 1)
+    assert Inspection.checklist().digest != before
+    assert ChecklistState.objects.rebuild().written == 1
+    assert _states()[world.inspection.pk]["digest"] == Inspection.checklist().digest
+
+
+def test_a_refresh_assesses_moved_states_in_bounded_batches_that_commit_on_their_own(
+    world: Any, kept: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(checklist_managers, "REBUILD_BATCH", 2)
+    with system_context(reason="tests.checklists.batches"):
+        records = [world.inspection, *(Inspection.objects.create(name=f"Crane {index}") for index in range(4))]
+        for record in records:
+            record.checklist_record("owner", "passed")
+
+    def move(notes: str) -> None:
+        with system_context(reason="tests.checklists.batches"):
+            Inspection.objects.filter(pk__in=[record.pk for record in records]).update(notes=notes)
+
+    move("Revised survey")
+    with CaptureQueriesContext(connection) as captured:
+        ChecklistState.objects.refresh(Inspection._base_manager.all())
+    # Five moved states, two to a batch: three assessments, each of its own batch's records only.
+    assessments = [query["sql"] for query in captured if 'AS "_statuses"' in query["sql"]]
+    assert len(assessments) == 3
+    assert {state["items"]["owner"] for state in _states().values()} == {"unresolved"}
+
+    # Out of time, a refresh still assesses one batch, and that batch stays assessed.
+    move("Revised again")
+    refreshed = ChecklistState.objects.refresh(Inspection._base_manager.all(), until=monotonic() - 1)
+    with system_context(reason="tests.checklists.batches"):
+        tokens = dict(Inspection._base_manager.annotate(
+            token=Inspection.checklist_revision_expression(),
+        ).values_list("pk", "token"))
+    assert len([pk for pk, state in _states().items() if state["revision"] == tokens[pk]]) == 2
+    # Every record is answered: its current token, and incomplete where its state was not reached.
+    assert {pk: record.revision for pk, record in refreshed.items()} == tokens
+
+
+def test_the_latest_result_probe_and_the_latest_order_agree_on_a_tie(
+    world: Any, kept: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two results stamped at the same instant: the larger key is the latest, to the probe and the ranking alike."""
+
+    instant = timezone.now()
+    monkeypatch.setattr(timezone, "now", lambda: instant)
+    _record(world, "owner", "passed", "First at this instant.")
+    _record(world, "owner", "risk", "Second at this instant.")
+    earlier, later = ChecklistResult._base_manager.filter(key="owner").order_by("pk")
+    assert earlier.created_at == later.created_at
+    # The ranking by LATEST_ORDER, the probe behind a page's latest results, and the rule's own item read.
+    assert ChecklistResult.objects.latest_results(world.inspection)["owner"].pk == later.pk
+    [assessed] = ChecklistResult.objects.assess_page(Inspection, [world.inspection.pk], actor=world.writer).values()
+    assert {item.key: item.result.pk for item in assessed.items if item.result is not None} == {"owner": later.pk}
+    assert _states()[world.inspection.pk]["items"]["owner"] == "risk"
+
+
+def test_unscoped_rows_read_under_a_reader_read_the_rule(world: Any, kept: None) -> None:
+    """The state shows beside a row the reader's scope admitted; rows read around that scope read the rule."""
+
+    _record(world, "owner", "risk")
+    rows = Inspection._base_manager.filter(pk=world.inspection.pk)
+    with actor_context(world.outsider):
+        status = rows.annotate(status=checklist_status(rows)).values_list("status", flat=True).get()
+    # The outsider may read no result, so the rule shows nothing recorded; the state would have said risk.
+    assert (status, _states()[world.inspection.pk]["status"]) == ("not_checked", "risk")
+    scoped = Inspection.objects.with_actor(world.writer).filter(pk=world.inspection.pk)
+    assert scoped.annotate(status=checklist_status(scoped)).values_list("status", flat=True).get() == "risk"
+
+
+def test_a_refresh_publishes_the_records_whose_shown_state_changed(
+    world: Any, kept: None, django_capture_on_commit_callbacks: Any,
+) -> None:
+    for key in ("owner", "signature", "totals", "marker"):
+        _record(world, key, "passed")
+    published: list[tuple[str, str, str]] = []
+
+    def receive(sender: Any, *, payload: Any, **kwargs: Any) -> None:
+        del sender, kwargs
+        published.append((payload.model, payload.id, payload.action))
+
+    change_published.connect(receive, sender=Inspection, weak=False, dispatch_uid="tests.checklists.state_published")
+    try:
+        with system_context(reason="tests.checklists.content"):
+            Inspection.objects.filter(pk=world.inspection.pk).update(notes="Revised survey")
+        published.clear()
+        with django_capture_on_commit_callbacks(execute=True):
+            ChecklistState.objects.refresh(Inspection._base_manager.all())
+        # The passes turned unresolved: the record's readers are told; a refresh that moves nothing tells nobody.
+        assert published == [("checklistdemo.Inspection", world.inspection.sqid, "update")]
+        with django_capture_on_commit_callbacks(execute=True):
+            ChecklistState.objects.refresh(Inspection._base_manager.all())
+        assert len(published) == 1
+    finally:
+        change_published.disconnect(sender=Inspection, dispatch_uid="tests.checklists.state_published")

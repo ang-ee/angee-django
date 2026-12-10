@@ -361,7 +361,7 @@ def test_a_refresh_leaves_a_state_a_recording_holds_to_it(checked: tuple[Any, An
             appended.set()
             assert release.wait(15)
 
-    def refresh() -> dict[Any, dict[str, Any]]:
+    def refresh() -> dict[Any, Any]:
         assert appended.wait(15)
         return ChecklistState.objects.refresh(Inspection._base_manager.filter(pk=inspection.pk))
 
@@ -370,7 +370,7 @@ def test_a_refresh_leaves_a_state_a_recording_holds_to_it(checked: tuple[Any, An
         refreshing = pool.submit(in_connection, refresh)
         assert appended.wait(15)
         # It does not wait for the recording: the state it holds reads incomplete and is left to it.
-        assert refreshing.result(timeout=10)[inspection.pk]["complete"] is False
+        assert refreshing.result(timeout=10)[inspection.pk].complete is False
         release.set()
         holding.result(timeout=20)
     items = _state_items(inspection)

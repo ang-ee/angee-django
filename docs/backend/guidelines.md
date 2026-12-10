@@ -1375,11 +1375,18 @@ non-ASCII space pads.
 the `checklist()` classmethod lists ordered categories and items, which composed
 donors extend through `super()`. `checklist_revision_expression()` names the
 record's content token. Results are append-only rows recorded with their evidence
-through [`ChecklistResultManager.record`](../../src/angee/checklists/managers.py).
-A checked record never carries a second status field or a retained review snapshot.
+through [`ChecklistResultManager.record`](../../src/angee/checklists/managers.py),
+their one insert path. A checked record never carries a second status field.
 [`ChecklistStatuses`](../../src/angee/checklists/managers.py) is the one status rule.
-Cells, filters, counts and record projections read it, so a list cell, its filter
-and a dashboard count cannot disagree. Result access follows the checked record;
+A model whose every token change reaches a refresh (`ChecklistRunSubject`) keeps
+the rule's answer per record, its [`ChecklistState`](../../src/angee/checklists/models.py),
+derived from results, kept by the result writers and the refresh, and rebuilt by
+`manage.py checklist_states`. Its lists, filters, counts, node projection and
+in-flight read that stored answer, and other models' read the rule, both through
+`ChecklistStatuses.for_rows`, so a list cell, its filter and a dashboard count
+cannot disagree. The stored answer lags a change of the token until the refresh
+or the sweep reaches it; gates read the record's own `ChecklistAssessment` at its
+current token. Result access follows the checked record;
 private source identities are withheld without hiding a readable finding, for
 signed-in and anonymous readers. Deleting an evidence record deletes the results
 it supports. The checklist type's addon declares its parent relation

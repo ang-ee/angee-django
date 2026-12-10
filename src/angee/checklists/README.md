@@ -268,37 +268,53 @@ declared item has a result at that token, and each item's status and staleness.
 A multi-table child that declares further items keeps its own state beside its
 parent's, on the same row.
 
+`ChecklistStatuses.for_rows` is the one dispatch every list read goes through:
 `checklist_status`, `checklist_<category>`, `checklist_next_blocking`,
-`ChecklistResultManager.counts` and the `ChecklistNode` page read that state as one
-indexed subquery per row and build no token, as long as the reader may read every
-result of a record they may read: under a named system context, with
+`ChecklistResultManager.counts` and the `ChecklistNode` page. For a kept model it
+reads that state, one indexed probe per row in the rule's own vocabulary, and
+builds no token, as long as the rows are read-scoped and their reader may read
+every result of a record they may read: under a named system context, with
 `REBAC_ENABLED` off, or when the result's `read` is provably its record's (the
-bounded parent proof above). Under a stricter authored or overridden result
-policy they read the rule itself. A record with no state reads as nothing
-recorded. The state is internal: no sqid, no GraphQL type, no REBAC resource type.
-It is only read beside a record the reader's queryset already admits.
+bounded parent proof above). Unscoped rows read under a reader, a stricter
+authored or overridden result policy and no reader at all read the rule itself.
+A record with no state reads as nothing recorded. `checklist_next_blocking` is
+then advisory: a gate reads `ChecklistAssessment.blocking_unmet`. The state is
+internal: no sqid, no GraphQL type, no REBAC resource type. It is only read beside
+a record the reader's queryset already admits.
 
-The state is recorded, never derived. Recording a result and deleting results
-assess the state again in their own transaction, under the state's own row lock:
-of two recordings that commit together, the later sees the earlier's result. A
-record whose results are all gone loses its state; a deleted record's state goes
-with its results. A change of the token reaches the state through
-`ChecklistStateManager.refresh`, which `ChecklistRunSubject`'s refresh and its sweep
-call, so between a change and that refresh a list, a filter, a count and the
-node show what was assessed before. `ChecklistResultManager.assess`
-(`checklist_assessment()`), the completion test (`checklist_completion` and
-`announce_completion`) and recording never read it: a gate decides on the current
-token.
+The state is derived from results, kept by the result writers and the refresh,
+and rebuilt by `checklist_states`. The recorder is a result's one insert path: a
+save, bulk insert or fixture load of a result is refused, so no result goes
+around it. Recording a result and deleting results assess the state again in
+their own transaction, under the state's own row lock: of two recordings that
+commit together, the later sees the earlier's result. A record whose results are
+all gone loses its state; a deleted record's state goes with its results.
 
-A new declaration of the checklist changes its digest; the state under the old
-one is assessed again by the next refresh and on every provision.
+A change of the token reaches the state through
+`ChecklistStateManager.refresh(rows, until=..., **annotations)`, which
+`ChecklistRunSubject`'s refresh and its sweep call. One statement reads each
+record's token beside its stored state, with the caller's own annotations; the
+moved states are assessed in batches of `REBUILD_BATCH`, each in a transaction of
+its own, and with `until` the batches stop once it has passed, after the first.
+The records whose shown state changed are published as updates of the record
+(`ChecklistState.change_batch_targets`). Between a change and that refresh a list,
+a filter, a count and the node show what was assessed before.
+`ChecklistResultManager.assess` (`checklist_assessment()`), the completion test
+(`checklist_completion` and `announce_completion`) and recording never read it: a
+gate decides on the current token.
+
+A new declaration of the checklist, or a new version of the status rule
+(`CHECKLIST_RULE_VERSION`), changes the digest; the state under the old one is
+assessed again by the next refresh and on every provision.
 `manage.py checklist_states` assesses the states that are behind (a record with
-results and no state, another declaration, a state with no results); `--all`
+results and no state, another digest, a state with no results); `--all`
 assesses every state from the recorded results again, and `--check` writes
 nothing and ends non-zero when a stored state differs from what the results say
 now, a state its refresh has not reached yet included. A closed record's results
 read as recorded, so its state no longer follows its token: neither a refresh nor
-`--check` compares the token of a state assessed as closed.
+`--check` compares the token of a state assessed as closed. A test that inserts
+results outside a run brings the states to them through the recording verbs or
+`ChecklistState.objects.rebuild(everything=True)`.
 
 ## Timeline
 

@@ -38,7 +38,7 @@ from django.apps import apps
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
 from django.core import checks
-from django.core.exceptions import ValidationError
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import models
 from rebac import current_actor, current_evaluator, generic_target
 from rebac.field_backing import canonical_model
@@ -62,6 +62,7 @@ from angee.checklists.managers import (
     ChecklistEvidenceManager,
     ChecklistResultManager,
     ChecklistStateManager,
+    recording,
 )
 
 _READER = ReaderMemo("_checklist_reader_answers")
@@ -314,13 +315,23 @@ class ChecklistResult(ParentAccessMixin, AppendOnlyModel, AuditMixin, RecordRefM
     def validate_persistence(
         self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
     ) -> None:
-        """Keep the result's existing parent pair as its canonical, immutable parent."""
+        """Keep the result's existing parent pair as its canonical, immutable parent; insert through the recorder only.
+
+        The recorder (:meth:`ChecklistResultManager.record`, ``record_batch``)
+        is the one insert path, so every result reaches its record's stored
+        state; a save, a bulk insert or a fixture load of a result is refused.
+        """
 
         super().validate_persistence(previous, fields=fields, reason=reason)
         if previous is None:
             target = generic_target(self.parent, using=self._state.db)
             if (self.parent_content_type_id, self.parent_object_id) != (target.content_type.pk, target.object_id):
                 raise ValidationError({"parent": "A result must use its parent's canonical identity."})
+            if not recording.get():
+                raise PermissionDenied(
+                    "A checklist result is inserted only by its recorder (ChecklistResultManager.record or "
+                    "record_batch), so its record's stored checklist state follows it.",
+                )
 
     @classmethod
     def teardown_for_target(cls, target: models.Model) -> None:
@@ -515,13 +526,16 @@ class ChecklistState(AngeeModel, concrete=True):
     staleness. ``checklist_type`` names the model whose checklist and token were
     read: a multi-table child that declares further items has a state of its own
     beside its parent's, on the same row. ``digest`` is that declaration's
-    :attr:`~angee.checklists.contracts.Checklist.digest`.
+    :attr:`~angee.checklists.contracts.Checklist.digest`, which carries the
+    rule's version too.
 
-    A record has a state exactly when it has results. Recording and deleting
-    results keep it in the same transaction; a change of the token reaches it
-    through :meth:`ChecklistStateManager.refresh`. It is recorded, never derived:
-    every column is the rule's answer over recorded results, and
-    ``manage.py checklist_states`` rebuilds it from them.
+    A record has a state exactly when it has results. The state is derived from
+    results: kept by the result writers (recording and deleting results update
+    it in their own transaction) and by the refresh, through which a change of
+    the token reaches it (:meth:`ChecklistStateManager.refresh`), and rebuilt
+    from results by ``manage.py checklist_states``. Lists, filters, counts, the
+    node projection and in-flight read it, so they lag a change of the token
+    until the refresh; gates read the record's own assessment.
 
     Internal to checklists: no sqid, no GraphQL surface, no REBAC resource type.
     It is read only as a subquery of a reader's record queryset, so whoever reads
@@ -534,7 +548,7 @@ class ChecklistState(AngeeModel, concrete=True):
     digest = models.CharField(max_length=64)
     revision = models.CharField(max_length=255, null=True, blank=True)
     closed = models.BooleanField(default=False)
-    status = models.CharField(max_length=20, choices=ChecklistStatus.choices)
+    status = StateField(choices_enum=ChecklistStatus)
     next_blocking = models.CharField(max_length=100, null=True, blank=True)
     complete = models.BooleanField(default=False)
     categories = models.JSONField(default=dict)
@@ -553,9 +567,27 @@ class ChecklistState(AngeeModel, concrete=True):
                 name="%(app_label)s_state_unique",
             ),
         )
-        indexes = (models.Index(fields=("checklist_type", "status")),)
 
     def __str__(self) -> str:
         """Return a readable label for Django displays."""
 
         return f"{self.parent_content_type_id}:{self.parent_object_id}: {self.status}"
+
+    @classmethod
+    def change_batch_targets(cls, instances: Iterable[Any], *, update_fields: Iterable[str]) -> Iterable[models.Model]:
+        """The checked records whose shown state a refresh changed, as their own checklist model's rows.
+
+        Their readers' lists show the state, so each is published as a full
+        update of its record; the state itself is no feed.
+        """
+
+        del update_fields
+        by_type: dict[int, set[Any]] = {}
+        for state in instances:
+            by_type.setdefault(state.checklist_type_id, set()).add(state.parent_object_id)
+        records: list[models.Model] = []
+        for content_type_id, object_ids in sorted(by_type.items()):
+            model = ContentType.objects.get_for_id(content_type_id).model_class()
+            if model is not None:
+                records.extend(model._base_manager.filter(pk__in=sorted(object_ids)).order_by("pk"))
+        return records
