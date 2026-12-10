@@ -12,7 +12,7 @@ live in code docstrings.
 
 - **The REBAC storage layout default is now `denormalized`** (`angee.base`
   autoconfig, `REBAC_LOCAL_BACKEND_STORAGE`), and the framework requires
-  django-zed-rebac 0.50.0. With enforcement off it still resolves the request's
+  django-zed-rebac 0.50.1. With enforcement off it still resolves the request's
   actor; lazily scoped querysets stay scoped when used as CTE bodies, set
   operands or raw SQL; `rebac sync` refuses unsafe relation edits. Measured on the framework's policy, registry list
   reads cost about twice as much, and at 40,000 rows per type they exceed five
