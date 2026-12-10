@@ -277,7 +277,7 @@ class GraphQLTool:
     writes: Literal["created", "changed", "created_or_changed"] | None = None
     """On a mutation with ``source_label``: the record it returns was created or changed, published under
     :data:`WRITTEN_RECORDS_META` so a caller (a workflow step) can record what the call wrote.
-    ``created_or_changed`` reads the projected native ``revision``: a first revision was created by the call."""
+    ``created_or_changed`` reads the projected ``write_operation`` the mutation sets on the record it returns."""
 
 
 def register_graphql_tools(server: Any, specs: list[GraphQLTool]) -> None:
@@ -397,10 +397,13 @@ class _CompiledTool(Tool):
     writes: str | None = None
 
     def _written(self, row: dict[str, Any]) -> str:
-        """Whether the call created or changed one returned record."""
+        """Whether the call created or changed one returned record, as the mutation says."""
         if self.writes != "created_or_changed":
             return str(self.writes)
-        return "created" if row.get("revision") == 1 else "changed"
+        operation = row.get("write_operation")
+        if operation not in ("created", "changed"):
+            raise ToolError("The write did not say whether it created or changed the record.")
+        return str(operation)
 
     async def run(self, arguments: dict[str, Any]) -> ToolResult:
         """Return the actor-scoped projection with any declared result metadata."""
@@ -551,8 +554,8 @@ def _record_source(
             "or a mutation that declares what it writes."
         )
     fields = {leaf.key: node.fields[leaf.wire] for leaf in leaves if not leaf.children and leaf.wire in node.fields}
-    if spec.writes == "created_or_changed" and "revision" not in fields:
-        raise ImproperlyConfigured(f"MCP tool {spec.name!r}: created_or_changed reads the projected revision.")
+    if spec.writes == "created_or_changed" and "write_operation" not in fields:
+        raise ImproperlyConfigured(f"MCP tool {spec.name!r}: created_or_changed reads the projected write_operation.")
     sqid_field = fields.get("sqid")
     label_field = fields.get(label)
     if (

@@ -208,6 +208,11 @@ class PageType(AuthoredRefMixin, TrashedRefMixin, AngeeNode):
     updated_at: auto
     permissions = permissions_field(("write", "delete"))
 
+    @strawberry_django.field(only=["id"])
+    def write_operation(self) -> str | None:
+        """What the write that returned this page did, ``created`` or ``changed``; null when the page is read."""
+        return cast("PageModel", self).write_operation
+
     @strawberry_django.field(annotate={"_has_children": lambda info: Page.objects.has_children_expression()})
     def has_children(self) -> bool:
         """Expandability follows readable, untrashed children."""
@@ -721,10 +726,9 @@ class KnowledgeMutation:
         parent_row = require_instance_for_id(Page, parent) if parent is not None else None
         if if_exists is CreatePageIfExists.UPDATE:
             # The result is the page row, as on create; its markdown resolves from it.
-            page, _replaced = Page._default_manager.create_or_replace_titled(
+            return cast(PageType, Page._default_manager.create_or_replace_titled(
                 vault_row, title=title, body=body, kind=kind, parent=parent_row,
-            )
-            return cast(PageType, page)
+            ))
         fields: dict[str, Any] = {"body": body} if body else {}
         return cast(
             PageType, Page._default_manager.create_in(vault_row, title=title, kind=kind, parent=parent_row, **fields),

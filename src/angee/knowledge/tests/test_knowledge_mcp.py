@@ -226,6 +226,21 @@ def test_create_page_updates_the_titled_page_only_when_asked(transactional_db: N
 
 
 @pytest.mark.usefixtures("knowledge_discovery")
+def test_create_page_reports_the_operation_the_write_performed(transactional_db: None) -> None:
+    """The write says what it did: an update-or-create that found no page created one; a rewrite changed it."""
+    owner = create_user("knowledge-mcp-upserter")
+    vault = vault_for(owner, name="Weekly")
+    create = _registered_tools()["create_page"].run
+    arguments = {"vault": str(vault.sqid), "title": "Week", "body": "same", "if_exists": "UPDATE"}
+    with actor_context(owner):
+        made = async_to_sync(create)(arguments)
+        kept = async_to_sync(create)(arguments)
+    assert made.structured_content["write_operation"] == "created"
+    assert kept.structured_content["write_operation"] == "changed"
+    assert [item["operation"] for item in kept.meta[WRITTEN_RECORDS_META]["references"]] == ["changed"]
+
+
+@pytest.mark.usefixtures("knowledge_discovery")
 def test_search_passages_projects_ranked_evidence() -> None:
     tool = _registered_tools()["search_passages"]
     assert tool.annotations.readOnlyHint is True

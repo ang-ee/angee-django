@@ -453,10 +453,10 @@ _PageManagerBase = AngeeHistoryManager.from_queryset(PageQuerySet)
 class PageManager[PageT: Page](_PageManagerBase[PageT]):
     """Factories for actor-scoped page writes."""
 
-    def create_or_replace_titled(self, vault: Any, *, title: str, body: str, **fields: Any) -> tuple[PageT, bool]:
+    def create_or_replace_titled(self, vault: Any, *, title: str, body: str, **fields: Any) -> PageT:
         """Create a page, or replace the body of the vault's readable markdown page with this title.
 
-        Returns the page and whether it was replaced. One vault's titled writes hold its
+        The returned page's ``write_operation`` says which. One vault's titled writes hold its
         row, so a second writer of the same title replaces the page the first one made,
         against the body hash it read (``write_body(expected_hash=)``), never a stale copy.
         """
@@ -464,11 +464,13 @@ class PageManager[PageT: Page](_PageManagerBase[PageT]):
             type(vault)._base_manager.filter(pk=vault.pk).lock_if_supported(no_key=True).exists()
             markdown = apps.get_model("knowledge", "MarkdownPage")._default_manager
             existing = markdown.titled_in(vault, title)
-            if existing is not None:
-                written = markdown.write_body(existing, body, expected_hash=existing.body_hash)
-                return self.get(pk=written.pk), True
-            text: dict[str, Any] = {"body": body} if body else {}
-            return self.create_in(vault, title=title, **text, **fields), False
+            if existing is None:
+                text: dict[str, Any] = {"body": body} if body else {}
+                return self.create_in(vault, title=title, **text, **fields)
+            written = markdown.write_body(existing, body, expected_hash=existing.body_hash)
+            page = self.get(pk=written.pk)
+            page.write_operation = "changed"
+            return page
 
     def create_in(self, vault: Any, *, created_at: datetime | None = None, **fields: Any) -> PageT:
         """Create a page in ``vault`` after the REBAC create preflight.
@@ -486,7 +488,9 @@ class PageManager[PageT: Page](_PageManagerBase[PageT]):
 
         if "copied_from" in fields or "copied_from_id" in fields:
             raise ValueError("Page copy provenance is set only by the contribution copy owner.")
-        return self._create_in(vault, created_at=created_at, **fields)
+        page = self._create_in(vault, created_at=created_at, **fields)
+        page.write_operation = "created"
+        return page
 
     def create_markdown_pages(
         self,
@@ -856,6 +860,11 @@ class Page(
 
     sqid_prefix = "pg_"
     hierarchy_scope_fields = ("vault",)
+    write_operation: str | None = None
+    """What the write that returned this instance did, ``created`` or ``changed``; ``None`` on a read.
+
+    Not stored: ``PageManager.create_in`` and ``create_or_replace_titled`` set it on the page they
+    return, so their caller reports the operation the write performed."""
     binding_fields = ("vault_id", "parent_id")
     binding_move_reasons = ("hierarchy.reparent",)
 

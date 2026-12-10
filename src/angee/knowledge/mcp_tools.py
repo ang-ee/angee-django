@@ -39,7 +39,7 @@ def register(server: FastMCP) -> None:
             GraphQLTool(
                 operation="create_page",
                 name="create_page",
-                fields=("sqid", "title", "kind", "revision", _MARKDOWN),
+                fields=("sqid", "title", "kind", "write_operation", _MARKDOWN),
                 source_label="title",
                 writes="created_or_changed",
                 args=("vault", "title", "body", "if_exists"),
