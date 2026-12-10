@@ -49,12 +49,20 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         calls["actor"] = current_actor()
         return Created(sqid="pg_invented", title=title)
 
+    def find_note(title: str) -> Created:
+        calls["read"] = title
+        return Created(sqid="pg_invented", title=title)
+
     def unscoped() -> str:
         return "no"
 
     server.add_tool(Tool.from_function(
         create_note, name="create_note",
         annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False), meta=ACTOR_EXECUTION_META,
+    ))
+    server.add_tool(Tool.from_function(
+        find_note, name="find_note",
+        annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False), meta=ACTOR_EXECUTION_META,
     ))
     server.add_tool(Tool.from_function(unscoped, name="unscoped"))
     monkeypatch.setattr(tool_steps, "mcp_server", lambda: server)
@@ -160,3 +168,23 @@ def test_records_the_tool_says_it_wrote_become_run_records(
     assert [(row.operation, row.label, row.record_public_id) for row in records] == [
         ("created", "Morning one-pager", workflow.sqid),
     ]
+
+
+def test_a_read_tool_is_refused_when_someone_other_than_the_publisher_runs_it(
+    execution: Any, registry: dict[str, Any],
+) -> None:
+    publisher, _sent = execution
+    starter = create_user("call-tool-reader")
+    document = {
+        "nodes": {"find": {"step": "call_tool", "config": {"tool": "find_note"},
+                           "input": {"title": {"from": "input", "path": ["title"]}}}},
+        "results": [{"from": "find"}],
+    }
+    workflow = load_workflow(document, key="test-call-tool-delegated-read", actor=publisher, subject_model="")
+    workflow.with_actor(publisher).grant_record_access("commenter", starter)
+
+    run = run_until(start_run(workflow, actor=starter, input={"title": "Morning one-pager"}))
+
+    assert run.status == RunStatus.FAILED
+    assert "publisher" in (run.failure_reason or "")
+    assert "read" not in registry
