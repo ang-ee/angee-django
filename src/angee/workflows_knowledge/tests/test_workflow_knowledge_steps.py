@@ -336,7 +336,7 @@ def test_read_page_refuses_a_configured_page_its_publisher_can_no_longer_read(ex
              "results": [{"from": "entry"}]},
             key="test-read-unpublishable-page", actor=publisher, subject_model="",
         )
-        workflow.with_actor(publisher).grant_record_access("starter", reader)
+        workflow.with_actor(publisher).grant_record_access("commenter", reader)
         with system_context(reason="tests.knowledge.publisher_loses_admin"):
             revoke_role(actor=publisher, role="angee/role:admin")
         run = run_until(WorkflowRun.objects.start(workflow, actor=reader, input={}))
