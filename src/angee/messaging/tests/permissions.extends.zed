@@ -1,0 +1,14 @@
+// @rebac_package: messaging_fixture
+// @rebac_schema_revision: 1
+use typechecking
+
+// Narrow source admission grants the envelope and parts independently of files.
+definition messaging/message {
+    relation part_file_reader: auth/user
+    permission read = part_file_reader
+}
+
+definition messaging/part {
+    relation part_file_reader: auth/user
+    permission read = part_file_reader
+}

@@ -69,6 +69,8 @@ from rebac import (
 )
 from rebac.actors import is_anonymous_actor, is_sudo
 from rebac.audit import audit_denials, naming_denial
+from rebac.field_visibility import mark_denied_fields
+from rebac.relation_loading import relation_actor
 from rebac.resources import model_resource_type
 
 from angee.base.email_addresses import ADDRESS_WHITESPACE
@@ -85,6 +87,7 @@ from angee.base.permissions import (
     reader_queryset,
     relation_read_queryset,
     require_rebac_queryset,
+    scoped_relation_read,
 )
 from angee.base.prefetch import InstancePrefetch, ReaderMemo, prefetched_objects
 from angee.base.querysets import (
@@ -5917,9 +5920,12 @@ class PartQuerySet[PartT: Part](_PartContentWrites[PartT], ThreadBindingWrites, 
                     yield Signing(fragment_hash, texts[fragment_id] or "", sender_id, party_id, owner_id)
 
     def attachments(self) -> Self:
-        """Return parts that carry a stored file — a message's attachment parts."""
+        """Return parts carrying a stored file readable by this queryset's actor."""
 
-        return self.filter(file__isnull=False)
+        if self.query.is_empty():
+            return self
+        files = scoped_relation_read(apps.get_model("storage", "File"), self)
+        return self.filter(file_id__in=files.order_by().values("pk"))
 
     def attached_files(self) -> Self:
         """Return file-bearing attachment Part uses within this queryset's scope.
@@ -6053,11 +6059,11 @@ class PartManager[PartT: Part](_PartManagerBase[PartT]):
 
     Tree reads falling back to the base manager require callers to authorize
     the parent Message, including record-scoped chatter projections. Each
-    operation loads that message's parts once, with fragment/file/MIME joins,
-    or reuses a native ``parts`` prefetch of already authorized rows when its
-    parts and related rows are fully loaded.
-    Incomplete caches fall back to that single joined read. Prefetch the relation with
-    those joins for repeated queries without SQL; no separate tree cache is kept.
+    operation loads that message's parts once, joining fragments and batching
+    files through the explicit, message-bound or ambient reader's file scope.
+    Unrestricted reads retain their file/MIME joins. A complete native ``parts``
+    prefetch of already authorized rows is reused, including absent unreadable
+    files; incomplete caches fall back to the batched read. No separate tree cache is kept.
     Explicit reader-scoped tree reads always load fresh Parts through their read policy.
     """
 
@@ -6295,10 +6301,10 @@ class PartManager[PartT: Part](_PartManagerBase[PartT]):
         follows a forward FK descriptor onto another message.
         """
 
+        file_field = self.model.file.field
         parts = prefetched_objects(message, "parts") if actor is None else None
         if parts is not None:
             fragment_field = self.model.fragment.field
-            file_field = self.model.file.field
             file_model = file_field.related_model
             assert file_model is not None
             mime_field = file_model._meta.get_field("mime_type")
@@ -6311,21 +6317,33 @@ class PartManager[PartT: Part](_PartManagerBase[PartT]):
                     # Reject incomplete prefetches so the fallback batches all navigation reads.
                     any(row.get_deferred_fields() for row in (part, fragment, file, mime_type) if row is not None)
                     or (part.fragment_id is not None and fragment is None)
-                    or (part.file_id is not None and file is None)
+                    or (part.file_id is not None and not file_field.is_cached(part))
                     or (file is not None and mime_field.value_from_object(file) is not None and mime_type is None)
                 ):
                     parts = None
                     break
         if parts is None:
             rows = self.model._base_manager.all() if actor is None else reader_queryset(self.model, actor)
-            parts = list(
+            rows = (
                 rows.filter(message=message)
-                .select_related("fragment", "file", "file__mime_type")
+                .select_related("fragment")
                 .order_by("parent_part_id", "position", "sqid")
             )
+            reader = actor or relation_actor(message)
+            if reader is None:
+                rows = rows.select_related("file", "file__mime_type")
+            else:
+                file_model = file_field.related_model
+                assert file_model is not None
+                rows = rows.prefetch_related(models.Prefetch(
+                    "file", queryset=reader_queryset(file_model, reader).select_related("mime_type"),
+                ))
+            parts = list(rows)
         by_id: dict[Any, Part] = {}
         siblings: dict[Any | None, list[Part]] = {}
         for part in parts:
+            if part.file_id is not None and part.file is None:
+                mark_denied_fields(part, {"file"}, mode="redact")
             by_id[part.pk] = part
             siblings.setdefault(part.parent_part_id, []).append(part)
         parent_field = self.model.parent_part.field

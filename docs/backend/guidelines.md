@@ -1176,10 +1176,15 @@ data through REBAC, never a queryset bypass.
 - There is no `rebac_roles` command. Grant writable role memberships through
   `rebac.memberships`; change derived membership at its model field. Bulk-created
   and bulk-updated active superusers have const-admin reach immediately.
-- Never `select_related` a REBAC-guarded relation into an actor-scoped queryset —
-  it fails live ("loaded N rows outside actor scope") while passing unit tests.
-  Resolve the field elevated by FK id under `system_context`, and verify by
-  rendering the live page, not just the test.
+- Load independently guarded relations through their own reader scope with
+  Django `Prefetch` and `reader_queryset` / `relation_read_queryset`.
+  A readable source row does not grant its related row: omit an unreadable target
+  and redact its key with the native field-visibility owner where that key must
+  also remain hidden. A cached absent relation is a complete scoped answer, not
+  a reason to reload it unscoped. See messaging's
+  [`PartManager._parts_for_message`](../../src/angee/messaging/managers.py).
+  Keep `select_related` for unguarded rows or selections already restricted to
+  readable targets; never elevate a reader's relation lookup to make it succeed.
 - The relationship store has two storage modes: composed projects and bare
   `tests/settings.py` both use the FK-backed `registry` mode contributed by
   `angee` autoconfig. Since
