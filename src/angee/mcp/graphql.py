@@ -454,8 +454,8 @@ class _CompiledTool(Tool):
                 variables["pagination"] = {"limit": value}
             elif self.limit_wire_arg:
                 variables[self.limit_wire_arg] = value
-        search = str(args.pop("search", "") or "").strip()
-        if search and self.search_fields:
+        search = str(args.pop("search", "") or "").strip() if self.search_fields else ""
+        if search:
             clauses = [{name: {"_ilike": f"%{search}%"}} for name in self.search_fields]
             variables["where"] = clauses[0] if len(clauses) == 1 else {"_or": clauses}
         if self.id_arg and sqid is not None:

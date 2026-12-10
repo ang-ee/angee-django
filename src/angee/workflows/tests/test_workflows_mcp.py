@@ -182,7 +182,10 @@ def test_an_agent_goes_from_request_to_run_with_the_six_tools(execution: Any) ->
     tools = _tools()
     with actor_context(actor):
         created = _call(tools, "create_workflow", {"key": "agent_built", "name": "Agent built"})
-        echo = next(step for step in _steps(tools, created["sqid"]) if step["key"] == "echo")
+        every = _steps(tools, created["sqid"])
+        found = _call(tools, "list_step_types", {"sqid": created["sqid"], "search": "ECHO", "limit": 50})["result"]
+        assert "echo" in {step["key"] for step in found} and len(found) < len(every)
+        echo = next(step for step in found if step["key"] == "echo")
         draft = {"nodes": {"entry": echo["example"]}, "results": [{"from": "entry"}]}
         saved = _call(tools, "edit_draft", {"sqid": created["sqid"], "draft": draft, "layout": {},
                                             "expected_revision": created["draft_revision"]})

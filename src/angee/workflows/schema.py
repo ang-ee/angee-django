@@ -1067,18 +1067,25 @@ class WorkflowStudioQuery:
     @strawberry.field
     def workflow_step_choices(
         self, info: strawberry.Info, id: PublicID, offset: int = 0, limit: int | None = None,
-        category: str | None = None,
+        category: str | None = None, search: str | None = None,
     ) -> list[WorkflowStepChoice]:
         """Offer registered steps in key order, including internal metadata for retained nodes.
 
-        ``offset`` and ``limit`` page the list for a bounded reader, and ``category`` keeps one palette
-        group; Studio reads it whole.
+        ``offset`` and ``limit`` page the list for a bounded reader, ``category`` keeps one palette
+        group, and ``search`` keeps steps whose key, label, category or summary contains it, ignoring
+        case; Studio reads it whole.
         """
         authorized_permission_target(info, Workflow, id, 'read')
-        steps = sorted(
-            (step for step in resolve_all_impl_classes(Step) if category is None or step.choice().category == category),
-            key=lambda step: step.key,
-        )
+        needle = (search or "").strip().casefold()
+
+        def wanted(step: type[Step]) -> bool:
+            choice = step.choice()
+            if category is not None and choice.category != category:
+                return False
+            text = " ".join((choice.key, choice.label, choice.category, choice.summary)).casefold()
+            return needle in text
+
+        steps = sorted((step for step in resolve_all_impl_classes(Step) if wanted(step)), key=lambda step: step.key)
         end = None if limit is None else offset + max(limit, 0)
         return [WorkflowStepChoice.from_step(step) for step in steps[max(offset, 0):end]]
 
