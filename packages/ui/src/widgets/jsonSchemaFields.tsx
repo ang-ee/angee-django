@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type ReactElement } from "react";
+import { useMemo, useState, type ReactElement } from "react";
 
 import { useUiT } from "../i18n";
 import { Button } from "../ui/button";
@@ -176,13 +176,15 @@ export function newFieldName(rows: readonly SchemaFieldRow[]): string {
   return `field_${number}`;
 }
 
-/** A field's name, edited as a draft and written on blur; an empty or repeated name is refused and the name restored. */
+/**
+ * A field's name, edited as a draft and written on blur; an empty or repeated name is refused and the name
+ * restored. Its caller keys it by the name, so a renamed field starts a new draft.
+ */
 function FieldName({ name, taken, readOnly, label, controlRef, onRename }: {
   name: string; taken: (name: string) => boolean; readOnly?: boolean; label: string;
   controlRef?: (target: WidgetFocusTarget | null) => void; onRename: (name: string) => void;
 }): ReactElement {
   const [draft, setDraft] = useState(name);
-  useEffect(() => setDraft(name), [name]);
   const next = draft.trim();
   const invalid = next === "" || (next !== name && taken(next));
   return <Input ref={controlRef} className="basis-full" aria-label={label} placeholder={label} value={draft} readOnly={readOnly}
@@ -222,7 +224,7 @@ function FieldRowsEditor({ rows, depth, label, owner, readOnly, removalField, co
       const nested = NESTED_TYPES.has(row.type as SchemaFieldType) ? schemaFieldRows(nestedFieldSchema(row), depth + 1) : null;
       return <div key={row.name} className="grid gap-2">
         <div className="flex flex-wrap items-center gap-2">
-          <FieldName name={row.name} readOnly={readOnly} label={t("schemaFields.name")} controlRef={index === 0 ? controlRef : undefined}
+          <FieldName key={row.name} name={row.name} readOnly={readOnly} label={t("schemaFields.name")} controlRef={index === 0 ? controlRef : undefined}
             taken={(name) => rows.some((other) => other.name === name)} onRename={(name) => change(index, { name })} />
           {row.type === "custom"
             ? <p className="text-13 text-fg-muted">{t("schemaFields.type.custom")}</p>
@@ -310,8 +312,9 @@ function FieldRowsTable({ rows, depth, values, valueLabel }: {
       const nested = NESTED_TYPES.has(row.type as SchemaFieldType) ? schemaFieldRows(nestedFieldSchema(row), depth + 1) : null;
       return <TableRow key={row.name}>
         <TableCell><Code>{row.name}</Code></TableCell>
-        <TableCell wrap={nested !== null}>{t(row.type === "custom" ? "schemaFields.type.customRead" : TYPE_LABELS[row.type])}
-          {row.required ? `, ${t("schemaFields.required").toLowerCase()}` : null}
+        <TableCell wrap={nested !== null}>{row.required
+          ? t("schemaFields.typeRequired", { type: t(row.type === "custom" ? "schemaFields.type.customRead" : TYPE_LABELS[row.type]) })
+          : t(row.type === "custom" ? "schemaFields.type.customRead" : TYPE_LABELS[row.type])}
           {nested !== null && nested.length > 0 ? <FieldRowsTable rows={nested} depth={depth + 1} /> : null}</TableCell>
         {values ? <TableCell wrap>{Object.hasOwn(values, row.name)
           ? typeof values[row.name] === "string" ? values[row.name] as string : JSON.stringify(values[row.name]) : null}</TableCell> : null}

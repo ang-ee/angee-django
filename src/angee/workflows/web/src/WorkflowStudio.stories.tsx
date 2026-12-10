@@ -95,7 +95,7 @@ export function StudioStory({ appearance, conflict = false, invalid = false, unr
       },
       workflow_by_pk: () => {
         if (failLatest && refused) throw new GraphQLError("Latest draft unavailable.");
-        return { id: "wfl_example", permissions: readOnly ? ["monitor"] : ["monitor", "write"], draft, draft_revision: revision, layout,
+        return { id: "wfl_example", permissions: readOnly ? ["monitor"] : ["monitor", "write", "publish"], draft, draft_revision: revision, layout,
           published: { number, document: publishedDocument() } };
       },
       workflow_step_choices: () => onePager ? onePagerFixture.choices : badUnusedSchema ? [...choices, {

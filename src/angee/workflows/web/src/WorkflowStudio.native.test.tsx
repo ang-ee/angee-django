@@ -3,7 +3,6 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { useRouter } from "@tanstack/react-router";
 import { StudioStory } from "./WorkflowStudio.stories";
-import { studioRunBlocked } from "./WorkflowStudio";
 import type { GraphEditorProps } from "@angee/ui";
 import { recordFocusCalls } from "@angee/ui/testing";
 const guards = vi.hoisted(() => ({ callbacks: [] as unknown[] }));
@@ -586,7 +585,7 @@ test("Next reroutes, removes and inserts on a route from the inspector", async (
   expect(hasLink("entry", "done", "second")).toBe(false);
 });
 
-test("the steps panel marks steps in use, counts each group and says where a step from a route goes", async () => {
+test("the steps panel marks steps in use, heads each group and says where a step from a route goes", async () => {
   render(<StudioStory linked />);
   await waitFor(() => expect(hasLink("entry", "done", "second")).toBe(true));
   await selectEntry();
@@ -594,9 +593,8 @@ test("the steps panel marks steps in use, counts each group and says where a ste
   fireEvent.click(await screen.findByRole("menuitem", { name: "Insert a step here" }));
   const dialog = await screen.findByRole("dialog");
   expect(within(dialog).getByText("Adds after Entry › Done")).toBeTruthy();
-  // The server's category reads as given, its count beside it; a group with a step in use is open.
-  const group = within(dialog).getByRole("button", { name: "Core steps 1" });
-  expect(group.getAttribute("aria-expanded")).toBe("true");
+  // The server's category reads as given, as its group's heading inside the listbox.
+  expect(within(dialog).getByText("Core steps")).toBeTruthy();
   expect(within(dialog).getByText("in use")).toBeTruthy();
   expect(within(dialog).getByRole("option", { name: /Echo/ })).toBeTruthy();
 });
@@ -618,14 +616,4 @@ test("one outcome leads to several steps that then run side by side", async () =
   fireEvent.click(echo);
   await waitFor(() => expect(hasLink("entry", "done", "echo")).toBe(true));
   expect(hasLink("entry", "done", "second")).toBe(true);
-});
-
-test("Run starts the published version only where the Studio can start it", () => {
-  const record = { permissions: ["read", "comment"], subject_model: "", published: { number: 1, document: {}, input_schema: {} } };
-  expect(studioRunBlocked(record, 1)).toBeNull();
-  expect(studioRunBlocked(record, null)).toBe("studio.runUnpublished");
-  expect(studioRunBlocked({ ...record, permissions: ["read"] }, 1)).toBe("studio.runNotAllowed");
-  expect(studioRunBlocked({ ...record, subject_model: "notes.Note" }, 1)).toBe("studio.runFromRecord");
-  expect(studioRunBlocked({ ...record, published: { ...record.published, input_schema: { required: ["topic"] } } }, 1))
-    .toBe("studio.runNeedsInput");
 });

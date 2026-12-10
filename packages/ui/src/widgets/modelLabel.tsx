@@ -67,7 +67,6 @@ function ModelLabelEdit({
       items={items}
       value={selected}
       readOnly={readOnly}
-      disabled={readOnly}
       onValueChange={(next) => {
         onChange?.(next ?? NONE);
         onCommit?.();
@@ -121,11 +120,11 @@ function ModelLabelEdit({
   );
 }
 
-/** Read-only: the model's readable name; a label the app does not know shows as stored. */
+/** Read-only: the model's readable name, looked up once per value; a label the app does not know shows as stored. */
 function ModelLabelRead({ value }: WidgetRenderProps<string>): ReactElement {
-  const choices = useModelChoices();
-  const name = value ? choices.find((choice) => choice.value === value)?.name ?? value : "";
-  return <span className="text-13 text-fg">{name}</span>;
+  const metadata = useSchemaFieldMetadata();
+  const model = value ? metadata.labels[value] : undefined;
+  return <span className="text-13 text-fg">{value ? (model ? modelDisplayLabel(model, value) : value) : ""}</span>;
 }
 
 export const modelLabelWidget = {

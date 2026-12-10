@@ -200,34 +200,6 @@ describe("rows widget", () => {
     expect(message.closest('[data-invalid=""]')).not.toBeNull();
   });
 
-  test("adds and removes rows only when widgetOptions.addRemove opts in", async () => {
-    const template: FormSpecFieldDescriptor[] = [
-      { name: "name", label: "Name", widget: "text" },
-      { name: "value", label: "Value", widget: "text", defaultValue: "" },
-    ];
-    const value: RowsValue = [{ name: "a", value: "1" }, { name: "b", value: "2" }];
-    const onChange = vi.fn();
-    const { unmount } = renderRows(
-      <LabeledDescriptorField field={rowsField(template)} value={value} onChange={onChange} />,
-    );
-    await screen.findByRole("table", { name: "Mappings" });
-    expect(screen.queryByRole("button", { name: "Add line" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "Remove line" })).toBeNull();
-    unmount();
-
-    renderRows(
-      <LabeledDescriptorField
-        field={{ ...rowsField(template), widgetOptions: { addRemove: true } }}
-        value={value}
-        onChange={onChange}
-      />,
-    );
-    fireEvent.click((await screen.findAllByRole("button", { name: "Remove line" }))[0]!);
-    expect(onChange).toHaveBeenLastCalledWith([{ name: "b", value: "2" }]);
-    fireEvent.click(screen.getByRole("button", { name: "Add line" }));
-    expect(onChange).toHaveBeenLastCalledWith([...value, { value: "" }]);
-  });
-
   test("renders a compact read-only table", async () => {
     renderRows(
       <LabeledDescriptorField

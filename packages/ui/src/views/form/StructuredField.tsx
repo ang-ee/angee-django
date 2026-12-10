@@ -28,9 +28,10 @@ function ObjectField({ value, field, messages = [], readOnly = false, disabled, 
   // A child's `showWhen` reads its siblings as shown: a sibling holding nothing reads as its default.
   const shownValues = { ...objectValue, ...Object.fromEntries(objectTemplate.map((child) => [child.name, presentedValue(child, objectValue[child.name])])) };
   const template = objectTemplate.filter((child) => isFieldControlVisible(child, shownValues));
-  // Writes in one interaction compose: a child that changes its value and a sibling's builds on both.
+  // Writes in one interaction compose: a child that changes its value and a sibling's builds on both. The
+  // value a render commits resets it; events only run after a commit, so no write reads a stale value.
   const latest = React.useRef(objectValue);
-  latest.current = objectValue;
+  React.useLayoutEffect(() => { latest.current = objectValue; }, [objectValue]);
   const write = (next: Record<string, unknown>) => { latest.current = next; onChange?.(next); };
   const name = requiredName(field, "object");
   const focusIndex = template.findIndex((child) => !child.readOnly);

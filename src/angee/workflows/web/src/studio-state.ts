@@ -6,10 +6,18 @@ import {
 } from "@angee/ui";
 
 // Unknown declarations survive edits; Definition owns document and binding validation.
+/** A map node's body: a step and its settings and input, with no routes of its own. */
+const BodyProjection = v.looseObject({
+  step: v.string(), label: v.optional(v.string()),
+  config: v.optional(v.record(v.string(), v.unknown())),
+  input: v.optional(v.unknown()),
+});
 const NodeProjection = v.looseObject({
   step: v.string(), label: v.optional(v.string(), ""),
   config: v.optional(v.record(v.string(), v.unknown()), {}),
   next: v.optional(v.record(v.string(), v.union([v.string(), v.array(v.string())])), {}),
+  input: v.optional(v.unknown()),
+  body: v.optional(BodyProjection),
 });
 // A new workflow starts with an empty draft: no nodes yet.
 const DocumentProjection = v.looseObject({ nodes: v.optional(v.record(v.string(), NodeProjection), {}) });
@@ -25,8 +33,7 @@ const DiagnosticsProjection = v.array(v.object({
   node: v.nullable(v.string()), path: v.array(v.union([v.string(), v.number()])), code: v.string(), message: v.string(),
 }));
 export type StudioNode = v.InferOutput<typeof NodeProjection>;
-/** A map node's body: a step and its settings and input, with no routes of its own. */
-export type StudioBody = { step: string; label?: string; config?: Record<string, unknown>; input?: unknown };
+export type StudioBody = v.InferOutput<typeof BodyProjection>;
 export type StudioContribution = { key: string; value: StudioNode; sourceAddon: string; point: string };
 export type StudioPublication = { nodes: Record<string, StudioNode>; contributions: readonly StudioContribution[] };
 export type StudioValues = {
@@ -40,16 +47,15 @@ export const EMPTY_ISSUES: StudioIssues = { nodes: {}, formErrors: [] };
 
 /** A map node's body: the step that runs for each item, when the node declares one. */
 export function studioBody(value: StudioNode): StudioBody | undefined {
-  const body = (value as { body?: unknown }).body;
-  return typeof body === "object" && body !== null && typeof (body as { step?: unknown }).step === "string" ? body as StudioBody : undefined;
+  return value.body;
 }
 
 const BodyDefaults = v.object({ config: v.optional(v.record(v.string(), v.unknown()), {}) });
 
 /** A map's new body: the picked step with its type's default settings, keeping an input already bound. */
 export function studioBodyFor(step: string, defaults: unknown, input: unknown): StudioBody {
-  const config = v.parse(BodyDefaults, defaults ?? {}).config as StudioBody["config"];
-  return { step, config, ...(input !== undefined ? { input } : {}) } as StudioBody;
+  const { config } = v.parse(BodyDefaults, defaults ?? {});
+  return input !== undefined ? { step, config, input } : { step, config };
 }
 
 /** Loaded authored keys also serve as the session's initial client identities. */
@@ -134,8 +140,8 @@ export function projectStudioIssues(issues: StudioIssues, entries: StudioValues[
     for (const [path, messages] of Object.entries(fields)) {
       const suffix = path === "[key]" ? "key" : `value.${path}`;
       // A map body's settings are edited under the node too: `body.config.*` against the body step's fields.
-      const body = (entry.value as { body?: { step?: unknown; config?: Record<string, unknown> } }).body;
-      const bodyStep = typeof body?.step === "string" ? body.step : undefined;
+      const body = entry.value.body;
+      const bodyStep = body?.step;
       if (path === "[key]" || path === "label" || path === "config"
           || (path.startsWith("config.") && formSpecHasControlForPath(configFields(entry.value.step), path.slice("config.".length), entry.value.config))
           || (bodyStep !== undefined && (path === "body.step" || path === "body.config"
@@ -279,15 +285,15 @@ export function studioInputRows(inputSchema: unknown, config: unknown, input: un
 }
 
 /** The configured named inputs of a step: its `inputs` setting. */
+const InputNamesProjection = v.object({ inputs: v.optional(v.array(v.unknown()), []) });
 export function studioInputNames(config: unknown): readonly string[] {
-  const names = typeof config === "object" && config !== null ? (config as { inputs?: unknown }).inputs : undefined;
-  return Array.isArray(names) ? names.filter((name): name is string => typeof name === "string") : [];
+  const read = v.safeParse(InputNamesProjection, config);
+  return read.success ? read.output.inputs.filter((name): name is string => typeof name === "string") : [];
 }
 
 /** The input fields a step names: its input schema's fields, its configured input names, and any already bound. */
 export function studioInputFields(inputSchema: unknown, config: unknown, input: unknown): readonly string[] {
-  const named = typeof config === "object" && config !== null && Array.isArray((config as { inputs?: unknown }).inputs)
-    ? ((config as { inputs: unknown[] }).inputs).filter((name): name is string => typeof name === "string") : [];
+  const named = studioInputNames(config);
   const bound = (studioInputSources(input) ?? []).flatMap((source) => source.field === undefined ? [] : [source.field]);
   return [...new Set([...Object.keys(schemaProperties(inputSchema)), ...named, ...bound])];
 }

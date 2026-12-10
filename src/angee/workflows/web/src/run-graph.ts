@@ -25,7 +25,7 @@ export function joinStepRuns<N extends { step_run_id?: string | null }, S extend
 }
 
 /** How long a settled step took, from its row's creation to its last update, in the reader's locale. */
-export function stepDuration(row: RunGraphStepRun, locale?: string): string | undefined {
+export function stepDuration(row: Pick<RunGraphStepRun, "created_at" | "updated_at">, locale?: string): string | undefined {
   const took = Date.parse(row.updated_at) - Date.parse(row.created_at);
   if (!Number.isFinite(took) || took < 0) return undefined;
   const [value, unit] = took < 60_000 ? [took / 1000, "second"] : took < 3_600_000 ? [took / 60_000, "minute"] : [took / 3_600_000, "hour"];

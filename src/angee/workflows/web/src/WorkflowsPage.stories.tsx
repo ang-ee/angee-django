@@ -44,7 +44,7 @@ export function CatalogueStory({ appearance, list = false, unavailable = false, 
       workflow_step_choices: () => [{ key: "echo", label: "Echo", icon: "", category: "", summary: "", defaults: {}, config_schema: null, internal: false, outcomes: { done: "Done", error: "Error" }, issues: [] }],
       // The studio's own read carries the authoring draft; the page's record read carries the viewer's permissions.
       workflow_by_pk: (_args, { operationName }) => {
-        if (operationName === "WorkflowStudio") return { ...workflowFixture, permissions: ["monitor", "write"], draft_revision: 1, layout: { entry: [80, 60] },
+        if (operationName === "WorkflowStudio") return { ...workflowFixture, permissions: ["monitor", "write", "publish"], draft_revision: 1, layout: { entry: [80, 60] },
           draft: { nodes: { entry: { step: "echo", label: "Entry" } } } };
         if (queryError) throw new GraphQLError("Could not read this workflow.");
         return unavailable ? null : { ...workflowFixture, permissions: writer ? ["monitor", "write"] : [] };

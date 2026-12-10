@@ -2,20 +2,21 @@ import * as React from "react";
 import * as v from "valibot";
 import { publicGraphQLErrorsFromUnknown, useAuthoredQuery, stableSerialize } from "@angee/refine";
 import type { DocumentType } from "@angee/gql/console";
-import type { ActionFieldName } from "@angee/gql/console/actions";
 import {
-  ActionFormProvider, ActionMenu, Glyph, Input, useActionOutcomeMutation, useActionResultRun, ActionTrigger, Alert, Button, Chip, Code, Collapsible, Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSearch, DescriptorFieldList, Dialog, ErrorBanner, FieldValue, GraphEditor,
+  ActionFormDialog, ActionFormProvider, ActionMenu, Glyph, Input, actionOutcomeSubmitResult, formSubmitOutcome, parseFormSpec, useActionResultRun, useIdempotencyKeys, ActionTrigger, Alert, Button, Chip, Code, Collapsible, Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSearch, DescriptorFieldList, Dialog, ErrorBanner, FieldValue, GraphEditor,
   JsonValueSchema, LoadingPanel, MetaGrid, MetaSection, PaneToolbar, RecordIssues, SchemaFieldRemovalProvider, SectionEyebrow, Select, applyFormErrors, createKeyedEntry,
   placeGraphNodeBeside,
   deserializeFormSpec, errorMessage, formSubmitError, savedFormSubmitResult, useActionForm, useAppRuntime, useConfirm, useWatch, useFormState, useChatter, useChatterContent, useFormHistory,
   pathnameChanges, useRuntimeViewAs, useUnsavedChangesNavigationGuard,
   useResolvedWidget, type FormSpecFieldDescriptor, type GraphEditorControls, type GraphEditorLayout, type GraphEditorLink, type GraphEditorSelection, type GraphViewPosition,
-  type UseActionFormResult, type ValidationErrors,
+  type ActionDescriptor, type ActionFormContext, type UseActionFormResult, type ValidationErrors,
   useAuthoredResourceMutation,
 } from "@angee/ui";
+import { jsonSchemaActionArgs } from "@angee/ui/views/json-schema";
 
 import { RUN_MODEL, RUN_MODELS, PublishWorkflowDocument, SaveWorkflowDraftDocument, WorkflowStepOutcomesDocument, WorkflowStudioDocument } from "./documents.console";
 import { useWorkflowsT } from "./i18n";
+import { useStartWorkflow } from "./run-workflow-actions";
 import { EMPTY_ISSUES, OutcomesProjection, captureStudioIssues, diagnosticErrors, dropStudioIssue, projectStudioIssues, studioSnapshot, studioValues,
   studioAncestors, studioBinding, studioBindField, studioBodyFor, studioCanLink, studioFixField, studioInputMode, studioInputNames, studioInputRows, studioOutputPaths, type StudioInputRow, type StudioBindingSource, type StudioInputSource, studioFieldReaders, studioInputSources, studioPointNames, studioPredecessors, studioProblems, studioPublication, studioTargets,
   type IssueOrigin, type StudioProblem, type StudioContribution, type StudioIssues, type StudioPublication, type StudioValues, type StudioNode, type StudioBody, studioBody } from "./studio-state";
@@ -58,7 +59,8 @@ export function WorkflowStudio({ recordId, active = true }: { recordId: string; 
   return <StudioSession key={recordId} recordId={recordId} initial={read.data}
     initialValues={studioValues(record.draft, record.layout)} initialRevision={record.draft_revision}
     initialPublication={studioPublication(record.published?.document)}
-    writable={record.permissions.includes("write")} active={active} loadLatest={async () => {
+    writable={record.permissions.includes("write")} publishable={record.permissions.includes("publish")}
+    active={active} loadLatest={async () => {
       const latest = await read.refetch();
       if (latest.error) throw latest.error;
       if (!latest.data) throw new Error(t("studio.loadFailed"));
@@ -66,9 +68,9 @@ export function WorkflowStudio({ recordId, active = true }: { recordId: string; 
     }} />;
 }
 
-function StudioSession({ recordId, initial, initialValues, initialRevision, initialPublication, writable, loadLatest, active }: {
+function StudioSession({ recordId, initial, initialValues, initialRevision, initialPublication, writable, publishable, loadLatest, active }: {
   recordId: string; initial: StudioRead; initialValues: StudioValues; initialRevision: number;
-  initialPublication: StudioPublication; writable: boolean;
+  initialPublication: StudioPublication; writable: boolean; publishable: boolean;
   loadLatest: () => Promise<StudioRead>; active: boolean;
 }): React.ReactElement {
   const t = useWorkflowsT();
@@ -94,10 +96,8 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
   const [selection, setSelection] = React.useState(EMPTY_SELECTION);
   const [intent, setIntent] = React.useState<AddIntent | null>(null);
   const [version, setVersion] = React.useState(initial.workflow_by_pk?.published?.number);
-  const runPublished = useStudioRun(recordId);
-  // Run starts the published version on no record: a workflow with a subject model starts from its record,
-  // and one whose published input asks for fields starts where its form can be filled.
-  const runBlocked = studioRunBlocked(initial.workflow_by_pk, version);
+  // Run starts the published version on no record; the server refuses what it cannot start.
+  const studioRun = useStudioRun(recordId, initial.workflow_by_pk?.published?.input_schema);
   const [published, setPublished] = React.useState(initialPublication);
   const [dependents, setDependents] = React.useState<readonly string[]>([]);
   const [loadingLatest, setLoadingLatest] = React.useState(false);
@@ -256,7 +256,7 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
   // An input binding is one structural edit, undone as one.
   const bind: Bind = React.useCallback((node, body, change) => update((values) => {
     const target = values.entries.find((entry) => entry.clientId === node)?.value;
-    const declared = body ? studioBody(target as StudioNode) : target;
+    const declared = target && body ? studioBody(target) : target;
     if (declared) change(declared);
   }), [update]);
   const beside = React.useCallback((from: string): GraphViewPosition | undefined => {
@@ -279,10 +279,10 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
   const problems = React.useMemo(() => studioProblems(issues, (outcomes.data?.workflow_step_outcomes ?? [])
     .flatMap((node) => node.issues.map((issue) => ({ node: node.node, message: issue.message })))), [issues, outcomes.data]);
   const inspector = React.useMemo(() => ({ tabs: [{ id: INSPECTOR_TAB, label: t("studio.inspector"), icon: "settings",
-    children: <StudioInspector index={index} form={form} configForm={configForm} choices={initial.workflow_step_choices}
+    children: <StudioInspector index={index} nodeId={selection.nodes[0]} form={form} configForm={configForm} choices={initial.workflow_step_choices}
       offered={offered} route={route} bind={bind} addStep={(next) => setIntent({ ...next, position: next.from ? beside(next.from) : undefined })}
       contribution={contribution} disabled={disabled} start={history.start} commit={commit} issues={issues} schemas={schemas} />,
-  }] }), [form, index, contribution, configForm, initial.workflow_step_choices, offered, route, bind, beside, disabled, history.start, commit, issues, schemas, t]);
+  }] }), [form, index, selection.nodes, contribution, configForm, initial.workflow_step_choices, offered, route, bind, beside, disabled, history.start, commit, issues, schemas, t]);
   useChatterContent(active ? inspector : null);
 
   async function discard(): Promise<void> {
@@ -304,7 +304,7 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
     finally { setLoadingLatest(false); }
   }
   async function publishSaved(): Promise<void> {
-    if (disabled || form.formState.isDirty || conflict) return;
+    if (disabled || !publishable || form.formState.isDirty || conflict) return;
     setIssues(EMPTY_ISSUES); form.clearErrors("root.server");
     try {
       const response = await publish({ id: recordId, revision: revision.current });
@@ -348,11 +348,12 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
             { icon: "trash", label: t("studio.deleteSelection"), disabled: !controls.canDelete, onClick: controls.deleteSelection },
             { icon: "plus", label: t("studio.addStep"), text: true, tone: "primary", disabled, onClick: () => setIntent({}) },
             { icon: "check", label: t("studio.save"), text: true, disabled: disabled || !form.formState.isDirty, onClick: () => void action.run() },
-            { icon: "arrow-up-right", label: t("studio.publish"), text: true, disabled: disabled || form.formState.isDirty || conflict !== null, onClick: () => void publishSaved() },
-            { icon: "play", label: t("studio.run"), text: true, disabledReason: runBlocked ? t(runBlocked) : null, onClick: () => void runPublished() },
+            { icon: "arrow-up-right", label: t("studio.publish"), text: true, disabled: disabled || !publishable || form.formState.isDirty || conflict !== null, onClick: () => void publishSaved() },
+            { icon: "play", label: t("studio.run"), text: true, disabled: studioRun.pending, onClick: studioRun.start },
           ]}
         />} />
     </div>
+    {studioRun.dialog}
     <Dialog.Root open={intent !== null} onOpenChange={(open) => { if (!open) setIntent(null); }}>
       <Dialog.Portal><Dialog.Backdrop /><Dialog.Content>
         <Dialog.Header><Dialog.Title>{t("studio.addAStep")}</Dialog.Title></Dialog.Header>
@@ -365,17 +366,15 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
   </ActionFormProvider>;
 }
 
-/** Groups longer than this open on their steps in use (at least three) and a "Show more" row. */
-const PALETTE_GROUP_PREVIEW = 5;
-const PALETTE_PREVIEW_ROWS = 3;
-
-/** Step types grouped by their category, searched by name, key and summary. Groups with steps in use
- * come first and open; the rest start closed. A search opens every group and lists each match. */
+/**
+ * Step types grouped by their category, each group under its heading in the one listbox; groups with steps
+ * in use come first and their steps in use lead. A search matches each step's key, label, category and
+ * summary, as the server's `search` does.
+ */
 function StepPalette({ choices, used, where, disabled, add }: {
   choices: readonly Choice[]; used: ReadonlySet<string>; where?: string; disabled: boolean; add: (choice: Choice) => void;
 }): React.ReactElement {
   const t = useWorkflowsT();
-  const [search, setSearch] = React.useState("");
   const offered = React.useMemo(() => choices.filter((choice) => !choice.internal), [choices]);
   const groups = React.useMemo(() => {
     const grouped = new Map<string, Choice[]>();
@@ -390,48 +389,23 @@ function StepPalette({ choices, used, where, disabled, add }: {
       [...members].sort((a, b) => Number(used.has(b.key)) - Number(used.has(a.key)))] as const)
       .sort(([a, left], [b, right]) => Number(inUse(right)) - Number(inUse(left)) || a.localeCompare(b));
   }, [offered, used, t]);
-  const [toggled, setToggled] = React.useState<ReadonlySet<string>>(new Set());
-  const [expanded, setExpanded] = React.useState<ReadonlySet<string>>(new Set());
-  const searching = search.trim() !== "";
   return <section aria-label={t("studio.palette")} className="flex h-full min-h-0 flex-col bg-sheet">
     {where ? <p className="px-3 py-2 text-13 text-fg-muted">{t("studio.addsAfter", { where })}</p> : null}
     <Command label={t("studio.palette")} className="min-h-0 flex-1">
       <CommandSearch>
-        <CommandInput placeholder={t("studio.searchStepsCount", { count: offered.length })} value={search} onValueChange={setSearch} />
+        <CommandInput placeholder={t("studio.searchStepsCount", { count: offered.length })} />
       </CommandSearch>
       {/* The list takes the pane's height; the pane scrolls it once. */}
       <CommandList className="max-h-none flex-1">
         <CommandEmpty>{t("studio.noStepsFound")}</CommandEmpty>
-        {groups.map(([heading, members]) => {
-          const inUse = members.filter((choice) => used.has(choice.key)).length;
-          const open = searching || (inUse > 0) !== toggled.has(heading);
-          const preview = members.length > PALETTE_GROUP_PREVIEW && !expanded.has(heading) && !searching
-            ? Math.max(inUse, PALETTE_PREVIEW_ROWS) : members.length;
-          const toggle = () => setToggled((current) => {
-            const next = new Set(current);
-            if (next.has(heading)) next.delete(heading); else next.add(heading);
-            return next;
-          });
-          return <CommandGroup key={heading}>
-            {/* The shared section disclosure; a search keeps every group open. */}
-            <Collapsible.Root open={open} onOpenChange={() => { if (!searching) toggle(); }} variant="section">
-              <Collapsible.Trigger disabled={searching}>
-                <Collapsible.Icon />{heading}<span className="text-fg-muted">{members.length}</span>
-              </Collapsible.Trigger>
-              <Collapsible.Panel>
-                {members.slice(0, preview).map((choice) => <CommandItem key={choice.key} value={choice.key} keywords={[choice.label, choice.summary]}
-                  disabled={disabled} onSelect={() => add(choice)}>
-                  {/* One line per step, as in every shared list; search still matches the summary. */}
-                  {choice.label}
-                  {used.has(choice.key) ? <Chip tone="muted">{t("studio.inUse")}</Chip> : null}
-                </CommandItem>)}
-                {preview < members.length ? <Button type="button" variant="link" size="sm"
-                  onClick={() => setExpanded((current) => new Set(current).add(heading))}>
-                  {t("studio.showMore", { count: members.length - preview })}</Button> : null}
-              </Collapsible.Panel>
-            </Collapsible.Root>
-          </CommandGroup>;
-        })}
+        {groups.map(([heading, members]) => <CommandGroup key={heading} heading={heading}>
+          {members.map((choice) => <CommandItem key={choice.key} value={choice.key}
+            keywords={[choice.label, choice.category, choice.summary]} disabled={disabled} onSelect={() => add(choice)}>
+            {/* One line per step, as in every shared list; search still matches the summary. */}
+            {choice.label}
+            {used.has(choice.key) ? <Chip tone="muted">{t("studio.inUse")}</Chip> : null}
+          </CommandItem>)}
+        </CommandGroup>)}
       </CommandList>
     </Command>
   </section>;
@@ -441,8 +415,8 @@ type ConfigForm = (step: string) => { fields: readonly FormSpecFieldDescriptor[]
 type InspectorActions = { route: Route; addStep: (intent: AddIntent) => void; bind: Bind };
 /** Edit one node's declaration, or its map body's, as one undoable change. */
 type Bind = (node: string, body: boolean, change: (declared: StudioBody) => void) => void;
-function StudioInspector({ index, contribution, form, configForm, choices, offered, route, addStep, bind, disabled, start, commit, issues, schemas }: {
-  index: number; contribution?: StudioContribution; form: Form; configForm: ConfigForm; disabled: boolean; issues: StudioIssues; schemas: NodeSchemas;
+function StudioInspector({ index, nodeId, contribution, form, configForm, choices, offered, route, addStep, bind, disabled, start, commit, issues, schemas }: {
+  index: number; nodeId?: string; contribution?: StudioContribution; form: Form; configForm: ConfigForm; disabled: boolean; issues: StudioIssues; schemas: NodeSchemas;
   choices: readonly Choice[]; offered: Offered;
   start: (group: string) => void; commit: (group: string) => void;
 } & InspectorActions): React.ReactElement {
@@ -456,7 +430,7 @@ function StudioInspector({ index, contribution, form, configForm, choices, offer
         [t("studio.key"), contribution.key],
         [t("studio.addon"), contribution.sourceAddon],
         [t("studio.point"), contribution.point],
-      ]} /></div> : index < 0 ? null : <NodeInspector index={index} form={form} configForm={configForm} choices={choices} offered={offered}
+      ]} /></div> : index < 0 ? null : <NodeInspector key={nodeId} index={index} form={form} configForm={configForm} choices={choices} offered={offered}
         route={route} addStep={addStep} bind={bind} disabled={disabled} start={start} commit={commit} issues={issues} schemas={schemas} />}
       {!contribution && index < 0 ? <p className="px-5 py-6 text-center text-13 text-fg-muted">{t("studio.selectNode")}</p> : null}
     </div>
@@ -539,7 +513,7 @@ function NodeInspector({ index, form, configForm, choices, offered, route, addSt
         { name: `${prefix}.key`, label: t("studio.key"), widget: "text" },
       ]} readOnly={disabled} />
     </header>
-    <StepSections path={`${prefix}.value`} value={entry.value} clientId={entry.clientId} entries={entries}
+    <StepSections key={entry.clientId} path={`${prefix}.value`} value={entry.value} clientId={entry.clientId} entries={entries}
       issues={issueMessages(issues, entry.clientId, "input")} setInput={setInput(`${prefix}.value`)} setNames={setNames(`${prefix}.value`)} schemas={schemas}
       configForm={configForm} choices={choices} disabled={disabled} />
     {entry.value.step === MAP_STEP ? <MetaSection title={t("studio.forEachSection")}>
@@ -551,11 +525,11 @@ function NodeInspector({ index, form, configForm, choices, offered, route, addSt
         onValueChange={(step) => {
           if (step === NO_BODY || step === body?.step) return;
           const picked = choices.find((candidate) => candidate.key === step);
-          form.setValue(`${prefix}.value.body` as never, studioBodyFor(step, picked?.defaults, body?.input) as never, { shouldDirty: true });
+          form.setValue(`entries.${index}.value.body`, studioBodyFor(step, picked?.defaults, body?.input), { shouldDirty: true });
           commit(prefix);
         }} />
       {body ? <p className="text-13 text-fg-muted">{t("studio.mapCollects", { step: stepLabel(body.step) })}</p> : null}
-      {body ? <StepSections path={`${prefix}.value.body`} value={body} clientId={entry.clientId} entries={entries} item
+      {body ? <StepSections key={`${entry.clientId}:body`} path={`${prefix}.value.body`} value={body} clientId={entry.clientId} entries={entries} item
         issues={issueMessages(issues, entry.clientId, "body.input")} setInput={setInput(`${prefix}.value.body`)} setNames={setNames(`${prefix}.value.body`)} schemas={schemas}
         configForm={configForm} choices={choices} disabled={disabled} /> : null}
     </MetaSection> : null}
@@ -846,7 +820,8 @@ function InputBindings({ input, rows, names, onNames, sources, defaultLabel, onC
     return next;
   });
   const freePath = (key: string, source: StudioInputSource | undefined, bind: (source: StudioBindingSource) => void) =>
-    advanced.has(key) && source?.kind === "source" ? <Input size="sm" aria-label={t("studio.inputFieldPath", { field: key })}
+    advanced.has(key) && source?.kind === "source" ? <Input key={JSON.stringify([key, source.sources[0], ...source.path])} size="sm"
+      aria-label={t("studio.inputFieldPath", { field: key })}
       placeholder={t("studio.inputPathPlaceholder")} defaultValue={source.path.join(".")}
       onBlur={(event) => bind({ from: source.sources[0]!,
         path: event.currentTarget.value.split(".").map((part) => part.trim()).filter(Boolean) })} /> : null;
@@ -902,43 +877,56 @@ function InputBindings({ input, rows, names, onNames, sources, defaultLabel, onC
       {freePath(row.key, source, bind)}
     </span>]);
   }
+  const addName = () => {
+    const name = adding.trim();
+    if (!names || !name || names.includes(name)) return;
+    onNames([...names, name]);
+    setAdding("");
+  };
   return <div className="grid gap-2">
     <MetaGrid rows={grid} />
-    {names ? <form className="flex items-center gap-1" onSubmit={(event) => {
-      event.preventDefault();
-      const name = adding.trim();
-      if (!name || names.includes(name)) return;
-      onNames([...names, name]);
-      setAdding("");
-    }}>
+    {names ? <div className="flex items-center gap-1">
       <Input size="sm" aria-label={t("studio.inputNewName")} placeholder={t("studio.inputNewName")} value={adding}
-        onChange={(event) => setAdding(event.currentTarget.value)} />
-      <Button type="submit" size="sm" variant="ghost" disabled={!adding.trim()}>{t("studio.inputAdd")}</Button>
-    </form> : null}
+        onChange={(event) => setAdding(event.currentTarget.value)}
+        onKeyDown={(event) => { if (event.key === "Enter") { event.preventDefault(); addName(); } }} />
+      <Button type="button" size="sm" variant="ghost" disabled={!adding.trim()} onClick={addName}>{t("studio.inputAdd")}</Button>
+    </div> : null}
   </div>;
 }
 
-type StudioRecord = StudioRead["workflow_by_pk"];
+const NO_RECORD: ActionFormContext = { record: null, selectedIds: [] };
 
-/** Why the Studio cannot start the published version itself, as a message key, or null when it can. */
-export function studioRunBlocked(record: Pick<NonNullable<StudioRecord>, "permissions" | "subject_model" | "published"> | null | undefined,
-  version: number | null | undefined): "studio.runUnpublished" | "studio.runNotAllowed" | "studio.runFromRecord" | "studio.runNeedsInput" | null {
-  if (!record || version == null || !record.published) return "studio.runUnpublished";
-  if (!record.permissions.includes("comment")) return "studio.runNotAllowed";
-  if (record.subject_model) return "studio.runFromRecord";
-  const required = (record.published.input_schema as { required?: unknown } | null)?.required;
-  return Array.isArray(required) && required.length ? "studio.runNeedsInput" : null;
-}
-
-/** Start the published version with no record and open the run it started. */
-function useStudioRun(recordId: string): () => Promise<void> {
+/**
+ * The Studio's Run: start the published version with no record on the record actions' start path
+ * (`useStartWorkflow`), one idempotency draft per workflow, disabled while an attempt is pending. A
+ * published input that asks for fields is collected by its JSON-schema form first; the server refuses
+ * what it cannot start (no published version, a subject model, no `comment`) in band.
+ */
+function useStudioRun(recordId: string, inputSchema: unknown): { start: () => void; pending: boolean; dialog: React.ReactNode } {
   const t = useWorkflowsT();
-  const [start] = useActionOutcomeMutation<ActionFieldName>("start_workflow_run_without_subject", {
-    idArgument: "workflow_id", dataProviderName: "console", invalidateModels: [...RUN_MODELS],
-  });
+  const { widgets } = useAppRuntime();
+  const keys = useIdempotencyKeys();
+  const start = useStartWorkflow("start_workflow_run_without_subject", RUN_MODELS, t("studio.startedEarlier"));
   const settle = useActionResultRun({ linkTo: RUN_MODEL, noResultTitle: t("action.startFailed") });
-  return React.useCallback(async () => {
-    await settle(() => start(recordId, { input: {}, request_key: crypto.randomUUID() }));
-  }, [recordId, settle, start]);
+  const [pending, setPending] = React.useState(false);
+  const [open, setOpen] = React.useState(false);
+  const scope = `workflows.start:${recordId}:none`;
+  const action = React.useMemo<ActionDescriptor | null>(() => {
+    if (inputSchema == null || !Object.keys(parseFormSpec(inputSchema).properties ?? {}).length) return null;
+    return { id: "studio-run", label: t("studio.run"),
+      args: () => jsonSchemaActionArgs(inputSchema, widgets),
+      // The dialog holds the draft's key (`idempotencyScope`); without one there is nothing to send.
+      submit: (values: Record<string, unknown>, context: ActionFormContext) => context.idempotencyKey
+        ? start(recordId, { input: values }, context.idempotencyKey) : { ok: false, message: t("action.startFailed") },
+      idempotencyScope: () => scope };
+  }, [inputSchema, recordId, scope, start, t, widgets]);
+  const begin = React.useCallback(() => {
+    if (action) { setOpen(true); return; }
+    setPending(true);
+    void settle(() => keys.send(scope, (key) => start(recordId, { input: {} }, key),
+      (outcome) => formSubmitOutcome(actionOutcomeSubmitResult(outcome)))).finally(() => setPending(false));
+  }, [action, keys, recordId, scope, settle, start]);
+  const dialog = action ? <ActionFormDialog action={action} context={NO_RECORD} open={open} onOpenChange={setOpen}
+    onSucceeded={(outcome) => void settle(async () => outcome)} /> : null;
+  return { start: begin, pending: pending || open, dialog };
 }
-

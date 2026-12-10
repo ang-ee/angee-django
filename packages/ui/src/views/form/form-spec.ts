@@ -370,7 +370,7 @@ function deserializeField(
     ...(readOnly ? { readOnly: true } : {}),
     ...(hidden ? { hidden: true } : {}),
     // The declarative `showWhen` becomes the form's own row predicate: a sibling value among `in`.
-    ...(showWhen ? { showWhen: (values: Record<string, unknown>) => showWhen.in.includes(values[showWhen.field] as never) } : {}),
+    ...(showWhen ? { showWhen: (values: Record<string, unknown>) => showWhen.in.some((value) => value === values[showWhen.field]) } : {}),
     ...(layout ? { layout } : {}),
     ...(Object.hasOwn(field, "defaultValue") ? { defaultValue: field.defaultValue, hasDefault: true }
       : Object.hasOwn(field, "default") ? { defaultValue: field.default, hasDefault: true } : {}),

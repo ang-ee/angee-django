@@ -54,10 +54,8 @@ class NameValue(BaseModel):
 
 
 def _rows(label: str) -> Any:
-    return Field(
-        default=[], max_length=50,
-        json_schema_extra={"widget": "rows", "widgetOptions": {"addRemove": True}}, title=label,
-    )
+    """Name and value rows a person adds and removes: the FormSpec ``list`` widget, one name/value object per row."""
+    return Field(default=[], max_length=50, json_schema_extra={"widget": "list"}, title=label)
 
 
 class HttpInput(BaseModel):
