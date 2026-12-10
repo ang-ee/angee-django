@@ -120,6 +120,7 @@ def _rows() -> tuple[int, int, int]:
 
 def _wire(channel: Any, message: Any) -> Any:
     with system_context(reason="tests.messaging.compose.render"):
+        message = Message._base_manager.get(pk=message.pk)
         return channel.backend.email_message(message).message()
 
 

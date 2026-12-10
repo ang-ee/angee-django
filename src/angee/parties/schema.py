@@ -615,7 +615,7 @@ class PartiesReviewQuery:
         (``canonical_ids``), and the survivor is read in the actor's canonical scope.
         """
 
-        party = Party.objects.all().from_public_id(id)
+        party = Party.objects.including_trashed().from_public_id(id)
         if party is None:
             return None
         survivor = Party.canonical_ids((party.pk,)).get(party.pk)
