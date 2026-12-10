@@ -706,7 +706,7 @@ class TriggerManager[T: Trigger](_TriggerManagerBase[T]):
         resource = to_object_ref(trigger.workflow)
         readers: list[str] = []
         for subject_type, label in ((user_subject_type(), "User"), (group_subject_type(), "Group")):
-            refs = backend().lookup_subjects(resource=resource, action='read', subject_type=subject_type)
+            refs = backend().lookup_subjects(resource=resource, action='read_runs', subject_type=subject_type)
             with system_context(reason="workflows.enable_preview readers"):
                 resolved = resolve_subjects(refs)
             readers.extend(f"{label}: {user_label(row) if subject_type == user_subject_type() else row}"

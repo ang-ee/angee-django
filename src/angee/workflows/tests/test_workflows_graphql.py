@@ -734,7 +734,8 @@ def test_studio_native_field_reads_require_write_on_every_path_and_batch(
     assert len(rows) == 5
     for row in rows:
         assert row["permissions"] == (
-            {"viewer": ["read"], "commenter": ["comment", "read"], "editor": ["comment", "read", "write"]}[relation]
+            {"viewer": ["read"], "commenter": ["comment", "read"],
+             "editor": ["comment", "publish", "read", "write"]}[relation]
         )
         assert row["draft"] == (document("entry") if visible else None)
         assert row["draft_revision"] == (1 if visible else None)

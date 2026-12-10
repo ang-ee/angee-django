@@ -148,7 +148,7 @@ class WorkflowType(AngeeNode):
     name: auto
     description: auto
     subject_model: auto
-    permissions = permissions_field(('read', "write", 'comment'))
+    permissions = permissions_field(('read', "write", 'comment', 'publish'))
 
     @strawberry_django.field(only=["id"])
     def editable_fields(self) -> list[str]:
@@ -1185,8 +1185,8 @@ class WorkflowStudioMutation:
 
     @strawberry.mutation
     def publish_workflow(self, info: strawberry.Info, id: PublicID, expected_revision: int) -> WorkflowPublication:
-        """Publish the saved revision through its publication owner."""
-        workflow = authorized_permission_target(info, Workflow, id, "write")
+        """Publish the saved revision through its publication owner; the workflow-wide editor role cannot."""
+        workflow = authorized_permission_target(info, Workflow, id, "publish")
         published = Workflow.objects.publish(
             workflow,
             expected_revision=expected_revision,

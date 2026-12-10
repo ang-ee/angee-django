@@ -479,9 +479,12 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
         actor: Any = None,
         extensions: Sequence[SourcedWorkflowExtension] | None = None,
     ) -> PublishResult:
-        """Publish as a user, or install without an actor; report readable dependents."""
+        """Publish as a user, or install without an actor; report readable dependents.
 
-        actor = workflow.require_access("write", actor)
+        Publishing needs ``publish``: a workflow's own editors and managers, not the workflow-wide editor role.
+        """
+
+        actor = workflow.require_access("publish", actor)
         publisher_id = actor_user_id(to_subject_ref(actor)) if actor is not None else None
         if actor is not None and publisher_id is None:
             raise ValidationError("Workflow publication requires a user-backed actor.")
