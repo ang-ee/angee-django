@@ -254,7 +254,8 @@ function RunSteps({ run, recordId, card, link, retry }: {
       {records.length ? <div className="flex min-w-0 flex-wrap gap-1">{records.map((record) => record.record_model && record.record_id ? <span key={record.id}>{link(record.record_model, record.record_id, record.label || undefined)}</span> : null)}</div> : null}
       {step?.child_runs?.map((child) => <div key={child.id}>{link("workflows.WorkflowRun", child.id, child.display_name)}</div>)}
       {step?.hold === "run" && step.awaited_run ? <Alert tone="warning" title={t("timeline.waitingFor", { name: step.awaited_run.display_name })}>{link("workflows.WorkflowRun", step.awaited_run.id, t("timeline.openRun"))}</Alert> : null}
-      {step?.hold === "error" ? <Alert tone="danger" title={t("timeline.status.error")} actions={retry(step)}>{step.failure_reason || step.wait_reason}</Alert> : null}
+      {step?.hold === "error" ? <Alert tone="danger" title={t("timeline.status.error")} actions={retry(step)}>{step.failure_reason || step.wait_reason}</Alert>
+        : optionToken(step?.status) === "failed" && step?.failure_reason ? <Alert tone="danger">{step.failure_reason}</Alert> : null}
       {step?.decision ? card(step.decision, recordId, false, records.flatMap((record) => record.record_id ? [record.record_id] : [])) : null}
     </>;
   };
