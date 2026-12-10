@@ -155,3 +155,18 @@ def test_context_acknowledgement_belongs_to_its_claimed_attempt():
 def test_settlement_base_cannot_be_returned_as_an_unimplemented_transition():
     with pytest.raises(TypeError, match="abstract"):
         Settlement()
+
+
+def test_an_output_over_the_kept_size_is_refused() -> None:
+    """A step run keeps at most ``STEP_OUTPUT_MAX_BYTES`` of output; a map multiplies it by its items."""
+    from angee.workflows.steps import STEP_OUTPUT_MAX_BYTES, Done
+
+    class Echo(Step[dict, dict, None]):
+        key = "test_output_cap_echo"
+
+        def run(self, ctx: StepContext) -> Settlement:
+            return ctx.done(ctx.input)
+
+    assert Done(output={"text": "x"}).check(Echo).output == {"text": "x"}
+    with pytest.raises(ValidationError, match="over 2 MiB"):
+        Done(output={"text": "x" * STEP_OUTPUT_MAX_BYTES}).check(Echo)

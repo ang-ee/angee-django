@@ -115,7 +115,7 @@ from angee.integrate.fields import OAuthClientIdField, OAuthClientSecretField
 from angee.integrate.impl import BridgeImpl, HttpApiImpl, IntegrationImpl, LiveBridgeImpl, OAuthConnectIntent
 from angee.integrate.live import PairingProjection, PairingState, armed_material_key
 from angee.integrate.mixins import SyncStateMixin
-from angee.integrate.net import validate_public_url
+from angee.integrate.net import parse_http_url, validate_public_url
 from angee.integrate.oauth.client import OAuthClientProtocol
 from angee.integrate.oauth.discovery import discovery_document as oidc_metadata_document
 from angee.integrate.oauth.errors import (
@@ -7305,14 +7305,20 @@ class RecordLink(
 
 _LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
 _HOSTNAME = re.compile(rf"^(?=.{{1,253}}$){_LABEL}(?:\.{_LABEL})*$")
+_TOKEN_NAME = re.compile(r"^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,128}$")
+_ABSOLUTE_URL = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
 
 
-class HttpApiConnection(Bridge, inherits="integrate.Integration"):
-    """A saved credential for one HTTP API: its https base URL and the exact hosts it may send to.
+class HttpApiConnection(ImplDefaultsMixin, Composable, metaclass=RebacModelBase, inherits="integrate.Integration"):
+    """An HTTP API a workflow request sends to: its https base URL, the exact hosts it may reach, and its credential.
 
-    Workflow requests read only :meth:`request_url` and :meth:`auth_headers`. The
-    base URL's host is always allowed; ``allowed_hosts`` adds exact names, with no
-    wildcards. A connection never reaches a private address.
+    Workflow requests read only :meth:`request_url` and :meth:`auth`. The base URL's
+    host is always allowed; ``allowed_hosts`` adds exact names, with no wildcards. A
+    connection never reaches a private address. Where requests go follows the
+    credential: changing the base URL or the allowed hosts of a connection that holds
+    a credential needs write access to that credential, so an editor of the
+    connection cannot send its owner's key to another host. A static token's key goes
+    in the header or query parameter the connection names, else as a bearer token.
     """
 
     integration_create_mode: ClassVar[IntegrationCreateMode | None] = IntegrationCreateMode.FORM
@@ -7324,8 +7330,16 @@ class HttpApiConnection(Bridge, inherits="integrate.Integration"):
         default=list, blank=True,
         help_text="Other exact host names a full URL may use. The base URL's host is always allowed.",
     )
+    api_key_header = models.CharField(
+        max_length=128, blank=True, default="",
+        help_text="The header a static token's key is sent in, such as X-API-Key. Empty sends a bearer token.",
+    )
+    api_key_query = models.CharField(
+        max_length=128, blank=True, default="",
+        help_text="The query parameter a static token's key is sent in, for an API that reads its key there.",
+    )
 
-    class Meta(Bridge.Meta):
+    class Meta:
         """Compose a native integration child with inherited access and lifecycle."""
 
         abstract = True
@@ -7333,16 +7347,40 @@ class HttpApiConnection(Bridge, inherits="integrate.Integration"):
         rebac_resource_type = "integrate/http_api_connection"
 
     def clean(self) -> None:
-        """Require an https base URL and exact, lower-case host names."""
+        """Require an https base URL, exact host names and header-safe key names; guard the credential's reach."""
         super().clean()
-        parts = urlsplit(self.base_url or "")
-        if parts.scheme != "https" or not parts.hostname:
-            raise ValidationError({"base_url": "The base URL must use https."})
+        try:
+            parse_http_url(self.base_url or "", secure=True)
+        except ValidationError as error:
+            raise ValidationError({"base_url": error.messages}) from None
         if not isinstance(self.allowed_hosts, list) or not all(
             isinstance(host, str) and _HOSTNAME.match(host) for host in self.allowed_hosts
         ):
             raise ValidationError(
                 {"allowed_hosts": "Allowed hosts must be exact lower-case host names, with no wildcards."},
+            )
+        for name in ("api_key_header", "api_key_query"):
+            value = getattr(self, name)
+            if value and not _TOKEN_NAME.match(value):
+                raise ValidationError({name: "A key name has only letters, digits and - _ . characters."})
+        if self.api_key_header and self.api_key_query:
+            raise ValidationError({"api_key_query": "Send the key in a header or a query parameter, not both."})
+        self._require_credential_authority()
+
+    def _require_credential_authority(self) -> None:
+        """Refuse moving where the credential goes unless the acting user may write that credential."""
+        if self._state.adding or self.credential_id is None:
+            return
+        saved = type(self)._base_manager.filter(pk=self.pk).values("base_url", "allowed_hosts").first()
+        if saved is None or (saved["base_url"], saved["allowed_hosts"]) == (self.base_url, self.allowed_hosts):
+            return
+        actor = instance_actor(self)
+        if actor is None or is_sudo():
+            return
+        credentials = apps.get_model("integrate", "Credential").objects.for_write().with_actor(actor)
+        if not credentials.filter(pk=self.credential_id).exists():
+            raise PermissionDenied(
+                "Changing where this connection sends its credential needs write access to that credential.",
             )
 
     @property
@@ -7352,19 +7390,26 @@ class HttpApiConnection(Bridge, inherits="integrate.Integration"):
 
     def request_url(self, target: str) -> str:
         """Join a path to the base URL, or accept a full https URL to an allowed host; refuse anything else."""
-        if "://" in target:
+        if _ABSOLUTE_URL.match(target):
             url = target
         else:
             url = f"{self.base_url.rstrip('/')}/{target.lstrip('/')}" if target else self.base_url
-        parts = urlsplit(url)
-        if parts.scheme != "https":
-            raise ValidationError("A request URL must use https.")
-        if parts.username is not None or parts.password is not None:
-            raise ValidationError("A request URL cannot carry a user name or password.")
+        parts = parse_http_url(url, secure=True)
         if (parts.hostname or "") not in self.hosts:
             raise ValidationError(f"The host {parts.hostname or '(none)'} is not allowed by this connection.")
         return url
 
-    def auth_headers(self) -> dict[str, str]:
-        """Return the credential's auth headers; a connection with no credential sends none."""
-        return self.credential.auth_headers() if self.credential is not None else {}
+    def auth(self) -> tuple[dict[str, str], list[tuple[str, str]]]:
+        """Return the credential's auth headers and query parameters; a connection with no credential sends none.
+
+        A static token's key goes in :attr:`api_key_header` or :attr:`api_key_query` when one is named, else
+        the credential's own headers (a bearer token, OAuth or basic auth) are sent.
+        """
+        credential = self.credential
+        if credential is None:
+            return {}, []
+        if credential.kind == CredentialKind.STATIC_TOKEN and self.api_key_header:
+            return {self.api_key_header: credential.secret_value()}, []
+        if credential.kind == CredentialKind.STATIC_TOKEN and self.api_key_query:
+            return {}, [(self.api_key_query, credential.secret_value())]
+        return credential.auth_headers(), []

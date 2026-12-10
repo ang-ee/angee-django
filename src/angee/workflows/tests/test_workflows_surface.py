@@ -29,7 +29,7 @@ EXPECTED_MODELS = (
 )
 
 EXPECTED_VERBS = {
-    "StepAttempt.queryset": "close mark_effect_started",
+    "StepAttempt.queryset": "close mark_effect_started retract_effect",
     "StepRecord.queryset": "change_related_records",
     "StepRun.manager": "record_await retry_step",
     "StepRun.queryset": (
@@ -82,7 +82,7 @@ EXPECTED_TYPES = {
 EXPECTED_RUNNER = tuple(
     f"WorkflowExecutor.{name}" for name in (
         "advance", "begin_effect", "cancel", "execute", "heartbeat", "raise_if_canceled", "reap", "record", "recover",
-        "redispatch", "tick", "wake", "wake_decisions", "wake_records", "wake_runs",
+        "redispatch", "retract_effect", "tick", "wake", "wake_decisions", "wake_records", "wake_runs",
     )
 )
 

@@ -56,7 +56,7 @@ def answer(status: int = 200, content: bytes = b"{}", kind: str = "application/j
 def test_defaults() -> None:
     config = HttpRequestConfig(url="https://example.com")
     assert (config.method, config.connection, config.response_format) == ("GET", None, "auto")
-    assert (config.timeout, config.max_bytes) == (30, 2_000_000)
+    assert (config.timeout, config.max_bytes) == (30, 1_000_000)
 
 
 def test_body_only_for_post_put_patch() -> None:
@@ -65,17 +65,59 @@ def test_body_only_for_post_put_patch() -> None:
     assert HttpRequestConfig(url="https://x", method="POST", body_type="json", body='{"a": "{input[a]}"}')
 
 
-def test_auth_header_rows_are_refused() -> None:
-    with pytest.raises(ValueError, match="Set auth on the connection, not as a header."):
-        HttpRequestConfig(url="https://x", headers=[{"name": "authorization", "value": "x"}])
+@pytest.mark.parametrize("name", ["authorization", "X-API-Key", "x-goog-api-key"])
+def test_auth_and_api_key_header_rows_are_refused(name: str) -> None:
+    with pytest.raises(ValueError, match="Set auth and API keys on the connection, not as a header."):
+        HttpRequestConfig(url="https://x", headers=[{"name": name, "value": "x"}])
 
 
-def test_url_from_input_rss_body_and_context_echo(execution: Any) -> None:
+@pytest.mark.parametrize("url", ["https://{input[host]}/x", "{input[url]}", "http://example.com/x"])
+def test_without_a_connection_the_https_host_is_literal(url: str) -> None:
+    with pytest.raises(ValueError, match="Without a connection"):
+        HttpRequestConfig(url=url)
+    assert HttpRequestConfig(url="https://example.com/{input[id]}?q={input[q]}")
+
+
+def test_a_placeholder_is_encoded_and_cannot_add_a_segment_query_or_fragment(execution: Any) -> None:
+    actor, _sent = execution
+    row, run, requests = send(
+        actor, {"url": "https://example.com/items/{input[id]}"}, {"id": "../admin?purge=1#"}, answer(),
+    )
+    assert run.status == RunStatus.SUCCEEDED, row.output
+    assert str(requests[0].url) == "https://example.com/items/..%2Fadmin%3Fpurge%3D1%23"
+
+
+def test_a_dot_segment_is_refused_before_sending(execution: Any) -> None:
+    actor, _sent = execution
+    row, run, requests = send(actor, {"url": "https://example.com/items/{input[id]}"}, {"id": ".."}, answer())
+    assert run.status == RunStatus.FAILED and requests == []
+    assert ". or .. segments" in row.output["error"]
+
+
+def test_query_rows_go_before_the_fragment(execution: Any) -> None:
+    actor, _sent = execution
+    row, run, requests = send(
+        actor, {"url": "https://example.com/x?a=1#top", "query": [{"name": "b", "value": "{input[b]}"}]},
+        {"b": "two words"}, answer(),
+    )
+    assert run.status == RunStatus.SUCCEEDED, row.output
+    assert str(requests[0].url) == "https://example.com/x?a=1&b=two+words#top"
+
+
+def test_a_304_is_a_refusal_not_a_redirect(execution: Any) -> None:
+    actor, _sent = execution
+    row, run, _requests = send(actor, {"url": "https://example.com/x"}, {}, answer(304))
+    assert run.status == RunStatus.FAILED
+    assert "HTTP 304" in row.output["error"] and "redirect" not in row.output["error"]
+
+
+def test_url_path_from_input_rss_body_and_context_echo(execution: Any) -> None:
     actor, _sent = execution
     source = {"name": "Blog", "items_path": "channel.item"}
     row, run, requests = send(
-        actor, {"url": "{input[url]}", "query": [{"name": "q", "value": "{input[url]}"}]},
-        {"url": "https://example.com/feed.xml", "context": source}, answer(content=RSS, kind="application/rss+xml"),
+        actor, {"url": "https://example.com/{input[path]}", "query": [{"name": "q", "value": "{input[url]}"}]},
+        {"path": "feed.xml", "url": "https://example.com/feed.xml", "context": source},
+        answer(content=RSS, kind="application/rss+xml"),
     )
     assert run.status == RunStatus.SUCCEEDED
     assert str(requests[0].url) == "https://example.com/feed.xml?q=https%3A%2F%2Fexample.com%2Ffeed.xml"
@@ -137,7 +179,7 @@ def test_a_private_address_without_a_connection_is_never_sent(execution: Any) ->
     assert run.status == RunStatus.FAILED
 
 
-def connection(actor: Any, *, hosts: list[str] | None = None) -> Any:
+def connection(actor: Any, *, hosts: list[str] | None = None, **fields: Any) -> Any:
     with system_context(reason="test HTTP API connection"):
         Vendor.objects.get_or_create(slug="http_api", defaults={"display_name": "HTTP API"})
         credential = Credential.objects.create_local_credential(
@@ -145,7 +187,7 @@ def connection(actor: Any, *, hosts: list[str] | None = None) -> Any:
         )
         return HttpApiConnection.objects.create_capability(
             owner=actor, credential=credential, display_name="Example API",
-            base_url="https://api.example.com/v1", allowed_hosts=hosts or [],
+            base_url="https://api.example.com/v1", allowed_hosts=hosts or [], **fields,
         )
 
 
@@ -161,6 +203,33 @@ def test_a_connection_joins_paths_and_adds_auth_last(execution: Any) -> None:
     assert requests[0].headers["authorization"] == "Bearer tok"
     assert requests[0].extensions["allow_private"] is False
     assert row.output["body"] == {"hits": []}
+
+
+@pytest.mark.parametrize(("fields", "header", "query"), [
+    ({"api_key_header": "X-API-Key"}, ("x-api-key", "tok"), ""),
+    ({"api_key_query": "api_key"}, None, "api_key=tok"),
+])
+def test_a_connection_sends_its_key_where_it_names(
+    execution: Any, fields: dict[str, str], header: Any, query: str,
+) -> None:
+    actor, _sent = execution
+    api = public_id_of(connection(actor, **fields))
+    row, run, requests = send(actor, {"url": "/search", "connection": api}, {}, answer(), key=f"test-key-{query}")
+    assert run.status == RunStatus.SUCCEEDED, row.output
+    assert "authorization" not in requests[0].headers
+    assert requests[0].url.query.decode() == query
+    if header:
+        assert requests[0].headers[header[0]] == header[1]
+
+
+def test_a_query_row_cannot_name_the_connection_key(execution: Any) -> None:
+    actor, _sent = execution
+    api = public_id_of(connection(actor, api_key_query="api_key"))
+    row, run, requests = send(
+        actor, {"url": "/x", "connection": api, "query": [{"name": "api_key", "value": "mine"}]}, {}, answer(),
+    )
+    assert run.status == RunStatus.FAILED and requests == []
+    assert "API key on the connection" in row.output["error"]
 
 
 def test_a_host_the_connection_does_not_allow_fails_before_sending(execution: Any) -> None:
@@ -196,6 +265,17 @@ def test_retry_by_method(execution: Any, method: str, acknowledge: bool) -> None
     assert row.requires_duplicate_acknowledgement is acknowledge
     # GET waits for its automatic retry; POST fails and a manual retry asks to accept a possible duplicate.
     assert (run.status == RunStatus.FAILED) is acknowledge
+
+
+def test_a_post_that_was_never_sent_retries_without_a_duplicate_acknowledgement(execution: Any) -> None:
+    actor, _sent = execution
+
+    def unreachable(request: Any) -> Any:
+        raise httpx2.ConnectError("refused", request=request)
+
+    row, run, _requests = send(actor, {"url": "https://example.com/x", "method": "POST"}, {}, unreachable)
+    assert run.status != RunStatus.FAILED
+    assert row.requires_duplicate_acknowledgement is False
 
 
 

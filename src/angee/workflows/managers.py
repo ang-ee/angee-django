@@ -1669,6 +1669,10 @@ class StepAttemptQuerySet[T: StepAttempt](AngeeQuerySet[T]):
         """Retain when a live attempt first reaches a possible external effect."""
         return self.filter(effect_started_at__isnull=True).update(effect_started_at=Now(), updated_at=Now())
 
+    def retract_effect(self) -> int:
+        """Withdraw the effect marker of an attempt whose external call provably sent nothing."""
+        return self.filter(effect_started_at__isnull=False).update(effect_started_at=None, updated_at=Now())
+
     def close(self, result: str, error: str = "", stacktrace: str = "", *, notes: Sequence[dict[str, Any]] = ()) -> int:
         """Close unfinished attempts once, sanitizing their diagnostic columns and bounding their notes."""
         return self.filter(finished_at__isnull=True).update(

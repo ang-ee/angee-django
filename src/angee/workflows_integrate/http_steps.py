@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import timedelta
 from typing import Any, Literal
-from urllib.parse import urlencode, urlsplit
+from urllib.parse import quote, unquote, urlencode, urlsplit, urlunsplit
 from xml.parsers import expat
 
 from django.apps import apps
@@ -16,19 +17,29 @@ from rebac import to_object_ref
 
 from angee.base.models.identity import instance_from_public_id
 from angee.base.validators import validate
-from angee.integrate.http import JSON_MAX_BYTES, HttpClient, HttpRefusal
+from angee.integrate.http import HttpClient, HttpRefusal
+from angee.integrate.net import parse_http_url
 from angee.workflows.formatting import render_format_text, render_format_value
 from angee.workflows.schemas import InputName, embed_schema, named_input_schema, unique_input_names
 from angee.workflows.steps import Retryable, RetryPolicy, Settlement, Step, StepMode
 from angee.workflows.triggers import TriggerGrantTarget
 from angee.workflows_integrate.xml_reader import DtdRefused, parse_xml_without_dtd, xml_to_json
 
-DEFAULT_MAX_BYTES = 2_000_000
-"""The default answer size cap: the cap a feed fetch had."""
+DEFAULT_MAX_BYTES = 1_000_000
+"""The default answer size cap."""
+MAX_BYTES = 2_000_000
+"""The largest answer a request may read: its parsed body must fit a step's kept output."""
 
 IDEMPOTENT_METHODS = frozenset({"GET", "HEAD"})
 BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})
-REFUSED_HEADERS = frozenset({"authorization", "proxy-authorization", "cookie", "host"})
+_ORIGIN = re.compile(r"^[^/?#]*(?://[^/?#]*)?")
+"""A URL's scheme and authority: everything before its path, query or fragment."""
+REFUSED_HEADERS = frozenset({
+    "authorization", "proxy-authorization", "cookie", "host",
+    # Well-known API-key headers: a key belongs on the connection's credential, where it is stored encrypted.
+    "x-api-key", "api-key", "apikey", "x-auth-token", "x-access-token", "x-goog-api-key",
+    "ocp-apim-subscription-key",
+})
 _TEMPLATE: JsonDict = {"widget": "textarea", "widgetOptions": {"template": {"inputs": "inputs"}}}
 _LINE: JsonDict = {"widget": "textarea", "widgetOptions": {"template": {"inputs": "inputs", "singleLine": True}}}
 _WITH_BODY: JsonDict = {"showWhen": {"field": "method", "in": ["POST", "PUT", "PATCH"]}}
@@ -79,7 +90,7 @@ class HttpRequestConfig(BaseModel):
     """The JSON schema of the answer body; it fails the step when the body does not match."""
     timeout: int = Field(default=30, ge=1, le=120)
     """Seconds to wait for the answer."""
-    max_bytes: int = Field(default=DEFAULT_MAX_BYTES, ge=1, le=JSON_MAX_BYTES)
+    max_bytes: int = Field(default=DEFAULT_MAX_BYTES, ge=1, le=MAX_BYTES)
     """The largest answer read; a bigger answer fails the step."""
 
     @field_validator("inputs")
@@ -95,8 +106,21 @@ class HttpRequestConfig(BaseModel):
     def no_secret_headers(cls, rows: list[NameValue]) -> list[NameValue]:
         """Keep credentials on the connection, where they are stored encrypted."""
         if any(row.name.strip().lower() in REFUSED_HEADERS for row in rows):
-            raise ValueError("Set auth on the connection, not as a header.")
+            raise ValueError("Set auth and API keys on the connection, not as a header.")
         return rows
+
+    @model_validator(mode="after")
+    def literal_host_without_connection(self) -> HttpRequestConfig:
+        """A URL with no connection names its https host literally; placeholders go in its path or query."""
+        if self.connection is None:
+            origin = _ORIGIN.match(self.url)
+            if origin is None or any(mark in origin.group(0) for mark in "{}"):
+                raise ValueError("Without a connection, the URL's scheme and host cannot hold placeholders.")
+            try:
+                parse_http_url(self.url, secure=True)
+            except ValidationError as error:
+                raise ValueError(f"Without a connection, {error.messages[0]}") from None
+        return self
 
     @field_validator("output")
     @classmethod
@@ -151,10 +175,13 @@ def _format(response: Any, configured: str) -> str:
 class HttpRequest(Step[HttpInput, None, HttpRequestConfig]):
     """Send one request and return ``{"body": <parsed answer>, "context": <input context>}``.
 
-    The pinned client refuses private addresses and follows no redirect. Auth
-    headers come only from the connection's credential. GET and HEAD may run
-    twice; any other method that may have been sent needs the duplicate
-    acknowledgement before it runs again.
+    The pinned client refuses private addresses and follows no redirect. Auth comes
+    only from the connection's credential. Each value a placeholder puts in the URL
+    is percent-encoded, so it cannot add a path segment, a query or a fragment. GET
+    and HEAD may run twice; any other method that may have been sent needs the
+    duplicate acknowledgement before it runs again, and one that provably was not
+    sent retries. A trigger-started run reads the connection through the viewer
+    grant its trigger delegated when it was enabled.
     """
 
     key = "http_request"
@@ -202,7 +229,7 @@ class HttpRequest(Step[HttpInput, None, HttpRequestConfig]):
 
     @classmethod
     def grant_targets(cls, config: Any) -> tuple[TriggerGrantTarget, ...]:
-        """The principal reads the configured connection; delegating it needs write on it."""
+        """The principal views the configured connection; lending it needs write on it and on its credential."""
         if config.connection is None:
             return ()
         model = apps.get_model("integrate", "HttpApiConnection")
@@ -210,29 +237,37 @@ class HttpRequest(Step[HttpInput, None, HttpRequestConfig]):
         if connection is None:
             raise ValidationError("The configured connection does not exist.")
         parent = apps.get_model("integrate", "Integration").system_queryset().get(pk=connection.pk)
-        return (TriggerGrantTarget(to_object_ref(parent), "reader", grant_permission="write"),)
+        if connection.credential_id is None:
+            return (TriggerGrantTarget(to_object_ref(parent), "viewer", grant_permission="write"),)
+        return (TriggerGrantTarget(
+            to_object_ref(parent), "viewer", grant_permission="delegate", grant_resource=to_object_ref(connection),
+        ),)
 
     def run(self, ctx: Any) -> Settlement:
         config = ctx.config
         values = {"input": ctx.input.model_dump(mode="json")}
-        target = render_format_text(config.url, values=values, label="URL").strip()
+        target = render_format_text(config.url, values=values, label="URL", escape=_url_value).strip()
         auth: dict[str, str] = {}
+        auth_query: list[tuple[str, str]] = []
         if config.connection is not None:
-            connection = ctx.load(apps.get_model("integrate", "HttpApiConnection"), config.connection)
+            model = apps.get_model("integrate", "HttpApiConnection")
+            connection = ctx.load(model, config.connection, permission="read")
             ctx.run.version.require_publisher_access(self.grant_targets(config))
             url = connection.request_url(target)
-            auth = connection.auth_headers()
+            auth, auth_query = connection.auth()
         else:
             url = target
-            parts = urlsplit(url)
-            if parts.scheme != "https" or not parts.hostname:
-                raise ValidationError("A URL without a connection must be a full https URL.")
-            if parts.username is not None or parts.password is not None:
-                raise ValidationError("A request URL cannot carry a user name or password.")
-        host = urlsplit(url).hostname or ""
-        if config.query:
-            pairs = [(row.name, render_format_text(row.value, values=values, label="query")) for row in config.query]
-            url = f"{url}{'&' if urlsplit(url).query else '?'}{urlencode(pairs)}"
+            parse_http_url(url, secure=True)
+        parts = urlsplit(url)
+        if any(unquote(segment) in (".", "..") for segment in parts.path.split("/")):
+            raise ValidationError("A request path cannot hold . or .. segments.")
+        host = parts.hostname or ""
+        pairs = [(row.name, render_format_text(row.value, values=values, label="query")) for row in config.query]
+        if {name for name, _value in pairs} & {name for name, _value in auth_query}:
+            raise ValidationError("Set the API key on the connection, not as a query parameter.")
+        if pairs or auth_query:
+            query = urlencode([*pairs, *auth_query])
+            url = urlunsplit(parts._replace(query=f"{parts.query}&{query}" if parts.query else query))
         headers = {
             row.name.strip(): render_format_text(row.value, values=values, label="header") for row in config.headers
         }
@@ -247,16 +282,28 @@ class HttpRequest(Step[HttpInput, None, HttpRequestConfig]):
             if refusal.cause == "oversized":
                 return ValidationError(f"The answer from {host} is over {_size(config.max_bytes)}.")
             message = refusal.public_message(host)
+            if refusal.cause == "not_sent":
+                # No request byte left: even a write may be sent again.
+                ctx.retract_effect()
+                return Retryable(message, reader_reason=message)
             if idempotent and refusal.transient:
                 return Retryable(message, reader_reason=message)
             return ValidationError(message)
 
+        ctx.heartbeat()
+        seconds = min(float(config.timeout), ctx.io_seconds())
+        if seconds <= 0:
+            raise Retryable("No time is left in this attempt to wait for an answer.",
+                            reader_reason="The request was not sent; it will be retried.")
         ctx.begin_effect()
-        response = HttpClient().request(
-            config.method, url, headers={**headers, **auth}, body=content,
-            max_bytes=config.max_bytes, timeout=config.timeout, error=refused,
-        )
-        if 300 <= response.status_code < 400:
+        try:
+            response = HttpClient().request(
+                config.method, url, headers={**headers, **auth}, body=content,
+                max_bytes=config.max_bytes, timeout=config.timeout, deadline=seconds, error=refused,
+            )
+        finally:
+            ctx.renew()
+        if response.has_redirect_location:
             location = urlsplit(response.headers.get("location", "")).hostname or host
             raise ValidationError(f"{host} answered with a redirect to {location}; redirects are not followed.")
         if not response.is_success:
@@ -304,6 +351,11 @@ class HttpRequest(Step[HttpInput, None, HttpRequestConfig]):
             except expat.ExpatError:
                 raise ValidationError("The response is not valid XML.") from None
         return response.text
+
+
+def _url_value(text: str) -> str:
+    """Percent-encode one value a placeholder puts in a URL, slashes included."""
+    return quote(text, safe="")
 
 
 def _size(limit: int) -> str:

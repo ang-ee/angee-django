@@ -27,9 +27,9 @@ from angee.workflows.context import StepContext
 from angee.workflows.definition import DefinitionInvalid
 from angee.workflows.execution import executor
 from angee.workflows.states import RunStatus, StepRunStatus
-from angee.workflows.steps import Step
+from angee.workflows.steps import SETTLEMENT_ALLOWANCE, Step
 from angee.workflows.testing.drivers import load_workflow, publish_draft, run_until, start_run, step_notes
-from angee.workflows_agents.steps import SETTLEMENT_ALLOWANCE, AgentCall
+from angee.workflows_agents.steps import AgentCall
 
 pytestmark = pytest.mark.django_db(transaction=True)
 

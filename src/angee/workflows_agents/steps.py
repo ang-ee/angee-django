@@ -7,8 +7,6 @@ from typing import Annotated, Any, Self
 
 from django.apps import apps
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import InterfaceError, OperationalError, close_old_connections
-from django.utils import timezone
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, field_validator, model_validator
 from pydantic.json_schema import SkipJsonSchema
 from rebac import actor_context, generic_target, to_object_ref
@@ -37,7 +35,6 @@ QUEUEING_ALLOWANCE = timedelta(minutes=2)
 MAX_PENDING_REDISPATCHES = 2
 AGENT_CALL_CLAIM = timedelta(minutes=10)
 """The longest claim an agent call takes: a local model may first have to load, or finish the requests before it."""
-SETTLEMENT_ALLOWANCE = timedelta(minutes=2)
 """Time an agent call leaves of its claim, so a late answer can still renew the claim and settle.
 
 Seconds are not enough: a settlement waits for the run's lock on a busy
@@ -426,11 +423,8 @@ class AgentCall(AgentStep[PromptInput, Any, AgentCallConfig]):
             return self.fallback(ctx, blocker)
         ctx.heartbeat()
         ctx.begin_effect()
-        reserve = min(SETTLEMENT_ALLOWANCE, self.timeout / 2)
-        answer, reason = self.ask(
-            agent, prompt, ctx.config.output, (ctx.step_run.deadline_at - timezone.now() - reserve).total_seconds(),
-        )
-        self.renew(ctx)
+        answer, reason = self.ask(agent, prompt, ctx.config.output, ctx.io_seconds())
+        ctx.renew()
         if answer is None:
             return self.fallback(ctx, reason)
         try:
@@ -457,20 +451,6 @@ class AgentCall(AgentStep[PromptInput, Any, AgentCallConfig]):
             return None, "The agent's inference configuration is invalid."
         except failures as error:
             return None, InferenceBackend.failure_diagnostic(error).message
-
-    @staticmethod
-    def renew(ctx: Any) -> None:
-        """Renew the claim the request used; on a database failure, settle on what is left of it.
-
-        The renewal is the first statement on a connection the request left idle.
-        A lost fence (``Superseded``) still propagates.
-        """
-        try:
-            ctx.heartbeat()
-        except (OperationalError, InterfaceError):
-            logger.warning("Agent call %s could not renew its claim; settling on the claim left.", ctx.step_run.pk,
-                           exc_info=True)
-            close_old_connections()
 
     @staticmethod
     def fallback(ctx: Any, reason: str) -> Done:

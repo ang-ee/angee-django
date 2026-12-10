@@ -2199,14 +2199,21 @@ def related_counts() -> tuple[RelatedCount, ...]:
 
 
 @strawberry_django.type(HttpApiConnection)
-class HttpApiConnectionType(BridgeTypeMixin, AngeeNode):
-    """An HTTP API connection: base URL and allowed hosts; credential material stays write-only."""
+class HttpApiConnectionType(IntegrationLabelMixin, AngeeNode):
+    """An HTTP API connection: base URL, allowed hosts and key names; credential material stays write-only."""
 
     vendor: VendorType
     credential: CredentialType | None
+    owner: UserType | None
+    backend_class: auto
     base_url: auto
     allowed_hosts: JSON
-    last_error: auto
+    api_key_header: auto
+    api_key_query: auto
+    lifecycle: auto
+    runtime_status: auto
+    created_at: auto
+    updated_at: auto
 
 
 _HTTP_API_CONNECTION_RESOURCE = hasura_model_resource(
@@ -2216,8 +2223,8 @@ _HTTP_API_CONNECTION_RESOURCE = hasura_model_resource(
     filterable=["id", "display_name", "lifecycle", "runtime_status"],
     sortable=["display_name", "lifecycle", "runtime_status", "created_at", "updated_at"],
     aggregatable=["id"],
-    insertable=["display_name", "credential", "base_url", "allowed_hosts"],
-    updatable=["display_name", "credential", "base_url", "allowed_hosts"],
+    insertable=["display_name", "credential", "base_url", "allowed_hosts", "api_key_header", "api_key_query"],
+    updatable=["display_name", "credential", "base_url", "allowed_hosts", "api_key_header", "api_key_query"],
     delete=True,
     write_backend=IntegrationWriteBackend(HttpApiConnection, public_id_fields=("credential", "owner")),
 )

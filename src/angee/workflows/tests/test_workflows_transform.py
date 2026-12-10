@@ -6,9 +6,10 @@ from typing import Any
 
 import pytest
 from django.apps import apps
+from django.core.exceptions import ValidationError
 
 from angee.workflows.definition import DefinitionInvalid
-from angee.workflows.formatting import render_format_value
+from angee.workflows.formatting import render_format_text, render_format_value
 from angee.workflows.states import RunStatus
 from angee.workflows.testing.drivers import load_workflow, run_until, start_run
 
@@ -46,14 +47,28 @@ def test_a_lone_placeholder_keeps_its_json_type() -> None:
     assert render_format_value("n={input[source][n]}", values=values) == "n=3"
 
 
+@pytest.mark.parametrize("template", [
+    "{input[n]:>2000000000}", "{input[n]!r}", "{input.__class__}", "{input[source].__class__.__mro__}",
+])
+def test_a_template_reads_items_only_with_no_spec_conversion_or_attribute(template: str) -> None:
+    """A format spec could ask for gigabytes of padding and ``.`` would read Python attributes."""
+    with pytest.raises(ValidationError, match="Invalid text"):
+        render_format_text(template, values={"input": {"n": 3, "source": {}}}, label="text")
+
+
+def test_an_escape_encodes_each_inserted_value_only() -> None:
+    rendered = render_format_text("/a b/{input[x]}", values={"input": {"x": "c/d"}}, escape=lambda text: text.upper())
+    assert rendered == "/a b/C/D"
+
+
 def test_split_out_a_list_with_paths_and_a_constant(execution: Any) -> None:
     actor, _sent = execution
     data = {"hits": [{"title": " A ", "link": "u"}]}
     row, run = transform(
-        actor, {"data": data}, list_path="hits", map={"title": "title", "url": "link", "source": "=News"},
+        actor, {"data": data}, list_path="hits", map={"title": "title", "url": "link", "source": "=Catalogue"},
     )
     assert run.status == RunStatus.SUCCEEDED
-    assert row.output == {"items": [{"title": "A", "url": "u", "source": "News"}]}
+    assert row.output == {"items": [{"title": "A", "url": "u", "source": "Catalogue"}]}
 
 
 def test_one_object_counts_as_one_item_and_paths_come_from_input(execution: Any) -> None:
@@ -96,12 +111,12 @@ def test_no_list_at_the_path_fails(execution: Any) -> None:
     assert "no list at hits" in str(row.output)
 
 
-BRIEF = """Focus on developer tools.
+TABLE_PAGE = """The APIs to read.
 
 | name | url | format | items path |
 | --- | --- | --- | --- |
-| Hacker News | https://hn.test/api | json | hits |
-| Lobsters | https://lobsters.test/rss | rss | |
+| Example API | https://api.example.test/items | json | hits |
+| Example XML | https://xml.example.test/items | xml | |
 
 Keep it short.
 
@@ -129,12 +144,12 @@ def read_table(actor: Any, text: str, columns: list[str]) -> Any:
 
 def test_read_table_returns_the_first_tables_rows_with_any_columns(execution: Any) -> None:
     actor, _sent = execution
-    row, run = read_table(actor, BRIEF, ["name", "url"])
+    row, run = read_table(actor, TABLE_PAGE, ["name", "url"])
     assert run.status == RunStatus.SUCCEEDED
     assert row.outcome == "done"
     assert row.output == {"rows": [
-        {"name": "Hacker News", "url": "https://hn.test/api", "format": "json", "items path": "hits"},
-        {"name": "Lobsters", "url": "https://lobsters.test/rss", "format": "rss"},
+        {"name": "Example API", "url": "https://api.example.test/items", "format": "json", "items path": "hits"},
+        {"name": "Example XML", "url": "https://xml.example.test/items", "format": "xml"},
     ]}
 
 
@@ -147,4 +162,4 @@ def test_text_without_a_table_reads_as_empty(execution: Any) -> None:
 def test_a_binding_to_an_undeclared_column_is_refused_at_publication(execution: Any) -> None:
     actor, _sent = execution
     with pytest.raises(DefinitionInvalid, match="path"):
-        read_table(actor, BRIEF, ["name"])
+        read_table(actor, TABLE_PAGE, ["name"])

@@ -249,6 +249,11 @@ class WorkflowExecutor:
         with self._fenced(step_run) as current:
             current.attempts.filter(number=step_run.attempt).mark_effect_started()
 
+    def retract_effect(self, step_run: Any) -> None:
+        """Withdraw the attempt's effect marker under the same lock, for a call that sent nothing."""
+        with self._fenced(step_run) as current:
+            current.attempts.filter(number=step_run.attempt).retract_effect()
+
     def heartbeat(self, step_run: Any, *, until: datetime | None = None) -> None:
         """Extend a live claim from database time, retaining the context's deadline."""
         with self._fenced(step_run) as current:

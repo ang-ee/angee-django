@@ -9,7 +9,7 @@ import {
 } from "lucide-react";
 
 import { credentialCreateForm } from "./connect/credential-form";
-import { HTTP_API_CONNECTION_MODEL, httpApiConnectionForm } from "./views/HttpApiConnectionsPage";
+import { HTTP_API_CONNECTION_MODEL, httpApiConnectionForm } from "./views/http-api-connection-form";
 import {
   CONNECT_CALLBACK_LOOPBACK_PATH,
   CONNECT_CALLBACK_PATH,

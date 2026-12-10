@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, PydanticInvalidForJsonSchema
 from rebac import system_context
 
 from angee.base.implementations import ImplBase, check_impl_registry, resolve_impl_class
-from angee.base.serialization import strip_null_bytes
+from angee.base.serialization import canonical_json, strip_null_bytes
 from angee.base.validators import check_schema, get_type_adapter, validate, validate_value, validator
 from angee.decisions.contracts import DecisionRequest
 from angee.workflows.scheduling import ExecutionLimits, get_scheduler
@@ -28,6 +28,12 @@ from angee.workflows.states import (
     Outcome,
     WaitingKind,
 )
+
+STEP_OUTPUT_MAX_BYTES = 2 * 1024 * 1024
+"""The largest output one step run keeps, as canonical JSON; a map multiplies it by its items."""
+
+SETTLEMENT_ALLOWANCE = timedelta(minutes=2)
+"""How much of an IO claim a long external call leaves for settling its answer, at most half the step's timeout."""
 
 
 class Retryable(Exception):
@@ -112,6 +118,9 @@ class Done(Settlement):
             schema = step.output_schema(config=config, outcomes={outcome})
             if schema:
                 validate(validator(schema), output)
+        if len(canonical_json(output).encode()) > STEP_OUTPUT_MAX_BYTES:
+            limit = STEP_OUTPUT_MAX_BYTES // 1024 // 1024
+            raise ValidationError(f"The output of step {step.key!r} is over {limit} MiB.")
         return Done(output=output, outcome=outcome)
 
     def transition(self, rows: Any, step_run: Any, attempt: Any) -> int:
