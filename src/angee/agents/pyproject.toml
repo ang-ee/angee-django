@@ -15,8 +15,8 @@ path = "install/010_agents.agent.yaml"
 create_only = ["name", "description", "instructions", "resource_reader"]
 
 [[tool.angee.resources.demo]]
+# Catalogue sync also binds this xref; the demo name must not redefine its identity.
 path = "demo/020_agents.mcpserver.yaml"
-adopt = "name"
 
 [[tool.angee.resources.demo]]
 path = "demo/030_agents.mcpserverkey.yaml"
