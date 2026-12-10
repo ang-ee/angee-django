@@ -8,7 +8,7 @@ import {
 import { testDataResource, testQueryField, testResourceQuery } from "@angee/metadata/testing";
 import { RecordTimeline, type TimelineSelection } from "./RecordTimeline";
 import { useRecordTimelineAttention } from "./timeline-pane";
-import { timelineFixture, type TimelineState } from "./timeline-testing";
+import { timelineFixture, timelineStep, type TimelineState } from "./timeline-testing";
 import { WORKFLOW_STATUS_TONES } from "./status-tones";
 import { attemptResourceFixture, recordResourceFixture, runResourceFixture, stepRunResourceFixture, watchResourceFixture } from "./testing";
 
@@ -40,7 +40,7 @@ export function TimelineStory({ appearance, state = "decision", collapsed = fals
 }) {
   const schemas = useMemo(() => {
     let current = data ?? timelineFixture(state);
-    if (duplicateRisk) current.records[0]!.runs[0]!.graph_step_runs.find((step) => step.id === "wsr_review")!.requires_duplicate_acknowledgement = true;
+    if (duplicateRisk) timelineStep(current, "wsr_review").requires_duplicate_acknowledgement = true;
     const retry = () => {
       current = timelineFixture("decision");
       return { ok: true, id: "wsr_review", message: "Retry requested.", validation_errors: {} };

@@ -67,16 +67,20 @@ export function RecordNotesStream({ target, role, vault, heading, composer }: Re
   if (bindings.error && !bindings.data) return <ErrorBanner description={errorMessage(bindings.error, t("notes.loadError"))} />;
 
   const items: StreamChildItem[] = (bindings.data?.record_knowledge_bindings ?? [])
-    .flatMap((binding): StreamChildItem[] => binding.page_detail ? [{
-      id: binding.page_detail.id,
-      title: noteTitle(binding.page_detail.markdown?.body, binding.page_detail.title),
-      body: noteBody(binding.page_detail.markdown?.body),
-      authorLabel: binding.page_detail.created_by_label,
-      isSelf: false,
-      audienceLabel: heading?.audience ?? composer?.audience,
-      createdAt: binding.page_detail.created_at,
-      thread: false,
-    }] : [])
+    // A note the reader cannot read is an identity stub, with no time to place it in the stream.
+    .flatMap((binding): StreamChildItem[] => {
+      const page = binding.page_detail;
+      return page?.created_at ? [{
+        id: page.id,
+        title: noteTitle(page.markdown?.body, page.title ?? undefined),
+        body: noteBody(page.markdown?.body),
+        authorLabel: page.created_by_label,
+        isSelf: false,
+        audienceLabel: heading?.audience ?? composer?.audience,
+        createdAt: page.created_at,
+        thread: false,
+      }] : [];
+    })
     .sort((left, right) => right.createdAt.localeCompare(left.createdAt) || left.id.localeCompare(right.id));
 
   const createAction: StreamCreateAction | undefined = canCompose ? {

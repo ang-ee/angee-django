@@ -107,7 +107,7 @@ function RunDecisionsGroup({ context, label }: { context: ChatterViewContext; la
     {query.error ? <ErrorBanner description={query.error.message} />
       : !query.data ? <PaneRowsSkeleton loadingLabel={t("related.loading")} rowCount={1} />
         : <PaneRows>{steps.map((step) => <li key={step.id}>
-          <PaneRow icon="check" tone={step.decision.is_open ? "warning" : "success"} needsMe={step.decision.is_open}
+          <PaneRow icon="check" tone={step.decision.is_open ? "warning" : "success"} needsMe={step.decision.is_open ?? undefined}
             title={step.decision.kind_label}
             detail={step.decision.is_open ? t("related.open") : step.decision.verdict_label}
             meta={<AbsoluteTime value={step.decision.answered_at ?? step.decision.created_at} display="date" />}

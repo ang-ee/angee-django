@@ -25,7 +25,7 @@ export function RecordConversationsGroup({ context }: { context: ChatterViewCont
             <PaneRow
               icon="channel"
               title={thread.title?.text || edge.label || t("conversations.untitled")}
-              detail={t("conversations.messages", { count: thread.message_count })}
+              detail={thread.message_count === null ? undefined : t("conversations.messages", { count: thread.message_count })}
               meta={thread.last_message_at ? formatDate(thread.last_message_at) : undefined}
               href={to}
               label={t("conversations.open")}

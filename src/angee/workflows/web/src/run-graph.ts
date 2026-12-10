@@ -10,7 +10,7 @@ import { LIVE_STEP_STATUSES } from "./status-tones";
 
 type RunGraphRead = NonNullable<DocumentType<typeof WorkflowRunGraphDocument>["workflowrun_by_pk"]>;
 type RunGraphTopology = NonNullable<RunGraphRead["graph"]>;
-export type RunGraphStepRun = RunGraphRead["graph_step_runs"][number];
+export type RunGraphStepRun = NonNullable<RunGraphRead["graph_step_runs"]>[number];
 /** A topology node joined with the step row it names, or null before the node ran. */
 export type JoinedRunNode<N, S> = N & { step_run: S | null };
 /** The run's pinned topology, each node joined with its step row from `graph_step_runs`. */
@@ -27,6 +27,8 @@ export function joinStepRuns<N extends { step_run_id?: string | null }, S extend
 
 /** How long a settled step took, from its row's creation to its last update, in the reader's locale. */
 export function stepDuration(row: Pick<RunGraphStepRun, "created_at" | "updated_at">, locale?: string): string | undefined {
+  // A step row the reader cannot read is an identity stub, with no times to measure.
+  if (!row.updated_at || !row.created_at) return undefined;
   const took = Date.parse(row.updated_at) - Date.parse(row.created_at);
   if (!Number.isFinite(took) || took < 0) return undefined;
   const [value, unit] = took < 60_000 ? [took / 1000, "second"] : took < 3_600_000 ? [took / 60_000, "minute"] : [took / 3_600_000, "hour"];
@@ -48,12 +50,14 @@ export const RUN_GRAPH_EDGE_STYLES = {
 function mapSummary(row: NonNullable<RunGraphData["nodes"][number]["step_run"]>, node: RunGraphData["nodes"][number],
   t: UiTranslate, statusOptions: readonly WidgetOption[], list: Intl.ListFormat): string {
   const started = node.item_counts.reduce((sum, { count }) => sum + count, 0);
-  const allDone = row.map_settled === row.map_total
+  const total = row.map_total ?? 0;
+  const settled = row.map_settled ?? 0;
+  const allDone = settled === total
     && node.item_counts.every(({ status }) => optionToken(status) === "succeeded");
   const retries = Math.max(0, node.item_attempts - started);
   return [
-    row.map_settled === row.map_total ? t("run.graphEdgeItems", { count: row.map_total })
-      : t("run.graphItemsOf", { settled: row.map_settled, count: row.map_total }),
+    settled === total ? t("run.graphEdgeItems", { count: total })
+      : t("run.graphItemsOf", { settled, count: total }),
     allDone ? t("run.graphAllDone") : list.format(node.item_counts.map(({ status, count }) => t("run.graphStatusCount", {
       count, status: optionTextLabel(optionLabel(statusOptions, status), status) }))),
     ...(retries ? [t("run.graphRetries", { count: retries })] : []),
@@ -77,11 +81,11 @@ export function projectRunGraph(graph: RunGraphData, selected: string | undefine
     status[node.key] = { label: took ? t("run.graphStatusTime", { status: optionTextLabel(label, kind), time: took }) : label, tone: resolveTone(kind),
       busy: kind === "running" };
     const summary = node.body_key
-      ? (row && row.map_total > 0 ? mapSummary(row, node, t, statusOptions, list) : undefined)
+      ? (row && (row.map_total ?? 0) > 0 ? mapSummary(row, node, t, statusOptions, list) : undefined)
       : row?.failure_reason || row?.wait_reason || (row?.waiting_kind
         ? optionTextLabel(optionLabel(waitOptions, row.waiting_kind), row.waiting_kind) : row?.outcome_label);
-    const page = row && current(node) && row.page_index > 0
-      ? formatStepPage(row.page_index, t) : undefined;
+    const pageIndex = row?.page_index ?? 0;
+    const page = row && current(node) && pageIndex > 0 ? formatStepPage(pageIndex, t) : undefined;
     const detail = list.format([...(page ? [page] : []), ...(summary ? [summary] : [])]);
     return { id: node.key, kind, title: node.label, kindLabel: node.step_label,
       highlighted: current(node), selected: node.key === selected, detail,

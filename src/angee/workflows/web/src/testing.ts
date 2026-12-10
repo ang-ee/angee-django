@@ -226,12 +226,12 @@ export function runGraphFixture(step: StepRun = stepRunFixture()): RunGraphData 
   const { id, status, waiting_kind, wait_reason, outcome, outcome_label, failure_reason, attempt,
     page_index, map_total, map_settled, created_at, updated_at, deadline_at, wake_at } = step;
   return { nodes: [
-    { key: "inspect", label: "Inspect source", step_label: "Inspect", rank: 0, body_key: null,
+    { key: "inspect", label: "Inspect source", step_label: "Inspect", rank: 0, body_key: null, body: null,
       outcomes: [{ outcome: "done", label: "Done" }, { outcome: "error", label: "Needs attention" }],
       item_counts: [], item_attempts: 0, step_run_id: id,
       step_run: { id, status, waiting_kind, wait_reason, outcome, outcome_label, failure_reason, attempt,
         page_index, map_total, map_settled, created_at, updated_at, deadline_at, wake_at } },
-    { key: "finish", label: "Finish review", step_label: "Finish", rank: 1, body_key: null,
+    { key: "finish", label: "Finish review", step_label: "Finish", rank: 1, body_key: null, body: null,
       outcomes: [], item_counts: [], item_attempts: 0, step_run_id: null, step_run: null },
   ], edges: [{ source: "inspect", outcome: "done", target: "finish", taken: false, item_count: null }] };
 }

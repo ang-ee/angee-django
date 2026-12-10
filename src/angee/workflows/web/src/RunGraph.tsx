@@ -32,7 +32,7 @@ export function RunGraph({ runId, active = true }: { runId: string; active?: boo
   });
   const run = read.data?.workflowrun_by_pk;
   const graph = useMemo(() => run?.id === runId && run.graph
-    ? { ...run.graph, nodes: joinStepRuns(run.graph.nodes, run.graph_step_runs) } : undefined, [run, runId]);
+    ? { ...run.graph, nodes: joinStepRuns(run.graph.nodes, run.graph_step_runs ?? []) } : undefined, [run, runId]);
   const projected = useMemo(() => graph ? projectRunGraph(graph, selectedKey, { t, statusOptions, waitOptions, resolveTone, locale }) : null,
     [graph, selectedKey, t, statusOptions, waitOptions, resolveTone, locale]);
   const selected = graph?.nodes.find((node) => node.key === selectedKey);
@@ -237,7 +237,7 @@ function RunNodeInspector({ runId, node, graph, detail }: {
   return <div className="grid gap-4 p-3">
     <header className="grid gap-1">
       <h3 className="text-13 font-semibold text-fg">{node.label}</h3>
-      <Code tone="muted">{[node.key, row ? t("run.attempt", { number: row.attempt }) : null,
+      <Code tone="muted">{[node.key, row?.attempt != null ? t("run.attempt", { number: row.attempt }) : null,
         row ? formatDateTime(row.updated_at) : null].filter(Boolean).join(" · ")}</Code>
     </header>
     {item ? <div className="flex flex-wrap items-center gap-2">
@@ -251,7 +251,7 @@ function RunNodeInspector({ runId, node, graph, detail }: {
         progress={progress} result={result} resultId={row?.id}>
         {/* A map lists its items in place of its own answer. */}
         {node.body_key ? <>
-        {node.body && row ? <p className="text-13 text-fg-muted">{t("run.mapRuns", { step: node.body.step_label, count: row.map_total })}</p> : null}
+        {node.body && row ? <p className="text-13 text-fg-muted">{t("run.mapRuns", { step: node.body.step_label, count: row.map_total ?? 0 })}</p> : null}
         {node.body ? <BodySettings body={node.body} /> : null}
         {row ? <MetaSection title={t("run.items")}>
           <MapItems runId={runId} bodyKey={node.body_key} label={itemLabel} onOpen={setItem} />

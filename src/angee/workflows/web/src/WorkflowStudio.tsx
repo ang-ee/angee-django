@@ -1,5 +1,6 @@
 import * as React from "react";
 import * as v from "valibot";
+import { holdsPermission } from "@angee/metadata";
 import { publicGraphQLErrorsFromUnknown, useAuthoredQuery, stableSerialize } from "@angee/refine";
 import type { DocumentType } from "@angee/gql/console";
 import {
@@ -63,7 +64,7 @@ export function WorkflowStudio({ recordId, active = true }: { recordId: string; 
   return <StudioSession key={recordId} recordId={recordId} initial={read.data}
     initialValues={studioValues(record.draft, record.layout)} initialRevision={record.draft_revision}
     initialPublication={studioPublication(record.published?.document)}
-    writable={record.permissions.includes("write")} publishable={record.permissions.includes("publish")}
+    writable={holdsPermission(record, "write")} publishable={holdsPermission(record, "publish")}
     active={active} loadLatest={async () => {
       const latest = await read.refetch();
       if (latest.error) throw latest.error;

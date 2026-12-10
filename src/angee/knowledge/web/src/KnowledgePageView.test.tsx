@@ -82,7 +82,7 @@ async function fixture(
     if (variables.expected_revision !== record.revision) {
       return { data: { update_page_body: { ok: false, error_code: "STALE_REVISION", error: "Page revision is stale", markdown: null } } };
     }
-    record = { ...record, revision: record.revision + 1, title: String(variables.title ?? record.title), markdown: {
+    record = { ...record, revision: (record.revision ?? 0) + 1, title: String(variables.title ?? record.title), markdown: {
       body: String(variables.body), body_hash: `hash-${writes.mock.calls.length}`, word_count: 2,
     } };
     return { data: { update_page_body: { ok: true, error: null, error_code: null, markdown: { ...record.markdown, title: record.title, revision: record.revision } } } };
@@ -99,7 +99,7 @@ async function fixture(
     </AppRuntimeProvider></ToastProvider></ModalsHost></RouterContextProvider>
   </Provider>;
   const view = render(renderPage());
-  await screen.findByDisplayValue(initial.title);
+  await screen.findByDisplayValue(initial.title ?? "");
   return {
     writes, reads, update, client,
     get record() { return record; },

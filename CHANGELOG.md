@@ -10,6 +10,16 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **Web surfaces read redaction stubs.** A reference to a record the reader cannot
+  read is an identity stub (`id`, `display_name`, `redacted_fields`; every other
+  field null), so the generated types make those fields nullable. The addon web
+  packages treat a null list as empty and a null value as absent, with no
+  assertions. A decision card the reader cannot read shows "You cannot see this
+  question." with no choices. `senderDisplayName` (`@angee/parties`) treats a stub
+  sender, whose `value` reads null, as no sender: the caller's fallback stands, so an
+  outgoing message keeps its channel's name. A calendar the reader cannot name
+  offers no toggle; its events show with the rest. Fixtures name the current
+  permissions: `write` for a decision and a held send, `delete` for "Merge into…".
 - **Stored checklist state.** A model whose every token change reaches a refresh
   (`ChecklistRunSubject`) keeps the status rule's answer per record in the new
   `checklists.ChecklistState` table. Its lists, filters, counts, `ChecklistNode`

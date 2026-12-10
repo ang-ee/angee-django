@@ -20,8 +20,8 @@ import {
 import { usePartiesT } from "./i18n";
 
 type MergeSide = "left" | "right";
-type MergeHandle = MergePartyRecord["handles"][number];
-type MergeCircleMember = MergePartyRecord["circle_members"][number];
+type MergeHandle = NonNullable<MergePartyRecord["handles"]>[number];
+type MergeCircleMember = NonNullable<MergePartyRecord["circle_members"]>[number];
 type Provenance = MergeSide | "both";
 type MergeRecord = MergePartyRecord | MergePersonRecord;
 
@@ -58,7 +58,9 @@ export function fieldComparisons(
   leftPerson: MergePersonRecord | null | undefined,
   rightPerson: MergePersonRecord | null | undefined,
 ): readonly FieldComparison[] {
-  const common = left.merge_scalar_fields.filter((name) => right.merge_scalar_fields.includes(name));
+  // A party the reader cannot read is an identity stub: it offers no field, handle or relationship to merge.
+  const rightFields = right.merge_scalar_fields ?? [];
+  const common = (left.merge_scalar_fields ?? []).filter((name) => rightFields.includes(name));
   if (!leftPerson || !rightPerson) return compareScalars(common, left, right);
   const personal = leftPerson.merge_scalar_fields.filter(
     (name) => !common.includes(name) && rightPerson.merge_scalar_fields.includes(name),
@@ -93,13 +95,13 @@ function unionBy<T>(
 }
 
 function relationshipCount(record: MergePartyRecord): number {
-  return record.relationships.length + record.inbound_relationships.length;
+  return (record.relationships ?? []).length + (record.inbound_relationships ?? []).length;
 }
 
 function relationshipIds(record: MergePartyRecord): readonly string[] {
   return [
-    ...record.relationships.map((relationship) => relationship.id),
-    ...record.inbound_relationships.map((relationship) => relationship.id),
+    ...(record.relationships ?? []).map((relationship) => relationship.id),
+    ...(record.inbound_relationships ?? []).map((relationship) => relationship.id),
   ];
 }
 
@@ -108,7 +110,7 @@ function originLabel(
   platforms: readonly WidgetOption[],
   t: ReturnType<typeof usePartiesT>,
 ): string {
-  const names = [...new Set(record.handles.map((handle) => optionLabel(platforms, handle.platform)))].join(", ");
+  const names = [...new Set((record.handles ?? []).map((handle) => optionLabel(platforms, handle.platform)))].join(", ");
   if (names) return t("merge.origin.handles", { platforms: names });
   return t("merge.origin.manual");
 }
@@ -207,7 +209,7 @@ export function MergePage(): React.ReactElement {
   const handles = React.useMemo(
     () =>
       left && right
-        ? unionBy<MergeHandle>(left.handles, right.handles, (handle) =>
+        ? unionBy<MergeHandle>(left.handles ?? [], right.handles ?? [], (handle) =>
             `${handle.platform}:${handle.normalized_value}`,
           )
         : [],
@@ -216,7 +218,7 @@ export function MergePage(): React.ReactElement {
   const circles = React.useMemo(
     () =>
       left && right
-        ? unionBy<MergeCircleMember>(left.circle_members, right.circle_members, (member) =>
+        ? unionBy<MergeCircleMember>(left.circle_members ?? [], right.circle_members ?? [], (member) =>
             member.circle?.id ?? member.id,
           )
         : [],
