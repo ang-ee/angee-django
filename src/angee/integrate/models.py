@@ -6825,10 +6825,15 @@ class RecordLink(
         return targets
 
     def authorize_statement(self, subject: Any, source: SubjectRef) -> None:
-        """An audited import may assert only through its own persisted target link.
+        """An audited import may assert only about a target its own persisted receipt links.
 
-        This grants no row read/write access to an integration principal. Human
-        assertions keep the ordinary subject-write and evidence-read checks.
+        Those targets are :meth:`statement_target_keys`: the receipt's own target
+        and the targets of its aggregate's child links, which a mapper that
+        applies one remote record to several local rows retains, all read from
+        the stored receipt. The import's integration must be the receipt
+        stream's, and the receipt's recorded asserter. This grants no row
+        read/write access to an integration principal. Human assertions keep the
+        ordinary subject-write and evidence-read checks.
         """
 
         if StatementSourceMixin.is_trusted_system_source(source):
