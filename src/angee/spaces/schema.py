@@ -7,8 +7,8 @@ from typing import Any, cast
 import strawberry
 import strawberry_django
 from django.apps import apps
-from django.db.models import QuerySet
-from rebac import system_context
+from django.db.models import Exists, OuterRef, QuerySet
+from rebac import current_actor, system_context
 from strawberry import auto
 
 from angee.graphql.actions import authorized_action_target, authorized_permission_target
@@ -74,6 +74,21 @@ class SpaceMembershipType(AngeeNode):
     updated_at: auto
 
     party: PartyType | None = actor_scoped_to_one("party")
+
+    @strawberry_django.field(annotate={
+        "_viewer_is_holder": lambda info: Exists(
+            Membership.objects.held_by(current_actor()).filter(pk=OuterRef("pk")),
+        ),
+    })
+    def viewer_is_holder(self) -> bool:
+        """Whether the viewer holds this confirmed, non-dismissed seat and may set its preferences."""
+
+        record = cast(Any, self)
+        projected = getattr(record, "_viewer_is_holder", None)
+        if projected is not None:
+            return projected
+        # Authored mutations return a single model without the list optimizer's annotations.
+        return Membership.objects.held_by(current_actor()).filter(pk=record.pk).exists()
 
 
 @strawberry_django.type(Channel, name="ChannelType", extend=True)
