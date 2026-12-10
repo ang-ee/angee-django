@@ -323,7 +323,8 @@ def test_unrelated_inconsistent_guest_never_blocks_or_gets_locked(iam_admin, mon
 
     def capture(queryset, *args, **kwargs):
         if queryset.model is User:
-            locked.extend(queryset.values_list("pk", flat=True))
+            # The guard's lock leaves foreign-key checks naming the account free (FOR NO KEY UPDATE).
+            locked.extend((pk, kwargs.get("no_key", False)) for pk in queryset.values_list("pk", flat=True))
         return original(queryset, *args, **kwargs)
 
     monkeypatch.setattr(QuerySet, "select_for_update", capture)
@@ -334,7 +335,7 @@ def test_unrelated_inconsistent_guest_never_blocks_or_gets_locked(iam_admin, mon
             write_grants(grants=[RelationshipTuple(
                 resource=ObjectRef("angee/role", "unrelated"), relation="member", subject=to_subject_ref(subject),
             )], origin="test.unrelated.group")
-    assert locked == [member.pk] if subject_kind == "user" else locked == [guest.pk]
+    assert locked == [(member.pk, True)] if subject_kind == "user" else locked == [(guest.pk, True)]
 
 
 @pytest.mark.parametrize("path", ["save", "save_base", "update", "base_update", "bulk_update", "bulk_create"])

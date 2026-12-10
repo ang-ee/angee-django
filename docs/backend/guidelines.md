@@ -441,7 +441,8 @@ Use these owners instead of maintaining another contract in an addon:
   identifies external ISO reference data; it is not a row lifecycle state.
   `angee.parties.fields.CountryCodeField` therefore retains the GraphQL/string
   boundary while its Django choices supply selector labels through resource
-  metadata. It accepts ISO alpha-2/alpha-3 codes and exact names/aliases,
+  metadata. It accepts ISO alpha-2/alpha-3 codes, also spelled with dots or
+  spaces (`U.S.A.`), and exact names/aliases,
   resolved through the configured django-countries catalogue first (so
   `COUNTRIES_OVERRIDE` names win) and the complete pycountry ISO catalogue only
   as an exact-match fallback; fuzzy or colloquial names fail validation instead

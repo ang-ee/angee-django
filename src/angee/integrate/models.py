@@ -6807,15 +6807,22 @@ class RecordLink(
     presentation_related: ClassVar[tuple[str, ...]] = ("stream__integration",)
 
     def statement_target_keys(self) -> set[tuple[int, str]]:
-        """Canonical targets this persisted receipt can substantiate.
+        """Canonical targets this persisted receipt can substantiate: its own and its aggregate's.
 
-        Protocol addons may add targets from their own retained associations.
-        The statement writer always calls this on a freshly loaded receipt.
+        A mapper that applies one remote record to several local rows retains each
+        further target on a child link of this receipt; the record stays the evidence
+        for all of them. Protocol addons may add targets from their own retained
+        associations. The statement writer always calls this on a freshly loaded receipt.
         """
 
-        if self.target_content_type_id is None:
-            return set()
-        return {(self.target_content_type_id, self.target_object_id)}
+        targets = set(
+            type(self)._base_manager.filter(parent=self, target_content_type__isnull=False)
+            .exclude(target_object_id=None)
+            .values_list("target_content_type_id", "target_object_id")
+        )
+        if self.target_content_type_id is not None:
+            targets.add((self.target_content_type_id, self.target_object_id))
+        return targets
 
     def authorize_statement(self, subject: Any, source: SubjectRef) -> None:
         """An audited import may assert only through its own persisted target link.

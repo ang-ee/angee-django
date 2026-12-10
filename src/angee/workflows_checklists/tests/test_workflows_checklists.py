@@ -36,6 +36,7 @@ from rebac.types import RelationshipFilter
 
 from angee.base.locks import LockKey, record_lock_key, task_lock
 from angee.checklists import managers as checklist_managers
+from angee.checklists.managers import checklist_status
 from angee.checklists.models import ChecklistMixin
 from angee.checklists.signals import checklist_completed
 from angee.decisions.contracts import Alternative, DecisionProposal, DecisionRequest
@@ -63,6 +64,7 @@ from angee.workflows_checklists.tasks import SWEEP_ALL_SECONDS, SWEEP_ALL_TASK, 
 from angee.workflows_checklists.testing.models import Filing, Permit, Survey
 
 ChecklistResult = apps.get_model("checklists", "ChecklistResult")
+ChecklistState = apps.get_model("checklists", "ChecklistState")
 ChecklistSweep = apps.get_model("workflows_checklists", "ChecklistSweep")
 Decision = apps.get_model("decisions", "Decision")
 StepRun = apps.get_model("workflows", "StepRun")
@@ -443,7 +445,7 @@ def test_the_steps_that_record_wait_briefly_for_the_records_lock_and_try_again()
     """Contention on a widely shared lock ends as a retry, and after three as work for the next refresh."""
 
     for step in (RunChecklistItem, RecordUncheckedItems):
-        assert step.lock_timeout == timedelta(seconds=5) < step.timeout
+        assert step.lock_timeout == timedelta(seconds=25) < step.timeout
         assert (step.retry.max_attempts, step.retry.backoff) == (3, timedelta(seconds=2))
 
 
@@ -1009,6 +1011,9 @@ def test_a_record_says_whether_its_checks_are_running_or_due(world: Any, monkeyp
     _execute(world, survey)
     assert survey.checklist_in_flight() is None
     _revise(survey, title="Harbour survey, second edition")
+    # It reads the stored state, as the statuses beside it do: the change is pending once a refresh reaches it.
+    assert survey.checklist_in_flight() is None
+    ChecklistState.objects.refresh(Survey._base_manager.filter(pk=survey.pk))
     assert survey.checklist_in_flight() == "pending"
     with CaptureQueriesContext(connection) as queries:
         Survey.checklist_in_flight_page([survey, closed])
@@ -1025,9 +1030,11 @@ def test_in_flight_page_bounds_result_reads_to_the_subject_type(world: Any, monk
     ))
     with actor_context(world.admin), CaptureQueriesContext(connection) as queries:
         assert Survey.checklist_in_flight_page([survey]) == {survey.pk: "pending"}
-    statements = [query["sql"] for query in queries if 'AS "_completion"' in query["sql"]]
+    # Completion is the stored state's: no result is read, and the state is bound to the subject's own type.
+    statements = [query["sql"] for query in queries if "checklists_checkliststate" in query["sql"]]
     assert len(statements) == 1
     assert "test_workflows_checklists_filing" not in statements[0]
+    assert "checklists_checklistresult" not in statements[0]
 
 
 def test_in_flight_page_admits_parents_but_keeps_system_completion(world: Any) -> None:
@@ -1042,8 +1049,7 @@ def test_in_flight_page_admits_parents_but_keeps_system_completion(world: Any) -
     with system_context(reason="tests.workflows_checklists.complete"):
         for item in survey.checklist().items:
             survey.checklist_record(item.key, "passed")
-    revisions = {survey.pk: _token(survey)}
-    assert Survey.checklist_in_flight_page([survey], actor=world.admin, revisions=revisions) == {}
+    assert Survey.checklist_in_flight_page([survey], actor=world.admin) == {}
     target = SchemaPermission.objects.get(definition__resource_type="checklists/result", name="read")
     override = SchemaOverride.objects.create(
         kind=SchemaOverride.KIND_TIGHTEN, target=target, expression="nil", reason="tests.workflows_checklists",
@@ -1051,7 +1057,7 @@ def test_in_flight_page_admits_parents_but_keeps_system_completion(world: Any) -
     try:
         assert not ChecklistResult.objects.for_parents(Survey, [survey.pk], actor=world.admin).exists()
         # A reader-hidden result must not turn completed system work into pending work.
-        assert Survey.checklist_in_flight_page([survey], actor=world.admin, revisions=revisions) == {}
+        assert Survey.checklist_in_flight_page([survey], actor=world.admin) == {}
     finally:
         override.delete()
 
@@ -1071,6 +1077,53 @@ def test_a_record_its_model_no_longer_offers_keeps_the_checks_it_was_decided_on(
         decided = Survey.objects.get(pk=survey.pk).checklist_assessment()
     assert decided.closed and not decided.stale
     assert {item.key: item.status for item in decided.items} == {"title": "passed", "owner": "passed"}
+
+
+def _listed_status(survey: Any) -> str:
+    """The summary a list shows for the survey: the stored state's."""
+    rows = Survey._base_manager.filter(pk=survey.pk)
+    with system_context(reason="tests.workflows_checklists.listed"):
+        return rows.annotate(status=checklist_status(rows)).values_list("status", flat=True).get()
+
+
+def _assessed_status(world: Any, survey: Any) -> str:
+    with actor_context(world.admin):
+        return Survey.objects.get(pk=survey.pk).checklist_assessment().status
+
+
+def test_a_refresh_brings_the_stored_state_to_the_token_before_its_run_records(world: Any) -> None:
+    survey = world.survey(owner_name="Harbour Board")
+    _refresh(world, survey)
+    _execute(world, survey)
+    assert _listed_status(survey) == _assessed_status(world, survey) == "passed"
+    _revise(survey, title="Harbour survey, second edition")
+    # A list shows what was assessed until the refresh reaches the change; the record's assessment does not wait.
+    assert (_listed_status(survey), _assessed_status(world, survey)) == ("passed", "unresolved")
+    _refresh(world, survey)
+    assert ChecklistState._base_manager.get(parent_object_id=survey.pk).revision == _token(survey)
+    assert _listed_status(survey) == _assessed_status(world, survey) == "unresolved"
+    _execute(world, survey)
+    assert _listed_status(survey) == _assessed_status(world, survey) == "passed"
+
+
+def test_a_sweep_reaches_the_state_of_a_record_its_model_no_longer_offers(
+    world: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    survey = world.survey(owner_name="Harbour Board")
+    _refresh(world, survey)
+    _execute(world, survey)
+    monkeypatch.setattr(
+        Survey, "checklist_sweep_records", classmethod(lambda cls: cls._base_manager.exclude(basis_note="closed")),
+    )
+    _revise(survey, basis_note="closed", title="Harbour survey, decided")
+    assert ChecklistState._base_manager.get(parent_object_id=survey.pk).closed is False
+    _ask_for_sweep(world)
+    _sweep(world)
+    state = ChecklistState._base_manager.get(parent_object_id=survey.pk)
+    # Closed, its results read as recorded: the state says so without any run for it.
+    assert (state.closed, state.revision, state.status) == (True, _token(survey), "passed")
+    assert _listed_status(survey) == _assessed_status(world, survey) == "passed"
+    assert len(_runs(survey)) == 1
 
 
 # Sweeps: every record of a model whose checklist is out of date, and no other.
@@ -1126,12 +1179,20 @@ def test_the_selection_takes_the_records_a_refresh_would_act_on_in_one_statement
     with CaptureQueriesContext(connection) as queries:
         taken = records_to_refresh(Survey._base_manager.all())
     assert set(taken) == {new.pk, moved.pk, revised.pk}
-    # One statement reads every record, its results and its runs; the others are REBAC's own guard and audit row.
-    (statement,) = (query["sql"] for query in queries if '"rebac_' not in query["sql"])
-    assert Survey._meta.db_table in statement
+    # One statement reads every record, its stored state and its runs; the moved states are then assessed at the
+    # tokens it read, and the others are REBAC's own guard and audit rows.
+    statements = [query["sql"] for query in queries if '"rebac_' not in query["sql"]]
+    (selection,) = (sql for sql in statements if WorkflowRun._meta.db_table in sql)
+    assert Survey._meta.db_table in selection and "checklists_checkliststate" in selection
     # Each record's token is computed once, however many items and runs are compared with it.
-    assert statement.upper().count("SHA256(") == 1
-    assert records_to_refresh(Survey._base_manager.filter(pk__in=[running.pk, settled.pk])) == []
+    assert sum(sql.upper().count("SHA256(") for sql in statements) == 1
+    # Only a record with results has a state: the revised one's moved to its token.
+    states = ChecklistState._base_manager.filter(parent_object_id__in=[moved.pk, revised.pk])
+    assert {state.parent_object_id: state.revision for state in states} == {revised.pk: _token(revised)}
+    with CaptureQueriesContext(connection) as again:
+        assert records_to_refresh(Survey._base_manager.filter(pk__in=[running.pk, settled.pk])) == []
+    # Nothing moved: the selection alone.
+    assert len([query for query in again if '"rebac_' not in query["sql"]]) == 1
 
 
 def test_a_burst_of_requests_sends_one_sweep_and_one_more_once_it_began(world: Any) -> None:

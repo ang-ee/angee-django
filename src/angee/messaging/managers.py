@@ -5866,11 +5866,23 @@ PartUnscopedManager = AngeeUnscopedManager.from_queryset(PartUnscopedQuerySet)
 class PartQuerySet[PartT: Part](_PartContentWrites[PartT], ThreadBindingWrites, AngeeQuerySet[PartT]):
     """Chainable read scopes for message body parts."""
 
-    def fragment_uses(self, fragment: Any) -> Self:
-        """Count shared-fragment uses only through this actor's readable messages."""
+    def fragment_use_counts(self, fragment_ids: Collection[Any]) -> dict[Any, tuple[int, int]]:
+        """Count each fragment's parts and messages through this actor's readable messages, in one read.
 
+        The readable-message scope is one permission-scoped subquery whose cost does not
+        shrink with the filter, so a page counts all its fragments in one grouped read.
+        """
+
+        if not fragment_ids:
+            return {}
         messages = relation_read_queryset(apps.get_model("messaging", "Message"), self).using(self.db)
-        return self.filter(fragment=fragment, message_id__in=messages.order_by().values("pk"))
+        rows = (
+            self.filter(fragment_id__in=fragment_ids, message_id__in=messages.order_by().values("pk"))
+            .order_by()
+            .values("fragment_id")
+            .annotate(_parts=models.Count("pk"), _messages=models.Count("message_id", distinct=True))
+        )
+        return {row["fragment_id"]: (row["_parts"], row["_messages"]) for row in rows}
 
     def signings(self) -> Iterator[Signing]:
         """Yield each pairing of a signature fragment with a sender who signed it, once.
@@ -5951,7 +5963,9 @@ class PartQuerySet[PartT: Part](_PartContentWrites[PartT], ThreadBindingWrites, 
 
     def _attached_file_reason(self) -> AttachedFileSkipReason:
         actor, bypass = self.effective_actor(strict=True)
-        tree = self.model.objects.filter(message_id__in=self.through_parent().order_by().values("message_id"))
+        # The classifier already correlates each row to its own message; pre-filtering by the parent set
+        # only made the planner materialise that set inside every correlated use.
+        tree = self.model.objects.all()
         readable = (tree.system_context(reason="messaging attached-file lineage for an elevated queryset")
                     if bypass else tree.with_actor(actor)).scoped_for_aggregate()
         return AttachedFileSkipReason(readable)

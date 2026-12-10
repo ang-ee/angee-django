@@ -11,13 +11,16 @@ of the ancestor, and resource metadata points the child's reads at that feed.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import os
+import threading
 from collections.abc import Mapping
 from dataclasses import replace
 from typing import Any
 
 from asgiref.sync import async_to_sync
-from channels.layers import get_channel_layer
+from channels.layers import InMemoryChannelLayer, get_channel_layer
 from django.apps import apps
 from django.conf import settings
 from django.core.exceptions import ImproperlyConfigured
@@ -33,6 +36,9 @@ _INMEMORY_CHANNEL_LAYER = "channels.layers.InMemoryChannelLayer"
 
 _publisher_fields: dict[type[models.Model], ReadableFields] = {}
 """Declared feeds and the fields their partial-update payloads may carry."""
+
+_transport_loops: dict[int, asyncio.AbstractEventLoop] = {}
+"""Each process's long-lived event loop for sync sends to a shared channel layer."""
 
 
 def change_group(model: type[models.Model]) -> str:
@@ -200,12 +206,41 @@ def _broadcast(model: type[models.Model], payload: dict[str, Any]) -> None:
 
 
 def broadcast_group(group: str, payload: dict[str, Any]) -> None:
-    """Send one change notification through the shared channel-layer transport."""
+    """Send one change notification through the shared channel-layer transport.
+
+    A shared layer is sent on this process's transport loop (:func:`_transport_loop`),
+    so every send from sync code reuses that loop's connections. The in-memory
+    layer wakes its subscribers on their own loop, which ``async_to_sync`` reaches
+    from a ``sync_to_async`` thread.
+    """
 
     layer = change_channel_layer()
     if layer is None:
         return
-    async_to_sync(layer.group_send)(
-        group,
-        {"type": "angee.change", "payload": payload},
-    )
+    message = {"type": "angee.change", "payload": payload}
+    if isinstance(layer, InMemoryChannelLayer):
+        async_to_sync(layer.group_send)(group, message)
+    else:
+        asyncio.run_coroutine_threadsafe(layer.group_send(group, message), _transport_loop()).result()
+
+
+def _transport_loop() -> asyncio.AbstractEventLoop:
+    """Return this process's transport loop, started once on a daemon thread.
+
+    channels-redis keeps one connection pool per running event loop, and
+    ``async_to_sync`` outside an event loop runs each call on a new loop that it
+    then closes, so each send there would open and drop a Redis connection. The
+    loop is keyed by process: a forked worker inherits its parent's loop but not
+    the thread running it.
+    """
+
+    pid = os.getpid()
+    loop = _transport_loops.get(pid)
+    if loop is None:
+        created = asyncio.new_event_loop()
+        loop = _transport_loops.setdefault(pid, created)
+        if loop is created:
+            threading.Thread(target=loop.run_forever, name="angee-change-transport", daemon=True).start()
+        else:
+            created.close()
+    return loop
