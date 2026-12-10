@@ -1053,7 +1053,7 @@ class WorkflowStepChoice(ImplChoice):
             choice, internal=step.internal, outcomes=outcomes,
             input_schema=step.unconfigured_schema("input_schema"),
             output_schema=step.unconfigured_schema("output_schema"),
-            schema_depends_on_config=step.schema_depends_on_config(),
+            schema_depends_on_config=step.schema_depends_on_config,
             example={"step": step.key, "config": choice.defaults.get("config", {})},
         )
 

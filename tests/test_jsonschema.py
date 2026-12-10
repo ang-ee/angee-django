@@ -552,6 +552,14 @@ ITEM = {
       "required": ["item"]},
      {"type": "object", "properties": {"item": {"type": "object", "required": ["url"],
                                                   "properties": {"url": STRING}}}}),
+    ({"type": "array", "prefixItems": [BOUNDED, STRING], "items": False}, {"type": "array", "items": STRING}),
+    ({"type": "array", "items": BOUNDED}, {"type": "array", "prefixItems": [STRING], "items": {}}),
+    ({"type": "object", "patternProperties": {"^x_": BOUNDED}, "additionalProperties": False},
+     {"type": "object", "patternProperties": {"^x_": STRING}, "additionalProperties": False}),
+    ({"type": "object", "properties": {"x_a": BOUNDED}, "additionalProperties": False},
+     {"type": "object", "patternProperties": {"^x_": STRING}}),
+    ({"type": "object", "patternProperties": {"^x_": BOUNDED}, "additionalProperties": False},
+     {"type": "object", "properties": {"x_name": STRING}}),
 ])
 def test_a_narrower_source_fits_its_target(source, target):
     assert schema_assignable(source, target)
@@ -569,6 +577,21 @@ def test_a_narrower_source_fits_its_target(source, target):
     ({"type": "object", "properties": {"url": STRING}},
      {"type": "object", "properties": {"title": STRING}}),
     ({"type": "string", "pattern": "^a"}, {"type": "string", "pattern": "^b"}),
+    # ``items`` governs only the positions after ``prefixItems``: ["a", 1] is valid on the left.
+    ({"type": "array", "prefixItems": [STRING], "items": {"type": "integer"}},
+     {"type": "array", "items": {"type": "integer"}}),
+    ({"type": "array", "items": STRING}, {"type": "array", "prefixItems": [{"type": "integer"}]}),
+    # A closed source still admits the keys its patterns match.
+    ({"type": "object", "properties": {"url": STRING}, "patternProperties": {"^x_": {"type": "integer"}},
+      "additionalProperties": False},
+     {"type": "object", "properties": {"url": STRING}, "additionalProperties": False}),
+    ({"type": "object", "patternProperties": {"^x_": {"type": "integer"}}, "additionalProperties": False},
+     {"type": "object", "properties": {"x_count": STRING}}),
+    ({"type": "object", "properties": {"x_a": {"type": "integer"}}, "additionalProperties": False},
+     {"type": "object", "patternProperties": {"^x_": STRING}}),
+    ({"type": "object", "properties": {"url": STRING}}, {"type": "object", "patternProperties": {"^x_": STRING}}),
+    ({"type": "object", "patternProperties": {"(": STRING}}, {"type": "object", "patternProperties": {"(": STRING},
+                                                             "required": ["a"]}),
 ])
 def test_a_wider_or_unknown_source_does_not_fit(source, target):
     assert not schema_assignable(source, target)

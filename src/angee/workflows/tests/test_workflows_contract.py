@@ -172,6 +172,19 @@ def test_an_output_over_the_kept_size_is_refused() -> None:
         Done(output={"text": "x" * STEP_OUTPUT_MAX_BYTES}).check(Echo)
 
 
+def test_a_step_whose_contract_reads_its_config_declares_it() -> None:
+    """Each registered step that overrides a schema hook declares ``schema_depends_on_config``, and only those."""
+    from angee.base.implementations import impl_registry
+
+    for key in sorted(impl_registry(Step.registry_setting)):
+        step = resolve_step(key, validate_deployment=False)
+        overrides = any(
+            getattr(step, name).__func__ is not getattr(Step, name).__func__
+            for name in ("input_schema", "output_schema")
+        )
+        assert step.schema_depends_on_config is overrides, key
+
+
 def test_a_live_version_naming_an_unregistered_step_is_listed(execution: object) -> None:
     """``workflows.W003`` lists a published version whose step key no addon registers any more."""
     from angee.workflows.steps import Done, check_live_version_steps

@@ -81,7 +81,7 @@ class Map(Step[MapInput, list[MapItem[Any]], None]):
         contributes its configured schema as each item's ``output``.
         """
         empty = body_step.empty_outcomes - {ERROR_OUTCOME}
-        if config is None or not body_step.schema_depends_on_config():
+        if config is None or not body_step.schema_depends_on_config:
             model = body_step.output_model or Any
             if body_step.output_model is not None and empty:
                 model = model | EmptyOutput

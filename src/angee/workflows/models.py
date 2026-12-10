@@ -167,29 +167,6 @@ class _MapSteps(InstancePrefetch):
 
 
 class _JSONArrayLength(models.Func):
-    """Length of a JSON array; other JSON values have no admitted items."""
-
-    output_field = models.IntegerField()
-
-    def as_sqlite(self, compiler: Any, connection: Any, **extra_context: Any) -> Any:
-        sql, params = super().as_sql(
-            compiler, connection, function="json_array_length",
-            template="CASE WHEN json_valid(%(expressions)s) THEN %(function)s(%(expressions)s) ELSE 0 END",
-            **extra_context,
-        )
-        return sql, (*params, *params)
-
-    def as_postgresql(self, compiler: Any, connection: Any, **extra_context: Any) -> Any:
-        sql, params = super().as_sql(
-            compiler, connection, function="jsonb_array_length",
-            template="%(function)s(CASE WHEN jsonb_typeof(%(expressions)s) = 'array' "
-                     "THEN %(expressions)s ELSE '[]'::jsonb END)",
-            **extra_context,
-        )
-        return sql, (*params, *params)
-
-
-class _JSONListLength(models.Func):
     """Length of a JSON array; null for any other JSON value or a missing one."""
 
     output_field = models.IntegerField()
@@ -1414,9 +1391,9 @@ class StepRun(AngeeDataModel, concrete=True):
         return Coalesce(_JSONArrayLength(KeyTransform("items", "input")), 0, output_field=models.IntegerField())
 
     @classmethod
-    def output_items_expression(cls) -> _JSONListLength:
+    def output_items_expression(cls) -> _JSONArrayLength:
         """Count the ``items`` list a row produced, without loading its output; null when it has none."""
-        return _JSONListLength(KeyTransform("items", "output"))
+        return _JSONArrayLength(KeyTransform("items", "output"))
 
     @classmethod
     def map_settled_expression(cls) -> Coalesce:

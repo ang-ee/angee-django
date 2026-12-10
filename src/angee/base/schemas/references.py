@@ -1,6 +1,7 @@
 """Root-local native JSON Schema references and bounded structural equality."""
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from typing import Any
 
@@ -113,7 +114,9 @@ def schemas_match(source: dict[str, Any], target: dict[str, Any]) -> bool:
 _STRUCTURE = frozenset({"$defs", "$schema", "$id", "$comment"})
 _LOWER_BOUNDS = frozenset({"minLength", "minItems", "minProperties", "minimum", "exclusiveMinimum"})
 _UPPER_BOUNDS = frozenset({"maxLength", "maxItems", "maxProperties", "maximum", "exclusiveMaximum"})
-_SHAPE = frozenset({"type", "properties", "required", "additionalProperties", "items", "anyOf"})
+_SHAPE = frozenset({
+    "type", "properties", "patternProperties", "required", "additionalProperties", "items", "prefixItems", "anyOf",
+})
 
 
 def schema_assignable(source: dict[str, Any], target: dict[str, Any]) -> bool:
@@ -124,10 +127,13 @@ def schema_assignable(source: dict[str, Any], target: dict[str, Any]) -> bool:
     unconstrained target accepts anything; types must narrow (``integer`` fits
     ``number``); a source bound must be at least as tight as the target's;
     objects need every required target field, compatible shared fields, and a
-    closed source when the target is closed; arrays compare items; an ``anyOf``
-    target needs one fitting branch and an ``anyOf`` source needs every branch
-    to fit. Any other target keyword must be equal in source, otherwise the
-    relation is not proven.
+    closed source when the target is closed; arrays compare each position, its
+    ``prefixItems`` entry or else ``items``; an ``anyOf`` target needs one
+    fitting branch and an ``anyOf`` source needs every branch to fit. A property
+    the source does not list meets its matching ``patternProperties`` (``re.search``,
+    as the validator matches them), else its ``additionalProperties``; a target
+    pattern needs every source value it can name to fit. Any other target keyword
+    must be equal in source, otherwise the relation is not proven.
     """
     if schemas_match(source, target):
         return True
@@ -186,28 +192,75 @@ def schema_assignable(source: dict[str, Any], target: dict[str, Any]) -> bool:
                 return False
         if "anyOf" in wanted:
             return False
+        return fits_object(given, wanted, depth) and fits_array(given, wanted, depth)
+
+    def fits_object(given: dict[str, Any], wanted: dict[str, Any], depth: int) -> bool:
         source_properties = given.get("properties", {})
+        source_patterns, target_patterns = given.get("patternProperties", {}), wanted.get("patternProperties", {})
+        if not all(map(_compiles, [*source_patterns, *target_patterns])):
+            return False
+        extra = given.get("additionalProperties", True)
+        # What a value under a property the source does not list meets: no value (None) when it cannot appear.
+        unlisted = None if extra is False else {} if extra is True else extra
+
+        def unlisted_meets(name: str) -> list[Any]:
+            matched = [schema for pattern, schema in source_patterns.items() if re.search(pattern, name)]
+            return matched or ([] if unlisted is None else [unlisted])
+
         if not set(wanted.get("required", [])) <= set(given.get("required", [])):
             return False
         for name, target_field in wanted.get("properties", {}).items():
             if name in source_properties:
                 if not fits(source_properties[name], target_field, depth + 1):
                     return False
-            elif given.get("additionalProperties") is not False and assertions(
-                resolve(target_field, 1, depth) or {"not": {}},
-            ):
+            elif not all(fits(schema, target_field, depth + 1) for schema in unlisted_meets(name)):
+                return False
+        for pattern, target_field in target_patterns.items():
+            named = [field for name, field in source_properties.items() if re.search(pattern, name)]
+            others = [*source_patterns.values(), *([] if unlisted is None else [unlisted])]
+            if not all(fits(schema, target_field, depth + 1) for schema in [*named, *others]):
                 return False
         closed = wanted.get("additionalProperties")
         if closed is False and (
-            given.get("additionalProperties") is not False
-            or not set(source_properties) <= set(wanted.get("properties", {}))
+            unlisted is not None
+            or not set(source_patterns) <= set(target_patterns)
+            or any(
+                name not in wanted.get("properties", {})
+                and not any(re.search(pattern, name) for pattern in target_patterns)
+                for name in source_properties
+            )
         ):
             return False
-        if isinstance(closed, dict) and assertions(closed):
-            return False
-        if "items" in wanted:
-            if "items" not in given or not fits(given["items"], wanted["items"], depth + 1):
+        return not (isinstance(closed, dict) and assertions(closed))
+
+    def fits_array(given: dict[str, Any], wanted: dict[str, Any], depth: int) -> bool:
+        if "items" not in wanted and "prefixItems" not in wanted:
+            return True
+        width = max(len(given.get("prefixItems", [])), len(wanted.get("prefixItems", [])))
+        for index in range(width + 1):
+            source_item, target_item = _position(given, index), _position(wanted, index)
+            if source_item is False:
+                return True
+            if target_item is False or not fits(source_item, target_item, depth + 1):
                 return False
         return True
 
     return fits(source, target, 0)
+
+
+def _position(node: dict[str, Any], index: int) -> Any:
+    """The schema an array element at ``index`` meets: its ``prefixItems`` entry, else ``items``.
+
+    ``True`` (and an absent keyword) admits any value; ``False`` admits no element there or after.
+    """
+    prefix = node.get("prefixItems", [])
+    schema = prefix[index] if index < len(prefix) else node.get("items", True)
+    return {} if schema is True else schema
+
+
+def _compiles(pattern: Any) -> bool:
+    try:
+        re.compile(pattern)
+    except (re.error, TypeError):
+        return False
+    return True

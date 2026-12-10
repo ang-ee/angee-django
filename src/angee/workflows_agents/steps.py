@@ -122,6 +122,8 @@ class PromptInput(BaseModel):
 class AgentStep[I: PromptInput, O, C: AgentPromptConfig](Step[I, O, C]):
     """What every step that asks a configured agent shares: named inputs, the prompt and the agent's access."""
 
+    schema_depends_on_config = True
+
     @classmethod
     def input_schema(cls, *, config: Any = None) -> dict[str, Any]:
         """Expose configured named inputs as the step's input contract."""

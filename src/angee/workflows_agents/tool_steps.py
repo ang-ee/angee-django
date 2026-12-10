@@ -86,6 +86,7 @@ class CallTool(Step[dict[str, JsonValue], Any, CallToolConfig]):
     summary = "Run one assistant tool with the arguments bound to it, as the run's actor."
     mode = StepMode.IO
     timeout = timedelta(seconds=60)
+    schema_depends_on_config = True
 
     @classmethod
     def input_schema(cls, *, config: Any = None) -> dict[str, Any]:

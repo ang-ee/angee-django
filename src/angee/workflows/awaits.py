@@ -66,6 +66,7 @@ class AwaitRun(Step[AwaitRunInput, Any, AwaitRunConfig]):
     label = "Await run"
     summary = "Wait for another workflow run to finish and return its result."
     empty_outcomes = frozenset()
+    schema_depends_on_config = True
 
     @classmethod
     def outcomes_for(cls, config: AwaitRunConfig) -> dict[Outcome, str]:

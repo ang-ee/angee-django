@@ -316,6 +316,13 @@ class Step[I, O, C](ImplBase):
     retry: ClassVar[RetryPolicy] = RetryPolicy()
     effect_idempotent: ClassVar[bool] = False
     internal: ClassVar[bool] = False
+    schema_depends_on_config: ClassVar[bool] = False
+    """Whether a node's config changes this step's input or output contract.
+
+    A step that overrides ``input_schema`` or ``output_schema`` to read its node's
+    config declares it, so a map collects each item's configured output and the
+    step catalogue says only a configured node knows the exact contract.
+    """
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
@@ -361,7 +368,8 @@ class Step[I, O, C](ImplBase):
         """Return the input model's cached validation schema.
 
         A step whose accepted input depends on its node's config, such as a tool
-        call taking that tool's arguments, overrides this as ``output_schema`` does.
+        call taking that tool's arguments, overrides this as ``output_schema`` does
+        and declares :attr:`schema_depends_on_config`.
         """
         return cls._schema(cls.input_model, "validation")
 
@@ -369,14 +377,6 @@ class Step[I, O, C](ImplBase):
     def output_schema(cls, *, config: Any = None, outcomes: set[str] | None = None) -> dict[str, Any]:
         """Return the output model's cached persisted-value schema."""
         return cls._schema(cls.output_model, "serialization")
-
-    @classmethod
-    def schema_depends_on_config(cls) -> bool:
-        """Whether this step overrides its input or output contract to read its node's config."""
-        return any(
-            getattr(cls, name).__func__ is not getattr(Step, name).__func__
-            for name in ("input_schema", "output_schema")
-        )
 
     @classmethod
     def unconfigured_schema(cls, name: str) -> dict[str, Any] | None:

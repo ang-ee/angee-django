@@ -72,6 +72,7 @@ class TransformData(Step[TransformInput, None, TransformConfig]):
     icon = "filter"
     label = "Transform data"
     summary = "Map the fields of one object, or of each item in a list, and limit how many continue."
+    schema_depends_on_config = True
 
     @classmethod
     def input_schema(cls, *, config: Any = None) -> dict[str, Any]:
@@ -178,6 +179,7 @@ class ReadTable(Step[ReadTableInput, None, ReadTableConfig]):
     label = "Read table"
     summary = "Read the rows of the first table in a page's text, one object per row."
     outcomes = {"done": "Rows read", "empty": "No table"}
+    schema_depends_on_config = True
 
     @classmethod
     def output_schema(cls, *, config: Any = None, outcomes: set[str] | None = None) -> dict[str, Any]:

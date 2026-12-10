@@ -167,6 +167,7 @@ class HttpRequest(Step[HttpInput, None, HttpRequestConfig]):
     mode = StepMode.IO
     timeout = timedelta(seconds=150)
     retry = RetryPolicy(max_attempts=3, backoff=timedelta(seconds=2))
+    schema_depends_on_config = True
 
     @classmethod
     def effect_idempotent_for(cls, config: Any) -> bool:
