@@ -81,7 +81,7 @@ export function RunStory({ appearance, list = false, waiting = false, redacted =
       }));
     }
     if (redacted) currentSteps = currentSteps.map((step) => ({
-      ...step, attempts: step.attempts.map((attempt) => ({ ...attempt, error: "", stacktrace: "" })),
+      ...step, attempts: (step.attempts ?? []).map((attempt) => ({ ...attempt, error: "", stacktrace: "" })),
     }));
     const messages: Record<string, string> = {
       cancel_workflow_run: "Open work canceled; the retained run is unchanged.",
@@ -130,9 +130,9 @@ export function RunStory({ appearance, list = false, waiting = false, redacted =
         const step = currentSteps.find((step) => step.id === args.id);
         return step ? { ...step, ...(operationName === "StepDecision" ? { decision: step.decision ? decisionFixture() : null } : {}) } : null;
       },
-      stepattempt_by_pk: (args) => currentSteps.flatMap((step) => step.attempts).find((attempt) => attempt.id === args.id),
-      stepattempt: () => currentSteps.flatMap((step) => step.attempts),
-      stepattempt_aggregate: () => count(currentSteps.flatMap((step) => step.attempts)),
+      stepattempt_by_pk: (args) => currentSteps.flatMap((step) => step.attempts ?? []).find((attempt) => attempt.id === args.id),
+      stepattempt: () => currentSteps.flatMap((step) => step.attempts ?? []),
+      stepattempt_aggregate: () => count(currentSteps.flatMap((step) => step.attempts ?? [])),
       stepwatch: () => currentSteps.flatMap((step) => step.watches),
       stepwatch_aggregate: () => count(currentSteps.flatMap((step) => step.watches)),
       steprun: stepRows,

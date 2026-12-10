@@ -4,10 +4,18 @@ import { runGraphReadFixture } from "./testing";
 
 export type TimelineState = "decision" | "clean" | "error" | "run" | "stopped" | "interrupted" | "set" | "empty" | "unknown";
 type Run = TimelineData[number]["runs"][number];
-type Step = Run["graph_step_runs"][number];
+type Step = NonNullable<Run["graph_step_runs"]>[number];
 /** A topology node with its step row joined, as the fixture builds and adjusts it before answering the read. */
 type Node = NonNullable<Run["graph"]>["nodes"][number] & { step_run: Step | null };
 const at = "2026-10-03T10:00:00Z";
+
+/** The fixture's step row `id`, for a test or story to adjust; a missing row is a broken fixture. */
+export function timelineStep(data: TimelineSelection, id: string): Step {
+  const step = data.records.flatMap((entry) => entry.runs).flatMap((run) => run.graph_step_runs ?? [])
+    .find((row) => row.id === id);
+  if (!step) throw new Error(`The timeline fixture has no step ${id}.`);
+  return step;
+}
 
 /** Neutral fixtures over the generated read, including long history and branches. */
 export function timelineFixture(state: TimelineState = "decision"): TimelineSelection {
@@ -67,7 +75,8 @@ export function timelineFixture(state: TimelineState = "decision"): TimelineSele
   if (state === "empty") { entry.runs = []; entry.decisions = []; }
   if (state === "set") {
     const shared = entry.decisions[0]!;
-    shared.records.push({ ...shared.records[0]!, id: "dcr_other", record_id: "nte_8" });
+    const [first] = shared.records ?? [];
+    if (first) shared.records = [...(shared.records ?? []), { ...first, id: "dcr_other", record_id: "nte_8" }];
   }
   const records = state === "set" ? [entry, {
     ...entry, record_id: "nte_8",

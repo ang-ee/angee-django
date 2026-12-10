@@ -65,15 +65,16 @@ test("retained tabs preserve the canvas and selection while withdrawing their in
   expect(screen.getByTestId("graph-node-selection").textContent).toBe("finish");
 });
 
-test("a map inspector shows complete progress and lists its items from the run's progress read", async () => {
+test("a map inspector shows complete progress and pages its items through the step list, not the timeline", async () => {
   const requests: GraphQLWireRequest[] = [];
   render(<RunGraphStory graph={mappedRunGraphFixture()} onRequest={(request) => requests.push(request)} />);
   const node = await screen.findByTestId("rf__node-reviews");
   expect(node.textContent).toContain("Waiting");
   expect(node.textContent).toContain("119/122");
   fireEvent.click(await screen.findByTestId("rf__node-reviews"));
-  await waitFor(() => expect(requests.some(({ operationName }) => operationName === "RecordTimeline")).toBe(true));
-  expect(requests.find(({ operationName }) => operationName === "RecordTimeline")?.variables.run).toBe("wfr_review");
+  await waitFor(() => expect(requests.some(({ fields, variables }) => fields.includes("steprun")
+    && JSON.stringify(variables).includes('"reviews.body"') && JSON.stringify(variables).includes('"wfr_review"'))).toBe(true));
+  expect(requests.some(({ operationName }) => operationName === "RecordTimeline")).toBe(false);
   expect(screen.queryByRole("dialog", { name: "Step Run" })).toBeNull();
   const query = requests.find(({ operationName }) => operationName === "WorkflowRunGraph")!.query;
   expect(query).not.toMatch(/\b(input|output|state|stacktrace)\b/);

@@ -398,7 +398,8 @@ export function studioRebase(base: StudioValues, mine: StudioValues, theirs: Stu
   const mineIds = new Set(mine.entries.map((entry) => entry.clientId));
   const replaced: string[] = [];
   const entries: StudioValues["entries"] = [];
-  const layout: GraphEditorLayout = {};
+  // Built here, then handed on read-only.
+  const layout: Record<string, GraphEditorLayout[string]> = {};
   for (const entry of mine.entries) {
     const before = baseById.get(entry.clientId);
     const current = before ? theirsByKey.get(before.key) : undefined;

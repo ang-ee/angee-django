@@ -23,11 +23,12 @@ export type TimelineSelection = DocumentType<typeof RecordTimelineDocument>["rec
 export type TimelineData = TimelineSelection["records"];
 export type TimelineDecision = TimelineData[number]["decisions"][number];
 type TimelineRun = TimelineData[number]["runs"][number];
-type TimelineStep = TimelineRun["graph_step_runs"][number];
-type MappedStep = TimelineStep["map_steps"][number];
+// A step or run the reader cannot read is an identity stub: its lists are null, so they read as empty.
+type TimelineStep = NonNullable<TimelineRun["graph_step_runs"]>[number];
+type MappedStep = NonNullable<TimelineStep["map_steps"]>[number];
 export interface TimelineNote { tone: string; message: string; attempt: number }
 const EMPTY_TIMELINE: TimelineData = [];
-const runSteps = (run: TimelineRun) => run.graph_step_runs.flatMap((step) => [step, ...step.map_steps]);
+const runSteps = (run: TimelineRun) => (run.graph_step_runs ?? []).flatMap((step) => [step, ...(step.map_steps ?? [])]);
 
 /** One input: a record or a selection. The contributing surface chooses placement. */
 export function RecordTimeline({ record, runId, bare = false }: RecordTimelineProps): ReactElement {
@@ -101,8 +102,10 @@ export function RecordTimelineView({ data, openCount, set = false, drillIn = fal
       entries: TimelineData; decision: TimelineData[number]["decisions"][number];
     }>>();
     for (const entry of entries) for (const decision of entry.decisions) {
-      let group = questions.get(decision.kind);
-      if (!group) { group = new Map(); questions.set(decision.kind, group); }
+      // A question the reader cannot read has no kind: it stands in a group of its own.
+      const kind = decision.kind ?? decision.id;
+      let group = questions.get(kind);
+      if (!group) { group = new Map(); questions.set(kind, group); }
       const item = group.get(decision.id);
       if (item) item.entries.push(entry);
       else group.set(decision.id, { entries: [entry], decision });
@@ -156,13 +159,13 @@ export function RecordTimelineView({ data, openCount, set = false, drillIn = fal
       <h2 className={textRoleVariants({ role: "title", truncate: true, className: "min-w-0" })}>{single?.version?.workflow?.display_name ?? t("timeline.workflows", { count: runs.length })}</h2>
       <CountBadge tone={count ? "warning" : "neutral"} value={count} title={t("timeline.decisions", { count })} />
     </div>{single ? <div className="flex flex-wrap items-center gap-2"><RunStatus run={single} />
-      <time dateTime={single.created_at}>{formatDateTime(single.created_at)}</time>
+      <time dateTime={single.created_at ?? undefined}>{formatDateTime(single.created_at)}</time>
       {link("workflows.WorkflowRun", single.id, t("timeline.openRun"))}</div> : <p className={textRoleVariants({ role: "meta" })}>{t("timeline.history")}</p>}
       {active.map((run) => <div key={run.id}>{cancelRun(run)}</div>)}
     </header>
     {runs.map((run) => <section key={run.id} className="grid min-w-0 gap-3" aria-label={run.display_name}>
       {!single ? <div className="grid gap-1 border-t border-border-subtle pt-3"><h3 className={textRoleVariants({ role: "title" })}>{run.version?.workflow?.display_name}</h3>
-        <RunStatus run={run} /><time dateTime={run.created_at}>{formatDateTime(run.created_at)}</time>
+        <RunStatus run={run} /><time dateTime={run.created_at ?? undefined}>{formatDateTime(run.created_at)}</time>
         {link("workflows.WorkflowRun", run.id, t("timeline.openRun"))}</div> : null}
       <RunSteps run={run} recordId={entry?.record_id ?? ""}
         card={(decision, id, compact, records) => card(decision, id, compact, records, run.can_cancel ? run.id : undefined)}
@@ -229,11 +232,11 @@ function RunSteps({ run, recordId, card, link, retry }: {
   const resolveTone = useStatusTone();
   const originOptions = useEnumOptions(RUN_MODEL, "origin");
   const [expanded, setExpanded] = useState(false);
-  const ordered = joinStepRuns(run.graph?.nodes ?? [], run.graph_step_runs)
+  const ordered = joinStepRuns(run.graph?.nodes ?? [], run.graph_step_runs ?? [])
     .filter((node) => !node.key.endsWith(".body")).sort((a, b) => a.rank - b.rank);
   const done = ordered.filter((node) => node.plan === "done");
   const current = ordered.filter((node) => node.plan === "current");
-  const routine = (node: typeof ordered[number]) => !node.step_run?.decision && !node.step_run?.notes.length
+  const routine = (node: typeof ordered[number]) => !node.step_run?.decision && !node.step_run?.notes?.length
     && optionToken(node.step_run?.status) === "succeeded";
   const items: StepListItem[] = [{ id: "trigger", state: "trigger", title: run.trigger_event?.trigger?.display_name
     ?? (run.parent_step ? t("timeline.continued")
@@ -245,11 +248,11 @@ function RunSteps({ run, recordId, card, link, retry }: {
   let group: typeof ordered = [];
   const details = (step: TimelineStep | MappedStep | null, title?: string | null) => {
     const records = [...new Map((step?.records ?? []).map((record) => [`${record.record_model}:${record.record_id}`, record])).values()];
-    const notes = step?.notes.filter((note) => note.message !== title) ?? [];
+    const notes = step?.notes?.filter((note) => note.message !== title) ?? [];
     return <>
       <TimelineNotes notes={notes} />
       {records.length ? <div className="flex min-w-0 flex-wrap gap-1">{records.map((record) => record.record_model && record.record_id ? <span key={record.id}>{link(record.record_model, record.record_id, record.label || undefined)}</span> : null)}</div> : null}
-      {step?.child_runs.map((child) => <div key={child.id}>{link("workflows.WorkflowRun", child.id, child.display_name)}</div>)}
+      {step?.child_runs?.map((child) => <div key={child.id}>{link("workflows.WorkflowRun", child.id, child.display_name)}</div>)}
       {step?.hold === "run" && step.awaited_run ? <Alert tone="warning" title={t("timeline.waitingFor", { name: step.awaited_run.display_name })}>{link("workflows.WorkflowRun", step.awaited_run.id, t("timeline.openRun"))}</Alert> : null}
       {step?.hold === "error" ? <Alert tone="danger" title={t("timeline.status.error")} actions={retry(step)}>{step.failure_reason || step.wait_reason}</Alert> : null}
       {step?.decision ? card(step.decision, recordId, false, records.flatMap((record) => record.record_id ? [record.record_id] : [])) : null}
@@ -265,15 +268,15 @@ function RunSteps({ run, recordId, card, link, retry }: {
     const step = node.step_run;
     // A row is named as its step names it from what it was given (`StepRun.label`), else as its node.
     const name = step?.label || node.label;
-    const outcome = step?.outcome_label && step.outcome_label !== titleCase(step.outcome) ? step.outcome_label : null;
+    const outcome = step?.outcome_label && step.outcome_label !== titleCase(step.outcome ?? "") ? step.outcome_label : null;
     const title = optionToken(step?.status) === "succeeded" && !step?.decision
       ? outcome || name : name;
     const status = optionToken(step?.status);
     // A mapping step whose items are listed is no row of its own: its items stand in its place. It keeps
     // its row while it has none yet, and when it holds something itself: an error, a note, a record.
-    const own = Boolean(step && (step.hold || step.decision || step.records.length || step.child_runs.length
-      || step.notes.some((note) => note.message !== title)));
-    if (!step?.map_steps.length || own) items.push({ id: node.key, state: stepState(status), title,
+    const own = Boolean(step && (step.hold || step.decision || step.records?.length || step.child_runs?.length
+      || step.notes?.some((note) => note.message !== title)));
+    if (!step?.map_steps?.length || own) items.push({ id: node.key, state: stepState(status), title,
       timestamp: step?.updated_at, tone: STEP_STATUSES.includes(status) ? resolveTone(status) : "neutral",
       children: details(step, title) });
     for (const mapped of step?.map_steps ?? []) {

@@ -24,7 +24,7 @@ export function RunResult({ runId }: { runId: string }): ReactElement | null {
   const record = useMemo(() => ({ model: RUN_MODEL, id: runId }), [runId]);
   const timeline = useRecordTimelineQuery(record, true, 20, runId);
   const run = timeline.data?.record_timeline?.records.flatMap((entry) => entry.runs).find((entry) => entry.id === runId);
-  const failedAt = run?.graph_step_runs.find((step) => optionToken(step.status) === "failed");
+  const failedAt = run?.graph_step_runs?.find((step) => optionToken(step.status) === "failed");
   // A run still under way has delivered nothing yet; its steps' outputs read on the Progress tab.
   const finished = Boolean(run?.finished_at || run?.stopped_at);
   if (!run || (!finished && !produced.length && !failedAt)) return null;
@@ -32,7 +32,7 @@ export function RunResult({ runId }: { runId: string }): ReactElement | null {
   // The sheet's own sections sit 1.5rem apart; this section keeps that gap to the first of them.
   return <div className="pb-6"><MetaSection title={t("run.result")}>
     {finished && run.outcome_label ? <p className="text-13 text-fg">{run.outcome_label}</p> : null}
-    {failedAt ? <p className="text-13 text-fg-muted">{t("run.noResult", { step: failedAt.label })}</p> : null}
+    {failedAt ? <p className="text-13 text-fg-muted">{t("run.noResult", { step: failedAt.label ?? "" })}</p> : null}
     {produced.length ? <MetaGrid rows={produced.map((entry) => ({ id: `${entry.model}:${entry.id}`,
       label: t(`related.role.${entry.role}`), value: <RecordReference model={entry.model} id={entry.id} /> }))} /> : null}
     {output != null && !(typeof output === "object" && Object.keys(output).length === 0)
