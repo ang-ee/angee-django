@@ -89,7 +89,7 @@ def test_addon_template_renders_one_complete_source_addon() -> None:
     gate = (ADDON_TEMPLATE / "template" / "permissions.zed.jinja").read_text(encoding="utf-8")
     for arm in (
         "relation owner: auth/user // rebac:field=owner",
-        "permission write__owner = transfer",
+        "permission write__owner = manage",
         "rebac:const=admin",
     ):
         assert arm in gate

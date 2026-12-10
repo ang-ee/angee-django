@@ -52,7 +52,7 @@ def test_disabling_waits_for_a_recording_pass_and_skips_what_it_recorded(raced):
     """Disable serializes behind the pass's trigger lock, so no recorded occurrence outlives it pending."""
     actor, workflow, trigger = raced
     with ThreadPoolExecutor(max_workers=1) as pool:
-        with transaction.atomic(), system_context(reason="test.recording pass"):
+        with transaction.atomic(), system_context(reason="workflows.schedule"):
             locked = Trigger.system_queryset().filter(pk=trigger.pk).select_for_update(no_key=True).get()
             disabling, pid = submit(pool, lambda: Trigger.objects.disable(trigger, actor=actor))
             wait_for_lock(pid, disabling)
