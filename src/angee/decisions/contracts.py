@@ -7,7 +7,7 @@ from inspect import signature
 from typing import Annotated, Any, cast
 
 from django.apps import apps
-from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured, ValidationError
+from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured, PermissionDenied, ValidationError
 from django.db import models
 from django.template.defaultfilters import yesno
 from django.utils.translation import pgettext
@@ -34,7 +34,7 @@ from angee.base.validators import SavedRow
 from angee.decisions.mixins import DecisionTargetMixin
 from angee.graphql.data.metadata import data_resource_contributions
 from angee.graphql.schema import schema_parts_for
-from angee.provenance.evidence import EvidenceFact, EvidenceReference, FactAuthority
+from angee.provenance.evidence import EvidenceFact, EvidenceReference, FactAuthority, readable_records
 
 
 class DecisionRecordReference(EvidenceReference):
@@ -328,7 +328,16 @@ class RecordActions(BaseModel):
                         raise ValueError(f"The related record for {name} does not support actor scoping.") from error
                     related = []
                     for identity in identities:
-                        instance = instance_from_public_id(related_model, identity, queryset=queryset)
+                        if permission := context.get("reference_permission"):
+                            try:
+                                instance = readable_records(
+                                    [EvidenceReference(model=related_model._meta.label, id=identity)],
+                                    (context["actor"],), permission=permission,
+                                )[0]
+                            except PermissionDenied as error:
+                                raise ValueError(f"The related record for {name} is absent or unreadable.") from error
+                        else:
+                            instance = instance_from_public_id(related_model, identity, queryset=queryset)
                         if instance is None:
                             raise ValueError(f"The related record for {name} is absent or unreadable.")
                         related.append(instance)

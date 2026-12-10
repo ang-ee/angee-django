@@ -78,7 +78,7 @@ class StepContext:
         return self._subject(lock=False)
 
     def subject_for_update(self) -> models.Model:
-        """Lock the actor-readable subject after the already-held workflow rows."""
+        """Lock the admitted subject after the already-held workflow rows; writes keep their own gates."""
         self._require_mode(StepMode.DATABASE)
         subject = self._subject(lock=True)
         if subject is None:
@@ -96,15 +96,20 @@ class StepContext:
         model: type[M],
         public_id: str,
         *,
-        permission: str = "read",
+        permission: str | None = None,
         lock: bool = False,
     ) -> M:
-        """Load a public id through native identity and permission scoping."""
+        """Load under the pinned definition's reference permission, or an explicit step-owned action.
+
+        This admits only this record. It lends no ordinary read of related rows
+        and no write authority to subsequent model verbs.
+        """
         if lock:
             self._require_mode(StepMode.DATABASE)
         if not model_resource_type(model):
             raise PermissionDenied(f"{model._meta.label} has no actor-scoped read contract.")
-        queryset = require_rebac_queryset(model, actor=self.actor).with_action(permission)
+        action = self.run.policy_version.definition.reference_permission(model) if permission is None else permission
+        queryset = require_rebac_queryset(model, actor=self.actor).with_action(action)
         if lock:
             queryset = queryset.select_for_update(no_key=True, of=row_lock_paths(model))
         instance = instance_from_public_id(model, public_id, queryset=queryset)
@@ -172,7 +177,7 @@ class StepContext:
         self.runner.raise_if_canceled(self.step_run)
 
     def record(self, record: models.Model, label: str = "", *, operation: str = "read") -> Any:
-        """Stage actor-readable evidence for this attempt's successful settlement.
+        """Stage evidence admitted by the pinned definition for successful settlement.
 
         The returned link is unsaved until settlement commits. Failed or
         superseded attempts discard their staged evidence.

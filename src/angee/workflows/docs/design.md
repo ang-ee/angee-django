@@ -46,6 +46,11 @@ How the ontology maps to this addon.
 - **Records of a step:** `StepRecord` replaces `StepArtifact` and `WorkflowRunEvidence`.
   `ctx.record(record, operation="read", label="")` records a read, created, changed,
   deleted or called record; `ctx.load` authorizes and loads without recording. Admission
+  uses the published definition's `reference_permissions` per exact model, with
+  ordinary `read` as the default. The pinned declaration serves input relations,
+  subject loading, recording, execution, resume and request-key replay. Only the
+  definition owner chooses it; request payloads cannot. Reader projections retain
+  ordinary read and record writes retain their own gates. Admission
   links the subject and each declared input relation through the same relation without a
   step. `WorkflowRun.objects.about(record_or_records)` walks up to ancestors and its
   inverse `runs.concerns(Model)` walks down to every descendant, both through one

@@ -514,7 +514,9 @@ def test_artifact_requires_record_read_access_and_retains_shared_reference(execu
     else:
         assert not artifacts.exists()
         assert step_row(run).status == StepRunStatus.FAILED
-        assert "Read access" in StepAttempt.system_queryset().get(step_run__run=run).error
+        assert "Every participant requires the declared permission" in StepAttempt.system_queryset().get(
+            step_run__run=run,
+        ).error
 
 
 def test_reprocess_retains_lineage_and_uses_the_current_publication(execution):

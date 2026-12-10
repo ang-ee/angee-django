@@ -71,8 +71,14 @@ and `not_checked`, which is the absence of a result rather than one. It stores
 the record's current token and links each evidence record. Hold the record's
 row lock from the check's reads until recording, so a concurrent edit cannot
 be stamped as checked content. The result's `create` follows the owning type's
-declared gate. Evidence must have a canonical identity and be readable by the
-recording actor. Its retained link binds the checked record as `parent`; the
+declared gate. Evidence must have a canonical identity and the recording actor
+must hold the permission returned by
+`record.checklist_evidence_permission(key, *, actor, model)`, ordinary `read` by
+default. A record owner can opt in for an exact service principal, item and
+reference model. Both single and batch recording use that hook; callers supply
+no permission. It grants no ordinary read, child access or write, and reader
+projections retain their ordinary-read gates. Its retained link binds the checked
+record as `parent`; the
 source evidence remains its separate `record` reference. Declare the checked
 type's parent-backed permissions:
 
@@ -117,7 +123,7 @@ With `revision`, the recorder takes the record lock, compares the canonical
 token and appends, so the rule itself needs no lock; a changed token raises
 `StaleChecklistRevision` and records nothing. What only reads comes before the
 lock, which may be wider than the record: that the finding is declared and
-that the recording actor may read each evidence record.
+that the recording actor holds the owner's declared permission on each evidence record.
 
 `ChecklistResult.objects.can_record(record)` says whether the ambient actor
 may read the record's token and record on it, without doing either. A caller

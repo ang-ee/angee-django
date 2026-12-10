@@ -48,7 +48,7 @@ from angee.base.validators import validate_value
 from angee.provenance.contrib.angee.exceptions import CreationKeyConflict
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager
 from angee.provenance.contrib.angee.querysets import AngeeHistoryQuerySet, AngeeHistoryUnscopedQuerySet
-from angee.provenance.evidence import EvidenceReference, readable_records
+from angee.provenance.evidence import EvidenceReference
 from angee.provenance.querysets import HistoryQuerySet
 from angee.workflows.definition import (
     MAP_BODY_SUFFIX,
@@ -927,6 +927,9 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
             workflow.refresh_from_db()
             workflow.validate_subject(subject)
             target = generic_target(subject) if subject is not None else None
+            subject_reference = (
+                EvidenceReference(model=subject._meta.label, id=public_id_of(subject)) if subject is not None else None
+            )
             principal_id = actor_user_id(to_subject_ref(actor))
             identity = dict(
                 run_as_id=principal_id,
@@ -946,6 +949,7 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
                     or run.input != run.version.definition.validate_input(payload)
                 ):
                     raise CreationKeyConflict("request_key already identifies a different request.")
+                run.version.definition.admit_references(run.input, actor=actor, subject=subject_reference)
                 return run.with_actor(actor)
 
             if request_key is not None and (existing := self.filter(request_key=request_key).first()) is not None:
@@ -977,10 +981,7 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
                     TriggerGrantTarget.from_stored(value) for values in granted for value in values
                 )
             normalized = version.definition.validate_input(payload)
-            references = list(version.definition.input_evidence(normalized))
-            if subject is not None:
-                references.append(EvidenceReference(model=subject._meta.label, id=public_id_of(subject)))
-            records = readable_records(references, (actor,))
+            records = version.definition.admit_references(normalized, actor=actor, subject=subject_reference)
             targets = {generic_target(record) for record in records}
             try:
                 with transaction.atomic():

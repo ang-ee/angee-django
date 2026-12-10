@@ -12,16 +12,18 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from django.apps import apps
-from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.exceptions import ValidationError
 from django.db import OperationalError, connection, transaction
 from django.utils import timezone
 from rebac import SubjectRef, actor_context, generic_target, system_context
 from rebac.actors import is_sudo
 
 from angee.base.exceptions import exception_text
+from angee.base.models.identity import public_id_for, public_id_of
 from angee.base.permissions import ensure_evaluator_scope
 from angee.base.signals import publish_change
 from angee.provenance.context import changeset
+from angee.provenance.evidence import EvidenceReference, readable_records
 from angee.workflows.context import StepContext
 from angee.workflows.scheduling import ExecutionLimits, get_scheduler
 from angee.workflows.states import RecordOperation, StepRunStatus
@@ -196,6 +198,14 @@ class WorkflowExecutor:
             ) as failed:
                 if is_sudo():
                     raise RuntimeError("The step body must run under its actor, outside system_context.")
+                subject_model = ctx.run.subject_model_class
+                ctx.run.policy_version.definition.admit_references(
+                    ctx.run.input, actor=ctx.actor,
+                    subject=EvidenceReference(
+                        model=subject_model._meta.label,
+                        id=public_id_for(subject_model, ctx.run.subject_object_id),
+                    ) if subject_model is not None else None,
+                )
                 settlement = ctx.step.check(ctx.step().run(ctx), config=ctx.config)
                 settlement = settlement.admit(ctx)
                 if isinstance(settlement, Fail):
@@ -266,10 +276,11 @@ class WorkflowExecutor:
             pass
 
     def record(self, step_run: Any, record: Any, *, label: str, operation: str, actor: Any) -> Any:
-        """Stage an actor-readable canonical reference while the attempt is live."""
-        readable = type(record).objects.with_actor(actor)
-        if not readable.filter(pk=record.pk).exists():
-            raise PermissionDenied("Read access to the step record is required.")
+        """Stage a canonical reference under the run's pinned admission contract."""
+        readable_records(
+            [EvidenceReference(model=record._meta.label, id=public_id_of(record))], (actor,),
+            permission=step_run.run.policy_version.definition.reference_permission,
+        )
         target = generic_target(record)
         if operation not in RecordOperation.values:
             raise ValidationError("Unknown step record operation.")

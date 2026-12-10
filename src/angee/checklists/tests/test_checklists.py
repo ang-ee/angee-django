@@ -65,6 +65,7 @@ from angee.timeline.reading import Timeline
 ChecklistEvidence = apps.get_model("checklists", "ChecklistEvidence")
 ChecklistResult = apps.get_model("checklists", "ChecklistResult")
 Decision = apps.get_model("decisions", "Decision")
+Selection = apps.get_model("referencepermissions", "Selection")
 
 CATEGORIES = ("identity", "content", "archive")
 LABELS = {"identity": "Identity", "content": "Content", "archive": "Archive"}
@@ -186,7 +187,7 @@ def _checklist_errors(errors: list[Any], *models_: Any) -> list[Any]:
 
 def test_the_check_accepts_the_declared_checklist_type(db: None) -> None:
     del db
-    assert set(ChecklistResult.declared_target_models().values()) == {Inspection, Notice, Shipment}
+    assert set(ChecklistResult.declared_target_models().values()) == {Inspection, Notice, Shipment, Selection}
     assert [error for error in ChecklistResult.check() if error.id.startswith("checklists.")] == []
 
 
@@ -196,6 +197,7 @@ def test_the_check_reports_a_checklist_type_without_a_relation() -> None:
     assert sorted((error.id, error.obj.__name__) for error in errors) == [
         ("checklists.E002", "Inspection"),
         ("checklists.E002", "Notice"),
+        ("checklists.E002", "Selection"),
         ("checklists.E002", "Shipment"),
     ]
 

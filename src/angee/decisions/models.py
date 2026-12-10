@@ -127,6 +127,19 @@ class Decision(OwnerMixin, OptimisticLockMixin, AppendOnlyModel, AngeeDataModel,
         return {}
 
     @classmethod
+    def asking_reference_permission(
+        cls, request: DecisionRequest, *, actor: Any, model: type[models.Model],
+    ) -> str:
+        """Permission admitting this asker's references to ``model``; ordinary read by default.
+
+        Contributors may opt in for a specific request, principal and model.
+        This governs only asking, including proposed related values. Requesters,
+        assignees, evidence readers, answers and reader projections keep ordinary
+        read, even when the asker also occupies one of those roles.
+        """
+        return "read"
+
+    @classmethod
     def prepare_request(cls, request: DecisionRequest, *, actor: Any) -> dict[str, Any]:
         """Validate contributor admission and return contributor-owned concrete create fields.
 

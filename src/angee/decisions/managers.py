@@ -324,7 +324,7 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
         self, request: DecisionRequest, *, actor: Any, evidence_readers: Sequence[Any] = (),
         ownerless: bool = False,
     ) -> Any:
-        """Admit one question after checking its participants' standing read access.
+        """Admit one question after checking its participants' standing reference access.
 
         ``ownerless`` composes the native ownership choice for questions raised
         by another lifecycle: its actor gains no implicit answer authority.
@@ -356,11 +356,18 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
         asking = users[actor_user_id(to_subject_ref(actor))] if actor is not None else None
         assignees = tuple(users[actor_user_id(to_subject_ref(person))] for person in request.assignees)
         requester = users[actor_user_id(to_subject_ref(request.requester))] if request.requester is not None else None
+
+        def permission(model: Any) -> str:
+            return self.model.asking_reference_permission(request, actor=asking, model=model)
+
         related_records: list[Any] = []
         try:
             DecisionProposal.model_validate(
                 request.proposal.model_dump(mode="json"),
-                context={"records": request.records, "actor": actor, "related_records": related_records},
+                context={
+                    "records": request.records, "actor": actor, "related_records": related_records,
+                    **({"reference_permission": permission} if asking is not None else {}),
+                },
             )
         except ValueError as error:
             raise ValidationError({"proposal": str(error)}) from error
@@ -371,7 +378,11 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
                 for record in (*request.records, *related_records)
             ),
         )
-        readable_records(references, tuple(users[identity] for identity in ids))
+        if asking is not None:
+            readable_records(references, (asking,), permission=permission)
+        readers = (*((requester,) if requester is not None else ()), *assignees, *evidence_readers)
+        if readers or asking is None:
+            readable_records(references, readers)
         targets = {generic_target(record) for record in request.records}
         with transaction.atomic():
             prepared = self.model.prepare_request(request, actor=actor)

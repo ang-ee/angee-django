@@ -503,7 +503,9 @@ read, created, changed, deleted or called. Admission inputs use the same relatio
 with no step. Readers see record identities through their current read scope.
 
 **Derived-from evidence** — a frozen fact or source link admitted through
-`angee.provenance.evidence`'s standing-read check. Decisions, run inputs and
+`angee.provenance.evidence`'s standing permission check (ordinary read unless
+the capability owner declares a reference permission). Reader projections keep
+ordinary read. Decisions, run inputs and
 extraction retain their own edges to this shared source identity.
 
 ## Decisions
