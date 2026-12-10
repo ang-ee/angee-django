@@ -2,18 +2,15 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, ClassVar
 
 from django.core.exceptions import ValidationError
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
-from pydantic.json_schema import JsonDict
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, model_validator
 
 from angee.base.validators import validate, validator
 from angee.workflows.formatting import render_format_value
-from angee.workflows.schemas import InputName, embed_schema, named_input_schema, unique_input_names
+from angee.workflows.schemas import NamedInputsConfig, ObjectSchema, TemplateLine, embed_schema
 from angee.workflows.steps import Settlement, Step
-
-_LINE: JsonDict = {"widget": "textarea", "widgetOptions": {"template": {"inputs": "inputs", "singleLine": True}}}
 
 
 class TransformInput(BaseModel):
@@ -23,41 +20,24 @@ class TransformInput(BaseModel):
     data: JsonValue = Field(title="Data to reshape")
 
 
-class TransformConfig(BaseModel):
-    """Where the list is, how each output field is read, and how many items continue."""
+class TransformConfig(NamedInputsConfig):
+    """Where the list is, how each output field is read, and how many items continue.
 
-    model_config = ConfigDict(extra="forbid")
-    inputs: list[InputName] = Field(default=[], json_schema_extra={"widget": "tagInput"})
-    """Named inputs beside ``data``, each bound on its own; settings read them as ``input[name]``."""
-    list_path: str = Field(default="", json_schema_extra=_LINE)
+    Named inputs arrive beside ``data``; settings read them as ``input[name]``.
+    """
+
+    keep_base_data: ClassVar[bool] = True
+    list_path: TemplateLine = ""
     """Optional dotted path to a list in ``data``; empty reads the whole of ``data``. An object (an API that
     answers with one record) is one item, so the output is ``items`` with one element. One placeholder may give
     a list of keys."""
-    fields: dict[str, Any] = Field(
+    fields: ObjectSchema = Field(
         json_schema_extra={"widget": "jsonSchemaFields", "widgetOptions": {"valueField": "map", "valueLabel": "From"}},
     )
     """The object schema of each output item, edited with ``map`` beside it."""
     map: dict[str, str] = Field(default={})
     """Per field: a dotted path in the item, or a constant after ``=``. Placeholders render first."""
     limit: int = Field(default=100, ge=1, le=1000)
-
-    @field_validator("inputs")
-    @classmethod
-    def unique_inputs(cls, names: list[str]) -> list[str]:
-        """Refuse repeated or reserved input names at publication."""
-        return unique_input_names(names)
-
-    @field_validator("fields")
-    @classmethod
-    def object_schema(cls, schema: dict[str, Any]) -> dict[str, Any]:
-        """Require a checked object schema the step's output schema can embed."""
-        if schema.get("type") != "object":
-            raise ValueError("The fields schema must have type object.")
-        try:
-            embed_schema(schema, {})
-        except ValidationError as error:
-            raise ValueError("; ".join(error.messages)) from None
-        return schema
 
     @model_validator(mode="after")
     def map_names_fields(self) -> TransformConfig:
@@ -96,8 +76,8 @@ class TransformData(Step[TransformInput, None, TransformConfig]):
     @classmethod
     def input_schema(cls, *, config: Any = None) -> dict[str, Any]:
         """Expose ``data`` and the configured named inputs as the step's input contract."""
-        base = {**super().input_schema(), "additionalProperties": False}
-        return named_input_schema(base, config.inputs, keep_data=True) if config is not None and config.inputs else base
+        base = super().input_schema()
+        return config.input_schema(base) if config is not None else {**base, "additionalProperties": False}
 
     @classmethod
     def output_schema(cls, *, config: Any = None, outcomes: set[str] | None = None) -> dict[str, Any]:

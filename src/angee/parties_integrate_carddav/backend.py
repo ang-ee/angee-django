@@ -50,6 +50,7 @@ from angee.integrate.streams import (
     StreamPage,
     WriteBackResult,
 )
+from angee.integrate.xml import parse_untrusted_xml
 from angee.parties.backends import (
     ADDRESSBOOKS,
     CONTACTS,
@@ -78,7 +79,6 @@ A card whose inline photo is as large as storage's default image cap (``ANGEE_ST
 5 MiB) is about 6.7 MiB once base64-encoded, so the cap admits such a card with room to spare while
 bounding the memory of one parse. Multigets split to fit; oversized singletons are quarantined.
 """
-_XML_FEED_BYTES = 64 * 1024
 """Bound each Expat feed so a document type refusal stops before the rest of the body."""
 _PHOTO_UNAVAILABLE = "The vCard photo could not be retrieved."
 # vCard's reserved year for a birthday/anniversary whose year is omitted (``--MMDD``).
@@ -1028,20 +1028,10 @@ def _quarantined(href: str, payload: dict[str, Any], *, remote_version: str = ""
     )
 
 
-class _RefuseDoctype(ElementTree.TreeBuilder):
-    """Refuse document types; Expat surfaces the refusal at the current feed boundary."""
-
-    def doctype(self, name: str, pubid: str | None, system: str | None) -> None:
-        raise ElementTree.ParseError("DAV responses may not declare a document type.")
-
-
 def _xml(body: bytes) -> ElementTree.Element:
-    """Parse DAV in bounded feeds so a document type refusal stops before later chunks."""
+    """Parse a DAV answer through integrate's untrusted-XML parser, which refuses any document type."""
 
-    parser = ElementTree.XMLParser(target=_RefuseDoctype())
-    for start in range(0, len(body), _XML_FEED_BYTES):
-        parser.feed(body[start : start + _XML_FEED_BYTES])
-    return parser.close()
+    return parse_untrusted_xml(body)
 
 
 def _href(response_el: Any) -> str:

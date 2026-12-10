@@ -7,7 +7,7 @@ from typing import Annotated, Any, Self
 
 from django.apps import apps
 from django.core.exceptions import PermissionDenied, ValidationError
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StringConstraints, model_validator
 from pydantic.json_schema import SkipJsonSchema
 from rebac import actor_context, generic_target, to_object_ref
 
@@ -25,7 +25,7 @@ from angee.base.models.identity import instance_from_public_id, public_id_of
 from angee.base.validators import validate
 from angee.jobs.timeouts import task_time_budget
 from angee.workflows.formatting import render_format_text
-from angee.workflows.schemas import InputName, embed_schema, named_input_schema, unique_input_names
+from angee.workflows.schemas import NamedInputsConfig, ObjectSchema, TemplateText, embed_schema
 from angee.workflows.steps import Done, Fail, RetryPolicy, Settlement, Step, StepMode
 from angee.workflows.triggers import TriggerGrantTarget
 
@@ -84,38 +84,16 @@ class GroundingPolicy(BaseModel):
         return f"The agent answer is ungrounded: {'; '.join(missing)}. The turn called {made}."
 
 
-class AgentPromptConfig(BaseModel):
-    """The agent both agent steps ask, the plain format text of the prompt, and its named inputs."""
+class AgentPromptConfig(NamedInputsConfig):
+    """The agent both agent steps ask, the plain format text of the prompt, and its named inputs.
 
-    model_config = ConfigDict(extra="forbid")
+    With no named inputs the prompt reads the bound ``data``.
+    """
+
     agent: str = Field(min_length=1, json_schema_extra={"relation": {"resource": "agents.Agent"}})
-    prompt_template: str = Field(
-        min_length=1, json_schema_extra={"widget": "textarea", "widgetOptions": {"template": {"inputs": "inputs"}}}
-    )
-    inputs: list[InputName] = Field(default_factory=list, json_schema_extra={"widget": "tagInput"})
-    """Named inputs, each bound on its own; the template reads them as ``input[name]``. Empty keeps ``data``."""
-    output: dict[str, Any] | None = Field(default=None, json_schema_extra={"widget": "jsonSchemaFields"})
+    prompt_template: TemplateText = Field(min_length=1)
+    output: ObjectSchema | None = Field(default=None, json_schema_extra={"widget": "jsonSchemaFields"})
     """The object JSON schema of the answer, carried as the step result's ``output``; none asks for text."""
-
-    @field_validator("inputs")
-    @classmethod
-    def unique_inputs(cls, names: list[str]) -> list[str]:
-        """Refuse repeated or reserved input names at publication."""
-        return unique_input_names(names)
-
-    @field_validator("output")
-    @classmethod
-    def object_schema(cls, schema: dict[str, Any] | None) -> dict[str, Any] | None:
-        """Require a checked JSON schema of type object that the step's output schema can embed."""
-        if schema is None:
-            return None
-        if schema.get("type") != "object":
-            raise ValueError("The output schema must have type object.")
-        try:
-            embed_schema(schema, {})
-        except ValidationError as error:
-            raise ValueError("; ".join(error.messages)) from None
-        return schema
 
 
 class StartConversationConfig(AgentPromptConfig):
@@ -147,8 +125,8 @@ class AgentStep[I: PromptInput, O, C: AgentPromptConfig](Step[I, O, C]):
     @classmethod
     def input_schema(cls, *, config: Any = None) -> dict[str, Any]:
         """Expose configured named inputs as the step's input contract."""
-        base = {**super().input_schema(), "additionalProperties": False}
-        return named_input_schema(base, config.inputs) if config is not None and config.inputs else base
+        base = super().input_schema()
+        return config.input_schema(base) if config is not None else {**base, "additionalProperties": False}
 
     @classmethod
     def output_schema(cls, *, config: Any = None, outcomes: set[str] | None = None) -> dict[str, Any]:
@@ -393,7 +371,7 @@ class CloseConversation(Step[ConversationOutput, ConversationOutput, None]):
 class AgentCallConfig(AgentPromptConfig):
     """Select an agent, plain format text, the object schema of its answer and the answer used without one."""
 
-    output: dict[str, Any] = Field(
+    output: ObjectSchema = Field(
         json_schema_extra={
             "widget": "jsonSchemaFields",
             "widgetOptions": {"valueField": "fallback", "valueLabel": "If no answer"},

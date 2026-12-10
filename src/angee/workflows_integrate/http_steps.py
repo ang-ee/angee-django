@@ -5,9 +5,9 @@ from __future__ import annotations
 import json
 import re
 from datetime import timedelta
-from typing import Any, Literal
+from typing import Any, ClassVar, Literal
 from urllib.parse import quote, unquote, urlencode, urlsplit, urlunsplit
-from xml.parsers import expat
+from xml.etree import ElementTree
 
 from django.apps import apps
 from django.core.exceptions import ValidationError
@@ -19,11 +19,12 @@ from angee.base.models.identity import instance_from_public_id
 from angee.base.validators import validate
 from angee.integrate.http import HttpClient, HttpRefusal
 from angee.integrate.net import parse_http_url
+from angee.integrate.xml import DtdRefused, parse_untrusted_xml
 from angee.workflows.formatting import render_format_text, render_format_value
-from angee.workflows.schemas import InputName, embed_schema, named_input_schema, unique_input_names
+from angee.workflows.schemas import JsonSchema, NamedInputsConfig, TemplateLine, TemplateText, embed_schema
 from angee.workflows.steps import Retryable, RetryPolicy, Settlement, Step, StepMode
 from angee.workflows.triggers import TriggerGrantTarget
-from angee.workflows_integrate.xml_reader import DtdRefused, parse_xml_without_dtd, xml_to_json
+from angee.workflows_integrate.xml_reader import xml_to_json
 
 DEFAULT_MAX_BYTES = 1_000_000
 """The default answer size cap."""
@@ -40,8 +41,6 @@ REFUSED_HEADERS = frozenset({
     "x-api-key", "api-key", "apikey", "x-auth-token", "x-access-token", "x-goog-api-key",
     "ocp-apim-subscription-key",
 })
-_TEMPLATE: JsonDict = {"widget": "textarea", "widgetOptions": {"template": {"inputs": "inputs"}}}
-_LINE: JsonDict = {"widget": "textarea", "widgetOptions": {"template": {"inputs": "inputs", "singleLine": True}}}
 _WITH_BODY: JsonDict = {"showWhen": {"field": "method", "in": ["POST", "PUT", "PATCH"]}}
 
 
@@ -65,39 +64,29 @@ class HttpInput(BaseModel):
     context: JsonValue = Field(default=None, title="Context passed through")
 
 
-class HttpRequestConfig(BaseModel):
-    """What to send, where, and how to read the answer."""
+class HttpRequestConfig(NamedInputsConfig):
+    """What to send, where, and how to read the answer; named inputs arrive beside ``context`` as ``input[name]``."""
 
-    model_config = ConfigDict(extra="forbid")
+    owned_input_names: ClassVar[frozenset[str]] = frozenset({"context"})
     method: Literal["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"] = "GET"
     connection: str | None = Field(
         default=None, json_schema_extra={"relation": {"resource": "integrate.HttpApiConnection"}},
     )
     """An HTTP API connection: its base URL, allowed hosts and credential. None sends to a public https URL."""
-    url: str = Field(min_length=1, max_length=4096, json_schema_extra=_LINE)
+    url: TemplateLine = Field(min_length=1, max_length=4096)
     """A path joined to the connection's base URL, or a full https URL."""
-    inputs: list[InputName] = Field(default=[], json_schema_extra={"widget": "tagInput"})
-    """Named inputs beside ``context``, each bound on its own; values read them as ``input[name]``."""
     query: list[NameValue] = _rows("Query")
     headers: list[NameValue] = _rows("Headers")
     body_type: Literal["none", "json", "form", "raw"] = Field(default="none", json_schema_extra=_WITH_BODY)
-    body: str = Field(default="", max_length=65536, json_schema_extra={**_TEMPLATE, **_WITH_BODY})
+    body: TemplateText = Field(default="", max_length=65536, json_schema_extra=_WITH_BODY)
     """JSON text for ``json`` and ``form`` (an object); its string values render. ``raw`` renders as text."""
     response_format: Literal["auto", "json", "xml", "text"] = "auto"
-    output: dict[str, Any] | None = Field(default=None, json_schema_extra={"widget": "jsonSchemaFields"})
+    output: JsonSchema | None = Field(default=None, json_schema_extra={"widget": "jsonSchemaFields"})
     """The JSON schema of the answer body; it fails the step when the body does not match."""
     timeout: int = Field(default=30, ge=1, le=120)
     """Seconds to wait for the answer."""
     max_bytes: int = Field(default=DEFAULT_MAX_BYTES, ge=1, le=MAX_BYTES)
     """The largest answer read; a bigger answer fails the step."""
-
-    @field_validator("inputs")
-    @classmethod
-    def unique_inputs(cls, names: list[str]) -> list[str]:
-        """Refuse repeated or reserved input names at publication."""
-        if "context" in names:
-            raise ValueError("Input names cannot be context.")
-        return unique_input_names(names)
 
     @field_validator("headers")
     @classmethod
@@ -119,17 +108,6 @@ class HttpRequestConfig(BaseModel):
             except ValidationError as error:
                 raise ValueError(f"Without a connection, {error.messages[0]}") from None
         return self
-
-    @field_validator("output")
-    @classmethod
-    def checked_schema(cls, schema: dict[str, Any] | None) -> dict[str, Any] | None:
-        """Require a schema the step's output schema can embed."""
-        if schema is not None:
-            try:
-                embed_schema(schema, {})
-            except ValidationError as error:
-                raise ValueError("; ".join(error.messages)) from None
-        return schema
 
     @model_validator(mode="after")
     def body_only_when_sent(self) -> HttpRequestConfig:
@@ -209,8 +187,8 @@ class HttpRequest(Step[HttpInput, None, HttpRequestConfig]):
     @classmethod
     def input_schema(cls, *, config: Any = None) -> dict[str, Any]:
         """Expose ``context`` and the configured named inputs."""
-        base = {**super().input_schema(), "additionalProperties": False}
-        return named_input_schema(base, config.inputs) if config is not None and config.inputs else base
+        base = super().input_schema()
+        return config.input_schema(base) if config is not None else {**base, "additionalProperties": False}
 
     @classmethod
     def output_schema(cls, *, config: Any = None, outcomes: set[str] | None = None) -> dict[str, Any]:
@@ -343,10 +321,10 @@ class HttpRequest(Step[HttpInput, None, HttpRequestConfig]):
                 raise ValidationError("The response is not valid JSON.") from None
         if kind == "xml":
             try:
-                return xml_to_json(parse_xml_without_dtd(content))
+                return xml_to_json(parse_untrusted_xml(content))
             except DtdRefused:
                 raise ValidationError("The response declares a DTD, which is not read.") from None
-            except expat.ExpatError:
+            except ElementTree.ParseError:
                 raise ValidationError("The response is not valid XML.") from None
         return response.text
 

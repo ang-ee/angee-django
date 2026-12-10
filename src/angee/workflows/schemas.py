@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Iterable, Iterator, Sequence
-from typing import Annotated, Any
+from typing import Annotated, Any, ClassVar
 
 from django.core.exceptions import ValidationError
-from pydantic import StringConstraints
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic.json_schema import JsonDict
 
 from angee.base.schemas.references import (
     SCHEMA_ANNOTATIONS,
@@ -247,3 +248,70 @@ def named_input_schema(base: dict[str, Any], names: list[str], *, keep_data: boo
     properties.update({name: {"title": name.replace("_", " ").capitalize()} for name in names})
     required = [name for name in base.get("required", []) if keep_data or name != "data"] + names
     return {**base, "properties": properties, "required": required, "additionalProperties": False}
+
+
+TEMPLATE_WIDGET: JsonDict = {"widget": "textarea", "widgetOptions": {"template": {"inputs": "inputs"}}}
+LINE_WIDGET: JsonDict = {"widget": "textarea", "widgetOptions": {"template": {"inputs": "inputs", "singleLine": True}}}
+
+TemplateText = Annotated[str, Field(json_schema_extra=TEMPLATE_WIDGET)]
+"""Format text that reads ``{input[name]}``, edited with its placeholders highlighted."""
+TemplateLine = Annotated[str, Field(json_schema_extra=LINE_WIDGET)]
+"""One line of format text that reads ``{input[name]}``: a URL, a path, a title."""
+
+
+def _embeddable(schema: dict[str, Any]) -> dict[str, Any]:
+    try:
+        embed_schema(schema, {})
+    except ValidationError as error:
+        raise ValueError("; ".join(error.messages)) from None
+    return schema
+
+
+def _object_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    if schema.get("type") != "object":
+        raise ValueError("The schema must have type object.")
+    return _embeddable(schema)
+
+
+JsonSchema = Annotated[
+    dict[str, Any], AfterValidator(_embeddable), Field(json_schema_extra={"widget": "jsonSchemaFields"}),
+]
+"""A checked JSON schema a step's output schema can embed, edited field by field."""
+ObjectSchema = Annotated[
+    dict[str, Any], AfterValidator(_object_schema), Field(json_schema_extra={"widget": "jsonSchemaFields"}),
+]
+"""A :data:`JsonSchema` of type object: the fields of an answer or of each item."""
+InputNames = Annotated[
+    list[InputName], AfterValidator(unique_input_names), Field(json_schema_extra={"widget": "tagInput"}),
+]
+"""Unique named inputs, none of the fields a step already owns (``RESERVED_INPUT_NAMES``)."""
+
+
+class NamedInputsConfig(BaseModel):
+    """A step config whose ``inputs`` name the fields bound on their own beside the step's base input.
+
+    A step's ``input_schema`` hook passes its base input contract to :meth:`input_schema`,
+    which adds one required field per name. ``owned_input_names`` are more fields the
+    step's own input keeps (an HTTP request's ``context``); ``keep_base_data`` keeps its
+    ``data`` beside the named inputs.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    inputs: InputNames = []
+    """Named inputs, each bound on its own; templates and settings read them as ``input[name]``."""
+
+    owned_input_names: ClassVar[frozenset[str]] = frozenset()
+    keep_base_data: ClassVar[bool] = False
+
+    @field_validator("inputs")
+    @classmethod
+    def not_owned(cls, names: list[str]) -> list[str]:
+        """Refuse a name the step's own input already holds."""
+        if owned := cls.owned_input_names.intersection(names):
+            raise ValueError(f"Input names cannot be {', '.join(sorted(owned))}.")
+        return names
+
+    def input_schema(self, base: dict[str, Any]) -> dict[str, Any]:
+        """The step's input contract: ``base`` closed, with one required field per named input."""
+        closed = {**base, "additionalProperties": False}
+        return named_input_schema(closed, self.inputs, keep_data=self.keep_base_data) if self.inputs else closed

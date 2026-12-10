@@ -13,10 +13,11 @@ from rebac import system_context
 from angee.base.models.identity import public_id_of
 from angee.integrate.credentials import CredentialKind
 from angee.integrate.testing.http import mock_transport
+from angee.integrate.xml import parse_untrusted_xml
 from angee.workflows.states import RunStatus
 from angee.workflows.testing.drivers import load_workflow, run_until, start_run
 from angee.workflows_integrate.http_steps import HttpRequest, HttpRequestConfig
-from angee.workflows_integrate.xml_reader import parse_xml_without_dtd, xml_to_json
+from angee.workflows_integrate.xml_reader import xml_to_json
 
 StepRun = apps.get_model("workflows", "StepRun")
 Credential = apps.get_model("integrate", "Credential")
@@ -127,7 +128,7 @@ def test_url_path_from_input_rss_body_and_context_echo(execution: Any) -> None:
 
 
 def test_xml_to_json_keeps_attributes_text_and_local_names() -> None:
-    root = parse_xml_without_dtd(
+    root = parse_untrusted_xml(
         b'<feed xmlns="http://www.w3.org/2005/Atom"><entry><link href="a"/><link href="b"/>'
         b'<title type="text">T</title></entry></feed>'
     )
