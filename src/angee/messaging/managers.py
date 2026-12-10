@@ -3116,6 +3116,26 @@ class MessageQuerySet[MessageT: Message](
             queryset = queryset.searching(term)
         return queryset.distinct()
 
+    def in_record(
+        self, record: Any, message_id: str, *, role: str = "chatter", trashed: bool = False,
+    ) -> MessageT | None:
+        """Return one message of ``record``'s thread by public id, in or out of the trash.
+
+        Elevated structural lookup, like the transcript it serves: the caller has
+        gated the record's read and, for a trashed message, its moderation; a role
+        other than the record's own chatter also requires the thread's read.
+        """
+
+        thread = apps.get_model("messaging", "Thread").objects.readable_for_record(record, role=role)
+        if thread is None:
+            return None
+        return (
+            self.sudo(reason="messaging.message.in_record")
+            .for_thread(thread)
+            .filter(is_trashed=trashed, **self.model.public_id_lookup(str(message_id)))
+            .first()
+        )
+
     def for_record(
         self,
         record: Any,
@@ -4823,26 +4843,6 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
         """Restore a trashed comment of ``thread`` as its record's moderator and recount."""
 
         return self._moderate_in_thread(message, thread=thread, trash=False)
-
-    def in_record(
-        self, record: Any, message_id: str, *, role: str = "chatter", trashed: bool = False,
-    ) -> MessageT | None:
-        """Return one message of ``record``'s thread by public id, in or out of the trash.
-
-        Elevated structural lookup, like the transcript it serves: the caller has
-        gated the record's read and, for a trashed message, its moderation; a role
-        other than the record's own chatter also requires the thread's read.
-        """
-
-        thread = apps.get_model("messaging", "Thread").objects.readable_for_record(record, role=role)
-        if thread is None:
-            return None
-        return (
-            self.sudo(reason="messaging.message.in_record")
-            .for_thread(thread)
-            .filter(is_trashed=trashed, **self.model.public_id_lookup(str(message_id)))
-            .first()
-        )
 
     def _moderate_in_thread(self, message: Any, *, thread: Any, trash: bool, reason: str = "") -> Any:
         """Lock, re-authorize and trash or restore one comment, then recount its thread."""

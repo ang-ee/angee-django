@@ -1012,6 +1012,8 @@ class ThreadBindingMixin(PersistenceRulesMixin):
 class ThreadParentMixin(ParentAccessMixin, ThreadBindingMixin):
     """One thread-access parent rule, shared by instance, raw and collection writes."""
 
+    # Thread.merge_fields rebinds these copies when it folds the owning chatter.
+    merge_policies: ClassVar[Mapping[str, Any]] = {"parent": MergePolicy.KEEP}
     binding_fields = ("parent_content_type", "parent_object_id")
     binding_move_reasons = ("merge", "messaging.message.correct_source_thread")
     objects = ThreadBindingManager()
