@@ -279,7 +279,7 @@ def test_an_implementation_key_pickles_as_its_own_member() -> None:
 
     member = ImplClassField(_EnumImpl).to_python("base")
     assert pickle.loads(pickle.dumps(member)) is member
-    query = VcsBridge.objects.filter(backend_class="stub").query
+    query = VcsBridge._base_manager.filter(backend_class="stub").query
     assert str(pickle.loads(pickle.dumps(query))) == str(query)
 
 
