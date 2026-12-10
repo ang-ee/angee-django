@@ -134,21 +134,21 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v5
-        if: ${{ !cancelled() && (inputs.uv-enabled) }}
+        if: inputs.uv-enabled
       - uses: astral-sh/setup-uv@v7
-        if: ${{ !cancelled() && (inputs.uv-enabled) }}
+        if: inputs.uv-enabled
         with:
           python-version: ${{ inputs.python-version }}
-      - if: ${{ !cancelled() && (inputs.uv-enabled && contains(fromJSON(needs.select.outputs.plan).quality.paths, 'lint')) }}
+      - if: ${{ inputs.uv-enabled && contains(fromJSON(needs.select.outputs.plan).quality.paths, 'lint') }}
         run: uv run --locked python -m ruff check . --no-cache
-      - if: ${{ !cancelled() && (inputs.uv-enabled && contains(fromJSON(needs.select.outputs.plan).quality.paths, 'python')) }}
+      - if: ${{ inputs.uv-enabled && contains(fromJSON(needs.select.outputs.plan).quality.paths, 'python') }}
         run: uv run --locked lint-imports --no-cache
-      - if: ${{ !cancelled() && (inputs.uv-enabled && contains(fromJSON(needs.select.outputs.plan).quality.paths, 'python')) }}
+      - if: ${{ inputs.uv-enabled && contains(fromJSON(needs.select.outputs.plan).quality.paths, 'python') }}
         run: uv run --locked python -m mypy src
         env:
           PYTHONPATH: src
       - name: Check reached source-only contracts
-        if: ${{ !cancelled() && (inputs.uv-enabled) }}
+        if: inputs.uv-enabled
         env:
           CHECK_SOURCE: ${{ contains(fromJSON(needs.select.outputs.plan).quality.paths, 'source') }}
           CHECK_TEMPLATE_METADATA: ${{ contains(fromJSON(needs.select.outputs.plan).quality.paths, 'template-metadata') }}
@@ -162,16 +162,16 @@ jobs:
           fi
           uv run --locked python -m pytest -p no:django --noconftest -c /dev/null --rootdir=. -q "${tests[@]}"
       - name: Start from an empty stack directory
-        if: ${{ !cancelled() && (inputs.consumer-path != '' || inputs.consumer-quality-tests != '[]') }}
+        if: ${{ inputs.consumer-path != '' || inputs.consumer-quality-tests != '[]' }}
         run: rm -rf stack
       - uses: actions/checkout@v5
-        if: ${{ !cancelled() && (inputs.consumer-path != '' || inputs.consumer-quality-tests != '[]') }}
+        if: ${{ inputs.consumer-path != '' || inputs.consumer-quality-tests != '[]' }}
         with:
           repository: ${{ inputs.framework-repository }}
           ref: ${{ github.repository == 'ang-ee/angee-django' && github.sha || inputs.framework-ref }}
           path: stack/workspaces/src/angee
       - uses: ./stack/workspaces/src/angee/.github/actions/prepare-checks
-        if: ${{ !cancelled() && (inputs.consumer-path != '' || inputs.consumer-quality-tests != '[]') }}
+        if: ${{ inputs.consumer-path != '' || inputs.consumer-quality-tests != '[]' }}
         id: prepare
         with:
           slot: ${{ env.PRIMARY_SLOT }}
@@ -185,7 +185,7 @@ jobs:
           python-version: ${{ inputs.python-version }}
           roots: ${{ inputs.consumer-roots }}
       - name: Check consumer source without the shared host
-        if: ${{ !cancelled() && (inputs.consumer-path != '' || inputs.consumer-quality-tests != '[]') }}
+        if: ${{ inputs.consumer-path != '' || inputs.consumer-quality-tests != '[]' }}
         working-directory: stack
         env:
           QUALITY_TESTS: ${{ inputs.consumer-quality-tests }}
@@ -200,7 +200,7 @@ jobs:
             "$GITHUB_WORKSPACE/stack/.venv/bin/python" -m pytest -p no:django --noconftest -c /dev/null --rootdir=. -q "${tests[@]}"
           fi
       - name: Typecheck the consumer with the framework policy and native typing host
-        if: ${{ !cancelled() && (inputs.consumer-path != '' && contains(fromJSON(needs.select.outputs.plan).quality.paths, 'python')) }}
+        if: ${{ inputs.consumer-path != '' && contains(fromJSON(needs.select.outputs.plan).quality.paths, 'python') }}
         working-directory: stack
         env:
           CONSUMER_PATH: ${{ inputs.consumer-path }}
@@ -649,7 +649,6 @@ jobs:
         env:
           PACKAGES: ${{ toJSON(fromJSON(needs.select.outputs.plan).packages) }}
         run: |
-          status=0
           filters=( --filter './packages/**' )
           if [ "$(jq -r '.mode' <<< "$PACKAGES")" = selected ]; then
             filters=( --filter '!./src/**' --filter '!./examples/**' )
@@ -657,20 +656,14 @@ jobs:
               jq -r '.paths[]' <<< "$PACKAGES"
             )
           fi
-          pnpm -r --no-bail --fail-if-no-match "${filters[@]}" typecheck || status=1
-          pnpm -r --no-bail --fail-if-no-match "${filters[@]}" test || status=1
-          exit $status
-        if: ${{ !cancelled() }}
-      - run: |-
-          pnpm -r --filter './packages/**' --filter '!@angee/storybook' build
-        if: ${{ !cancelled() }}
+          pnpm -r --fail-if-no-match "${filters[@]}" typecheck
+          pnpm -r --fail-if-no-match "${filters[@]}" test
+      - run: pnpm -r --filter './packages/**' --filter '!@angee/storybook' build
       - run: node packages/scripts/check-dist-imports.mjs
-        if: ${{ !cancelled() }}
       - run: node packages/ui/scripts/check-views-exports.mjs
 
   # Consumers keep their authored project roots for legacy tests and use native
   # addon roots for a focused integration. The matrix does not encode test policy.
-        if: ${{ !cancelled() }}
   stack-shard:
     name: stack ${{ matrix.kind }} ${{ matrix.group }}/${{ matrix.splits }}
     needs: select
@@ -747,7 +740,7 @@ jobs:
         working-directory: stack
         run: .venv/bin/python manage.py compose
       - name: Verify native migration history and SDL
-        if: ${{ !cancelled() && (matrix.kind == 'integration' && fromJSON(needs.select.outputs.plan).stack.mode != 'empty') }}
+        if: ${{ matrix.kind == 'integration' && fromJSON(needs.select.outputs.plan).stack.mode != 'empty' }}
         working-directory: stack
         run: |
           .venv/bin/python manage.py makemigrations --noinput
@@ -761,7 +754,8 @@ jobs:
           '
       - name: Migrate the selected composition
         if: >-
-          ${{ !cancelled() && (matrix.kind == 'integration' && fromJSON(needs.select.outputs.plan).stack.mode == 'selected' && fromJSON(needs.select.outputs.plan).packages.mode == 'empty') }}
+          ${{ matrix.kind == 'integration' && fromJSON(needs.select.outputs.plan).stack.mode == 'selected' &&
+          fromJSON(needs.select.outputs.plan).packages.mode == 'empty' }}
         working-directory: stack
         run: |
           .venv/bin/python manage.py migrate --noinput
@@ -769,7 +763,7 @@ jobs:
           # Until it runs, the checks report the stored policy as behind the apps (rebac.W016).
           .venv/bin/python manage.py rebac sync
       - name: Provision the composed stack
-        if: ${{ !cancelled() && (matrix.kind == 'integration' && fromJSON(needs.select.outputs.plan).stack.mode == 'full') }}
+        if: ${{ matrix.kind == 'integration' && fromJSON(needs.select.outputs.plan).stack.mode == 'full' }}
         working-directory: stack
         run: .venv/bin/python manage.py provision
       # Composition escapes the bare source host cannot see: every system check on the
@@ -779,7 +773,9 @@ jobs:
       # only load.
       - name: Smoke the composed models
         if: >-
-          ${{ !cancelled() && (matrix.kind == 'integration' && (fromJSON(needs.select.outputs.plan).stack.mode == 'full' || (fromJSON(needs.select.outputs.plan).stack.mode == 'selected' && fromJSON(needs.select.outputs.plan).packages.mode == 'empty'))) }}
+          ${{ matrix.kind == 'integration' && (fromJSON(needs.select.outputs.plan).stack.mode == 'full' ||
+          (fromJSON(needs.select.outputs.plan).stack.mode == 'selected' &&
+          fromJSON(needs.select.outputs.plan).packages.mode == 'empty')) }}
         working-directory: stack
         run: |
           .venv/bin/python manage.py check --database default
@@ -815,10 +811,10 @@ jobs:
           assert not failures, "\n".join(failures)
           '
       - name: Size the PostgreSQL lock table for consumer test schemas
-        if: ${{ !cancelled() && (matrix.kind == 'consumer') }}
+        if: ${{ matrix.kind == 'consumer' }}
         run: *size-postgres-lock-table
       - name: Run the consumer's PostgreSQL test shard
-        if: ${{ !cancelled() && (matrix.kind == 'consumer') }}
+        if: ${{ matrix.kind == 'consumer' }}
         working-directory: stack
         env:
           ANGEE_PROJECT_DIR: ${{ github.workspace }}/stack
@@ -865,7 +861,7 @@ jobs:
           PY
       - name: Identify the composed web projects
         id: fragments
-        if: ${{ !cancelled() && (matrix.kind == 'integration' && fromJSON(needs.select.outputs.plan).stack.mode != 'empty') }}
+        if: ${{ matrix.kind == 'integration' && fromJSON(needs.select.outputs.plan).stack.mode != 'empty' }}
         working-directory: stack
         env:
           PLAN: ${{ needs.select.outputs.plan }}
@@ -898,34 +894,34 @@ jobs:
             echo "reached=true" >> "$GITHUB_OUTPUT"
           fi
       - uses: pnpm/action-setup@v5
-        if: ${{ !cancelled() && (steps.fragments.outputs.reached == 'true') }}
+        if: steps.fragments.outputs.reached == 'true'
         with:
           version: 11.1.3
           dest: ${{ runner.temp }}/setup-pnpm
       - uses: actions/setup-node@v5
-        if: ${{ !cancelled() && (steps.fragments.outputs.reached == 'true') }}
+        if: steps.fragments.outputs.reached == 'true'
         with:
           node-version: "26"
           package-manager-cache: false
       - name: Check reached fragments against generated documents
-        if: ${{ !cancelled() && (steps.fragments.outputs.reached == 'true') }}
+        if: steps.fragments.outputs.reached == 'true'
         working-directory: stack
         env:
           TEST_FRAGMENTS: ${{ fromJSON(needs.select.outputs.plan).fragment_tests }}
         run: |
-          status=0
           cp "workspaces/src/$PRIMARY_SLOT/.github/ci/pnpm-lock.yaml" pnpm-lock.yaml
           pnpm install --frozen-lockfile
           pnpm --config.verify-deps-before-run=false --dir web exec angee-web-codegen --runtime ../runtime --web-root .
           mapfile -t filters < .ci-fragment-filters
-          pnpm -r --no-bail --fail-if-no-match "${filters[@]}" typecheck || status=1
+          pnpm -r --fail-if-no-match "${filters[@]}" typecheck
           if [ "$TEST_FRAGMENTS" = true ]; then
-            pnpm -r --no-bail --fail-if-no-match --workspace-concurrency=1 "${filters[@]}" test || status=1
+            pnpm -r --fail-if-no-match --workspace-concurrency=1 "${filters[@]}" test
           fi
-          exit $status
       - name: Pytest the bridge source contracts
         if: >-
-          ${{ !cancelled() && (matrix.kind == 'integration' && ((env.PRIMARY_SLOT == 'angee-messaging-bridges' && fromJSON(needs.select.outputs.plan).shared.mode != 'empty') || (env.PRIMARY_SLOT == 'angee' && inputs.addons-profile == 'full' && fromJSON(needs.select.outputs.plan).stack.mode != 'empty'))) }}
+          ${{ matrix.kind == 'integration' &&
+          ((env.PRIMARY_SLOT == 'angee-messaging-bridges' && fromJSON(needs.select.outputs.plan).shared.mode != 'empty') ||
+           (env.PRIMARY_SLOT == 'angee' && inputs.addons-profile == 'full' && fromJSON(needs.select.outputs.plan).stack.mode != 'empty')) }}
         working-directory: stack/workspaces/src/angee-messaging-bridges
         env:
           DONOR: ${{ steps.prepare.outputs.donor }}
