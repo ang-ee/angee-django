@@ -87,15 +87,15 @@ def test_the_six_tools_compile_and_none_publishes() -> None:
 def test_create_workflow_writes_an_unpublished_workflow_and_names_its_refusals(execution: Any) -> None:
     actor, _sent = execution
     tools = _tools()
-    arguments = {"key": "finance_brief", "name": "Finance brief"}
+    arguments = {"key": "finance_report", "name": "Finance report"}
     with actor_context(create_user("workflow-tool-outsider")), pytest.raises(ToolError, match=DENIED):
         _call(tools, "create_workflow", arguments)
     with actor_context(actor):
         created = _result(tools, "create_workflow", arguments)
         content = created.structured_content
-        assert (content["key"], content["draft_revision"]) == ("finance_brief", 0)
+        assert (content["key"], content["draft_revision"]) == ("finance_report", 0)
         assert created.meta[WRITTEN_RECORDS_META]["references"] == [
-            {"model": "workflows.Workflow", "id": content["sqid"], "label": "Finance brief", "operation": "created"}]
+            {"model": "workflows.Workflow", "id": content["sqid"], "label": "Finance report", "operation": "created"}]
         assert _call(tools, "read_workflow", {"sqid": content["sqid"]})["published"] is None
         with pytest.raises(ToolError, match="key"):
             _call(tools, "create_workflow", arguments)

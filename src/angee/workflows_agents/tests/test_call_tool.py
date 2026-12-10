@@ -84,7 +84,7 @@ def graph(tool: str) -> dict[str, Any]:
 
 def run_tool(actor: Any, tool: str) -> Any:
     workflow = load_workflow(graph(tool), key=f"test-call-tool-{tool}", actor=actor, subject_model="")
-    return run_until(start_run(workflow, actor=actor, input={"title": "Morning one-pager"}))
+    return run_until(start_run(workflow, actor=actor, input={"title": "Weekly summary"}))
 
 
 def test_the_tool_runs_once_as_the_run_actor_with_bound_arguments(execution: Any, registry: dict[str, Any]) -> None:
@@ -93,10 +93,10 @@ def test_the_tool_runs_once_as_the_run_actor_with_bound_arguments(execution: Any
     run = run_tool(actor, "create_note")
 
     assert run.status == RunStatus.SUCCEEDED
-    assert registry["args"] == ("vault_invented", "Morning one-pager")
+    assert registry["args"] == ("vault_invented", "Weekly summary")
     assert registry["actor"] == to_subject_ref(actor)
     row = StepRun.system_queryset().get(run=run, node_key="save")
-    assert row.output == {"sqid": "pg_invented", "title": "Morning one-pager"}
+    assert row.output == {"sqid": "pg_invented", "title": "Weekly summary"}
 
 
 def test_a_tool_without_the_actor_contract_is_refused_at_publication(
@@ -128,7 +128,7 @@ def test_a_write_tool_is_refused_when_someone_other_than_the_publisher_runs_it(
     workflow = load_workflow(graph("create_note"), key="test-call-tool-delegated", actor=publisher, subject_model="")
     workflow.with_actor(publisher).grant_record_access("commenter", starter)
 
-    run = run_until(start_run(workflow, actor=starter, input={"title": "Morning one-pager"}))
+    run = run_until(start_run(workflow, actor=starter, input={"title": "Weekly summary"}))
 
     assert run.status == RunStatus.FAILED
     assert "publisher" in (run.failure_reason or "")
@@ -161,12 +161,12 @@ def test_records_the_tool_says_it_wrote_become_run_records(
     monkeypatch.setattr(tool_steps, "mcp_server", lambda: server)
     workflow = load_workflow(graph("create_written"), key="test-call-tool-written", actor=actor, subject_model="")
 
-    run = run_until(start_run(workflow, actor=actor, input={"title": "Morning one-pager"}))
+    run = run_until(start_run(workflow, actor=actor, input={"title": "Weekly summary"}))
 
     assert run.status == RunStatus.SUCCEEDED
     records = apps.get_model("workflows", "StepRecord").system_queryset().filter(run=run)
     assert [(row.operation, row.label, row.record_public_id) for row in records] == [
-        ("created", "Morning one-pager", workflow.sqid),
+        ("created", "Weekly summary", workflow.sqid),
     ]
 
 
@@ -183,7 +183,7 @@ def test_a_read_tool_is_refused_when_someone_other_than_the_publisher_runs_it(
     workflow = load_workflow(document, key="test-call-tool-delegated-read", actor=publisher, subject_model="")
     workflow.with_actor(publisher).grant_record_access("commenter", starter)
 
-    run = run_until(start_run(workflow, actor=starter, input={"title": "Morning one-pager"}))
+    run = run_until(start_run(workflow, actor=starter, input={"title": "Weekly summary"}))
 
     assert run.status == RunStatus.FAILED
     assert "publisher" in (run.failure_reason or "")

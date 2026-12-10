@@ -1301,12 +1301,12 @@ def test_an_admin_starts_a_workflow_with_key_name_and_description(execution: Any
     admin, _sent = execution
     schema = addon_schema(workflow_schema.schemas, "console")
     create = """mutation { insert_workflow_one(object: {
-      key: "morning_fixed", name: "Morning one-pager", description: "Fixed URLs."
+      key: "weekly_fixed", name: "Weekly summary", description: "Fixed URLs."
     }) { id key name description } }"""
     assert execute_schema(schema, create, user=create_user("workflow-outsider")).errors
     created = result_data(execute_schema(schema, create, user=admin))["insert_workflow_one"]
     assert {key: created[key] for key in ("key", "name", "description")} == {
-        "key": "morning_fixed", "name": "Morning one-pager", "description": "Fixed URLs.",
+        "key": "weekly_fixed", "name": "Weekly summary", "description": "Fixed URLs.",
     }
     row = Workflow.system_queryset().get(sqid=created["id"])
     assert (row.draft, row.published_id) == ({}, None)

@@ -275,7 +275,7 @@ class CheckKnowledgeContribution(Step[CheckContributionInput, None, None]):
     key = "knowledge_check_contribution"
     icon = "circle-check"
     label = "Check knowledge contribution"
-    summary = "Check that the brief's vault can be offered before work starts."
+    summary = "Check that the page's vault can be offered before work starts."
     subject = "knowledge.Page"
     mode = StepMode.DATABASE
 
