@@ -15,6 +15,19 @@ class ChecklistsConfig(AppConfig):
     name = "angee.checklists"
     requires_apps = ("django.contrib.contenttypes",)
 
+    def ready(self) -> None:
+        """Publish the records whose stored checklist state a refresh changed.
+
+        ``ChecklistState.change_batch_targets`` names them; the state itself is no feed.
+        """
+
+        super().ready()
+        from django.apps import apps
+
+        from angee.base.signals import connect_observers
+
+        connect_observers(apps.get_model("checklists", "ChecklistState"))
+
     def compose_provision(self, context: ProvisionContext) -> None:
         """Assess the stored checklist states that are behind on every provision (``checklist_states``).
 

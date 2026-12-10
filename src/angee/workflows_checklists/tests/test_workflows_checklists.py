@@ -1600,3 +1600,54 @@ def test_a_right_lost_between_an_answer_and_its_application_leaves_the_item_unch
     for _ in range(2):
         _refresh(world, permit)
     assert len(_runs(permit)) == 1
+
+
+# Review fixes: a NULL token is never due, a run subject keeps its state, a sweep progresses in batches.
+
+
+def test_a_record_whose_token_is_null_is_never_pending(world: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The sweep never acts on a record without a token, so in-flight never says it is due."""
+
+    survey = world.survey(owner_name="Harbour Board")
+    monkeypatch.setattr(Survey, "checklist_revision_expression", classmethod(
+        lambda cls: models.Value(None, output_field=models.CharField()),
+    ))
+    assert records_to_refresh(Survey._base_manager.filter(pk=survey.pk)) == []
+    # Never checked: its current token says it is not due.
+    assert Survey.checklist_in_flight_page([survey]) == {}
+    with system_context(reason="tests.workflows_checklists.null_token"):
+        for key in Survey.checklist().keys:
+            survey.checklist_record(key, "passed")
+    # Checked under no token: its stored state is incomplete but its token says it is not due either.
+    state = ChecklistState._base_manager.get(parent_object_id=survey.pk)
+    assert (state.revision, state.complete) == (None, False)
+    assert Survey.checklist_in_flight_page([survey]) == {}
+
+
+def test_the_check_refuses_a_run_subject_that_keeps_no_checklist_state(
+    db: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(Survey, "checklist_state_kept", False)
+    assert [error.id for error in check_checklist_run_subjects() if error.obj is Survey] == [
+        "workflows_checklists.E004",
+    ]
+
+
+def test_a_sweep_out_of_time_keeps_the_states_it_assessed_and_asks_for_another(
+    world: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(checklist_managers, "REBUILD_BATCH", 1)
+    surveys = [world.survey(owner_name="Harbour Board", title=f"Survey {index}") for index in range(3)]
+    for survey in surveys:
+        _refresh(world, survey)
+        _execute(world, survey)
+    for survey in surveys:
+        _revise(survey, title=f"{survey.title}, second edition")
+    _ask_for_sweep(world)
+    with world.committing(execute=True):
+        assert sweep_records(Survey, until=monotonic() - 1)
+    # One batch was assessed and committed before the budget stopped the sweep, which asked for another.
+    moved = [survey for survey in surveys
+             if ChecklistState._base_manager.get(parent_object_id=survey.pk).revision == _token(survey)]
+    assert len(moved) == 1
+    assert _sweep_due()

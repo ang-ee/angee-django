@@ -149,10 +149,12 @@ once. Refreshes of one record run one at a time; on SQLite that holds within
 one process only, and the run's request key alone makes a repeated start a
 replay. A record with no run to end and none to start is found so in one
 statement, before any lock is taken. That statement only decides whether to
-take the lock: everything a refresh acts on is read again under it. It reads
-the record's token beside its [stored checklist state](../checklists/README.md#stored-state),
-and the checklist owner first brings that state to the token, so the record's
-lists, filters and counts show the change before its run records anything.
+take the lock: everything a refresh acts on is read again under it. It is the
+checklist owner's refresh of the record's
+[stored checklist state](../checklists/README.md#stored-state): it reads the
+record's token beside that state and its open runs, and brings the state to the
+token, so the record's lists, filters and counts show the change before its run
+records anything.
 Otherwise the task:
 
 1. lets earlier runs [keep open questions for a run at the current token](#limits)
@@ -200,7 +202,8 @@ After the caller's commit, one sweep reads every record's current token in one
 statement and takes the records a refresh would act on: those with a run open
 at another token, and those with no run open at their token and an item without
 a result at it. Whether an item has a result at the token is the stored
-checklist state's answer, brought to that token first where it moved. It
+checklist state's answer, brought to that token first where it moved, in batches
+that stop at the sweep's time budget. It
 refreshes only those, one after another, as `refresh_checklist()` would. A
 record its model no longer offers, a posted bill say, is closed: the sweep
 assesses its stored state once more, as closed, and starts no run for it. A
@@ -302,7 +305,8 @@ Whether a record's checks are under way, for a sentence such as "Checks are
 running.", is `record.checklist_in_flight()` (`checklist_in_flight_page`
 for a list): `running` while a check run is open, `pending` while none is but
 the stored state of an offered record says an item lacks a result at its token,
-or the record has none yet, else `None`. Like the statuses beside it, a change of
+or the record has none yet and has a token, else `None`. A record without a token
+is never pending: no sweep checks it. Like the statuses beside it, a change of
 the token is pending once a refresh or a sweep reaches it.
 
 A list of records shows which of their items wait on a question through
