@@ -2451,6 +2451,8 @@ dependencies = [
     { name = "angee-agents" },
     { name = "angee-base" },
     { name = "angee-jobs" },
+    { name = "angee-mcp" },
+    { name = "angee-provenance" },
     { name = "angee-workflows" },
 ]
 
@@ -2459,6 +2461,8 @@ requires-dist = [
     { name = "angee-agents", editable = "src/angee/agents" },
     { name = "angee-base", editable = "src/angee/base" },
     { name = "angee-jobs", editable = "src/angee/jobs" },
+    { name = "angee-mcp", editable = "src/angee/mcp" },
+    { name = "angee-provenance", editable = "src/angee/provenance" },
     { name = "angee-workflows", editable = "src/angee/workflows" },
 ]
 
