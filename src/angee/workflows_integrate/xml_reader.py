@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, NoReturn
 from xml.etree import ElementTree
 from xml.parsers import expat
 
@@ -24,7 +24,7 @@ def parse_xml_without_dtd(body: bytes) -> ElementTree.Element:
         uri, _, local = raw.rpartition(" ")
         return f"{{{uri}}}{local}" if uri else local
 
-    def refuse(*_args: Any) -> None:
+    def refuse(*_args: Any) -> NoReturn:
         raise DtdRefused()
 
     parser.StartDoctypeDeclHandler = refuse

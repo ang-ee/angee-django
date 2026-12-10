@@ -725,7 +725,7 @@ class KnowledgeMutation:
                 # The result is the page row, as on create; its markdown resolves from it.
                 return cast(PageType, Page._default_manager.get(pk=written.pk))
         parent_row = require_instance_for_id(Page, parent) if parent is not None else None
-        fields = {"body": body} if body else {}
+        fields: dict[str, Any] = {"body": body} if body else {}
         return cast(
             PageType, Page._default_manager.create_in(vault_row, title=title, kind=kind, parent=parent_row, **fields),
         )

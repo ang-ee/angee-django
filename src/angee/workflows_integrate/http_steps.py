@@ -11,6 +11,7 @@ from xml.parsers import expat
 from django.apps import apps
 from django.core.exceptions import ValidationError
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
+from pydantic.json_schema import JsonDict
 from rebac import to_object_ref
 
 from angee.base.models.identity import instance_from_public_id
@@ -28,9 +29,9 @@ DEFAULT_MAX_BYTES = 2_000_000
 IDEMPOTENT_METHODS = frozenset({"GET", "HEAD"})
 BODY_METHODS = frozenset({"POST", "PUT", "PATCH"})
 REFUSED_HEADERS = frozenset({"authorization", "proxy-authorization", "cookie", "host"})
-_TEMPLATE = {"widget": "textarea", "widgetOptions": {"template": {"inputs": "inputs"}}}
-_LINE = {"widget": "textarea", "widgetOptions": {"template": {"inputs": "inputs", "singleLine": True}}}
-_WITH_BODY = {"showWhen": {"field": "method", "in": ["POST", "PUT", "PATCH"]}}
+_TEMPLATE: JsonDict = {"widget": "textarea", "widgetOptions": {"template": {"inputs": "inputs"}}}
+_LINE: JsonDict = {"widget": "textarea", "widgetOptions": {"template": {"inputs": "inputs", "singleLine": True}}}
+_WITH_BODY: JsonDict = {"showWhen": {"field": "method", "in": ["POST", "PUT", "PATCH"]}}
 
 
 class NameValue(BaseModel):

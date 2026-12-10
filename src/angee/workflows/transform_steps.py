@@ -6,13 +6,14 @@ from typing import Any
 
 from django.core.exceptions import ValidationError
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
+from pydantic.json_schema import JsonDict
 
 from angee.base.validators import validate, validator
 from angee.workflows.formatting import render_format_value
 from angee.workflows.schemas import InputName, embed_schema, named_input_schema, unique_input_names
 from angee.workflows.steps import Settlement, Step
 
-_LINE = {"widget": "textarea", "widgetOptions": {"template": {"inputs": "inputs", "singleLine": True}}}
+_LINE: JsonDict = {"widget": "textarea", "widgetOptions": {"template": {"inputs": "inputs", "singleLine": True}}}
 
 
 class TransformInput(BaseModel):

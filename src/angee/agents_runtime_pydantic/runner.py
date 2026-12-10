@@ -162,8 +162,8 @@ class PydanticAISessionRunner(SessionRunner):
             output_type = self.agent_output_type()
             if output_schema is not None:
                 # The answer is an object under the schema instead of text; the validator below asks again on a miss.
-                answer = StructuredDict(output_schema, name="answer")
-                output_type = tuple(answer if kind is str else kind for kind in output_type)
+                answer_type = StructuredDict(output_schema, name="answer")
+                output_type = tuple(answer_type if kind is str else kind for kind in output_type)
             agent: Agent[None, SessionOutput] = Agent(
                 model=model,
                 model_settings=model_settings,
