@@ -3319,7 +3319,7 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
 
         # Read on the party, the owner of the permission, whichever model's manager the caller used.
         parties = apps.get_model("parties", "Party")._default_manager
-        rows = parties.with_actor(actor).with_action('manage').filter(pk__in=sorted(set(ids)))
+        rows = parties.including_trashed().with_actor(actor).with_action('manage').filter(pk__in=sorted(set(ids)))
         return set(rows.values_list("pk", flat=True))
 
     def preview_duplicates(
@@ -3453,11 +3453,12 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
 
         ``statements`` loads with them the handle statements they show ``actor``
         (:meth:`readable_statements_prefetch`), inside that same read.
+        Retired members remain readable here so the set reports their lifecycle refusal.
         """
 
         party_model = apps.get_model("parties", "Party")
         named = {pk for ids in confirmed if len(ids) <= self.SET_MEMBERS for pk in ids}
-        readable = party_model._default_manager.with_actor(actor)
+        readable = party_model._default_manager.including_trashed().with_actor(actor)
         if statements:
             readable = readable.prefetch_related(self.readable_statements_prefetch(actor))
         return instances_from_public_ids(party_model, named, queryset=readable)

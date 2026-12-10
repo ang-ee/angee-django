@@ -8,6 +8,7 @@ under the actor that holds the inspection's write and reads the report.
 
 from __future__ import annotations
 
+import json
 from typing import Any, cast
 from unittest.mock import patch
 
@@ -18,6 +19,8 @@ from django.apps import apps
 from django.contrib.auth.models import AnonymousUser
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.management import call_command
+from django.core.management.base import CommandError
 from django.db import connection, models
 from django.db.models import Value
 from django.db.models.lookups import Exact
@@ -64,6 +67,7 @@ from angee.timeline.reading import Timeline
 
 ChecklistEvidence = apps.get_model("checklists", "ChecklistEvidence")
 ChecklistResult = apps.get_model("checklists", "ChecklistResult")
+ChecklistState = apps.get_model("checklists", "ChecklistState")
 Decision = apps.get_model("decisions", "Decision")
 
 CATEGORIES = ("identity", "content", "archive")
@@ -602,7 +606,11 @@ def test_a_retired_key_counts_only_while_it_needs_attention(world: Any, status: 
     }
 
 
-def test_counts_group_every_record_in_one_actor_scoped_aggregate(world: Any) -> None:
+@pytest.mark.parametrize("keeps", [False, True], ids=["by-rule", "stored"])
+def test_counts_group_every_record_in_one_actor_scoped_aggregate(
+    world: Any, monkeypatch: pytest.MonkeyPatch, keeps: bool,
+) -> None:
+    monkeypatch.setattr(Inspection, "checklist_state_kept", keeps)
     with system_context(reason="tests.checklists.counts"):
         second = Inspection.objects.create(name="Gantry", notes="")
     _grant(second, "reader", world.writer)
@@ -613,9 +621,10 @@ def test_counts_group_every_record_in_one_actor_scoped_aggregate(world: Any) -> 
         summary, attention = ChecklistResult.objects.counts(rows)
     assert summary == [("conflict", 1), ("not_checked", 1)]
     assert ("identity", "Identity", "conflict", 1) in attention and len(attention) == len(CATEGORIES) * 3
-    # The scoped existence probe and grouped fetch each need at most one
-    # revision guard. The grouped fetch shares its guard with the checklist scopes.
-    assert len(captured) <= 4
+    # One count is one schema operation: the existence probe, the decision to read stored states and the
+    # grouped fetch share one validated policy snapshot, so the revision is read once, outside a request too.
+    revisions = [query for query in captured if query["sql"].startswith('SELECT "rebac_schemageneration"')]
+    assert len(revisions) <= 1 and len(captured) <= 4, [query["sql"][:80] for query in captured]
     assert len([query for query in captured if "COUNT(" in query["sql"].upper()]) == 1
 
 
@@ -956,8 +965,9 @@ def test_bounded_results_keep_a_stricter_authored_policy(world: Any, expression:
 # (those rows may roll back), so inside the test's own transaction this page cost 15
 # statements where a reading request costs 5.
 @pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("keeps", [False, True], ids=["by-rule", "stored"])
 def test_the_node_projection_reads_a_page_in_a_flat_statement_budget(
-    world: Any, monkeypatch: pytest.MonkeyPatch,
+    world: Any, monkeypatch: pytest.MonkeyPatch, keeps: bool,
 ) -> None:
     waits: list[int] = []
     waiting_page = Inspection.checklist_waiting_page.__func__
@@ -967,6 +977,10 @@ def test_the_node_projection_reads_a_page_in_a_flat_statement_budget(
         return waiting_page(cls, records, actor=actor)
 
     monkeypatch.setattr(Inspection, "checklist_waiting_page", classmethod(counted))
+    monkeypatch.setattr(Inspection, "checklist_state_kept", keeps)
+    # A kept state spares the page its token read.
+    reads = 2 if keeps else 3
+    projection = '"_state_status"' if keeps else 'AS "_statuses"'
 
     def page(size: int, document: str = _DOCUMENT):
         with system_context(reason="tests.checklists.page"):
@@ -986,7 +1000,7 @@ def test_the_node_projection_reads_a_page_in_a_flat_statement_budget(
     # One assessment statement carries the page's statuses; the records its results cite are read once for the
     # page, and what its items wait on is asked once for the page, not once per row.
     one, many = page(1), page(25)
-    assert one.statements == many.statements == bare.statements + 3
+    assert one.statements == many.statements == bare.statements + reads
     assert waits == [1, 25]
     # Citation identifiers need the same source-read proof as labels. Status projections reuse that
     # single batch and do not load waits.
@@ -996,9 +1010,10 @@ def test_the_node_projection_reads_a_page_in_a_flat_statement_budget(
         } } }
     """
     projected = page(25, statuses)
-    # One page token read, one assessment, and one source-read batch; structural reads write no audit.
-    assert projected.statements == bare.statements + 3
-    assert sum('AS "_statuses"' in sql for sql in projected.sql) == 1
+    # One page token read (unless the state is kept), one assessment, and one source-read batch; structural
+    # reads write no audit.
+    assert projected.statements == bare.statements + reads
+    assert sum(projection in sql for sql in projected.sql) == 1
     assert sum('INSERT INTO "rebac_permissionauditevent"' in sql for sql in projected.sql) == 0
     assert waits == [1, 25]
 
@@ -1633,3 +1648,309 @@ def test_completion_is_not_tested_when_nothing_listens(world: Any) -> None:
     with CaptureQueriesContext(connection) as queries:
         assert ChecklistResult.objects.announce_completion(world.inspection) is False
     assert len(queries) == 0
+
+
+# Stored checklist states: a model that keeps its state reads it in lists, filters, counts and its node.
+
+
+@pytest.fixture
+def kept(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Inspections keep their checklist state, as a model whose refresh reaches every token change does."""
+
+    monkeypatch.setattr(Inspection, "checklist_state_kept", True)
+
+
+STATE_FIELDS = ("status", "categories", "items", "stale", "closed", "revision", "complete", "next_blocking", "digest")
+
+
+def _states(model: Any = Inspection) -> dict[Any, dict[str, Any]]:
+    rows = ChecklistState._base_manager.filter(checklist_type=ContentType.objects.get_for_model(model))
+    return {row["parent_object_id"]: {name: row[name] for name in STATE_FIELDS} for row in rows.values(
+        "parent_object_id", *STATE_FIELDS,
+    )}
+
+
+def _refresh_states() -> None:
+    for model in ChecklistState.objects.kept_models():
+        ChecklistState.objects.refresh(model._base_manager.all())
+
+
+def _rule(world: Any, actor: Any) -> dict[str, Any]:
+    """The statuses the rule itself reads now, bypassing any stored state."""
+
+    rows = Inspection.objects.with_actor(actor).filter(pk=world.inspection.pk)
+    expressions = {
+        "status": ChecklistStatuses.for_rows(rows, "status"),
+        "next_blocking": ChecklistStatuses.for_rows(rows, "next_blocking"),
+        **{key: ChecklistStatuses.for_rows(rows, ("category", key)) for key in CATEGORIES if key != "archive"},
+    }
+    return rows.annotate(**expressions).values(*expressions).get()
+
+
+def _stored(world: Any, actor: Any) -> dict[str, Any]:
+    rows = Inspection.objects.with_actor(actor).filter(pk=world.inspection.pk)
+    expressions = {
+        "status": checklist_status(rows),
+        "next_blocking": checklist_next_blocking(rows),
+        **{key: checklist_category_status(rows, category=key) for key in CATEGORIES if key != "archive"},
+    }
+    return rows.annotate(**expressions).values(*expressions).get()
+
+
+def test_recording_keeps_the_state_the_rule_reads_in_its_transaction(world: Any, kept: None) -> None:
+    assert _states() == {}
+    _record(world, "owner", "passed", evidence=(world.report,))
+    _record(world, "totals", "risk", "Rounding differs.")
+    with actor_context(world.writer):
+        token = world.inspection.checklist_revision()
+    assert _states() == {world.inspection.pk: {
+        "status": "risk",
+        "categories": {"identity": "not_checked", "content": "risk", "archive": "not_applicable"},
+        "items": {"owner": "passed", "signature": "not_checked", "totals": "risk", "marker": "not_checked"},
+        "stale": {"owner": False, "signature": False, "totals": False, "marker": False},
+        "closed": False, "revision": token, "complete": False, "next_blocking": "totals",
+        "digest": Inspection.checklist().digest,
+    }}
+    assert _stored(world, world.writer) == _rule(world, world.writer)
+    _assert_parity(world, world.writer)
+    with actor_context(world.writer):
+        world.inspection.checklist_record_batch(
+            revision=token, results=[ChecklistFinding(key, "passed") for key in Inspection.checklist().keys],
+        )
+    state = _states()[world.inspection.pk]
+    assert (state["status"], state["complete"], state["next_blocking"]) == ("passed", True, None)
+    assert _stored(world, world.writer) == _rule(world, world.writer)
+
+
+def test_lists_filters_and_counts_read_the_state_without_the_token(world: Any, kept: None) -> None:
+    with system_context(reason="tests.checklists.kept"):
+        unchecked = Inspection.objects.create(name="Gantry", notes="")
+    _grant(unchecked, "reader", world.writer)
+    _record(world, "owner", "conflict")
+    rows = Inspection.objects.with_actor(world.writer)
+    ChecklistResult.objects.counts(rows)
+    with CaptureQueriesContext(connection) as captured:
+        summary, attention = ChecklistResult.objects.counts(rows)
+        blocked = dict(rows.annotate(blocked=checklist_next_blocking(rows)).values_list("name", "blocked"))
+        statuses = dict(rows.annotate(status=checklist_status(rows)).values_list("name", "status"))
+    # A record with no results has no state and reads as nothing recorded.
+    assert summary == [("conflict", 1), ("not_checked", 1)]
+    assert ("identity", "Identity", "conflict", 1) in attention
+    assert blocked == {"Harbour crane": "owner", "Gantry": "owner"}
+    assert statuses == {"Harbour crane": "conflict", "Gantry": "not_checked"}
+    assert not any("SHA256" in query["sql"].upper() for query in captured)
+    assert not any("checklist_input" in query["sql"] for query in captured)
+
+
+def test_a_token_change_reaches_the_state_through_its_refresh(world: Any, kept: None) -> None:
+    for key in ("owner", "signature", "totals", "marker"):
+        _record(world, key, "passed")
+    with system_context(reason="tests.checklists.content"):
+        Inspection.objects.filter(pk=world.inspection.pk).update(notes="Revised survey")
+    # Lists lag until the refresh; the record's own assessment reads the rule at the current token.
+    assert _stored(world, world.writer)["status"] == "passed"
+    assert _assess(world, world.writer).status == "unresolved"
+    with CaptureQueriesContext(connection) as captured:
+        completions = ChecklistState.objects.refresh(Inspection._base_manager.all())
+    with actor_context(world.writer):
+        token = world.inspection.checklist_revision()
+    assert completions == {world.inspection.pk: {"revision": token, "complete": False}}
+    # The token is computed once, by the selection; the moved state is assessed at it.
+    assert sum("SHA256" in query["sql"].upper() for query in captured) == 1
+    assert _stored(world, world.writer) == _rule(world, world.writer)
+    assert _assert_parity(world, world.writer).stale
+    # A refresh with nothing moved writes nothing.
+    with CaptureQueriesContext(connection) as again:
+        ChecklistState.objects.refresh(Inspection._base_manager.all())
+    assert not any(query["sql"].lstrip().upper().startswith(("INSERT", "UPDATE", "DELETE")) for query in again
+                   if "checklists_checkliststate" in query["sql"])
+
+
+def test_the_node_projection_reads_the_state_and_the_assessment_reads_the_rule(world: Any, kept: None) -> None:
+    _record(world, "owner", "passed", "Owner confirmed.", evidence=(world.report,))
+    _record(world, "signature", "risk", "Signature smudged.")
+    with system_context(reason="tests.checklists.content"):
+        Inspection.objects.filter(pk=world.inspection.pk).update(notes="Revised survey")
+    schema = _schema()
+    read = measure_graphql_document(schema, _DOCUMENT, {}, actor=world.auditor)
+    [row] = read.data["inspections"]
+    items = {item["key"]: item for item in row["checklist"]["items"]}
+    # The page shows what was assessed before the change its refresh has not reached.
+    assert (row["checklist"]["status"], items["owner"]["status"], items["owner"]["stale"]) == ("risk", "passed", False)
+    assert items["owner"]["evidence"] == [{"model": "checklistdemo.Report", "id": world.report.sqid,
+                                           "label": str(world.report)}]
+    assert {item.key: item.status for item in _assess(world, world.auditor).items}["owner"] == "unresolved"
+    # No token is read: the page's statement reads the state beside the latest results.
+    assert not any("SHA256" in sql.upper() or "checklist_input" in sql for sql in read.sql)
+    _refresh_states()
+    [row] = measure_graphql_document(schema, _DOCUMENT, {}, actor=world.auditor).data["inspections"]
+    assessed = _assess(world, world.auditor)
+    assert row["checklist"]["status"] == assessed.status
+    assert {item["key"]: (item["status"], item["stale"], item["detail"]) for item in row["checklist"]["items"]} == {
+        item.key: (item.status, item.stale, item.detail) for item in assessed.items
+    }
+
+
+def test_a_stricter_result_policy_reads_the_rule_not_the_state(world: Any, kept: None) -> None:
+    _record(world, "owner", "passed")
+    _record(world, "signature", "risk")
+    override = _override("read", SchemaOverride.KIND_TIGHTEN, "parent__checklistdemo_inspection->manage")
+    try:
+        assert _stored(world, world.reader) == _rule(world, world.reader)
+        assert _stored(world, world.reader)["status"] == "not_checked"
+        assert _stored(world, world.writer)["status"] == "risk"
+        _assert_parity(world, world.reader)
+    finally:
+        override.delete()
+    assert _stored(world, world.reader)["status"] == "risk"
+
+
+def test_deleting_evidence_assesses_the_state_again_and_deleting_the_record_forgets_it(
+    world: Any, kept: None,
+) -> None:
+    _record(world, "owner", "passed", evidence=(world.report,))
+    _record(world, "signature", "risk", evidence=(world.hidden,))
+    with system_context(reason="tests.checklists.delete_evidence"):
+        Report.objects.filter(pk=world.hidden.pk).delete()
+    assert _states()[world.inspection.pk]["items"]["signature"] == "not_checked"
+    assert _stored(world, world.writer) == _rule(world, world.writer)
+    with system_context(reason="tests.checklists.delete_evidence"):
+        Report.objects.filter(pk=world.report.pk).delete()
+    # No result is left, so no state: the record reads as nothing recorded.
+    assert _states() == {}
+    assert _stored(world, world.writer) == _rule(world, world.writer)
+    _record(world, "owner", "passed")
+    with system_context(reason="tests.checklists.delete_record"):
+        Inspection.objects.filter(pk=world.inspection.pk).delete()
+    assert not ChecklistState._base_manager.exists()
+
+
+def test_a_declaration_change_assesses_the_states_under_it_again(
+    world: Any, kept: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for key in ("owner", "signature", "totals", "marker"):
+        _record(world, key, "passed")
+    declared = Inspection.checklist()
+    added = declared.extend(items=(ChecklistItem("seal", "Seal intact", category="archive", blocking=True),))
+    monkeypatch.setattr(Inspection, "checklist", classmethod(lambda cls: added))
+    assert _states()[world.inspection.pk]["digest"] == declared.digest != added.digest
+    _refresh_states()
+    state = _states()[world.inspection.pk]
+    assert (state["digest"], state["status"], state["next_blocking"]) == (added.digest, "unresolved", "seal")
+    assert state["categories"]["archive"] == "not_checked"
+    assert _stored(world, world.writer) == _rule(world, world.writer)
+    # A retired item that needed attention still counts, until it is superseded.
+    _record(world, "seal", "conflict")
+    retired = Checklist(categories=declared.categories, items=declared.items)
+    monkeypatch.setattr(Inspection, "checklist", classmethod(lambda cls: retired))
+    assert ChecklistState.objects.rebuild().written == 1
+    assert _states()[world.inspection.pk]["status"] == "conflict"
+    assert _stored(world, world.writer) == _rule(world, world.writer)
+
+
+def test_the_rebuild_reproduces_every_state_from_the_results(world: Any, kept: None) -> None:
+    with system_context(reason="tests.checklists.rebuild"):
+        crane = CraneInspection.objects.create(name="Tower crane", notes="")
+        gantry = Inspection.objects.create(name="Gantry", notes="")
+    _grant(crane.inspection_ptr, "writer", world.writer)
+    _grant(gantry, "writer", world.writer)
+    _record(world, "owner", "passed", evidence=(world.report,))
+    _record(world, "totals", "risk")
+    with actor_context(world.writer):
+        crane.checklist_record("load", "risk", "Rated below the load.")
+        crane.checklist_record("owner", "passed")
+        gantry.checklist_record("owner", "unresolved")
+    # The crane's row keeps its own checklist's state beside its parent's.
+    assert set(_states()) == {world.inspection.pk, crane.pk, gantry.pk}
+    assert set(_states(CraneInspection)) == {crane.pk}
+    # Read as an inspection, the crane's load is a retired key whose risk still counts.
+    assert _states(CraneInspection)[crane.pk]["items"]["load"] == "risk"
+    assert (_states()[crane.pk]["status"], "load" in _states()[crane.pk]["items"]) == ("risk", False)
+    rows = CraneInspection.objects.with_actor(world.writer)
+    assert rows.annotate(status=checklist_status(rows)).values_list("status", flat=True).get() == "risk"
+    recorded = (_states(), _states(CraneInspection))
+    call_command("checklist_states", "--check")
+
+    ChecklistState._base_manager.all().delete()
+    call_command("checklist_states")
+    assert (_states(), _states(CraneInspection)) == recorded
+    call_command("checklist_states", "--check")
+
+    ChecklistState._base_manager.filter(parent_object_id=gantry.pk).update(status="passed")
+    with pytest.raises(CommandError, match="1 stored checklist state"):
+        call_command("checklist_states", "--check")
+    call_command("checklist_states")
+    assert _states()[gantry.pk]["status"] == "passed", "only the states behind are assessed by default"
+    call_command("checklist_states", "--all")
+    assert (_states(), _states(CraneInspection)) == recorded
+    assert ChecklistState.objects.rebuild().written == 0
+
+
+def test_a_closed_records_state_reads_its_results_as_recorded_whatever_its_token(
+    world: Any, kept: None, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    for key in ("owner", "signature", "totals", "marker"):
+        _record(world, key, "passed")
+    monkeypatch.setattr(Inspection, "checklist_closed_expression", classmethod(
+        lambda cls: models.ExpressionWrapper(models.Q(state="closed"), output_field=models.BooleanField()),
+    ))
+    with system_context(reason="tests.checklists.closed"):
+        Inspection.objects.filter(pk=world.inspection.pk).update(state="closed", notes="Revised survey")
+    _refresh_states()
+    state = _states()[world.inspection.pk]
+    assert (state["closed"], state["status"], state["complete"]) == (True, "passed", True)
+    assert _stored(world, world.writer) == _rule(world, world.writer)
+    with system_context(reason="tests.checklists.closed"):
+        Inspection.objects.filter(pk=world.inspection.pk).update(notes="Revised again")
+    with CaptureQueriesContext(connection) as captured:
+        _refresh_states()
+    assert not any("checklists_checkliststate" in query["sql"] and query["sql"].lstrip().upper().startswith(
+        ("INSERT", "UPDATE", "DELETE")) for query in captured)
+    call_command("checklist_states", "--check")
+    assert _assert_parity(world, world.writer).closed
+
+
+def _processed(plan: Any) -> float:
+    """The tuples a plan's nodes produced, over all their loops, from ``EXPLAIN (ANALYZE, FORMAT JSON)``."""
+
+    return plan["Actual Rows"] * plan["Actual Loops"] + sum(_processed(child) for child in plan.get("Plans", ()))
+
+
+@pytest.mark.skipif(connection.vendor != "postgresql", reason="Counts the tuples PostgreSQL's executed plan processed.")
+@pytest.mark.parametrize("keeps", [False, True], ids=["by-rule", "stored"])
+def test_a_page_reads_each_records_results_in_time_linear_in_their_number(
+    world: Any, monkeypatch: pytest.MonkeyPatch, keeps: bool,
+) -> None:
+    """The latest result per item, and per retired key, costs a probe per result, never a pass per result row."""
+
+    monkeypatch.setattr(Inspection, "checklist_state_kept", keeps)
+    declared = Inspection.checklist()
+    retiring = declared.extend(items=(ChecklistItem("seal", "Seal intact"), ChecklistItem("plate", "Plate fixed")))
+    records = [world.inspection]
+    with system_context(reason="tests.checklists.linear"):
+        records += [Inspection.objects.create(name=f"Crane {index}", notes="") for index in range(2)]
+
+    def record_rounds(rounds: int) -> None:
+        monkeypatch.setattr(Inspection, "checklist", classmethod(lambda cls: retiring))
+        with system_context(reason="tests.checklists.linear"):
+            for record in records:
+                for round_ in range(rounds):
+                    for key in retiring.keys:
+                        record.checklist_record(key, "risk" if round_ % 2 else "passed")
+        monkeypatch.setattr(Inspection, "checklist", classmethod(lambda cls: declared))
+
+    def processed() -> float:
+        with system_context(reason="tests.checklists.linear"), CaptureQueriesContext(connection) as captured:
+            ChecklistResult.objects.assess_page(Inspection, [record.pk for record in records])
+        (statement,) = (query["sql"] for query in captured if '"_latest"' in query["sql"])
+        with connection.cursor() as cursor:
+            cursor.execute(f"EXPLAIN (ANALYZE, FORMAT JSON) {statement}")
+            [[explained]] = cursor.fetchall()
+        return _processed((json.loads(explained) if isinstance(explained, str) else explained)[0]["Plan"])
+
+    record_rounds(8)
+    fewer = processed()
+    record_rounds(8)
+    more = processed()
+    # Twice the results: about twice the work. A pass per result row would make it about four times.
+    assert more / fewer < 2.6, (fewer, more)

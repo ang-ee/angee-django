@@ -22,7 +22,9 @@ record (:class:`angee.checklists.managers.ChecklistStatuses`); cells, filters,
 counts and the record projection read it. A content change, as the model's
 token defines it, makes passed and not-applicable results unresolved; risks
 and conflicts stay visible. A result whose key left the checklist still counts
-while it is a risk, a conflict or unresolved.
+while it is a risk, a conflict or unresolved. A model whose token changes reach
+a refresh keeps the rule's answer per record (:class:`ChecklistState`), which
+its cells, filters, counts and node projection read instead.
 """
 
 from __future__ import annotations
@@ -30,7 +32,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from functools import cached_property
 from operator import attrgetter
-from typing import Any, Self
+from typing import Any, ClassVar, Self
 
 from django.apps import apps
 from django.contrib.contenttypes.fields import GenericForeignKey
@@ -46,7 +48,7 @@ from angee.base.fields.relations import RetainedGenericRelation
 from angee.base.fields.state import StateField
 from angee.base.models.append_only import AppendOnlyModel
 from angee.base.models.audit import AuditMixin
-from angee.base.models.base import AngeeDataModel
+from angee.base.models.base import AngeeDataModel, AngeeModel
 from angee.base.models.derived import DerivedFrom
 from angee.base.models.merge_references import MergePolicy
 from angee.base.models.parent_access import ParentAccessMixin
@@ -59,6 +61,7 @@ from angee.checklists.managers import (
     ChecklistAssessment,
     ChecklistEvidenceManager,
     ChecklistResultManager,
+    ChecklistStateManager,
 )
 
 _READER = ReaderMemo("_checklist_reader_answers")
@@ -105,6 +108,15 @@ class ChecklistMixin(models.Model):
     """The row's results, for queries; deleting the row deletes them through their owner's teardown."""
     _checklist_page = ReaderBatch("_remember_checklist_page")
     """Each listed row's assessed status, and the page they share for what else a row shows."""
+    checklist_state_kept: ClassVar[bool] = False
+    """Whether every change of this model's content token reaches :meth:`ChecklistStateManager.refresh`.
+
+    A model that sets it keeps a :class:`ChecklistState` per record, and its
+    statuses, filters, counts and node projection read that state instead of
+    assessing each record again. The state can lag a change of the token until
+    the refresh reaches the record. ``ChecklistRunSubject`` sets it: its refresh
+    and its sweep are that reach.
+    """
 
     class Meta:
         """Abstract checklist composition."""
@@ -491,3 +503,59 @@ class ChecklistEvidence(DerivedFrom, concrete=True):
         """Delete the results ``target`` is evidence of, with all their links, whoever deletes ``target``."""
 
         _result_model().objects.delete_supported_by(target)
+
+
+class ChecklistState(AngeeModel, concrete=True):
+    """One record's checklist as the status rule last assessed it, for one checklist model.
+
+    Kept for the models that set :attr:`ChecklistMixin.checklist_state_kept`.
+    It is the rule's answer for a reader who may read every result, stored at the
+    content token ``revision``: the record's summary, each category, the first
+    blocking item not yet passed, completion, and each declared item's status and
+    staleness. ``checklist_type`` names the model whose checklist and token were
+    read: a multi-table child that declares further items has a state of its own
+    beside its parent's, on the same row. ``digest`` is that declaration's
+    :attr:`~angee.checklists.contracts.Checklist.digest`.
+
+    A record has a state exactly when it has results. Recording and deleting
+    results keep it in the same transaction; a change of the token reaches it
+    through :meth:`ChecklistStateManager.refresh`. It is recorded, never derived:
+    every column is the rule's answer over recorded results, and
+    ``manage.py checklist_states`` rebuilds it from them.
+
+    Internal to checklists: no sqid, no GraphQL surface, no REBAC resource type.
+    It is read only as a subquery of a reader's record queryset, so whoever reads
+    the record reads its state.
+    """
+
+    parent_content_type = models.ForeignKey(ContentType, on_delete=models.PROTECT, related_name="+")
+    parent_object_id = models.PositiveBigIntegerField()
+    checklist_type = models.ForeignKey(ContentType, on_delete=models.PROTECT, related_name="+")
+    digest = models.CharField(max_length=64)
+    revision = models.CharField(max_length=255, null=True, blank=True)
+    closed = models.BooleanField(default=False)
+    status = models.CharField(max_length=20, choices=ChecklistStatus.choices)
+    next_blocking = models.CharField(max_length=100, null=True, blank=True)
+    complete = models.BooleanField(default=False)
+    categories = models.JSONField(default=dict)
+    items = models.JSONField(default=dict)
+    stale = models.JSONField(default=dict)
+
+    objects = ChecklistStateManager()
+
+    class Meta:
+        """Django model options for a stored checklist state."""
+
+        abstract = True
+        constraints = (
+            models.UniqueConstraint(
+                fields=("parent_content_type", "parent_object_id", "checklist_type"),
+                name="%(app_label)s_state_unique",
+            ),
+        )
+        indexes = (models.Index(fields=("checklist_type", "status")),)
+
+    def __str__(self) -> str:
+        """Return a readable label for Django displays."""
+
+        return f"{self.parent_content_type_id}:{self.parent_object_id}: {self.status}"

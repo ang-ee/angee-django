@@ -89,7 +89,7 @@ def test_thread_counters_and_source_attachments_do_not_invalidate_comments(comme
     with actor_context(author):
         record.message_post("Second comment")
     assert "messaging.Thread" not in observed
-    assert list(CommentKind().targets(ThreadAttachment(role="source"))) == []
+    assert not CommentKind().observes(ThreadAttachment)
 
 
 def test_comments_obey_the_hosts_thread_read_permission(comment_record, monkeypatch) -> None:

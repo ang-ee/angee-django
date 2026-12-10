@@ -730,7 +730,7 @@ def test_two_partition_runs_wait_without_retry_or_effect_while_bridge_io_is_owne
     left, right = [cycle.start(StreamStage, {"key": "records", "partition": partition}, subject=bridge)
                    for partition in cycle.transport.partitions]
     checkpoint = {"retained": "unchanged"}
-    with system_context(reason="test serialized bridge checkpoint"):
+    with system_context(reason="workflows.advance"):
         StepRun.objects.filter(run=right).update(state=checkpoint)
 
     def execute(step_pk):

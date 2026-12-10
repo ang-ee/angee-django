@@ -1399,7 +1399,8 @@ def _broken(state: str, channel: Any) -> None:
 
     with system_context(reason="tests.iam_messaging.sign_in_link.break"):
         if state == "system channel missing":
-            channel.delete()
+            # Keep earlier mail's protected channel; remove its provisioned lookup.
+            Resource.objects.filter(source_addon="angee.messaging", xref="system_channel").delete()
         elif state == "system channel paused":
             channel.pause()
         elif state == "template missing":

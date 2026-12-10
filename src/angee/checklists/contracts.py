@@ -4,6 +4,9 @@ from __future__ import annotations
 
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
+from functools import cached_property
+from hashlib import sha256
+from json import dumps
 
 from django.db import models
 
@@ -118,6 +121,22 @@ class Checklist:
         """The declared item keys, in declaration order."""
 
         return tuple(item.key for item in self.items)
+
+    @cached_property
+    def digest(self) -> str:
+        """Fingerprint what the status rule reads of this declaration: categories, items and supersessions.
+
+        A stored checklist state assessed under another declaration carries another
+        digest, so the state's owner knows to assess it again. Labels are left out:
+        they name, and no status depends on them.
+        """
+
+        declaration = {
+            "categories": [category.key for category in self.categories],
+            "items": [[item.key, item.category, item.blocking] for item in self.items],
+            "supersessions": {key: list(keys) for key, keys in sorted(self.supersessions.items())},
+        }
+        return sha256(dumps(declaration, separators=(",", ":")).encode()).hexdigest()
 
     def item(self, key: str) -> ChecklistItem | None:
         """Return the declared item for ``key``, or ``None`` for an undeclared or retired key."""

@@ -28,7 +28,6 @@ from angee.base.locks import LockKey, record_lock_key, task_lock
 from angee.base.models.merge import MergeableMixin
 from angee.base.refs import generic_pointer_model
 from angee.checklists.contracts import ChecklistStatus
-from angee.checklists.managers import checklist_completion
 from angee.provenance.contrib.angee.exceptions import CreationKeyConflict
 from angee.workflows.states import RunStatus, StepRunStatus
 from angee.workflows_checklists.steps import UNCHECKED_DETAIL, RunChecklistItem, holds_own_question
@@ -44,19 +43,23 @@ class ChecklistRunBusy(Exception):
 
 
 def records_to_refresh(rows: models.QuerySet[Any]) -> list[Any]:
-    """Return the keys of the records in ``rows`` whose checklist a refresh would act on, in one statement.
+    """Return the keys of the records in ``rows`` whose checklist a refresh would act on, after one selection.
 
     A record is taken when a run of its checklist is open at another content
     token, or when no run is open at its token and a declared item has no
-    result at it. The token and the items are read through the checklist
-    owner's own rule, the token once per record; the open runs carry the token
-    they were started with. It reads as the system: the token is no reader's
+    result at it. One statement reads each record's token, once, beside its
+    stored checklist state and its open runs, which carry the token they were
+    started with. The checklist owner then brings the states whose token moved
+    to it and answers completion from them
+    (``ChecklistStateManager.settle``), so this is also how a refresh keeps the
+    stored state current. It reads as the system: the token is no reader's
     fact, and neither is which run is open. Only a record's own runs are read,
     not those of a record merged into it.
     """
 
     model = rows.model
     target = generic_pointer_model(model)
+    states = apps.get_model("checklists", "ChecklistState").objects
     opened = apps.get_model("workflows", "WorkflowRun")._base_manager.filter(
         subject_content_type__app_label=target._meta.app_label,
         subject_content_type__model=target._meta.model_name,
@@ -65,11 +68,12 @@ def records_to_refresh(rows: models.QuerySet[Any]) -> list[Any]:
         parent_step__isnull=True,
     ).exclude(status__in=RunStatus.terminal_values())
     with system_context(reason="workflows_checklists.records_to_refresh"):
-        read = rows.order_by().annotate(
-            _completion=checklist_completion(rows),
+        read = list(rows.order_by().annotate(
+            **states.staleness(rows),
             _opened=JSONArraySubquery(opened.values(_item=JSONObject(revision=KT("input__items__0__revision")))),
-        ).values_list("pk", "_completion", "_opened")
-        return [pk for pk, completion, runs in read if _acts(completion, [run["revision"] for run in runs])]
+        ).values_list("pk", *states.STALENESS, "_opened"))
+        completions = states.settle(model, {pk: values for pk, *values, _runs in read})
+    return [pk for pk, *_state, runs in read if _acts(completions[pk], [run["revision"] for run in runs])]
 
 
 def _acts(completion: Mapping[str, Any], opened: Sequence[str | None]) -> bool:
@@ -101,8 +105,13 @@ def sweep_records(model: type[Any], *, until: float) -> bool:
             return False
         if not apps.get_model("workflows_checklists", "ChecklistSweep").objects.take(model):
             return True
+        offered = model.checklist_sweep_records()
+        states = apps.get_model("checklists", "ChecklistState").objects
+        # A record that left the offered records (posted, say) is closed: its state is assessed once more, as
+        # closed, and then no longer depends on its token.
+        states.refresh(states.stated(model, closed=False).exclude(pk__in=offered.order_by().values("pk")))
         outside = 0
-        for pk in records_to_refresh(model.checklist_sweep_records()):
+        for pk in records_to_refresh(offered):
             if monotonic() >= until:
                 model.refresh_checklists()
                 break
@@ -155,9 +164,10 @@ def refresh_record(record: ChecklistRunSubject) -> bool:
     checked: Any = record
     within: bool = True
     left: list[int] = []
+    # The selection also brings the record's stored checklist state to its token.
+    due = records_to_refresh(type(checked)._base_manager.filter(pk=checked.pk))
     # A survivor also ends the runs of the records merged into it, which the selection does not read.
-    merges = issubclass(generic_pointer_model(type(checked)), MergeableMixin)
-    if merges or records_to_refresh(type(checked)._base_manager.filter(pk=checked.pk)):
+    if due or issubclass(generic_pointer_model(type(checked)), MergeableMixin):
         with task_lock(record_lock_key(checked._meta.label_lower, checked.pk, "checklist"), blocking=True):
             within, left = _refresh(checked)
     # After the lock is released: the product's receivers run when this commits.

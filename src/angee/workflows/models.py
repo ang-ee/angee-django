@@ -1176,6 +1176,11 @@ class StepRun(AngeeDataModel, concrete=True):
             return
         super().validate_persistence_operation(operation, reason)
 
+    @classmethod
+    def has_persistence_validation(cls, *, reason: str | None) -> bool:
+        """Only exact discard needs our value check; extensions retain theirs."""
+        return reason == "workflows.discard" or cls.validate_persistence is not StepRun.validate_persistence
+
     def validate_persistence(self, previous: Any, *, fields: frozenset[str], reason: str | None) -> None:
         """Limit exact discard to clearing the wait edge selected by its run owner."""
         if reason == "workflows.discard" and (

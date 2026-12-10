@@ -1158,17 +1158,21 @@ class ThreadManager[ThreadT: Thread](_ThreadManagerBase[ThreadT]):
 
         Source attachments can keep an otherwise unmerged thread shared, as before.
         Independently retained conversations are never deleted with a record parent.
+        The target owns the lock order, including locks preceding its own row.
         """
 
         _READABLE_THREADS.forget(target)
         if target.pk is None:
             return
-        content_type, object_id = generic_pointer_target(target)
-        target_model = content_type.model_class()
-        if target_model is None:
-            return
         with system_context(reason="messaging.record_thread.teardown"), transaction.atomic():
-            row_lock_queryset(target_model).filter(pk=object_id).exists()
+            if isinstance(target, AngeeModel):
+                target.lock_for_delete()
+            else:
+                content_type, object_id = generic_pointer_target(target)
+                target_model = content_type.model_class()
+                if target_model is None:
+                    return
+                row_lock_queryset(target_model).filter(pk=object_id).exists()
             threads = list(self.model._base_manager.all().lock_if_supported().filter(
                 self.for_record_filter(target),
             ).order_by("pk"))
@@ -3116,6 +3120,26 @@ class MessageQuerySet[MessageT: Message](
             queryset = queryset.searching(term)
         return queryset.distinct()
 
+    def in_record(
+        self, record: Any, message_id: str, *, role: str = "chatter", trashed: bool = False,
+    ) -> MessageT | None:
+        """Return one message of ``record``'s thread by public id, in or out of the trash.
+
+        Elevated structural lookup, like the transcript it serves: the caller has
+        gated the record's read and, for a trashed message, its moderation; a role
+        other than the record's own chatter also requires the thread's read.
+        """
+
+        thread = apps.get_model("messaging", "Thread").objects.readable_for_record(record, role=role)
+        if thread is None:
+            return None
+        return (
+            self.sudo(reason="messaging.message.in_record")
+            .for_thread(thread)
+            .filter(is_trashed=trashed, **self.model.public_id_lookup(str(message_id)))
+            .first()
+        )
+
     def for_record(
         self,
         record: Any,
@@ -4824,26 +4848,6 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
 
         return self._moderate_in_thread(message, thread=thread, trash=False)
 
-    def in_record(
-        self, record: Any, message_id: str, *, role: str = "chatter", trashed: bool = False,
-    ) -> MessageT | None:
-        """Return one message of ``record``'s thread by public id, in or out of the trash.
-
-        Elevated structural lookup, like the transcript it serves: the caller has
-        gated the record's read and, for a trashed message, its moderation; a role
-        other than the record's own chatter also requires the thread's read.
-        """
-
-        thread = apps.get_model("messaging", "Thread").objects.readable_for_record(record, role=role)
-        if thread is None:
-            return None
-        return (
-            self.sudo(reason="messaging.message.in_record")
-            .for_thread(thread)
-            .filter(is_trashed=trashed, **self.model.public_id_lookup(str(message_id)))
-            .first()
-        )
-
     def _moderate_in_thread(self, message: Any, *, thread: Any, trash: bool, reason: str = "") -> Any:
         """Lock, re-authorize and trash or restore one comment, then recount its thread."""
 
@@ -5866,11 +5870,23 @@ PartUnscopedManager = AngeeUnscopedManager.from_queryset(PartUnscopedQuerySet)
 class PartQuerySet[PartT: Part](_PartContentWrites[PartT], ThreadBindingWrites, AngeeQuerySet[PartT]):
     """Chainable read scopes for message body parts."""
 
-    def fragment_uses(self, fragment: Any) -> Self:
-        """Count shared-fragment uses only through this actor's readable messages."""
+    def fragment_use_counts(self, fragment_ids: Collection[Any]) -> dict[Any, tuple[int, int]]:
+        """Count each fragment's parts and messages through this actor's readable messages, in one read.
 
+        The readable-message scope is one permission-scoped subquery whose cost does not
+        shrink with the filter, so a page counts all its fragments in one grouped read.
+        """
+
+        if not fragment_ids:
+            return {}
         messages = relation_read_queryset(apps.get_model("messaging", "Message"), self).using(self.db)
-        return self.filter(fragment=fragment, message_id__in=messages.order_by().values("pk"))
+        rows = (
+            self.filter(fragment_id__in=fragment_ids, message_id__in=messages.order_by().values("pk"))
+            .order_by()
+            .values("fragment_id")
+            .annotate(_parts=models.Count("pk"), _messages=models.Count("message_id", distinct=True))
+        )
+        return {row["fragment_id"]: (row["_parts"], row["_messages"]) for row in rows}
 
     def signings(self) -> Iterator[Signing]:
         """Yield each pairing of a signature fragment with a sender who signed it, once.
@@ -5951,7 +5967,9 @@ class PartQuerySet[PartT: Part](_PartContentWrites[PartT], ThreadBindingWrites, 
 
     def _attached_file_reason(self) -> AttachedFileSkipReason:
         actor, bypass = self.effective_actor(strict=True)
-        tree = self.model.objects.filter(message_id__in=self.through_parent().order_by().values("message_id"))
+        # The classifier already correlates each row to its own message; pre-filtering by the parent set
+        # only made the planner materialise that set inside every correlated use.
+        tree = self.model.objects.all()
         readable = (tree.system_context(reason="messaging attached-file lineage for an elevated queryset")
                     if bypass else tree.with_actor(actor)).scoped_for_aggregate()
         return AttachedFileSkipReason(readable)
