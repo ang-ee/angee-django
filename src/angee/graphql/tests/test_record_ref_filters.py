@@ -235,13 +235,19 @@ def test_record_reference_declaration_is_query_free(empty):
 
 
 def test_unused_record_reference_guard_compiles_without_reads(referenced_decisions):
-    """An unused annotation never scans represented types or resolves permissions."""
+    """An unused annotation never scans represented types or resolves permissions.
+
+    Compiling a scoped query applies its scope (rebac 0.50), so each bare
+    compile validates the published policy revision once and reads nothing else.
+    """
     owner, _outsider, _records, decisions = referenced_decisions
     with CaptureQueriesContext(connection) as queries:
         guarded = with_record_reference_access(DecisionRecord.objects.with_actor(owner)).order_by("pk")
         str(guarded.values("pk").query)
         guarded.values("pk").query.get_compiler(connection=connection).as_sql()
-    assert len(queries) == 0
+    reads = [query["sql"] for query in queries]
+    assert len(reads) <= 2
+    assert all('FROM "rebac_schemageneration"' in sql for sql in reads), reads
     assert list(guarded.values_list("pk", "_angee_record_readable")) == [
         (row.pk, True) for row in sorted(decisions, key=lambda row: row.pk)
     ]
