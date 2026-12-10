@@ -18,7 +18,7 @@ from django.db import models
 from rebac import to_object_ref
 
 from angee.base.models.base import AngeeDataModel
-from angee.workflows.triggers import RecordChangedOptIn, TriggerGrantTarget
+from angee.workflows.triggers import DelegationTarget, RecordChangedOptIn
 
 
 class MtiParent(AngeeDataModel):
@@ -44,7 +44,7 @@ class MtiChild(RecordChangedOptIn, MtiParent):
     def record_changed_grant_targets(cls, trigger):
         """Grant the fixture's existing concrete subjects for this test source."""
         return tuple(
-            TriggerGrantTarget(to_object_ref(record), "reader", "write")
+            DelegationTarget(to_object_ref(record), "reader", "write")
             for record in cls._base_manager.order_by("pk")
         )
 

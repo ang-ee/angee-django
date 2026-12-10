@@ -395,7 +395,7 @@ class Step[I, O, C](ImplBase):
     def grant_targets(cls, config: Any) -> tuple[Any, ...]:
         """The records this node's config names that the workflow principal acts on.
 
-        Returns ``TriggerGrantTarget`` values. Publication refuses the node while its
+        Returns ``DelegationTarget`` values. Publication refuses the node while its
         publisher cannot delegate one; the body rechecks them on every run, since the
         publisher's access can change after publication.
         """

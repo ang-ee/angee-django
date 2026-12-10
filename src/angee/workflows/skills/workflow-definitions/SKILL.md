@@ -26,12 +26,16 @@ The reference example is `examples/src/example/notes` (steps, rows, trigger, tes
 | `src/angee/workflows/decision_steps.py` | `apply_proposals`, `DecisionStep`, built-in `AskDecision` | docstrings |
 | `src/angee/workflows/definition.py`, `models.py`, `managers.py` | `Definition`, `WorkflowExtension`; `Workflow`, `WorkflowVersion`, `Trigger`; `WorkflowManager.install_definition`, `save_draft`, `publish`, `WorkflowRunManager.start` | [README](../../README.md) |
 | `src/angee/workflows/resources.py` | `WorkflowDefinitionResource`, `TriggerResource`, `WorkflowExtensionResourceKind` | docstrings |
-| `src/angee/workflows/triggers.py`, `subjects.py` | `TriggerSource`, `RecordChangedOptIn`, `TriggerGrantTarget`, `RecordChanged`, `Schedule`; `RunSubject` | docstrings |
+| `src/angee/workflows/triggers.py`, `subjects.py` | `TriggerSource`, `RecordChangedOptIn`, `DelegationTarget`, `RecordChanged`, `Schedule`; `RunSubject` | docstrings |
 | `src/angee/workflows/testing/` | `register_steps`, `load_workflow`, `publish_draft`, `start_run`, `decide`, `run_until`, `step_notes`, `RunFactory` (`drivers.py`); fixtures `register_step`, `execution`, `run_factory` (`fixtures.py`) | `testing/__init__.py` docstring |
 
 ## Reuse first
 
-- The built-in steps before a new one: `ask_decision`, `map` (`Map` in `src/angee/workflows/maps.py`), `await_run` (`AwaitRun` in `awaits.py`).
+- The built-in steps before a new one: `ask_decision`, `map` (`Map` in `src/angee/workflows/maps.py`), `await_run` (`AwaitRun` in `awaits.py`),
+  `transform_data` and `read_table` (`TransformData`, `ReadTable` in `transform_steps.py`); the capability steps `http_request`
+  (`HttpRequest` in `src/angee/workflows_integrate/http_steps.py`), `agent_call`, `start_conversation` and `call_tool`
+  (`src/angee/workflows_agents/steps.py`, `tool_steps.py`). A step with named inputs subclasses `NamedInputsConfig` and types its
+  settings with `TemplateText`, `TemplateLine`, `JsonSchema` and `ObjectSchema` from `src/angee/workflows/schemas.py`.
 - `StepContext` verbs for every record touch: `ctx.subject` / `ctx.subject_for_update()`, `ctx.load(model, id, permission=, lock=)`,
   `ctx.record(record, operation=)`, `ctx.watch(record)`, `ctx.note(message, tone=, kind=, data=)` (kept on the attempt,
   a failed one too); never a raw `Model.objects` read in a body.
@@ -147,8 +151,8 @@ The reference example is `examples/src/example/notes` (steps, rows, trigger, tes
    ```python
    class Note(RecordChangedOptIn, OwnerMixin, AuditMixin, ThreadedModelMixin, HistoryMixin, AngeeDataModel):
        @classmethod
-       def record_changed_grant_targets(cls, trigger: Any) -> tuple[TriggerGrantTarget, ...]:
-           return (TriggerGrantTarget(ObjectRef("notes/role", "trigger_editor"), "member", "effective_member",
+       def record_changed_grant_targets(cls, trigger: Any) -> tuple[DelegationTarget, ...]:
+           return (DelegationTarget(ObjectRef("notes/role", "trigger_editor"), "member", "effective_member",
                                       ObjectRef("angee/role", "admin")),)
    ```
 

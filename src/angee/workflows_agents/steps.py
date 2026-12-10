@@ -27,7 +27,7 @@ from angee.jobs.timeouts import task_time_budget
 from angee.workflows.formatting import render_format_text
 from angee.workflows.schemas import NamedInputsConfig, ObjectSchema, TemplateText, embed_schema
 from angee.workflows.steps import Done, Fail, RetryPolicy, Settlement, Step, StepMode
-from angee.workflows.triggers import TriggerGrantTarget
+from angee.workflows.triggers import DelegationTarget
 
 logger = logging.getLogger(__name__)
 
@@ -141,13 +141,13 @@ class AgentStep[I: PromptInput, O, C: AgentPromptConfig](Step[I, O, C]):
                 "additionalProperties": False, "$defs": definitions}
 
     @classmethod
-    def grant_targets(cls, config: Any) -> tuple[TriggerGrantTarget, ...]:
+    def grant_targets(cls, config: Any) -> tuple[DelegationTarget, ...]:
         """The principal calls the configured agent."""
         model = apps.get_model("agents", "Agent")
         agent = instance_from_public_id(model, config.agent, queryset=model.system_queryset())
         if agent is None:
             raise ValidationError("The configured agent does not exist.")
-        return (TriggerGrantTarget(to_object_ref(agent), "commenter", grant_permission='comment'),)
+        return (DelegationTarget(to_object_ref(agent), "commenter", grant_permission='comment'),)
 
     def prompt(self, ctx: Any) -> str:
         """Render the template over the subject's identity and the bound inputs."""

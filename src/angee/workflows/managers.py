@@ -75,7 +75,7 @@ from angee.workflows.states import (
 )
 from angee.workflows.steps import StepMode, Superseded
 from angee.workflows.transactions import database_timeout, isolate_failure, sqlstate
-from angee.workflows.triggers import TriggerGrantTarget, TriggerSource
+from angee.workflows.triggers import DelegationTarget, TriggerSource
 
 if TYPE_CHECKING:
     from angee.base.querysets import AngeeUnscopedQuerySet
@@ -999,7 +999,7 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
                     workflow=principal_workflow, enabled=True,
                 ).order_by("pk").values_list("granted_targets", flat=True)
                 version.require_publisher_access(
-                    TriggerGrantTarget.from_stored(value) for values in granted for value in values
+                    DelegationTarget.from_stored(value) for values in granted for value in values
                 )
             normalized = version.definition.validate_input(payload)
             references = list(version.definition.input_evidence(normalized))

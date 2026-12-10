@@ -255,7 +255,7 @@ Each `TriggerSource` declares grant targets through
 `RecordChangedOptIn` and declares its own grant scope.
 When the actor is a workflow principal, admission also checks the pinned
 version's human publisher against every delegation permission held through that
-principal's enabled triggers. The source-owned `TriggerGrantTarget` stores the
+principal's enabled triggers. The source-owned `DelegationTarget` stores the
 permission and its resource beside each granted tuple. System-installed versions
 have no human publisher and remain trusted. Publication with an actor requires a
 user-backed actor; only an installation without an actor records no publisher.

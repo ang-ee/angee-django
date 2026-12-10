@@ -675,9 +675,9 @@ def _vault_body_step(register_step):
     return VaultItem
 
 
-def test_map_body_config_hides_unreadable_records(schema, execution, register_step):
-    """A workflow viewer reads the run and its version, so it gets the body config with each record
-    it cannot read nulled."""
+def test_map_body_config_needs_the_version_read_and_hides_unreadable_records(schema, execution, register_step):
+    """A run's starter who no longer reads its workflow reads the run but not its version: the body step and
+    no config. A workflow viewer reads both, so it gets the config with each record it cannot read nulled."""
     actor, _ = execution
     step = _vault_body_step(register_step)
     mine, theirs = vault_for(actor, name="Readable"), vault_for(actor, name="Private")
@@ -685,6 +685,14 @@ def test_map_body_config_hides_unreadable_records(schema, execution, register_st
     items = {"items": {"from": "input", "path": ["items"]}}
     workflow = load_workflow({"nodes": {"items": {"step": "map", "input": items,
         "body": {"step": step.key, "config": config}}}}, key="graph-body-config", actor=actor)
+    starter = create_user("body-run-starter")
+    workflow.with_actor(actor).grant_record_access("commenter", starter)
+    started = start_run(workflow, actor=starter, input={"items": []})
+    run_until(started)
+    workflow.with_actor(actor).revoke_record_access("commenter", starter)
+    assert _body(schema, started, starter) == {
+        "step": step.key, "step_label": step.display_label(), "config": None, "config_schema": None,
+    }
     run = start_run(workflow, actor=actor, input={"items": []})
     run_until(run)
     version_reader = create_user("body-version-reader")

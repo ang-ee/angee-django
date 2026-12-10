@@ -10,6 +10,64 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- `angee.workflows_integrate`, `angee.integrate`: **HTTP request step and HTTP API
+  connections.** `http_request` sends one request and returns its parsed body
+  (JSON, XML through `angee.integrate.xml`, or text). Without a connection its
+  URL names an https host literally; with an `integrate.HttpApiConnection` (a
+  base URL, exact allowed hosts and a credential: a static token in a named
+  header or query parameter, or OAuth or basic auth) it joins paths to the base
+  URL. Each value a placeholder puts in the URL is percent-encoded and `.`/`..`
+  segments are refused. Changing where a connection sends its credential, and
+  lending it to a workflow principal (`delegate`), needs write on that
+  credential. A request that provably sent nothing retries, even a POST; the
+  request has a total deadline within its claim (`HttpClient.request(deadline=)`).
+  **Removed:** the `http_fetch`, `feed_sources_from_markdown` and `dedupe_items`
+  steps that came and went with this change set.
+
+- `angee.workflows`: **Transform data and Read table steps.** `transform_data`
+  maps the fields of one object, or of each item of a list, by dotted paths and
+  constants; `read_table` returns the first Markdown table's rows. Configs share
+  `workflows.schemas`' `TemplateText`, `TemplateLine`, `JsonSchema`,
+  `ObjectSchema`, `InputNames` and `NamedInputsConfig`.
+
+- `angee.workflows`: **Workflow-wide roles.** `workflows/role:editor` writes and
+  creates any workflow but never publishes (`publish` is the workflow's own
+  editors and managers); `workflows/role:runner` reads and starts any workflow.
+  A run is read by its starter and the workflow's `read_runs` (viewers,
+  commenters, editors, managers), never through a role. Never grant a role to a
+  shared assistant's service user.
+
+- `angee.workflows`: **Templates read items only.** Workflow format text renders
+  through `TemplateFormatter`: `{input[key]}` lookups, no attribute access, no
+  conversion and no format spec. A step run keeps at most 2 MiB of output.
+
+- `angee.workflows_agents`: **`call_tool` passes the assistant's tool gate.** A
+  tool runs only when the built-in catalogue enables it, the run's actor holds
+  `use` and it needs no approval (`agents.grants.allowed_tools`), checked at
+  publication and when the step runs; a human-published version runs its tools
+  only for its publisher (`WorkflowVersion.require_publisher_runs`).
+
+- `angee.workflows`: **Retired step keys stay registered.** `close_conversation`
+  (a pass-through) and `knowledge_file_page_text` stay registered as internal
+  steps for versions published before they retired; `workflows.W003` (a
+  database check) lists a live version that names an unregistered step.
+
+- `angee.mcp`: **Nullable outputs list null among their types.** A nullable
+  GraphQL field's output schema is `{"type": [T, "null"]}`, so a binding path
+  reads through it; only an untyped node takes an `anyOf` null branch. The MCP
+  `search` argument filters only when a tool declares `search_fields`, and
+  passes to the resolver otherwise.
+
+- `angee.integrate`: **One untrusted-XML parser.** `angee.integrate.xml`
+  (`parse_untrusted_xml`, `DtdRefused`) refuses any document type in bounded
+  feeds for CardDAV and the HTTP request step; `angee.integrate` registers the
+  Expat floor check `angee.E035`.
+
+- `@angee/ui`: **FormSpec `showWhen` and the model-label widget.** A field may
+  declare `showWhen: {field, in}` to show beside a sibling's value; `modelLabel`
+  picks a model by its readable name. `RowsField` stays fixed-length; a
+  variable list of name/value rows uses the `list` widget.
+
 - `angee.workflows_*`: **Every step type names an icon.** `Step.icon` defaults
   to the workflows glyph (`versions`); steps declare a base-registry glyph where
   one fits (`agent`, `filter`, `link`, …), as other implementations do.
@@ -91,30 +149,6 @@ live in code docstrings.
   `workflow_step_choices.icon` through the icon registry, and its group heading
   is the server's `category` as given.
 
-- `angee.workflows_*`: **Every step type names an icon.** `Step.icon` defaults
-  to the workflows glyph (`versions`); steps declare a base-registry glyph where
-  one fits (`agent`, `filter`, `link`, …), as other implementations do.
-
-- `angee.workflows_*`: **Step addons name themselves.** The agents,
-  checklists, extraction, integrate, knowledge, parties and posts workflow
-  addons declare an `AppConfig.verbose_name`, so a step's palette `category`
-  reads "Agents" instead of Django's default "Workflows_Agents".
-
-- `angee.workflows`: **Run graph edges carry an item count.**
-  `WorkflowRunGraphEdge.item_count` gives, for a taken edge into a map, the
-  items that map admitted; for any other taken edge, the length of the
-  source's `items` output list. Both are read as row annotations, never the
-  payload; the count is null when the edge was not taken or no list is known.
-
-- `angee.workflows`: **A run's name is its workflow's name.** It no longer
-  carries a start time: the server has no reader time zone, so the time in the
-  name disagreed with the page's own start time. Read `created_at` for the time.
-
-- `angee.mcp`, `angee.workflows_agents`: **A refused tool call keeps its cause.**
-  A form-level validation error and any other expected refusal now reach the
-  agent and the `call_tool` failure reason with their public message; only an
-  internal error stays "The operation could not be completed."
-
 - `angee.workflows_agents`: **`call_tool` runs only for its publisher, reads included.**
   A read-only tool also runs as the run's actor and its result lands in a run the
   publisher can read, so a delegated starter is refused for every tool, not only
@@ -140,9 +174,12 @@ live in code docstrings.
   keeps each field's constraints; the agent call's output uses it. The run page
   lists notes under each attempt when a step ran more than once.
 
-- `angee.workflows`, `angee.mcp`: **An assistant can author workflow drafts.**
-  MCP tools `list_step_types`, `read_workflow`, `edit_draft` (a whole draft
-  against its revision; returns its issues) and `explain_run`; none publishes.
+- `angee.workflows`, `angee.mcp`: **An assistant can author and run workflows.**
+  Six MCP tools: `list_step_types` (with a `search` word matched against each
+  step's key, label, category and summary), `create_workflow`,
+  `read_workflow_draft` (the generated `read_workflow` stays the resource
+  reader), `edit_draft` (a whole draft against its revision; returns its
+  issues), `start_run` and `explain_run`; none publishes.
   `workflow_step_choices` lists step types in key order and takes optional
   `offset` and `limit`. Steps declare `grant_targets(config)`; publish refuses
   a node whose publisher cannot delegate a target (`publisher_access`). An MCP

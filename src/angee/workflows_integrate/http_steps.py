@@ -23,7 +23,7 @@ from angee.integrate.xml import DtdRefused, parse_untrusted_xml
 from angee.workflows.formatting import render_format_text, render_format_value
 from angee.workflows.schemas import JsonSchema, NamedInputsConfig, TemplateLine, TemplateText, embed_schema
 from angee.workflows.steps import Retryable, RetryPolicy, Settlement, Step, StepMode
-from angee.workflows.triggers import TriggerGrantTarget
+from angee.workflows.triggers import DelegationTarget
 from angee.workflows_integrate.xml_reader import xml_to_json
 
 DEFAULT_MAX_BYTES = 1_000_000
@@ -204,7 +204,7 @@ class HttpRequest(Step[HttpInput, None, HttpRequestConfig]):
         return {**schema, "$defs": definitions} if definitions else schema
 
     @classmethod
-    def grant_targets(cls, config: Any) -> tuple[TriggerGrantTarget, ...]:
+    def grant_targets(cls, config: Any) -> tuple[DelegationTarget, ...]:
         """The principal views the configured connection; lending it needs write on it and on its credential."""
         if config.connection is None:
             return ()
@@ -214,8 +214,8 @@ class HttpRequest(Step[HttpInput, None, HttpRequestConfig]):
             raise ValidationError("The configured connection does not exist.")
         parent = apps.get_model("integrate", "Integration").system_queryset().get(pk=connection.pk)
         if connection.credential_id is None:
-            return (TriggerGrantTarget(to_object_ref(parent), "viewer", grant_permission="write"),)
-        return (TriggerGrantTarget(
+            return (DelegationTarget(to_object_ref(parent), "viewer", grant_permission="write"),)
+        return (DelegationTarget(
             to_object_ref(parent), "viewer", grant_permission="delegate", grant_resource=to_object_ref(connection),
         ),)
 

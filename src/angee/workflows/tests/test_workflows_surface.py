@@ -21,7 +21,7 @@ from angee.workflows.managers import PublishResult
 from angee.workflows.states import RunOrigin
 from angee.workflows.steps import Settlement, Step
 from angee.workflows.testing import drivers as test_drivers
-from angee.workflows.triggers import RecordChanged, RecordChangedOptIn, TriggerGrantTarget, TriggerSource
+from angee.workflows.triggers import DelegationTarget, RecordChanged, RecordChangedOptIn, TriggerSource
 
 EXPECTED_MODELS = (
     "HistoricalStepWatch HistoricalWorkflow StepAttempt StepRecord StepRun StepWatch Trigger TriggerEvent "
@@ -189,7 +189,7 @@ def test_trigger_principal_and_source_grant_surface() -> None:
     assert issubclass(RecordChanged, TriggerSource)
     assert callable(TriggerSource.grant_targets)
     assert callable(RecordChangedOptIn.record_changed_grant_targets)
-    assert tuple(TriggerGrantTarget.__dataclass_fields__) == (
+    assert tuple(DelegationTarget.__dataclass_fields__) == (
         "resource", "relation", "grant_permission", "grant_resource",
     )
 

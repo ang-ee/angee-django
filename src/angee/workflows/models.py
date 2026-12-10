@@ -83,8 +83,8 @@ from angee.workflows.subjects import RunSubject
 from angee.workflows.transactions import isolate_failure
 from angee.workflows.triggers import (
     SCHEDULE_PAGE_LIMIT,
+    DelegationTarget,
     TriggerEventManager,
-    TriggerGrantTarget,
     TriggerManager,
     TriggerSource,
 )
@@ -390,7 +390,7 @@ class WorkflowVersion(AppendOnlyModel, AngeeDataModel, concrete=True):
 
         return Definition.model_validate(self.document)
 
-    def require_publisher_access(self, targets: Iterable[TriggerGrantTarget]) -> None:
+    def require_publisher_access(self, targets: Iterable[DelegationTarget]) -> None:
         """Recheck human publication authority; system-installed versions are trusted."""
         if self.published_by_id is not None:
             for target in targets:

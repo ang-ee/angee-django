@@ -57,7 +57,7 @@ const integrateRoutes: readonly BaseAddonRoute[] = [
     detailComponent: lazyRouteComponent(() => import("./views/IntegrationsPage"), "IntegrationRecordRedirect"),
   }),
   ...resourcePageRoutes("integrate.vendors", "/integrate/vendors", lazyRouteComponent(() => import("./views/VendorsPage"), "VendorsPage"), "integrate.Vendor", { detailName: "integrate.vendor" }),
-  ...resourcePageRoutes("integrate.httpApis", "/integrate/http-apis", lazyRouteComponent(() => import("./views/HttpApiConnectionsPage"), "HttpApiConnectionsPage"), HTTP_API_CONNECTION_MODEL, { detailName: "integrate.httpApi" }),
+  ...resourcePageRoutes("integrate.httpApiConnections", "/integrate/http-api-connections", lazyRouteComponent(() => import("./views/HttpApiConnectionsPage"), "HttpApiConnectionsPage"), HTTP_API_CONNECTION_MODEL, { detailName: "integrate.httpApiConnection" }),
   ...resourcePageRoutes("integrate.webhooks", "/integrate/webhooks", lazyRouteComponent(() => import("./views/WebhooksPage"), "WebhooksPage"), "integrate.WebhookSubscription", { detailName: "integrate.webhook" }),
 
   // --- Connect surface (outbound OAuth) -----------------------------------
@@ -89,7 +89,7 @@ const integrateMenu: MenuDeclarations = {
   "integrate.integrations.group": { label: "Integrations", icon: "integration", parent: INTEGRATE_ID },
   "integrate.integrations": { label: "Integrations", icon: "integration", route: "integrate.integrations", parent: "integrate.integrations.group" },
   "integrate.vendors": { label: "Vendors", icon: "vendor", route: "integrate.vendors", parent: "integrate.integrations.group" },
-  "integrate.httpApis": { label: "HTTP APIs", icon: "link", route: "integrate.httpApis", parent: "integrate.integrations.group" },
+  "integrate.httpApiConnections": { label: "HTTP API connections", icon: "link", route: "integrate.httpApiConnections", parent: "integrate.integrations.group" },
   "integrate.webhooks": { label: "Webhooks", icon: "webhook", route: "integrate.webhooks", parent: "integrate.integrations.group" },
   "integrate.oauth.group": { label: "OAuth", icon: "auth", parent: INTEGRATE_ID },
   "integrate.providers": { label: "OAuth providers", route: "integrate.providers", icon: "auth", parent: "integrate.oauth.group" },

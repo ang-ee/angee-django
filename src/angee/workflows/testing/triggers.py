@@ -44,7 +44,7 @@ def capture(record):
 def restrict_source_grant_to_record(monkeypatch, record):
     """Let the record owner, but not an unrelated workflow editor, delegate it."""
     def targets(cls, trigger):
-        return (triggers.TriggerGrantTarget(
+        return (triggers.DelegationTarget(
             to_object_ref(record), "viewer", "share",
         ),)
 

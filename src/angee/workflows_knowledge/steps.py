@@ -22,7 +22,7 @@ from angee.workflows.decision_steps import DecisionStep
 from angee.workflows.formatting import render_format_text
 from angee.workflows.maps import MapItem
 from angee.workflows.steps import Settlement, Step, StepMode
-from angee.workflows.triggers import TriggerGrantTarget
+from angee.workflows.triggers import DelegationTarget
 
 PageId = Annotated[
     str,
@@ -116,7 +116,7 @@ class ReadKnowledgePage(Step[None, ReadPageOutput, ReadPageConfig]):
         return None if config is not None and config.page is not None else cls.subject
 
     @classmethod
-    def grant_targets(cls, config: Any) -> tuple[TriggerGrantTarget, ...]:
+    def grant_targets(cls, config: Any) -> tuple[DelegationTarget, ...]:
         """A configured page, which the principal reads."""
         if config is None or config.page is None:
             return ()
@@ -124,12 +124,13 @@ class ReadKnowledgePage(Step[None, ReadPageOutput, ReadPageConfig]):
         page = instance_from_public_id(model, config.page, queryset=model.system_queryset())
         if page is None:
             raise ValidationError("The configured page does not exist.")
-        return (TriggerGrantTarget(to_object_ref(page), "viewer", grant_permission="read"),)
+        return (DelegationTarget(to_object_ref(page), "viewer", grant_permission="read"),)
 
     def run(self, ctx: Any) -> Settlement:
         page_model = apps.get_model("knowledge", "Page")
         vault_model = apps.get_model("knowledge", "Vault")
-        page = ctx.load(page_model, ctx.config.page) if ctx.config.page is not None else ctx.subject
+        # The body is content: pin ``read`` so a step-wide admission permission never widens this load.
+        page = ctx.load(page_model, ctx.config.page, permission="read") if ctx.config.page is not None else ctx.subject
         # A publisher-chosen page is read as the run's actor: its publisher must be able to read it too.
         ctx.run.version.require_publisher_access(self.grant_targets(ctx.config))
         if page is None:

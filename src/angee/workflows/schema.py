@@ -60,7 +60,7 @@ from angee.workflows.models import RunGraphNode
 from angee.workflows.states import RunOrigin, StepRunStatus, WaitingKind
 from angee.workflows.steps import Step
 from angee.workflows.timeline import RECORD_RUN_LIMIT, TimelineSelection, run_summary, waits_prefetch
-from angee.workflows.triggers import TriggerGrantTarget
+from angee.workflows.triggers import DelegationTarget
 
 strawberry.enum(cast(Any, RunOrigin))
 strawberry.enum(cast(Any, StepRunStatus))
@@ -669,7 +669,7 @@ class TriggerType(AngeeNode):
         """List live direct tuples; reveal a target label only through readable rows."""
         actor = get_current_user(info)
         rows = cast(Any, self).granted_relationships(actor=actor)
-        targets = [TriggerGrantTarget.from_stored({
+        targets = [DelegationTarget.from_stored({
             "resource_type": str(row.resource_type), "resource_id": str(row.resource_id),
             "relation": str(row.relation),
         }) for row in rows]

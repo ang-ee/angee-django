@@ -32,7 +32,7 @@ from angee.workflows.testing.drivers import load_workflow
 from angee.workflows.testing.steps import document
 from angee.workflows.testing.triggers import capture
 from angee.workflows.testing.triggers import trigger_resource_schema as trigger_resource_schema
-from angee.workflows.triggers import TriggerGrantTarget, TriggerSource
+from angee.workflows.triggers import DelegationTarget, TriggerSource
 from angee.workflows_messaging.sources import MessageIngested
 
 Integration = apps.get_model("integrate", "Integration")
@@ -185,7 +185,7 @@ def test_enable_preview_hides_reader_list_from_editor_without_delegation(trigger
     target = vault_for(owner, name="Private delegation target")
 
     def grants(cls, trigger):
-        return (TriggerGrantTarget(to_object_ref(target), "viewer", "write"),)
+        return (DelegationTarget(to_object_ref(target), "viewer", "write"),)
 
     monkeypatch.setattr(Vault, "record_changed_grant_targets", classmethod(grants))
     trigger = Trigger.objects.with_actor(editor).create(
@@ -238,7 +238,7 @@ def test_grant_target_label_requires_target_read_access(trigger_surface, monkeyp
     target = vault_for(editor, name="Readable grant target")
 
     def grants(cls, trigger):
-        return (TriggerGrantTarget(to_object_ref(target), "viewer", "write"),)
+        return (DelegationTarget(to_object_ref(target), "viewer", "write"),)
 
     monkeypatch.setattr(Vault, "record_changed_grant_targets", classmethod(grants))
     trigger = Trigger.objects.with_actor(editor).create(
@@ -268,7 +268,7 @@ def test_integration_grant_uses_record_label_in_preview_and_listing(trigger_surf
         integration = Integration.objects.create(vendor=vendor, owner=editor, display_name="Shared mailbox")
 
     def grants(cls, trigger):
-        return (TriggerGrantTarget(to_object_ref(integration), "viewer", "write"),)
+        return (DelegationTarget(to_object_ref(integration), "viewer", "write"),)
 
     monkeypatch.setattr(Vault, "record_changed_grant_targets", classmethod(grants))
     trigger = Trigger.objects.with_actor(editor).create(
@@ -293,7 +293,7 @@ def test_integration_grant_uses_record_label_in_preview_and_listing(trigger_surf
 def test_relation_label_humanizes_an_undeclared_display_name() -> None:
     """A relation without a native label still has a readable grant caption."""
 
-    target = TriggerGrantTarget(to_object_ref(Vault(pk=1)), "reviewer_role")
+    target = DelegationTarget(to_object_ref(Vault(pk=1)), "reviewer_role")
     assert target.relation_label() == "Reviewer role"
 
 
