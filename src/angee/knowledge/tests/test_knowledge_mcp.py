@@ -114,12 +114,15 @@ def test_read_page_projects_outline_and_backlinks() -> None:
     markdown, nullable = tool.output_schema["properties"]["markdown"]["anyOf"]
     assert nullable == {"type": "null"}
     assert set(markdown["properties"]) == {"body", "body_hash", "word_count", "outline"}
-    assert markdown["properties"]["outline"]["items"]["properties"] == {
+    outline, nullable = markdown["properties"]["outline"]["anyOf"]
+    assert nullable == {"type": "null"}
+    assert outline["items"]["properties"] == {
         "level": {"type": "integer"},
         "text": {"type": "string"},
         "slug": {"type": "string"},
     }
-    backlinks = tool.output_schema["properties"]["backlinks"]
+    backlinks, nullable = tool.output_schema["properties"]["backlinks"]["anyOf"]
+    assert nullable == {"type": "null"}
     assert set(backlinks["items"]["properties"]) == {"page", "title", "display_text"}
 
 
@@ -277,7 +280,8 @@ def test_body_write_tools_project_the_payload(
     assert tool.parameters["required"] == required
     assert set(tool.output_schema["properties"]) == {"ok", "error", "error_code", "markdown"}
     assert tool.output_schema["properties"]["markdown"]["anyOf"] == [
-        {"type": "object", "properties": {"body_hash": {"type": "string"}}}, {"type": "null"},
+        {"type": "object", "properties": {"body_hash": {"anyOf": [{"type": "string"}, {"type": "null"}]}}},
+        {"type": "null"},
     ]
 
 
