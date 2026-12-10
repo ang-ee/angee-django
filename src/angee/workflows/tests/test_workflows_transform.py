@@ -72,7 +72,9 @@ def test_with_no_list_path_one_object_response_maps_once(execution: Any) -> None
     """An API that answers with one record (a weather reading) gives ``items`` with one element."""
     actor, _sent = execution
     data = {"name": "Dhaka", "main": {"temp": 29.5}}
-    row, run = transform(actor, {"data": data}, map={"title": "name", "url": "=https://w.test", "source": "=Weather"}, limit=1)
+    row, run = transform(
+        actor, {"data": data}, map={"title": "name", "url": "=https://w.test", "source": "=Weather"}, limit=1,
+    )
     assert run.status == RunStatus.SUCCEEDED
     assert row.output == {"items": [{"title": "Dhaka", "url": "https://w.test", "source": "Weather"}]}
 

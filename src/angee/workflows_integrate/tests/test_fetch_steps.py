@@ -32,7 +32,8 @@ HN_BODY = json.dumps({"hits": [
     {"title": "Shared story", "url": "https://example.com/shared/"},
 ]})
 RSS_BODY = b"""<?xml version="1.0"?><rss version="2.0"><channel>
-<item><title>Shared story</title><link>https://example.com/shared</link><pubDate>Tue, 08 Dec 2026 05:00:00 GMT</pubDate></item>
+<item><title>Shared story</title><link>https://example.com/shared</link>\
+<pubDate>Tue, 08 Dec 2026 05:00:00 GMT</pubDate></item>
 <item><title>Blog only</title><link>https://example.com/blog</link></item>
 </channel></rss>"""
 ATOM_BODY = b"""<?xml version="1.0"?><feed xmlns="http://www.w3.org/2005/Atom">
@@ -126,7 +127,8 @@ def test_no_items_settles_empty(execution: Any) -> None:
 def test_a_dtd_is_refused_in_any_encoding(execution: Any) -> None:
     """The parser, not a byte scan, refuses a DTD; UTF-16 cannot hide one."""
     actor, _sent = execution
-    bodies = {"blog.example.com": (200, EVIL_BODY.decode().replace('version="1.0"?>', 'version="1.0" encoding="UTF-16"?>', 1).encode("utf-16"))}
+    utf16 = EVIL_BODY.decode().replace('version="1.0"?>', 'version="1.0" encoding="UTF-16"?>', 1).encode("utf-16")
+    bodies = {"blog.example.com": (200, utf16)}
 
     run, _requests = run_fetch(actor, [BLOG], bodies)
 
@@ -152,7 +154,8 @@ Keep it to one page.
 def test_a_brief_table_becomes_typed_sources_and_the_rest_is_focus(execution: Any) -> None:
     actor, _sent = execution
     workflow = load_workflow(
-        {"nodes": {"brief": {"step": "feed_sources_from_markdown", "input": {"body": {"from": "input", "path": ["body"]}}}},
+        {"nodes": {"brief": {"step": "feed_sources_from_markdown",
+                             "input": {"body": {"from": "input", "path": ["body"]}}}},
          "results": [{"from": "brief"}]},
         key="test-brief-sources", actor=actor, subject_model="",
     )

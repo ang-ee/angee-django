@@ -28,8 +28,8 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field
 from functools import partial
 from types import SimpleNamespace
-from weakref import WeakKeyDictionary
 from typing import Any, Literal
+from weakref import WeakKeyDictionary
 
 from asgiref.sync import sync_to_async
 from django.contrib.auth import get_user_model

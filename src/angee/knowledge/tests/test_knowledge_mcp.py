@@ -209,7 +209,9 @@ def test_create_page_updates_the_titled_page_only_when_asked(transactional_db: N
         first = async_to_sync(create)({"vault": str(vault.sqid), "title": "Today", "body": "one"})
         with pytest.raises(ToolError, match="already exists"):
             async_to_sync(create)({"vault": str(vault.sqid), "title": "Today", "body": "two"})
-        again = async_to_sync(create)({"vault": str(vault.sqid), "title": "Today", "body": "two", "if_exists": "UPDATE"})
+        again = async_to_sync(create)(
+            {"vault": str(vault.sqid), "title": "Today", "body": "two", "if_exists": "UPDATE"},
+        )
         body = apps.get_model("knowledge", "MarkdownPage").objects.get(sqid=first.structured_content["sqid"]).body
     sqid = first.structured_content["sqid"]
     assert again.structured_content["sqid"] == sqid

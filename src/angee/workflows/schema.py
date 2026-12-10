@@ -873,7 +873,9 @@ _TRIGGER_EVENT_RESOURCE = hasura_model_resource(
 )
 
 
-def _start_manual_run(info: strawberry.Info, workflow_id: Any, record: Any, input: Any, request_key: str) -> "ActionResult":
+def _start_manual_run(
+    info: strawberry.Info, workflow_id: Any, record: Any, input: Any, request_key: str,
+) -> "ActionResult":
     """One manual start under the workflow's start scope; the subject is checked against its model."""
     workflow = authorized_permission_target(info, Workflow, workflow_id, 'comment')
     run = WorkflowRun.objects.start(

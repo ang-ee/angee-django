@@ -311,7 +311,9 @@ class Workflow(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, An
                 ).values("name", "publication_hold", "published_id", "key", "subject_model").first()
                 if current is not None:
                     previous_name = current["name"]
-                    subject_written = "subject_model" in self.__dict__ if update_fields is None else "subject_model" in update_fields
+                    subject_written = (
+                        "subject_model" in self.__dict__ if update_fields is None else "subject_model" in update_fields
+                    )
                     if subject_written and self.subject_model != current["subject_model"] and self.versions.exists():
                         raise ValidationError(
                             {"subject_model": "The subject model cannot change after a workflow version exists."},

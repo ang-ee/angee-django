@@ -381,7 +381,10 @@ class AgentCallConfig(AgentPromptConfig):
     """Select an agent, plain format text, the object schema of its answer and the answer used without one."""
 
     output: dict[str, Any] = Field(
-        json_schema_extra={"widget": "jsonSchemaFields", "widgetOptions": {"valueField": "fallback", "valueLabel": "If no answer"}},
+        json_schema_extra={
+            "widget": "jsonSchemaFields",
+            "widgetOptions": {"valueField": "fallback", "valueLabel": "If no answer"},
+        },
     )
     """Edited with ``fallback`` beside it: one value column per output field."""
     fallback: dict[str, Any]

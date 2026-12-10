@@ -193,7 +193,9 @@ def schema_assignable(source: dict[str, Any], target: dict[str, Any]) -> bool:
             if name in source_properties:
                 if not fits(source_properties[name], target_field, depth + 1):
                     return False
-            elif given.get("additionalProperties") is not False and assertions(resolve(target_field, 1, depth) or {"not": {}}):
+            elif given.get("additionalProperties") is not False and assertions(
+                resolve(target_field, 1, depth) or {"not": {}},
+            ):
                 return False
         closed = wanted.get("additionalProperties")
         if closed is False and (

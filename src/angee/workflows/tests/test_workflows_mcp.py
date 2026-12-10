@@ -159,7 +159,9 @@ def test_start_run_starts_the_published_version_replays_its_key_and_refuses_in_b
         assert started["ok"] is True
         assert _call(tools, "start_run", arguments)["sqid"] == started["sqid"]
         unpublished = _call(tools, "start_run", {"sqid": draft_only.sqid, "input": {}, "request_key": "first"})
-        assert (unpublished["ok"], unpublished["message"]) == (False, "A published version of this workflow is required.")
+        assert (unpublished["ok"], unpublished["message"]) == (
+            False, "A published version of this workflow is required.",
+        )
     run = apps.get_model("workflows", "WorkflowRun").objects.with_actor(actor).get(sqid=started["sqid"])
     assert run.version.workflow_id == published.pk
 

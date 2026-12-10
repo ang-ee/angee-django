@@ -1310,7 +1310,9 @@ def test_an_admin_starts_a_workflow_with_key_name_and_description(execution: Any
     }
     row = Workflow.system_queryset().get(sqid=created["id"])
     assert (row.draft, row.published_id) == ({}, None)
-    rename = """mutation($id: String!) { update_workflow_by_pk(pk_columns: {id: $id}, _set: {name: "Renamed"}) { name } }"""
+    rename = """mutation($id: String!) {
+      update_workflow_by_pk(pk_columns: {id: $id}, _set: {name: "Renamed"}) { name }
+    }"""
     assert result_data(execute_schema(schema, rename, {"id": row.sqid}, user=admin))["update_workflow_by_pk"] == {
         "name": "Renamed"}
     rekey = """mutation($id: String!) { update_workflow_by_pk(pk_columns: {id: $id}, _set: {key: "other"}) { key } }"""
@@ -1334,7 +1336,9 @@ def test_the_subject_model_is_set_on_create_and_changes_only_until_a_version(exe
     changed = execute_schema(schema, change, {"id": created["id"], "model": "workflows.WorkflowRun"}, user=admin)
     assert result_data(changed)["update_workflow_by_pk"] == {"subject_model": "workflows.WorkflowRun"}
 
-    versioned = load_workflow(document("entry"), key="versioned_subject", actor=admin, subject_model="workflows.Workflow")
+    versioned = load_workflow(
+        document("entry"), key="versioned_subject", actor=admin, subject_model="workflows.Workflow",
+    )
     read = """query($id: String!) { workflow_by_pk(id: $id) { editable_fields } }"""
     assert "subject_model" not in result_data(
         execute_schema(schema, read, {"id": versioned.sqid}, user=admin))["workflow_by_pk"]["editable_fields"]
@@ -1392,5 +1396,6 @@ def test_a_model_label_column_projects_the_shared_model_picker() -> None:
     from angee.graphql.data.resource_fields import is_resource_field_widget, resource_field_widget
 
     assert resource_field_widget(Workflow._meta.get_field("subject_model"), "scalar") == "modelLabel"
-    assert resource_field_widget(apps.get_model("workflows", "Trigger")._meta.get_field("model_label"), "scalar") == "modelLabel"
+    trigger_model_label = apps.get_model("workflows", "Trigger")._meta.get_field("model_label")
+    assert resource_field_widget(trigger_model_label, "scalar") == "modelLabel"
     assert is_resource_field_widget("modelLabel")
