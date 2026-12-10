@@ -30,7 +30,7 @@ from django.core.exceptions import ImproperlyConfigured
 from packaging.markers import Marker
 
 GROUP = "angee.addons"
-CONSUMER_HOST_LIMIT = 5
+CONSUMER_HOST_LIMIT = 6
 EMPTY_SHARED = "no shared pytest targets after standalone exclusion"
 GRAPH_INPUTS = {
     "pyproject.toml", "uv.lock", "pytest.ini", "setup.cfg", "tox.ini",
