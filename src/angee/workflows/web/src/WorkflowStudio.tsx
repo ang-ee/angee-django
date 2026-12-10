@@ -18,7 +18,7 @@ import { RUN_MODEL, RUN_MODELS, PublishWorkflowDocument, SaveWorkflowDraftDocume
 import { useWorkflowsT } from "./i18n";
 import { useStartWorkflow } from "./run-workflow-actions";
 import { EMPTY_ISSUES, OutcomesProjection, captureStudioIssues, diagnosticErrors, dropStudioIssue, projectStudioIssues, studioSnapshot, studioValues,
-  studioAncestors, studioBinding, studioBindField, studioBodyFor, studioCanLink, studioFixField, studioInputMode, studioInputNames, studioInputRows, studioOutputPaths, type StudioInputRow, type StudioBindingSource, type StudioInputSource, studioFieldReaders, studioInputSources, studioPointNames, studioPredecessors, studioProblems, studioPublication, studioTargets,
+  studioAncestors, studioBinding, studioBindField, studioBodyFor, studioBodyNode, studioOwnerNode, studioCanLink, studioFixField, studioInputMode, studioInputNames, studioInputRows, studioOutputPaths, type StudioInputRow, type StudioBindingSource, type StudioInputSource, studioFieldReaders, studioInputSources, studioPointNames, studioPredecessors, studioProblems, studioPublication, studioTargets,
   studioDeclarations, studioNodeExtras, studioRebase,
   type IssueOrigin, type StudioProblem, type StudioContribution, type StudioIssues, type StudioPublication, type StudioValues, type StudioNode, type StudioBody, studioBody } from "./studio-state";
 
@@ -39,9 +39,12 @@ const EMPTY_SELECTION: GraphEditorSelection = { nodes: [], link: null };
 const ConfigDefaults = v.object({ config: v.optional(v.record(v.string(), v.unknown()), {}) });
 const emptyConfigSchema = { type: "object", properties: {} };
 const configurationsFor = (values: StudioValues, publication: StudioPublication) => [
-  ...values.entries.map((entry) => ({
-    node: entry.clientId, step: entry.value.step, config: v.parse(JsonValueSchema, entry.value.config),
-  })),
+  ...values.entries.flatMap((entry) => [
+    { node: entry.clientId, step: entry.value.step, config: v.parse(JsonValueSchema, entry.value.config) },
+    // A map's body is projected on its own, so its inspector lists the body's configured input contract.
+    ...(entry.value.body ? [{ node: studioBodyNode(entry.clientId), step: entry.value.body.step,
+      config: v.parse(JsonValueSchema, entry.value.body.config ?? {}) }] : []),
+  ]),
   ...publication.contributions.map((entry) => ({
     node: entry.key, step: entry.value.step, config: v.parse(JsonValueSchema, entry.value.config),
   })),
@@ -282,7 +285,7 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
   }, [intent, form, offered, initial.workflow_step_choices]);
   const commit = React.useCallback((group: string) => { history.commit(group); commitConfigurations(); }, [history.commit, commitConfigurations]);
   const problems = React.useMemo(() => studioProblems(issues, (outcomes.data?.workflow_step_outcomes ?? [])
-    .flatMap((node) => node.issues.map((issue) => ({ node: node.node, message: issue.message })))), [issues, outcomes.data]);
+    .flatMap((node) => node.issues.map((issue) => ({ node: studioOwnerNode(node.node), message: issue.message })))), [issues, outcomes.data]);
   const inspector = React.useMemo(() => ({ tabs: [{ id: INSPECTOR_TAB, label: t("studio.inspector"), icon: "settings",
     children: <StudioInspector index={index} nodeId={selection.nodes[0]} form={form} configForm={configForm} choices={initial.workflow_step_choices}
       offered={offered} route={route} bind={bind} addStep={(next) => setIntent({ ...next, position: next.from ? beside(next.from) : undefined })}
@@ -663,7 +666,7 @@ function StepSections({ path, value, clientId, entries, configForm, choices, dis
     </MetaSection> : null}
     <MetaSection title={t("studio.inputSection")}>
       {disabled || studioInputMode(value.input) === "custom" ? <MetaGrid rows={inputRows()} />
-        : <InputBindings key={clientId} input={value.input} rows={studioInputRows((item ? undefined : schemas.get(clientId)?.input) ?? choice?.input_schema, value.config, value.input)}
+        : <InputBindings key={clientId} input={value.input} rows={studioInputRows(schemas.get(item ? studioBodyNode(clientId) : clientId)?.input ?? choice?.input_schema, value.config, value.input)}
           names={namesField ? studioInputNames(value.config) : null} onNames={setNames}
           sources={bindingSources()} defaultLabel={defaultLabel()} onChange={setInput} />}
       {issues.length ? <ErrorBanner messages={[...issues]} /> : null}

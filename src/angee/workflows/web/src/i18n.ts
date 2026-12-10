@@ -183,6 +183,7 @@ export const enWorkflowsMessages = {
   "run.graphStep": "Step",
   "run.inputGot": "Input it got",
   "run.items": "Items",
+  "run.noItems": "No items yet.",
   "run.noResult": "No result: the run failed at {step}.",
   "run.mapRuns_one": "Runs {step} for {count} item",
   "run.mapRuns_other": "Runs {step} for each of {count} items",

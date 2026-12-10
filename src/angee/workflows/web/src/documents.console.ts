@@ -56,7 +56,7 @@ export const RecordTimelineDocument = graphql(`
           decision { ...DecisionCardFields }
           map_steps {
             id label node_label map_index status hold outcome_label failure_reason wait_reason notes { tone message attempt }
-            can_retry requires_duplicate_acknowledgement created_at updated_at output_size { kind count }
+            can_retry requires_duplicate_acknowledgement updated_at
             awaited_run { id display_name status }
             child_runs { id display_name status }
             records { id label operation record_model record_id }

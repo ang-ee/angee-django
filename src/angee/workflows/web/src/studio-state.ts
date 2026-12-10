@@ -54,6 +54,16 @@ export function studioBody(value: StudioNode): StudioBody | undefined {
   return value.body;
 }
 
+const BODY_SUFFIX = ".body";
+/** The node a map's body is projected as, keyed as the definition keys it (`map_body_key`). */
+export function studioBodyNode(clientId: string): string {
+  return `${clientId}${BODY_SUFFIX}`;
+}
+/** The map node a projected body belongs to; any other node is its own. */
+export function studioOwnerNode(node: string): string {
+  return node.endsWith(BODY_SUFFIX) ? node.slice(0, -BODY_SUFFIX.length) : node;
+}
+
 const BodyDefaults = v.object({ config: v.optional(v.record(v.string(), v.unknown()), {}) });
 
 /** A map's new body: the picked step with its type's default settings, keeping an input already bound. */
@@ -284,11 +294,11 @@ export function studioOutputPaths(schema: unknown, depth = 3): readonly (readonl
 export type StudioInputRow = { key: string; label: string; named: boolean };
 
 const PropertyTitle = v.object({ title: v.optional(v.string()) });
-/** The inputs a step declares, titled from its input schema; named inputs are the configured `inputs`. */
+/** The inputs a step's projected input schema declares, titled from it; the configured `inputs` are marked named. */
 export function studioInputRows(inputSchema: unknown, config: unknown, input: unknown): readonly StudioInputRow[] {
   const properties = schemaProperties(inputSchema);
   const named = new Set(studioInputNames(config));
-  return studioInputFields(inputSchema, config, input).map((key) => {
+  return studioInputFields(inputSchema, input).map((key) => {
     const title = v.safeParse(PropertyTitle, properties[key]);
     return { key, label: (title.success && title.output.title) || key, named: named.has(key) };
   });
@@ -301,11 +311,11 @@ export function studioInputNames(config: unknown): readonly string[] {
   return read.success ? read.output.inputs.filter((name): name is string => typeof name === "string") : [];
 }
 
-/** The input fields a step names: its input schema's fields, its configured input names, and any already bound. */
-export function studioInputFields(inputSchema: unknown, config: unknown, input: unknown): readonly string[] {
-  const named = studioInputNames(config);
+/** The input fields a step names: its node's projected input schema's fields (named inputs included), and any
+ * already bound, so a binding the contract no longer has can still be cleared. */
+export function studioInputFields(inputSchema: unknown, input: unknown): readonly string[] {
   const bound = (studioInputSources(input) ?? []).flatMap((source) => source.field === undefined ? [] : [source.field]);
-  return [...new Set([...Object.keys(schemaProperties(inputSchema)), ...named, ...bound])];
+  return [...new Set([...Object.keys(schemaProperties(inputSchema)), ...bound])];
 }
 
 /** How a step's input is declared: the default, field by field (none bound is "no input"), or one whole source. */

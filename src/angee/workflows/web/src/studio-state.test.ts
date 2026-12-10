@@ -1,6 +1,6 @@
 import { expect, test } from "vitest";
 import { createKeyedEntry, defaultWidgets, deserializeFormSpec } from "@angee/ui";
-import { captureStudioIssues, dropStudioIssue, projectStudioIssues, studioCanLink, studioFieldReaders, studioAncestors, studioBindField, studioBody, studioBodyFor, studioInputFields, studioFixField, studioInputMode, studioInputSources, studioInputRows, studioOutputPaths, studioSnapshot, studioTargets, studioValues } from "./studio-state";
+import { captureStudioIssues, dropStudioIssue, projectStudioIssues, studioCanLink, studioFieldReaders, studioAncestors, studioBindField, studioBody, studioBodyFor, studioBodyNode, studioInputFields, studioOwnerNode, studioFixField, studioInputMode, studioInputSources, studioInputRows, studioOutputPaths, studioSnapshot, studioTargets, studioValues } from "./studio-state";
 
 const configFields = new Map([["echo", deserializeFormSpec({ type: "object", properties: {
   target: { type: "string" }, hidden: { type: "string", hidden: true },
@@ -123,9 +123,15 @@ test("an input binds field by field, in the shape the draft takes", () => {
   expect(studioInputMode({ url: { from: "item", path: ["url"] } })).toBe("fields");
 });
 
-test("a step's input fields come from its schema, its named inputs and its bindings", () => {
-  expect(studioInputFields({ properties: { batches: {} } }, { inputs: ["hn", "simon"] }, { extra: { value: 1 } }))
-    .toEqual(["batches", "hn", "simon", "extra"]);
+test("a step's input fields come from its projected schema and its bindings", () => {
+  expect(studioInputFields({ properties: { batches: {}, hn: {} } }, { extra: { value: 1 } }))
+    .toEqual(["batches", "hn", "extra"]);
+});
+
+test("a map's body is projected under the definition's body key and belongs to its map", () => {
+  expect(studioBodyNode("n1")).toBe("n1.body");
+  expect(studioOwnerNode("n1.body")).toBe("n1");
+  expect(studioOwnerNode("n1")).toBe("n1");
 });
 
 test("output paths list the whole output, its fields and their fields", () => {
@@ -139,7 +145,7 @@ test("output paths follow local references, so nested fields can be picked", () 
 });
 
 test("input rows are titled from the input schema and mark named inputs", () => {
-  expect(studioInputRows({ properties: { data: { title: "Data to reshape" } } }, { inputs: ["source"] }, undefined))
+  expect(studioInputRows({ properties: { data: { title: "Data to reshape" }, source: {} } }, { inputs: ["source"] }, undefined))
     .toEqual([{ key: "data", label: "Data to reshape", named: false }, { key: "source", label: "source", named: true }]);
 });
 

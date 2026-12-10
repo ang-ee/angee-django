@@ -58,6 +58,24 @@ live in code docstrings.
   `search` argument filters only when a tool declares `search_fields`, and
   passes to the resolver otherwise.
 
+- `angee.knowledge`, `angee.mcp`: **A write says what it did.** The page
+  `PageManager.create_in` and `create_or_replace_titled` return carries
+  `write_operation` (`created` or `changed`), projected on `PageType`; an MCP
+  mutation tool that declares `writes="created_or_changed"` reads it, instead
+  of inferring a creation from a first revision.
+
+- `angee.base`: **`schema_assignable` reads tuples and pattern properties.**
+  Arrays compare each position, its `prefixItems` entry or else `items`; a
+  property the source does not list meets its matching `patternProperties`
+  before `additionalProperties`, so a closed target no longer accepts a source
+  whose patterns admit more keys.
+
+- `angee.workflows`: **`schema_depends_on_config` is declared.** A step that
+  overrides `input_schema` or `output_schema` to read its node's config sets the
+  class attribute `schema_depends_on_config = True`; it is no longer inferred
+  from method identity. The Studio reads each node's, and each map body's,
+  projected input contract instead of adding the configured `inputs` itself.
+
 - `angee.integrate`: **One untrusted-XML parser.** `angee.integrate.xml`
   (`parse_untrusted_xml`, `DtdRefused`) refuses any document type in bounded
   feeds for CardDAV and the HTTP request step; `angee.integrate` registers the
@@ -130,7 +148,9 @@ live in code docstrings.
   Selecting a step shows its status, outcome, how long it took and where it
   went, then its error and Retry when `can_retry`, then its input and output
   (`StepRunResult`, read only for the selected step); attempts, page and dates
-  follow.
+  follow. A map lists its items a page at a time through the shared resource
+  list (status, outcome, `StepRun.output_size` and duration) and reads one
+  item's result only when it is opened.
 
 - `angee.base` / `@angee/ui`: **FormSpec `widgetOptions`.** A field annotation
   (object of JSON values) carries widget-specific options from Python

@@ -1,12 +1,12 @@
 import { useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useNavigate } from "@tanstack/react-router";
 import { useAuthoredQuery } from "@angee/refine";
-import { ActionFormProvider, Alert, Button, Code, Collapsible, Combobox, DescriptorFieldList, ErrorBanner, deserializeFormSpec, parseFormSpec, useActionForm, type FormSpecFieldDescriptor, Tabs, GraphView, InlineEmpty, JsonValueView, LoadingPanel, MetaGrid, MetaSection, RecordActionBar, StatusBadge, errorMessage, formatDateTime, optionToken, routeSearchParam, updateRouteSearch, useAppRuntime, useChatter, useChatterContent, useEnumOptions, useRouteSearch, useStatusTone, type GraphViewNode } from "@angee/ui";
+import { ActionFormProvider, Alert, Button, Code, Collapsible, Column, DescriptorFieldList, Facet, List, ErrorBanner, deserializeFormSpec, parseFormSpec, useActionForm, type FormSpecFieldDescriptor, Tabs, GraphView, InlineEmpty, JsonValueView, LoadingPanel, MetaGrid, MetaSection, RecordActionBar, StatusBadge, errorMessage, formatDateTime, optionToken, routeSearchParam, updateRouteSearch, useAppRuntime, useChatter, useChatterContent, useEnumOptions, useRouteSearch, useStatusTone, type GraphViewNode } from "@angee/ui";
+import type { Row } from "@angee/metadata";
 import { RUN_MODEL, STEP_RUN_MODEL, StepRunResultDocument, WorkflowRunGraphDocument } from "./documents.console";
 import { useWorkflowsT } from "./i18n";
 import { LIVE_STEP_STATUSES } from "./status-tones";
 import { joinStepRuns, projectRunGraph, RUN_GRAPH_EDGE_STYLES, stepDuration, type RunGraphData, type RunGraphNode } from "./run-graph";
-import { useRecordTimelineQuery } from "./RecordTimeline";
 import { StepRuns } from "./StepRuns";
 import { formatStepPage } from "./step-page";
 import { useStepRetryActions } from "./step-retry";
@@ -71,12 +71,14 @@ export function RunGraph({ runId, active = true }: { runId: string; active?: boo
 }
 
 /** An item's answer in a few words, "10 items · 1.2s": its server-projected output size and how long it took. */
-function ItemSummary({ row }: { row: MapItem }) {
+function ItemSummary({ row }: { row: Row }) {
   const t = useWorkflowsT();
   const { i18n } = useAppRuntime();
-  const size = row.output_size == null ? null : row.output_size.kind === "items"
-    ? t("run.summaryItems", { count: row.output_size.count }) : t("run.summaryFields", { count: row.output_size.count });
-  const took = stepDuration(row, i18n?.language);
+  const measured = isRecord(row.output_size) && typeof row.output_size.count === "number" ? row.output_size : null;
+  const size = measured == null ? null : measured.kind === "items"
+    ? t("run.summaryItems", { count: Number(measured.count) }) : t("run.summaryFields", { count: Number(measured.count) });
+  const took = typeof row.created_at === "string" && typeof row.updated_at === "string"
+    ? stepDuration({ created_at: row.created_at, updated_at: row.updated_at }, i18n?.language) : undefined;
   const text = [size, took].filter(Boolean).join(" · ");
   return text ? <span className="text-fg-muted">{text}</span> : null;
 }
@@ -116,24 +118,21 @@ function ShowValue({ value }: { value: unknown }) {
   </Collapsible.Root>;
 }
 
-const ALL_ITEMS = "";
-
-type MapItem = {
-  id: string; label: string; node_label: string; map_index: number; status: string; outcome_label: string; failure_reason: string;
-  created_at: string; updated_at: string; output_size: { kind: string; count: number } | null;
-};
-
-/** A map's items as the run's progress read lists them. */
-function useMapItems(runId: string, mapStepId: string | undefined): readonly MapItem[] {
-  const record = useMemo(() => ({ model: RUN_MODEL, id: runId }), [runId]);
-  const query = useRecordTimelineQuery(record, Boolean(mapStepId), 20, runId);
-  return useMemo(() => {
-    const run = query.data?.record_timeline?.records.flatMap((entry) => entry.runs).find((entry) => entry.id === runId);
-    const steps = run?.graph_step_runs.find((step) => step.id === mapStepId)?.map_steps ?? [];
-    return steps.map((step) => ({ id: step.id, label: step.label ?? "", node_label: step.node_label ?? "", map_index: step.map_index ?? 0, status: String(step.status),
-      outcome_label: step.outcome_label ?? "", failure_reason: step.failure_reason ?? "",
-      created_at: String(step.created_at), updated_at: String(step.updated_at), output_size: step.output_size ?? null }));
-  }, [query.data, runId, mapStepId]);
+/** A map's items, a page at a time: what each did and the size of its answer. Choosing one reads its result. */
+function MapItems({ runId, bodyKey, label, onOpen }: {
+  runId: string; bodyKey: string; label: (row: Row) => string; onOpen: (row: Row) => void;
+}) {
+  const t = useWorkflowsT();
+  return <List resource={STEP_RUN_MODEL} scope="local" presentation="embedded" onRowClick={onOpen}
+    baseFilter={{ run: { exact: runId }, node_key: { exact: bodyKey } }} order={{ map_index: "ASC" }} pageSize={10}
+    fields={["map_index", "node_label", "failure_reason", "created_at", "updated_at", "output_size.kind", "output_size.count"]}
+    emptyContent={t("run.noItems")}>
+    <Facet field="status" />
+    <Column field="label" header={t("run.mapItem")} render={(row) => label(row)} />
+    <Column field="status" header={t("run.status")} widget="statusBadge" />
+    <Column field="outcome_label" header={t("run.outcome")} />
+    <Column field="updated_at" header={t("run.output")} render={(row) => <ItemSummary row={row} />} />
+  </List>;
 }
 
 /** A map's body step as its version published it: its settings read-only through the step's own FormSpec. */
@@ -215,14 +214,11 @@ function RunNodeInspector({ runId, node, graph, detail }: {
 }) {
   const t = useWorkflowsT();
   const { i18n } = useAppRuntime();
-  const statuses = useEnumOptions(STEP_RUN_MODEL, "status");
   const [technical, setTechnical] = useState(false);
-  const [itemId, setItemId] = useState<string | null>(null);
+  // The map item whose result is open, as its paged list read it.
+  const [item, setItem] = useState<Row | null>(null);
   const row = node.step_run;
   const result = useStepRunResult(row?.id);
-  // A map's items, from the run's progress read the Progress tab already holds.
-  const items = useMapItems(runId, node.body_key ? row?.id : undefined);
-  const item = items.find((entry) => entry.id === itemId) ?? null;
   // A skipped step ran nothing, so it has no duration either.
   const settled = row && !LIVE_STEP_STATUSES.has(optionToken(row.status)) && optionToken(row.status) !== "skipped";
   const took = row && settled ? stepDuration(row, i18n?.language) : undefined;
@@ -235,32 +231,30 @@ function RunNodeInspector({ runId, node, graph, detail }: {
     row?.outcome_label, took,
     wentTo.length ? t("run.wentTo", { steps: wentTo.join(", ") }) : settled && failed ? t("run.endedRun") : null,
   ].filter(Boolean).join(" · ");
-  const itemLabel = (entry: MapItem) => entry.label || t("run.itemN", { number: entry.map_index + 1 });
+  const itemLabel = (entry: Row) => typeof entry.label === "string" && entry.label
+    ? entry.label : t("run.itemN", { number: Number(entry.map_index ?? 0) + 1 });
+  const text = (value: unknown) => typeof value === "string" ? value : null;
   return <div className="grid gap-4 p-3">
     <header className="grid gap-1">
       <h3 className="text-13 font-semibold text-fg">{node.label}</h3>
       <Code tone="muted">{[node.key, row ? t("run.attempt", { number: row.attempt }) : null,
         row ? formatDateTime(row.updated_at) : null].filter(Boolean).join(" · ")}</Code>
     </header>
-    {items.length ? <MapItemPicker items={items} value={item?.id ?? ALL_ITEMS} label={itemLabel}
-      onChange={(value) => setItemId(value === ALL_ITEMS ? null : value)} /> : null}
-    {item ? <h4 className="text-13 font-semibold text-fg">{item.node_label || itemLabel(item)}</h4> : null}
+    {item ? <div className="flex flex-wrap items-center gap-2">
+      <Button size="sm" variant="link" onClick={() => setItem(null)}>{t("run.allItems", { count: row?.map_total ?? 0 })}</Button>
+      <h4 className="text-13 font-semibold text-fg">{text(item.node_label) || itemLabel(item)}</h4>
+    </div> : null}
     {item && node.body ? <BodySettings body={node.body} /> : null}
-    {item ? <StepResultTabs key={item.id} label={itemLabel(item)} status={item.status} line={item.outcome_label}
-      failureReason={item.failure_reason} result={undefined} resultId={item.id} />
+    {item ? <StepResultTabs key={String(item.id)} label={itemLabel(item)} status={item.status} line={text(item.outcome_label)}
+      failureReason={text(item.failure_reason)} result={undefined} resultId={String(item.id)} />
       : <StepResultTabs label={node.label} status={row?.status} line={line} failureReason={row?.failure_reason}
         progress={progress} result={result} resultId={row?.id}>
         {/* A map lists its items in place of its own answer. */}
         {node.body_key ? <>
-        {items[0]?.node_label ? <p className="text-13 text-fg-muted">{t("run.mapRuns", { step: items[0].node_label, count: items.length })}</p> : null}
+        {node.body && row ? <p className="text-13 text-fg-muted">{t("run.mapRuns", { step: node.body.step_label, count: row.map_total })}</p> : null}
         {node.body ? <BodySettings body={node.body} /> : null}
-        {items.length ? <MetaSection title={t("run.items")}>
-          <MetaGrid rows={items.map((entry) => ({ id: entry.id, label: itemLabel(entry), value: <span className="flex flex-wrap items-center gap-2">
-            <StatusBadge value={entry.status} options={statuses} />
-            {entry.outcome_label ? <span className="text-fg-muted">{entry.outcome_label}</span> : null}
-            <ItemSummary row={entry} />
-            <Button size="sm" variant="link" onClick={() => setItemId(entry.id)}>{t("run.show")}</Button>
-          </span> }))} />
+        {row ? <MetaSection title={t("run.items")}>
+          <MapItems runId={runId} bodyKey={node.body_key} label={itemLabel} onOpen={setItem} />
         </MetaSection> : null}
         </> : null}
       </StepResultTabs>}
@@ -280,34 +274,4 @@ function RunNodeInspector({ runId, node, graph, detail }: {
       </div> : null}</Collapsible.Panel>
     </Collapsible.Root>
   </div>;
-}
-
-/** Pick one map item, or all of them, from a searchable list: a map can run hundreds of items. */
-function MapItemPicker({ items, value, label, onChange }: {
-  items: readonly MapItem[]; value: string; label: (item: MapItem) => string; onChange: (value: string) => void;
-}) {
-  const t = useWorkflowsT();
-  const byId = useMemo(() => new Map(items.map((entry) => [entry.id, entry])), [items]);
-  const values = useMemo(() => [ALL_ITEMS, ...items.map((entry) => entry.id)], [items]);
-  const title = (id: string) => {
-    const entry = byId.get(id);
-    return entry ? label(entry) : t("run.allItems", { count: items.length });
-  };
-  return <Combobox.Root items={values} value={value} onValueChange={(next) => onChange(String(next ?? ALL_ITEMS))}
-    filter={(id, query) => !query.trim() || title(String(id)).toLowerCase().includes(query.trim().toLowerCase())}>
-    <Combobox.Trigger aria-label={t("run.mapItem")}>
-      <Combobox.Value>{(current) => title(String(current ?? ALL_ITEMS))}</Combobox.Value>
-      <Combobox.Icon />
-    </Combobox.Trigger>
-    <Combobox.Popup size="sm">
-      <Combobox.Search />
-      <Combobox.List>
-        {(id: string) => <Combobox.Item key={id || ":all"} value={id} size="sm">
-          <Combobox.ItemText>{title(id)}</Combobox.ItemText>
-          <Combobox.ItemIndicator />
-        </Combobox.Item>}
-      </Combobox.List>
-      <Combobox.Empty />
-    </Combobox.Popup>
-  </Combobox.Root>;
 }
