@@ -140,6 +140,15 @@ class ChecklistMixin(models.Model):
 
         return None
 
+    def checklist_evidence_permission(self, key: str, *, actor: Any, model: type[models.Model]) -> str:
+        """Permission admitting this actor's evidence for one item; ordinary read by default.
+
+        An owner may opt in for a specific item, principal and referenced model.
+        Recording grants no read or write. Reader projections retain their
+        ordinary-read policies, including read on every projected source identity.
+        """
+        return "read"
+
     def checklist_finding(self, key: str, *, actor: Any) -> ChecklistFinding:
         """Return the finding for one declared item, from this record's stored facts.
 
@@ -404,7 +413,7 @@ class ChecklistEvidence(DerivedFrom, concrete=True):
     ``parent`` binds the checked record, through its canonical identity. The
     recording addon declares its parent-backed permissions on
     ``checklists/evidence``. ``record`` retains the source evidence identity;
-    the recorder must be able to read that source before recording it. Native
+    the recorder must hold the checked record's declared evidence permission. Native
     field gates withhold both identity columns from readers who cannot read the
     source, including on retained results and reverse-relation reads.
 

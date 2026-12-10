@@ -1,0 +1,32 @@
+// @rebac_package: referencepermissions
+// @rebac_schema_revision: 1
+use typechecking
+
+definition referencepermissions/reference {
+    relation admin: angee/role // rebac:const=admin
+    relation parent: referencepermissions/reference // rebac:field=parent
+    relation reader: auth/user
+    relation referencer: auth/user
+    relation writer: auth/user
+
+    permission comment = read
+    permission create = admin->member
+    permission delete = admin->member
+    permission manage = admin->member
+    permission read = (((reader + writer) + parent->read) + admin->member)
+    permission reference_read = referencer
+    permission write = (writer + admin->member)
+}
+
+definition referencepermissions/selection {
+    relation admin: angee/role // rebac:const=admin
+    relation reader: auth/user
+    relation writer: auth/user
+
+    permission comment = read
+    permission create = admin->member
+    permission delete = admin->member
+    permission manage = admin->member
+    permission read = ((reader + writer) + admin->member)
+    permission write = (writer + admin->member)
+}

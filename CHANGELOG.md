@@ -10,6 +10,17 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **Automated principals can be admitted with a declared reference permission.**
+  Owners may admit a principal's cited records under a narrower permission than `read`:
+  - `Decision.asking_reference_permission`, for the asking actor;
+  - `ChecklistMixin.checklist_evidence_permission`, for single and batch recording;
+  - the workflow definition's published `reference_permissions` map, pinned per version
+    for start, execution, resume and replay.
+
+  `readable_records` resolves the permission per model. Ordinary `read` stays the
+  default. Requesters, assignees, evidence readers, answers, application and every
+  reader projection keep ordinary read and write. Callers and inputs cannot choose a
+  permission.
 - **Checklist citations respect source read access.** Scalar, page and GraphQL
   assessments retain readable findings while withholding private citation identities.
   Native field gates also protect evidence identity columns on reverse relations,

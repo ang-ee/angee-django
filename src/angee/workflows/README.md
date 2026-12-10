@@ -84,6 +84,22 @@ read, created, changed, deleted or called record. `ctx.load` authorizes and load
 call `ctx.record` explicitly to retain evidence.
 Admission links the subject and each declared input relation the same way, with no
 step, so a run is about those records from admission, whatever step it waits on.
+The published definition may declare `reference_permissions`, a mapping from
+exact Django model labels to permission names, for example
+`{"catalog.Reference": "reference_read"}`. Omitted models use ordinary `read`.
+Publication validates each model and permission; case-insensitive duplicate
+model labels are refused. This map is pinned in the run's version and governs
+relation inputs, subject admission, default `ctx.load`, subject loading and
+`ctx.record`. Execution (including resume) and request-key replay recheck the
+same pinned declaration against current access. Republication changes only new
+runs. Start arguments and run input cannot choose a reference permission.
+
+This admits only the actor's cited records. It grants no write or read of
+children, and all reader-facing inputs and evidence links still require
+ordinary read. A step can continue to request an explicit action when loading
+a record; model writes retain their own authorization. Decisions and checklist
+findings use their respective model-owned admission hooks, never this map.
+
 `WorkflowRun.objects.about(record_or_records)` reads the runs about records, including
 readable ancestors. Its inverse, `runs.concerns(Model)`, reads the `Model` records those
 runs and all their readable descendants (child runs, their children and so on) are about
@@ -252,8 +268,9 @@ A refusal disables a trigger with a readable reason; a child start fails its
 step with the same reason. Executing as a principal requires current delegation
 authority. Enabled triggers stored before this provenance was
 recorded must be enabled again before human-published versions can run.
-It also checks the actor's standing read access to the subject and each
-record-reference field in the frozen admitted input schema. The run retains
+It also checks the actor's standing reference permission on the subject and each
+record-reference field in the frozen admitted input schema, using the pinned
+definition's `reference_permissions` (ordinary `read` by default). The run retains
 one canonical `StepRecord` edge per source with no step; ordinary input fields do
 not create edges. Readers can inspect these references through the run resource,
 with identities and relation-marked input values redacted when their current
@@ -295,7 +312,7 @@ An uncertain external
 effect requires operator acknowledgement unless the step declares
 `effect_idempotent`. A recorded effect takes precedence over `Retryable`;
 retries and time waits retain every attempt's effect marker for the current page.
-Context operations stage readable record links until a successful
+Context operations stage record links admitted by the pinned reference policy until a successful
 settlement; failed and superseded attempts retain no staged record links.
 The first claim stores a random idempotency token. Each page uses
 `token:page_index`, retaining its key across retries and time waits;

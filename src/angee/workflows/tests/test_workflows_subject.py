@@ -190,7 +190,7 @@ def test_subject_loading_requires_current_access_to_the_declared_child(execution
     run_until(run)
     assert run.status == RunStatus.FAILED
     assert (
-        "absent or inaccessible"
+        "Every participant requires the declared permission"
         in StepRun.system_queryset().get(run=run).attempts.system_context(reason="tests.verify_diagnostic").get().error
     )
     workflow.with_actor(admin).grant_record_access("editor", actor)

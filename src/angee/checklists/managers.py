@@ -783,8 +783,8 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         The key must be declared by the record's checklist, and ``status`` must be
         an outcome of :class:`~angee.checklists.contracts.ChecklistStatus`: ``not_checked``
         is the absence of a result, never one. Each evidence record must have a
-        canonical identity and be readable by the
-        recording actor; actorless recording requires a named system context. The
+        canonical identity and be admitted by the record's
+        ``checklist_evidence_permission``; actorless recording requires a named system context. The
         result's own ``create`` gate requires the record type's declared write.
 
         With ``revision``, the token the caller read its facts at, the recorder locks
@@ -953,7 +953,7 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         """Check that ``finding`` may be recorded and return its evidence records, each once.
 
         The item is declared, the status is an outcome, every evidence record has
-        a canonical identity and is readable by the recording actor. It only reads,
+        a canonical identity and is admitted under the record's declared permission. It only reads,
         so a recorder calls it before it takes the record's lock.
         """
 
@@ -970,7 +970,12 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         actor = current_actor()
         if actor is not None:
             if links:
-                readable_records([EvidenceReference.of(link) for link in links], [actor])
+                readable_records(
+                    [EvidenceReference.of(link) for link in links], [actor],
+                    permission=lambda model: record.checklist_evidence_permission(
+                        finding.key, actor=actor, model=model,
+                    ),
+                )
         elif not is_sudo():
             raise PermissionDenied("Recording a checklist result without an actor requires a named system context.")
         return links

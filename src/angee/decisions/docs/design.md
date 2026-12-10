@@ -71,7 +71,7 @@ How the ontology maps to this addon.
   proposal methods once in its `decision_methods` tuple. Ask-time validation requires a declared method with
   arguments supplied by the proposal, rejects `delete`, and checks declared keyword
   `arguments`. What a method requires of its caller is a guard beside it, named in
-  `decision_guards` and asked before the act as whoever applies; asking tests nobody. Field values, readable foreign-key identities and editability are
+  `decision_guards` and asked before the act as whoever applies; asking tests nobody. Field values, admitted foreign-key identities and editability are
   validated when asking; state and server-owned fields cannot be written, and
   declared per-field write permissions apply to the asking actor. A field action
   of `{}` confirms its current value without writing; `{"set": value}` proposes a value;
@@ -80,6 +80,12 @@ How the ontology maps to this addon.
   related-record read access, validators and write permissions. Every chosen `choose` field needs a value,
   and no other field may receive one. Multiple alternatives cannot overlap a field write.
   Updatable many-to-many fields replace their set with related public ids (an empty list clears it); one-to-many writes remain refused, and `choose` does not apply inside method arguments.
+- **Reference admission:** `Decision.asking_reference_permission(request, *, actor, model)`
+  is the asking owner's hook for its references and ask-phase related values.
+  It defaults to `read`. Requesters, assignees and actorless evidence readers
+  always retain ordinary read, including an asker who also fills one of those
+  roles. No request field selects a permission. Answer values, applying actions
+  and reader projections retain their ordinary read/write gates.
 - **Attention query:** one queryset helper and one GraphQL filter over `Decision.records`, usable on any model
   with no per-model declaration: records with open decisions, and the open decisions of a record.
 - **Readers:** the interim policy derives `read` from the stored root, owner and
@@ -94,7 +100,7 @@ How the ontology maps to this addon.
   Non-workflow askers apply inside the answer transaction and propagate refusal;
   workflow steps apply on resume and expose failure as an error hold.
   Someone may answer for a represented record (a party who answered elsewhere) with
-  `on_behalf_of`, `evidence` and a `note`; the answerer still needs `act`, and every participant must read
+  `on_behalf_of`, `evidence` and a `note`; the answerer still needs `write`, and every participant must read
   each record. Stored references are rebuilt from the records, never taken from the caller, and each reader
   sees only the referenced records it may read.
 - **Gate:** `Decision.objects.open_for(record)` is the one call other owners use.

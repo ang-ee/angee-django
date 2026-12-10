@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from enum import StrEnum
 from typing import Any, Self
 
@@ -64,7 +64,8 @@ class EvidenceReference(BaseModel):
 
 
 def _readable(
-    refs: Sequence[EvidenceReference], actor: Any, *, permission: str, standing: bool,
+    refs: Sequence[EvidenceReference], actor: Any, *,
+    permission: str | Callable[[type[models.Model]], str], standing: bool,
     ignore_missing_models: bool = False,
 ) -> dict[EvidenceReference, Any]:
     """Resolve the records ``actor`` holds ``permission`` on, one scoped query per model.
@@ -93,11 +94,12 @@ def _readable(
                 raise PermissionDenied("Referenced records require a standing permission.")
             continue
         ids = sorted({ref.id for ref in labelled})
+        action = permission(model) if callable(permission) else permission
         queryset = require_rebac_queryset(model, actor=actor) if standing else reader_queryset(model, actor)
         found = instances_from_public_ids(
             model,
             ids,
-            queryset=queryset.with_action(permission),
+            queryset=queryset.with_action(action),
         )
         resolved.update(
             (
@@ -150,9 +152,14 @@ def readable_records(
     refs: Sequence[EvidenceReference],
     actors: Sequence[Any],
     *,
-    permission: str = "read",
+    permission: str | Callable[[type[models.Model]], str] = "read",
 ) -> list[Any]:
-    """Admit references only when every actor holds ``permission`` on every record."""
+    """Admit references only when every actor holds ``permission`` on every record.
+
+    A trusted owner may resolve the permission per referenced model. Bind any
+    actor-specific policy before calling with that actor alone. References carry
+    identity only; readers still use ordinary ``read`` projections.
+    """
 
     if not actors:
         raise ValidationError("Evidence admission requires a reader.")

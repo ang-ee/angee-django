@@ -87,7 +87,7 @@ again". The limit of runs below still ends an item that never gets through.
 Every run of a record's checklist acts as its check workflow's own service
 user. The workflows schema already lets that user start its workflow and cancel
 its own runs. The record type grants it reach on its records: read, the
-checklist's `target_write`, read on the evidence its findings cite, and write on
+checklist's `target_write`, the declared admission permission on evidence its findings cite, and write on
 what a resolution changes and on what its questions propose, gated fields
 included: a question is validated as its asker. One way to declare it is a
 relation whose subject is
@@ -100,6 +100,13 @@ definition inspections/inspection {
     permission write = ... + checker->principal
 }
 ```
+
+Evidence admission defaults to ordinary `read`. A service with narrow reference
+grants composes the [checklist owner's evidence hook](../checklists/README.md)
+and the [Decision owner's asking hook](../decisions/README.md). Workflow input,
+subject, load and record admission use the [published reference map](../workflows/README.md).
+These declarations grant no access; reader projections and the answering
+person retain their ordinary read/write requirements.
 
 A record that user may not read, or may not record on, is outside its reach
 and is not checked. Refresh first reads the checklist revision as that user.

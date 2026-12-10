@@ -21,6 +21,14 @@ declare a custom queryset. [`models.py`](models.py) owns persisted attribution;
 [`managers.py`](managers.py) owns claims and changeset queries. No captured write
 grants an authorization bypass.
 
+[`evidence.py`](evidence.py) owns standing reference admission through
+`readable_records(refs, actors, permission="read")`. A trusted capability owner
+may pass a permission name or a callable resolving one per Django model. An
+actor-specific policy is bound to that actor and admitted separately from other
+participants. Reference values carry identity only; permission choices never
+come from evidence payloads. Reader projections continue to use ordinary read,
+and admitting a reference confers no child access or write authority.
+
 [`statements.py`](statements.py) owns Angee's retained assertion models, source
 trust, admission and replay. Its defaults compose Angee identity, REBAC,
 document ownership, merge and evidence contracts. These are addon integration

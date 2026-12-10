@@ -11,17 +11,19 @@ from graphlib import CycleError
 from typing import Annotated, Any, ClassVar, cast
 
 from django.core.exceptions import ImproperlyConfigured, ValidationError
+from django.db import models
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
 from pydantic import ValidationError as PydanticValidationError
 
 from angee.base.fields.text import ModelLabelField
 from angee.base.implementations import impl_registry
+from angee.base.permissions import declared_rebac_definition
 from angee.base.refs import generic_pointer_model
 from angee.base.schemas.forms import relation_positions
 from angee.base.schemas.references import schemas_match
 from angee.base.serialization import canonical_json, canonical_json_sha256
 from angee.base.validators import validate, validator
-from angee.provenance.evidence import EvidenceReference
+from angee.provenance.evidence import EvidenceReference, readable_records
 from angee.workflows.bindings import (
     InputBinding,
     SourceBinding,
@@ -412,6 +414,22 @@ class Definition(WorkflowGraph[Node]):
     blocks: tuple[str, ...] = ()
     points: dict[NodeKey, ExtensionPoint] = Field(default_factory=dict)
     contributions: tuple[PublishedContribution, ...] = ()
+    reference_permissions: dict[str, Annotated[str, Field(min_length=1)]] = Field(
+        default_factory=dict, exclude_if=lambda value: not value,
+    )
+    """Model labels mapped to admission permissions, pinned with this definition; omitted models use read."""
+
+    @field_validator("reference_permissions")
+    @classmethod
+    def canonical_reference_permissions(cls, values: dict[str, str]) -> dict[str, str]:
+        normalized = {label.lower(): permission for label, permission in sorted(values.items())}
+        if len(normalized) != len(values):
+            raise ValueError("Reference permission model labels must be unique ignoring case.")
+        return normalized
+
+    def reference_permission(self, model: type[models.Model]) -> str:
+        """The run actor's permission for this exact reference model, never a reader or write grant."""
+        return self.reference_permissions.get(model._meta.label_lower, "read")
 
     @field_validator("blocks")
     @classmethod
@@ -1031,6 +1049,13 @@ class Definition(WorkflowGraph[Node]):
     def issues(self, *, subject_model: str | None = None) -> list[Issue]:
         """Return publication issues; only parse/unknown-step issues block drafts."""
         issues, offered = self._node_issues(subject_model)
+        for label, permission in self.reference_permissions.items():
+            try:
+                policy = declared_rebac_definition(ModelLabelField.get_model(label))
+                if policy is None or not any(item.name == permission for item in policy.permissions):
+                    raise ValueError(f"Unknown reference permission {permission!r} on {label!r}.")
+            except ValueError as error:
+                issues.append(Issue(path=["reference_permissions", label], code="permission", message=str(error)))
         issues.extend(self._point_issues())
         issues.extend(self._graph_issues())
         issues.extend(self._input_issues())
@@ -1491,10 +1516,24 @@ class Definition(WorkflowGraph[Node]):
             for path, relation, item in relation_positions(self._reader_input[0], value)
         )
 
-    def input_evidence(self, value: Any) -> tuple[EvidenceReference, ...]:
-        """Project the declared source identities needed at admission."""
+    def input_evidence(self, value: Any, *, subject: EvidenceReference | None = None) -> tuple[EvidenceReference, ...]:
+        """Project input and optional subject identities; admission policy stays on this definition.
+
+        Reader projections use these same identities with ordinary read, never
+        the run actor's declared reference permission.
+        """
         references = {(ref.model, ref.id) for _, ref in self._input_references(value)}
+        if subject is not None:
+            references.add((subject.model, subject.id))
         return tuple(EvidenceReference(model=model, id=public_id) for model, public_id in sorted(references))
+
+    def admit_references(
+        self, value: Any, *, actor: Any, subject: EvidenceReference | None = None,
+    ) -> list[Any]:
+        """Recheck input and subject references under the pinned contract at start, replay and execution."""
+        return readable_records(
+            self.input_evidence(value, subject=subject), (actor,), permission=self.reference_permission,
+        )
 
     def redacted_input(self, value: Any, readable: set[tuple[str, str]]) -> Any:
         """Null reference-marked values whose current source read is absent.

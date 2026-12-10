@@ -11,6 +11,16 @@ Requests declare `kind`, saved `records`, `proposal`, and optional `assignees`,
 `requester`, `context`, `due_at` and `remind_after`. Assignees default to `()` and requester to `None`. Ordinary admission preserves native ownership. Workflow admission passes
 `ownerless=True`: a run actor receives no implicit owner or answer authority.
 Replacing an ownerless question preserves that choice.
+Admission ordinarily requires every participant to read every concern, context
+source and proposed related record. A contributor may override
+`Decision.asking_reference_permission(request, *, actor, model)` to select a
+narrow permission for the asking principal and a particular reference model.
+The hook defaults to `read` and also governs ask-phase related `set` decoding.
+Requester, assignee and actorless evidence-reader checks still require ordinary
+read, including when the asker also occupies one of those roles. Requests and
+GraphQL inputs cannot select permissions. Answering, applying proposals and
+reader-facing context continue to use their ordinary read/write contracts;
+reference admission creates no grant and lends no access to children.
 When supplied, assignees must be active and at least one must be permitted to
 answer. Answers use the closed `write` permission. The interim policy derives
 question access from its owner, assignees, requester, explicit grants and platform
@@ -102,7 +112,10 @@ link sent outside the app joins to the public origin.
 
 At least one alternative and unique keys are required. Action identities must be
 among the concerns. Field names must be editable scalar fields on their canonical
-models or updatable many-to-many fields; to-one sets use readable public identities or null, and many-to-many `set`/`choose` values are lists of readable public ids (empty clears); one-to-many stays refused. Values and field
+models or updatable many-to-many fields; to-one sets use admitted public identities or null,
+and many-to-many `set`/`choose` values are lists of admitted public ids (empty clears).
+Asking uses the reference hook; answer values and application require ordinary read.
+One-to-many stays refused. Values and field
 editability are validated when asking. Multiple alternatives cannot write the
 same field of the same record. A record action may call only a method named by
 the model's [`DecisionTargetMixin`](mixins.py) `decision_methods` tuple; the proposal's keyword
@@ -147,10 +160,10 @@ An answer may be given for a represented record of any model, such as a party wh
 answered by phone: `decide(..., on_behalf_of=EvidenceReference.of(record),
 evidence=(EvidenceReference.of(file),), note="...")`. The references name a model, a
 public id and an optional pointer, nothing more. Every participant (the answerer,
-requester and active assignees) must read each record, as asking requires of the
-question's context, or the answer is refused; `answered_for` and `answer_evidence` are
+requester and active assignees) must have ordinary read on each record or the
+answer is refused; `answered_for` and `answer_evidence` are
 then rebuilt from the resolved records, so no caller-written label is stored.
-`answer_note` keeps the note. `answered_by` stays the actor and `act` still decides; the
+`answer_note` keeps the note. `answered_by` stays the actor and the answerer still needs `write`; the
 represented record grants nothing. Each malformed argument is refused under its own key.
 GraphQL shows `answered_for` and each `answer_evidence` reference only to a reader who
 may read that record (`provenance.evidence.readable_evidence`), so a later reader of the
