@@ -26,12 +26,6 @@ export const StepRunResultDocument = graphql(`
   }
 `);
 
-export const MapItemResultsDocument = graphql(`
-  query MapItemResults($ids: [String!]!) {
-    steprun(where: { id: { _in: $ids } }) { id output created_at updated_at }
-  }
-`);
-
 export const RecordTimelineDocument = graphql(`
   query RecordTimeline($records: [TimelineRecordInput!]!, $runLimit: Int = 20, $run: String) {
     record_timeline(records: $records, run_limit: $runLimit, run: $run) {
@@ -62,7 +56,7 @@ export const RecordTimelineDocument = graphql(`
           decision { ...DecisionCardFields }
           map_steps {
             id label node_label map_index status hold outcome_label failure_reason wait_reason notes { tone message attempt }
-            can_retry requires_duplicate_acknowledgement updated_at
+            can_retry requires_duplicate_acknowledgement created_at updated_at output_size { kind count }
             awaited_run { id display_name status }
             child_runs { id display_name status }
             records { id label operation record_model record_id }

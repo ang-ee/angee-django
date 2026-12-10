@@ -4,7 +4,7 @@ import { publicGraphQLErrorsFromUnknown, useAuthoredQuery, stableSerialize } fro
 import type { DocumentType } from "@angee/gql/console";
 import {
   ActionFormDialog, ActionFormProvider, ActionMenu, Glyph, Input, actionOutcomeSubmitResult, formSubmitOutcome, parseFormSpec, useActionResultRun, useIdempotencyKeys, ActionTrigger, Alert, Button, Chip, Code, Collapsible, Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList, CommandSearch, DescriptorFieldList, Dialog, ErrorBanner, FieldValue, GraphEditor,
-  JsonValueSchema, LoadingPanel, MetaGrid, MetaSection, PaneToolbar, RecordIssues, SchemaFieldRemovalProvider, SectionEyebrow, Select, applyFormErrors, createKeyedEntry,
+  JsonValueSchema, JsonValueView, LoadingPanel, MetaGrid, MetaSection, PaneToolbar, RecordIssues, SchemaFieldRemovalProvider, SectionEyebrow, Select, applyFormErrors, createKeyedEntry,
   placeGraphNodeBeside,
   deserializeFormSpec, errorMessage, formSubmitError, savedFormSubmitResult, useActionForm, useAppRuntime, useConfirm, useWatch, useFormState, useChatter, useChatterContent, useFormHistory,
   pathnameChanges, useRuntimeViewAs, useUnsavedChangesNavigationGuard,
@@ -19,6 +19,7 @@ import { useWorkflowsT } from "./i18n";
 import { useStartWorkflow } from "./run-workflow-actions";
 import { EMPTY_ISSUES, OutcomesProjection, captureStudioIssues, diagnosticErrors, dropStudioIssue, projectStudioIssues, studioSnapshot, studioValues,
   studioAncestors, studioBinding, studioBindField, studioBodyFor, studioCanLink, studioFixField, studioInputMode, studioInputNames, studioInputRows, studioOutputPaths, type StudioInputRow, type StudioBindingSource, type StudioInputSource, studioFieldReaders, studioInputSources, studioPointNames, studioPredecessors, studioProblems, studioPublication, studioTargets,
+  studioDeclarations, studioNodeExtras, studioRebase,
   type IssueOrigin, type StudioProblem, type StudioContribution, type StudioIssues, type StudioPublication, type StudioValues, type StudioNode, type StudioBody, studioBody } from "./studio-state";
 
 const MODEL = "workflows.Workflow";
@@ -102,6 +103,9 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
   const [dependents, setDependents] = React.useState<readonly string[]>([]);
   const [loadingLatest, setLoadingLatest] = React.useState(false);
   const revision = React.useRef(initialRevision);
+  // The draft this session last loaded or saved: what "Overwrite with mine" rebases from.
+  const base = React.useRef(initialValues);
+  const [declarationsOpen, setDeclarationsOpen] = React.useState(false);
   const [conflict, setConflict] = React.useState<{ message: string; revision: number | null } | null>(null);
   const [issues, setIssues] = React.useState<StudioIssues>(EMPTY_ISSUES);
   const [configurations, setConfigurations] = React.useState(() => configurationsFor(initialValues, initialPublication));
@@ -160,6 +164,7 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
     onSuccess: (values, acknowledgement) => {
       revision.current = acknowledgement.revision;
       setConflict(null);
+      base.current = { ...values, layout: displayLayout.current ?? values.layout };
       action.form.reset({ ...values, layout: displayLayout.current ?? values.layout });
       history.reset();
       capture(diagnosticErrors(acknowledgement.diagnostics), savedKeys.current, "saved");
@@ -294,6 +299,7 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
       const record = latest.workflow_by_pk;
       if (record?.draft == null || record.draft_revision == null) throw new Error(t("studio.unavailable"));
       const values = studioValues(record.draft, record.layout);
+      base.current = values;
       form.reset(values);
       for (const entry of values.entries) { usedKeys.current.add(entry.key); usedIds.current.add(entry.clientId); }
       revision.current = record.draft_revision; setConflict(null); setIssues(EMPTY_ISSUES);
@@ -302,6 +308,32 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
       setPublished(nextPublication); setVersion(record.published?.number); history.reset(); commitConfigurations(nextPublication);
     } catch (cause) { form.setError("root.server", { type: "server", message: errorMessage(cause, t("studio.loadFailed")) }); }
     finally { setLoadingLatest(false); }
+  }
+  /** Rebase my node and layout edits onto the latest draft, naming any other writer's change this replaces. */
+  async function overwrite(): Promise<void> {
+    setLoadingLatest(true);
+    let ready = false;
+    try {
+      const latest = await loadLatest();
+      const record = latest.workflow_by_pk;
+      if (record?.draft == null || record.draft_revision == null) throw new Error(t("studio.unavailable"));
+      const theirs = studioValues(record.draft, record.layout);
+      const mine = form.getValues();
+      const rebased = studioRebase(base.current, { ...mine, layout: displayLayout.current ?? mine.layout }, theirs);
+      if (rebased.replaced.length && !await confirm({ title: t("studio.overwriteTitle"),
+        body: t("studio.overwriteReplaces", { names: rebased.replaced.join(", ") }), confirm: t("studio.overwrite"), danger: true })) return;
+      for (const entry of rebased.values.entries) { usedKeys.current.add(entry.key); usedIds.current.add(entry.clientId); }
+      form.setValue("entries", rebased.values.entries, { shouldDirty: true });
+      form.setValue("layout", rebased.values.layout, { shouldDirty: true });
+      form.setValue("document", rebased.values.document, { shouldDirty: true });
+      displayLayout.current = rebased.values.layout;
+      base.current = theirs;
+      revision.current = record.draft_revision;
+      commitConfigurations();
+      ready = true;
+    } catch (cause) { form.setError("root.server", { type: "server", message: errorMessage(cause, t("studio.loadFailed")) }); }
+    finally { setLoadingLatest(false); }
+    if (ready) void action.run();
   }
   async function publishSaved(): Promise<void> {
     if (disabled || !publishable || form.formState.isDirty || conflict) return;
@@ -321,16 +353,13 @@ function StudioSession({ recordId, initial, initialValues, initialRevision, init
     <div className="flex min-h-0 flex-1 flex-col gap-3">
       {!conflict || !action.saveConflict ? <ErrorBanner {...action.banner} messages={action.formErrors} /> : null}
       {problems.length ? <StudioProblems problems={problems} message={issueMessage} form={form}
-        select={(node) => select({ nodes: [node], link: null })} /> : null}
+        select={(node) => select({ nodes: [node], link: null })} openDeclarations={() => setDeclarationsOpen(true)} /> : null}
       {conflict ? <Alert tone="warning" title={conflict.message} actions={<>
-        <Button type="button" size="sm" disabled={disabled || conflict.revision == null} onClick={() => {
-          if (conflict.revision == null) return;
-          revision.current = conflict.revision;
-          void action.run();
-        }}>{t("studio.overwrite")}</Button>
+        <Button type="button" size="sm" disabled={disabled} onClick={() => void overwrite()}>{t("studio.overwrite")}</Button>
         <Button type="button" size="sm" variant="danger" disabled={disabled} onClick={() => void discard()}>{t("studio.discard")}</Button>
       </>} /> : null}
       {dependents.length ? <Alert tone="info">{t("studio.dependents", { names: dependents.join(", ") })}</Alert> : null}
+      <StudioDeclarations form={form} issues={issues} open={declarationsOpen} onOpenChange={setDeclarationsOpen} />
       <StudioGraph form={form} choices={initial.workflow_step_choices} ready={Boolean(outcomes.data)} outcomesError={outcomes.error} offered={offered}
         problemIds={problems.flatMap((problem) => problem.node === undefined ? [] : [problem.node])}
         topology={topology} publication={published} selection={selection}
@@ -472,6 +501,8 @@ function NodeInspector({ index, form, configForm, choices, offered, route, addSt
   });
   const choice = choices.find((candidate) => candidate.key === entry.value.step);
   const body = studioBody(entry.value);
+  const extras = studioNodeExtras(entry.value);
+  const extraMessages = extras.flatMap(([key]) => [...issueMessages(issues, entry.clientId, key)]);
   const links = entries.flatMap((node) => Object.values(node.value.next).flatMap((targets) =>
     studioTargets(targets).map((to) => ({ from: node.clientId, to: entries.find((other) => other.key === to)?.clientId ?? to }))));
   const title = (node: StudioValues["entries"][number]) => `${node.value.label || stepLabel(node.value.step)} (${node.key})`;
@@ -534,6 +565,12 @@ function NodeInspector({ index, form, configForm, choices, offered, route, addSt
         configForm={configForm} choices={choices} disabled={disabled} /> : null}
     </MetaSection> : null}
     {nextRows.length ? <MetaSection title={t("studio.nextSection")}><MetaGrid rows={nextRows} /></MetaSection> : null}
+    {extras.length ? <MetaSection title={t("studio.otherDeclarations")}>
+      {/* The keys this step carries that the inspector does not edit, shown so a save sends nothing unseen. */}
+      <MetaGrid rows={extras.map(([key, value]) => ({ id: key, label: key === "join" ? t("studio.join") : key,
+        value: key === "join" ? (value === "all" ? t("studio.joinAll") : t("studio.joinAny")) : <JsonValueView value={value} /> }))} />
+      {extraMessages.length ? <ErrorBanner messages={extraMessages} /> : null}
+    </MetaSection> : null}
   </div>;
 }
 
@@ -663,21 +700,70 @@ function fieldCount(schema: unknown): number {
   return typeof properties === "object" && properties !== null ? Object.keys(properties).length : 0;
 }
 
-/** The draft's problems in one list; choosing one opens its step. */
-function StudioProblems({ problems, message, form, select }: {
+const DECLARATION = "declaration:";
+
+/** The draft's problems in one list; choosing one opens its step, or the declarations its path names. */
+function StudioProblems({ problems, message, form, select, openDeclarations }: {
   problems: readonly StudioProblem[]; message: string; form: Form; select: (node: string) => void;
+  openDeclarations: () => void;
 }): React.ReactElement {
   const t = useWorkflowsT();
   const entries = form.getValues().entries;
-  const label = (node: string) => {
-    const entry = entries.find((candidate) => candidate.clientId === node);
+  const label = (field: string) => {
+    if (field.startsWith(DECLARATION)) return declarationLabel(field.slice(DECLARATION.length).split(".")[0]!, t);
+    const entry = entries.find((candidate) => candidate.clientId === field);
     return entry ? `${entry.value.label || entry.key} (${entry.key})` : undefined;
   };
   return <section aria-label={t("studio.problems")} className="grid gap-2">
     <SectionEyebrow as="h2">{message}</SectionEyebrow>
     <RecordIssues items={problems.map((problem, position) => ({ id: String(position), tone: "danger",
-      message: problem.message, field: problem.node }))} onFocusField={select} fieldLabel={label} />
+      message: problem.message, field: problem.node ?? (problem.declaration ? `${DECLARATION}${problem.declaration}` : undefined) }))}
+      onFocusField={(field) => { if (field.startsWith(DECLARATION)) openDeclarations(); else select(field); }} fieldLabel={label} />
   </section>;
+}
+
+/** The names a reader knows the draft's top-level declarations by; any other key reads as written. */
+const DECLARATION_LABELS = {
+  results: "studio.declarationResults",
+  outcome_labels: "studio.declarationOutcomeLabels",
+  outcome_reads_as: "studio.declarationOutcomeReadsAs",
+  blocks: "studio.declarationBlocks",
+  points: "studio.declarationPoints",
+  contributions: "studio.declarationContributions",
+  reference_permissions: "studio.declarationReferencePermissions",
+} as const;
+
+function declarationLabel(key: string, t: ReturnType<typeof useWorkflowsT>): string {
+  return Object.hasOwn(DECLARATION_LABELS, key) ? t(DECLARATION_LABELS[key as keyof typeof DECLARATION_LABELS]) : key;
+}
+
+/** Messages retained at a declaration's key or under it. */
+function messagesAt(issues: Record<string, readonly string[]>, key: string): string[] {
+  return Object.entries(issues).flatMap(([path, messages]) => path === key || path.startsWith(`${key}.`) ? [...messages] : []);
+}
+
+/**
+ * Every top-level declaration the draft carries beside its nodes, read-only: the Studio saves the whole draft,
+ * so a person sees each key a save or a publish sends, and a refusal of one stays beside it.
+ */
+function StudioDeclarations({ form, issues, open, onOpenChange }: {
+  form: Form; issues: StudioIssues; open: boolean; onOpenChange: (open: boolean) => void;
+}): React.ReactElement | null {
+  const t = useWorkflowsT();
+  const declarations = useWatch({ control: form.control, compute: (values: StudioValues) => studioDeclarations(values) });
+  if (!declarations.length) return null;
+  return <Collapsible.Root open={open} onOpenChange={onOpenChange} variant="section">
+    <Collapsible.Trigger><Collapsible.Icon />{t("studio.declarations", { count: declarations.length })}</Collapsible.Trigger>
+    <Collapsible.Panel>
+      <MetaGrid rows={declarations.map(([key, value]) => {
+        const messages = messagesAt(issues.declarations, key);
+        return { id: key, label: declarationLabel(key, t), value: <span className="grid min-w-0 gap-1">
+          <JsonValueView value={value} />
+          {messages.length ? <ErrorBanner messages={messages} /> : null}
+        </span> };
+      })} />
+    </Collapsible.Panel>
+  </Collapsible.Root>;
 }
 
 const StructureProjection = v.array(v.object({

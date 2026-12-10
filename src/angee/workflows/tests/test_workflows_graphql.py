@@ -1400,3 +1400,15 @@ def test_a_model_label_column_projects_the_shared_model_picker() -> None:
     trigger_model_label = apps.get_model("workflows", "Trigger")._meta.get_field("model_label")
     assert resource_field_widget(trigger_model_label, "scalar") == "modelLabel"
     assert is_resource_field_widget("modelLabel")
+
+
+def test_a_step_run_projects_its_output_size_without_its_output(schema, callers):
+    """A map's item list sizes each answer from ``output_size``; the answer is read one item at a time."""
+    admin, owner, _operator = callers
+    workflow = load_workflow(document("entry"), actor=admin)
+    workflow.with_actor(admin).grant_record_access("commenter", owner)
+    run_until(start_run(workflow, actor=owner, input={"value": 3}))
+    query = '{ steprun(where: {node_key: {_eq: "entry"}}) { output_size { kind count } } }'
+    assert result_data(execute_schema(schema, query, user=owner))["steprun"] == [
+        {"output_size": {"kind": "fields", "count": 1}},
+    ]

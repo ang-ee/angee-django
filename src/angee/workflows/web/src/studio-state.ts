@@ -42,8 +42,12 @@ export type StudioValues = {
   document: Record<string, unknown>;
 };
 export type IssueOrigin = "saved" | "save" | "publish" | "local";
-export type StudioIssues = { nodes: Record<string, Record<string, readonly string[]>>; formErrors: readonly string[]; origin?: IssueOrigin };
-export const EMPTY_ISSUES: StudioIssues = { nodes: {}, formErrors: [] };
+/** Retained refusals: by node and path, by top-level declaration path, and the draft-wide rest. */
+export type StudioIssues = {
+  nodes: Record<string, Record<string, readonly string[]>>; declarations: Record<string, readonly string[]>;
+  formErrors: readonly string[]; origin?: IssueOrigin;
+};
+export const EMPTY_ISSUES: StudioIssues = { nodes: {}, declarations: {}, formErrors: [] };
 
 /** A map node's body: the step that runs for each item, when the node declares one. */
 export function studioBody(value: StudioNode): StudioBody | undefined {
@@ -102,8 +106,14 @@ export function studioSnapshot(values: StudioValues): FormSubmitResult<{
 /** Capture server paths against the submission's keys, independently of array order. */
 export function captureStudioIssues(issues: ValidationErrors, ids: ReadonlyMap<string, string>, origin: IssueOrigin = "save"): StudioIssues {
   const nodes: StudioIssues["nodes"] = {};
+  const declarations: Record<string, string[]> = {};
   const formErrors = [...issues.formErrors];
   for (const [path, messages] of Object.entries(issues.fieldErrors)) {
+    // A refusal of a top-level declaration (results, blocks, ...) stays at its path: the form cannot fix it there.
+    if (!path.startsWith("nodes.") && path !== "nodes" && path !== "__all__" && path !== "") {
+      (declarations[path] ??= []).push(...messages);
+      continue;
+    }
     const key = path.startsWith("nodes.")
       ? [...ids.keys()].sort((a, b) => b.length - a.length).find((key) => path === `nodes.${key}` || path.startsWith(`nodes.${key}.`))
       : path;
@@ -113,7 +123,7 @@ export function captureStudioIssues(issues: ValidationErrors, ids: ReadonlyMap<s
     const fields = nodes[id] ??= {};
     fields[suffix] = [...(fields[suffix] ?? []), ...messages];
   }
-  return { nodes, formErrors, origin };
+  return { nodes, declarations, formErrors, origin };
 }
 
 /** Forget refusals only for the edited control, retaining other nodes and form failures. */
@@ -329,14 +339,88 @@ export function studioBinding(source: StudioBindingSource): { from: string; path
   return source.path.length ? { from: source.from, path: [...source.path] } : { from: source.from };
 }
 
-/** One problem a person can act on, addressed to its node's client id when it has one. */
-export type StudioProblem = { node?: string; message: string };
+/** One problem a person can act on, addressed to its node's client id or its declaration's path when it has one. */
+export type StudioProblem = { node?: string; declaration?: string; message: string };
 
-/** Every retained refusal and live outcome issue, node by node, then the draft-wide ones. */
+/** Every retained refusal and live outcome issue, node by node, then by declaration, then the draft-wide ones. */
 export function studioProblems(issues: StudioIssues, outcomeIssues: readonly { node: string; message: string }[]): readonly StudioProblem[] {
   return [
     ...Object.entries(issues.nodes).flatMap(([node, fields]) => Object.values(fields).flat().map((message) => ({ node, message }))),
     ...outcomeIssues.map(({ node, message }) => ({ node, message })),
+    ...Object.entries(issues.declarations).flatMap(([declaration, messages]) =>
+      messages.map((message) => ({ declaration, message }))),
     ...issues.formErrors.map((message) => ({ message })),
   ];
+}
+
+/** The node keys the inspector edits; any other key a node carries is listed read-only. */
+const EDITED_NODE_KEYS: ReadonlySet<string> = new Set(["step", "label", "config", "next", "input", "body"]);
+const EDITED_BODY_KEYS: ReadonlySet<string> = new Set(["step", "config", "input"]);
+
+/** The draft's top-level declarations beside its nodes (results, outcome labels, blocks, ...), by key. */
+export function studioDeclarations(values: Pick<StudioValues, "document">): readonly (readonly [string, unknown])[] {
+  return Object.entries(values.document).filter(([key]) => key !== "nodes").sort(([a], [b]) => a.localeCompare(b));
+}
+
+/** A node's declarations the inspector does not edit (`join`, `outcome_labels`, ...), its body's under `body.`. */
+export function studioNodeExtras(node: StudioNode): readonly (readonly [string, unknown])[] {
+  const body = node.body;
+  return [
+    ...Object.entries(node).filter(([key]) => !EDITED_NODE_KEYS.has(key)),
+    ...(body ? Object.entries(body).filter(([key]) => !EDITED_BODY_KEYS.has(key)).map(([key, value]) => [`body.${key}`, value] as const) : []),
+  ].sort(([a], [b]) => a.localeCompare(b));
+}
+
+const same = (left: unknown, right: unknown) => JSON.stringify(left) === JSON.stringify(right);
+
+/**
+ * "Overwrite with mine" as a rebase onto the latest draft: its top-level declarations (the Studio edits none)
+ * and every node only the other writer changed are theirs; a node only I changed, or added, is mine. A node
+ * both changed, or one I changed and they removed (or the reverse), is mine and named in `replaced`, so the
+ * person sees what the overwrite takes from the other writer before saving it.
+ */
+export function studioRebase(base: StudioValues, mine: StudioValues, theirs: StudioValues): {
+  values: StudioValues; replaced: readonly string[];
+} {
+  const baseById = new Map(base.entries.map((entry) => [entry.clientId, entry]));
+  const baseKeys = new Set(base.entries.map((entry) => entry.key));
+  const theirsByKey = new Map(theirs.entries.map((entry) => [entry.key, entry]));
+  const mineIds = new Set(mine.entries.map((entry) => entry.clientId));
+  const replaced: string[] = [];
+  const entries: StudioValues["entries"] = [];
+  const layout: GraphEditorLayout = {};
+  for (const entry of mine.entries) {
+    const before = baseById.get(entry.clientId);
+    const current = before ? theirsByKey.get(before.key) : undefined;
+    const minePosition = mine.layout[entry.clientId];
+    if (!before) {
+      entries.push(entry);
+      if (minePosition) layout[entry.clientId] = minePosition;
+      continue;
+    }
+    const mineChanged = entry.key !== before.key || !same(entry.value, before.value);
+    const theirsChanged = !current || !same(current.value, before.value);
+    if (mineChanged) {
+      if (theirsChanged) replaced.push(before.key);
+      entries.push(entry);
+      if (minePosition) layout[entry.clientId] = minePosition;
+    } else if (current) {
+      entries.push({ ...entry, value: current.value });
+      const theirsPosition = theirs.layout[current.clientId] ?? minePosition;
+      if (theirsPosition) layout[entry.clientId] = theirsPosition;
+    }
+  }
+  for (const before of base.entries) {
+    const current = theirsByKey.get(before.key);
+    if (!mineIds.has(before.clientId) && current && !same(current.value, before.value)) replaced.push(before.key);
+  }
+  const taken = new Set(entries.map((entry) => entry.key));
+  for (const current of theirs.entries) {
+    if (baseKeys.has(current.key)) continue;
+    if (taken.has(current.key)) { replaced.push(current.key); continue; }
+    entries.push(current);
+    const position = theirs.layout[current.clientId];
+    if (position) layout[current.clientId] = position;
+  }
+  return { values: { entries, layout, document: theirs.document }, replaced: [...new Set(replaced)].sort() };
 }

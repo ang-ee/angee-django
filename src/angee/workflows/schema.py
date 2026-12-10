@@ -302,6 +302,14 @@ class StepNoteType:
     data: JSON | None = None
 
 
+@strawberry.type
+class StepOutputSizeType:
+    """How big a step's answer is, without sending it: ``items`` counts its list, ``fields`` its fields."""
+
+    kind: str
+    count: int
+
+
 @strawberry_django.type(StepRun)
 class StepRunType(AngeeNode):
     """A node's retained execution and wait state; transitions use actions."""
@@ -354,6 +362,20 @@ class StepRunType(AngeeNode):
     hold: str | None = strawberry_django.field(annotate={"_hold": StepRun.hold_expression()})
     created_at: auto
     updated_at: auto
+
+    @strawberry_django.field(only=["output"])
+    def output_size(self) -> StepOutputSizeType | None:
+        """The answer's size for a list of items: its list's length (its own, or its one list field's), else its
+        field count; ``None`` for a scalar or an empty answer. The answer itself is read one item at a time."""
+        output = cast(Any, self).output
+        if isinstance(output, list):
+            return StepOutputSizeType(kind="items", count=len(output))
+        if not isinstance(output, dict) or not output:
+            return None
+        lists = [value for value in output.values() if isinstance(value, list)]
+        if lists:
+            return StepOutputSizeType(kind="items", count=len(lists[0]))
+        return StepOutputSizeType(kind="fields", count=len(output))
 
     @strawberry_django.field(only=["reused_from_id"], prefetch_related=[_note_attempts, _reused_note_attempts])
     def notes(self) -> list[StepNoteType]:

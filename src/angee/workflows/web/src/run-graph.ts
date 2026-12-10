@@ -6,6 +6,7 @@ import {
 import { toneColorVar } from "@angee/ui/lib/tones";
 import type { WorkflowRunGraphDocument } from "./documents.console";
 import { formatStepPage } from "./step-page";
+import { LIVE_STEP_STATUSES } from "./status-tones";
 
 type RunGraphRead = NonNullable<DocumentType<typeof WorkflowRunGraphDocument>["workflowrun_by_pk"]>;
 type RunGraphTopology = NonNullable<RunGraphRead["graph"]>;
@@ -32,7 +33,7 @@ export function stepDuration(row: Pick<RunGraphStepRun, "created_at" | "updated_
   return formatNumber(value, { locale, style: "unit", unit, unitDisplay: "narrow", maximumFractionDigits: value < 10 ? 1 : 0 });
 }
 
-const current = (node: RunGraphNode) => ["ready", "running", "waiting"].includes(optionToken(node.step_run?.status));
+const current = (node: RunGraphNode) => LIVE_STEP_STATUSES.has(optionToken(node.step_run?.status));
 
 /** A taken route stands out; an untaken one fades. Both curve from port to input, as in the Studio. */
 export const RUN_GRAPH_EDGE_STYLES = {

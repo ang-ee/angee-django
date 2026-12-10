@@ -9,7 +9,7 @@ import { useWorkflowsT } from "./i18n";
 import { useStepRetryActions } from "./step-retry";
 import { useRunCancelActions } from "./run-cancel";
 import { joinStepRuns } from "./run-graph";
-import { runOutcomeTone } from "./status-tones";
+import { STEP_STATUSES, runOutcomeTone } from "./status-tones";
 
 export interface TimelineRecord { model: string; id: string }
 export interface RecordTimelineProps {
@@ -274,13 +274,13 @@ function RunSteps({ run, recordId, card, link, retry }: {
     const own = Boolean(step && (step.hold || step.decision || step.records.length || step.child_runs.length
       || step.notes.some((note) => note.message !== title)));
     if (!step?.map_steps.length || own) items.push({ id: node.key, state: stepState(status), title,
-      timestamp: step?.updated_at, tone: ["ready", "running", "waiting", "succeeded", "failed", "canceled", "skipped"].includes(status) ? resolveTone(status) : "neutral",
+      timestamp: step?.updated_at, tone: STEP_STATUSES.includes(status) ? resolveTone(status) : "neutral",
       children: details(step, title) });
     for (const mapped of step?.map_steps ?? []) {
       const status = optionToken(mapped.status);
       items.push({ id: mapped.id, state: stepState(status),
         title: mapped.label, outcome: mapped.outcome_label, timestamp: mapped.updated_at,
-        tone: ["ready", "running", "waiting", "succeeded", "failed", "canceled", "skipped"].includes(status) ? resolveTone(status) : "neutral", children: details(mapped) });
+        tone: STEP_STATUSES.includes(status) ? resolveTone(status) : "neutral", children: details(mapped) });
     }
   };
   for (const node of done) {
