@@ -7,9 +7,10 @@ project's own workflows leaf (never ``__latest__``), and keep its bytes.
 In this order, in one transaction:
 
 1. ``StepAttempt.notes`` and ``StepRun.reused_from`` are added, empty.
-2. A row that a reprocess reused (it ran no attempt, and its run reprocesses
-   another) links the row of the reprocessed run with its node key and map index,
-   or the row that one reused: its notes are that row's.
+2. A row that a reprocess reused (a settled row that ran no attempt, in a run
+   that reprocesses another) links the row of the reprocessed run with its node
+   key, map index, status and outcome, or the row that one reused: its notes are
+   that row's.
 3. A row with attempts gives its notes to its latest attempt. The release before
    this one kept no attempt number on a note, so an earlier attempt's notes go
    with them.
@@ -38,6 +39,10 @@ from django_compose.operations import IntendedRemoveField
 logger = logging.getLogger(__name__)
 
 
+_REUSED_STATUSES = ("succeeded", "skipped", "failed")
+"""The settled statuses a reprocess reuses a row in (``WorkflowGraph.reprocess_plan``)."""
+
+
 def _rows(apps: StateApps, schema_editor: BaseDatabaseSchemaEditor, model: str) -> models.QuerySet:
     return apps.get_model("workflows", model)._base_manager.using(schema_editor.connection.alias).order_by()
 
@@ -49,9 +54,13 @@ def link_reused_rows(apps: StateApps, schema_editor: BaseDatabaseSchemaEditor) -
     reprocessed = _rows(apps, schema_editor, "WorkflowRun").filter(pk=models.OuterRef(models.OuterRef("run_id")))
     source = steps.filter(
         run_id=models.Subquery(reprocessed.values("reprocess_of_id")[:1]), node_key=models.OuterRef("node_key"),
-        map_index=models.OuterRef("map_index"),
+        map_index=models.OuterRef("map_index"), status=models.OuterRef("status"), outcome=models.OuterRef("outcome"),
     )
-    reused = steps.filter(run__reprocess_of__isnull=False, attempt=0, attempts__isnull=True)
+    # A reprocess reuses only a settled row and copies its status and outcome; a readied, canceled or planned row
+    # of a reprocess ran nothing and links nothing.
+    reused = steps.filter(
+        run__reprocess_of__isnull=False, attempt=0, attempts__isnull=True, status__in=_REUSED_STATUSES,
+    )
     # A reprocess of a reprocess links the row that ran, so one hop reads the notes.
     reused.update(reused_from_id=models.Subquery(
         source.annotate(ran=models.functions.Coalesce("reused_from_id", "pk")).values("ran")[:1],

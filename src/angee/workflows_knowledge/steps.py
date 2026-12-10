@@ -5,7 +5,7 @@ from typing import Annotated, Any, cast
 from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.utils.text import Truncator
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
 from rebac import actor_context, to_object_ref
 
 from angee.base.models.base import record_display_label
@@ -172,15 +172,59 @@ class PageMarkdown(BaseModel):
         return value
 
 
+class PageText(BaseModel):
+    """Text ready to file as one Markdown page, the shape writers answered before ``{markdown}``."""
+
+    model_config = ConfigDict(extra="forbid")
+    text: str
+
+    @field_validator("text")
+    @classmethod
+    def non_blank(cls, value: str) -> str:
+        """Refuse an empty page without changing authored Markdown whitespace."""
+        if not value.strip():
+            raise ValueError("Page text must not be blank.")
+        return value
+
+
+class SelectFilePageText(Step[PageText, PageText, None]):
+    """Retired: writers now answer ``{markdown}`` and bind to the filing step directly.
+
+    Kept registered and internal so a version published before that still runs.
+    ``workflows.W003`` lists the versions that still name it.
+    """
+
+    key = "knowledge_file_page_text"
+    label = "Select page text"
+    mode = StepMode.DATABASE
+    internal = True
+
+    def run(self, ctx: Any) -> Settlement:
+        return ctx.done(ctx.input)
+
+
 class FilePageText(BaseModel):
     """A writer's answer, ``output.markdown``, filed as one Markdown page.
 
     Other fields of the producer's output are ignored, so an agent step whose output
     schema has ``markdown`` binds here directly; this addon never imports an agent adapter's output type.
+    A version published before writers answered ``{markdown}`` files the retired step's ``text`` instead.
     """
 
     model_config = ConfigDict(extra="ignore")
-    output: PageMarkdown
+    output: PageMarkdown | None = None
+    text: str | None = None
+
+    @model_validator(mode="after")
+    def one_text(self) -> FilePageText:
+        """Require the writer's Markdown, or a retired version's text."""
+        if (self.output is None) == (self.text is None) or (self.text is not None and not self.text.strip()):
+            raise ValueError("A filed page needs the writer's output.markdown.")
+        return self
+
+    @property
+    def markdown(self) -> str:
+        return self.output.markdown if self.output is not None else str(self.text)
 
 
 class FilePagesInput(BaseModel):
@@ -238,7 +282,7 @@ class FileKnowledgePages(Step[FilePagesInput, FilePagesOutput, FilePagesConfig])
                     },
                     label="page title template",
                 ),
-                answer.output.markdown,
+                answer.markdown,
             ))
         created = page_model.objects.create_markdown_pages(
             vault,

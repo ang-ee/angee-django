@@ -357,9 +357,10 @@ class StepRunType(AngeeNode):
 
     @strawberry_django.field(only=["reused_from_id"], prefetch_related=[_note_attempts, _reused_note_attempts])
     def notes(self) -> list[StepNoteType]:
-        """Every attempt's notes in order, each told with its attempt number."""
+        """Every attempt's notes in order, each told with its attempt number; a reused row reads the row that ran."""
         step = cast(Any, self)
-        ran = step.reused_from if step.reused_from_id is not None else step
+        own = getattr(step, _NOTE_ATTEMPTS)
+        ran = step.reused_from if not own and step.reused_from_id is not None else step
         return [
             StepNoteType(**note, attempt=attempt.number)
             for attempt in getattr(ran, _NOTE_ATTEMPTS) for note in attempt.notes

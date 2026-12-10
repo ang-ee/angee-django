@@ -170,3 +170,24 @@ def test_an_output_over_the_kept_size_is_refused() -> None:
     assert Done(output={"text": "x"}).check(Echo).output == {"text": "x"}
     with pytest.raises(ValidationError, match="over 2 MiB"):
         Done(output={"text": "x" * STEP_OUTPUT_MAX_BYTES}).check(Echo)
+
+
+def test_a_live_version_naming_an_unregistered_step_is_listed(execution: object) -> None:
+    """``workflows.W003`` lists a published version whose step key no addon registers any more."""
+    from angee.workflows.steps import Done, check_live_version_steps
+    from angee.workflows.testing.drivers import load_workflow, register_steps
+
+    class Retiring(Step[dict, dict, None]):
+        key = "test_retiring_step"
+
+        def run(self, ctx: StepContext) -> Settlement:
+            return Done(output=ctx.input)
+
+    admin, _sent = execution  # type: ignore[misc]
+    with register_steps(Retiring):
+        document = {"nodes": {"entry": {"step": "test_retiring_step"}}}
+        load_workflow(document, key="retiring", actor=admin, subject_model="")
+        assert check_live_version_steps(databases=["default"]) == []
+    warnings = check_live_version_steps(databases=["default"])
+    assert [warning.id for warning in warnings] == ["workflows.W003"]
+    assert "retiring version 1 names unregistered steps: test_retiring_step" in warnings[0].msg

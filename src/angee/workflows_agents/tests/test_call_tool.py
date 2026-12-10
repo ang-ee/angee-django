@@ -11,9 +11,10 @@ from fastmcp.tools import Tool
 from fastmcp.tools.tool import ToolResult
 from mcp.types import ToolAnnotations
 from pydantic import BaseModel
-from rebac import current_actor
+from rebac import current_actor, system_context
 from rebac.actors import to_subject_ref
 
+from angee.agents import models as agent_models
 from angee.iam.testing import create_user
 from angee.mcp.graphql import ACTOR_EXECUTION_META
 from angee.mcp.protocol import WRITTEN_RECORDS_META
@@ -36,6 +37,13 @@ class Echo(BaseModel):
     """Echo the result back as the consumer declares it."""
 
     sqid: str
+
+
+def serve(monkeypatch: pytest.MonkeyPatch, server: FastMCP) -> None:
+    """Serve ``server`` as the built-in registry and mirror it into the tool catalogue the gate reads."""
+    monkeypatch.setattr(agent_models, "mcp_server", lambda: server)
+    with system_context(reason="tests.call_tool catalogue"):
+        apps.get_model("agents", "MCPTool").objects.sync_builtin()
 
 
 @pytest.fixture
@@ -65,7 +73,7 @@ def registry(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False), meta=ACTOR_EXECUTION_META,
     ))
     server.add_tool(Tool.from_function(unscoped, name="unscoped"))
-    monkeypatch.setattr(tool_steps, "mcp_server", lambda: server)
+    serve(monkeypatch, server)
     return calls
 
 
@@ -158,7 +166,7 @@ def test_records_the_tool_says_it_wrote_become_run_records(
         create_written, name="create_written", output_schema=None,
         annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False), meta=ACTOR_EXECUTION_META,
     ))
-    monkeypatch.setattr(tool_steps, "mcp_server", lambda: server)
+    serve(monkeypatch, server)
     workflow = load_workflow(graph("create_written"), key="test-call-tool-written", actor=actor, subject_model="")
 
     run = run_until(start_run(workflow, actor=actor, input={"title": "Weekly summary"}))
@@ -188,3 +196,70 @@ def test_a_read_tool_is_refused_when_someone_other_than_the_publisher_runs_it(
     assert run.status == RunStatus.FAILED
     assert "publisher" in (run.failure_reason or "")
     assert "read" not in registry
+
+
+@pytest.mark.parametrize("change", [{"enabled": False}, {"requires_approval": True}])
+def test_a_tool_the_catalogue_disables_or_holds_for_approval_is_refused(
+    execution: Any, registry: dict[str, Any], change: dict[str, bool],
+) -> None:
+    """``call_tool`` passes the assistant's own tool gate, at publication and when the step runs."""
+    actor, _sent = execution
+    workflow = load_workflow(graph("create_note"), key="test-call-tool-gate", actor=actor, subject_model="")
+    # The catalogue's own write scope: an operator's catalogue edit, as the console makes it.
+    tools = apps.get_model("agents", "MCPTool").objects.system_context(reason="agents.builtin_tools.sync")
+    tools.filter(name="create_note").update(**change)
+
+    run = run_until(start_run(workflow, actor=actor, input={"title": "Weekly summary"}))
+    assert run.status == RunStatus.FAILED
+    assert "without approval" in (run.failure_reason or "")
+    assert "args" not in registry
+    with pytest.raises(DefinitionInvalid, match="without approval"):
+        load_workflow(graph("create_note"), key="test-call-tool-gate-again", actor=actor, subject_model="")
+
+
+def test_a_binding_reads_through_a_nullable_nested_output(execution: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    """A GraphQL tool's nullable object lists null among its types, so a later binding still reads its fields."""
+    actor, _sent = execution
+    server = FastMCP("nullable fixtures")
+    kept: dict[str, Any] = {}
+
+    def make_page(title: str) -> ToolResult:
+        return ToolResult(structured_content={"markdown": {"body": f"# {title}"}})
+
+    def keep(value: Any) -> Echo:
+        kept["value"] = value
+        return Echo(sqid="kept")
+
+    server.add_tool(Tool.from_function(
+        make_page, name="make_page", output_schema={"type": "object", "properties": {"markdown": {
+            "type": ["object", "null"], "properties": {"body": {"type": ["string", "null"]}},
+        }}},
+        annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False), meta=ACTOR_EXECUTION_META,
+    ))
+    server.add_tool(Tool.from_function(
+        keep, name="keep", annotations=ToolAnnotations(readOnlyHint=False, openWorldHint=False),
+        meta=ACTOR_EXECUTION_META,
+    ))
+    serve(monkeypatch, server)
+    document = {
+        "nodes": {
+            "page": {"step": "call_tool", "config": {"tool": "make_page"},
+                     "input": {"title": {"from": "input", "path": ["title"]}}, "next": {"done": "keep"}},
+            "keep": {"step": "call_tool", "config": {"tool": "keep"},
+                     "input": {"value": {"from": "page", "path": ["markdown", "body"]}}},
+        },
+        "results": [{"from": "keep"}],
+    }
+    workflow = load_workflow(document, key="test-call-tool-nullable", actor=actor, subject_model="")
+
+    run = run_until(start_run(workflow, actor=actor, input={"title": "Weekly summary"}))
+
+    assert run.status == RunStatus.SUCCEEDED, run.failure_reason
+    assert kept["value"] == "# Weekly summary"
+
+
+def test_the_retired_close_conversation_stays_registered_as_an_internal_pass_through() -> None:
+    from angee.workflows.steps import resolve_step
+
+    step = resolve_step("close_conversation")
+    assert step.internal is True

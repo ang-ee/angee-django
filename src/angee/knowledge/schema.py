@@ -718,13 +718,13 @@ class KnowledgeMutation:
         """
 
         vault_row = require_instance_for_id(Vault, vault)
-        if if_exists is CreatePageIfExists.UPDATE:
-            existing = MarkdownPage._default_manager.titled_in(vault_row, title)
-            if existing is not None:
-                written = MarkdownPage._default_manager.write_body(existing, body)
-                # The result is the page row, as on create; its markdown resolves from it.
-                return cast(PageType, Page._default_manager.get(pk=written.pk))
         parent_row = require_instance_for_id(Page, parent) if parent is not None else None
+        if if_exists is CreatePageIfExists.UPDATE:
+            # The result is the page row, as on create; its markdown resolves from it.
+            page, _replaced = Page._default_manager.create_or_replace_titled(
+                vault_row, title=title, body=body, kind=kind, parent=parent_row,
+            )
+            return cast(PageType, page)
         fields: dict[str, Any] = {"body": body} if body else {}
         return cast(
             PageType, Page._default_manager.create_in(vault_row, title=title, kind=kind, parent=parent_row, **fields),

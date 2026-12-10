@@ -40,7 +40,7 @@ def register(server: FastMCP) -> None:
             "/workflows/<sqid>. Needs permission to create workflows and refuses a key in use. " + _FIT_RULE,
         ),
         GraphQLTool(
-            name="read_workflow", schema="console", operation="workflow_by_pk", id_arg="id",
+            name="read_workflow_draft", schema="console", operation="workflow_by_pk", id_arg="id",
             fields=("sqid", "key", "name", "description", "subject_model", "draft", "draft_revision", "layout",
                     ("published", ("number", "created_at"))),
             description="Read a workflow by sqid: its draft, the draft_revision edit_draft needs, its layout and "

@@ -427,11 +427,11 @@ def test_nested_output_schema_describes_projected_graphql_fields() -> None:
     assert properties["sqid"] == {"type": "string", "description": "Public identity of the page."}
     assert properties["title"] == {"type": "string", "description": "Title as stored in the source."}
     assert properties["kind"] == {"type": "string"}
-    # A page without a Markdown body answers null for its nullable child.
-    assert properties["markdown"]["description"] == "Markdown source and its revision."
-    assert properties["markdown"]["anyOf"][1] == {"type": "null"}
-    assert properties["markdown"]["anyOf"][0] == {
-        "type": "object",
+    # A page without a Markdown body answers null: the nullable child lists null among its types, so a binding
+    # path still reads its properties.
+    assert properties["markdown"] == {
+        "type": ["object", "null"],
+        "description": "Markdown source and its revision.",
         "properties": {
             "body": {"type": "string"},
             "body_hash": {"type": "string"},

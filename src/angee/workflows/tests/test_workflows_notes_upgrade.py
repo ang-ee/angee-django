@@ -109,6 +109,8 @@ def test_the_template_moves_notes_to_attempts_links_reused_rows_and_reverses(exe
             # The previous release copied a reused row's notes onto it.
             steps.filter(run_id=replacement.pk, node_key__in=("entry", "right")).update(notes=_note("copied"))
             steps.create(run_id=replacement.pk, node_key="orphan", rank=99, notes=_note("lost"))
+            # A readied row of a reprocess ran nothing and reused nothing: it links no row, whatever it copied.
+            steps.filter(run_id=replacement.pk, node_key="right").update(status="ready")
 
             with caplog.at_level(logging.WARNING, logger=template.__name__):
                 executor.apply_migration(before.clone(), template.Migration(_NAME, "workflows"))
@@ -120,10 +122,8 @@ def test_the_template_moves_notes_to_attempts_links_reused_rows_and_reverses(exe
             }
             reused = dict(StepRun._base_manager.filter(run=replacement).values_list("node_key", "reused_from_id"))
             originals = dict(StepRun._base_manager.filter(run=run).values_list("node_key", "pk"))
-            assert reused == {
-                "entry": originals["entry"], "right": originals["right"], "left": None, "join": None, "orphan": None,
-            }
-            assert [record.args for record in caplog.records if record.name == template.__name__] == [(1,)]
+            assert reused == {"entry": originals["entry"], "right": None, "left": None, "join": None, "orphan": None}
+            assert [record.args for record in caplog.records if record.name == template.__name__] == [(2,)]
 
             executor.unapply_migration(before.clone(), template.Migration(_NAME, "workflows"))
 

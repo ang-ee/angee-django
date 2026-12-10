@@ -111,18 +111,19 @@ def test_read_page_projects_outline_and_backlinks() -> None:
         "backlinks { page title display_text } "
         "} }"
     )
-    markdown, nullable = tool.output_schema["properties"]["markdown"]["anyOf"]
-    assert nullable == {"type": "null"}
+    # Nullable fields list null among their types, so a binding path still reads through them.
+    markdown = tool.output_schema["properties"]["markdown"]
+    assert markdown["type"] == ["object", "null"]
     assert set(markdown["properties"]) == {"body", "body_hash", "word_count", "outline"}
-    outline, nullable = markdown["properties"]["outline"]["anyOf"]
-    assert nullable == {"type": "null"}
+    outline = markdown["properties"]["outline"]
+    assert outline["type"] == ["array", "null"]
     assert outline["items"]["properties"] == {
         "level": {"type": "integer"},
         "text": {"type": "string"},
         "slug": {"type": "string"},
     }
-    backlinks, nullable = tool.output_schema["properties"]["backlinks"]["anyOf"]
-    assert nullable == {"type": "null"}
+    backlinks = tool.output_schema["properties"]["backlinks"]
+    assert backlinks["type"] == ["array", "null"]
     assert set(backlinks["items"]["properties"]) == {"page", "title", "display_text"}
 
 
@@ -279,10 +280,9 @@ def test_body_write_tools_project_the_payload(
     assert set(tool.parameters["properties"]) == args
     assert tool.parameters["required"] == required
     assert set(tool.output_schema["properties"]) == {"ok", "error", "error_code", "markdown"}
-    assert tool.output_schema["properties"]["markdown"]["anyOf"] == [
-        {"type": "object", "properties": {"body_hash": {"anyOf": [{"type": "string"}, {"type": "null"}]}}},
-        {"type": "null"},
-    ]
+    assert tool.output_schema["properties"]["markdown"] == {
+        "type": ["object", "null"], "properties": {"body_hash": {"type": ["string", "null"]}},
+    }
 
 
 @pytest.mark.usefixtures("knowledge_discovery")

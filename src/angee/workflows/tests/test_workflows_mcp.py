@@ -73,13 +73,13 @@ def _publish(workflow: str, revision: int, user: Any) -> None:
 def test_the_six_tools_compile_and_none_publishes() -> None:
     tools = _tools()
     assert set(tools) == {
-        "create_workflow", "list_step_types", "read_workflow", "edit_draft", "start_run", "explain_run",
+        "create_workflow", "list_step_types", "read_workflow_draft", "edit_draft", "start_run", "explain_run",
     }
     assert {name for name, tool in tools.items() if not tool.annotations.readOnlyHint} == {
         "create_workflow", "edit_draft", "start_run",
     }
     assert "sqid" in tools["start_run"].parameters["properties"]
-    for name in ("create_workflow", "read_workflow"):
+    for name in ("create_workflow", "read_workflow_draft"):
         assert "say so plainly" in tools[name].description
 
 
@@ -96,7 +96,7 @@ def test_create_workflow_writes_an_unpublished_workflow_and_names_its_refusals(e
         assert (content["key"], content["draft_revision"]) == ("finance_report", 0)
         assert created.meta[WRITTEN_RECORDS_META]["references"] == [
             {"model": "workflows.Workflow", "id": content["sqid"], "label": "Finance report", "operation": "created"}]
-        assert _call(tools, "read_workflow", {"sqid": content["sqid"]})["published"] is None
+        assert _call(tools, "read_workflow_draft", {"sqid": content["sqid"]})["published"] is None
         with pytest.raises(ToolError, match="key"):
             _call(tools, "create_workflow", arguments)
 
@@ -110,7 +110,7 @@ def test_every_listed_example_saves_as_a_draft_node(execution: Any) -> None:
         steps = _steps(tools, workflow.sqid)
         assert steps and all({"config_schema", "example", "outcomes"} <= set(step) for step in steps)
         for step in steps:
-            revision = _call(tools, "read_workflow", {"sqid": workflow.sqid})["draft_revision"]
+            revision = _call(tools, "read_workflow_draft", {"sqid": workflow.sqid})["draft_revision"]
             saved = _call(tools, "edit_draft", {"sqid": workflow.sqid, "draft": {"nodes": {"only": step["example"]}},
                                                 "layout": {}, "expected_revision": revision})
             assert saved["ok"], (step["key"], saved["diagnostics"])
@@ -122,7 +122,7 @@ def test_edit_draft_saves_with_issues_returns_a_blocked_save_and_refuses_a_stale
     workflow = load_workflow(ECHO, key="assistant_edits", actor=actor)
     tools = _tools()
     with actor_context(actor):
-        read = _call(tools, "read_workflow", {"sqid": workflow.sqid})
+        read = _call(tools, "read_workflow_draft", {"sqid": workflow.sqid})
         revision = read["draft_revision"]
         two_entries = {**read["draft"], "nodes": {**read["draft"]["nodes"], "after": {"step": "echo"}}}
         saved = _call(tools, "edit_draft", {"sqid": workflow.sqid, "draft": two_entries, "layout": {},
@@ -205,8 +205,8 @@ def test_an_agent_goes_from_request_to_run_with_the_six_tools(execution: Any) ->
     assert [(step["node_key"], step["status"].lower()) for step in explained["step_runs"]] == [("entry", "succeeded")]
 
 
-def test_the_curated_read_workflow_takes_the_generated_readers_name(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The generated readers register first; the curated tool replaces its namesake without a duplicate."""
+def test_the_draft_reader_sits_beside_the_generated_workflow_reader(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The generated ``read_workflow`` stays the catalogue's reader; ``read_workflow_draft`` adds the draft."""
     from fastmcp.server.providers.local_provider import local_provider
 
     warnings: list[str] = []
@@ -216,8 +216,9 @@ def test_the_curated_read_workflow_takes_the_generated_readers_name(monkeypatch:
     workflows_mcp_tools.register(server)
     tools = {tool.name: tool for tool in asyncio.run(server.list_tools())}
     assert not [message for message in warnings if "already exists" in message]
-    assert "say so plainly" in tools["read_workflow"].description
-    assert RESOURCE_READER_TOOL_TAG not in tools["read_workflow"].tags
+    assert "say so plainly" in tools["read_workflow_draft"].description
+    assert RESOURCE_READER_TOOL_TAG not in tools["read_workflow_draft"].tags
+    assert RESOURCE_READER_TOOL_TAG in tools["read_workflow"].tags
     assert RESOURCE_READER_TOOL_TAG in tools["query_workflow"].tags
     catalogue = async_to_sync(tools["list_resources"].run)({}).structured_content["resources"]
     assert next(entry for entry in catalogue if entry["name"] == "workflow")["read_tool"] == "read_workflow"

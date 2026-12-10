@@ -11,12 +11,14 @@ from types import get_original_bases
 from typing import Any, ClassVar, Literal, TypeVar, cast, get_args, get_origin
 
 from django.apps import apps
+from django.core import checks
 from django.core.exceptions import ImproperlyConfigured, ValidationError
+from django.db.models import Q
 from django.utils import timezone
 from pydantic import BaseModel, ConfigDict, PydanticInvalidForJsonSchema
 from rebac import system_context
 
-from angee.base.implementations import ImplBase, check_impl_registry, resolve_impl_class
+from angee.base.implementations import ImplBase, check_impl_registry, impl_registry, resolve_impl_class
 from angee.base.serialization import canonical_json, strip_null_bytes
 from angee.base.validators import check_schema, get_type_adapter, validate, validate_value, validator
 from angee.decisions.contracts import DecisionRequest
@@ -500,3 +502,31 @@ def resolve_step(key: str, *, validate_deployment: bool = True) -> type[Step[Any
 
 
 check_step_registry = partial(check_impl_registry, Step)
+
+
+def check_live_version_steps(app_configs: Any = None, databases: Any = None, **kwargs: Any) -> list[Any]:
+    """Warn about a published version, or one an unfinished run follows, that names a step no addon registers.
+
+    A step key retired from the registry breaks every such version: its runs fail and
+    it cannot be started. Keep the key registered (``internal``) until this lists nothing.
+    """
+    if not databases or "default" not in databases:
+        return []
+    registered = set(impl_registry(Step.registry_setting))
+    versions = apps.get_model("workflows", "WorkflowVersion")._base_manager
+    published = apps.get_model("workflows", "Workflow")._base_manager.exclude(published=None).values("published_id")
+    live = versions.filter(Q(pk__in=published) | Q(runs__finished_at=None, runs__stopped_at=None)).distinct()
+    messages = []
+    for version in live.select_related("workflow").order_by("pk"):
+        nodes = (version.document or {}).get("nodes", {})
+        steps = {node.get("step") for node in nodes.values()} | {
+            (node.get("body") or {}).get("step") for node in nodes.values() if isinstance(node.get("body"), dict)
+        }
+        missing = sorted(step for step in steps - registered if isinstance(step, str))
+        if missing:
+            messages.append(checks.Warning(
+                f"{version.workflow.key} version {version.number} names unregistered steps: {', '.join(missing)}.",
+                hint="Keep each step key registered as an internal step until no live version names it.",
+                obj=version, id="workflows.W003",
+            ))
+    return messages

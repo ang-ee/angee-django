@@ -374,6 +374,22 @@ def require_run_turn(ctx: Any, identity: ConversationIdentity) -> Any:
     return turn
 
 
+class CloseConversation(Step[ConversationOutput, ConversationOutput, None]):
+    """Retired: a run now closes the conversations it started when it finishes.
+
+    Kept registered and internal so a version published before that, one that routes
+    to ``close_conversation``, still runs: it passes its input through and closes
+    nothing. ``workflows.W003`` lists the versions that still name it.
+    """
+
+    key = "close_conversation"
+    label = "Close conversation"
+    internal = True
+
+    def run(self, ctx: Any) -> Settlement:
+        return ctx.done(ctx.input)
+
+
 class AgentCallConfig(AgentPromptConfig):
     """Select an agent, plain format text, the object schema of its answer and the answer used without one."""
 

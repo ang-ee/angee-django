@@ -997,3 +997,15 @@ def test_shipped_workflows_pass_their_declaration_checks() -> None:
 
     refused = [message.msg for message in checks.run_checks() if message.id == "workflows.E003"]
     assert refused == []
+
+
+def test_a_version_published_before_markdown_answers_still_files_its_text() -> None:
+    """``knowledge_file_page_text`` stays registered (internal), and the filing step takes its ``{text}``."""
+    from angee.workflows.steps import resolve_step
+    from angee.workflows_knowledge.steps import FilePageText
+
+    assert resolve_step("knowledge_file_page_text").internal is True
+    assert FilePageText.model_validate({"text": "# Old"}).markdown == "# Old"
+    assert FilePageText.model_validate({"output": {"markdown": "# New"}, "session": "s"}).markdown == "# New"
+    with pytest.raises(ValueError, match="output.markdown"):
+        FilePageText.model_validate({"other": "x"})

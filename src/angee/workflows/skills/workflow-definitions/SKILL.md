@@ -39,7 +39,7 @@ The reference example is `examples/src/example/notes` (steps, rows, trigger, tes
   while its publisher cannot delegate a target (`publisher_access`), and the body rechecks the same targets with
   `ctx.run.version.require_publisher_access(self.grant_targets(ctx.config))` (`AgentCall`, `ReadKnowledgePage`).
 - For an assistant building a workflow at run time: the six MCP tools `list_step_types` (schemas and an
-  `example` node per step), `create_workflow`, `read_workflow`, `edit_draft` (whole draft against its revision;
+  `example` node per step), `create_workflow`, `read_workflow_draft`, `edit_draft` (whole draft against its revision;
   `ok`, `summary` and its issues, a blocked save in band), `start_run` (the published version, as the caller,
   `ACTION_RESULT`) and `explain_run` (`workflows/mcp_tools.py`); none publishes.
 - The subject model's own verbs for domain work (`Note.publish`, `Note.publication_summary`,

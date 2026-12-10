@@ -34,7 +34,7 @@ from angee.base.models.persistence import PersistenceMixin
 from angee.base.models.refs import RecordRefMixin
 from angee.base.models.roles import role_anchor
 from angee.base.models.timestamps import update_fields_with_auto_now
-from angee.base.permissions import require_rebac_queryset
+from angee.base.permissions import actor_user_id, require_rebac_queryset
 from angee.base.prefetch import InstancePrefetch, ReaderBatch, ReaderMemo
 from angee.base.querysets import row_lock_paths
 from angee.base.refs import RecordRef
@@ -395,6 +395,18 @@ class WorkflowVersion(AppendOnlyModel, AngeeDataModel, concrete=True):
         if self.published_by_id is not None:
             for target in targets:
                 target.require_publisher_access(self.published_by, self)
+
+    def require_publisher_runs(self, actor: Any, effect: str) -> None:
+        """Refuse ``effect`` unless the run's actor published this version.
+
+        An effect that spends the run actor's own authority with arguments this
+        version's author chose (a tool call) may run only for that author: anyone
+        else would lend their authority to someone else's arguments. A
+        system-installed version has no publisher; its effect's owner checks the
+        actor's own access instead.
+        """
+        if self.published_by_id is not None and actor_user_id(to_subject_ref(actor)) != self.published_by_id:
+            raise PermissionDenied(f"{effect} runs only when its workflow's publisher runs it.")
 
 class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
     """One actor's execution of one immutable graph against an optional record."""

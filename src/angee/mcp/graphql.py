@@ -29,7 +29,6 @@ from dataclasses import dataclass, field
 from functools import partial
 from types import SimpleNamespace
 from typing import Any, Literal
-from weakref import WeakKeyDictionary
 
 from asgiref.sync import sync_to_async
 from django.contrib.auth import get_user_model
@@ -73,7 +72,6 @@ from angee.graphql.actions import ActionResult
 from angee.graphql.introspection import django_model
 from angee.graphql.schema import GraphQLSchemas
 from angee.mcp.protocol import PUBLIC_SOURCES_META, WRITTEN_RECORDS_META
-from angee.mcp.tool_tags import RESOURCE_READER_TOOL_TAG
 from mcp.types import ToolAnnotations
 
 _SCALAR_JSON = {
@@ -282,26 +280,11 @@ class GraphQLTool:
     ``created_or_changed`` reads the projected native ``revision``: a first revision was created by the call."""
 
 
-_GENERATED_READERS: WeakKeyDictionary[Any, set[str]] = WeakKeyDictionary()
-"""Per server, the names its generated resource readers hold until a curated tool claims one."""
-
-
 def register_graphql_tools(server: Any, specs: list[GraphQLTool]) -> None:
-    """Compile each spec against its schema bucket and add it to the FastMCP server.
+    """Compile each spec against its schema bucket and add it to the FastMCP server."""
 
-    A curated tool named like a generated resource reader takes its place: the reader is removed
-    first, so the curated tool is the one served and the one ``list_resources`` names.
-    """
-
-    generated = _GENERATED_READERS.setdefault(server, set())
     for spec in specs:
-        tool = _compile(spec)
-        if RESOURCE_READER_TOOL_TAG in spec.tags:
-            generated.add(spec.name)
-        elif spec.name in generated:
-            server.local_provider.remove_tool(spec.name)
-            generated.discard(spec.name)
-        server.add_tool(tool)
+        server.add_tool(_compile(spec))
 
 
 class _Projection(BaseModel):
@@ -345,7 +328,7 @@ class _Projection(BaseModel):
             schema = {"type": "array", "items": obj} if self.is_list else obj
         if field is not None and not isinstance(field.type, GraphQLNonNull) and schema:
             # A nullable GraphQL field may answer null; advertise that so consumers validate real results.
-            schema = {"anyOf": [schema, {"type": "null"}]}
+            schema = _nullable(schema)
         if field is not None and field.description:
             schema["description"] = field.description
         return schema
@@ -362,6 +345,21 @@ class _Projection(BaseModel):
 
 
 _Projection.model_rebuild()
+
+
+def _nullable(schema: dict[str, Any]) -> dict[str, Any]:
+    """Admit null: a typed node lists ``null`` among its types, so paths through it still read its properties
+    and items; an untyped one gains a null branch."""
+
+    kind = schema.get("type")
+    if isinstance(kind, str):
+        nullable = {**schema, "type": [kind, "null"]}
+        if isinstance(schema.get("enum"), list) and None not in schema["enum"]:
+            nullable["enum"] = [*schema["enum"], None]
+        return nullable
+    if isinstance(kind, list):
+        return schema if "null" in kind else {**schema, "type": [*kind, "null"]}
+    return {"anyOf": [schema, {"type": "null"}]}
 
 
 def project_row(projections: tuple[_Projection, ...], row: dict[str, Any]) -> dict[str, Any]:

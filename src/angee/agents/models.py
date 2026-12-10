@@ -3434,7 +3434,7 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
         "agents.session.execute",
         "agents.session.deprovision",
     )
-    system_fields = ("index", "context", "status", "updates", "text", "usage", "error")
+    system_fields = ("index", "context", "status", "updates", "text", "output", "usage", "error")
 
     sqid_prefix = "atn_"
     immutable_fields = ("session_id", "index", "created_by_id", "prompt", "context", "output_schema")
