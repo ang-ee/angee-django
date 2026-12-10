@@ -1158,17 +1158,21 @@ class ThreadManager[ThreadT: Thread](_ThreadManagerBase[ThreadT]):
 
         Source attachments can keep an otherwise unmerged thread shared, as before.
         Independently retained conversations are never deleted with a record parent.
+        The target owns the lock order, including locks preceding its own row.
         """
 
         _READABLE_THREADS.forget(target)
         if target.pk is None:
             return
-        content_type, object_id = generic_pointer_target(target)
-        target_model = content_type.model_class()
-        if target_model is None:
-            return
         with system_context(reason="messaging.record_thread.teardown"), transaction.atomic():
-            row_lock_queryset(target_model).filter(pk=object_id).exists()
+            if isinstance(target, AngeeModel):
+                target.lock_for_delete()
+            else:
+                content_type, object_id = generic_pointer_target(target)
+                target_model = content_type.model_class()
+                if target_model is None:
+                    return
+                row_lock_queryset(target_model).filter(pk=object_id).exists()
             threads = list(self.model._base_manager.all().lock_if_supported().filter(
                 self.for_record_filter(target),
             ).order_by("pk"))

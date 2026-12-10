@@ -51,7 +51,7 @@ def test_exact_vector_rank_is_scoped_and_never_mixes_dimensions(passage_records,
     near = _indexed_page(records, title="Near", body="Near evidence", vector=[1, 0])
     far = _indexed_page(records, title="Far", body="Far evidence", vector=[0, 1])
     private = vault_for(records.owner, name="Private")
-    with system_context(reason="test.pgvector.other_space"):
+    with system_context(reason="fixtures.load"):
         other = InferenceModel.objects.create(provider=records.model.provider, name="three", model_use="embedding")
         Vault.objects.filter(pk=private.pk).update(retrieval_class="pgvector", embedding_model=other)
     hidden = _indexed_page(
@@ -74,7 +74,7 @@ def test_search_and_related_centroid_ignore_unselected_vectors_on_the_same_passa
     records = passage_records
     neighbour = _indexed_page(records, title="Vector neighbour", body="Unlinked evidence", vector=[1, 0])
     _add_vectors(records.passages, records.model)
-    with system_context(reason="test.pgvector.unselected_space"):
+    with system_context(reason="fixtures.load"):
         unselected = InferenceModel.objects.create(
             provider=records.model.provider, name="unselected-three", model_use="embedding",
         )
@@ -95,7 +95,7 @@ def test_vector_space_budget_counts_only_spaces_with_eligible_vectors(passage_re
     monkeypatch.setattr("angee.knowledge_graph_pgvector.retrieval.MAX_SEARCH_PAGE_SIZE", 1)
     for index in range(3):
         vault = vault_for(records.owner, name=f"Selected deployment {index}")
-        with system_context(reason="test.pgvector.space_budget"):
+        with system_context(reason="fixtures.load"):
             model = InferenceModel.objects.create(
                 provider=records.model.provider, name=f"budget-{index}", model_use="embedding",
             )
@@ -228,7 +228,7 @@ def test_native_embedding_backend_indexes_and_searches_without_embed_monkeypatch
         model=InferenceProvider,
         backend_class=NativeEmbeddingBackend.key,
     )
-    with system_context(reason="test.pgvector.native_backend"):
+    with system_context(reason="fixtures.load"):
         records.model.provider = provider
         records.model.save(update_fields=["provider"])
     source = SourceKey("knowledge.markdownpage", records.page.pk)
@@ -256,7 +256,7 @@ def test_one_failed_model_group_does_not_drop_other_vector_groups(passage_record
     records = passage_records
     _add_vectors(records.passages, records.model)
     other_vault = vault_for(records.owner, name="Healthy provider")
-    with system_context(reason="test.vector.healthy_group"):
+    with system_context(reason="fixtures.load"):
         other_model = InferenceModel.objects.create(
             provider=records.model.provider,
             name="healthy",
@@ -303,7 +303,7 @@ def test_stale_vector_only_source_cannot_send_query_to_changed_deployment(passag
     with actor_context(records.owner):
         assert search("Alpha").hits
     embed.assert_called_once()
-    with system_context(reason="test.pgvector.change_fingerprint"):
+    with system_context(reason="fixtures.load"):
         InferenceModel.objects.filter(pk=records.model.pk).update(name="new-deployment")
     with actor_context(records.owner):
         result = search("Alpha")
