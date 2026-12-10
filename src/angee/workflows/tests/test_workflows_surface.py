@@ -25,7 +25,7 @@ from angee.workflows.triggers import RecordChanged, RecordChangedOptIn, TriggerG
 
 EXPECTED_MODELS = (
     "HistoricalStepWatch HistoricalWorkflow StepAttempt StepRecord StepRun StepWatch Trigger TriggerEvent "
-    "Workflow WorkflowRun WorkflowVersion"
+    "Workflow WorkflowRole WorkflowRun WorkflowVersion"
 )
 
 EXPECTED_VERBS = {
