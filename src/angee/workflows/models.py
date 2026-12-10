@@ -32,6 +32,7 @@ from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.persistence import PersistenceMixin
 from angee.base.models.refs import RecordRefMixin
+from angee.base.models.roles import role_anchor
 from angee.base.models.timestamps import update_fields_with_auto_now
 from angee.base.permissions import require_rebac_queryset
 from angee.base.prefetch import InstancePrefetch, ReaderBatch, ReaderMemo
@@ -2101,3 +2102,7 @@ class TriggerEvent(RecordRefMixin, AngeeDataModel, concrete=True):
             fields=("changed_at", "id"), condition=models.Q(admitted_at__isnull=True, skipped_at__isnull=True),
             name="workflows_event_pending",
         )]
+
+
+WorkflowRole = role_anchor("workflows/role", name="WorkflowRole")
+"""Table-less REBAC type anchor for the workflow ``editor`` and ``runner`` roles."""

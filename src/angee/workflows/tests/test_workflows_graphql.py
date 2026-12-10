@@ -970,6 +970,31 @@ def test_step_choices_carry_summary_and_contracts(register_step) -> None:
     assert awaited.output_schema is None
 
 
+def test_step_choices_search_matches_key_label_category_and_summary(schema, callers, register_step) -> None:
+    """A reader finds steps by one word, without case, across key, label, category and summary."""
+
+    class Described(Step[Value, Value, None]):
+        key = "studio_searchable"
+        summary = "Ping a REMOTE Beacon."
+
+    register_step(Described)
+    admin, _, reader = callers
+    workflow = load_workflow(document("entry"), actor=admin)
+    workflow.with_actor(admin).grant_record_access("viewer", reader)
+    query = "query($id: ID!, $search: String) { workflow_step_choices(id: $id, search: $search) { key } }"
+
+    def keys(search: str | None) -> set[str]:
+        data = result_data(execute_schema(schema, query, {"id": workflow.sqid, "search": search}, user=reader))
+        return {item["key"] for item in data["workflow_step_choices"]}
+
+    everything = keys(None)
+    assert Described.key in everything
+    assert keys("remote beacon") == {Described.key}
+    assert keys("STUDIO_SEARCH") == {Described.key}
+    assert keys("  ") == everything
+    assert keys("no step says this") == set()
+
+
 @pytest.mark.parametrize("broken", ["retired", "tightened", "malformed"])
 def test_broken_published_child_is_a_located_issue_for_query_save_and_publish(schema, callers, register_step, broken):
     from angee.workflows.awaits import AwaitRun

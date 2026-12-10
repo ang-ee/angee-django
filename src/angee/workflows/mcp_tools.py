@@ -23,12 +23,14 @@ def register(server: FastMCP) -> None:
     register_graphql_tools(server, [
         GraphQLTool(
             name="list_step_types", schema="console", operation="workflow_step_choices", id_arg="id",
-            args=("offset", "category"), limit_arg="limit",
+            args=("search", "offset", "category"), limit_arg="limit",
             fields=("key", "label", "category", "summary", "outcomes", "config_schema", "input_schema",
                     "output_schema", "schema_depends_on_config", "example"),
             description="List the step types a workflow's nodes can use, by the workflow's sqid, each with its "
             "config, input and output schemas, outcomes and an example node that saves as a draft node. "
-            "Needs read access to the workflow; filter by category, and advance offset for more.",
+            "Needs read access to the workflow. Find steps with search, one plain word such as http, page, agent "
+            "or table, matched without case against each step's key, label, category and summary; advance "
+            "offset for more.",
         ),
         GraphQLTool(
             name="create_workflow", schema="console", operation="insert_workflow_one", flatten="object",
@@ -50,7 +52,9 @@ def register(server: FastMCP) -> None:
             fields=("ok", "revision", "summary", ("diagnostics", ("node", "path", "code", "message"))),
             description="Save a whole draft against the draft_revision you read; returns ok, the revision, a "
             "one-line summary and each issue with its path in the draft. A blocking issue returns ok false and "
-            "saves nothing; a changed revision is refused. Needs write access; saving never publishes.",
+            "saves nothing; a changed revision is refused. layout is optional, a flat map of node key to [x, y] "
+            "such as {\"fetch\": [0, 0]}; leave it out to keep the current positions. Needs write access; saving "
+            "never publishes.",
         ),
         GraphQLTool(
             name="start_run", schema="console", operation="start_workflow_run_without_subject",
