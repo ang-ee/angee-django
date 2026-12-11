@@ -1107,7 +1107,7 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
 
         if not self.model.system_queryset().filter(pk=run.pk).exists():
             return Cancellation(False, 0)
-        actor = run.require_access("write", actor)
+        actor = run.require_access("cancel", actor)
         try:
             with self.lock_owned_runs(run.pk, timeout=timeout) as runs:
                 return self._cancel_locked(runs, actor=actor or runs[0].run_as)

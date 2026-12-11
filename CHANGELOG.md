@@ -10,6 +10,12 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **Policy change: a workflow run's starter may cancel its own run.** The run's
+  `cancel` permission admits its starter or a workflow `write` holder, including
+  a service user that started it with only `comment`. Immediate and deferred
+  cancellation, GraphQL and console eligibility use this permission. Retry,
+  operator resumption, reprocess, question answering, editing and error visibility
+  keep their existing permissions.
 - **The framework requires django-zed-rebac 0.50.4.** Since 0.50.3 a native
   relation load (a lazy to-one access or a prefetch) applies the reader's field
   gates, so a row reached through a relation carries that reader's redactions. A

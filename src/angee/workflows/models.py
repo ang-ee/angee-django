@@ -143,7 +143,7 @@ class RunGraph:
 
 logger = logging.getLogger(__name__)
 _READER = ReaderMemo("_workflows_reader_answers")
-"""A run row's answers from one reader's batch read (graph, write, open work)."""
+"""A run row's answers from one reader's batch read (graph, permissions, open work)."""
 
 
 class _PolicyVersions(InstancePrefetch):
@@ -879,7 +879,7 @@ class WorkflowRun(ReferenceSource, RecordRefMixin, AngeeDataModel, concrete=True
         cleanup under the executor's own authority.
         Robust delivery failures are logged without interrupting other callbacks.
         """
-        actor = self.require_access("write", actor)
+        actor = self.require_access("cancel", actor)
         get_scheduler().cancel(self.pk, str(to_subject_ref(actor)) if actor is not None else None)
 
     def fail_advance(self, step_run: Any, settlement: AttemptRecord | None, failure: AttemptRecord) -> None:
@@ -1030,12 +1030,12 @@ class WorkflowRun(ReferenceSource, RecordRefMixin, AngeeDataModel, concrete=True
         )
 
     @classmethod
-    def _writable_for(cls, runs: Sequence[WorkflowRun], actor: Any) -> set[int]:
-        """Read a reader's write access to a batch of runs in one statement."""
+    def _permitted_for(cls, runs: Sequence[WorkflowRun], actor: Any, permission: str) -> set[int]:
+        """Read a reader's permission on a batch of runs in one statement."""
         if actor is None or not runs:
             return set()
         return set(
-            cls.objects.with_actor(actor).with_action("write").scoped_for_aggregate()
+            cls.objects.with_actor(actor).with_action(permission).scoped_for_aggregate()
             .filter(pk__in=[run.pk for run in runs]).values_list("pk", flat=True)
         )
 
@@ -1043,14 +1043,15 @@ class WorkflowRun(ReferenceSource, RecordRefMixin, AngeeDataModel, concrete=True
     def prepare_cancel(cls, runs: Sequence[WorkflowRun], actor: Any) -> None:
         """Remember the reader's cancel facts on request-scoped run rows.
 
-        One write read and one level-by-level open-work walk answer ``can_cancel``
-        for the whole batch.
+        Read cancel and write separately, retaining write for retry and reprocess.
+        One level-by-level open-work walk answers ``can_cancel`` for the whole batch.
         """
-        writable = cls._writable_for(runs, actor)
-        open_work = cls._open_owned_work(tuple(run for run in runs if run.pk in writable))
+        permitted = {permission: cls._permitted_for(runs, actor, permission) for permission in ("cancel", "write")}
+        open_work = cls._open_owned_work(tuple(run for run in runs if run.pk in permitted["cancel"]))
         for run in runs:
-            _READER.remember(run, "write", actor, run.pk in writable)
-            if run.pk in writable:
+            for permission, ids in permitted.items():
+                _READER.remember(run, permission, actor, run.pk in ids)
+            if run.pk in permitted["cancel"]:
                 _READER.remember(run, "open_work", actor, run.pk in open_work)
 
     @classmethod
@@ -1095,19 +1096,19 @@ class WorkflowRun(ReferenceSource, RecordRefMixin, AngeeDataModel, concrete=True
         return open_runs
 
     def can_cancel(self, actor: Any) -> bool:
-        """A writer may cancel active execution or clean up a terminal run's open rows.
+        """A cancel holder may stop execution or clean up a terminal run's open rows.
 
         Cancellation owns open rows throughout the tree, even below final descendants.
         """
-        if not self._write_access(actor):
+        if not self._permission_access("cancel", actor):
             return False
         remembered = _READER.get(self, "open_work", actor)
         return self.pk in type(self)._open_owned_work((self,)) if remembered is None else bool(remembered)
 
-    def _write_access(self, actor: Any) -> bool:
-        """The reader's run write answer: a batch read's, else the run's policy."""
-        remembered = _READER.get(self, "write", actor)
-        return bool(self.with_actor(actor).has_access("write")) if remembered is None else bool(remembered)
+    def _permission_access(self, permission: str, actor: Any) -> bool:
+        """The reader's run permission answer: a batch read's, else the run's policy."""
+        remembered = _READER.get(self, permission, actor)
+        return bool(self.with_actor(actor).has_access(permission)) if remembered is None else bool(remembered)
 
     def check_await(self, observer: Any, *, expects: str) -> None:
         """Require an observed run to match the pinned contract without a self-wait."""
@@ -1129,7 +1130,7 @@ class WorkflowRun(ReferenceSource, RecordRefMixin, AngeeDataModel, concrete=True
 
     def can_reprocess(self, actor: Any) -> bool:
         """Reprocessing needs terminal execution, run write and workflow start access."""
-        if not self.is_terminal or not self._write_access(actor):
+        if not self.is_terminal or not self._permission_access("write", actor):
             return False
         with system_context(reason="workflows.reprocess_policy"):
             workflow = self.policy_version.workflow
@@ -1587,7 +1588,7 @@ class StepRun(AngeeDataModel, concrete=True):
         The state gate answers first, so only a row that could retry asks for its
         run's write answer, which a run list's cancel batch may already hold.
         """
-        if not self.admits_in_place_retry or not self.run._write_access(actor):
+        if not self.admits_in_place_retry or not self.run._permission_access("write", actor):
             return False
         return self.retry_blocker is None
 

@@ -163,9 +163,14 @@ run's terminal failure audit; its steps cannot be retried after stopping.
 The [`permission schema`](permissions.zed) admits starts at workflow `comment`.
 Versions inherit their workflow's read and write permissions. A run, and its
 execution rows, is read by the user it runs as (its starter) and by the
-workflow's own viewers, commenters, editors and managers (`read_runs`). Cancel,
-retry and reprocess require workflow `write`; starting a run grants no
-additional authority. Unpublished drafts, draft revisions and layout also
+workflow's own viewers, commenters, editors and managers (`read_runs`). A run's
+starter or anyone with workflow `write` may cancel it through the run's `cancel`
+permission. This includes a service user that started the run with only workflow
+`comment`. The console offers cancellation through `can_cancel` while the run has
+open work. Deferred cancellation retains the requesting actor and rechecks
+`cancel` at delivery. Retry, operator resumption and reprocess still require
+workflow `write`; answering a question requires the decision's own `write`.
+Unpublished drafts, draft revisions and layout also
 require `write`; publishing requires `publish`, the workflow's own editors and
 managers. Execution rows and record links remain system written even when their
 workflow grants an actor `write`; the console dispatches operations through the
