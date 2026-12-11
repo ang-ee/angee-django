@@ -10,6 +10,16 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **sentry-sdk 3.** `angee.base` and `angee.graphql` require `sentry-sdk>=3.1,<4`.
+  sentry-sdk 3 removed `send_default_pii` and `include_local_variables`, so a host
+  with `SENTRY_DSN` set failed at settings import (#728). The privacy policy is now
+  `data_collection`: no user identity, cookies, request bodies, GraphQL variables,
+  generative-AI or MCP payloads, database query parameters, queue payloads or
+  stack-frame variables. Error logs still become events, through an explicit
+  `LoggingIntegration` (events at ERROR, breadcrumbs at INFO, no Sentry Logs), and
+  message events still carry no stack (`attach_stacktrace=False`), as on 2.x. CI
+  composes with a DSN against the locked SDK, so the path is covered.
+
 - **Web surfaces read redaction stubs.** A reference to a record the reader cannot
   read is an identity stub (`id`, `display_name`, `redacted_fields`; every other
   field null), so the generated types make those fields nullable. The addon web
