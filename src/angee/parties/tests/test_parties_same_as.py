@@ -130,6 +130,21 @@ def test_reverting_a_merge_publishes_the_survivors_restored_values_on_its_record
     ), sent
 
 
+@pytest.mark.parametrize("enforced", [pytest.param(True, id="enforced"), pytest.param(False, id="enforcement-off")])
+def test_a_merge_confirms_the_proposed_pair_as_the_merging_person(db: None, enforced: bool) -> None:
+    """Enforcement off still knows who merges: the pair is theirs, never an unnamed system write."""
+
+    del db
+    owner = create_user(f"merge-pair-confirmed-{enforced}")
+    first, second = sorted(_same_as_pair(owner))
+    with override_settings(REBAC_ENABLED=enforced, REBAC_REQUIRE_SUDO_REASON=True), actor_context(owner):
+        Party.objects.get(pk=first).merge(records=[Party.objects.get(pk=second).public_id])
+    with system_context(reason="same_as merge readback"):
+        pair = Party.same_as.model._base_manager.get(left_id=first, right_id=second)
+        confirmed = pair.statements.confirmed().filter(aspect="same_as").values_list("asserted_by", flat=True)
+        assert list(confirmed) == [str(to_subject_ref(owner))]
+
+
 def _address(owner: Any, value: str = "ada@example.com", *, platform: str = "email", **fields: Any) -> Any:
     """One address row (an email address unless ``platform`` says otherwise), with no holder yet."""
 
