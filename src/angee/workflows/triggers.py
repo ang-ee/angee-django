@@ -50,7 +50,7 @@ from angee.base.models.identity import public_id_of
 from angee.base.permissions import effective_rebac_definition, ensure_evaluator_scope
 from angee.base.querysets import AngeeQuerySet, by_key, row_lock_paths
 from angee.base.signals import connect_for_models
-from angee.iam.identity import group_subject_type, user_label
+from angee.iam.identity import group_subject_type, user_display_label, user_label
 from angee.provenance.contrib.angee.exceptions import CreationKeyConflict
 
 if TYPE_CHECKING:
@@ -161,7 +161,7 @@ class DelegationTarget:
         detail = ("grant provenance is missing; enable the trigger again"
                   if not self.grant_permission else "the publisher cannot delegate it")
         raise PublisherAuthorityDenied(
-            f"{version} published by {user_label(publisher)} cannot run as the workflow principal: "
+            f"{version} published by {user_display_label(publisher.pk)} cannot run as the workflow principal: "
             f"{self.relation} on {self.target_label(actor=publisher)} is unavailable because {detail}."
         )
 
