@@ -81,8 +81,15 @@ converges at the stream's sweep: while `SyncStream.sweep_due`, once per
 `reconcile_interval`, the read skips nothing, and a push stream's push completes
 that sweep.
 
-Each applied record retains the observe row and the application-evidence row;
-a record delivered again unchanged retains only its observe row. Pinning `applied_base` creates no pointer-only history row. History retention is unbounded: deployments budget both full snapshots and
+Each changed observation and application retains its own evidence row.
+`RecordLinkManager.observe` writes only differing columns, comparing payload and
+metadata as JSON values even when the source hash matches. An unchanged delivery
+refreshes only `last_seen_at` and, when needed, `last_verified_generation`, through
+the admitted queryset without save signals, history or a timeline entry. An
+identical observation at the same time writes nothing. Absence counts, status,
+bindings, versions and changed source evidence retain the normal save lifecycle;
+`update_sync_status` still gives unresolved failures precedence. Presence facts
+remain in substantive history snapshots. Pinning `applied_base` creates no pointer-only history row. History retention is unbounded: deployments budget both full snapshots and
 the snapshots from generation changes, when retained links follow the new epoch.
 The Streams tab's link history drill-down is the provenance
 [History timeline](../provenance/README.md#history-surface) for the link: one
@@ -114,9 +121,12 @@ declare the version once in `StreamDefinition`; the driver stamps all evidence. 
 stored version is seeded from the minimum applied link version, or the declared
 version for a stream without applied links; never-applied observations and
 quarantines do not lower it. Only a newer declaration starts a baseline.
-`cursor`, `reconcile_interval`, `absence_threshold`,
+`cursor`, `absence_threshold`,
 `tombstone_retention` and `config` seed the first generation only; changing them in
 a declaration never changes an existing stream.
+An unset `reconcile_interval` adopts a newly declared interval on open without
+replaying the baseline; an existing interval is preserved. A change of snapshot
+mode takes the new mode's declared interval, so a one-shot withdrawal closes.
 
 A mapping composed from several declarers (a capability's base and the consumer
 addons that map more source fields) declares `mapping_contributions` instead: one
@@ -155,6 +165,14 @@ absence is being counted pauses its child, and one that stops observing retires
 it ([`SyncStreamManager.retire_children`](models.py)); the retirement pass
 tombstones the child's links and deletes nothing. The
 [driver](streams.py) (`sync_bridge`) owns ordering, deadlines and re-declaration.
+Within those dependencies, streams never advanced run first, then peers least
+recently advanced, with key/partition ties. The existing `last_advanced_at` is the
+durable scheduling fact: a long stream that commits a page past the cycle
+deadline lets its waiting peers start the next cycle, even across worker restarts.
+Container holders still precede their children, including in the worker pool.
+Waiting children lend their priority to their holders; released children compete
+with ready roots for the next worker instead of waiting behind all roots.
+Lexical order is a tie-breaker, not a dependency declaration.
 
 A replica identity longer than [`EXTERNAL_KEY_LENGTH`](states.py) can hold no link: the
 driver records one coalesced stream failure for it, and the rest of the page applies.
@@ -179,6 +197,13 @@ Inventory and absence reconciliation are resumable bounded pulses. Compound
 children follow their immutable aggregate parent for absence and retries; the
 adapter owns child application evidence. Neither reconciliation nor generation
 changes silently discard open failures or domain rows.
+An adapter whose native pagination includes its full inventory and absence checks
+declares `BridgeImpl.reconciles_on_pull` and returns `StreamPage.reconciled=True`
+only on the exhausted final page. The driver
+stamps `last_reconciled_at` atomically with that page; ordinary deltas do not move
+it. The adapter starts a due inventory on its next pass. This avoids a separate
+key sweep, including when an interval elapses during a delta. The driver's
+retirement passes still run.
 
 See the [Integration and worker contracts](../../../docs/backend/guidelines.md#integration-and-worker-contracts)
 for invariants, the owners above for exact contracts, and

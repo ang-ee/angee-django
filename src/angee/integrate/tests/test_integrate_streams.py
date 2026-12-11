@@ -1179,11 +1179,11 @@ def test_a_malformed_mapping_declaration_is_refused(
     assert not SyncStream.objects.exists()
 
 
-@pytest.mark.parametrize(("remote_version", "snapshots"), [("v1", 1), ("v2", 2)])
+@pytest.mark.parametrize(("remote_version", "snapshots"), [("v1", 0), ("v2", 2)])
 def test_unchanged_redelivery_snapshots_only_what_changed(
     stream_bridge: Channel, remote_version: str, snapshots: int
 ) -> None:
-    """Unchanged facts keep the base: the observation is the delivery's snapshot, and a
+    """Unchanged facts keep the base without a new observation snapshot, and a
     new remote version that observation marked OBSERVED is restored to CURRENT in a second."""
     stream = current_stream(stream_bridge, "contacts", kind=StreamKind.RECORD_REPLICA)
     record = RecordChange("person:1", {"name": "Ada"}, "source", remote_version="v1", mapped_payload={"name": "Ada"})
@@ -2261,6 +2261,68 @@ def test_sync_bridge_deadline_partial_page_is_not_a_repeated_cursor(
     assert SyncStream.objects.get(integration=stream_bridge, key="records").cursor == {"next": "same"}
 
 
+def test_a_long_stream_cannot_starve_its_peer_across_cycles(
+    stream_bridge: Channel, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    clock = [0.0]
+    visited = []
+
+    class LongStreamAdapter(MemoryAdapter):
+        def streams(self, *, deadline=None):
+            return (StreamDefinition("a-long"), StreamDefinition("z-short"))
+
+        def extract(self, stream, page_bound, *, deadline=None):
+            visited.append(stream.key)
+            position = stream.cursor.get("page", 0) + 1
+            if stream.key == "a-long":
+                clock[0] += 2  # Even one committed page can overrun the entire cycle.
+            return StreamPage((f"{stream.key}:{position}",), {"page": position}, exhausted=stream.key == "z-short")
+
+    stream_bridge.config = {"sync_time_budget": 1, "sync_parallelism": 1}
+    monkeypatch.setattr(stream_driver, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(Channel, "capability_impl", property(lambda self: LongStreamAdapter()))
+    sync_bridge(stream_bridge)
+    assert visited == ["a-long"]
+    sync_bridge(stream_bridge)
+    assert visited[1] == "z-short"
+    assert AppliedRecord.objects.filter(key="z-short:1").exists()
+
+
+def test_a_long_root_cannot_starve_an_unrelated_containers_child(
+    stream_bridge: Channel, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    holder = current_stream(stream_bridge, "holder", kind=StreamKind.RECORD_REPLICA, holds_containers=True)
+    container = RecordLink.objects.observe(holder, "container", target=holder)
+    clock = [0.0]
+    visited = []
+
+    class BranchAdapter(MemoryAdapter):
+        def streams(self, *, deadline=None):
+            return (
+                StreamDefinition("a-long"),
+                StreamDefinition("holder", kind=StreamKind.RECORD_REPLICA, holds_containers=True),
+                StreamDefinition("child", "container", container=container),
+            )
+
+        def extract(self, stream, page_bound, *, deadline=None):
+            visited.append(stream.key)
+            if stream.key == "holder":
+                return StreamPage((), {})
+            position = stream.cursor.get("page", 0) + 1
+            if stream.key == "a-long":
+                clock[0] += 2
+            return StreamPage((f"{stream.key}:{position}",), {"page": position}, exhausted=stream.key == "child")
+
+    stream_bridge.config = {"sync_time_budget": 1, "sync_parallelism": 1}
+    monkeypatch.setattr(stream_driver, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(Channel, "capability_impl", property(lambda self: BranchAdapter()))
+    sync_bridge(stream_bridge)
+    assert visited == ["a-long"]
+    sync_bridge(stream_bridge)
+    assert visited[1:3] == ["holder", "child"]
+    assert AppliedRecord.objects.filter(key="child:1").exists()
+
+
 def test_last_page_finishing_at_deadline_leaves_the_bridge_caught_up(
     stream_bridge: Channel, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -2340,6 +2402,37 @@ def test_opening_an_existing_partition_applies_its_changed_declaration(stream_br
 
     assert stream.authoritative is True and stream.generation == 1
     assert SyncStream.objects.count() == 1
+
+
+def test_existing_stream_adopts_only_an_unset_reconcile_interval(stream_bridge: Channel) -> None:
+    adapter = MemoryAdapter()
+    definition = StreamDefinition("records", kind=StreamKind.RECORD_REPLICA)
+    stream = open_stream(stream_bridge, "records", "", adapter, definition=definition)
+    declared = replace(definition, reconcile_interval=timedelta(days=1))
+    adopted = open_stream(stream_bridge, "records", "", adapter, definition=declared)
+    assert adopted.pk == stream.pk and adopted.reconcile_interval == timedelta(days=1)
+    adopted.reconcile_interval = timedelta(hours=2)
+    adopted.save(update_fields=["reconcile_interval"])
+    reopened = open_stream(stream_bridge, "records", "", adapter, definition=declared)
+    assert reopened.reconcile_interval == timedelta(hours=2)
+    stopped = open_stream(stream_bridge, "records", "", adapter, definition=replace(definition, snapshot=True))
+    assert stopped.generation == stream.generation + 1 and stopped.reconcile_interval is None
+
+
+def test_inventory_completion_commits_only_with_its_page(stream_bridge: Channel) -> None:
+    stream = current_stream(stream_bridge, "records", kind=StreamKind.RECORD_REPLICA,
+                            reconcile_interval=timedelta(days=1))
+    record = RecordChange("one", {"name": "One"}, "hash", mapped_payload={"name": "One"})
+    page = StreamPage([record], {"watermark": "end"}, reconciled=True)
+    adapter = MemoryAdapter(pages=[page, page], infrastructure_key="one")
+    with pytest.raises(OperationalError):
+        advance_stream(stream, adapter)
+    stream.refresh_from_db()
+    assert stream.last_reconciled_at is None and stream.cursor == {} and not stream.links.exists()
+    adapter.infrastructure_key = ""
+    result = advance_stream(stream, adapter)
+    assert result.stream.last_reconciled_at is not None and result.stream.cursor == page.cursor
+    assert not result.stream.sweep_due()
 
 
 @pytest.mark.parametrize("cursor", [[], 0, ""])

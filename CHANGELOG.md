@@ -10,6 +10,16 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **Notion sync avoids unchanged JSON rewrites and stream starvation (#732).**
+  Record-link observations save only changed fields; presence refreshes create
+  no history or save-hook events. Notion delta queries filter by `last_edited_time`
+  with a boundary-minute overlap; full inventories run daily by default, including
+  the pages stream's discovery sweep. Integrate gives waiting peers priority while
+  preserving container dependencies. **Migration: none.** Existing unset stream
+  intervals adopt the declaration on open. New mapped payloads omit
+  `inventory_started_at`; existing payloads ignore and retain it until a real
+  source payload change, avoiding an upgrade-wide rewrite.
+
 - **The framework requires django-zed-rebac 0.50.4.** Since 0.50.3 a native
   relation load (a lazy to-one access or a prefetch) applies the reader's field
   gates, so a row reached through a relation carries that reader's redactions. A

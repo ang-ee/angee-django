@@ -168,6 +168,7 @@ from angee.provenance.context import current_changeset
 from angee.provenance.contrib.angee.history import HistoryMixin, ModelHistory
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager, AngeeHistoryUnscopedManager
 from angee.provenance.contrib.angee.querysets import AngeeHistoryQuerySet
+from angee.provenance.history import ModelHistory as CaptureHistory
 from angee.provenance.querysets import model_history
 from angee.provenance.statements import (
     SourceKind,
@@ -5614,7 +5615,9 @@ class SyncStreamManager[SyncStreamT: SyncStream](_SyncStreamManagerBase[SyncStre
         """Return the latest epoch, creating its baseline once per partition.
 
         Cursor and policy arguments seed only the first epoch; subsequent calls
-        preserve persisted progress and policy. Kind is immutable; direction or
+        preserve persisted progress and policy, except an unset reconcile interval
+        adopts a newly declared interval. Changing snapshot mode takes the new
+        mode's declared cadence, so a withdrawal can close. Kind is immutable; direction or
         snapshot changes start a new baseline generation with the persisted policy.
         A newer mapping version also starts one baseline: its persisted version
         makes repeated opens idempotent and revisits already-applied identities.
@@ -5672,6 +5675,9 @@ class SyncStreamManager[SyncStreamT: SyncStream](_SyncStreamManagerBase[SyncStre
                 return self.create(integration_id=bridge.pk, **fields, mapping_contributions=composed)
             if stream.kind != definition.kind:
                 raise ValidationError("A stream's kind cannot change between declarations.")
+            if stream.reconcile_interval is None and definition.reconcile_interval is not None:
+                stream.reconcile_interval = definition.reconcile_interval
+                stream.save(update_fields=["reconcile_interval", "updated_at"])
             if container is not None and stream.container_id is None:
                 stream.container = container
                 stream.allow_immutable_save("container_id")
@@ -5692,9 +5698,10 @@ class SyncStreamManager[SyncStreamT: SyncStream](_SyncStreamManagerBase[SyncStre
             version, composed = self._mapping_identity(
                 definition, declared, stream.mapping_version, retained, stamps["highest"]
             )
+            snapshot_changed = stream.snapshot != definition.snapshot
             if (
                 stream.direction != definition.direction
-                or stream.snapshot != definition.snapshot
+                or snapshot_changed
                 or version > stream.mapping_version
                 or stream.state == StreamState.RETIRED
             ):
@@ -5705,6 +5712,9 @@ class SyncStreamManager[SyncStreamT: SyncStream](_SyncStreamManagerBase[SyncStre
                     mapping_version=version,
                     mapping_contributions=composed,
                 )
+                if snapshot_changed and stream.reconcile_interval != definition.reconcile_interval:
+                    stream.reconcile_interval = definition.reconcile_interval
+                    stream.save(update_fields=["reconcile_interval", "updated_at"])
             elif stream.mapping_version != version:
                 stream.mapping_version = version
                 stream.save(update_fields=["mapping_version", "updated_at"])
@@ -6158,6 +6168,15 @@ class SyncStream(ImmutableFieldsMixin, SyncStateMixin, AuditMixin, AngeeDataMode
 class RecordLinkQuerySet[RecordLinkT: RecordLink](AngeeHistoryQuerySet[RecordLinkT]):
     """Load comparison evidence for a bounded collection of replica identities."""
 
+    def _changes_tracked_state(
+        self, history: CaptureHistory, model: type[models.Model], values: Mapping[str, Any],
+    ) -> bool:
+        """Presence refreshes retain no new evidence; substantive changes keep native capture."""
+        return super()._changes_tracked_state(
+            history, model,
+            {name: value for name, value in values.items() if name not in self.model.observation_fields},
+        )
+
     def absence_eligible(self) -> Self:
         """Roots, and children whose parent has absence evidence, may accumulate absence."""
 
@@ -6356,6 +6375,8 @@ class RecordLinkManager[RecordLinkT: RecordLink](_RecordLinkManagerBase[RecordLi
 
         A child belongs to one root link in the same stream. Omitted bindings
         remain unchanged; ``target=None`` withdraws the projection explicitly.
+        Only changed columns are written. Presence-only refreshes use the captured
+        queryset's telemetry policy: no save signals, history or new application base.
         """
 
         with system_context(reason="integrate.record.observe"), transaction.atomic():
@@ -6363,6 +6384,12 @@ class RecordLinkManager[RecordLinkT: RecordLink](_RecordLinkManagerBase[RecordLi
             if stream.kind != StreamKind.RECORD_REPLICA:
                 raise ValidationError("Event feeds do not create record links.")
             link, _ = self.lock_if_supported().get_or_create(stream=stream, external_key=external_key)
+            fields = (
+                "status", "source_payload", "source_hash", "remote_version", "last_seen_at",
+                "last_verified_generation", "absence_count", "metadata", "parent_id",
+                "target_content_type_id", "target_object_id",
+            )
+            before = {name: getattr(link, name) for name in fields}
             if parent is not UNSET:
                 if parent is not None:
                     parent = self.filter(pk=parent.pk).lock_if_supported().get()
@@ -6397,22 +6424,18 @@ class RecordLinkManager[RecordLinkT: RecordLink](_RecordLinkManagerBase[RecordLi
                 if target is None:
                     link.status = LinkStatus.WITHDRAWN
             link.update_sync_status()
-            link.save(
-                update_fields=[
-                    "status",
-                    "source_payload",
-                    "source_hash",
-                    "remote_version",
-                    "last_seen_at",
-                    "last_verified_generation",
-                    "absence_count",
-                    "metadata",
-                    "parent_id",
-                    "target_content_type_id",
-                    "target_object_id",
-                    "updated_at",
-                ],
-            )
+            changed = {}
+            for name in fields:
+                value = getattr(link, name)
+                equal = (
+                    json_equal(before[name], value) if name in {"source_payload", "metadata"} else before[name] == value
+                )
+                if not equal:
+                    changed[name] = value
+            if changed.keys() - link.observation_fields:
+                link.save(update_fields=[*changed, "updated_at"])
+            elif changed:
+                self.filter(pk=link.pk).update(**changed)
             return link
 
     def release_target(self, link: Any) -> Any:
@@ -6798,6 +6821,12 @@ class RecordLink(
     # A link's history is sync evidence read through its target: no timeline of its own.
     timeline_subject = False
     history = ModelHistory(inherit=True, excluded_fields=("local_version",))
+    observation_fields: ClassVar[frozenset[str]] = frozenset({"last_seen_at", "last_verified_generation"})
+    """Presence telemetry: refreshing only these columns creates no history or save hooks.
+
+    They remain in real-change snapshots; absence counts and status transitions
+    are evidence and retain their normal save lifecycle.
+    """
 
     merge_policy = MergePolicy.MOVE
     accepts_any_record_target = True

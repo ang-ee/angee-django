@@ -216,6 +216,13 @@ class BridgeImpl(IntegrationImpl):
     """
     supports_identity_reads: ClassVar[bool] = False
     """Declare identity reads; otherwise retries request a fresh baseline."""
+    reconciles_on_pull: ClassVar[bool] = False
+    """Extraction owns interval inventories and completes them with StreamPage.reconciled.
+
+    Such adapters resume native inventory pagination in their ordinary cursor;
+    the driver does not also schedule a separate key enumeration. Retirement
+    still uses the driver's bounded absence passes.
+    """
 
     def source_url(self, link: Any) -> str | None:
         """Return the provider URL for ``link``, or none when it has no web view."""
