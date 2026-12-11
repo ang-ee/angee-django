@@ -50,16 +50,16 @@ CLOSED_PERMISSIONS = frozenset({"read", "comment", "write", "manage", "create", 
 
 def check_reference_permissions(
     app_configs: Sequence[AppConfig] | None = None,
-    databases: Sequence[str] | None = None,
     **kwargs: object,
 ) -> list[checks.CheckMessage]:
     """E058: reference allow-lists name effective, non-write permissions only.
 
-    A database check includes synced overrides; ordinary startup checks use the
-    complete composed declaration, including every installed donor.
+    Use the complete composed declaration, including every installed donor.
+    Django also runs model checks before migration tables exist. Stored policy
+    overrides are validated by runtime admission, not this declaration check.
     """
     del kwargs
-    schema = None if databases else composed_rebac_schema()
+    schema = composed_rebac_schema()
     findings: list[checks.CheckMessage] = []
     for config in app_configs if app_configs is not None else apps.get_app_configs():
         for model in config.get_models():

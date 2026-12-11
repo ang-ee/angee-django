@@ -138,7 +138,7 @@ def test_choose_refuses_value_for_an_unchosen_or_set_field(targets):
 def test_choose_related_record_is_readable_under_answering_actor(targets):
     _, reviewer, target, related, hidden = targets
     decision = ask(targets, {"fields": {"parent": {"choose": {"filter": {"name": {"_neq": "Hidden"}}}}}})
-    with pytest.raises(ReferenceAdmissionDenied, match="participant"):
+    with pytest.raises(ReferenceAdmissionDenied, match="absent or unreadable"):
         decision.decide(actor=reviewer, chosen=["apply"], values={target.sqid: {"parent": hidden.sqid}})
     answered = decision.decide(actor=reviewer, chosen=["apply"], values={target.sqid: {"parent": related.sqid}})
     assert answered.verdict_values == {target.sqid: {"parent": related.sqid}}

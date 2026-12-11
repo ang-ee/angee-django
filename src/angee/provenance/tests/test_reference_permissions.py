@@ -22,6 +22,9 @@ def test_mixed_reference_permissions_preserve_reader_and_child_boundaries(refere
         refs, (r.service,), reference=True, role="evidence",
     )
     assert set(resolved) == {r.source, r.selection}
+    assert readable_records(
+        [refs[1], refs[0], refs[1]], (r.service,), reference=True, role="evidence",
+    ) == [r.selection, r.source]
     assert readable_evidence(refs, r.service) == refs[1:]
     with pytest.raises(PermissionDenied):
         readable_records([EvidenceReference.of(r.child)], (r.service,), permission="reference_read")
@@ -68,6 +71,18 @@ def test_model_allow_list_system_check_uses_effective_permissions(references, mo
     monkeypatch.setattr(Reference, "reference_permissions", frozenset({permission}))
     findings = check_reference_permissions(databases=["default"])
     assert any(error.id == "angee.E058" and error.obj is Reference for error in findings)
+
+
+@pytest.mark.parametrize("databases", [None, [], ["default"]])
+@pytest.mark.parametrize("permission", ["reference_read", "unknown"])
+def test_reference_permission_check_needs_no_database(monkeypatch, django_db_blocker, databases, permission):
+    """Migration-time checks validate declarations even before REBAC's tables exist."""
+    monkeypatch.setattr(Reference, "reference_permissions", frozenset({permission}))
+    with django_db_blocker.block():
+        findings = check_reference_permissions(databases=databases)
+    assert [error.id for error in findings if error.obj is Reference] == (
+        [] if permission == "reference_read" else ["angee.E058"]
+    )
 
 
 def test_concrete_model_label_still_uses_parent_allow_list(references, reference_run):

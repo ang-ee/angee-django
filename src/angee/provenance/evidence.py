@@ -241,7 +241,8 @@ def readable_records(
     Ordinary read remains the default. Explicit reference admission can use the
     trusted policy of the current attribution origin (or the starting version).
     Each actor is resolved independently; a human occupying another role keeps
-    ordinary read. Returned rows are fresh, never the caller's instances.
+    ordinary read. Returned rows are fresh, never the caller's instances, and
+    retain the first occurrence order of the supplied references.
     """
 
     if not actors:
@@ -251,17 +252,17 @@ def readable_records(
     if policy is _AMBIENT_POLICY:
         policy = current_reference_policy() if reference else None
     assert policy is None or isinstance(policy, ReferencePolicy)
-    wanted = {
+    wanted = dict.fromkeys(
         EvidenceReference(model=ref.model.lower(), id=ref.id, pointer=ref.pointer)
         for ref in refs
-    }
+    )
     records: dict[EvidenceReference, Any] = {}
     for actor in actors:
         records = _readable(
             refs, actor, permission=permission, standing=True, reference=reference, role=role, policy=policy,
         )
-        if set(records) != wanted:
+        if records.keys() != wanted.keys():
             raise ReferenceAdmissionDenied(
                 "Every participant requires the declared permission on every referenced record."
             )
-    return [records[ref] for ref in sorted(wanted, key=lambda ref: (ref.model, ref.id, ref.pointer))]
+    return [records[ref] for ref in wanted]

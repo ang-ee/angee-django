@@ -214,6 +214,11 @@ def test_edit_and_publish_preserve_the_map_outside_the_document(references):
     r = references
     workflow = install(r)
     pinned = workflow.published.reference_admission
+    with actor_context(r.admin):
+        workflow.with_actor(r.admin).name = "Edited display name"
+        workflow.save()
+    workflow.refresh_from_db()
+    assert workflow.name == "Edited display name" and workflow.reference_admission == pinned
     document = {"nodes": {"renamed": {"step": "test_reference_idle", "label": "New label"}}}
     publish_draft(workflow, draft=document, actor=r.admin)
     workflow.refresh_from_db()
@@ -240,6 +245,17 @@ def test_input_cannot_choose_its_reference_permission(references, reference_work
             "source": r.other.public_id, "reference_admission": POLICY,
         })
     assert not Run.system_queryset().exists()
+
+
+def test_ordinary_stale_save_cannot_restore_a_replaced_reference_map(references):
+    r = references
+    stale = install(r)
+    install(r, policy={})
+    with actor_context(r.admin), pytest.raises(PermissionDenied, match="system-written"):
+        stale.with_actor(r.admin).name = "Stale display edit"
+        stale.save()
+    stale.refresh_from_db()
+    assert stale.reference_admission == {} and stale.name == "Reference checker"
 
 
 def test_editor_cannot_create_a_version_with_its_own_map(references):
@@ -345,13 +361,13 @@ def test_editor_transport_cannot_set_map_and_round_trip_keeps_it(references, mon
     assert workflow.reference_admission == policy and "reference_admission" not in workflow.draft
 
 
-def test_effective_policy_is_used_at_install_publication_and_system_checks(references, monkeypatch):
+def test_effective_policy_is_used_at_install_publication_and_database_checks(references, monkeypatch):
     r = references
     workflow = install(r)
     effective = parse_zed("definition referencepermissions/reference { permission read = anonymous }")
     monkeypatch.setattr("angee.base.permissions.backend", lambda: SimpleNamespace(schema=lambda: effective))
     assert not check_reference_permissions()
-    assert any(message.id == "angee.E058" for message in check_reference_permissions(databases=["default"]))
+    assert not check_reference_permissions(databases=["default"])
     assert len(check_workflow_reference_admission(databases=["default"])) == 2
     with pytest.raises(ValidationError):
         install(r)

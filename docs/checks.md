@@ -183,7 +183,8 @@ tag and extraction copies name the owner that binds their authority; their
 distinct target/evidence references keep their own lifecycle policy.
 
 `angee.E058` validates canonical model reference allow-lists against composed
-policy, or effective synced policy with `check --database default`.
+source policy, including when Django supplies a database during migration checks.
+It never reads stored policy; runtime admission validates synced overrides.
 `angee.E059` validates trusted workflow reference maps in resource declarations
 and stored workflow/version rows (the latter with `--database default`). See
 [reference admission](../src/angee/workflows/README.md#reference-admission).

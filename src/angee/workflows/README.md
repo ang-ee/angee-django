@@ -456,10 +456,10 @@ existing publisher/delegation checks and actor-readable loading. The map neither
 grants trigger targets nor replaces `Step.grant_targets` or publisher authority.
 Reader projections continue to redact through ordinary read.
 
-`angee.E058` checks model allow-lists; `angee.E059` checks resource declarations
+`angee.E058` checks model allow-lists against composed source policy without
+database access; `angee.E059` checks resource declarations
 and, with `check --database default`, installed and retained maps against current
-policy. Database-free declaration checks use the composed policy; database checks
-and runtime admission include synced overrides.
+policy. E059's database checks and runtime admission include synced overrides.
 These checks validate names and policy presence; the allow-list's narrowness is
 [owner-vouched](../../../docs/backend/guidelines.md#rebac), not proved by the checks.
 

@@ -82,6 +82,10 @@ def test_many_to_many_proposals_replace_or_clear_after_the_scalar_save(many_to_m
     )
     assert resolved["tags"] == (() if clear else tags[1:])
     assert related == ([] if clear else list(tags[1:]))
+    # An Ask without a map keeps this ordinary read-all vocabulary contract too.
+    assert selected[0].actions[line.public_id].resolve(
+        line, context={"actor": actor, "reference": True}, values=values.get(line.public_id),
+    ) == resolved
     links = Mock()
     links.with_actor.return_value.all.return_value = [SimpleNamespace(record_public_id=line.public_id, record=line)]
     decision = SimpleNamespace(is_open=False, verdict=["apply"], proposal=proposal.model_dump(mode="json"),

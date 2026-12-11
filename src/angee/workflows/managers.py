@@ -972,7 +972,9 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
                 parent.require_access("comment", actor)
                 if request_key is None:
                     request_key = f"child:{parent_step.sqid}:{parent_step.page_index}"
-            workflow.refresh_from_db()
+            # Keep each admission's snapshot local: refreshing a shared instance
+            # can clear its publication cache while another thread reads it.
+            workflow = type(workflow).objects.with_actor(actor).get(pk=workflow.pk)
             target = generic_target(subject) if subject is not None else None
             principal_id = actor_user_id(to_subject_ref(actor))
             identity = dict(

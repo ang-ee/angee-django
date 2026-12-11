@@ -99,7 +99,8 @@ class PersistenceRulesMixin(models.Model):
 
     ``system_written`` names create/update/delete operations requiring an audited
     system scope. ``system_fields`` admits defaults on actor inserts and refuses
-    actor updates. ``system_write_reasons`` explicitly names trusted writers.
+    actor changes. Unchanged values survive ordinary saves. ``system_write_reasons``
+    explicitly names trusted writers.
     Binding keys require a named move reason even in system scope. Initialized
     fields can be set once from NULL/empty, then cannot change, including by a
     system writer. ImmutableFieldsMixin contributes its existing declarations
@@ -205,7 +206,8 @@ class PersistenceRulesMixin(models.Model):
             field = cast("models.Field[Any, Any]", cls._meta.get_field(name))
             allowed = cls.persistence_reasons("system_field_reasons", name)
             system = reason in allowed if allowed else cls.accepts_system_reason(reason)
-            if not system and (previous is not None or getattr(self, name) != field.get_default()):
+            retained = getattr(previous, name) if previous is not None else field.get_default()
+            if not system and getattr(self, name) != retained:
                 raise PermissionDenied(f"{cls._meta.label}.{field.name} is system-written.")
         if previous is not None:
             immutable = cls.persistence_fields("immutable_fields")
