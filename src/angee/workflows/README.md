@@ -46,8 +46,11 @@ question and `continue_with(ctx, decision, outcome)` only when typed output need
 adapting. A continuation may ask a replacement after an answer; the old question
 remains a native execution record of the asking step's `created` operation,
 accessible through `ctx.decision(id)` in that run. Reading another run's question
-as evidence does not make it this run's question. An open question cannot be
-replaced. The built-in `ask_decision` resolves the symbolic `subject` key in
+as evidence does not make it this run's question. A step still waiting on its open
+question asks again when its asker calls `executor.reask_decision(id)`, as when
+the question's assignees went stale: an unchanged question is kept, a changed one
+supersedes it through the run that holds it, and a step that finishes without
+asking withdraws it. The built-in `ask_decision` resolves the symbolic `subject` key in
 configured actions to the run's subject public identity. When a scheduler is
 selected, it delivers the decision wake after the answer commits. The executor
 makes waiting steps ready and recovers failed or skipped wakes during its sweep.
@@ -75,8 +78,9 @@ actor and creates no grants. An unavailable answerer fails application.
 
 The default continuation emits the decision public identity and chosen keys.
 `ctx.decision(id)` loads a retained decision from this run with normal read scope.
-A step link grants no decision access. Participants and explicit decision grants
-own decision reads and answers.
+A step link grants only the run's actor read of the questions its steps asked
+([`permissions.extends.zed`](permissions.extends.zed)), never an answer; participants
+and explicit decision grants own every other read and every answer.
 Pruning releases the step link and retains the question and verdict.
 
 `ctx.record(record, operation="read", label="")` stages one `StepRecord` for a

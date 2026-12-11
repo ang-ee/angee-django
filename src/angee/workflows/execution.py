@@ -316,6 +316,17 @@ class WorkflowExecutor:
         candidates = self.step_model.objects.answered_decisions(decision_id=decision_id)
         return self._each_candidate(candidates, self.step_model.wake)
 
+    def reask_decision(self, decision_id: Any) -> int:
+        """Wake the steps still waiting on the open question ``decision_id`` to ask it again; return how many.
+
+        For its asker, when what the question asks has gone stale (its assignees, say).
+        A decision step keeps an unchanged question and replaces a changed one
+        (``DecisionStep.run``). An answered question wakes through ``wake_decisions``
+        instead, and a run another transaction holds is skipped, as the tick skips it.
+        """
+        candidates = self.step_model.objects.open_decisions(decision_id=decision_id)
+        return self._each_candidate(candidates, self.step_model.wake)
+
     def cancel(self, run_id: int, *, actor: SubjectRef | None) -> None:
         """Deliver an admitted user request or trusted lifecycle cancellation."""
         scope = system_context(reason="workflows.cancel") if actor is None else nullcontext()

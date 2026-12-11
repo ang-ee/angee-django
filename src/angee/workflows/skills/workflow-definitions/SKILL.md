@@ -113,7 +113,9 @@ The reference example is `examples/src/example/notes` (steps, rows, trigger, tes
    `ask(ctx)` returning `ctx.ask(DecisionRequest(kind=, requester=ctx.actor, records=, assignees=, proposal=, context=))` and map
    each alternative's `outcome` into `outcomes`; override `continue_with` only to shape typed output — `ReviewNotePublication`
    (`notes/steps.py`). `apply_proposals` applies the verdict's record actions in the resumed body before `continue_with`
-   (`DecisionStep.run` in `decision_steps.py`); a config-only question is the built-in `ask_decision` node. **Owner rule:** decisions owns the
+   (`DecisionStep.run` in `decision_steps.py`); a config-only question is the built-in `ask_decision` node. To ask a waiting
+   step's open question again, as when its assignees went stale, call `executor.reask_decision(decision_id)`
+   (`WorkflowExecutor` in `execution.py`): `ask(ctx)` runs again and keeps an unchanged question. **Owner rule:** decisions owns the
    question and verdict; record owners apply the chosen actions as the run actor
    ([Workflow contracts](../../../../../docs/backend/guidelines.md#workflow-contracts), "Reviews retain one current decision per step").
 

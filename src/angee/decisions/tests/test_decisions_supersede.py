@@ -49,9 +49,9 @@ def request(subject, requester, *assignees):
     )
 
 
-def supersede(question, replacement_request, *, actor, reason="Escalated"):
+def supersede(question, replacement_request, *, actor, reason="Escalated", **held_by):
     with system_context(reason="tests.decisions.supersede"):
-        return Decision.objects.supersede(question, replacement_request, actor=actor, reason=reason)
+        return Decision.objects.supersede(question, replacement_request, actor=actor, reason=reason, **held_by)
 
 
 def test_escalation_replaces_the_question_and_links_it_in_one_step(asked):
@@ -201,6 +201,13 @@ def test_a_question_a_workflow_step_holds_is_replaced_only_by_that_step(executio
         supersede(held, request(subject, None), actor=actor)
     assert Decision.system_queryset().count() == 1
     assert Decision.system_queryset().get(pk=held.pk).is_open
+
+    other = run_until(start_run(workflow, actor=actor, subject=subject))
+    with pytest.raises(ValidationError, match="requesting owner"):
+        supersede(held, request(subject, None), actor=actor, held_by=other)
+    assert Decision.system_queryset().get(pk=held.pk).is_open
+    replacement = supersede(held, request(subject, None), actor=actor, held_by=run)
+    assert Decision.system_queryset().get(pk=held.pk).superseded_by_id == replacement.pk
 
 
 def test_an_open_question_says_whether_a_request_asks_the_same(asked):

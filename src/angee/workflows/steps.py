@@ -209,23 +209,38 @@ class Ask(Settlement):
         return replace(self, request=request, state=step.serialize_state(self.state))
 
     def admit(self, ctx: Any) -> Ask:
+        """Admit the question; a step asking again while its own is open keeps or replaces that one.
+
+        It keeps the open question when it asks the same (``Decision.asks_the_same``),
+        and otherwise replaces it as the run holding it (``supersede``); ``adopt`` is
+        for a step holding no open question. A question the step no longer waits on
+        stays its run's ``created`` record.
+        """
         manager = apps.get_model("decisions", "Decision").objects
-        if ctx.step_run.decision_id is not None:
-            previous = ctx.step_run.decision
-            if previous.is_open:
-                raise ValidationError("This step still has an open decision.")
+        previous = ctx.step_run.decision
+        held = previous is not None and previous.is_open
+        if held and previous.asks_the_same(self.request):
+            # Unchanged: its people keep it, and it is not asked, or mailed, again.
+            return replace(self, decision_id=previous.pk, adopt=None)
+        if previous is not None:
             ctx.record(previous, operation="created")
-        adopted = None
-        if self.adopt is not None:
-            questions = apps.get_model("decisions", "Decision")
-            with system_context(reason="workflows.ask.adopt"):
-                adopted = cast(Any, questions).system_queryset().open().filter(
-                    pk=getattr(self.adopt, "pk", self.adopt),
-                ).first()
-            if adopted is not None and not adopted.asks_the_same(self.request):
-                adopted = None
-        # A question taken over is the one its people already have: it is not asked, or mailed, again.
-        decision = adopted if adopted is not None else manager.ask(self.request, actor=ctx.actor, ownerless=True)
+        if held:
+            with system_context(reason="workflows.ask.again"):
+                decision = manager.supersede(
+                    previous, self.request, actor=ctx.actor, reason="Its step asked it again.", held_by=ctx.run,
+                )
+        else:
+            adopted = None
+            if self.adopt is not None:
+                questions = apps.get_model("decisions", "Decision")
+                with system_context(reason="workflows.ask.adopt"):
+                    adopted = cast(Any, questions).system_queryset().open().filter(
+                        pk=getattr(self.adopt, "pk", self.adopt),
+                    ).first()
+                if adopted is not None and not adopted.asks_the_same(self.request):
+                    adopted = None
+            # A question taken over is the one its people already have: it is not asked, or mailed, again.
+            decision = adopted if adopted is not None else manager.ask(self.request, actor=ctx.actor, ownerless=True)
         for record in self.request.records:
             ctx.record(record)
         return replace(self, decision_id=decision.pk, adopt=None)
