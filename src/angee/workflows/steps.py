@@ -191,7 +191,10 @@ class Fail(Settlement):
 
 @dataclass(frozen=True)
 class Ask(Settlement):
-    """One question admitted with the step's continuation state."""
+    """One question whose concerns use the run's reference map when applicable.
+
+    The decision's participants still require ordinary read on its concerns.
+    """
 
     request: DecisionRequest
     decision_id: Any = None
@@ -226,8 +229,12 @@ class Ask(Settlement):
                 adopted = None
         # A question taken over is the one its people already have: it is not asked, or mailed, again.
         decision = adopted if adopted is not None else manager.ask(self.request, actor=ctx.actor, ownerless=True)
+        policy = ctx.run.reference_policy
         for record in self.request.records:
-            ctx.record(record)
+            reference = policy is not None and policy.permission(
+                type(record), ctx.actor, reference=True, role="evidence",
+            ) != "read"
+            ctx.record(record, reference=reference)
         return replace(self, decision_id=decision.pk, adopt=None)
 
     def transition(self, rows: Any, step_run: Any, attempt: Any) -> int:

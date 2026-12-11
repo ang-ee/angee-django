@@ -24,6 +24,7 @@ from tests.referencepermissions.models import Reference, ReferenceChild
 from angee.base.checks import check_reference_permissions
 from angee.base.testing.packages import make_addon
 from angee.base.testing.signals import observe
+from angee.decisions.signals import decision_asked
 from angee.graphql.schema import SCHEMA_PART_KEYS, GraphQLSchemas
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import schema_addon as SchemaAddon
@@ -36,6 +37,7 @@ from angee.resources.loader import DeclarationReading
 from angee.resources.managers import without_database
 from angee.workflows import mcp_tools
 from angee.workflows import schema as workflow_schema
+from angee.workflows.decision_steps import DecisionStep, apply_proposals
 from angee.workflows.execution import executor
 from angee.workflows.models import check_workflow_reference_admission
 from angee.workflows.resources import WorkflowDefinitionResource
@@ -50,6 +52,8 @@ StepRun = apps.get_model("workflows", "StepRun")
 StepRecord = apps.get_model("workflows", "StepRecord")
 Selection = apps.get_model("referencepermissions", "Selection")
 Resource = apps.get_model("resources", "Resource")
+Decision = apps.get_model("decisions", "Decision")
+DecisionRecord = apps.get_model("decisions", "DecisionRecord")
 
 
 class ReferenceInput(BaseModel):
@@ -606,3 +610,155 @@ def test_ask_reference_refusal_rolls_back_body_notes_and_evidence(references, re
     assert not StepRecord.system_queryset().filter(run=run, step_run__isnull=False).exists()
     assert not apps.get_model("decisions", "Decision")._base_manager.exists()
     assert not apps.get_model("decisions", "DecisionRecord")._base_manager.exists()
+
+
+@pytest.fixture
+def reference_ask(references, register_step):
+    r = references
+
+    class AskReference(DecisionStep[None, None, None]):
+        key = "test_ask_reference_concern"
+
+        def ask(self, ctx):
+            selection = ctx.subject_for_update()
+            selection.name = "Question staged"
+            selection.save(update_fields=["name"])
+            ctx.record(selection)
+            ctx.note("The question concerns " + r.source.name)
+            return ctx.ask(selection.question().model_copy(update={"records": (selection, r.source)}))
+
+    register_step(AskReference)
+    document = {"nodes": {"ask": {"step": AskReference.key}}}
+    return install(r, draft=document, subject_model=Selection._meta.label), document
+
+
+def test_ask_records_mapped_concerns_from_pinned_version(references, reference_ask):
+    r = references
+    workflow, document = reference_ask
+    run = start_run(workflow, actor=r.service, subject=r.selection)
+    installed = install(r, draft=document, subject_model=Selection._meta.label, policy={})
+    assert installed.published_id != run.version_id
+    assert r.source.with_actor(r.service).has_access("reference_read")
+    assert not r.source.with_actor(r.service).has_access("read")
+    run_until(run)
+    assert run.status == RunStatus.WAITING, run.failure_reason
+    step = StepRun.system_queryset().get(run=run)
+    assert step.status == StepRunStatus.WAITING
+    decision = Decision.system_queryset().get(pk=step.decision_id)
+    assert decision.is_open
+    assert DecisionRecord.system_queryset().filter(decision=decision).count() == 2
+    assert StepRecord.system_queryset().filter(
+        run=run, step_run=step, content_type__model=Reference._meta.model_name, object_id=str(r.source.pk),
+    ).exists()
+    assert not Reference.objects.with_actor(r.service).filter(pk__in=[r.source.pk, r.child.pk]).exists()
+
+
+@pytest.mark.parametrize("revoked", ["map", "grant"])
+def test_ask_refuses_concerns_after_reference_revocation(references, reference_ask, revoked):
+    r = references
+    workflow, document = reference_ask
+    admitted = start_run(workflow, actor=r.service, subject=r.selection)
+    run_until(admitted)
+    assert admitted.status == RunStatus.WAITING, admitted.failure_reason
+    question_id = StepRun.system_queryset().get(run=admitted).decision_id
+    if revoked == "map":
+        workflow = install(r, draft=document, subject_model=Selection._meta.label, policy={})
+    else:
+        revoke(r.source, "referencer", r.service)
+    refused = start_run(workflow, actor=r.service, subject=r.selection)
+    run_until(refused)
+    assert refused.status == RunStatus.FAILED
+    step = StepRun.system_queryset().get(run=refused)
+    assert step.decision_id is None
+    assert step.attempts.system_context(reason="tests.reference_admission.notes").get().notes == []
+    assert not StepRecord.system_queryset().filter(run=refused, step_run__isnull=False).exists()
+    assert list(Decision.system_queryset().values_list("pk", flat=True)) == [question_id]
+    assert DecisionRecord.system_queryset().filter(decision_id=question_id).count() == 2
+
+
+def test_ask_refused_concern_rolls_back_question_notes_and_body(references, reference_ask):
+    r = references
+    workflow, _ = reference_ask
+    asked = []
+
+    def revoke_after_admission(sender, *, decision, **kwargs):
+        asked.append(decision.pk)
+        revoke(r.source, "referencer", r.service)
+
+    decision_asked.connect(revoke_after_admission, sender=Decision, weak=False)
+    try:
+        run = start_run(workflow, actor=r.service, subject=r.selection)
+        retained_records = StepRecord.system_queryset().filter(run=run).count()
+        run_until(run)
+    finally:
+        decision_asked.disconnect(revoke_after_admission, sender=Decision)
+    assert len(asked) == 1
+    assert run.status == RunStatus.FAILED
+    step = StepRun.system_queryset().get(run=run)
+    assert step.decision_id is None
+    assert step.attempts.system_context(reason="tests.reference_admission.notes").get().notes == []
+    assert Selection.system_queryset().get(pk=r.selection.pk).name == "Choose"
+    assert not Decision.system_queryset().exists()
+    assert not DecisionRecord.system_queryset().exists()
+    assert StepRecord.system_queryset().filter(run=run).count() == retained_records
+    assert not StepRecord.system_queryset().filter(run=run, step_run__isnull=False).exists()
+
+
+def test_ask_human_participant_still_requires_concern_read(references, reference_ask):
+    r = references
+    workflow, _ = reference_ask
+    revoke(r.source, "reader", r.human)
+    grant(r.source, "referencer", r.human)
+    run = start_run(workflow, actor=r.service, subject=r.selection)
+    run_until(run)
+    assert run.status == RunStatus.FAILED
+    step = StepRun.system_queryset().get(run=run)
+    assert step.decision_id is None
+    assert step.attempts.system_context(reason="tests.reference_admission.notes").get().notes == []
+    assert not Decision.system_queryset().exists()
+    assert not DecisionRecord.system_queryset().exists()
+    assert not StepRecord.system_queryset().filter(run=run, step_run__isnull=False).exists()
+
+
+def test_ask_retained_decision_redacts_concern_after_participant_read_revocation(references, reference_ask):
+    r = references
+    workflow, _ = reference_ask
+    run = start_run(workflow, actor=r.service, subject=r.selection)
+    run_until(run)
+    assert run.status == RunStatus.WAITING, run.failure_reason
+    step = StepRun.system_queryset().get(run=run)
+    revoke(r.source, "reader", r.human)
+    grant(r.source, "referencer", r.human)
+    decision = Decision.objects.with_actor(r.human).get(pk=step.decision_id)
+    assert decision.context_for(r.human).references == ()
+    assert decision.concern_labels(r.human) == [str(Selection.objects.with_actor(r.human).get(pk=r.selection.pk))]
+    assert not Reference.objects.with_actor(r.human).filter(pk=r.source.pk).exists()
+    answered = decision.decide(actor=r.human, chosen=["select"])
+    with pytest.raises(PermissionDenied):
+        apply_proposals(answered, actor=r.human)
+    assert Selection.system_queryset().get(pk=r.selection.pk).selected_id is None
+
+
+@pytest.mark.parametrize("readable", [True, False])
+def test_ask_without_mapped_concern_keeps_ordinary_read(references, reference_ask, readable):
+    r = references
+    _, document = reference_ask
+    workflow = install(r, draft=document, subject_model=Selection._meta.label, policy={})
+    if readable:
+        grant(r.source, "reader", r.service)
+        revoke(r.source, "referencer", r.service)
+    run = start_run(workflow, actor=r.service, subject=r.selection)
+    run_until(run)
+    assert run.status == (RunStatus.WAITING if readable else RunStatus.FAILED), run.failure_reason
+    step = StepRun.system_queryset().get(run=run)
+    if readable:
+        assert Decision.system_queryset().get(pk=step.decision_id).is_open
+        assert StepRecord.system_queryset().filter(
+            run=run, step_run=step, content_type__model=Reference._meta.model_name, object_id=str(r.source.pk),
+        ).exists()
+    else:
+        assert step.decision_id is None
+        assert step.attempts.system_context(reason="tests.reference_admission.notes").get().notes == []
+        assert not Decision.system_queryset().exists()
+        assert not DecisionRecord.system_queryset().exists()
+        assert not StepRecord.system_queryset().filter(run=run, step_run__isnull=False).exists()

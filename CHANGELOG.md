@@ -24,7 +24,9 @@ live in code docstrings.
   allow-list narrow permissions; trusted installs bind a map to a workflow's own
   user. Versions pin the map and subject model outside editable graph documents.
   Explicit step/input opt-ins, decision asking and checklist evidence re-read
-  current rows without changing reader, child or write access. Refused recording
+  current rows without changing reader, child or write access. `Ask` records its
+  concerns through the pinned map where applicable; participant reads stay ordinary.
+  A concrete model and its canonical model share one map entry. Refused recording
   discards notes and rolls back database body writes. Checks `angee.E058` and
   `angee.E059` validate the model and workflow declarations. **Upgrade:** before
   automatic authoring, copy [the migration template](src/angee/workflows/compose_migrations/workflows/reference_admission.py)

@@ -407,6 +407,11 @@ reference_admission:
     inputs: [supplier]
 ```
 
+Use one entry per canonical model. A concrete model and its canonical
+generic-pointer model share one entry; listing both is rejected by `angee.E059`.
+For example, a concrete `suppliers.DomesticSupplier` whose canonical model is
+`suppliers.Supplier` uses only the entry above.
+
 The supplier model must allow-list `reference_read`, and the workflow's input
 schema must declare `supplier` as a relation to it. `inputs` names top-level
 input fields (including relations nested beneath them); omitted fields retain
@@ -437,6 +442,9 @@ a related value in a decision proposal, discards staged notes and evidence;
 database body writes roll back.
 Decision asking and checklist recording use the same map through the existing
 changeset run origin. They accept no permission selector from requests or evidence.
+`Ask` also records its concerns through the pinned run's map when an entry applies,
+otherwise through ordinary read. Decision participants still need ordinary read
+on every concern, and retained decision projections continue to check that read.
 
 Agent and prompt-building steps do not opt in. `ReadKnowledgePage` retains its
 existing publisher/delegation checks and actor-readable loading. The map neither
