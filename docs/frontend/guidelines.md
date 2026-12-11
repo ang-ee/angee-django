@@ -2259,7 +2259,7 @@ the toolbar through `RecordChromeContext.toolbarHost`
 | `related#groups`, `<model>#groups` | one group of the Links tab per edge: rows that link to their records and one verb | `RelatedGroupContent` |
 | `shell#notices` | notices below the console navigation | `ReactNode` |
 | `shell#user-menu` | user-menu items between the theme item and sign-out | `ReactNode` |
-| `shell#drawers-right`, `shell#drawers-bottom` | non-modal drawers docked on that edge | `DockedDrawerContent` |
+| `shell#drawers-right`, `shell#drawers-bottom` | non-modal drawers docked on that edge (`render`), and tabs that open a widget of their own (`attach`, such as the Feedback tab error reporting adds) | `DockedDrawerContent` |
 | `auth.login#method` | sign-in methods on the login page | `ReactNode` |
 | `auth.login#password-help` | password help on the login page | `ReactNode` |
 | `auth.login#hero` | the login page's one hero, from a branding fragment; see [Login hero](#login-hero) | `LoginHeroContent` |

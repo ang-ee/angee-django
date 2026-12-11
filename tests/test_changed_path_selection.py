@@ -20,6 +20,7 @@ from scripts.changed_path_selection import (
     select,
     selection_plan,
     web_plan,
+    with_runtime_providers,
 )
 from scripts.postgres_selection import entries, groups, kept
 
@@ -510,6 +511,34 @@ def test_new_resource_owner_reaches_composed_validation(addon_repo, monkeypatch,
     assert packages.mode == ("selected" if package_edit else "empty")
     assert stack.mode == ("full" if package_edit else "selected")
     assert stack.paths == (addon,)
+
+
+def test_selected_stack_composes_the_scheduler_its_workflows_need() -> None:
+    graph = AppGraph(
+        {Path("src/angee/integrate"): "angee.integrate"},
+        {
+            "angee.workflows": [],
+            "angee.workflows_celery": ["angee.workflows"],
+            "angee.workflows_integrate": ["angee.workflows", "angee.integrate"],
+            "angee.integrate": [],
+        },
+        {},
+    )
+    reached = Selection(
+        "selected", "changed inputs reach these tests", ("angee.integrate", "angee.workflows_integrate"),
+    )
+    assert with_runtime_providers(reached, graph).paths == (
+        "angee.integrate", "angee.workflows_celery", "angee.workflows_integrate",
+    )
+    # A stack that composes no workflows needs no scheduler.
+    plain = Selection("selected", "changed inputs reach these tests", ("angee.integrate",))
+    assert with_runtime_providers(plain, graph) == plain
+    # A full stack keeps its profile's addons, and an unknown provider is never invented.
+    full = Selection("full", "shared input", ("angee.workflows_integrate",))
+    assert with_runtime_providers(full, graph) == full
+    without_celery = AppGraph({}, {"angee.workflows": [], "angee.workflows_integrate": ["angee.workflows"]}, {})
+    lone = Selection("selected", "changed inputs reach these tests", ("angee.workflows_integrate",))
+    assert with_runtime_providers(lone, without_celery) == lone
 
 
 def test_full_stack_keeps_known_new_addons_without_inventing_manual_roots(tmp_path, monkeypatch) -> None:

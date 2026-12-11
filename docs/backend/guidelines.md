@@ -2604,7 +2604,8 @@ bridge advisory lock as polling and delivery settlement.
   version of the stream's generation (a plain declaration's, or the one the stream
   assigned its composed mapping), promotes the primary link and pins the history
   row written for that application. Observation saves the source on the link without changing that
-  protected pointer. History is the observation log; inbound state retains
+  protected pointer. History records changed observations, not presence-only
+  refreshes (`RecordLinkManager.observe`); inbound state retains
   simultaneous and closed failures, and refused writes retain link outbox state.
   Unlinked event failures belong to the stream's `inbound` state. Mapping or
   dependency changes count as remote changes. Intermediate adapter promotion is refused and rolled back. Explicit
@@ -2639,6 +2640,10 @@ bridge advisory lock as polling and delivery settlement.
   enumeration.
   Callers pulse until the checkpoint is empty; only then is reconciliation
   complete. Root and child absence passes are bounded too.
+  A source with native paginated inventory and absence checks can instead finish
+  through `StreamPage.reconciled`, declaring `BridgeImpl.reconciles_on_pull` to
+  own interval inventories in its ordinary cursor. The driver commits that
+  completion with the final page, never through an adapter writing stream state.
 - **Compound children belong to one aggregate.** A link's optional immutable
   `parent` is a root link in the same stream. Enumerate aggregate keys only:
   children cannot independently become absent, and child retries read and
