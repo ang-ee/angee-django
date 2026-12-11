@@ -40,13 +40,13 @@ def test_task_list_annotation_hints_reach_rows_without_per_row_queries(field, mo
 
     schema = addon_schema(projects_schema.schemas, "console")
     annotated = []
-    resolve = projects_schema._task_annotations
+    resolve = projects_schema.row_annotations
 
-    def observe(row, info, annotations):
+    def observe(row, annotations, queryset):
         annotated.append(set(annotations).issubset(vars(row)))
-        return resolve(row, info, annotations)
+        return resolve(row, annotations, queryset)
 
-    monkeypatch.setattr(projects_schema, "_task_annotations", observe)
+    monkeypatch.setattr(projects_schema, "row_annotations", observe)
     reads = assert_flat_list_queries(
         partial(measure_graphql_document, schema), root="project_tasks", selection=f"id {field}",
         make_rows=make_rows, actor=actor,
