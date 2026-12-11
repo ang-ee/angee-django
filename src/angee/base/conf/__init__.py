@@ -5,7 +5,7 @@ import os
 from collections.abc import MutableMapping
 from copy import deepcopy
 from types import ModuleType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import django_yamlconf
 import environ
@@ -14,6 +14,9 @@ from django_compose.autoreload import report_inputs
 from django_compose.conf import expand_attribute_refs, fail_on_yamlconf_errors
 
 from angee.base.paths import resolve_path
+
+if TYPE_CHECKING:
+    from sentry_sdk.types import DataCollectionUserOptions
 
 
 def configure(namespace: MutableMapping[str, Any], *, settings_file: str | os.PathLike[str] | None = None) -> None:
@@ -208,7 +211,7 @@ def _deployment_urls(namespace: MutableMapping[str, Any], env: environ.Env) -> N
 # content or local state leaves the process. No user identity, cookies, request bodies, GraphQL
 # variables, generative-AI or MCP payloads, database query parameters, queue payloads or
 # stack-frame variables; headers and URL query parameters keep the SDK's sensitive-term denylist.
-_SENTRY_DATA_COLLECTION: dict[str, Any] = {
+_SENTRY_DATA_COLLECTION: DataCollectionUserOptions = {
     "user_info": False,
     "cookies": {"mode": "off"},
     "http_bodies": [],
