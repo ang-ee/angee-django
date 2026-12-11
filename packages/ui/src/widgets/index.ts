@@ -135,10 +135,6 @@ const rowsWidget = lazyWidget(
   () => import("../views/form/RowsField").then((m) => m.rowsWidget),
   { edit: true, acceptsRowTemplate: true },
 );
-const jsonSchemaFieldsWidget = lazyWidget(
-  () => import("./jsonSchemaFields").then((m) => m.jsonSchemaFieldsWidget),
-  { edit: true },
-);
 const objectWidget = lazyWidget(
   () => import("../views/form/StructuredField").then((m) => m.objectWidget),
   { edit: true },
@@ -169,7 +165,6 @@ export const defaultWidgets = {
   modelLabel: modelLabelWidget,
   date: dateWidget,
   json: jsonWidget,
-  jsonSchemaFields: jsonSchemaFieldsWidget,
   datetime: datetimeWidget,
   time: timeWidget,
   combobox: comboboxWidget,

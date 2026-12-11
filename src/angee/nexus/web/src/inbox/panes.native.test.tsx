@@ -11,6 +11,7 @@ import { InboxNavigatorPane } from "./Navigator";
 import { InboxResultsPane } from "./Results";
 import { InboxRelatedPane } from "./Related";
 import { InboxAccounts, InboxConnections, InboxNavigator, InboxNavigatorGroups, InboxRelatedTarget, InboxResultGroups, InboxResults, InboxSelection } from "./documents";
+import type { InboxResultPageRow } from "./documents";
 import { COLLECTION_INITIAL, RESULTS_INITIAL, useInboxNavigation } from "./state";
 
 // Messaging's New message is its own suite's: here it stands in as the header control that reports a
@@ -47,6 +48,7 @@ const message = {
 function fixture(
   pane: "navigator" | "results" | "related", initialSearch = "", status = false, pending: readonly unknown[] = [],
   pinned?: { kind: string; rows: readonly unknown[] },
+  fileFields: Partial<NonNullable<InboxResultPageRow["file"]>> = {},
 ) {
   const rowMessage = status ? { ...message, platform: "WHATSAPP", channel: { display_name: "Alexis" },
     thread: { ...message.thread, modality: "STATUS" } } : message;
@@ -71,7 +73,7 @@ function fixture(
       id: content ? "file:attachment" : "result-one", latest: rowMessage.sent_at, count: 2, part_count: content ? 2 : 0,
       message_id: rowMessage.id,
       part: content ? { id: "part-one", name: "Report.pdf", role: "BODY" } : null,
-      file: content ? { id: "attachment", filename: "Report.pdf", url: "/report.pdf", mime_type: { mime_type: "application/pdf" }, size_bytes: "20" } : null,
+      file: content ? { id: "attachment", filename: "Report.pdf", url: "/report.pdf", mime_type: { mime_type: "application/pdf" }, size_bytes: "20", ...fileFields } : null,
       fragment: null,
     };
     const resultMessages = [{ ...rowMessage, title: `Message page ${resultPage}` }];
@@ -235,6 +237,17 @@ test("an attachment previews, reads its source and pins its uses through separat
   fireEvent.click(screen.getByRole("button", { name: "2 matching uses" }));
   await waitFor(() => expect(f.router.state.location.search).toMatchObject({ related: "file:attachment", relatedFrom: "msg-one", message: "msg-one", lens: "attachments" }));
   expect(f.router.state.location.search).not.toHaveProperty("r.page");
+});
+
+test("an unreadable attachment keeps the source-message action and offers no preview or matching uses", async () => {
+  const f = fixture("results", "?lens=attachments&c.group=", false, [], undefined, {
+    filename: null, content_hash: null, url: null, mime_type: null, size_bytes: null,
+  });
+  const row = await screen.findByRole("button", { name: /Report.pdf.*File unavailable/ });
+  expect(screen.queryByRole("button", { name: "2 matching uses" })).toBeNull();
+  fireEvent.click(row);
+  await waitFor(() => expect(f.router.state.location.search).toMatchObject({ message: "msg-one", part: "part-one" }));
+  expect(screen.queryByRole("dialog")).toBeNull();
 });
 
 const handle = (id: string, name: string, value: string) => ({

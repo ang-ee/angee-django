@@ -87,22 +87,24 @@ function ResultRow({ row, navigation, inConversationGroup }: { row: InboxResultR
   const channelLabel = useMessageChannelLabel();
   const roles = useEnumOptions("messaging.Part", "role", { casing: "upper" });
   const message = row.message;
+  const part = row.part;
   const sender = senderDisplayName(message.sender);
-  if (!row.part) return <MessagePaneRow message={message}
+  if (!part) return <MessagePaneRow message={message}
     {...(inConversationGroup && !isStatusUpdate(message) ? { detail: undefined } : {})}
     selected={navigation.message === message.id} onOpen={() => navigation.openInContext(message)}
     verb={message.thread ? <Button size="iconSm" variant="ghost" onClick={() => navigation.read(message.id)}
       aria-label={t("inbox.details")} title={t("inbox.details")}><Glyph name="file" /></Button> : t("inbox.read")} />;
-  const available = Boolean(row.file || row.fragment);
-  const title = row.file ? row.part.name || row.file.filename : row.fragment ? t("inbox.sharedText") : row.part.name || t("inbox.file");
+  const available = row.file?.filename != null || row.fragment?.text != null;
+  const title = row.file ? part.name || row.file.filename || t("inbox.file")
+    : row.fragment ? t("inbox.sharedText") : part.name || t("inbox.file");
   const file = row.file?.url ? {
-    identity: { id: row.file.id, version: row.file.content_hash },
+    identity: row.file.content_hash ? { id: row.file.id, version: row.file.content_hash } : undefined,
     url: row.file.url, name: title, mime: row.file.mime_type?.mime_type, size: row.file.size_bytes,
   } : undefined;
-  const readSource = () => navigation.read(message.id, row.part!.id);
+  const readSource = () => navigation.read(message.id, part.id);
   return <>
     <PaneRow icon={row.fragment ? "file" : "files"} title={title}
-      detail={available ? optionLabel(roles, row.part.role) : t("inbox.fileUnavailable")} tone={available ? "muted" : "warning"}
+      detail={available ? optionLabel(roles, part.role) : t("inbox.fileUnavailable")} tone={available ? "muted" : "warning"}
       meta={<AbsoluteTime value={row.latest} display="date" />}
       sub={row.fragment?.text || [sender, channelLabel(message)].filter(Boolean).join(" · ")}
       label={file ? t("inbox.filePreview") : t("inbox.readSource")}

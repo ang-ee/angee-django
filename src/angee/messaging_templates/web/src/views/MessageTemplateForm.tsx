@@ -107,6 +107,7 @@ function MessageTemplateForm({
         <Field name="key" label={t("field.key")} createOnly />
         <Field name="language" label={t("field.language")} createOnly />
         <Field name="carries_message_fields" readOnly hidden />
+        <Field name="is_baseline" readOnly hidden />
         <Field name="permissions" readOnly hidden />
       </Group>
       <Group label={t("form.message")} columns={2}>
