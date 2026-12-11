@@ -19,7 +19,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.models import ContentType
 from django.db import ProgrammingError, connection, models
 from django.db.backends.signals import connection_created
-from rebac import ObjectRef, actor_context, check_permission, system_context
+from rebac import actor_context, check_permission, system_context
 from rebac.errors import PermissionDenied
 
 from angee.base.conf import PREPARE_THRESHOLD, _deployment_urls
@@ -297,15 +297,13 @@ def test_a_create_rule_check_binds_with_the_setting_on(drive: Any, monkeypatch: 
             Drive._default_manager.create(backend=drive.backend, slug="stranger-drive", name="Stranger Drive")
 
 
-def test_a_point_check_binds_with_the_setting_on(transactional_db: None, monkeypatch: Any) -> None:
-    """A recursive role check (``includes->effective_member``) is one compiled point statement whose
-    resource id the server binds: it admits the platform admin and denies a stranger."""
+def test_a_point_check_binds_with_the_setting_on(drive: Any, monkeypatch: Any) -> None:
+    """A storage drive's ``manage`` point check binds its resource id on the server:
+    the current policy admits the platform admin and denies a stranger."""
 
-    del transactional_db
     admin = create_platform_admin(username="prepared-point-admin")
     stranger = get_user_model().objects.create_user(username="prepared-point-stranger", email="point@example.com")
-    role = ObjectRef("storage/role", "storage_admin")
     options = _deployed(monkeypatch, ANGEE_DB_PREPARED_STATEMENTS="true")["DATABASES"]["default"]["OPTIONS"]
     with _connected(options):
-        assert check_permission("effective_member", role, actor=admin).allowed
-        assert not check_permission("effective_member", role, actor=stranger).allowed
+        assert check_permission("manage", drive, actor=admin).allowed
+        assert not check_permission("manage", drive, actor=stranger).allowed

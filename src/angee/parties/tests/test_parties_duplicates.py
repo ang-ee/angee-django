@@ -1070,8 +1070,10 @@ def test_a_sets_merge_costs_a_counted_number_of_statements(db: None) -> None:
     Those lists grow with the models a run registers: collecting ``tests/test_task_create_access.py`` and
     ``tests/test_task_relation_freshness.py`` adds ``ProjectAccessTask`` and ``FreshnessTask``, whose subject
     references are two more probes (``scopedemo_projectaccesstask``, ``scopedemo_freshnesstask``), so the same set
-    costs 356 statements with this file alone and 358 with every file collected. The pin counts the rest: 310
-    statements, 19 of them actor-scoped, plus one probe for each entry of those two lists.
+    costs 352 statements with this file alone and 354 with every file collected. The pin counts the rest: 306
+    statements, 19 of them actor-scoped, plus one probe for each entry of those two lists. (django-zed-rebac 0.50
+    issues four fewer unscoped reads per set than the 0.42 line this pin was first taken on; the actor-scoped
+    count is unchanged.)
     """
 
     del db
@@ -1082,7 +1084,7 @@ def test_a_sets_merge_costs_a_counted_number_of_statements(db: None) -> None:
     two = _merge_statements(owner, *sets[1:])
     probes = len(Party.moved_references()) + len(Party.merge_blockers())
 
-    assert (two[0] - one[0] - probes, two[1] - one[1]) == (310, 19)
+    assert (two[0] - one[0] - probes, two[1] - one[1]) == (306, 19)
 
 
 def _singles(owner: Any, count: int, tag: str) -> list[Any]:

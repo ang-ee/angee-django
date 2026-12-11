@@ -62,8 +62,9 @@ export function fieldComparisons(
   const rightFields = right.merge_scalar_fields ?? [];
   const common = (left.merge_scalar_fields ?? []).filter((name) => rightFields.includes(name));
   if (!leftPerson || !rightPerson) return compareScalars(common, left, right);
-  const personal = leftPerson.merge_scalar_fields.filter(
-    (name) => !common.includes(name) && rightPerson.merge_scalar_fields.includes(name),
+  const rightPersonalFields = rightPerson.merge_scalar_fields ?? [];
+  const personal = (leftPerson.merge_scalar_fields ?? []).filter(
+    (name) => !common.includes(name) && rightPersonalFields.includes(name),
   );
   return [...compareScalars(common, left, right), ...compareScalars(personal, leftPerson, rightPerson)];
 }
@@ -301,13 +302,15 @@ export function MergePage(): React.ReactElement {
     );
   }
 
-  if (!left || !right || left.id === right.id) {
+  const redacted = left?.merge_scalar_fields === null || right?.merge_scalar_fields === null
+    || leftPerson?.merge_scalar_fields === null || rightPerson?.merge_scalar_fields === null;
+  if (!left || !right || left.id === right.id || redacted) {
     return (
       <Page>
         <PageHeader title={t("merge.title")} description={t("merge.description")} />
         <PageBody>
           <EmptyState
-            icon="users"
+            icon={redacted ? "lock" : "users"}
             title={t("merge.notFound.title")}
             description={t("merge.notFound.description")}
           />

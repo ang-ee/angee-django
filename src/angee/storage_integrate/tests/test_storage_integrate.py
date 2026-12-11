@@ -143,7 +143,7 @@ def _files(drive: Drive) -> list[File]:
 
     with system_context(reason="test mount file read"):
         return list(
-            File.objects.filter(drive=drive)
+            File.objects.including_trashed().filter(drive=drive)
             .select_related("folder", "folder__parent")
             .order_by("storage_path")
         )

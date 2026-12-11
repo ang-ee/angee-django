@@ -181,11 +181,12 @@ export function RecordTimelineView({ data, openCount, set = false, drillIn = fal
 const UNKNOWN_STATE_TONE = { unknown: "neutral" } as const;
 function RunStatus({ run, compact = false }: { run: TimelineRun; compact?: boolean }) {
   const t = useWorkflowsT();
+  const resolveTone = useStatusTone();
   const status = optionToken(run.status);
   const state = status === "canceled" || status === "interrupted" ? "stopped" : status === "failed" ? "error"
     : status === "succeeded" ? "plan_complete" : status === "running" ? "plan_running"
     : status === "waiting" ? run.hold ?? "waiting" : "unknown";
-  const badge = <StatusBadge value={state} tone={{ ...UNKNOWN_STATE_TONE, ...runOutcomeTone(run, state) }}>{state === "plan_complete" && run.outcome_label || t(`timeline.status.${state}`)}</StatusBadge>;
+  const badge = <StatusBadge value={state} tone={{ ...UNKNOWN_STATE_TONE, ...runOutcomeTone(run, state, resolveTone) }}>{state === "plan_complete" && run.outcome_label || t(`timeline.status.${state}`)}</StatusBadge>;
   if (compact) return badge;
   return <div className="grid gap-1">{badge}
     {status === "failed" && run.failure_reason ? <Alert tone="danger">{run.failure_reason}</Alert> : null}</div>;

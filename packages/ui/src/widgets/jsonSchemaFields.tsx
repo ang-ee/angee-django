@@ -338,6 +338,7 @@ function SchemaFieldsRead(props: WidgetRenderProps<unknown>): ReactElement {
 /**
  * An object JSON schema edited as a list of fields (name, type, required), with raw JSON for any other shape.
  * ``widgetOptions.valueField`` names a sibling object holding one value per field, shown and edited beside it.
+ * Register as ``jsonSchemaFields`` from ``@angee/ui/views/json-schema`` to opt into schema validation.
  */
 export const jsonSchemaFieldsWidget = {
   edit: SchemaFieldsEdit,

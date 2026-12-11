@@ -183,7 +183,14 @@ with patch('sentry_sdk.is_initialized', return_value=False), patch('sentry_sdk.i
         assert str(error) == 'native compose failed'
     else:
         raise AssertionError('compose failure swallowed')
-    start.assert_called_once_with(disabled_integrations=['policy'],send_default_pii=False,include_local_variables=False,max_request_body_size='never')
+    from angee.base.conf import _SENTRY_DATA_COLLECTION
+    start.assert_called_once()
+    options = start.call_args.kwargs
+    assert options['disabled_integrations'] == ['policy']
+    assert options['data_collection'] == _SENTRY_DATA_COLLECTION
+    assert (options['max_request_body_size'], options['attach_stacktrace']) == ('never', False)
+    [logs] = options['integrations']
+    assert (type(logs).__name__, logs._logs_handler, logs._event_handler.level) == ('LoggingIntegration', None, 40)
 ''', tmp_path)
 
 
