@@ -517,7 +517,12 @@ def check_live_version_steps(app_configs: Any = None, databases: Any = None, **k
     A step key retired from the registry breaks every such version: its runs fail and
     it cannot be started. Keep the key registered (``internal``) until this lists nothing.
     """
+    from angee.base.checks import stored_rows_current
+
     if not databases or "default" not in databases:
+        return []
+    read = (apps.get_model("workflows", name) for name in ("Workflow", "WorkflowVersion", "WorkflowRun"))
+    if not stored_rows_current("default", *read):
         return []
     registered = set(impl_registry(Step.registry_setting))
     versions = apps.get_model("workflows", "WorkflowVersion")._base_manager

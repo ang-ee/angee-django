@@ -455,6 +455,33 @@ def check_public_origin(
     ]
 
 
+def stored_rows_current(alias: str, *read: type[models.Model]) -> bool:
+    """Whether every table and column these models read is already in the database.
+
+    Database checks also run at the start of ``migrate``, while the database is
+    still the previous release's. A check that reads whole rows passes over a
+    model whose pending migrations have yet to create its table or add a column:
+    nothing is stored there under this release. ``check --database`` after the
+    migration reads them.
+    """
+
+    connection = connections[alias]
+    tables = set(connection.introspection.table_names())
+    columns: dict[str, set[str]] = {}
+    with connection.cursor() as cursor:
+        for model in read:
+            for field in model._meta.concrete_fields:
+                table = field.model._meta.db_table
+                if table not in tables:
+                    return False
+                if table not in columns:
+                    described = connection.introspection.get_table_description(cursor, table)
+                    columns[table] = {column.name for column in described}
+                if field.column not in columns[table]:
+                    return False
+    return True
+
+
 def check_stored_impl_keys(
     app_configs: Sequence[AppConfig] | None = None,
     databases: Sequence[str] | None = None,

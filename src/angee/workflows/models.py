@@ -353,7 +353,12 @@ def check_workflow_reference_admission(
     app_configs: Any = None, databases: Any = None, **kwargs: Any,
 ) -> list[checks.CheckMessage]:
     """E059: retained and installed maps must still satisfy the effective model contract."""
+    from angee.base.checks import stored_rows_current
+
     if not databases or "default" not in databases:
+        return []
+    read = (apps.get_model("workflows", name) for name in ("Workflow", "WorkflowVersion"))
+    if not stored_rows_current("default", *read):
         return []
     findings: list[checks.CheckMessage] = []
     for name, document in (("Workflow", "draft"), ("WorkflowVersion", "document")):

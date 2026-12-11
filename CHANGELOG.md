@@ -64,7 +64,9 @@ live in code docstrings.
   concerns through the pinned map where applicable; participant reads stay ordinary.
   A concrete model and its canonical model share one map entry. Refused recording
   discards notes and rolls back database body writes. Checks `angee.E058` and
-  `angee.E059` validate the model and workflow declarations. **Upgrade:** before
+  `angee.E059` validate the model and workflow declarations. `angee.E059` and
+  `workflows.W003` pass over tables and columns that pending migrations have yet
+  to add, so `migrate` starts on a fresh or previous-release database. **Upgrade:** before
   automatic authoring, copy [the migration template](src/angee/workflows/compose_migrations/workflows/reference_admission.py)
   into the host's workflows migration history and pin its explicit dependency.
   It adds empty maps and backfills retained subject types without changing graph

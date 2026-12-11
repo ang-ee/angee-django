@@ -11,7 +11,7 @@ import yaml
 from asgiref.sync import async_to_sync
 from django.apps import apps
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import transaction
+from django.db import connections, transaction
 from fastmcp import FastMCP
 from pydantic import BaseModel, ConfigDict, Field
 from rebac import actor_context, system_context
@@ -323,6 +323,23 @@ def test_stored_maps_are_checked_against_the_current_allow_list(references, monk
     errors = check_workflow_reference_admission(databases=["default"])
     assert {type(error.obj) for error in errors if error.id == "angee.E059"} == {Workflow, Version}
     assert all(error.obj.pk in {workflow.pk, workflow.published_id} for error in errors)
+
+
+def test_stored_map_check_passes_over_the_previous_release_schema(references, monkeypatch):
+    """At the start of ``migrate`` the map column the pending migration adds is not there yet."""
+    install(references)
+    monkeypatch.setattr(Reference, "reference_permissions", frozenset())
+    assert check_workflow_reference_admission(databases=["default"])
+    introspection = connections["default"].introspection
+    described = introspection.get_table_description
+    monkeypatch.setattr(introspection, "get_table_description", lambda cursor, table: [
+        column for column in described(cursor, table) if column.name != "reference_admission"
+    ])
+    assert check_workflow_reference_admission(databases=["default"]) == []
+    monkeypatch.undo()
+    monkeypatch.setattr(Reference, "reference_permissions", frozenset())
+    monkeypatch.setattr(introspection, "table_names", lambda *args, **kwargs: [])
+    assert check_workflow_reference_admission(databases=["default"]) == []
 
 
 @pytest.mark.django_db(transaction=True)
