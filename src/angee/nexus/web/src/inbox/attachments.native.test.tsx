@@ -6,6 +6,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { createMemoryHistory, createRootRoute, createRouter, RouterProvider } from "@tanstack/react-router";
 import type { ReactNode } from "react";
 import type { RefineTestDataProvider } from "@angee/refine/testing";
+import type { DocumentType } from "@angee/gql/console";
 import { afterEach, beforeEach, expect, test, vi } from "vitest";
 
 vi.mock("@angee/app", async (original) => ({
@@ -35,7 +36,7 @@ afterEach(() => { cleanup(); clearClients(); vi.restoreAllMocks(); });
 
 const pdf = (n: number) => ({
   id: `part-${n}`, name: `renewal-${n}.pdf`, type: "application/pdf", position: n, role: "BODY",
-  disposition: "ATTACHMENT", cid: "", parent: null, fragment: null,
+  disposition: "ATTACHMENT", cid: "", parent_part: null, fragment: null,
   file: {
     id: `file-${n}`, filename: `renewal-${n}.pdf`, title: "", size_bytes: "2048", url: `/storage/download/token-${n}/renewal-${n}.pdf`,
     mime_type: { mime_type: "application/pdf", label: "PDF" },
@@ -54,13 +55,27 @@ const message = {
   message_type: "EMAIL", platform: "email", status: "RECEIVED", starred: false, sent_at: "2026-10-01T10:00:00Z",
   created_at: "2026-10-01T10:00:00Z", received_at: "2026-10-01T10:00:00Z", external_id: "", sender,
   thread: { id: "thread-1", title: null, modality: "EMAIL", conversation_label: "Renewals" }, channel: null,
-  recipients: [], parts: [pdf(1), pdf(2)], reaction_groups: [], parent,
+  recipients: [], parts: [pdf(1), pdf(2)], reaction_groups: [], reply_to: parent,
 };
 
-function fixture(uses: { part_id: string; target: string; count: number }[] = [], fileUses = false, status = false) {
-  const source = status ? { ...message, title: "", platform: "WHATSAPP",
+type ReaderMessage = NonNullable<DocumentType<typeof InboxMessage>["inbox_message"]["message"]>;
+type RelatedTarget = NonNullable<DocumentType<typeof InboxRelatedTarget>["inbox_related_target"]>;
+
+const hiddenMessage: Partial<ReaderMessage> = {
+  preview: null, title: null, direction: null, platform: null, status: null, starred: null,
+  sent_at: null, created_at: null, received_at: null, external_id: null, sender: null,
+  thread: null, channel: null, recipients: null, parts: null, reply_to: null,
+};
+const hiddenFile: NonNullable<RelatedTarget["file"]> = {
+  id: "file-2", filename: null, content_hash: null, url: null, size_bytes: null, mime_type: null,
+};
+
+function fixture(uses: { part_id: string; target: string; count: number }[] = [], fileUses = false, status = false,
+  references: { message?: Partial<ReaderMessage>; file?: RelatedTarget["file"] } = {},
+) {
+  const source = { ...(status ? { ...message, title: "", platform: "WHATSAPP",
     thread: { ...message.thread, modality: "STATUS", conversation_label: "Status updates" },
-    channel: { id: "acc-one", display_name: "Connected account" } } : message;
+    channel: { id: "acc-one", display_name: "Connected account" } } : message), ...references.message };
   const client = createClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } });
   const dataProvider = { custom: vi.fn(async ({ meta }) => {
     if (meta?.gqlQuery === InboxTranscriptMatches) {
@@ -75,7 +90,7 @@ function fixture(uses: { part_id: string; target: string; count: number }[] = []
       const part = pdf(2);
       return { data: { inbox_related_target: {
         id: "file:file-2", kind: "file", label: part.name, count: 1, unit: "messages",
-        source, part, file: part.file, fragment: null,
+        source, part, file: references.file ?? part.file, fragment: null,
       } } };
     }
     if (meta?.gqlQuery === InboxConnections) {
@@ -140,6 +155,35 @@ test("the reader retains the quoted author and opens the parent in its conversat
   expect(inbox.navigation.openInContext).toHaveBeenCalledWith(parent);
 });
 
+test("the reader shows an unreadable message as unavailable without exposing message actions", async () => {
+  const inbox = fixture([], false, false, { message: hiddenMessage });
+  render(<InboxMessageReader {...inbox.props} />, { wrapper: inbox.wrapper });
+  expect(await screen.findByText("Message unavailable")).toBeTruthy();
+  expect(screen.queryByRole("button", { name: "Message actions" })).toBeNull();
+  expect(screen.queryByRole("article")).toBeNull();
+  expect(inbox.navigation.previewFile).not.toHaveBeenCalled();
+});
+
+test("the reader accepts a redacted thread and parts while retaining the readable message", async () => {
+  const inbox = fixture([], false, false, { message: {
+    parts: null, thread: { id: "thread-1", modality: null, title: null, conversation_label: null },
+  } });
+  render(<InboxMessageReader {...inbox.props} />, { wrapper: inbox.wrapper });
+  expect(await screen.findByText("Both renewals attached")).toBeTruthy();
+  expect(screen.queryByText("Renewals")).toBeNull();
+  expect(screen.queryByRole("button", { name: /renewal-2\.pdf/ })).toBeNull();
+});
+
+test("Related retains unreadable references without a preview or message navigation", async () => {
+  const inbox = fixture([], true, false, { message: hiddenMessage, file: hiddenFile });
+  render(<ShellPageTestProviders><ToastProvider><InboxRelatedPane navigation={inbox.props.navigation} /></ToastProvider></ShellPageTestProviders>, { wrapper: inbox.wrapper });
+  await screen.findAllByText("Message body is unavailable.");
+  await waitFor(() => expect(screen.getAllByText("Message body is unavailable.")).toHaveLength(2));
+  expect(screen.queryByRole("region", { name: "File preview" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Open conversation" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "renewal-2.pdf" })).toBeNull();
+});
+
 test("Related shows a pinned file's preview in the pane", async () => {
   const inbox = fixture();
   // Related's uses list keeps its collection state in the route.
@@ -168,8 +212,8 @@ test("repeated parts of one target keep the server's distinct message count", as
   expect(inbox.navigation.connect).toHaveBeenCalledWith("file:file-2", "message-1");
 });
 
-test("Files backlinks link readable message uses to their exact part with the file pinned", async () => {
-  const inbox = fixture([], true);
+test.each(["readable", "unreadable"])("Files backlinks retain %s message uses with navigation only for readable messages", async (visibility) => {
+  const inbox = fixture([], true, false, { message: visibility === "unreadable" ? hiddenMessage : undefined });
   const context: ChatterViewContext = {
     pathname: "/storage/file-2", params: { id: "file-2" },
     route: { name: "storage.file", path: "/storage/$id", viewType: "storage/file", modelLabel: "storage.File" },
@@ -183,8 +227,13 @@ test("Files backlinks link readable message uses to their exact part with the fi
   render(<ShellPageTestProviders runtime={{ routeHref: createRouteHref([{ name: "nexus.inbox", path: "/nexus/inbox" }]) }}>
     <ToastProvider><RouterProvider router={router} /></ToastProvider>
   </ShellPageTestProviders>, { wrapper: inbox.wrapper });
+  if (visibility === "unreadable") {
+    expect(await screen.findByText("Message body is unavailable.")).toBeTruthy();
+    expect(screen.queryByRole("link")).toBeNull();
+    return;
+  }
   const link = await screen.findByRole("link", { name: /Renewal/ });
-  const target = new URL(link.getAttribute("href")!, "https://example.test");
+  const target = new URL(link.getAttribute("href") ?? "", "https://example.test");
   expect(target.pathname).toBe("/nexus/inbox");
   expect(Object.fromEntries(target.searchParams)).toEqual({ message: "message-1", part: "part-2", related: "file:file-2", relatedFrom: "message-1" });
   expect(inbox.custom.mock.calls.filter(([request]) => request.meta?.gqlQuery === InboxConnections)
