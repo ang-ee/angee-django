@@ -810,7 +810,6 @@ export const enUiMessages: Record<string, string> = {
   "schemaFields.editJson": "Edit as JSON",
   "schemaFields.editFields": "Edit as fields",
   "schemaFields.value": "Value of {name}",
-  "schemaFields.valueRead": "value {value}",
   "schemaFields.column.name": "Field",
   "schemaFields.column.type": "Type",
   "schemaFields.column.value": "Value",

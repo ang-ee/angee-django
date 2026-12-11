@@ -8,8 +8,9 @@ import { expect, test, vi } from "vitest";
 import { AppRuntimeProvider } from "../runtime";
 import { LabeledDescriptorField } from "../views/form/DescriptorFieldList";
 import { deserializeFormSpec } from "../views/form/form-spec";
+import { jsonSchemaFieldsWidget } from "../views/form/json-schema";
 import { defaultWidgets } from ".";
-import { jsonSchemaFieldsWidget, newFieldName, schemaFieldRows, schemaFromFieldRows, withNestedFieldRows } from "./jsonSchemaFields";
+import { newFieldName, schemaFieldRows, schemaFromFieldRows, withNestedFieldRows } from "./jsonSchemaFields";
 import { SchemaFieldRemovalProvider, type ConfirmSchemaFieldRemoval } from "./schema-field-removal";
 
 const schema = {
@@ -133,17 +134,18 @@ const configSpec = { type: "object", properties: {
   output: { type: "object", widget: "jsonSchemaFields", widgetOptions: { valueField: "fallback" } },
   fallback: { type: "object", widget: "json" },
 } };
+const schemaWidgets = { ...defaultWidgets, jsonSchemaFields: jsonSchemaFieldsWidget };
 
 function ObjectHarness({ confirm }: { confirm?: ConfirmSchemaFieldRemoval }) {
   const [value, setValue] = useState<unknown>({
     output: { type: "object", additionalProperties: false, required: ["title"], properties: { title: { type: "string" } } },
     fallback: { title: "Untitled" },
   });
-  const fields = deserializeFormSpec(configSpec, defaultWidgets);
+  const fields = deserializeFormSpec(configSpec, schemaWidgets);
   const object = <LabeledDescriptorField field={{ name: "config", label: "Config", widget: "object",
     objectTemplate: fields.filter((field) => field.name === "output") }} value={value} onChange={setValue} />;
   return <ModelMetadataProvider metadata={schemaFieldMetadataFromDataResources([])}>
-    <AppRuntimeProvider runtime={{ widgets: defaultWidgets }}>
+    <AppRuntimeProvider runtime={{ widgets: schemaWidgets }}>
       {confirm ? <SchemaFieldRemovalProvider confirm={confirm}>{object}</SchemaFieldRemovalProvider> : object}
       <output data-testid="config">{JSON.stringify(value)}</output>
     </AppRuntimeProvider>

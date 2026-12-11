@@ -54,7 +54,7 @@ jobs:
       framework-repository: ${{ github.repository }}
       framework-ref: ${{ github.sha }}
       # Match the bridge dependency artifacts to this framework's manifests.
-      bridges-ref: "37ccdc28e1943c5e7976921083f167c0f6a23a22"
+      bridges-ref: "d615b2ddf912f4922be402ed7f6fcd16fc67475e"
       # CI_RUNS_ON (a JSON runs-on value) moves every job to self-hosted runners; a
       # pull request from a fork always runs on GitHub-hosted ones. This public
       # repository leaves it unset (docs/checks.md#what-ci-actually-runs).

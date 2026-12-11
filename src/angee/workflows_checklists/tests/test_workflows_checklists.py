@@ -1393,7 +1393,7 @@ def test_refresh_post_admission_denial_rolls_back_grants_work_and_dispatch(world
         seen.append(record.with_actor(world.workflow.user).has_access("write"))
         return False
 
-    monkeypatch.setattr(type(ChecklistResult.objects), "can_record", denied)
+    monkeypatch.setattr(checklist_managers.ChecklistResultManager, "can_record", denied)
     world.sent.clear()
     _refresh(world, survey)
     assert seen == [True]

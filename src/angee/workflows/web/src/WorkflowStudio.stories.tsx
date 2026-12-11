@@ -4,6 +4,7 @@ import { Link } from "@tanstack/react-router";
 import { GraphQLError, storyAppearance, type RuntimeFixtureProps, RoutedRuntimeFixture, storySchema, type GraphQLWireRequest } from "@angee/storybook/testing";
 import { ChatterTabsTestHost, ShellPageTestProviders } from "@angee/app/testing";
 import { Button, defaultWidgets, useChatter } from "@angee/ui";
+import { jsonSchemaFieldsWidget } from "@angee/ui/views/json-schema";
 import { WorkflowStudio } from "./WorkflowStudio";
 import { runSubjectFixture, workflowResourceFixture } from "./testing";
 import { onePagerFixture } from "./studio-story-fixture";
@@ -107,7 +108,7 @@ export function StudioStory({ appearance, conflict = false, invalid = false, unr
     }, { schema: "console", onRequest, resources: [workflowResourceFixture, runSubjectFixture] });
   }, [conflict, invalid, unrenderedIssues, failLatest, readOnly, outcomesGate, linked, extended, saveInvalid, savedDiagnostics, outcomeIssue, badUnusedSchema, emptyLayout, onRequest, onePager]);
   return <RoutedRuntimeFixture appearance={appearance} activeSchema="console" schemas={schemas} collectionPath="/studio">
-    <ShellPageTestProviders runtime={{ widgets: defaultWidgets }}>
+    <ShellPageTestProviders runtime={{ widgets: { ...defaultWidgets, jsonSchemaFields: jsonSchemaFieldsWidget } }}>
       <StudioDemo retained={retained} />
     </ShellPageTestProviders>
   </RoutedRuntimeFixture>;

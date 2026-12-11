@@ -47,14 +47,15 @@ export function InboxMessageReader({
   );
   const [copied, setCopied] = useState(false);
   const [actionError, setActionError] = useState<string>();
-  const message = query.data?.inbox_message.message;
+  const loadedMessage = query.data?.inbox_message.message;
+  const message = loadedMessage?.created_at === null ? undefined : loadedMessage;
   // A merged sender handle keeps the message; its survivor carries the party identity.
   const identity = resolvedSender(message?.sender);
   const statusUpdate = message ? isStatusUpdate(message) : false;
   useInboxBreadcrumbs(navigation, {
     message: statusUpdate ? t("inbox.statusUpdate") : message?.title || t("inbox.message"),
     resultsHref: statusUpdate ? navigation.updatesHref(view.state) : undefined,
-    conversation: message?.thread && !statusUpdate ? { id: message.thread.id, label: message.thread.conversation_label } : undefined,
+    conversation: message?.thread && !statusUpdate ? { id: message.thread.id, label: message.thread.conversation_label ?? t("inbox.conversation") } : undefined,
   });
   const uses = useMemo(() => {
     // The server count is already distinct messages per target, not per part.
@@ -62,7 +63,7 @@ export function InboxMessageReader({
       .filter((use) => use.target.startsWith("file:") || use.count > 1)
       .map((use) => [use.target, use]));
     return [...byTarget.values()].map((use) => {
-      const part = message?.parts.find((part) => part.id === use.part_id);
+      const part = message?.parts?.find((part) => part.id === use.part_id);
       return { ...use, label: part?.name || part?.fragment?.text || t("inbox.sharedText") };
     });
   }, [query.data?.inbox_message.uses, message?.parts, t]);
@@ -130,7 +131,7 @@ export function InboxMessageReader({
             onOpenReply={navigation.openInContext}
             activePartId={navigation.part}
             onPreviewPartChange={(partId) => {
-              const file = message.parts.find((part) => part.id === partId)?.file;
+              const file = message.parts?.find((part) => part.id === partId)?.file;
               if (file) navigation.previewFile(file.id, message.id);
             }}
           >
