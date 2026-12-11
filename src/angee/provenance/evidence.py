@@ -12,6 +12,7 @@ from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import models
 from pydantic import BaseModel, ConfigDict, JsonValue
 from rebac import SubjectRef, to_subject_ref
+from rebac.managers import RebacQuerySet
 from rebac.resources import model_resource_type
 
 from angee.base.models.base import AngeeModel
@@ -44,7 +45,7 @@ class ReferencePolicy:
         return actor is not None and to_subject_ref(actor) == self.principal
 
     def permission(self, model: type[models.Model], actor: Any, *, reference: bool, role: ReferenceRole) -> str:
-        """Resolve the (model, actor, opt-in) triple for this reference role."""
+        """Select a canonical permission; :meth:`queryset` enforces it on concrete views."""
         if role not in {"subject", "input", "evidence", "asking"}:
             raise ValidationError("Unknown reference role.")
         if not reference or not self.applies_to(actor):
@@ -60,6 +61,21 @@ class ReferencePolicy:
         except ValidationError as error:
             raise ReferenceAdmissionDenied(str(error)) from error
         return permission
+
+    def queryset[M: models.Model](self, model: type[M], actor: Any, *, role: ReferenceRole) -> RebacQuerySet[M]:
+        """Admit canonical identities before exposing the requested concrete view.
+
+        A same-named child permission cannot substitute for the owner's selected
+        permission. Both scopes use native REBAC queries; the returned concrete
+        query keeps its own access, default-manager filters and field redaction.
+        """
+        permission = self.permission(model, actor, reference=True, role=role)
+        queryset = require_rebac_queryset(model, actor=actor).with_action(permission)
+        owner = generic_pointer_model(model)
+        if permission != "read" and owner is not model:
+            canonical = require_rebac_queryset(owner, actor=actor).with_action(permission)
+            queryset = queryset.filter(pk__in=canonical.values("pk"))
+        return queryset
 
 
 class ReferenceSource:
@@ -155,16 +171,15 @@ def _readable(
             raise ValidationError({"context": "Unknown referenced model."}) from error
         if not model_resource_type(model):
             if standing:
-                raise PermissionDenied("Referenced records require a standing permission.")
+                raise ReferenceAdmissionDenied("Referenced records require a standing permission.")
             continue
         ids = sorted({ref.id for ref in labelled})
-        action = policy.permission(model, actor, reference=True, role=role) if reference and policy else permission
-        queryset = require_rebac_queryset(model, actor=actor) if standing else reader_queryset(model, actor)
-        found = instances_from_public_ids(
-            model,
-            ids,
-            queryset=queryset.with_action(action),
-        )
+        if reference and policy:
+            queryset = policy.queryset(model, actor, role=role)
+        else:
+            queryset = require_rebac_queryset(model, actor=actor) if standing else reader_queryset(model, actor)
+            queryset = queryset.with_action(permission)
+        found = instances_from_public_ids(model, ids, queryset=queryset)
         resolved.update(
             (
                 EvidenceReference(model=label, id=ref.id, pointer=ref.pointer),

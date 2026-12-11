@@ -116,14 +116,14 @@ class StepContext:
         """
         if lock:
             self._require_mode(StepMode.DATABASE)
-        if reference:
-            if permission != "read":
-                raise ValidationError("Reference admission cannot select an explicit permission.")
-            if (policy := self.run.reference_policy) is not None:
-                permission = policy.permission(model, self.actor, reference=True, role=role)
+        if reference and permission != "read":
+            raise ValidationError("Reference admission cannot select an explicit permission.")
         if not model_resource_type(model):
             raise ReferenceAdmissionDenied(f"{model._meta.label} has no actor-scoped read contract.")
-        queryset = require_rebac_queryset(model, actor=self.actor).with_action(permission)
+        if reference and (policy := self.run.reference_policy) is not None:
+            queryset = policy.queryset(model, self.actor, role=role)
+        else:
+            queryset = require_rebac_queryset(model, actor=self.actor).with_action(permission)
         if lock:
             queryset = queryset.select_for_update(no_key=True, of=row_lock_paths(model))
         instance = instance_from_public_id(model, public_id, queryset=queryset)

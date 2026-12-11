@@ -757,6 +757,9 @@ data through REBAC, never a queryset bypass.
   and [workflow contract](../../src/angee/workflows/README.md#reference-admission);
   request data and record instances never select policy. Ordinary reads, child
   visibility and writes keep their separate permission checks.
+  The allow-list is **owner-vouched**: `angee.E058` and `angee.E059` validate
+  permission names and policy presence, not semantic narrowness. The model owner
+  must vouch for the permission's expression and its record boundaries.
 
 - **One user identity for authorization and attribution.** An
   `AUTH_USER_MODEL` row identifies each execution actor. Workflows use their linked

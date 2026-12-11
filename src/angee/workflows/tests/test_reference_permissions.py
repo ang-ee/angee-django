@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+from dataclasses import replace
 from types import SimpleNamespace
 
 import pytest
@@ -10,9 +11,11 @@ import yaml
 from asgiref.sync import async_to_sync
 from django.apps import apps
 from django.core.exceptions import PermissionDenied, ValidationError
+from django.db import transaction
 from fastmcp import FastMCP
 from pydantic import BaseModel, ConfigDict, Field
 from rebac import actor_context, system_context
+from rebac.backends import backend
 from rebac.schema.parser import parse_zed
 from tests.referencepermissions.fixtures import POLICY, grant, install, revoke
 from tests.referencepermissions.fixtures import references as references
@@ -24,8 +27,9 @@ from angee.base.testing.signals import observe
 from angee.graphql.schema import SCHEMA_PART_KEYS, GraphQLSchemas
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import schema_addon as SchemaAddon
+from angee.iam.models import UserKind
 from angee.provenance.context import changeset
-from angee.provenance.evidence import readable_evidence
+from angee.provenance.evidence import EvidenceReference, readable_evidence, readable_records
 from angee.resources.entries import ResourceEntry, ResourceGroup
 from angee.resources.exceptions import ResourceLoadError
 from angee.resources.loader import DeclarationReading
@@ -430,3 +434,175 @@ def test_start_without_map_cannot_inherit_an_enclosing_runs_map(references, refe
         with pytest.raises(PermissionDenied):
             start_run(inner, actor=r.service, subject=r.source)
     assert Run.system_queryset().count() == 1
+
+
+@pytest.mark.parametrize("path", ["records", "load"])
+@pytest.mark.parametrize("denied_owner", ["canonical", "concrete"])
+def test_reference_admission_checks_canonical_and_concrete_permissions(references, register_step, path, denied_owner):
+    r = references
+
+    class CiteConcrete(Step[None, None, None]):
+        key = "test_reference_concrete_admission"
+
+        def run(self, ctx):
+            if path == "load":
+                ctx.load(ReferenceChild, r.concrete.public_id, reference=True)
+            else:
+                readable_records(
+                    [EvidenceReference(model=ReferenceChild._meta.label, id=r.concrete.public_id)],
+                    (ctx.actor,), reference=True,
+                )
+            return ctx.done()
+
+    register_step(CiteConcrete)
+    workflow = install(r, draft={"nodes": {"cite": {"step": CiteConcrete.key}}})
+    if denied_owner == "canonical":
+        revoke(r.concrete.reference_ptr, "referencer", r.service)
+    engine = backend()
+    original = engine.schema()
+    expression = "authenticated" if denied_owner == "canonical" else "parent->read"
+    permission = parse_zed(
+        f"definition referencepermissions/child {{ permission reference_read = {expression} }}",
+    ).definitions[0].permissions[0]
+    child = original.get_definition("referencepermissions/child")
+    changed = replace(child, permissions=tuple(
+        permission if item.name == permission.name else item for item in child.permissions
+    ))
+    engine.set_schema(replace(original, definitions=[
+        changed if item is child else item for item in original.definitions
+    ]))
+    try:
+        assert Reference.objects.with_actor(r.service).with_action("reference_read").filter(
+            pk=r.concrete.pk,
+        ).exists() == (denied_owner != "canonical")
+        assert ReferenceChild.objects.with_actor(r.service).with_action("reference_read").filter(
+            pk=r.concrete.pk,
+        ).exists() == (denied_owner != "concrete")
+        run = start_run(workflow, actor=r.service)
+        run_until(run)
+        assert run.status == RunStatus.FAILED
+        assert not StepRecord.system_queryset().filter(run=run).exists()
+    finally:
+        engine.set_schema(original)
+
+
+@pytest.mark.parametrize("writer", ["queryset", "save"])
+def test_editor_cannot_reassign_initialized_workflow_principal(references, writer):
+    r = references
+    workflow = install(r)
+    workflow.with_actor(r.admin).grant_record_access("editor", r.outsider)
+    with pytest.raises(ValidationError, match="immutable"):
+        if writer == "queryset":
+            Workflow.objects.with_actor(r.outsider).filter(pk=workflow.pk).update(user_id=r.outsider.pk)
+        else:
+            workflow.user = r.outsider
+            workflow.with_actor(r.outsider).save(update_fields=["user"])
+    workflow.refresh_from_db()
+    assert workflow.user_id == r.service.pk
+    r.outsider.refresh_from_db()
+    assert r.outsider.kind == UserKind.PERSON
+
+
+def test_workflow_principal_must_initialize_with_a_service_user(references):
+    r = references
+    with system_context(reason="tests.reference_admission.principal"), pytest.raises(ValidationError, match="service"):
+        Workflow.objects.create(key="human-principal", name="Human principal", user=r.outsider)
+    assert not Workflow._base_manager.filter(key="human-principal").exists()
+    r.outsider.refresh_from_db()
+    assert r.outsider.kind == UserKind.PERSON
+
+
+def test_existing_human_run_never_gains_reference_admission(references, register_step):
+    r = references
+
+    class CiteAsHuman(Step[None, None, None]):
+        key = "test_reference_human_binding"
+
+        def run(self, ctx):
+            ctx.load(Reference, r.source.public_id, reference=True)
+            return ctx.done()
+
+    register_step(CiteAsHuman)
+    workflow = install(r, draft={"nodes": {"cite": {"step": CiteAsHuman.key}}})
+    workflow.with_actor(r.admin).grant_record_access("editor", r.outsider)
+    run = start_run(workflow, actor=r.outsider)
+    assert run.reference_policy is None
+    version_id = run.version_id
+    try:
+        Workflow.objects.with_actor(r.outsider).filter(pk=workflow.pk).update(user_id=r.outsider.pk)
+    except ValidationError:
+        pass
+    run = Run.system_queryset().get(pk=run.pk)
+    assert run.version_id == version_id and run.reference_policy is None
+    run_until(run)
+    assert run.status == RunStatus.FAILED
+
+
+def test_moving_service_principal_cannot_transfer_historical_admission(references):
+    r = references
+    with system_context(reason="resources.load"):
+        other = Workflow.objects.install_definition(
+            key="other-reference-checker", name="Other checker", reference_admission=POLICY,
+            draft={"nodes": {"idle": {"step": "test_reference_idle"}}},
+        )
+        other.system_grant_record_access("commenter", r.service)
+    other_user_id = other.user_id
+    run = start_run(other, actor=r.service)
+    assert run.reference_policy is None
+    try:
+        with transaction.atomic(), system_context(reason="tests.reference_admission.move"):
+            Workflow.objects.filter(pk=r.workflow.pk).update(user_id=None)
+            Workflow.objects.filter(pk=other.pk).update(user_id=r.service.pk)
+    except ValidationError:
+        pass
+    run = Run.system_queryset().get(pk=run.pk)
+    assert run.reference_policy is None
+    with actor_context(r.service), changeset(fresh=True, activity="run", origin=run), pytest.raises(PermissionDenied):
+        readable_records([EvidenceReference.of(r.source)], (r.service,), reference=True)
+    r.workflow.refresh_from_db()
+    other.refresh_from_db()
+    assert (r.workflow.user_id, other.user_id) == (r.service.pk, other_user_id)
+
+
+def test_reference_policy_requires_current_service_kind(references):
+    r = references
+    workflow = install(r)
+    run = start_run(workflow, actor=r.service)
+    with system_context(reason="tests.reference_admission.kind"):
+        type(r.service).objects.filter(pk=r.service.pk).update(kind=UserKind.PERSON)
+    run = Run.system_queryset().get(pk=run.pk)
+    assert run.reference_policy is None
+    with actor_context(r.service), changeset(fresh=True, activity="run", origin=run), pytest.raises(PermissionDenied):
+        readable_records([EvidenceReference.of(r.source)], (r.service,), reference=True)
+
+
+def test_ask_reference_refusal_rolls_back_body_notes_and_evidence(references, register_step):
+    r = references
+
+    class RevokeBeforeAsk(Step[None, None, None]):
+        key = "test_reference_revoke_before_ask"
+
+        def run(self, ctx):
+            source = ctx.load(Reference, r.source.public_id, reference=True)
+            selection = ctx.subject_for_update()
+            selection.name = "Must roll back"
+            selection.save(update_fields=["name"])
+            ctx.record(source, reference=True)
+            ctx.note("Restricted reference: " + source.name)
+            revoke(source, "referencer", ctx.actor)
+            return ctx.ask(selection.question())
+
+    register_step(RevokeBeforeAsk)
+    workflow = install(r, draft={"nodes": {"ask": {"step": RevokeBeforeAsk.key}}},
+                       subject_model=Selection._meta.label)
+    run = start_run(workflow, actor=r.service, subject=r.selection)
+    retained_records = StepRecord.system_queryset().filter(run=run).count()
+    run_until(run)
+    assert run.status == RunStatus.FAILED
+    assert Selection.system_queryset().get(pk=r.selection.pk).name == "Choose"
+    step = StepRun.system_queryset().get(run=run)
+    assert step.attempts.system_context(reason="tests.reference_admission.notes").get().notes == []
+    assert StepRecord.system_queryset().filter(run=run).count() == retained_records
+    assert not StepRecord.system_queryset().filter(run=run, step_run__isnull=False).exists()
+    assert not apps.get_model("decisions", "Decision")._base_manager.exists()
+    assert not apps.get_model("decisions", "DecisionRecord")._base_manager.exists()

@@ -12,6 +12,7 @@ from angee.decisions.signals import decision_answered
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema
 from angee.iam.testing import create_platform_admin, create_user
+from angee.provenance.evidence import ReferenceAdmissionDenied
 from angee.workflows.decision_steps import apply_proposals
 
 Decision = apps.get_model("decisions", "Decision")
@@ -137,7 +138,7 @@ def test_choose_refuses_value_for_an_unchosen_or_set_field(targets):
 def test_choose_related_record_is_readable_under_answering_actor(targets):
     _, reviewer, target, related, hidden = targets
     decision = ask(targets, {"fields": {"parent": {"choose": {"filter": {"name": {"_neq": "Hidden"}}}}}})
-    with pytest.raises(ValidationError, match="unreadable"):
+    with pytest.raises(ReferenceAdmissionDenied, match="participant"):
         decision.decide(actor=reviewer, chosen=["apply"], values={target.sqid: {"parent": hidden.sqid}})
     answered = decision.decide(actor=reviewer, chosen=["apply"], values={target.sqid: {"parent": related.sqid}})
     assert answered.verdict_values == {target.sqid: {"parent": related.sqid}}

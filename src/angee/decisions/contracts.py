@@ -34,7 +34,13 @@ from angee.base.validators import SavedRow
 from angee.decisions.mixins import DecisionTargetMixin
 from angee.graphql.data.metadata import data_resource_contributions
 from angee.graphql.schema import schema_parts_for
-from angee.provenance.evidence import EvidenceFact, EvidenceReference, FactAuthority, readable_records
+from angee.provenance.evidence import (
+    EvidenceFact,
+    EvidenceReference,
+    FactAuthority,
+    ReferenceAdmissionDenied,
+    readable_records,
+)
 
 
 class DecisionRecordReference(EvidenceReference):
@@ -328,6 +334,8 @@ class RecordActions(BaseModel):
                              for identity in identities],
                             (context["actor"],), reference=context.get("reference", False), role="asking",
                         )
+                    except ReferenceAdmissionDenied:
+                        raise
                     except (ImproperlyConfigured, PermissionDenied) as error:
                         raise ValueError(f"The related record for {name} is absent or unreadable.") from error
                     by_id = {public_id_for(related_model, row.pk): row for row in rows}

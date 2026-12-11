@@ -10,6 +10,7 @@ from typing import Any, ClassVar, cast
 
 from django.apps import apps
 from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
 from django.core import checks
@@ -44,7 +45,7 @@ from angee.base.serialization import canonical_json, strip_null_bytes
 from angee.base.signals import publish_change
 from angee.graphql.mixins import ImplementationChoicesMixin
 from angee.graphql.schema import GraphQLSchemas
-from angee.iam.models import ServiceUserMixin
+from angee.iam.models import ServiceUserMixin, UserKind
 from angee.provenance.contrib.angee.history import HistoryMixin, ModelHistory
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager
 from angee.provenance.contrib.angee.querysets import AngeeHistoryQuerySet
@@ -230,6 +231,7 @@ class Workflow(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, An
     rebac_grantable = {'viewer': 'share', 'commenter': 'share', 'editor': 'share', 'manager': 'share'}
     sqid_prefix = "wfl_"
     service_user_prefix = "workflow"
+    initialized_fields = ("user_id",)
     system_fields = ("reference_admission",)
     system_field_reasons = {"reference_admission": ("workflows.install_definition declaration",)}
 
@@ -278,6 +280,15 @@ class Workflow(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, An
         abstract = True
         base_manager_name = "unscoped_objects"
         rebac_resource_type = "workflows/workflow"
+
+    def validate_persistence(
+        self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
+    ) -> None:
+        """Keep every retained version bound to the same service account."""
+        super().validate_persistence(previous, fields=fields, reason=reason)
+        if "user_id" in fields and self.user_id is not None:
+            if not get_user_model()._base_manager.filter(pk=self.user_id, kind=UserKind.SERVICE).exists():
+                raise ValidationError({"user": "The workflow principal must be a service account."})
 
     def save(self, *args: Any, **kwargs: Any) -> None:
         """Serialize publication identity edits and keep the service principal name current."""
@@ -414,11 +425,11 @@ class WorkflowVersion(AppendOnlyModel, AngeeDataModel, concrete=True):
 
     @property
     def reference_policy(self) -> ReferencePolicy | None:
-        """Bind this snapshot to the workflow's own service user, never its publisher."""
+        """Bind this snapshot to its immutable principal while it remains a service user."""
         if not self.reference_admission:
             return None
         user_id = self.workflow.user_id
-        if user_id is None:
+        if user_id is None or not get_user_model()._base_manager.filter(pk=user_id, kind=UserKind.SERVICE).exists():
             return None
         return ReferencePolicy(
             user_subject_ref(user_id=user_id),

@@ -25,6 +25,9 @@ workflow run's own service user, may cite references through the version's
 assignees and actorless evidence readers still need ordinary `read`, even when
 one also occupies the asking role. Applying an answer keeps ordinary related-row
 read and target write checks. Requests and evidence cannot choose permissions.
+Related-record admission refusals propagate as `ReferenceAdmissionDenied`
+(a `PermissionDenied`) through proposal validation and answering. Preserving
+that exception lets workflow execution discard staged disclosures on refusal.
 
 A consumer may contribute assignment fields through `Decision.assignee_fields()`
 and admission values through `Decision.prepare_request()`; their contracts and

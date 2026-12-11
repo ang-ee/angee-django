@@ -421,14 +421,20 @@ pins it and `subject_model` beside the immutable graph. A changed map produces a
 new version even when the graph is unchanged. Existing runs, resumes and request
 replays keep their pinned version. Attempts and replay recheck reference admission
 only when a map applies to the run's own service user (`Workflow.user`).
-Humans and other service users always require ordinary read.
+The initialized user binding is immutable through instance and queryset writes,
+including system writes, and must name an IAM service account. A retained map
+applies only while that account has `kind=service`. Humans and other service
+users always require ordinary read.
 
 Steps opt in with `ctx.load(Model, public_id, reference=True)`,
 `ctx.subject_for_update(reference=True)` or `ctx.record(row, reference=True)`.
 The default `ctx.subject`, loads and records retain ordinary read. A reference
 load cannot also select `permission=`. Each verb re-reads rows under the selected
-permission; it does not grant write, child access or reader access. A refused
-record discards staged notes and evidence; database body writes roll back.
+permission on the canonical owner and record identity before admitting a concrete
+view, which retains its own access and field restrictions. It does not grant
+write, child access or reader access. Any refused reference admission, including
+a related value in a decision proposal, discards staged notes and evidence;
+database body writes roll back.
 Decision asking and checklist recording use the same map through the existing
 changeset run origin. They accept no permission selector from requests or evidence.
 
@@ -441,6 +447,8 @@ Reader projections continue to redact through ordinary read.
 and, with `check --database default`, installed and retained maps against current
 policy. Database-free declaration checks use the composed policy; database checks
 and runtime admission include synced overrides.
+These checks validate names and policy presence; the allow-list's narrowness is
+[owner-vouched](../../../docs/backend/guidelines.md#rebac), not proved by the checks.
 
 **Upgrade:** before automatic migration authoring, copy
 [`reference_admission.py`](compose_migrations/workflows/reference_admission.py)

@@ -25,6 +25,7 @@ from angee.graphql.testing.publishing import capture_broadcasts
 from angee.graphql.testing.schemas import addon_schema
 from angee.iam.testing import create_platform_admin, create_user
 from angee.knowledge.testing import vault_for
+from angee.provenance.evidence import ReferenceAdmissionDenied
 from angee.workflows.decision_steps import apply_proposals
 
 Decision = apps.get_model("decisions", "Decision")
@@ -127,7 +128,7 @@ def test_many_to_many_refuses_an_unreadable_related_id(many_to_many, choose):
     with system_context(reason="test.decision_many_to_many.absent"):
         tags[-1].delete()  # an absent id meets the same refusal as an unreadable one
     actions = RecordActions(fields={"tags": {"choose": {}} if choose else {"set": identities}})
-    with pytest.raises(ValueError, match="absent or unreadable"):
+    with pytest.raises(ReferenceAdmissionDenied):
         actions.resolve(line, context={"actor": actor}, values={"tags": identities} if choose else None)
     assert linked_tags(line) == [tags[0]]
 
