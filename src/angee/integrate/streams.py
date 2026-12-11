@@ -153,6 +153,12 @@ class StreamPage:
     tombstones a record. An adapter reports them on one page per listing, and
     none when the listing came back empty while records exist.
     """
+    reconciled: bool = False
+    """This exhausted page completes the adapter's full inventory and absence checks.
+
+    The driver stamps reconciliation with the page's cursor, so native paginated
+    inventories need no second key enumeration and resume until completion.
+    """
 
 
 @dataclass(frozen=True, slots=True)
@@ -513,6 +519,8 @@ def _extract_page(adapter: BridgeImpl, stream: Any, page_bound: int, *, deadline
         raise AdapterContractError("StreamPage.records must be a sequence.")
     if len(page.records) > page_bound:
         raise AdapterContractError("extract exceeded page_bound.")
+    if page.reconciled and (not page.exhausted or stream.kind != StreamKind.RECORD_REPLICA):
+        raise AdapterContractError("Only an exhausted replica page can complete reconciliation.")
     return page
 
 
@@ -820,6 +828,8 @@ def _apply_page(
         if reconcile_state is not None:
             locked.reconcile_state = reconcile_state
             locked.save(update_fields=["reconcile_state", "updated_at"])
+        elif page.reconciled:
+            locked.save_reconcile(None)
         if advance_cursor:
             type(locked).objects.advance(
                 locked,
@@ -1078,7 +1088,7 @@ def reconcile_stream(stream: Any, adapter: BridgeImpl, *, page_bound: int = 100,
         def idle(row: Any) -> bool:
             if row.state == StreamState.RETIRED:
                 return not row.reconcile_state
-            return not row.accepts_rescan() or row.reconcile_interval is None
+            return adapter.reconciles_on_pull or not row.accepts_rescan() or row.reconcile_interval is None
 
         if idle(stream):
             return 0
@@ -1367,7 +1377,11 @@ def _drain(bridge: Any, adapter: BridgeImpl, definition: StreamDefinition, deadl
             landed += pushed.count
             push_stopped = not pushed.exhausted
         if monotonic() >= deadline:
-            sweep_due = stream.accepts_rescan() and (bool(stream.reconcile_state) or stream.sweep_due())
+            sweep_due = (
+                not adapter.reconciles_on_pull
+                and stream.accepts_rescan()
+                and (bool(stream.reconcile_state) or stream.sweep_due())
+            )
             return landed, appeared, push_stopped or sweep_due
         stage = "reconcile"
         while True:
@@ -1461,46 +1475,68 @@ def _holder_depths(holders: Mapping[tuple[str, str], tuple[str, str] | None]) ->
 def _drain_wave(
     bridge: Any, adapter: BridgeImpl, wave: Sequence[StreamDefinition], deadline: float, parallelism: int
 ) -> tuple[int, int, bool, list[PartitionFailure]]:
-    """Combine the outcomes of partitions drained in order or concurrently.
+    """Drain least recently advanced peers first, with deterministic key ties.
 
     A partition held by a container starts only after the stream holding that
-    container finished its pages and sweep in this wave: sequentially by holder
-    depth, concurrently once the holder's worker completes. The holders'
-    retirement passes run last, as they change no live container.
+    container finished its pages and sweep in this wave. A waiting child gives
+    its holder the same priority, so unrelated partitions cannot starve the
+    branch. The holders' retirement passes run last, as they change no live
+    container.
     """
 
     results: list[tuple[int, int, bool]] = []
     failures: list[PartitionFailure] = []
     holders = _holders(wave)
     depths = _holder_depths(holders)
+    advanced = {
+        (row.key, row.partition): row.last_advanced_at
+        for row in bridge.sync_streams.current_for_bridge(bridge).only("key", "partition", "last_advanced_at")
+    }
+    priorities = {
+        identity: (advanced.get(identity) is not None, advanced.get(identity), *identity)
+        for identity in holders
+    }
+    for identity in sorted(depths, key=lambda identity: (-depths[identity], identity)):
+        holder = holders[identity]
+        if holder is not None:
+            priorities[holder] = min(priorities[holder], priorities[identity])
+    ready: list[StreamDefinition] = []
+    held: dict[tuple[str, str], list[StreamDefinition]] = {}
+    for definition in wave:
+        holder = holders[definition.key, definition.partition]
+        if holder is None:
+            ready.append(definition)
+        else:
+            held.setdefault(holder, []).append(definition)
+
+    def take_ready() -> StreamDefinition:
+        ready.sort(key=lambda item: priorities[item.key, item.partition], reverse=True)
+        return ready.pop()
+
     if parallelism <= 1 or len(wave) <= 1:
-        for definition in sorted(wave, key=lambda item: (depths[item.key, item.partition], item.key, item.partition)):
+        while ready:
+            definition = take_ready()
             try:
                 results.append(_drain(bridge, adapter, definition, deadline))
             except BridgeSyncError as error:
                 failures.extend(error.failures)
-                continue
+            ready.extend(held.pop((definition.key, definition.partition), ()))
     else:
-        held: dict[tuple[str, str], list[StreamDefinition]] = {}
-        for definition in wave:
-            holder = holders[definition.key, definition.partition]
-            if holder is not None:
-                held.setdefault(holder, []).append(definition)
         with ThreadPoolExecutor(max_workers=min(parallelism, len(wave)), thread_name_prefix="bridge-sync") as pool:
             # Each worker records its own changeset row under the cycle's boundary
             # and actor (angee.provenance.context), so the copied context is safe to share.
             futures: dict[Future[tuple[int, int, bool]], StreamDefinition] = {}
 
-            def submit(items: Sequence[StreamDefinition]) -> None:
-                for item in items:
+            while ready or futures:
+                # Leave the executor queue empty so a newly released child can
+                # compete with ready roots for the next available worker.
+                while ready and len(futures) < parallelism:
+                    item = take_ready()
                     futures[pool.submit(copy_context().run, _drain_partition, bridge, item, deadline)] = item
-
-            submit([item for item in wave if holders[item.key, item.partition] is None])
-            while futures:
                 done, _pending = wait(futures, return_when=FIRST_COMPLETED)
                 for future in done:
                     definition = futures.pop(future)
-                    submit(held.pop((definition.key, definition.partition), ()))
+                    ready.extend(held.pop((definition.key, definition.partition), ()))
                     try:
                         results.append(future.result())
                     except BridgeSyncError as error:
@@ -1509,8 +1545,8 @@ def _drain_wave(
                     except Exception as error:  # noqa: BLE001 -- partition setup/cleanup can also fail.
                         failures.append(PartitionFailure(definition, "partition", error))
                         continue
-        if held:
-            raise AdapterContractError(f"Held stream partitions were never released: {sorted(held)}.")
+    if held:
+        raise AdapterContractError(f"Held stream partitions were never released: {sorted(held)}.")
     for definition in wave:
         if definition.holds_containers and monotonic() < deadline:
             try:
@@ -1528,7 +1564,7 @@ def _drain_wave(
 def sync_bridge(bridge: Any) -> int:
     """Drive declared partitions within the existing bridge task's time budget.
 
-    Every declared partition drains in the first wave, in its order and
+    Every declared partition drains in the first wave, in fair peer order and
     parallelism, children of containers applied before this cycle included; a
     child starts after the stream holding its container. A wave in which a
     container-holding stream (``StreamDefinition.holds_containers``) gained a

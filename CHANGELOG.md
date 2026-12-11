@@ -10,6 +10,16 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **Notion sync avoids unchanged JSON rewrites and stream starvation (#732).**
+  Record-link observations save only changed fields; presence refreshes create
+  no history or save-hook events. Notion delta queries filter by `last_edited_time`
+  with a boundary-minute overlap; full inventories run daily by default, including
+  the pages stream's discovery sweep. Integrate gives waiting peers priority while
+  preserving container dependencies. **Migration: none.** Existing unset stream
+  intervals adopt the declaration on open. New mapped payloads omit
+  `inventory_started_at`; existing payloads ignore and retain it until a real
+  source payload change, avoiding an upgrade-wide rewrite.
+
 - **Sentry feedback tab.** With a web DSN, `startErrorReporting` also starts
   Sentry's feedback form, and the console's right edge shows a Feedback tab after
   the Agents tab (`base.feedback`, sequence 20) that opens it. Feedback names the

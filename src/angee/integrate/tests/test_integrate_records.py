@@ -10,7 +10,9 @@ from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
-from django.db import models, transaction
+from django.db import connection, models, transaction
+from django.db.models.signals import post_save
+from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from rebac import actor_context, system_context
 from tests.mtidemo.models import MtiChild, MtiParent
@@ -29,6 +31,7 @@ from angee.integrate.states import (
 from angee.integrate.streams import LocalChange
 from angee.integrate.testing.records import current_stream, make_integration
 from angee.integrate.testing.streams import applied_history, failure_state
+from angee.provenance.timeline import ChangeKind
 
 Integration = apps.get_model("integrate", "Integration")
 RecordLink = apps.get_model("integrate", "RecordLink")
@@ -74,6 +77,73 @@ def test_record_managers_preserve_native_locking_querysets(replica: Any) -> None
             queryset = manager.filter(pk=row.pk).lock_if_supported()
             assert isinstance(queryset, AngeeQuerySet)
             assert list(queryset) == [row]
+
+
+def test_unchanged_observation_updates_only_presence_without_history_or_save_hooks(replica: Any) -> None:
+    payload, metadata = {"name": "Ada"}, {"label": "Ada"}
+    link = RecordLink.objects.observe(
+        replica, "unchanged", source_payload=payload, source_hash="hash", metadata=metadata,
+    )
+    before = link.history.count()
+    occurrences = ChangeKind().occurrences(link).count()
+    saved = Mock()
+    post_save.connect(saved, sender=RecordLink, weak=False)
+    try:
+        with CaptureQueriesContext(connection) as queries:
+            observed = RecordLink.objects.observe(
+                replica, link.external_key, source_payload=payload, source_hash="hash", metadata=metadata,
+            )
+    finally:
+        post_save.disconnect(saved, sender=RecordLink)
+    updates = [row["sql"] for row in queries if row["sql"].startswith('UPDATE "integrate_recordlink"')]
+    assert len(updates) == 1
+    assert '"last_seen_at"' in updates[0]
+    for column in ("source_payload", "source_hash", "metadata", "last_verified_generation", "status", "absence_count"):
+        assert f'"{column}"' not in updates[0]
+    assert observed.last_seen_at > link.last_seen_at
+    assert observed.history.count() == before
+    assert ChangeKind().occurrences(observed).count() == occurrences
+    saved.assert_not_called()
+
+
+def test_identical_observation_at_the_same_time_writes_nothing(replica: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    link = RecordLink.objects.observe(replica, "same-instant", source_payload={"name": "Ada"})
+    monkeypatch.setattr(timezone, "now", lambda: link.last_seen_at)
+    with CaptureQueriesContext(connection) as queries:
+        RecordLink.objects.observe(replica, link.external_key, source_payload=link.source_payload)
+    writes = [row["sql"] for row in queries if row["sql"].startswith(("UPDATE", "INSERT"))]
+    # REBAC's configured bypass audit still records admission; no link or evidence is written.
+    assert not any(
+        '"integrate_recordlink"' in sql or '"integrate_historicalrecordlink"' in sql for sql in writes
+    ), writes
+
+
+def test_reverification_changes_only_generation_and_presence(replica: Any) -> None:
+    link = RecordLink.objects.observe(replica, "reverified", source_payload={"name": "Ada"})
+    successor = SyncStream.objects.bump_generation(replica)
+    before = link.history.count()
+    with CaptureQueriesContext(connection) as queries:
+        observed = RecordLink.objects.observe(successor, link.external_key, source_payload=link.source_payload)
+    updates = [row["sql"] for row in queries if row["sql"].startswith('UPDATE "integrate_recordlink"')]
+    assert len(updates) == 1 and '"last_verified_generation"' in updates[0]
+    assert '"source_payload"' not in updates[0] and '"metadata"' not in updates[0]
+    assert observed.last_verified_generation == successor.generation
+    assert observed.history.count() == before
+
+
+@pytest.mark.parametrize("field", ("source_payload", "metadata"))
+def test_changed_observation_keeps_history_and_json_type_changes(replica: Any, field: str) -> None:
+    link = RecordLink.objects.observe(replica, "changed", source_payload={"v": False}, metadata={"v": False})
+    before = link.history.count()
+    with CaptureQueriesContext(connection) as queries:
+        observed = RecordLink.objects.observe(replica, link.external_key, **{field: {"v": 0}})
+    updates = [row["sql"] for row in queries if row["sql"].startswith('UPDATE "integrate_recordlink"')]
+    assert len(updates) == 1 and f'"{field}"' in updates[0]
+    other = "metadata" if field == "source_payload" else "source_payload"
+    assert f'"{other}"' not in updates[0]
+    assert observed.history.count() == before + 1
+    observed.refresh_from_db()
+    assert getattr(observed, field) == {"v": 0}
 
 
 def test_record_link_keys_mti_target_on_canonical_parent(replica: Any) -> None:
