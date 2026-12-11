@@ -204,16 +204,43 @@ def _deployment_urls(namespace: MutableMapping[str, Any], env: environ.Env) -> N
         namespace.setdefault("CELERY_BROKER_URL", env.str("CELERY_BROKER_URL"))
 
 
+# What Sentry may collect (sentry-sdk 3 ``data_collection``): nothing about people, request
+# content or local state leaves the process. No user identity, cookies, request bodies, GraphQL
+# variables, generative-AI or MCP payloads, database query parameters, queue payloads or
+# stack-frame variables; headers and URL query parameters keep the SDK's sensitive-term denylist.
+_SENTRY_DATA_COLLECTION: dict[str, Any] = {
+    "user_info": False,
+    "cookies": {"mode": "off"},
+    "http_bodies": [],
+    "graphql": {"variables": False},
+    "gen_ai": {"inputs": False, "outputs": False},
+    "mcp": {"inputs": False, "outputs": False},
+    "database_query_data": False,
+    "queues": False,
+    "stack_frame_variables": False,
+}
+
+
 def _start_error_reporting(namespace: MutableMapping[str, Any], env: environ.Env) -> None:
-    """Start Sentry once after addon integration policy has been contributed."""
+    """Start Sentry once after addon integration policy has been contributed.
+
+    sentry-sdk 3 no longer turns error logs into events by default. Owners such as the GraphQL
+    schema report failures by logging them, so ``LoggingIntegration`` keeps the 2.x behaviour:
+    events at ERROR, breadcrumbs at INFO, and no log records sent as Sentry Logs. 3 also attaches
+    a stack, with source context, to every message event; 2.x did not, so it stays off.
+    """
+    import logging
+
     import sentry_sdk
+    from sentry_sdk.integrations.logging import LoggingIntegration
 
     if not env.str("SENTRY_DSN", default="") or sentry_sdk.is_initialized():
         return
     sentry_sdk.init(
+        integrations=[LoggingIntegration(level=None, event_level=logging.ERROR, breadcrumb_level=logging.INFO)],
+        attach_stacktrace=False,
         disabled_integrations=namespace.get("SENTRY_DISABLED_INTEGRATIONS", ()),
-        send_default_pii=False,
-        include_local_variables=False,
+        data_collection=deepcopy(_SENTRY_DATA_COLLECTION),
         max_request_body_size="never",
     )
 
