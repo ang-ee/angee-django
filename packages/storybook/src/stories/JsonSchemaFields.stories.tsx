@@ -1,11 +1,13 @@
 import * as React from "react";
 import type { Meta, StoryObj } from "@storybook/react-vite";
-import { LabeledDescriptorField, SchemaFieldRemovalProvider, defaultWidgets, deserializeFormSpec } from "@angee/ui";
+import { AppRuntimeProvider, LabeledDescriptorField, SchemaFieldRemovalProvider, defaultWidgets, deserializeFormSpec } from "@angee/ui";
+import { jsonSchemaFieldsWidget } from "@angee/ui/views/json-schema";
 
 // `widgetOptions.valueField` names the sibling that holds one value per field: here, a fallback answer.
+const widgets = { ...defaultWidgets, jsonSchemaFields: jsonSchemaFieldsWidget };
 const fields = deserializeFormSpec({ type: "object", properties: {
   output: { type: "object", title: "Output", widget: "jsonSchemaFields", widgetOptions: { valueField: "fallback" } },
-} }, defaultWidgets);
+} }, widgets);
 
 // An object row and a list of objects each edit their own fields in a nested table, three tables deep at most.
 const nestedOutput = { type: "object", additionalProperties: false, required: ["items"], properties: {
@@ -24,12 +26,12 @@ function JsonSchemaFieldsWithValues({ confirmRemoval, nested }: { confirmRemoval
   });
   const field = <LabeledDescriptorField field={{ name: "config", label: "Settings", widget: "object", objectTemplate: fields }}
     value={value} onChange={setValue} />;
-  return <div className="grid w-[36rem] gap-4">
+  return <AppRuntimeProvider runtime={{ widgets }}><div className="grid w-[36rem] gap-4">
     {confirmRemoval
       ? <SchemaFieldRemovalProvider confirm={(name) => window.confirm(`A later step uses ${name}. Remove it?`)}>{field}</SchemaFieldRemovalProvider>
       : field}
     <pre className="rounded-6 bg-inset p-3 text-12">{JSON.stringify(value, null, 2)}</pre>
-  </div>;
+  </div></AppRuntimeProvider>;
 }
 
 const meta = {

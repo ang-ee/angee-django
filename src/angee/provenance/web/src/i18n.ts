@@ -64,7 +64,6 @@ export const enProvenanceMessages: Record<string, string> = {
   "history.statement.deprecated": "deprecated",
   "history.statement.other": "recorded",
   "history.statement.unsure": "not confirmed",
-  "history.statement.value": "{field}: {value}",
 };
 
 export const useProvenanceT = createNamespaceT("provenance", enProvenanceMessages);
