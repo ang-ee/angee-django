@@ -65,11 +65,12 @@ let started: typeof import("@sentry/react") | undefined;
  *
  * Without a DSN the SDK chunk is never imported and React keeps its default
  * handlers. A failure to load or start the SDK is reported to the console and
- * never stops the application from booting. Every app's reports leave URL
- * fragments out of navigation breadcrumbs, event addresses and stack frame
+ * never stops the application from booting. Every app's error reports leave
+ * URL fragments out of navigation breadcrumbs, event addresses and stack frame
  * locations, since a page URL can name an inline script's frames, and leave
- * the signed-in person out of error events. Sentry's feedback form starts
- * with it, opened from the shell's Feedback tab (`feedbackTab`).
+ * the signed-in person out. Sentry's feedback form starts with it, opened from
+ * the console's Feedback tab (`feedbackTab`); feedback skips `beforeSend`, so
+ * it names the person (`setFeedbackUser`) and keeps the console page's address.
  */
 export async function startErrorReporting(input: ErrorReportingInput | undefined): Promise<RootOptions> {
   if (!input?.dsn) return {};
