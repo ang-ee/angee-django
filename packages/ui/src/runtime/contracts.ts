@@ -8,6 +8,7 @@ import type { ReactNode } from "react";
 import type { I18nResources } from "@angee/refine";
 import type { ResourceVocabulary } from "@angee/metadata";
 
+import type { DockedDrawerContent } from "./containers";
 import type { RouteHrefParams } from "./route-href";
 
 /** Product identity: a menu root's or the deployment's; mark names a registered glyph. */
@@ -306,12 +307,10 @@ export type DrawerEdge = "right" | "bottom";
  * sequence and content (`DockedDrawerContent`), with its edge. Drawers are
  * edge stripe-tabs, sticky across navigation and tabbed; the shell renders
  * `render()` into a plain edge-anchored panel, with no scrim and no focus trap.
+ * An attached tab (`attach`) opens no panel.
  */
-export interface DrawerContribution {
+export type DrawerContribution = DockedDrawerContent & {
   id: string;
   edge: DrawerEdge;
-  title: string;
-  icon?: string;
   sequence?: number;
-  render: () => ReactNode;
-}
+};

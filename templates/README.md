@@ -318,6 +318,9 @@ input renders nothing. With a DSN:
   to `bootApp`. A host rendered before that change must re-render `main.tsx`,
   or add the `errorReporting` option to its `bootApp` call by hand. Until then
   `sentry_web_dsn` has no effect there.
+- With the web DSN, the console's right edge shows a Feedback tab. It opens
+  Sentry's feedback form, which can include a screenshot and is sent under the
+  signed-in person's id, username, and email. Error events carry no person.
 
 To turn reporting on for an existing stack, run `angee stack update --template`
 with the input.
