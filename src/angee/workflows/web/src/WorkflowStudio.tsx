@@ -734,7 +734,6 @@ const DECLARATION_LABELS = {
   blocks: "studio.declarationBlocks",
   points: "studio.declarationPoints",
   contributions: "studio.declarationContributions",
-  reference_permissions: "studio.declarationReferencePermissions",
 } as const;
 
 function declarationLabel(key: string, t: ReturnType<typeof useWorkflowsT>): string {

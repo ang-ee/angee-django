@@ -15,14 +15,16 @@ from import_export import fields, widgets
 from pydantic import ValidationError as PydanticValidationError
 
 from angee.base.fields.text import ModelLabelField
+from angee.base.permissions import composed_rebac_schema
 from angee.resources.entries import ResourceGroup
 from angee.resources.exceptions import DatabaseRequired, ResourceLoadError
 from angee.resources.kinds import ResourceEntryKind
 from angee.resources.loader import AngeeResource, DeclarationReading
-from angee.resources.widgets import is_xref
+from angee.resources.widgets import NativeJSONWidget, is_xref
 from angee.workflows.definition import (
     Definition,
     Issue,
+    ReferenceAdmission,
     SourcedWorkflowExtension,
     WorkflowExtension,
     resolve_await_contracts,
@@ -83,6 +85,9 @@ class WorkflowDefinitionResource(AngeeResource):
     """Delegate declaration persistence to the workflow's save/publish owner."""
 
     publish = fields.Field(column_name="publish", readonly=True, default=True, widget=widgets.BooleanWidget())
+    reference_admission = fields.Field(
+        column_name="reference_admission", readonly=True, widget=NativeJSONWidget(),
+    )
     never_create_only = {
         "draft": (
             "draft is installed and published on every changed row, so it is never create_only: under "
@@ -92,6 +97,7 @@ class WorkflowDefinitionResource(AngeeResource):
             "publish applies on every changed row, so it is never create_only: under create_only a changed "
             "row would publish, whatever the entry declares."
         ),
+        "reference_admission": "reference_admission applies to every changed install row, so it is never create_only.",
     }
 
     def _extensions_for(self, key: str) -> tuple[SourcedWorkflowExtension, ...]:
@@ -155,6 +161,16 @@ class WorkflowDefinitionResource(AngeeResource):
                 except (ValueError, ImproperlyConfigured, ValidationError) as error:
                     messages.append(checks.Error(f"{where}: {error}", obj=group.model, id="workflows.E003"))
                     continue
+                admission = _given(row, "reference_admission")
+                if admission is not None:
+                    try:
+                        ReferenceAdmission.checked(
+                            NativeJSONWidget().clean(admission),
+                            definition=Definition.model_validate(document),
+                            subject_model=_given(row, "subject_model") or "", schema=composed_rebac_schema(),
+                        )
+                    except (ValidationError, ValueError, ImproperlyConfigured) as error:
+                        messages.append(checks.Error(f"{where}: {error}", obj=group.model, id="angee.E059"))
                 if isinstance(key, str):
                     composed[key] = document
                 publish = _given(row, "publish")
@@ -202,6 +218,9 @@ class WorkflowDefinitionResource(AngeeResource):
                 self.fields["publish"].clean(row) if "publish" in row else self.fields["publish"].default
             ),
             actor=kwargs.get("actor"),
+            reference_admission=(
+                self.fields["reference_admission"].clean(row) if "reference_admission" in row else NOT_PROVIDED
+            ),
         )
         self.adopt_persisted_instance(instance, installed, row, **kwargs)
 

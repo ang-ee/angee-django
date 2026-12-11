@@ -7,7 +7,7 @@ from inspect import signature
 from typing import Annotated, Any, cast
 
 from django.apps import apps
-from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured, ValidationError
+from django.core.exceptions import FieldDoesNotExist, ImproperlyConfigured, PermissionDenied, ValidationError
 from django.db import models
 from django.template.defaultfilters import yesno
 from django.utils.translation import pgettext
@@ -27,14 +27,14 @@ from rebac import RebacMixin, actor_context
 from rebac.schema.walker import field_gated_actions
 
 from angee.base.fields.state import StateField
-from angee.base.models.identity import instance_from_public_id, public_id_for
-from angee.base.permissions import effective_rebac_definition, require_rebac_queryset
+from angee.base.models.identity import public_id_for
+from angee.base.permissions import effective_rebac_definition
 from angee.base.refs import generic_pointer_model
 from angee.base.validators import SavedRow
 from angee.decisions.mixins import DecisionTargetMixin
 from angee.graphql.data.metadata import data_resource_contributions
 from angee.graphql.schema import schema_parts_for
-from angee.provenance.evidence import EvidenceFact, EvidenceReference, FactAuthority
+from angee.provenance.evidence import EvidenceFact, EvidenceReference, FactAuthority, readable_records
 
 
 class DecisionRecordReference(EvidenceReference):
@@ -323,15 +323,15 @@ class RecordActions(BaseModel):
                     if related_model is None:
                         raise ValueError(f"The related record model for {name} is unavailable.")
                     try:
-                        queryset = require_rebac_queryset(related_model, actor=context["actor"])
-                    except ImproperlyConfigured as error:
-                        raise ValueError(f"The related record for {name} does not support actor scoping.") from error
-                    related = []
-                    for identity in identities:
-                        instance = instance_from_public_id(related_model, identity, queryset=queryset)
-                        if instance is None:
-                            raise ValueError(f"The related record for {name} is absent or unreadable.")
-                        related.append(instance)
+                        rows = readable_records(
+                            [EvidenceReference(model=related_model._meta.label, id=identity)
+                             for identity in identities],
+                            (context["actor"],), reference=context.get("reference", False), role="asking",
+                        )
+                    except (ImproperlyConfigured, PermissionDenied) as error:
+                        raise ValueError(f"The related record for {name} is absent or unreadable.") from error
+                    by_id = {public_id_for(related_model, row.pk): row for row in rows}
+                    related = [by_id[identity] for identity in identities]
                     context.get("related_records", []).extend(related)
                     decoded = tuple(related) if field.many_to_many else next(iter(related), None)
                     if not field.many_to_many and related:

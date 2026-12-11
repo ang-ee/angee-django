@@ -48,7 +48,7 @@ from angee.base.validators import validate_value
 from angee.provenance.contrib.angee.exceptions import CreationKeyConflict
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager
 from angee.provenance.contrib.angee.querysets import AngeeHistoryQuerySet, AngeeHistoryUnscopedQuerySet
-from angee.provenance.evidence import EvidenceReference, readable_records
+from angee.provenance.evidence import EvidenceReference
 from angee.provenance.querysets import HistoryQuerySet
 from angee.workflows.definition import (
     MAP_BODY_SUFFIX,
@@ -56,6 +56,7 @@ from angee.workflows.definition import (
     Definition,
     DefinitionInvalid,
     Issue,
+    ReferenceAdmission,
     SourcedWorkflowExtension,
     keep_operator_config,
     resolve_await_contracts,
@@ -513,9 +514,14 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
                 raise DefinitionInvalid(issues)
             assert definition is not None
             document = definition.published_document()
+            admission = ReferenceAdmission.checked(
+                current.reference_admission, definition=definition, subject_model=current.subject_model,
+            ).model_dump(mode="json")
             digest = canonical_json_sha256(document)
             version: WorkflowVersion
-            if published is not None and published.content_hash == digest:
+            if (published is not None and published.content_hash == digest
+                    and published.subject_model == current.subject_model
+                    and published.reference_admission == admission):
                 version = published
             else:
                 if current.publication_hold is not None:
@@ -525,6 +531,8 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
                     version = current.versions.create(
                         number=number + 1,
                         document=document,
+                        subject_model=current.subject_model,
+                        reference_admission=admission,
                         content_hash=digest,
                         published_by_id=publisher_id,
                     )
@@ -543,6 +551,7 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
         layout: Any = None,
         actor: Any = None,
         extensions: Sequence[SourcedWorkflowExtension] | None = (),
+        reference_admission: Any = NOT_PROVIDED,
     ) -> Any:
         """Install a declared document through the same draft and publish verbs.
 
@@ -553,6 +562,13 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
         document no longer validates with gives way to the declaration as written.
         """
 
+        if reference_admission is not NOT_PROVIDED:
+            if actor is not None or not is_sudo():
+                raise PermissionDenied("Only a trusted install may set reference admission.")
+            reference_admission = ReferenceAdmission.checked(
+                reference_admission, definition=Definition.model_validate(draft).with_extensions(extensions or ()),
+                subject_model=subject_model,
+            ).model_dump(mode="json")
         with transaction.atomic(), actor_context(actor) if actor is not None else nullcontext():
             workflow = self.save_identity(
                 key=key,
@@ -571,6 +587,11 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
                     layout=layout,
                     actor=actor,
                 )
+                declaration = {"declared_draft": draft, "declaration_notice": merged.notice or notice}
+                if reference_admission is not NOT_PROVIDED:
+                    declaration["reference_admission"] = reference_admission
+                with system_context(reason="workflows.install_definition declaration"):
+                    self.filter(pk=workflow.pk).update(**declaration)
                 if publish:
                     self.publish(
                         workflow,
@@ -578,8 +599,12 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
                         actor=actor,
                         extensions=extensions,
                     )
-                elif extensions:
-                    Definition.model_validate(document).with_extensions(extensions)
+                elif extensions or workflow.reference_admission:
+                    ReferenceAdmission.checked(
+                        declaration.get("reference_admission", workflow.reference_admission),
+                        definition=Definition.model_validate(document).with_extensions(extensions or ()),
+                        subject_model=workflow.subject_model,
+                    )
 
             merged = keep_operator_config(draft, stored=workflow.draft, base=workflow.declared_draft)
             try:
@@ -593,8 +618,6 @@ class WorkflowManager[T: Workflow](_WorkflowManagerBase[T]):
             if merged.replaced:
                 notice = merged.notice
                 logger.warning("Workflow %s: %s", key, notice)
-            with system_context(reason="workflows.install_definition declaration"):
-                self.filter(pk=workflow.pk).update(declared_draft=draft, declaration_notice=notice)
             workflow.refresh_from_db()
             return workflow
 
@@ -950,7 +973,6 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
                 if request_key is None:
                     request_key = f"child:{parent_step.sqid}:{parent_step.page_index}"
             workflow.refresh_from_db()
-            workflow.validate_subject(subject)
             target = generic_target(subject) if subject is not None else None
             principal_id = actor_user_id(to_subject_ref(actor))
             identity = dict(
@@ -965,12 +987,15 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
             )
 
             def replay(run: Any) -> Any:
+                run.version.validate_subject_model(type(subject) if subject is not None else None)
                 if (
                     run.version.workflow_id != workflow.pk
                     or any(getattr(run, key) != value for key, value in identity.items())
                     or run.input != run.version.definition.validate_input(payload)
                 ):
                     raise CreationKeyConflict("request_key already identifies a different request.")
+                if (policy := run.reference_policy) is not None and policy.applies_to(actor):
+                    run.policy_version.admit_references(run.input, actor, subject=run.subject_reference)
                 return run.with_actor(actor)
 
             if request_key is not None and (existing := self.filter(request_key=request_key).first()) is not None:
@@ -1002,10 +1027,11 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
                     DelegationTarget.from_stored(value) for values in granted for value in values
                 )
             normalized = version.definition.validate_input(payload)
-            references = list(version.definition.input_evidence(normalized))
-            if subject is not None:
-                references.append(EvidenceReference(model=subject._meta.label, id=public_id_of(subject)))
-            records = readable_records(references, (actor,))
+            records = version.admit_references(
+                normalized, actor,
+                subject=EvidenceReference(model=subject._meta.label, id=public_id_of(subject))
+                if subject is not None else None,
+            )
             targets = {generic_target(record) for record in records}
             try:
                 with transaction.atomic():

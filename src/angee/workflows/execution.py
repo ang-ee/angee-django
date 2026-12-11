@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from django.apps import apps
-from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.exceptions import ValidationError
 from django.db import OperationalError, connection, transaction
 from django.utils import timezone
 from rebac import SubjectRef, actor_context, generic_target, system_context
@@ -22,6 +22,7 @@ from angee.base.exceptions import exception_text
 from angee.base.permissions import ensure_evaluator_scope
 from angee.base.signals import publish_change
 from angee.provenance.context import changeset
+from angee.provenance.evidence import EvidenceReference, ReferenceAdmissionDenied, readable_records
 from angee.workflows.context import StepContext
 from angee.workflows.scheduling import ExecutionLimits, get_scheduler
 from angee.workflows.states import RecordOperation, StepRunStatus
@@ -197,6 +198,8 @@ class WorkflowExecutor:
             ) as failed:
                 if is_sudo():
                     raise RuntimeError("The step body must run under its actor, outside system_context.")
+                if (policy := ctx.run.reference_policy) is not None and policy.applies_to(ctx.actor):
+                    ctx.run.policy_version.admit_references(ctx.run.input, ctx.actor, subject=ctx.run.subject_reference)
                 settlement = ctx.step.check(ctx.step().run(ctx), config=ctx.config)
                 settlement = settlement.admit(ctx)
                 if isinstance(settlement, Fail):
@@ -207,6 +210,9 @@ class WorkflowExecutor:
         except Superseded:
             raise
         except Exception as failure:
+            if isinstance(failure, ReferenceAdmissionDenied):
+                ctx.pending_notes.clear()
+                ctx.pending_records.clear()
             return self._failure(failure, limits)
 
     def _settle_io(self, ctx: StepContext, settlement: AttemptRecord, limits: ExecutionLimits) -> bool:
@@ -271,12 +277,15 @@ class WorkflowExecutor:
         with self._fenced(step_run):
             pass
 
-    def record(self, step_run: Any, record: Any, *, label: str, operation: str, actor: Any) -> Any:
+    def record(
+        self, step_run: Any, record: Any, *, label: str, operation: str, actor: Any, reference: bool = False,
+    ) -> Any:
         """Stage an actor-readable canonical reference while the attempt is live."""
-        readable = type(record).objects.with_actor(actor)
-        if not readable.filter(pk=record.pk).exists():
-            raise PermissionDenied("Read access to the step record is required.")
-        target = generic_target(record)
+        fresh, = readable_records(
+            (EvidenceReference.of(record),), (actor,), reference=reference, role="evidence",
+            policy=step_run.run.reference_policy if reference else None,
+        )
+        target = generic_target(fresh)
         if operation not in RecordOperation.values:
             raise ValidationError("Unknown step record operation.")
         with self._fenced(step_run) as current:

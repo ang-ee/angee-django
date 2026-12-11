@@ -1,0 +1,432 @@
+"""Trusted, principal-bound reference admission is explicit and versioned."""
+
+import asyncio
+import json
+from types import SimpleNamespace
+
+import pytest
+import tablib
+import yaml
+from asgiref.sync import async_to_sync
+from django.apps import apps
+from django.core.exceptions import PermissionDenied, ValidationError
+from fastmcp import FastMCP
+from pydantic import BaseModel, ConfigDict, Field
+from rebac import actor_context, system_context
+from rebac.schema.parser import parse_zed
+from tests.referencepermissions.fixtures import POLICY, grant, install, revoke
+from tests.referencepermissions.fixtures import references as references
+from tests.referencepermissions.models import Reference, ReferenceChild
+
+from angee.base.checks import check_reference_permissions
+from angee.base.testing.packages import make_addon
+from angee.base.testing.signals import observe
+from angee.graphql.schema import SCHEMA_PART_KEYS, GraphQLSchemas
+from angee.graphql.testing.documents import execute_schema, result_data
+from angee.graphql.testing.schemas import schema_addon as SchemaAddon
+from angee.provenance.context import changeset
+from angee.provenance.evidence import readable_evidence
+from angee.resources.entries import ResourceEntry, ResourceGroup
+from angee.resources.exceptions import ResourceLoadError
+from angee.resources.loader import DeclarationReading
+from angee.resources.managers import without_database
+from angee.workflows import mcp_tools
+from angee.workflows import schema as workflow_schema
+from angee.workflows.execution import executor
+from angee.workflows.models import check_workflow_reference_admission
+from angee.workflows.resources import WorkflowDefinitionResource
+from angee.workflows.states import RunStatus, StepRunStatus
+from angee.workflows.steps import Step
+from angee.workflows.testing.drivers import publish_draft, run_until, start_run
+
+Run = apps.get_model("workflows", "WorkflowRun")
+Workflow = apps.get_model("workflows", "Workflow")
+Version = apps.get_model("workflows", "WorkflowVersion")
+StepRun = apps.get_model("workflows", "StepRun")
+StepRecord = apps.get_model("workflows", "StepRecord")
+Selection = apps.get_model("referencepermissions", "Selection")
+Resource = apps.get_model("resources", "Resource")
+
+
+class ReferenceInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    source: str = Field(json_schema_extra={"relation": {"resource": "referencepermissions.Reference"}})
+
+
+class CiteReference(Step[ReferenceInput, None, None]):
+    key = "test_cite_reference"
+
+    def run(self, ctx):
+        source = ctx.load(Reference, ctx.input.source, reference=True)
+        subject = ctx.subject_for_update(reference=True)
+        ctx.record(source, reference=True)
+        ctx.record(subject, reference=True)
+        assert not Reference.objects.with_actor(ctx.actor).filter(pk__in=[source.pk, subject.pk]).exists()
+        with pytest.raises(PermissionDenied):
+            ctx.load(Reference, ctx.input.source, permission="write")
+        return ctx.done() if ctx.state else ctx.wait(until=ctx.now, state={"cited": True})
+
+
+@pytest.fixture
+def reference_workflow(references, register_step):
+    r = references
+    register_step(CiteReference)
+    document = {"nodes": {"cite": {"step": CiteReference.key}}}
+    policy = {Reference._meta.label: {"permission": "reference_read", "inputs": ["source"], "subject": True}}
+    workflow = install(r, draft=document, policy=policy, subject_model=Reference._meta.label)
+    grant(r.other, "referencer", r.service)
+    return workflow, document
+
+
+def start(r, workflow, **kwargs):
+    return start_run(workflow, actor=r.service, subject=r.source, input={"source": r.other.public_id}, **kwargs)
+
+
+def test_permission_is_pinned_across_execution_resume_republication_and_replay(references, reference_workflow):
+    r = references
+    workflow, document = reference_workflow
+    run = start(r, workflow, request_key="reference-run")
+    assert StepRecord.system_queryset().filter(run=run, step_run=None).count() == 2
+    run_until(run)
+    step = StepRun.system_queryset().get(run=run)
+    assert step.status == StepRunStatus.WAITING
+    assert StepRecord.system_queryset().filter(run=run, step_run=step).count() == 2
+    install(r, draft=document, policy={}, subject_model=Reference._meta.label)
+    workflow.refresh_from_db()
+    assert workflow.published_id != run.version_id
+    replay = start(r, workflow, request_key="reference-run")
+    assert replay.pk == run.pk and replay.version_id == run.version_id
+    assert executor.wake() == 1
+    run_until(run)
+    assert run.status == RunStatus.SUCCEEDED, run.failure_reason
+    assert StepRun.system_queryset().get(pk=step.pk).attempt == 2
+    assert run.policy_version.subject_model == Reference._meta.label
+    refs = run.policy_version.definition.input_evidence(run.input)
+    readable = readable_evidence(refs, r.service)
+    assert run.policy_version.definition.redacted_input(run.input, {ref.named_record for ref in readable}) == {
+        "source": None,
+    }
+    assert not Reference.objects.with_actor(r.service).filter(pk=r.child.pk).exists()
+    with pytest.raises(PermissionDenied):
+        start(r, workflow, request_key="new-version-uses-read")
+
+
+@pytest.mark.parametrize("source", ["subject", "input"])
+def test_revoked_references_refuse_replay_and_resumed_execution(references, reference_workflow, source):
+    r = references
+    workflow, _ = reference_workflow
+    run = start(r, workflow, request_key="revocable")
+    run_until(run)
+    before = StepRecord.system_queryset().filter(run=run).count()
+    revoke(r.source if source == "subject" else r.other, "referencer", r.service)
+    with observe(Run) as events, pytest.raises(PermissionDenied):
+        start(r, workflow, request_key="revocable")
+    assert events == [] and Run.system_queryset().count() == 1
+    assert executor.wake() == 1
+    run_until(run)
+    assert run.status == RunStatus.FAILED
+    assert StepRecord.system_queryset().filter(run=run).count() == before
+
+
+@pytest.mark.parametrize("failure", ["subject", "input", "human", "other_service", "implicit_input"])
+def test_refused_start_leaves_no_run_link_or_event(references, reference_workflow, failure):
+    r = references
+    workflow, document = reference_workflow
+    actor = r.service
+    if failure in {"subject", "input"}:
+        revoke(r.source if failure == "subject" else r.other, "referencer", r.service)
+    elif failure in {"human", "other_service"}:
+        actor = r.outsider
+        if failure == "other_service":
+            with system_context(reason="tests.reference_admission.other_service"):
+                actor = Workflow.objects.create(key="other-checker", name="Other checker").user
+        workflow.with_actor(r.admin).grant_record_access("commenter", actor)
+        grant(r.source, "referencer", actor)
+        grant(r.other, "referencer", actor)
+    else:
+        workflow = install(r, draft=document, subject_model=Reference._meta.label, policy={
+            Reference._meta.label: {"permission": "reference_read", "subject": True},
+        })
+    with observe(Run) as events, pytest.raises(PermissionDenied):
+        start_run(workflow, actor=actor, subject=r.source, input={"source": r.other.public_id})
+    assert events == []
+    assert not Run.system_queryset().exists()
+    assert not StepRecord.system_queryset().exists()
+
+
+@pytest.mark.parametrize("verb", ["load", "subject", "subject_for_update", "record"])
+def test_implicit_context_access_keeps_read(references, register_step, verb):
+    r = references
+
+    class Implicit(Step[None, None, None]):
+        key = "test_reference_implicit"
+
+        def run(self, ctx):
+            if verb == "load":
+                ctx.load(Reference, r.source.public_id)
+            elif verb == "subject":
+                assert ctx.subject
+            elif verb == "subject_for_update":
+                ctx.subject_for_update()
+            else:
+                ctx.record(r.source)
+            return ctx.done()
+
+    register_step(Implicit)
+    workflow = install(r, subject_model=Reference._meta.label, draft={"nodes": {"check": {"step": Implicit.key}}},
+                       policy={Reference._meta.label: {"permission": "reference_read", "subject": True}})
+    run = start_run(workflow, actor=r.service, subject=r.source)
+    run_until(run)
+    assert run.status == RunStatus.FAILED
+    assert not StepRecord.system_queryset().filter(run=run, step_run__isnull=False).exists()
+
+
+@pytest.mark.parametrize("permission", ["read", "write", "manage", "delete", "create", "unknown", "", "comment"])
+def test_invalid_permissions_refuse_install_without_writes(references, permission):
+    r = references
+    before = Workflow._base_manager.get(pk=r.workflow.pk)
+    with pytest.raises(ValidationError):
+        install(r, policy={Reference._meta.label: {"permission": permission}})
+    after = Workflow._base_manager.get(pk=r.workflow.pk)
+    assert after.draft == before.draft and after.draft_revision == before.draft_revision
+    assert not Version._base_manager.exists()
+
+
+def test_human_install_cannot_set_a_map(references):
+    r = references
+    with actor_context(r.admin), pytest.raises(PermissionDenied):
+        Workflow.objects.install_definition(
+            key=r.workflow.key, name=r.workflow.name,
+            draft={"nodes": {"idle": {"step": "test_reference_idle"}}}, reference_admission=POLICY, actor=r.admin,
+        )
+    assert not Version._base_manager.exists()
+
+
+def test_edit_and_publish_preserve_the_map_outside_the_document(references):
+    r = references
+    workflow = install(r)
+    pinned = workflow.published.reference_admission
+    document = {"nodes": {"renamed": {"step": "test_reference_idle", "label": "New label"}}}
+    publish_draft(workflow, draft=document, actor=r.admin)
+    workflow.refresh_from_db()
+    assert workflow.reference_admission == workflow.published.reference_admission == pinned
+    assert "reference_admission" not in workflow.draft
+    assert "reference_admission" not in workflow.published.document
+    revision = workflow.draft_revision
+    with pytest.raises(ValidationError):
+        publish_draft(workflow, draft={**document, "reference_admission": POLICY}, actor=r.admin)
+    workflow.refresh_from_db()
+    assert workflow.draft_revision == revision
+    with actor_context(r.admin), pytest.raises(PermissionDenied):
+        Workflow.objects.filter(pk=workflow.pk).update(reference_admission={})
+    with actor_context(r.admin), pytest.raises(PermissionDenied):
+        workflow.reference_admission = {}
+        workflow.save(update_fields=["reference_admission"])
+
+
+def test_input_cannot_choose_its_reference_permission(references, reference_workflow):
+    r = references
+    workflow, _ = reference_workflow
+    with pytest.raises(ValidationError):
+        start_run(workflow, actor=r.service, subject=r.source, input={
+            "source": r.other.public_id, "reference_admission": POLICY,
+        })
+    assert not Run.system_queryset().exists()
+
+
+def test_editor_cannot_create_a_version_with_its_own_map(references):
+    r = references
+    workflow = install(r)
+    with actor_context(r.admin), pytest.raises(PermissionDenied):
+        Version.objects.create(
+            workflow=workflow, number=2, document=workflow.draft, content_hash="untrusted",
+            reference_admission=POLICY,
+        )
+    assert Version._base_manager.filter(workflow=workflow).count() == 1
+
+
+def test_revocation_before_recording_rolls_back_body_and_notes(references, register_step):
+    r = references
+
+    class RevokeBeforeRecord(Step[None, None, None]):
+        key = "test_revoke_before_record"
+
+        def run(self, ctx):
+            selection = ctx.subject_for_update()
+            selection.name = "Must roll back"
+            selection.save(update_fields=["name"])
+            ctx.note("Reference information must not survive refusal.")
+            revoke(r.source, "referencer", ctx.actor)
+            ctx.record(r.source, reference=True)
+            return ctx.done()
+
+    register_step(RevokeBeforeRecord)
+    workflow = install(r, draft={"nodes": {"record": {"step": RevokeBeforeRecord.key}}},
+                       subject_model=Selection._meta.label)
+    run = start_run(workflow, actor=r.service, subject=r.selection)
+    run_until(run)
+    assert run.status == RunStatus.FAILED
+    assert Selection.system_queryset().get(pk=r.selection.pk).name == "Choose"
+    step = StepRun.system_queryset().get(run=run)
+    assert step.attempts.system_context(reason="tests.reference_admission.notes").get().notes == []
+    assert not StepRecord.system_queryset().filter(run=run, step_run__isnull=False).exists()
+
+
+def test_no_map_does_not_recheck_inputs_on_each_attempt(references, register_step, monkeypatch):
+    r = references
+
+    class Ordinary(Step[None, None, None]):
+        key = "test_reference_ordinary"
+
+        def run(self, ctx):
+            return ctx.done()
+
+    register_step(Ordinary)
+    workflow = install(r, policy={}, draft={"nodes": {"work": {"step": Ordinary.key}}})
+    run = start_run(workflow, actor=r.service)
+
+    def unexpected(*args, **kwargs):
+        pytest.fail("An ordinary attempt must not recheck input admission.")
+
+    monkeypatch.setattr(Version, "admit_references", unexpected)
+    run_until(run)
+    assert run.status == RunStatus.SUCCEEDED
+
+
+def test_stored_maps_are_checked_against_the_current_allow_list(references, monkeypatch):
+    workflow = install(references)
+    monkeypatch.setattr(Reference, "reference_permissions", frozenset())
+    errors = check_workflow_reference_admission(databases=["default"])
+    assert {type(error.obj) for error in errors if error.id == "angee.E059"} == {Workflow, Version}
+    assert all(error.obj.pk in {workflow.pk, workflow.published_id} for error in errors)
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("surface", ["graphql", "mcp"])
+def test_editor_transport_cannot_set_map_and_round_trip_keeps_it(references, monkeypatch, surface):
+    r = references
+    workflow = install(r)
+    parts = {key: tuple(workflow_schema.schemas["console"].get(key, ())) for key in SCHEMA_PART_KEYS}
+    schemas = GraphQLSchemas([SchemaAddon({"console": parts})])
+    schema = schemas.build("console")
+    monkeypatch.setattr(GraphQLSchemas, "from_discovery", classmethod(lambda cls: schemas))
+    server = FastMCP(name="reference-admission")
+    mcp_tools.register(server)
+    tools = {tool.name: tool for tool in asyncio.run(server.list_tools())}
+    policy, revision = workflow.reference_admission, workflow.draft_revision
+
+    def edit(document):
+        if surface == "mcp":
+            with actor_context(r.admin):
+                return async_to_sync(tools["edit_draft"].run)({
+                    "sqid": workflow.sqid, "draft": document, "layout": {}, "expected_revision": revision,
+                }).structured_content
+        return result_data(execute_schema(schema, """
+            mutation($id: ID!, $draft: JSON!, $revision: Int!) {
+                save_workflow_draft(id: $id, draft: $draft, layout: {}, expected_revision: $revision) {
+                    ok revision
+                }
+            }
+        """, {"id": workflow.sqid, "draft": document, "revision": revision}, user=r.admin))["save_workflow_draft"]
+
+    assert edit({**workflow.draft, "reference_admission": POLICY})["ok"] is False
+    workflow.refresh_from_db()
+    assert workflow.draft_revision == revision
+    assert edit(workflow.draft)["ok"] is True
+    workflow.refresh_from_db()
+    assert workflow.reference_admission == policy and "reference_admission" not in workflow.draft
+
+
+def test_effective_policy_is_used_at_install_publication_and_system_checks(references, monkeypatch):
+    r = references
+    workflow = install(r)
+    effective = parse_zed("definition referencepermissions/reference { permission read = anonymous }")
+    monkeypatch.setattr("angee.base.permissions.backend", lambda: SimpleNamespace(schema=lambda: effective))
+    assert not check_reference_permissions()
+    assert any(message.id == "angee.E058" for message in check_reference_permissions(databases=["default"]))
+    assert len(check_workflow_reference_admission(databases=["default"])) == 2
+    with pytest.raises(ValidationError):
+        install(r)
+    with actor_context(r.admin), pytest.raises(ValidationError):
+        Workflow.objects.publish(workflow, expected_revision=workflow.draft_revision, actor=r.admin)
+    assert Version._base_manager.count() == 1
+
+
+@pytest.mark.parametrize("permission", ["reference_read", "comment"])
+def test_resource_declaration_checks_map_without_database(references, permission):
+    addon = apps.get_app_config("workflows")
+    entry = ResourceEntry(addon=addon, tier=Resource.Tier.INSTALL, source_value="install/reference.workflow.yaml",
+                          model=Workflow._meta.label)
+    data = tablib.Dataset(headers=["_xref", "key", "draft", "reference_admission", "publish"])
+    data.append(["check", "check", json.dumps({"nodes": {"idle": {"step": "test_reference_idle"}}}),
+                 json.dumps({Reference._meta.label: {"permission": permission}}), False])
+    group = ResourceGroup(entry, Workflow._meta.label, data, [1])
+    reading = DeclarationReading((group,), {}, {addon.label: addon.name})
+    with without_database():
+        errors = WorkflowDefinitionResource.check_declarations((group,), reading)
+    assert [error.id for error in errors] == ([] if permission == "reference_read" else ["angee.E059"])
+    assert not Version._base_manager.exists()
+
+
+def test_resource_load_installs_map_outside_draft_and_rejects_invalid_update(references, tmp_path):
+    path = tmp_path / "reference_release"
+    source = "install/100_workflows.workflow.yaml"
+    (path / "resources" / "install").mkdir(parents=True)
+    addon = make_addon(path=path, resources={"install": [{"path": source}]})
+    fields = {"key": "resource-reference", "name": "Reference", "reference_admission": POLICY,
+              "draft": {"nodes": {"idle": {"step": "test_reference_idle"}}}}
+    file = path / "resources" / source
+    file.write_text(yaml.safe_dump({"rows": [{"xref": "reference", "fields": fields}]}))
+    Resource.objects.load_addons((addon,), tiers=[Resource.Tier.INSTALL])
+    workflow = Workflow._base_manager.get(key="resource-reference")
+    assert workflow.reference_admission == workflow.published.reference_admission
+    assert workflow.reference_admission[Reference._meta.label_lower]["permission"] == "reference_read"
+    assert "reference_admission" not in workflow.draft
+    retained = workflow.published_id
+    fields["reference_admission"] = {Reference._meta.label: {"permission": "comment"}}
+    file.write_text(yaml.safe_dump({"rows": [{"xref": "reference", "fields": fields}]}))
+    with pytest.raises((ResourceLoadError, ValidationError)):
+        Resource.objects.load_addons((addon,), tiers=[Resource.Tier.INSTALL])
+    workflow.refresh_from_db()
+    assert workflow.published_id == retained and Version._base_manager.filter(workflow=workflow).count() == 1
+
+
+def test_subject_model_is_pinned_even_if_workflow_metadata_changes(references, register_step):
+    r = references
+
+    class CiteChild(Step[None, None, None]):
+        key = "test_cite_child"
+
+        def run(self, ctx):
+            row = ctx.subject_for_update(reference=True)
+            assert type(row) is ReferenceChild and row.detail == "Child detail"
+            ctx.record(row, reference=True)
+            return ctx.done()
+
+    register_step(CiteChild)
+    workflow = install(r, subject_model=ReferenceChild._meta.label,
+                       draft={"nodes": {"child": {"step": CiteChild.key}}},
+                       policy={ReferenceChild._meta.label: {"permission": "reference_read", "subject": True}})
+    run = start_run(workflow, actor=r.service, subject=r.concrete)
+    with system_context(reason="tests.reference_admission.metadata"):
+        Workflow.objects.filter(pk=workflow.pk).update(subject_model=Reference._meta.label)
+    run_until(run)
+    assert run.status == RunStatus.SUCCEEDED, run.failure_reason
+    assert run.subject_model_class is ReferenceChild
+    assert set(run.policy_version.reference_admission) == {Reference._meta.label_lower}
+
+
+def test_start_without_map_cannot_inherit_an_enclosing_runs_map(references, reference_workflow):
+    r = references
+    outer, _ = reference_workflow
+    run = start(r, outer)
+    with system_context(reason="tests.reference_admission.inner"):
+        inner = Workflow.objects.install_definition(
+            key="ordinary-child", name="Ordinary", subject_model=Reference._meta.label,
+            draft={"nodes": {"idle": {"step": "test_reference_idle"}}},
+        )
+        inner.system_grant_record_access("commenter", r.service)
+    with actor_context(r.service), changeset(fresh=True, activity="run", origin=run):
+        with pytest.raises(PermissionDenied):
+            start_run(inner, actor=r.service, subject=r.source)
+    assert Run.system_queryset().count() == 1

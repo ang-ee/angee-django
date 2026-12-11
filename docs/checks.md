@@ -182,6 +182,12 @@ database-free declarations and composition coverage.
 tag and extraction copies name the owner that binds their authority; their
 distinct target/evidence references keep their own lifecycle policy.
 
+`angee.E058` validates canonical model reference allow-lists against composed
+policy, or effective synced policy with `check --database default`.
+`angee.E059` validates trusted workflow reference maps in resource declarations
+and stored workflow/version rows (the latter with `--database default`). See
+[reference admission](../src/angee/workflows/README.md#reference-admission).
+
 The [workflow package proof](../tests/test_packaging.py) runs in the Python
 quality job. It installs the locked workflow wheel closure without dev groups,
 checks which distributions and modules are present, and composes a

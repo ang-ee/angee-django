@@ -9,7 +9,7 @@ from django.apps import AppConfig, apps
 from django.conf import settings
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.core import checks
-from django.core.exceptions import FieldDoesNotExist
+from django.core.exceptions import FieldDoesNotExist, ValidationError
 from django.db import connections, models
 from django.db.models.functions import Cast
 from rebac.resources import model_resource_type
@@ -31,18 +31,45 @@ from rebac.schema.rendering import render_zed
 from rebac.schema.walker import find_permission
 
 from angee.base.fields.implementation import ImplClassField
+from angee.base.models.base import AngeeModel
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.parent_access import ParentAccessMixin
 from angee.base.models.refs import RecordRefMixin
 from angee.base.origins import public_origin
 from angee.base.permissions import (
+    composed_rebac_schema,
     declared_rebac_definition,
     declared_rebac_schema,
     declared_schema_path,
     effective_rebac_definition,
 )
+from angee.base.refs import generic_pointer_model
 
 CLOSED_PERMISSIONS = frozenset({"read", "comment", "write", "manage", "create", "delete", "share"})
+
+
+def check_reference_permissions(
+    app_configs: Sequence[AppConfig] | None = None,
+    databases: Sequence[str] | None = None,
+    **kwargs: object,
+) -> list[checks.CheckMessage]:
+    """E058: reference allow-lists name effective, non-write permissions only.
+
+    A database check includes synced overrides; ordinary startup checks use the
+    complete composed declaration, including every installed donor.
+    """
+    del kwargs
+    schema = None if databases else composed_rebac_schema()
+    findings: list[checks.CheckMessage] = []
+    for config in app_configs if app_configs is not None else apps.get_app_configs():
+        for model in config.get_models():
+            if not issubclass(model, AngeeModel) or generic_pointer_model(model) is not model:
+                continue
+            try:
+                model.validate_reference_permissions(schema=schema)
+            except ValidationError as error:
+                findings.append(checks.Error(str(error), obj=model, id="angee.E058"))
+    return findings
 
 
 def check_parent_record_refs(
@@ -51,7 +78,7 @@ def check_parent_record_refs(
     """Require a lifecycle owner for generic parents, or the owner of a bound copy."""
 
     del kwargs
-    findings = []
+    findings: list[checks.CheckMessage] = []
     for config in app_configs if app_configs is not None else apps.get_app_configs():
         for model in config.get_models():
             if not issubclass(model, ParentAccessMixin):

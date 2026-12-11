@@ -264,7 +264,8 @@ step with the same reason. Executing as a principal requires current delegation
 authority. Enabled triggers stored before this provenance was
 recorded must be enabled again before human-published versions can run.
 It also checks the actor's standing read access to the subject and each
-record-reference field in the frozen admitted input schema. The run retains
+record-reference field in the frozen admitted input schema, except explicit
+trusted [reference admission](#reference-admission). The run retains
 one canonical `StepRecord` edge per source with no step; ordinary input fields do
 not create edges. Readers can inspect these references through the run resource,
 with identities and relation-marked input values redacted when their current
@@ -387,6 +388,68 @@ kept. A changed workflow row installs its declared nodes, routes, labels and bin
 over any staff saved, whatever `publish` says: `publish: false` only leaves the served
 version as it was. A node staff added to a declared workflow goes with the next
 changed row, and nothing reports it.
+
+## Reference admission
+
+The referenced model declares `reference_permissions: ClassVar[frozenset[str]]`,
+empty by default. A composed donor can add the declaration to the canonical
+owner. Concrete children use that owner's allow-list. Each name must exist in
+the effective REBAC policy; `read`, `write`, `manage`, `delete`, `create` and
+write-shaped field permissions are refused. The declaration grants nothing.
+
+Only trusted install code or a workflow resource may set
+`Workflow.reference_admission`. For example, a resource's `fields` may include:
+
+```yaml
+reference_admission:
+  suppliers.Supplier:
+    permission: reference_read
+    inputs: [supplier]
+```
+
+The supplier model must allow-list `reference_read`, and the workflow's input
+schema must declare `supplier` as a relation to it. `inputs` names top-level
+input fields (including relations nested beneath them); omitted fields retain
+ordinary read. `subject: true` opts in a declared subject of that canonical model.
+`install_definition(reference_admission=...)` accepts the same map inside a
+trusted installation with no actor. Omitting the argument preserves the installed
+map; `{}` clears it for future publications.
+
+The map lives outside the graph document. GraphQL, Studio and MCP draft edits
+cannot set it, and round trips preserve it. Publication validates it again and
+pins it and `subject_model` beside the immutable graph. A changed map produces a
+new version even when the graph is unchanged. Existing runs, resumes and request
+replays keep their pinned version. Attempts and replay recheck reference admission
+only when a map applies to the run's own service user (`Workflow.user`).
+Humans and other service users always require ordinary read.
+
+Steps opt in with `ctx.load(Model, public_id, reference=True)`,
+`ctx.subject_for_update(reference=True)` or `ctx.record(row, reference=True)`.
+The default `ctx.subject`, loads and records retain ordinary read. A reference
+load cannot also select `permission=`. Each verb re-reads rows under the selected
+permission; it does not grant write, child access or reader access. A refused
+record discards staged notes and evidence; database body writes roll back.
+Decision asking and checklist recording use the same map through the existing
+changeset run origin. They accept no permission selector from requests or evidence.
+
+Agent and prompt-building steps do not opt in. `ReadKnowledgePage` retains its
+existing publisher/delegation checks and actor-readable loading. The map neither
+grants trigger targets nor replaces `Step.grant_targets` or publisher authority.
+Reader projections continue to redact through ordinary read.
+
+`angee.E058` checks model allow-lists; `angee.E059` checks resource declarations
+and, with `check --database default`, installed and retained maps against current
+policy. Database-free declaration checks use the composed policy; database checks
+and runtime admission include synced overrides.
+
+**Upgrade:** before automatic migration authoring, copy
+[`reference_admission.py`](compose_migrations/workflows/reference_admission.py)
+into the host's `runtime/workflows/migrations/` and replace its placeholder with
+the explicit workflows leaf. It adds the fields and pins existing versions'
+subject model from their workflow; maps default to empty. Graph hashes, runs and
+evidence stay intact, and an unchanged graph and policy still reuse the version.
+Keep the template for hosts predating this release; fresh installations need only
+their initial schema. Host-owned migration history owns this upgrade.
 
 ## Scoped publication holds
 

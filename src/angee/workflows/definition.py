@@ -10,15 +10,18 @@ from functools import cached_property
 from graphlib import CycleError
 from typing import Annotated, Any, ClassVar, cast
 
+from django.apps import apps
 from django.core.exceptions import ImproperlyConfigured, ValidationError
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, RootModel, TypeAdapter, field_validator, model_validator
 from pydantic import ValidationError as PydanticValidationError
+from rebac.schema import Schema
 
 from angee.base.fields.text import ModelLabelField
 from angee.base.implementations import impl_registry
+from angee.base.models.base import AngeeModel
 from angee.base.refs import generic_pointer_model
-from angee.base.schemas.forms import relation_positions
-from angee.base.schemas.references import schema_assignable
+from angee.base.schemas.forms import materialize_schema, relation_positions
+from angee.base.schemas.references import schema_assignable, schema_nodes
 from angee.base.serialization import canonical_json, canonical_json_sha256
 from angee.base.validators import validate, validator
 from angee.provenance.evidence import EvidenceReference
@@ -58,6 +61,64 @@ _LAYOUT: TypeAdapter[Layout] = TypeAdapter(Layout)
 """Persisted node positions share one finite, two-coordinate shape."""
 _ACTION: TypeAdapter[NodeKey] = TypeAdapter(NodeKey)
 """Blocked actions use the same stable identifier vocabulary as graph declarations."""
+
+
+class ReferenceAdmissionRule(BaseModel):
+    """One model permission, with explicit subject and top-level input opt-ins."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+    permission: str = Field(strict=True, min_length=1)
+    subject: bool = Field(default=False, strict=True)
+    inputs: tuple[Annotated[str, Field(strict=True, min_length=1)], ...] = ()
+
+
+class ReferenceAdmission(RootModel[dict[str, ReferenceAdmissionRule]]):
+    """Trusted install policy, stored separately from a person's graph document."""
+
+    @model_validator(mode="after")
+    def canonical_models(self) -> ReferenceAdmission:
+        normalized = {}
+        for label, rule in sorted(self.root.items()):
+            try:
+                model = generic_pointer_model(apps.get_model(label))
+            except (LookupError, ValueError) as error:
+                raise ValueError(f"Unknown reference model {label!r}.") from error
+            key = model._meta.label_lower
+            if key in normalized:
+                raise ValueError(f"Duplicate canonical reference model {key!r}.")
+            normalized[key] = rule
+        self.root = normalized
+        return self
+
+    @classmethod
+    def checked(
+        cls, value: Any, *, definition: Definition, subject_model: str, schema: Schema | None = None,
+    ) -> ReferenceAdmission:
+        """Validate the allow-list, effective permission and declared relation positions."""
+        try:
+            admission = cls.model_validate(value)
+            for label, rule in admission.root.items():
+                model = apps.get_model(label)
+                if not issubclass(model, AngeeModel):
+                    raise ValidationError(f"{label} has no reference admission contract.")
+                model.validate_reference_permissions(rule.permission, schema=schema)
+                if rule.subject and (
+                    not subject_model or generic_pointer_model(apps.get_model(subject_model)) is not model
+                ):
+                    raise ValidationError(f"{label} is not the declared subject model.")
+                for name in rule.inputs:
+                    field = schema_at(
+                        materialize_schema(definition.input_schema, annotations=frozenset({"relation"})), (name,),
+                    )
+                    relations = {
+                        generic_pointer_model(apps.get_model(node["relation"]["resource"]))
+                        for node in schema_nodes(field) if node.get("relation", {}).get("resource")
+                    }
+                    if model not in relations:
+                        raise ValidationError(f"Input {name!r} does not declare a relation to {label}.")
+            return admission
+        except (PydanticValidationError, LookupError, ValueError) as error:
+            raise ValidationError({"reference_admission": str(error)}) from error
 
 
 def _has_path(value: Any, path: tuple[str | int, ...]) -> bool:
@@ -1551,7 +1612,7 @@ class Definition(WorkflowGraph[Node]):
                 ):
                     yield key, (*path, "config", *nested), relation, item
 
-    def _input_references(self, value: Any) -> tuple[tuple[tuple[str | int, ...], EvidenceReference], ...]:
+    def input_references(self, value: Any) -> tuple[tuple[tuple[str | int, ...], EvidenceReference], ...]:
         """Locate the declared record references in the admitted run input."""
         return tuple(
             (path, EvidenceReference(model=relation["resource"], id=item))
@@ -1560,7 +1621,7 @@ class Definition(WorkflowGraph[Node]):
 
     def input_evidence(self, value: Any) -> tuple[EvidenceReference, ...]:
         """Project the declared source identities needed at admission."""
-        references = {(ref.model, ref.id) for _, ref in self._input_references(value)}
+        references = {(ref.model, ref.id) for _, ref in self.input_references(value)}
         return tuple(EvidenceReference(model=model, id=public_id) for model, public_id in sorted(references))
 
     def redacted_input(self, value: Any, readable: set[tuple[str, str]]) -> Any:
@@ -1568,7 +1629,7 @@ class Definition(WorkflowGraph[Node]):
 
         Input consumed only by an unregistered step is nulled too: its references are unknown.
         """
-        hidden = [path for path, ref in self._input_references(value) if (ref.model.lower(), ref.id) not in readable]
+        hidden = [path for path, ref in self.input_references(value) if (ref.model.lower(), ref.id) not in readable]
         hidden += [path for path in self._reader_input[1] if _has_path(value, path)]
         if not hidden:
             return value

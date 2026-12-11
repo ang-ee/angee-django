@@ -117,7 +117,12 @@ With `revision`, the recorder takes the record lock, compares the canonical
 token and appends, so the rule itself needs no lock; a changed token raises
 `StaleChecklistRevision` and records nothing. What only reads comes before the
 lock, which may be wider than the record: that the finding is declared and
-that the recording actor may read each evidence record.
+that the recording actor may read each evidence record. The same fresh-row
+admission serves single and batch recording. Within its own workflow run, the
+service user may use that version's [trusted reference admission map](../workflows/README.md#reference-admission)
+for evidence. Other actors require ordinary `read`. Rechecking at recording
+means revocation after evaluation refuses the result; an answer applied in that
+transaction rolls back with it. No checklist or supplied record chooses a permission.
 
 `ChecklistResult.objects.can_record(record)` says whether the ambient actor
 may read the record's token and record on it, without doing either. A caller

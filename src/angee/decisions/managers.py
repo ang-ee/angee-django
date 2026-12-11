@@ -356,11 +356,23 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
         asking = users[actor_user_id(to_subject_ref(actor))] if actor is not None else None
         assignees = tuple(users[actor_user_id(to_subject_ref(person))] for person in request.assignees)
         requester = users[actor_user_id(to_subject_ref(request.requester))] if request.requester is not None else None
+        fresh = readable_records(
+            [DecisionRecordReference(model=record._meta.label, id=public_id_of(record)) for record in request.records],
+            (asking,) if asking is not None else tuple(users[identity] for identity in ids),
+            reference=asking is not None, role="asking",
+        )
+        fresh_by_key = {(type(row), row.pk): row for row in fresh}
+        request = request.model_copy(update={
+            "records": tuple(fresh_by_key[(type(row), row.pk)] for row in request.records),
+        })
         related_records: list[Any] = []
         try:
             DecisionProposal.model_validate(
                 request.proposal.model_dump(mode="json"),
-                context={"records": request.records, "actor": actor, "related_records": related_records},
+                context={
+                    "records": request.records, "actor": actor, "related_records": related_records,
+                    "reference": asking is not None,
+                },
             )
         except ValueError as error:
             raise ValidationError({"proposal": str(error)}) from error
@@ -371,7 +383,11 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
                 for record in (*request.records, *related_records)
             ),
         )
-        readable_records(references, tuple(users[identity] for identity in ids))
+        if asking is not None:
+            readable_records(references, (asking,), reference=True, role="asking")
+        readers = (*((requester,) if requester is not None else ()), *assignees, *evidence_readers)
+        if readers:
+            readable_records(references, readers, role="asking")
         targets = {generic_target(record) for record in request.records}
         with transaction.atomic():
             prepared = self.model.prepare_request(request, actor=actor)

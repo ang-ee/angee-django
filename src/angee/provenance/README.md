@@ -59,6 +59,21 @@ must depend on `migrations.swappable_dependency(settings.ANGEE_CHANGESET_MODEL)`
 Django's `makemigrations` owns the initial schema; see the
 [runtime migration policy](../../../docs/composer.md#addon-owned-runtime-migrations).
 
+## Reference admission
+
+`readable_records` re-reads named rows under every participant's standing
+permission. Ordinary `read` is the default. Trusted callers may pass
+`reference=True, role="evidence"` (also `subject`, `input`, or `asking`). The
+existing changeset origin supplies a `ReferenceSource`; a workflow run supplies
+its version's principal-bound policy. Only its own service user may use that
+policy, and the canonical referenced model must allow-list the permission.
+No supplied record instance selects a permission. Explicit version policy at
+start cannot inherit an enclosing run's policy.
+
+This admits references only. Reader projections (`readable_evidence` and
+`readable_evidence_records`), children and writes retain their own permissions.
+See [trusted workflow declarations](../workflows/README.md#reference-admission).
+
 ## Boundaries
 
 Strict mode refuses a captured write without an open boundary

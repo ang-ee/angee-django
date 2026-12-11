@@ -38,7 +38,10 @@ The reference example is `examples/src/example/notes` (steps, rows, trigger, tes
   settings with `TemplateText`, `TemplateLine`, `JsonSchema` and `ObjectSchema` from `src/angee/workflows/schemas.py`.
 - `StepContext` verbs for every record touch: `ctx.subject` / `ctx.subject_for_update()`, `ctx.load(model, id, permission=, lock=)`,
   `ctx.record(record, operation=)`, `ctx.watch(record)`, `ctx.note(message, tone=, kind=, data=)` (kept on the attempt,
-  a failed one too); never a raw `Model.objects` read in a body.
+  a failed one too, except when reference recording is refused); never a raw `Model.objects` read in a body.
+  Ordinary read is the default. Trusted automation explicitly uses `reference=True` on `load`,
+  `subject_for_update` or `record` only with the model allow-list and installed workflow map described in
+  [reference admission](../../README.md#reference-admission). Agent and prompt-building steps never opt in.
 - `Step.grant_targets(config)` for each record a node's config names that the principal acts on: publish refuses the node
   while its publisher cannot delegate a target (`publisher_access`), and the body rechecks the same targets with
   `ctx.run.version.require_publisher_access(self.grant_targets(ctx.config))` (`AgentCall`, `ReadKnowledgePage`).

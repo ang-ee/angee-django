@@ -18,6 +18,7 @@ from angee.base.models.identity import instance_from_public_id, public_id_for
 from angee.base.permissions import require_rebac_queryset
 from angee.base.querysets import row_lock_paths
 from angee.decisions.contracts import DecisionRequest
+from angee.provenance.evidence import ReferenceAdmissionDenied, ReferenceRole
 from angee.workflows.states import DONE_OUTCOME, NoteTone, RunRelation
 from angee.workflows.steps import SETTLEMENT_ALLOWANCE, Ask, Done, Fail, NextPage, Step, StepMode, Wait
 
@@ -82,19 +83,21 @@ class StepContext:
         """Resolve the run's declared subject through the shared reference owner."""
         return self._subject(lock=False)
 
-    def subject_for_update(self) -> models.Model:
+    def subject_for_update(self, *, reference: bool = False) -> models.Model:
         """Lock the actor-readable subject after the already-held workflow rows."""
         self._require_mode(StepMode.DATABASE)
-        subject = self._subject(lock=True)
+        subject = self._subject(lock=True, reference=reference)
         if subject is None:
             raise ValidationError("This run has no subject.")
         return subject
 
-    def _subject(self, *, lock: bool) -> models.Model | None:
+    def _subject(self, *, lock: bool, reference: bool = False) -> models.Model | None:
         model = self.run.subject_model_class
         if model is None:
             return None
-        return self.load(model, public_id_for(model, self.run.subject_object_id), lock=lock)
+        return self.load(
+            model, public_id_for(model, self.run.subject_object_id), lock=lock, reference=reference, role="subject",
+        )
 
     def load[M: models.Model](
         self,
@@ -103,18 +106,29 @@ class StepContext:
         *,
         permission: str = "read",
         lock: bool = False,
+        reference: bool = False,
+        role: ReferenceRole = "evidence",
     ) -> M:
-        """Load a public id through native identity and permission scoping."""
+        """Re-read a public id, using ordinary read unless trusted step code opts in.
+
+        ``reference=True`` selects only the run's principal-bound reference map;
+        it cannot be combined with an explicit permission. Locking grants no write.
+        """
         if lock:
             self._require_mode(StepMode.DATABASE)
+        if reference:
+            if permission != "read":
+                raise ValidationError("Reference admission cannot select an explicit permission.")
+            if (policy := self.run.reference_policy) is not None:
+                permission = policy.permission(model, self.actor, reference=True, role=role)
         if not model_resource_type(model):
-            raise PermissionDenied(f"{model._meta.label} has no actor-scoped read contract.")
+            raise ReferenceAdmissionDenied(f"{model._meta.label} has no actor-scoped read contract.")
         queryset = require_rebac_queryset(model, actor=self.actor).with_action(permission)
         if lock:
             queryset = queryset.select_for_update(no_key=True, of=row_lock_paths(model))
         instance = instance_from_public_id(model, public_id, queryset=queryset)
         if instance is None:
-            raise PermissionDenied("The requested record is absent or inaccessible.")
+            raise ReferenceAdmissionDenied("The requested record is absent or inaccessible.")
         return instance
 
     def done(self, output: Any = None, *, outcome: str = DONE_OUTCOME) -> Done:
@@ -204,13 +218,23 @@ class StepContext:
         self._require_mode(StepMode.IO)
         self.runner.raise_if_canceled(self.step_run)
 
-    def record(self, record: models.Model, label: str = "", *, operation: str = "read") -> Any:
+    def record(
+        self, record: models.Model, label: str = "", *, operation: str = "read", reference: bool = False,
+    ) -> Any:
         """Stage actor-readable evidence for this attempt's successful settlement.
 
         The returned link is unsaved until settlement commits. Failed or
-        superseded attempts discard their staged evidence.
+        superseded attempts discard their staged evidence. A refused admission
+        also discards staged notes. ``reference=True`` opts in to the run's map.
         """
-        link = self.runner.record(self.step_run, record, label=label, operation=operation, actor=self.actor)
+        try:
+            link = self.runner.record(
+                self.step_run, record, label=label, operation=operation, actor=self.actor, reference=reference,
+            )
+        except PermissionDenied:
+            self.pending_notes.clear()
+            self.pending_records.clear()
+            raise
         self.pending_records.append(link)
         return link
 

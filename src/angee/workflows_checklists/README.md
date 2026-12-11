@@ -87,7 +87,8 @@ again". The limit of runs below still ends an item that never gets through.
 Every run of a record's checklist acts as its check workflow's own service
 user. The workflows schema already lets that user start its workflow and cancel
 its own runs. The record type grants it reach on its records: read, the
-checklist's `target_write`, read on the evidence its findings cite, and write on
+checklist's `target_write`, read on the evidence its findings cite (or explicit
+[trusted reference admission](../workflows/README.md#reference-admission)), and write on
 what a resolution changes and on what its questions propose, gated fields
 included: a question is validated as its asker. One way to declare it is a
 relation whose subject is

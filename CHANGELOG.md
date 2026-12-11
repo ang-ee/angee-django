@@ -10,6 +10,18 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **Trusted reference admission for workflow service users.** Canonical models
+  allow-list narrow permissions; trusted installs bind a map to a workflow's own
+  user. Versions pin the map and subject model outside editable graph documents.
+  Explicit step/input opt-ins, decision asking and checklist evidence re-read
+  current rows without changing reader, child or write access. Refused recording
+  discards notes and rolls back database body writes. Checks `angee.E058` and
+  `angee.E059` validate the model and workflow declarations. **Upgrade:** before
+  automatic authoring, copy [the migration template](src/angee/workflows/compose_migrations/workflows/reference_admission.py)
+  into the host's workflows migration history and pin its explicit dependency.
+  It adds empty maps and backfills retained subject types without changing graph
+  hashes. Keep the template for hosts predating this release; fresh hosts use
+  their initial schema. See [the contract](src/angee/workflows/README.md#reference-admission).
 - **Web surfaces read redaction stubs.** A reference to a record the reader cannot
   read is an identity stub (`id`, `display_name`, `redacted_fields`; every other
   field null), so the generated types make those fields nullable. The addon web
