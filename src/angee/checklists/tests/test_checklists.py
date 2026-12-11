@@ -633,7 +633,8 @@ def test_counts_group_every_record_in_one_actor_scoped_aggregate(
     # grouped fetch share one validated policy snapshot, so the revision is read once, outside a request too.
     revisions = [query for query in captured if query["sql"].startswith('SELECT "rebac_schemageneration"')]
     assert len(revisions) <= 1 and len(captured) <= 4, [query["sql"][:80] for query in captured]
-    assert len([query for query in captured if "COUNT(" in query["sql"].upper()]) == 1
+    # The grouped read projects the status vector; a row scope's candidate probe may count too.
+    assert len([query for query in captured if '"_checklist_vector"' in query["sql"]]) == 1
 
 
 @pytest.mark.parametrize("scope", ["none", "filtered", "invisible"])

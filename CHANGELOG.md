@@ -10,6 +10,14 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **The framework requires django-zed-rebac 0.50.4.** Since 0.50.3 a native
+  relation load (a lazy to-one access or a prefetch) applies the reader's field
+  gates, so a row reached through a relation carries that reader's redactions. A
+  label shown across a permission boundary comes from its owner: the workflow
+  publisher refusal names the publisher through `user_display_label`. Each gated
+  lazy load adds its gate decision; a parties merge set costs eight more
+  statements, four of them actor-scoped. 0.50.4 adds `REBAC_EVALUATOR_SCOPE_REUSE`,
+  off by default, which keeps decisions for one evaluator scope.
 - **Web surfaces read redaction stubs.** A reference to a record the reader cannot
   read is an identity stub (`id`, `display_name`, `redacted_fields`; every other
   field null), so the generated types make those fields nullable. The addon web
