@@ -63,6 +63,13 @@ record of the page: it leaves the source's key walk, so the absence sweep
 tombstones its link. A two-way stream compares the person's own projection and
 keeps a vanished contact's statements.
 
+Every source's addresses land through `AddressManager.land_addresses`
+([models](models.py)): the first live address a link states becomes the party's
+primary when it has no live one, and never displaces a live primary. An address
+whose every statement is withdrawn keeps its row but stops being primary
+(`Address.apply_resolved`). A pull mapping's free-text location becomes an
+address only in the forms `AddressManager.from_text` reads; it never guesses.
+
 A party's `created_at` is the earliest time its provenance states. A contact
 carries the time its source says the record was created (`ParsedContact.created_at`,
 kept in the payload beside the compared projection, so it is never a change to
