@@ -6,7 +6,8 @@ from typing import Any
 
 import pytest
 from django.apps import apps
-from rebac import system_context
+from rebac import ObjectRef, backend, system_context, to_subject_ref
+from rebac.checks import check_universal_admin_in_roles
 from rebac.roles import grant as grant_role
 
 from angee.graphql.testing.documents import execute_schema
@@ -73,6 +74,29 @@ def test_a_role_holder_reads_only_the_runs_they_started(execution: Any) -> None:
     assert set(WorkflowRun.objects.with_actor(runner).values_list("pk", flat=True)) == {mine.pk}
     assert not WorkflowRun.objects.with_actor(editor).filter(pk=theirs.pk).exists()
     assert WorkflowRun.objects.with_actor(admin).filter(pk__in=[theirs.pk, mine.pk]).count() == 2
+
+
+def test_the_universal_admin_holds_both_workflow_roles(execution: Any) -> None:
+    """The install grants link ``angee/role:admin#member`` into both roles, so ``rebac.W004`` stays quiet."""
+    del execution
+    Resource = apps.get_model("resources", "Resource")
+    Resource.objects.load_addons([apps.get_app_config("workflows")], tiers=[Resource.Tier.INSTALL])
+    with system_context(reason="test workflow role holders"):
+        universal = create_user("role_universal_admin", audience="member")
+        grant_role(actor=universal, role="angee/role:admin")
+        outsider = create_user("role_universal_outsider", audience="member")
+
+    def holds(user: Any) -> list[bool]:
+        return [
+            backend().check_access(
+                subject=to_subject_ref(user), action="member", resource=ObjectRef("workflows/role", role),
+            ).allowed
+            for role in ("editor", "runner")
+        ]
+
+    assert holds(universal) == [True, True]
+    assert holds(outsider) == [False, False]
+    assert [issue for issue in check_universal_admin_in_roles() if "workflows/role" in issue.msg] == []
 
 
 def test_the_editor_role_writes_but_never_publishes(execution: Any) -> None:

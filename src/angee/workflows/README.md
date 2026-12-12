@@ -187,6 +187,9 @@ and starts any workflow. Neither reads another user's runs: a run's output, page
 bodies, HTTP answers and attempt errors stay with its starter and the workflow's
 own members. Never grant a workflow-wide role to a shared assistant's service
 user: every user of that assistant would then edit or start every workflow.
+Members of the universal admin role (`angee/role:admin`) hold both roles: the
+install grants link each role to `angee/role:admin#member`. They already manage
+every workflow through its `admin` relation, so the link grants them nothing new.
 
 Operator reset uses `WorkflowRun.objects.discard_exact(run_ids, actor=actor)`.
 The actor must manage every selected run; the exact locked set includes every
