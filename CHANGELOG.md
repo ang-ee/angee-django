@@ -16,8 +16,11 @@ live in code docstrings.
   too. Its family rows (messages, parts, reactions, recipients, message edges,
   followers, attachments), and those of threads merged into it that carry a
   record, move to the new canonical access parent as `Thread.merge_fields` moves
-  them. Two edges, a channel, or a record that no longer exists are refused before
-  anything changes, naming each thread and edge. The `kind` index moves to
+  them; message files move with their messages, or their parts take the file the
+  new parent already holds with the same content. Two edges, a channel, a record
+  that no longer exists, or an access parent that would not exist are all found
+  before any row changes and refused together, naming the first 20 threads and
+  edges of each kind. The `kind` index moves to
   `chatter_kind_schema`, so PostgreSQL builds it after the data step commits.
   **Upgrade:** hosts that have not applied `chatter_kind` copy both current
   templates, in order; hosts that already applied them keep their copies.
@@ -430,9 +433,9 @@ live in code docstrings.
   edge's record as parent, with its family and history rows), retains follower
   receipts and notifications, then removes live chatter edges; the schema step
   then indexes `kind` and adds the chatter constraints. Reversal recreates those
-  edges with new ids. A refused data step names each thread and edge and changes
-  nothing: give the thread its record or remove the stray edge, then migrate
-  again. Keep these templates until hosts carrying chatter attachments have
+  edges with new ids. A refused data step names the threads and edges it
+  refuses and changes nothing: give each thread its record or remove the stray
+  edge, then migrate again. Keep these templates until hosts carrying chatter attachments have
   crossed the upgrade. Fresh hosts use their initial migrations. No permission
   grants change.
 
