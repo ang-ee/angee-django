@@ -241,6 +241,16 @@ and drop guard. The addon keeps a template until the CHANGELOG's stated upgrade
 cutoff. Fresh installations need only their applicable
 initialization, not completed upgrades from older deployments.
 
+A data step that writes rows leaves PostgreSQL's deferred foreign-key checks
+pending until its transaction commits, and PostgreSQL refuses to build an index or
+add a constraint on those tables in the same transaction ("pending trigger
+events"). Split such an upgrade into two templates: the data step adds its
+columns unindexed (`db_index=False`) and writes the rows; a schema-step template,
+copied directly after it, restores the indexed field (`AlterField`) and adds the
+constraints in its own transaction. Messaging's `chatter_kind` and
+`chatter_kind_schema` are the example. Do not set constraints immediate or check
+them inside the data step instead.
+
 The access-parent rename ships `parent_link.py` templates in messaging,
 storage, posts, projects, tags, extraction, checklists and portfolio. Existing
 hosts must copy each applicable template and pin its placeholder dependency

@@ -5,6 +5,7 @@ from importlib import import_module
 import pytest
 from django.apps import apps
 from django.contrib.auth import get_user_model
+from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import ValidationError
 from django.db import connection, models
 from django.db.migrations.autodetector import MigrationAutodetector
@@ -224,6 +225,141 @@ def test_chatter_template_preserves_populated_history_and_reverses(tmp_path):
             assert old_edge.objects.filter(pk=edge.pk).order_by().values().get() == source_values
             history.migrate("messaging", "0003_chatter_kind_schema")
             legacy = False
+    finally:
+        if legacy:
+            executor.apply_migration(before.clone(), migration)
+            executor.apply_migration(middle.clone(), schema_migration)
+
+
+FAMILY = (
+    ("Message", "thread"), ("Part", "message__thread"), ("Reaction", "message__thread"),
+    ("Recipient", "message__thread"), ("MessageEdge", "src__thread"), ("ThreadFollower", "thread"),
+    ("ThreadAttachment", "thread"),
+)
+
+
+def family(state_apps, thread_ids):
+    """The rows of these threads that store their thread's canonical access parent, per family model."""
+    return [
+        state_apps.get_model("messaging", name)._base_manager.filter(**{f"{path}_id__in": thread_ids}).order_by()
+        for name, path in FAMILY
+    ]
+
+
+def kind_indexed(model) -> bool:
+    with connection.cursor() as cursor:
+        constraints = connection.introspection.get_constraints(cursor, model._meta.db_table)
+    return any(item["index"] and item["columns"] == ["kind"] for item in constraints.values())
+
+
+@pytest.mark.django_db(transaction=True)
+def test_parentless_chatter_adopts_its_record_with_its_family_and_history(tmp_path):
+    """A thread from before threads carried their record adopts its only chatter edge's record.
+
+    Its family rows, those of threads merged into it and its history rows follow the
+    record (``Thread.access_parent``). Two edges, a channel, or a record that no longer
+    exists are refused by thread and edge, and a refusal rolls the adoption back.
+    """
+    template = import_module("angee.messaging.compose_migrations.messaging.chatter_kind")
+    schema = import_module("angee.messaging.compose_migrations.messaging.chatter_kind_schema")
+    migration = template.Migration("0002_chatter_kind", "messaging")
+    schema_migration = schema.Migration("0003_chatter_kind_schema", "messaging")
+    before = legacy_state()
+    middle = before.clone()
+    for operation in migration.operations:
+        operation.state_forwards("messaging", middle)
+    Doc = apps.get_model("chatterdemo", "ChatterDoc")
+    Thread = apps.get_model("messaging", "Thread")
+    with system_context(reason="fixtures.load"):
+        record = Doc.objects.create(title="Adopted chatter")
+        adopted = record.message_thread()
+        record.message_post("Posted before threads carried their record")
+        user = get_user_model().objects.create_user(username="adoption-reader", audience="member")
+        party = apps.get_model("parties", "Party").objects.for_user(user)
+        apps.get_model("messaging", "ThreadFollower").objects.create(
+            thread=adopted, party=party, notification_policy="email", subtype_keys=["comment"],
+        )
+        member_record = Doc.objects.create(title="Merged into the adopted chatter")
+        member = member_record.message_thread()
+        member_record.message_post("Kept on the merged thread")
+        adopted.fold([member])
+        doubled_record = Doc.objects.create(title="Two chatter edges")
+        doubled = doubled_record.message_thread()
+        second_record = Doc.objects.create(title="A second edge's record")
+        channelled = Doc.objects.create(title="Chatter on a channel thread").message_thread()
+        bare = Doc.objects.create(title="No chatter edge left").message_thread()
+        channel = make_integration(
+            "adoption-source", model=apps.get_model("messaging", "Channel"), backend_class="manual",
+        )
+    doc_type = ContentType.objects.get_for_model(Doc).pk
+    thread_type = ContentType.objects.get_for_model(Thread).pk
+    executor = MigrationExecutor(connection)
+    executor.unapply_migration(middle.clone(), schema_migration)
+    executor.unapply_migration(before.clone(), migration)
+    legacy = True
+    try:
+        old_thread = before.apps.get_model("messaging", "Thread")
+        old_edge = before.apps.get_model("messaging", "ThreadAttachment")
+        old_history = before.apps.get_model("messaging", "HistoricalThread")
+        parentless = [adopted.pk, doubled.pk, channelled.pk, bare.pk]
+        old_thread.objects.filter(pk__in=parentless).update(parent_content_type=None, parent_object_id=None)
+        old_history.objects.filter(id=adopted.pk).update(parent_content_type=None, parent_object_id=None)
+        old_thread.objects.filter(pk=channelled.pk).update(channel_id=channel.pk)
+        # A parentless thread's rows name the thread itself, and so do those of threads merged into it.
+        for rows in family(before.apps, [adopted.pk, member.pk]):
+            rows.update(parent_content_type_id=thread_type, parent_object_id=adopted.pk)
+        edge = old_edge.objects.get(thread_id=adopted.pk, role="chatter")
+        second = old_edge.objects.filter(thread_id=doubled.pk, role="chatter").values().get()
+        del second["id"]
+        second_edge = old_edge.objects.create(**{**second, "object_id": second_record.pk})
+        old_edge.objects.filter(thread_id=bare.pk, role="chatter")._raw_delete(connection.alias)
+        with project_history(tmp_path) as history:
+            history.start(before, *sorted({label for label, _ in before.models}))
+            history.copy(
+                "messaging", template, "0002_chatter_kind", {"0000_messaging_parent_link_leaf": "0001_initial"},
+            )
+            history.copy(
+                "messaging", schema, "0003_chatter_kind_schema", {"0000_messaging_chatter_kind": "0002_chatter_kind"},
+            )
+            old_edge.objects.filter(pk=edge.pk).update(object_id=record.pk + 1000000)
+            with pytest.raises(ValueError, match=f"no longer exist.*thread {adopted.pk} edge {edge.pk}"):
+                history.migrate("messaging", "0002_chatter_kind")
+            assert old_thread.objects.get(pk=adopted.pk).parent_object_id is None
+            old_edge.objects.filter(pk=edge.pk).update(object_id=record.pk)
+            with pytest.raises(ValueError, match="must match their thread parent") as refused:
+                history.migrate("messaging", "0002_chatter_kind")
+            for thread in (doubled, channelled):
+                assert f"thread {thread.pk} edge" in str(refused.value)
+            assert f"thread {adopted.pk} " not in str(refused.value)
+            assert old_thread.objects.get(pk=adopted.pk).parent_object_id is None
+            old_edge.objects.filter(pk=second_edge.pk)._raw_delete(connection.alias)
+            old_edge.objects.filter(thread_id=channelled.pk, role="chatter")._raw_delete(connection.alias)
+            history.migrate("messaging", "0003_chatter_kind_schema")
+            legacy = False
+            threads = Thread._base_manager.in_bulk([adopted.pk, member.pk, doubled.pk, channelled.pk, bare.pk])
+            assert (threads[adopted.pk].parent_content_type_id, threads[adopted.pk].parent_object_id) == (
+                doc_type, record.pk,
+            )
+            assert (threads[doubled.pk].parent_object_id, threads[doubled.pk].kind) == (doubled_record.pk, "chatter")
+            assert threads[member.pk].parent_object_id == member_record.pk
+            for thread in (channelled, bare):
+                assert (threads[thread.pk].parent_object_id, threads[thread.pk].kind) == (None, "conversation")
+            messages, *_, followers, _edges = family(apps, [adopted.pk, member.pk])
+            assert set(messages.values_list("thread_id", flat=True)) == {adopted.pk, member.pk}
+            assert followers.filter(thread_id=adopted.pk).exists()
+            parents = {
+                (row["parent_content_type_id"], row["parent_object_id"])
+                for rows in family(apps, [adopted.pk, member.pk])
+                for row in rows.values("parent_content_type_id", "parent_object_id")
+            }
+            assert parents == {(doc_type, record.pk)}
+            HistoricalThread = apps.get_model("messaging", "HistoricalThread")
+            assert set(
+                HistoricalThread.objects.filter(id=adopted.pk).values_list(
+                    "parent_content_type_id", "parent_object_id", "kind",
+                ),
+            ) == {(doc_type, record.pk, "chatter")}
+            assert kind_indexed(Thread) and kind_indexed(HistoricalThread)
     finally:
         if legacy:
             executor.apply_migration(before.clone(), migration)
