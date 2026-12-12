@@ -751,7 +751,9 @@ class PartiesIdentityMutation:
         certain: bool = False,
         groupings: list[list[str]] | None = None,
     ) -> list[DuplicateSetOutcomeType]:
-        """Merge each confirmed set into its oldest member as the signed-in person; return every outcome.
+        """Merge each confirmed set into its survivor as the signed-in person; return every outcome.
+
+        The survivor is the oldest member of the set's kind: a member of no kind adopts the others'.
 
         ``digests`` are the sets' ``digest`` from ``duplicate_set_previews``, one per set, judged with the
         same ``groupings``: a set whose shown facts changed since is refused, to be looked at again.
