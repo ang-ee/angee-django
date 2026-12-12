@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, field
 from functools import cached_property
@@ -42,15 +43,24 @@ every stored checklist state is assessed again under the new rule.
 RESERVED_CATEGORY_KEYS = frozenset({"status", "next_blocking"})
 """Category keys the record's own ``checklist_status`` and ``checklist_next_blocking`` filters claim."""
 
+_CODE_FORMAT = re.compile(r"[a-z][a-z0-9_]*")
+"""A finding code's spelling: one lowercase word, digits and underscores after its first letter."""
+
 
 @dataclass(frozen=True)
 class ChecklistFinding:
-    """An evaluated item and the exact readable records supporting it."""
+    """An evaluated item and the exact readable records supporting it.
+
+    ``codes`` name why the item has its status, for a program to count and
+    branch on, as :attr:`Checklist.codes` declares them for the item; ``detail``
+    says it to a person. No status depends on them.
+    """
 
     key: str
     status: str
     detail: str = ""
     evidence: Iterable[models.Model] = ()
+    codes: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -92,11 +102,17 @@ class ChecklistItem:
 
 @dataclass(frozen=True)
 class Checklist:
-    """A model's ordered categories and items, extended by composed donors through ``super()``."""
+    """A model's ordered categories and items, extended by composed donors through ``super()``.
+
+    ``codes`` is the vocabulary of finding codes, by item key: the codes a
+    finding for that item may carry. Under ``None`` are the codes a finding for
+    any item may carry, for a rule that answers every item the same way.
+    """
 
     categories: tuple[ChecklistCategory, ...] = ()
     items: tuple[ChecklistItem, ...] = ()
     supersessions: Mapping[str, tuple[str, ...]] = field(default_factory=dict, hash=False)
+    codes: Mapping[str | None, tuple[str, ...]] = field(default_factory=dict, hash=False)
     _index: dict[str, ChecklistItem] = field(init=False, repr=False, compare=False, hash=False)
 
     def __post_init__(self) -> None:
@@ -110,17 +126,23 @@ class Checklist:
         categories: Iterable[ChecklistCategory] = (),
         items: Iterable[ChecklistItem] = (),
         supersessions: Mapping[str, tuple[str, ...]] | None = None,
+        codes: Mapping[str | None, Iterable[str]] | None = None,
     ) -> Checklist:
         """Append declarations and name the findings that replace retired attention.
 
         Superseded attention remains visible until every replacement has a
-        readable result on the current revision.
+        readable result on the current revision. ``codes`` appends to each
+        named item's codes, whichever donor declared the item, and ``None``
+        appends to the codes of every item.
         """
         if supersessions is not None and self.supersessions.keys() & supersessions.keys():
             raise ValueError("A retired checklist key has more than one supersession declaration.")
+        merged = dict(self.codes)
+        for key, added in (codes or {}).items():
+            merged[key] = (*merged.get(key, ()), *added)
         return Checklist(
             categories=(*self.categories, *categories), items=(*self.items, *items),
-            supersessions={**self.supersessions, **(supersessions or {})},
+            supersessions={**self.supersessions, **(supersessions or {})}, codes=merged,
         )
 
     @property
@@ -136,7 +158,7 @@ class Checklist:
         Categories, items and supersessions, under :data:`CHECKLIST_RULE_VERSION`:
         a stored checklist state assessed under another declaration or another
         rule carries another digest, so the state's owner knows to assess it
-        again. Labels are left out: they name, and no status depends on them.
+        again. Labels and codes are left out: they name, and no status depends on them.
         """
 
         declaration = {
@@ -157,8 +179,13 @@ class Checklist:
 
         return tuple(item for item in self.items if item.category == category)
 
+    def item_codes(self, key: str) -> tuple[str, ...]:
+        """Return the codes a finding for item ``key`` may carry: those of every item, then the item's own."""
+
+        return (*self.codes.get(None, ()), *self.codes.get(key, ()))
+
     def problems(self) -> list[str]:
-        """Describe duplicate keys and unknown or reserved categories, for the system check."""
+        """Describe duplicate keys, unknown or reserved categories and misdeclared codes, for the system check."""
 
         problems: list[str] = []
         category_keys = [category.key for category in self.categories]
@@ -179,4 +206,15 @@ class Checklist:
                 problems.append(f"superseded item {key!r} requires distinct replacement keys")
             if missing := set(replacements) - set(item_keys):
                 problems.append(f"superseded item {key!r} names undeclared replacements {sorted(missing)!r}")
+        every_item = self.codes.get(None, ())
+        for coded, codes in sorted(self.codes.items(), key=lambda declared: declared[0] or ""):
+            owner = "every item" if coded is None else f"item {coded!r}"
+            if coded is not None and coded not in item_keys:
+                problems.append(f"codes name the undeclared item {coded!r}")
+            for code in dict.fromkeys(codes):
+                if not (isinstance(code, str) and _CODE_FORMAT.fullmatch(code)):
+                    problems.append(f"code {code!r} of {owner} is not a lowercase identifier")
+            declared = codes if coded is None else (*every_item, *codes)
+            for code in dict.fromkeys(code for code in codes if declared.count(code) > 1):
+                problems.append(f"code {code!r} is declared more than once for {owner}")
         return problems

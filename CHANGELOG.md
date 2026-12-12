@@ -10,6 +10,21 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **Checklist findings carry declared codes.** `ChecklistFinding.codes` names
+  why a finding has its status, for a program to count and branch on; its detail
+  says it to a person. `Checklist.extend(codes=...)` declares, by item key, the
+  codes each item's findings may carry, and under `None` those every item's
+  findings may carry; a donor appends codes to any item. `checklists.E004`
+  reports malformed, duplicate and misplaced codes. `ChecklistResult.codes`
+  stores them: `record`, `record_batch` and `checklist_record(codes=)` refuse a
+  code the checklist does not declare for the item, and the workflow bridge
+  records the finding's codes. `ChecklistItemAssessment.codes` and the GraphQL
+  item's `codes` read them. No status, digest or `CHECKLIST_RULE_VERSION` reads
+  them, so no stored checklist state is assessed again.
+  **Upgrade:** hosts that review their own migration history author the new
+  column (`manage.py makemigrations checklists`) before provisioning; earlier
+  results read no codes.
+
 - **The chatter-kind upgrade adopts parentless chatter threads (#702, #720).** A
   thread from before threads carried their record, with no channel and exactly one
   chatter edge, adopts that edge's record as its parent, and its history rows do

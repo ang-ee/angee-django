@@ -96,6 +96,7 @@ class Survey(RunSubject, ChecklistRunSubject, ChecklistMixin, AuditMixin, AngeeD
     def checklist(cls) -> Checklist:
         return super().checklist().extend(
             items=(ChecklistItem("title", "Title present", blocking=True), ChecklistItem("owner", "Owner known")),
+            codes={"owner": ("no_owner",)},
         )
 
     @classmethod
@@ -116,7 +117,7 @@ class Survey(RunSubject, ChecklistRunSubject, ChecklistMixin, AuditMixin, AngeeD
             )
         return (
             ChecklistFinding(key, ChecklistStatus.PASSED, "Owner on file.") if self.owner_name
-            else ChecklistFinding(key, ChecklistStatus.UNRESOLVED, "Owner unknown.")
+            else ChecklistFinding(key, ChecklistStatus.UNRESOLVED, "Owner unknown.", codes=("no_owner",))
         )
 
     def checklist_resolve(self, key: str, *, actor: Any) -> DecisionRequest | None:
