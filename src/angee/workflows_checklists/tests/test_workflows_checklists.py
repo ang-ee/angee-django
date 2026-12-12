@@ -189,6 +189,7 @@ def test_a_refresh_starts_one_run_for_the_record_as_the_workflow_principal(world
     assert (run.status, run.hold) == (RunStatus.WAITING, "decision")
     assert _results(survey, "title") == [("passed", "Title present.")]
     assert _results(survey, "owner") == [("unresolved", "Owner unknown.")]
+    assert ChecklistResult._base_manager.get(parent_object_id=survey.pk, key="owner").codes == ["no_owner"]
     assert _open_question(survey).kind == "Confirm owner"
     assert {row.revision for row in ChecklistResult._base_manager.filter(parent_object_id=survey.pk)} == {token}
 

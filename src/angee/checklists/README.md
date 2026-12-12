@@ -57,7 +57,7 @@ definition checklists/result {
 `ChecklistResult.check` refuses the following:
 - a misplaced mixin (`checklists.E001`);
 - a type without a relation, or a relation without a type (`E002`, `E003`);
-- duplicate keys, or unknown or reserved categories (`E004`);
+- duplicate keys, unknown or reserved categories, or misdeclared codes (`E004`);
 - items without a content token (`E005`).
 
 ## Record results
@@ -66,8 +66,8 @@ definition checklists/result {
 inspection.checklist_record("owner", ChecklistStatus.PASSED, "Owner confirmed.", evidence=(step,))
 ```
 
-`ChecklistResultManager.record` refuses an undeclared key, an unknown status
-and `not_checked`, which is the absence of a result rather than one. It stores
+`ChecklistResultManager.record` refuses an undeclared key or code, an unknown
+status and `not_checked`, which is the absence of a result rather than one. It stores
 the record's current token and links each evidence record. Hold the record's
 row lock from the check's reads until recording, so a concurrent edit cannot
 be stamped as checked content. The result's `create` follows the owning type's
@@ -93,6 +93,29 @@ system reasons. Both parents are binding keys: ordinary saves, raw saves and
 collection writes cannot rebind them. A result stores its canonical checked
 record in `parent_content_type` and `parent_object_id`.
 
+A finding names why it has its status in `codes`, for a program to count and
+branch on; `detail` says it to a person. The checklist declares, by item key,
+the codes each item's findings may carry. A donor appends codes to any item,
+its own or one another donor declared, and the codes under `None` may be
+carried by every item's findings, for a rule that answers every item the same
+way:
+
+```python
+super().checklist().extend(codes={None: ("not_set_up",), "owner": ("not_on_file", "left")})
+
+ChecklistFinding("owner", ChecklistStatus.CONFLICT, "The owner on file has left.", (step,), codes=("left",))
+inspection.checklist_record("owner", ChecklistStatus.CONFLICT, "The owner on file has left.", codes=("left",))
+```
+
+A code is a lowercase identifier, declared once for an item (`E004`). Both
+recorders refuse a code the checklist does not declare for the item and store
+each code once, in the finding's order. No status reads codes, and the
+checklist's digest leaves them out, so a new code assesses no stored state
+again; a result keeps the codes it was recorded with.
+`ChecklistItemAssessment.codes`, and `codes` on the GraphQL item, are the latest
+readable result's codes as recorded: on a `stale` item they describe the
+content before the change, as its detail does.
+
 For a complete evaluation, capture `checklist_revision()` in the same snapshot
 as the inputs. Publish one `ChecklistFinding` per declared item with
 `checklist_record_batch(revision=..., results=...)`. The recorder takes the
@@ -110,7 +133,9 @@ against the token it was evaluated at:
 ```python
 token = inspection.checklist_revision()
 finding = inspection.checklist_finding("owner", actor=actor)
-inspection.checklist_record(finding.key, finding.status, finding.detail, evidence=finding.evidence, revision=token)
+inspection.checklist_record(
+    finding.key, finding.status, finding.detail, evidence=finding.evidence, revision=token, codes=finding.codes,
+)
 ```
 
 With `revision`, the recorder takes the record lock, compares the canonical

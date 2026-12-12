@@ -532,7 +532,7 @@ to distinguish questions they can answer from questions they issued.
 checks only; readiness a model can compute stays a verb-eligibility condition.
 
 **Checklist result** — one append-only outcome of one item on one record, with
-its status, detail, the record's content token and its evidence links. The
+its status, detail and codes, the record's content token and its evidence links. The
 latest result per item wins. A result shows only when its record and every
 evidence link are readable to the reader, signed in or anonymous; deleting an
 evidence record deletes the results it supports.
@@ -553,6 +553,13 @@ read the record's assessment at its current token.
 **Item rule** — `checklist_finding(key, actor=)`, the method a model implements
 to return the finding for one declared item from its stored facts. It only
 reads; its caller records the finding, so the checklist stays recorded.
+
+**Finding code** — a lowercase identifier naming why a finding has its status
+(`ChecklistFinding.codes`), for a program to count and branch on; the detail
+says it to a person. The checklist declares the codes each item's findings may
+carry (`Checklist.extend(codes=...)`), the recorder refuses any other, and no
+status reads them. Distinct from a `system_context` reason, which names why a
+system write happened.
 
 **Checklist completion** — every declared item's latest result is stamped with
 the record's current content token. The checklist owner tests it at each

@@ -45,6 +45,7 @@ class Inspection(ChecklistMixin, AngeeDataModel):
                     ChecklistItem("totals", "Totals agree", category="content", blocking=True),
                     ChecklistItem("marker", "Printed marker", category="content"),
                 ),
+                codes={None: ("not_set_up",), "totals": ("sum_differs", "line_missing")},
             )
         )
 
@@ -78,7 +79,11 @@ class CraneInspection(Inspection):
 
     @classmethod
     def checklist(cls) -> Checklist:
-        return super().checklist().extend(items=(ChecklistItem("load", "Load rating", category="content"),))
+        """Add an item, and a code to the parent's ``totals``, as a composed donor extends another's checklist."""
+        return super().checklist().extend(
+            items=(ChecklistItem("load", "Load rating", category="content"),),
+            codes={"totals": ("load_excluded",), "load": ("over_rating",)},
+        )
 
 
 class Notice(ChecklistMixin, AngeeDataModel):

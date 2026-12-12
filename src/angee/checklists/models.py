@@ -198,14 +198,18 @@ class ChecklistMixin(models.Model):
         *,
         evidence: Iterable[models.Model] = (),
         revision: str | None = None,
+        codes: Iterable[str] = (),
     ) -> ChecklistResult:
         """Record one result for item ``key`` under the ambient actor; see :meth:`ChecklistResultManager.record`.
 
         ``revision`` is the token the finding was evaluated at; the recorder
-        refuses it when the record has moved on.
+        refuses it when the record has moved on. ``codes`` are the finding's
+        codes, each declared for the item.
         """
 
-        return _result_model().objects.record(self, key, status, detail, evidence=evidence, revision=revision)
+        return _result_model().objects.record(
+            self, key, status, detail, evidence=evidence, revision=revision, codes=codes,
+        )
 
     def checklist_revision(self) -> str | None:
         """Capture the canonical revision in the snapshot used for evaluation."""
@@ -264,9 +268,11 @@ class ChecklistResult(ParentAccessMixin, AppendOnlyModel, AuditMixin, RecordRefM
     The ``parent`` generic foreign key stores :func:`rebac.generic_target`; the
     target type's addon declares the relation authorizing this parent
     (``permissions.zed``). ``revision`` is the parent's content token when the
-    result was recorded. Rows are append-only: the latest row per item is its
-    result. Merging the parent keeps the rows on the merged parent; deleting the
-    parent, or any parent a result has as evidence, deletes the results through
+    result was recorded. ``codes`` are the finding's codes, each declared for the
+    item when it was recorded; no status reads them. Rows are append-only: the
+    latest row per item is its result. Merging the parent keeps the rows on the
+    merged parent; deleting the parent, or any parent a result has as evidence,
+    deletes the results through
     :meth:`ChecklistResultManager.delete_for_record` and
     :meth:`~ChecklistResultManager.delete_supported_by`.
     """
@@ -291,6 +297,7 @@ class ChecklistResult(ParentAccessMixin, AppendOnlyModel, AuditMixin, RecordRefM
     status = StateField(choices_enum=ChecklistStatus, status_display="pill")
     detail = models.TextField(blank=True, default="")
     revision = models.CharField(max_length=255, blank=True, default="")
+    codes = models.JSONField(default=list, db_default=[], blank=True)
 
     objects = ChecklistResultManager()
 
@@ -403,7 +410,8 @@ def _checklist_errors(model: type[ChecklistMixin]) -> list[checks.CheckMessage]:
     errors: list[checks.CheckMessage] = [
         checks.Error(
             f"{model._meta.label}.checklist(): {problem}.",
-            hint="Give every item and category a unique key, and every item a declared category.",
+            hint="Give every item and category a unique key, every item a declared category, and every code "
+            "a lowercase identifier declared once for a declared item.",
             obj=model,
             id="checklists.E004",
         )

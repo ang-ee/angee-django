@@ -9,6 +9,7 @@ under the actor that holds the inspection's write and reads the report.
 from __future__ import annotations
 
 import json
+from dataclasses import replace
 from time import monotonic
 from typing import Any, cast
 from unittest.mock import patch
@@ -114,9 +115,14 @@ def world(db: None) -> Any:
     return world
 
 
-def _record(world: Any, key: str, status: str, detail: str = "", *, evidence: tuple[Any, ...] = (), actor=None):
+def _record(
+    world: Any, key: str, status: str, detail: str = "", *, evidence: tuple[Any, ...] = (), actor=None,
+    codes: tuple[str, ...] = (),
+):
     with actor_context(actor or world.writer):
-        return world.inspection.checklist_record(key, status, detail or f"{key} {status}", evidence=evidence)
+        return world.inspection.checklist_record(
+            key, status, detail or f"{key} {status}", evidence=evidence, codes=codes,
+        )
 
 
 def _assess(world: Any, actor: Any) -> Any:
@@ -186,6 +192,33 @@ def test_declaration_problems_name_duplicates_unknown_and_reserved_categories() 
         "category 'status' is reserved",
         "item 'one' is declared more than once",
         "item 'two' names the undeclared category 'missing'",
+    ]
+
+
+def test_donors_extend_each_items_codes_and_codes_leave_the_digest_alone() -> None:
+    base = Checklist(items=(ChecklistItem("one", "One"), ChecklistItem("two", "Two")))
+    first = base.extend(codes={None: ("not_set_up",), "one": ("missing",)})
+    extended = first.extend(items=(ChecklistItem("three", "Three"),), codes={"one": ("late",), "three": ("over",)})
+    assert extended.item_codes("one") == ("not_set_up", "missing", "late")
+    assert extended.item_codes("two") == ("not_set_up",)
+    assert extended.item_codes("three") == ("not_set_up", "over")
+    assert extended.problems() == []
+    assert first.digest == base.digest
+    assert extended.digest == base.extend(items=(ChecklistItem("three", "Three"),)).digest
+
+
+def test_declaration_problems_name_malformed_duplicate_and_misplaced_codes() -> None:
+    checklist = Checklist(items=(ChecklistItem("one", "One"),)).extend(codes={
+        None: ("shared", "shared"),
+        "one": ("Bad-Code", "shared", "own", "own"),
+        "gone": ("left",),
+    })
+    assert checklist.problems() == [
+        "code 'shared' is declared more than once for every item",
+        "codes name the undeclared item 'gone'",
+        "code 'Bad-Code' of item 'one' is not a lowercase identifier",
+        "code 'shared' is declared more than once for item 'one'",
+        "code 'own' is declared more than once for item 'one'",
     ]
 
 
@@ -277,6 +310,87 @@ def test_recording_refuses_an_undeclared_key_or_status(world: Any, key: str, sta
         _record(world, key, status)
     assert field in raised.value.message_dict
     assert not ChecklistResult._base_manager.exists()
+
+
+def test_recording_stores_codes_and_every_reader_reads_them_back(world: Any) -> None:
+    single = _record(world, "totals", "conflict", "Totals differ.", codes=("sum_differs", "not_set_up", "sum_differs"))
+    assert ChecklistResult._base_manager.get(pk=single.pk).codes == ["sum_differs", "not_set_up"]
+    with actor_context(world.writer):
+        world.inspection.checklist_record_batch(
+            revision=world.inspection.checklist_revision(),
+            results=[
+                ChecklistFinding(key, "risk", "A line is missing.", codes=("line_missing",)) if key == "totals"
+                else ChecklistFinding(key, "not_applicable", "Not set up.", codes=("not_set_up",)) if key == "marker"
+                else ChecklistFinding(key, "passed")
+                for key in world.inspection.checklist().keys
+            ],
+        )
+    stored = ChecklistResult._base_manager.exclude(pk=single.pk)
+    assert dict(stored.values_list("key", "codes")) == {
+        "owner": [], "signature": [], "totals": ["line_missing"], "marker": ["not_set_up"],
+    }
+    expected = {"owner": (), "signature": (), "totals": ("line_missing",), "marker": ("not_set_up",)}
+    assert {item.key: item.codes for item in _assess(world, world.reader).items} == expected
+    page = ChecklistResult.objects.assess_page(Inspection, [world.inspection.pk], actor=world.reader)
+    assert {item.key: item.codes for item in page[world.inspection.pk].items} == expected
+
+
+@pytest.mark.parametrize(
+    ("key", "codes"),
+    [
+        pytest.param("owner", ("sum_differs",), id="another-items-code"),
+        pytest.param("totals", ("load_excluded",), id="a-child-models-code"),
+        pytest.param("totals", ("sum_differs", "Sum_Differs"), id="misspelt"),
+    ],
+)
+def test_recording_refuses_a_code_the_checklist_does_not_declare_for_the_item(
+    world: Any, key: str, codes: tuple[str, ...],
+) -> None:
+    with pytest.raises(ValidationError) as raised:
+        _record(world, key, "risk", codes=codes)
+    assert "codes" in raised.value.message_dict
+    with actor_context(world.writer), pytest.raises(ValidationError) as raised:
+        world.inspection.checklist_record_batch(
+            revision=world.inspection.checklist_revision(),
+            results=[
+                ChecklistFinding(item, "risk", codes=codes if item == key else ())
+                for item in world.inspection.checklist().keys
+            ],
+        )
+    assert "codes" in raised.value.message_dict
+    assert not ChecklistResult._base_manager.exists()
+
+
+def test_codes_change_neither_a_status_nor_the_digest(world: Any, kept: None) -> None:
+    declaration = Inspection.checklist()
+    assert declaration.codes and declaration.digest == replace(declaration, codes={}).digest
+    with system_context(reason="tests.checklists.codes"):
+        coded = Inspection.objects.create(name=world.inspection.name, notes=world.inspection.notes)
+    _grant(coded, "writer", world.writer)
+    _grant(coded, "reader", world.reader)
+    outcomes = {
+        "owner": ("passed", ()),
+        "signature": ("not_applicable", ("not_set_up",)),
+        "totals": ("conflict", ("sum_differs", "line_missing")),
+    }
+    with actor_context(world.writer):
+        for key, (status, codes) in outcomes.items():
+            world.inspection.checklist_record(key, status, "Recorded.")
+            coded.checklist_record(key, status, "Recorded.", codes=codes)
+
+    def read(record: Any) -> Any:
+        with actor_context(world.reader):
+            assessed = record.checklist_assessment()
+        return (
+            assessed.status, assessed.detail, [(group.key, group.status, group.detail) for group in assessed.groups],
+            [(item.key, item.status, item.detail, item.stale) for item in assessed.items],
+        )
+
+    assert read(coded) == read(world.inspection)
+    assert read(coded)[0] == "conflict"
+    states = _states()
+    assert states[coded.pk] == states[world.inspection.pk]
+    assert states[coded.pk]["digest"] == declaration.digest
 
 
 def test_recording_requires_the_records_write_and_readable_canonical_evidence(world: Any) -> None:
@@ -790,7 +904,9 @@ _DOCUMENT = """
         checklist {
           status detail complete stale
           groups { key status detail item_keys }
-          items { key label status detail stale evidence { model id label } waiting { model id label people mine } }
+          items {
+            key label status detail codes stale evidence { model id label } waiting { model id label people mine }
+          }
         }
       }
     }
@@ -804,6 +920,7 @@ def _schema() -> Any:
 def test_the_node_projection_reads_the_rule_with_readable_evidence(world: Any) -> None:
     _record(world, "owner", "passed", "Owner confirmed.", evidence=(world.report,))
     _record(world, "signature", "risk", "Signature smudged.", evidence=(world.hidden,))
+    _record(world, "totals", "conflict", "Totals differ.", codes=("sum_differs",))
     data = result_data(execute_schema(_schema(), _DOCUMENT, user=world.auditor))
     [row] = data["inspections"]
     assessed = _assess(world, world.auditor)
@@ -811,6 +928,7 @@ def test_the_node_projection_reads_the_rule_with_readable_evidence(world: Any) -
     assert (checklist["status"], checklist["detail"]) == (assessed.status, assessed.detail)
     assert [group["status"] for group in checklist["groups"]] == [group.status for group in assessed.groups]
     items = {item["key"]: item for item in checklist["items"]}
+    assert (items["totals"]["codes"], items["owner"]["codes"]) == (["sum_differs"], [])
     assert items["owner"]["evidence"] == [
         {"model": "checklistdemo.Report", "id": world.report.sqid, "label": str(world.report)},
     ]
@@ -1071,6 +1189,22 @@ def test_a_child_declares_items_on_the_rows_its_canonical_parent_carries(world: 
     with pytest.raises(ValidationError):
         with actor_context(world.writer):
             world.inspection.checklist_record("load", "passed")
+
+
+def test_a_donors_codes_extend_its_own_items_and_those_it_inherits(world: Any) -> None:
+    with system_context(reason="tests.checklists.child.codes"):
+        crane = CraneInspection.objects.create(name="Tower crane", notes="")
+    _grant(crane.inspection_ptr, "writer", world.writer)
+    with actor_context(world.writer):
+        crane.checklist_record("totals", "risk", "A load is left out.", codes=("load_excluded", "sum_differs"))
+        crane.checklist_record("load", "risk", "Rated below the load.", codes=("over_rating",))
+        crane.checklist_record("owner", "not_applicable", "No owner rule.", codes=("not_set_up",))
+        assessed = crane.checklist_assessment()
+    assert {item.key: item.codes for item in assessed.items if item.codes} == {
+        "owner": ("not_set_up",), "totals": ("load_excluded", "sum_differs"), "load": ("over_rating",),
+    }
+    with actor_context(world.writer), pytest.raises(ValidationError, match="load_excluded"):
+        world.inspection.checklist_record("totals", "risk", codes=("load_excluded",))
 
 
 def test_recording_a_result_publishes_a_change_its_record_reads_observe(
