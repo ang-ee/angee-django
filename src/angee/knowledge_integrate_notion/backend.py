@@ -678,7 +678,9 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
         elif cursor.phase == "confirm_empty":
             rows = stream.links.absence_eligible()
         else:
+            # Only rows resolve references: a mapping's compound children carry its own payloads.
             rows = stream.links.filter(
+                parent__isnull=True,
                 status=LinkStatus.CURRENT,
                 last_seen_at__gte=cursor.started_at,
             )
