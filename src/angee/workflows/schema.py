@@ -971,8 +971,8 @@ class WorkflowActionMutation:
     @strawberry.mutation
     @action_guard("Cancel run failed.")
     def cancel_workflow_run(self, info: strawberry.Info, id: PublicID) -> ActionResult:
-        """Cancel one writable active run through the execution owner."""
-        run = authorized_action_target(info, WorkflowRun, id, "write")
+        """Cancel one authorized run's open work through the execution owner."""
+        run = authorized_action_target(info, WorkflowRun, id, "cancel")
         result = WorkflowRun.objects.cancel(run, actor=get_current_user(info))
         return ActionResult(ok=True, message=result.message)
 

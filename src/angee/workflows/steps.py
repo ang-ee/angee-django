@@ -191,7 +191,10 @@ class Fail(Settlement):
 
 @dataclass(frozen=True)
 class Ask(Settlement):
-    """One question admitted with the step's continuation state."""
+    """One question whose concerns use the run's reference map when applicable.
+
+    The decision's participants still require ordinary read on its concerns.
+    """
 
     request: DecisionRequest
     decision_id: Any = None
@@ -241,8 +244,12 @@ class Ask(Settlement):
                     adopted = None
             # A question taken over is the one its people already have: it is not asked, or mailed, again.
             decision = adopted if adopted is not None else manager.ask(self.request, actor=ctx.actor, ownerless=True)
+        policy = ctx.run.reference_policy
         for record in self.request.records:
-            ctx.record(record)
+            reference = policy is not None and policy.permission(
+                type(record), ctx.actor, reference=True, role="evidence",
+            ) != "read"
+            ctx.record(record, reference=reference)
         return replace(self, decision_id=decision.pk, adopt=None)
 
     def transition(self, rows: Any, step_run: Any, attempt: Any) -> int:
@@ -525,7 +532,12 @@ def check_live_version_steps(app_configs: Any = None, databases: Any = None, **k
     A step key retired from the registry breaks every such version: its runs fail and
     it cannot be started. Keep the key registered (``internal``) until this lists nothing.
     """
+    from angee.base.checks import stored_rows_current
+
     if not databases or "default" not in databases:
+        return []
+    read = (apps.get_model("workflows", name) for name in ("Workflow", "WorkflowVersion", "WorkflowRun"))
+    if not stored_rows_current("default", *read):
         return []
     registered = set(impl_registry(Step.registry_setting))
     versions = apps.get_model("workflows", "WorkflowVersion")._base_manager

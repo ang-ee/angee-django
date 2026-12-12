@@ -195,7 +195,9 @@ def _checklist_errors(errors: list[Any], *models_: Any) -> list[Any]:
 
 def test_the_check_accepts_the_declared_checklist_type(db: None) -> None:
     del db
-    assert set(ChecklistResult.declared_target_models().values()) == {Inspection, Notice, Shipment}
+    assert set(ChecklistResult.declared_target_models().values()) == {
+        Inspection, Notice, Shipment, apps.get_model("referencepermissions", "Selection"),
+    }
     assert [error for error in ChecklistResult.check() if error.id.startswith("checklists.")] == []
 
 
@@ -205,6 +207,7 @@ def test_the_check_reports_a_checklist_type_without_a_relation() -> None:
     assert sorted((error.id, error.obj.__name__) for error in errors) == [
         ("checklists.E002", "Inspection"),
         ("checklists.E002", "Notice"),
+        ("checklists.E002", "Selection"),
         ("checklists.E002", "Shipment"),
     ]
 
@@ -1409,7 +1412,7 @@ def test_edges_with_a_teardown_never_block_their_targets_deletion(db: None) -> N
 def test_deleting_evidence_costs_a_constant_per_supported_result(world: Any) -> None:
     """The edge index is read once per deletion, not once per edge of every collected result."""
 
-    def deleting(results: int) -> int:
+    def deleting(results: int) -> list[str]:
         with system_context(reason="tests.checklists.delete_cost"):
             evidence = Report.objects.create(name=f"Survey {results}")
         _grant(evidence, "reader", world.writer)
@@ -1417,16 +1420,20 @@ def test_deleting_evidence_costs_a_constant_per_supported_result(world: Any) -> 
             _record(world, key, "passed", evidence=(evidence,))
         with system_context(reason="tests.checklists.delete_cost"), CaptureQueriesContext(connection) as captured:
             Report.objects.filter(pk=evidence.pk).delete()
-        return len(captured)
+        return [query["sql"] for query in captured]
 
     with system_context(reason="tests.checklists.delete_cost"):
         Report.objects.filter(pk=Report.objects.create(name="Warm").pk).delete()
-    none, one, three = deleting(0), deleting(1), deleting(3)
-    # Native 0.42 deletion adds a fixed collection/registry cost for the first
-    # result. Each further result costs seven statements; keep the growth bound
-    # independent of that setup (the old per-revision edge walk cost 56 each).
-    assert one - none <= 22, (none, one, three)
-    assert three - one <= 2 * 7
+    empty, single, multiple = deleting(0), deleting(1), deleting(3)
+    none, one, three = len(empty), len(single), len(multiple)
+    # This host also installs workflows: result and evidence deletion each check
+    # for unfinished runs and audit that structural read (four more per result).
+    assert one - none <= 25, (none, one, three)
+    assert three - one <= 2 * 11, (none, one, three)
+    # The schema/edge index must remain shared, irrespective of collection size.
+    assert sum('FROM "rebac_schemageneration"' in sql for sql in single) == sum(
+        'FROM "rebac_schemageneration"' in sql for sql in multiple
+    )
 
 
 @pytest.mark.parametrize("deleted", ["child", "parent"])

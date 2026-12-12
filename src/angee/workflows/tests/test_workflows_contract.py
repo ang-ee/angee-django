@@ -204,3 +204,34 @@ def test_a_live_version_naming_an_unregistered_step_is_listed(execution: object)
     warnings = check_live_version_steps(databases=["default"])
     assert [warning.id for warning in warnings] == ["workflows.W003"]
     assert "retiring version 1 names unregistered steps: test_retiring_step" in warnings[0].msg
+
+
+def test_the_live_version_check_passes_over_the_previous_release_schema(
+    execution: object, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At the start of ``migrate`` W003 reads no table or column a pending migration has yet to add."""
+    from django.db import connections
+
+    from angee.workflows.steps import Done, check_live_version_steps
+    from angee.workflows.testing.drivers import load_workflow, register_steps
+
+    class Retiring(Step[dict, dict, None]):
+        key = "test_retiring_step"
+
+        def run(self, ctx: StepContext) -> Settlement:
+            return Done(output=ctx.input)
+
+    admin, _sent = execution  # type: ignore[misc]
+    with register_steps(Retiring):
+        document = {"nodes": {"entry": {"step": "test_retiring_step"}}}
+        load_workflow(document, key="retiring", actor=admin, subject_model="")
+    assert check_live_version_steps(databases=["default"])
+    introspection = connections["default"].introspection
+    described = introspection.get_table_description
+    monkeypatch.setattr(introspection, "get_table_description", lambda cursor, table: [
+        column for column in described(cursor, table) if column.name != "reference_admission"
+    ])
+    assert check_live_version_steps(databases=["default"]) == []
+    monkeypatch.undo()
+    monkeypatch.setattr(introspection, "table_names", lambda *args, **kwargs: [])
+    assert check_live_version_steps(databases=["default"]) == []

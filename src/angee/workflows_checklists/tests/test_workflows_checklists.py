@@ -1309,7 +1309,7 @@ def test_the_scheduled_sweep_asks_for_every_subject_model_whether_or_not_one_was
         with world.committing(execute=True):
             sweep_all()
     # The task that set the mark stands behind it and never lapses; the one sent in case it was lost does.
-    subjects = [Permit._meta.label, Survey._meta.label]
+    subjects = [apps.get_model("referencepermissions", "Selection")._meta.label, Permit._meta.label, Survey._meta.label]
     assert [(envelope["kwargs"]["model_label"], envelope["expires"]) for envelope in _sweeps_asked(world)] == [
         *((label, None) for label in subjects), *((label, SWEEP_ALL_SECONDS) for label in subjects),
     ]
@@ -1319,7 +1319,7 @@ def test_the_scheduled_sweep_asks_for_every_subject_model_whether_or_not_one_was
         },
     }
     _ask_for_sweep(world)
-    assert len(_sweeps_asked(world)) == 4
+    assert len(_sweeps_asked(world)) == 2 * len(subjects)
 
     # The first task sweeps. The second finds the mark cleared by a sweep that began after it was asked
     # for, and reads nothing: the changed record keeps its run.

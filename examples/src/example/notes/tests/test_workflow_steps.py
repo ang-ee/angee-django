@@ -271,9 +271,8 @@ class NoteWorkflowStepTests(TransactionTestCase):
         """Canceling just the child settles the parent through its declared canceled edge."""
 
         parent, child = self.start_parent(self.note())
-        with self.assertRaises(PermissionDenied):
-            WorkflowRun.objects.cancel(child, actor=self.owner)
-        self.workflow.with_actor(self.admin).grant_record_access("editor", self.owner)
+        self.assertEqual(child.run_as_id, self.owner.pk)
+        self.assertFalse(child.with_actor(self.owner).has_access("write"))
         WorkflowRun.objects.cancel(child, actor=self.owner)
         runner.tick()
         run_until(parent)

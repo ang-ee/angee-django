@@ -87,7 +87,6 @@ export const enWorkflowsMessages = {
   "studio.declarationBlocks": "Blocks",
   "studio.declarationPoints": "Extension points",
   "studio.declarationContributions": "Contributions",
-  "studio.declarationReferencePermissions": "Reference permissions",
   "studio.otherDeclarations": "Other declarations",
   "studio.join": "Waits for",
   "studio.joinAny": "Any incoming route",

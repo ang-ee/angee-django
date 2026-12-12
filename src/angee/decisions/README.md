@@ -18,6 +18,17 @@ administrator; concern links are references and do not lend authority. Existing 
 validation remains in the decision owner. Area packages must adapt producers
 that relied on the retired concern-based access scheme.
 
+Admission re-reads concerns before proposal validation and `prepare_request`.
+Ask-phase related IDs are read in batches. The asker, when it is the current
+workflow run's own service user, may cite references through the version's
+[trusted admission map](../workflows/README.md#reference-admission). Requesters,
+assignees and actorless evidence readers still need ordinary `read`, even when
+one also occupies the asking role. Applying an answer keeps ordinary related-row
+read and target write checks. Requests and evidence cannot choose permissions.
+Related-record admission refusals propagate as `ReferenceAdmissionDenied`
+(a `PermissionDenied`) through proposal validation and answering. Preserving
+that exception lets workflow execution discard staged disclosures on refusal.
+
 A consumer may contribute assignment fields through `Decision.assignee_fields()`
 and admission values through `Decision.prepare_request()`; their contracts and
 declaration check live on [Decision](models.py). Preparation runs in the ask's

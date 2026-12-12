@@ -1184,7 +1184,9 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         actor = current_actor()
         if actor is not None:
             if links:
-                readable_records([EvidenceReference.of(link) for link in links], [actor])
+                links = readable_records(
+                    [EvidenceReference.of(link) for link in links], [actor], reference=True, role="evidence",
+                )
         elif not is_sudo():
             raise PermissionDenied("Recording a checklist result without an actor requires a named system context.")
         return links

@@ -167,9 +167,14 @@ run's terminal failure audit; its steps cannot be retried after stopping.
 The [`permission schema`](permissions.zed) admits starts at workflow `comment`.
 Versions inherit their workflow's read and write permissions. A run, and its
 execution rows, is read by the user it runs as (its starter) and by the
-workflow's own viewers, commenters, editors and managers (`read_runs`). Cancel,
-retry and reprocess require workflow `write`; starting a run grants no
-additional authority. Unpublished drafts, draft revisions and layout also
+workflow's own viewers, commenters, editors and managers (`read_runs`). A run's
+starter or anyone with workflow `write` may cancel it through the run's `cancel`
+permission. This includes a service user that started the run with only workflow
+`comment`. The console offers cancellation through `can_cancel` while the run has
+open work. Deferred cancellation retains the requesting actor and rechecks
+`cancel` at delivery. Retry, operator resumption and reprocess still require
+workflow `write`; answering a question requires the decision's own `write`.
+Unpublished drafts, draft revisions and layout also
 require `write`; publishing requires `publish`, the workflow's own editors and
 managers. Execution rows and record links remain system written even when their
 workflow grants an actor `write`; the console dispatches operations through the
@@ -268,7 +273,8 @@ step with the same reason. Executing as a principal requires current delegation
 authority. Enabled triggers stored before this provenance was
 recorded must be enabled again before human-published versions can run.
 It also checks the actor's standing read access to the subject and each
-record-reference field in the frozen admitted input schema. The run retains
+record-reference field in the frozen admitted input schema, except explicit
+trusted [reference admission](#reference-admission). The run retains
 one canonical `StepRecord` edge per source with no step; ordinary input fields do
 not create edges. Readers can inspect these references through the run resource,
 with identities and relation-marked input values redacted when their current
@@ -391,6 +397,84 @@ kept. A changed workflow row installs its declared nodes, routes, labels and bin
 over any staff saved, whatever `publish` says: `publish: false` only leaves the served
 version as it was. A node staff added to a declared workflow goes with the next
 changed row, and nothing reports it.
+
+## Reference admission
+
+The referenced model declares `reference_permissions: ClassVar[frozenset[str]]`,
+empty by default. A composed donor can add the declaration to the canonical
+owner. Concrete children use that owner's allow-list. Each name must exist in
+the effective REBAC policy; `read`, `write`, `manage`, `delete`, `create` and
+write-shaped field permissions are refused. The declaration grants nothing.
+
+Only trusted install code or a workflow resource may set
+`Workflow.reference_admission`. For example, a resource's `fields` may include:
+
+```yaml
+reference_admission:
+  suppliers.Supplier:
+    permission: reference_read
+    inputs: [supplier]
+```
+
+Use one entry per canonical model. A concrete model and its canonical
+generic-pointer model share one entry; listing both is rejected by `angee.E059`.
+For example, a concrete `suppliers.DomesticSupplier` whose canonical model is
+`suppliers.Supplier` uses only the entry above.
+
+The supplier model must allow-list `reference_read`, and the workflow's input
+schema must declare `supplier` as a relation to it. `inputs` names top-level
+input fields (including relations nested beneath them); omitted fields retain
+ordinary read. `subject: true` opts in a declared subject of that canonical model.
+`install_definition(reference_admission=...)` accepts the same map inside a
+trusted installation with no actor. Omitting the argument preserves the installed
+map; `{}` clears it for future publications.
+
+The map lives outside the graph document. GraphQL, Studio and MCP draft edits
+cannot set it, and round trips preserve it. Publication validates it again and
+pins it and `subject_model` beside the immutable graph. A changed map produces a
+new version even when the graph is unchanged. Existing runs, resumes and request
+replays keep their pinned version. Attempts and replay recheck reference admission
+only when a map applies to the run's own service user (`Workflow.user`).
+The initialized user binding is immutable through instance and queryset writes,
+including system writes, and must name an IAM service account. A retained map
+applies only while that account has `kind=service`. Humans and other service
+users always require ordinary read.
+
+Steps opt in with `ctx.load(Model, public_id, reference=True)`,
+`ctx.subject_for_update(reference=True)` or `ctx.record(row, reference=True)`.
+The default `ctx.subject`, loads and records retain ordinary read. A reference
+load cannot also select `permission=`. Each verb re-reads rows under the selected
+permission on the canonical owner and record identity before admitting a concrete
+view, which retains its own access and field restrictions. It does not grant
+write, child access or reader access. Any refused reference admission, including
+a related value in a decision proposal, discards staged notes and evidence;
+database body writes roll back.
+Decision asking and checklist recording use the same map through the existing
+changeset run origin. They accept no permission selector from requests or evidence.
+`Ask` also records its concerns through the pinned run's map when an entry applies,
+otherwise through ordinary read. Decision participants still need ordinary read
+on every concern, and retained decision projections continue to check that read.
+
+Agent and prompt-building steps do not opt in. `ReadKnowledgePage` retains its
+existing publisher/delegation checks and actor-readable loading. The map neither
+grants trigger targets nor replaces `Step.grant_targets` or publisher authority.
+Reader projections continue to redact through ordinary read.
+
+`angee.E058` checks model allow-lists against composed source policy without
+database access; `angee.E059` checks resource declarations
+and, with `check --database default`, installed and retained maps against current
+policy. E059's database checks and runtime admission include synced overrides.
+These checks validate names and policy presence; the allow-list's narrowness is
+[owner-vouched](../../../docs/backend/guidelines.md#rebac), not proved by the checks.
+
+**Upgrade:** before automatic migration authoring, copy
+[`reference_admission.py`](compose_migrations/workflows/reference_admission.py)
+into the host's `runtime/workflows/migrations/` and replace its placeholder with
+the explicit workflows leaf. It adds the fields and pins existing versions'
+subject model from their workflow; maps default to empty. Graph hashes, runs and
+evidence stay intact, and an unchanged graph and policy still reuse the version.
+Keep the template for hosts predating this release; fresh installations need only
+their initial schema. Host-owned migration history owns this upgrade.
 
 ## Scoped publication holds
 

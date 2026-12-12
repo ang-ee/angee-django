@@ -10,6 +10,13 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **Policy change: a workflow run's starter may cancel its own run.** The run's
+  `cancel` permission admits its starter or a workflow `write` holder, including
+  a service user that started it with only `comment`. Immediate and deferred
+  cancellation, GraphQL and console eligibility use this permission. Retry,
+  operator resumption, reprocess, question answering, editing and error visibility
+  keep their existing permissions.
+
 - **A waiting workflow step asks its open question again.** Its asker calls
   `executor.reask_decision(decision_id)` (when the question's assignees went stale,
   say), and `DecisionStep.run` asks again: an unchanged question is kept
@@ -60,6 +67,22 @@ live in code docstrings.
   message events still carry no stack (`attach_stacktrace=False`), as on 2.x. CI
   composes with a DSN against the locked SDK, so the path is covered.
 
+- **Trusted reference admission for workflow service users.** Canonical models
+  allow-list narrow permissions; trusted installs bind a map to a workflow's own
+  user. Versions pin the map and subject model outside editable graph documents.
+  Explicit step/input opt-ins, decision asking and checklist evidence re-read
+  current rows without changing reader, child or write access. `Ask` records its
+  concerns through the pinned map where applicable; participant reads stay ordinary.
+  A concrete model and its canonical model share one map entry. Refused recording
+  discards notes and rolls back database body writes. Checks `angee.E058` and
+  `angee.E059` validate the model and workflow declarations. `angee.E059` and
+  `workflows.W003` pass over tables and columns that pending migrations have yet
+  to add, so `migrate` starts on a fresh or previous-release database. **Upgrade:** before
+  automatic authoring, copy [the migration template](src/angee/workflows/compose_migrations/workflows/reference_admission.py)
+  into the host's workflows migration history and pin its explicit dependency.
+  It adds empty maps and backfills retained subject types without changing graph
+  hashes. Keep the template for hosts predating this release; fresh hosts use
+  their initial schema. See [the contract](src/angee/workflows/README.md#reference-admission).
 - **Web surfaces read redaction stubs.** A reference to a record the reader cannot
   read is an identity stub (`id`, `display_name`, `redacted_fields`; every other
   field null), so the generated types make those fields nullable. The addon web

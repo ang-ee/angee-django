@@ -320,8 +320,8 @@ def test_cancel_action_checks_requester_before_calling_owner(schema, callers):
     workflow = load_workflow(document("entry"), actor=admin)
     for actor in (owner, other):
         workflow.with_actor(admin).grant_record_access("commenter", actor)
-    workflow.with_actor(admin).grant_record_access("editor", owner)
     run = start_run(workflow, actor=owner)
+    assert not workflow.with_actor(owner).has_access("write")
     denied = result_data(action(schema, "cancel_workflow_run", run, other))
     assert not denied["cancel_workflow_run"]["ok"]
     assert action(schema, "cancel_workflow_run", run, None).errors
@@ -577,6 +577,7 @@ def test_origin_enum_has_native_choice_labels(schema):
     }
 
 
+@pytest.mark.parametrize("starter_write", [False, True], ids=["starter", "writer"])
 @pytest.mark.parametrize(
     ("step_key", "settle", "cancel", "reprocess", "retry"),
     [
@@ -586,11 +587,13 @@ def test_origin_enum_has_native_choice_labels(schema):
         ("pause", True, True, False, False),
     ],
 )
-def test_viewer_facts_share_state_and_permission_owners(schema, callers, step_key, settle, cancel, reprocess, retry):
-    """A reader sees execution but never gains an operator affordance from its state."""
+def test_viewer_facts_share_state_and_permission_owners(
+    schema, callers, step_key, settle, cancel, reprocess, retry, starter_write,
+):
+    """Console cancellation follows cancel; recovery and diagnostics still follow write."""
     admin, owner, reader = callers
     workflow = load_workflow(document("entry", step=step_key), actor=admin)
-    workflow.with_actor(admin).grant_record_access("editor", owner)
+    workflow.with_actor(admin).grant_record_access("editor" if starter_write else "commenter", owner)
     run = start_run(workflow, actor=owner)
     with system_context(reason="fixtures.load"):
         run.version.workflow.system_grant_record_access('viewer', reader)
@@ -598,12 +601,15 @@ def test_viewer_facts_share_state_and_permission_owners(schema, callers, step_ke
     if settle:
         runner.execute(row.pk)
     query = """{
-      workflowrun { can_cancel can_reprocess step_runs { can_retry requires_duplicate_acknowledgement } }
+      workflowrun { permissions can_cancel can_reprocess step_runs { can_retry requires_duplicate_acknowledgement } }
     }"""
-    for actor, expected in ((owner, (cancel, reprocess, retry)), (reader, (False, False, False))):
+    for actor, expected in (
+        (owner, (cancel, reprocess and starter_write, retry and starter_write)), (reader, (False, False, False)),
+    ):
         data = result_data(execute_schema(schema, query, user=actor))["workflowrun"]
         assert data == [
             {
+                "permissions": ["write"] if actor == owner and starter_write else [],
                 "can_cancel": expected[0],
                 "can_reprocess": expected[1],
                 "step_runs": [{"can_retry": expected[2], "requires_duplicate_acknowledgement": False}],

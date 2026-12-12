@@ -10,8 +10,10 @@ from typing import Any, ClassVar, cast
 
 from django.apps import apps
 from django.conf import settings
+from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
+from django.core import checks
 from django.core.exceptions import ImproperlyConfigured, ObjectDoesNotExist, PermissionDenied, ValidationError
 from django.db import DatabaseError, models, router, transaction
 from django.db.models.fields.json import KeyTextTransform, KeyTransform
@@ -29,29 +31,38 @@ from angee.base.fields.state import StateField
 from angee.base.fields.text import DiagnosticTextField, ModelLabelField
 from angee.base.models.append_only import AppendOnlyModel, AppendOnlyQuerySet
 from angee.base.models.base import AngeeDataModel
+from angee.base.models.identity import public_id_for
 from angee.base.models.merge_references import MergePolicy
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.persistence import PersistenceMixin
 from angee.base.models.refs import RecordRefMixin
 from angee.base.models.roles import role_anchor
 from angee.base.models.timestamps import update_fields_with_auto_now
-from angee.base.permissions import actor_user_id, require_rebac_queryset
+from angee.base.permissions import actor_user_id, require_rebac_queryset, user_subject_ref
 from angee.base.prefetch import InstancePrefetch, ReaderBatch, ReaderMemo
 from angee.base.querysets import row_lock_paths
-from angee.base.refs import RecordRef
+from angee.base.refs import RecordRef, generic_pointer_model
 from angee.base.serialization import canonical_json, strip_null_bytes
 from angee.base.signals import publish_change
 from angee.graphql.mixins import ImplementationChoicesMixin
 from angee.graphql.schema import GraphQLSchemas
-from angee.iam.models import ServiceUserMixin
+from angee.iam.models import ServiceUserMixin, UserKind
 from angee.provenance.contrib.angee.history import HistoryMixin, ModelHistory
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager
 from angee.provenance.contrib.angee.querysets import AngeeHistoryQuerySet
+from angee.provenance.evidence import EvidenceReference, ReferencePolicy, ReferenceSource, readable_records
 from angee.resources.mixins import ResourceLoadMixin
 from angee.scheduling.fields import RecurrenceField, TimeZoneField
 from angee.scheduling.recurrence import Recurrence
 from angee.scheduling.zones import validate_zone_name
-from angee.workflows.definition import MAP_BODY_SUFFIX, Definition, GraphEdge, GraphNode, declared_node_key
+from angee.workflows.definition import (
+    MAP_BODY_SUFFIX,
+    Definition,
+    GraphEdge,
+    GraphNode,
+    ReferenceAdmission,
+    declared_node_key,
+)
 from angee.workflows.managers import (
     PublicationHeld,
     StepAttemptQuerySet,
@@ -133,7 +144,7 @@ class RunGraph:
 
 logger = logging.getLogger(__name__)
 _READER = ReaderMemo("_workflows_reader_answers")
-"""A run row's answers from one reader's batch read (graph, write, open work)."""
+"""A run row's answers from one reader's batch read (graph, permissions, open work)."""
 
 
 class _PolicyVersions(InstancePrefetch):
@@ -221,6 +232,9 @@ class Workflow(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, An
     rebac_grantable = {'viewer': 'share', 'commenter': 'share', 'editor': 'share', 'manager': 'share'}
     sqid_prefix = "wfl_"
     service_user_prefix = "workflow"
+    initialized_fields = ("user_id",)
+    system_fields = ("reference_admission",)
+    system_field_reasons = {"reference_admission": ("workflows.install_definition declaration",)}
 
     user = models.OneToOneField(
         settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True,
@@ -230,6 +244,8 @@ class Workflow(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, An
     name = models.CharField(max_length=200)
     description = models.TextField(blank=True, default="")
     subject_model = ModelLabelField(max_length=200, blank=True, default="")
+    reference_admission = models.JSONField(default=dict, blank=True, editable=False)
+    """Trusted install map; editors change the graph, never this authority."""
     draft = models.JSONField(default=dict, blank=True)
     draft_revision = models.PositiveIntegerField(default=0, editable=False)
     layout = models.JSONField(default=dict, blank=True)
@@ -252,7 +268,10 @@ class Workflow(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, An
     declaration_notice = DiagnosticTextField(blank=True, default="", editable=False)
     """Which configuration an operator set that a re-applied declaration replaced, until a draft is saved."""
 
-    history = ModelHistory(inherit=True, excluded_fields=("publication_hold", "declared_draft", "declaration_notice"))
+    history = ModelHistory(
+        inherit=True,
+        excluded_fields=("publication_hold", "declared_draft", "declaration_notice", "reference_admission"),
+    )
     objects = WorkflowManager()
     unscoped_objects = WorkflowUnscopedManager()
 
@@ -263,12 +282,14 @@ class Workflow(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, An
         base_manager_name = "unscoped_objects"
         rebac_resource_type = "workflows/workflow"
 
-    def validate_subject(self, subject: Any) -> None:
-        """Accept the declared model and its MTI children when a subject is required."""
-        if self.subject_model and (
-            subject is None or not isinstance(subject, apps.get_model(self.subject_model))
-        ):
-            raise ValidationError("The workflow subject has the wrong model.")
+    def validate_persistence(
+        self, previous: models.Model | None, *, fields: frozenset[str], reason: str | None,
+    ) -> None:
+        """Keep every retained version bound to the same service account."""
+        super().validate_persistence(previous, fields=fields, reason=reason)
+        if "user_id" in fields and self.user_id is not None:
+            if not get_user_model()._base_manager.filter(pk=self.user_id, kind=UserKind.SERVICE).exists():
+                raise ValidationError({"user": "The workflow principal must be a service account."})
 
     def save(self, *args: Any, **kwargs: Any) -> None:
         """Serialize publication identity edits and keep the service principal name current."""
@@ -329,6 +350,31 @@ class Workflow(ServiceUserMixin, ResourceLoadMixin, OwnerMixin, HistoryMixin, An
         return self.name
 
 
+def check_workflow_reference_admission(
+    app_configs: Any = None, databases: Any = None, **kwargs: Any,
+) -> list[checks.CheckMessage]:
+    """E059: retained and installed maps must still satisfy the effective model contract."""
+    from angee.base.checks import stored_rows_current
+
+    if not databases or "default" not in databases:
+        return []
+    read = (apps.get_model("workflows", name) for name in ("Workflow", "WorkflowVersion"))
+    if not stored_rows_current("default", *read):
+        return []
+    findings: list[checks.CheckMessage] = []
+    for name, document in (("Workflow", "draft"), ("WorkflowVersion", "document")):
+        model = apps.get_model("workflows", name)
+        for row in model._base_manager.exclude(reference_admission={}).order_by("pk").iterator():
+            try:
+                ReferenceAdmission.checked(
+                    row.reference_admission, definition=Definition.model_validate(getattr(row, document)),
+                    subject_model=row.subject_model,
+                )
+            except (ValidationError, ValueError, ImproperlyConfigured) as error:
+                findings.append(checks.Error(str(error), obj=row, id="angee.E059"))
+    return findings
+
+
 class WorkflowVersionQuerySet(AppendOnlyQuerySet[Any], AngeeHistoryQuerySet[Any]):
     """Prevent collection mutation of published graph documents."""
 
@@ -340,10 +386,14 @@ class WorkflowVersion(AppendOnlyModel, AngeeDataModel, concrete=True):
     """Immutable normalized graph document selected when a run starts."""
 
     sqid_prefix = "wfv_"
+    system_fields = ("reference_admission",)
+    system_field_reasons = {"reference_admission": ("workflows.publish",)}
 
     workflow = models.ForeignKey("workflows.Workflow", on_delete=models.PROTECT, related_name="versions")
     number = models.PositiveIntegerField()
     document = models.JSONField(default=dict)
+    subject_model = ModelLabelField(max_length=200, blank=True, default="")
+    reference_admission = models.JSONField(default=dict, blank=True, editable=False)
     content_hash = models.CharField(max_length=64)
     published_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.PROTECT, null=True, blank=True)
 
@@ -374,6 +424,56 @@ class WorkflowVersion(AppendOnlyModel, AngeeDataModel, concrete=True):
             for target in targets:
                 target.require_publisher_access(self.published_by, self)
 
+    @cached_property
+    def reference_rules(self) -> ReferenceAdmission:
+        """Parse retained policy; each admission revalidates its selected permission."""
+        return ReferenceAdmission.model_validate(self.reference_admission)
+
+    @property
+    def reference_policy(self) -> ReferencePolicy | None:
+        """Bind this snapshot to its immutable principal while it remains a service user."""
+        if not self.reference_admission:
+            return None
+        user_id = self.workflow.user_id
+        if user_id is None or not get_user_model()._base_manager.filter(pk=user_id, kind=UserKind.SERVICE).exists():
+            return None
+        return ReferencePolicy(
+            user_subject_ref(user_id=user_id),
+            {label: rule.permission for label, rule in self.reference_rules.root.items()},
+        )
+
+    def admit_references(
+        self, value: Any, actor: Any, *, subject: EvidenceReference | None = None,
+    ) -> list[models.Model]:
+        """Re-read input and subject rows, opting in only at declared positions."""
+        policy = self.reference_policy
+        rules = self.reference_rules.root if policy is not None else {}
+        groups: dict[bool, list[EvidenceReference]] = {False: [], True: []}
+        for path, ref in self.definition.input_references(value):
+            label = generic_pointer_model(apps.get_model(ref.model))._meta.label_lower
+            rule = rules.get(label)
+            opted = bool(rule and path and path[0] in rule.inputs)
+            groups[opted].append(ref)
+        rows = []
+        for opted, refs in groups.items():
+            if refs:
+                rows.extend(readable_records(refs, (actor,), reference=opted, role="input", policy=policy))
+        if subject is not None:
+            model = apps.get_model(subject.model)
+            self.validate_subject_model(model)
+            rule = rules.get(generic_pointer_model(model)._meta.label_lower)
+            rows.extend(readable_records(
+                (subject,), (actor,), reference=bool(rule and rule.subject), role="subject", policy=policy,
+            ))
+        else:
+            self.validate_subject_model(None)
+        return rows
+
+    def validate_subject_model(self, model: type[models.Model] | None) -> None:
+        """Check pinned subject shape on admission and replay without re-reading a record."""
+        if self.subject_model and (model is None or not issubclass(model, apps.get_model(self.subject_model))):
+            raise ValidationError("The workflow subject has the wrong model.")
+
     def require_publisher_runs(self, actor: Any, effect: str) -> None:
         """Refuse ``effect`` unless the run's actor published this version.
 
@@ -386,7 +486,7 @@ class WorkflowVersion(AppendOnlyModel, AngeeDataModel, concrete=True):
         if self.published_by_id is not None and actor_user_id(to_subject_ref(actor)) != self.published_by_id:
             raise PermissionDenied(f"{effect} runs only when its workflow's publisher runs it.")
 
-class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
+class WorkflowRun(ReferenceSource, RecordRefMixin, AngeeDataModel, concrete=True):
     """One actor's execution of one immutable graph against an optional record."""
 
     merge_policy = MergePolicy.KEEP
@@ -473,7 +573,9 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
         version = cls._meta.get_field("version").related_model
         assert version is not None
         return models.Prefetch(
-            f"{prefix}_policy_versions", queryset=cast(Any, version).system_queryset().only("document"),
+            f"{prefix}_policy_versions", queryset=cast(Any, version).system_queryset().only(
+                "document", "subject_model", "reference_admission", "workflow_id",
+            ),
             to_attr="policy_version",
         )
 
@@ -490,12 +592,24 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
         return model.system_queryset().get(pk=self.version_id)
 
     @property
+    def reference_policy(self) -> ReferencePolicy | None:
+        """Only this workflow's own run actor may spend its retained admission map."""
+        policy = self.policy_version.reference_policy
+        return policy if policy is not None and policy.applies_to(user_subject_ref(user_id=self.run_as_id)) else None
+
+    @property
+    def subject_reference(self) -> EvidenceReference | None:
+        """Retain the pinned execution model while naming the subject's public identity."""
+        model = self.subject_model_class
+        return (EvidenceReference(model=model._meta.label, id=public_id_for(model, self.subject_object_id))
+                if model is not None else None)
+
+    @property
     def subject_model_class(self) -> type[models.Model] | None:
         """Resolve the declared execution type, falling back to the canonical record."""
         if self.subject_object_id is None:
             return None
-        with system_context(reason="workflows.subject_policy"):
-            label = self.policy_version.workflow.subject_model or self.record_model_label
+        label = self.policy_version.subject_model or self.record_model_label
         return apps.get_model(label)
 
     def declared_subject(self) -> models.Model | None:
@@ -771,7 +885,7 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
         cleanup under the executor's own authority.
         Robust delivery failures are logged without interrupting other callbacks.
         """
-        actor = self.require_access("write", actor)
+        actor = self.require_access("cancel", actor)
         get_scheduler().cancel(self.pk, str(to_subject_ref(actor)) if actor is not None else None)
 
     def fail_advance(self, step_run: Any, settlement: AttemptRecord | None, failure: AttemptRecord) -> None:
@@ -922,12 +1036,12 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
         )
 
     @classmethod
-    def _writable_for(cls, runs: Sequence[WorkflowRun], actor: Any) -> set[int]:
-        """Read a reader's write access to a batch of runs in one statement."""
+    def _permitted_for(cls, runs: Sequence[WorkflowRun], actor: Any, permission: str) -> set[int]:
+        """Read a reader's permission on a batch of runs in one statement."""
         if actor is None or not runs:
             return set()
         return set(
-            cls.objects.with_actor(actor).with_action("write").scoped_for_aggregate()
+            cls.objects.with_actor(actor).with_action(permission).scoped_for_aggregate()
             .filter(pk__in=[run.pk for run in runs]).values_list("pk", flat=True)
         )
 
@@ -935,14 +1049,15 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
     def prepare_cancel(cls, runs: Sequence[WorkflowRun], actor: Any) -> None:
         """Remember the reader's cancel facts on request-scoped run rows.
 
-        One write read and one level-by-level open-work walk answer ``can_cancel``
-        for the whole batch.
+        Read cancel and write separately, retaining write for retry and reprocess.
+        One level-by-level open-work walk answers ``can_cancel`` for the whole batch.
         """
-        writable = cls._writable_for(runs, actor)
-        open_work = cls._open_owned_work(tuple(run for run in runs if run.pk in writable))
+        permitted = {permission: cls._permitted_for(runs, actor, permission) for permission in ("cancel", "write")}
+        open_work = cls._open_owned_work(tuple(run for run in runs if run.pk in permitted["cancel"]))
         for run in runs:
-            _READER.remember(run, "write", actor, run.pk in writable)
-            if run.pk in writable:
+            for permission, ids in permitted.items():
+                _READER.remember(run, permission, actor, run.pk in ids)
+            if run.pk in permitted["cancel"]:
                 _READER.remember(run, "open_work", actor, run.pk in open_work)
 
     @classmethod
@@ -987,19 +1102,19 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
         return open_runs
 
     def can_cancel(self, actor: Any) -> bool:
-        """A writer may cancel active execution or clean up a terminal run's open rows.
+        """A cancel holder may stop execution or clean up a terminal run's open rows.
 
         Cancellation owns open rows throughout the tree, even below final descendants.
         """
-        if not self._write_access(actor):
+        if not self._permission_access("cancel", actor):
             return False
         remembered = _READER.get(self, "open_work", actor)
         return self.pk in type(self)._open_owned_work((self,)) if remembered is None else bool(remembered)
 
-    def _write_access(self, actor: Any) -> bool:
-        """The reader's run write answer: a batch read's, else the run's policy."""
-        remembered = _READER.get(self, "write", actor)
-        return bool(self.with_actor(actor).has_access("write")) if remembered is None else bool(remembered)
+    def _permission_access(self, permission: str, actor: Any) -> bool:
+        """The reader's run permission answer: a batch read's, else the run's policy."""
+        remembered = _READER.get(self, permission, actor)
+        return bool(self.with_actor(actor).has_access(permission)) if remembered is None else bool(remembered)
 
     def check_await(self, observer: Any, *, expects: str) -> None:
         """Require an observed run to match the pinned contract without a self-wait."""
@@ -1021,7 +1136,7 @@ class WorkflowRun(RecordRefMixin, AngeeDataModel, concrete=True):
 
     def can_reprocess(self, actor: Any) -> bool:
         """Reprocessing needs terminal execution, run write and workflow start access."""
-        if not self.is_terminal or not self._write_access(actor):
+        if not self.is_terminal or not self._permission_access("write", actor):
             return False
         with system_context(reason="workflows.reprocess_policy"):
             workflow = self.policy_version.workflow
@@ -1484,7 +1599,7 @@ class StepRun(AngeeDataModel, concrete=True):
         The state gate answers first, so only a row that could retry asks for its
         run's write answer, which a run list's cancel batch may already hold.
         """
-        if not self.admits_in_place_retry or not self.run._write_access(actor):
+        if not self.admits_in_place_retry or not self.run._permission_access("write", actor):
             return False
         return self.retry_blocker is None
 
