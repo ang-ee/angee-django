@@ -10,6 +10,14 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **The universal admin holds the workflow-wide roles (#737).** `workflows/role`
+  admits `angee/role:admin#member` again, and the workflows install grants link
+  `workflows/role:editor` and `workflows/role:runner` to it, so `rebac.W004` no
+  longer warns. Admins already managed every workflow through its `admin`
+  relation, so no permission changes; the editor role still never publishes.
+  **Migration: none**; `rebac sync` (which provision runs) stores the union, then
+  `resources load` writes the two install grants.
+
 - **Policy change: a workflow run's starter may cancel its own run.** The run's
   `cancel` permission admits its starter or a workflow `write` holder, including
   a service user that started it with only `comment`. Immediate and deferred
