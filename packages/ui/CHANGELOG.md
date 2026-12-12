@@ -1,5 +1,71 @@
 # @angee/ui
 
+## 0.3.0
+
+### Minor Changes
+
+- 5a7d50d: Resolve a column's table identity in one place: `columnId(column)`, its `id` else its `field`, and `resolvedColumns(columns)`, which every table definition, visibility and selection read goes through. Two columns of one identity, which would share their visibility, sizing and sorting state, are refused in development.
+- c590fdd: FormSpec fields carry `widgetOptions` to the widget as `field.widgetOptions`. `jsonSchemaFields` reads `valueField`
+  to show and edit a sibling object of per-field values (a fallback answer) beside each field, in its JSON view, with a
+  validity line; `SchemaFieldRemovalProvider` lets a host confirm a field's removal. The object widget passes `row` and
+  `onRowChange` to its children so sibling writes compose.
+- 25b2556: `GraphEditor` takes `connectionList` (default `true`). Set it to `false` to hide the Connections list under the
+  canvas and the port names on links, when ports carry their names and the caller edits routes in its own panel.
+- d0df380: `GraphViewEdgeStyle` takes `curve: "step" | "bezier"` (default `"step"`); the edge's arrow takes its stroke colour.
+  A named port with an edge is drawn filled and one without is hollow. A node's status chip shows its tone's
+  status icon. `GraphEditor` draws its links as bezier curves.
+- 88cdcc0: `GraphViewNode` takes `icon` (a registry name shown before the title); titles wrap to two lines instead of truncating.
+  React Flow's attribution is hidden. The initial view shows the whole graph when it fits at `initialView.minZoom`,
+  else starts the flow axis at the anchor, 24px in.
+- d1ab1fc: The `password` widget's edit control (`PasswordEdit`) carries a toggle button
+  beside the masked input. Its accessible name is "Show <field label>" (the new
+  `password.show` message of the `ui` namespace, `Show {label}`), and its
+  `aria-pressed` state says whether the value is shown as typed. Every control
+  starts masked and is masked again before a dialog form's submit event (a record
+  form's Save dispatches none, so a value shown there stays shown); the field's
+  `autoComplete` hint is kept either way, and the input is never spell-checked,
+  autocorrected or capitalised (`spellCheck={false}`, `autoCapitalize="none"`,
+  `autoCorrect="off"`). Pressing the toggle keeps focus in the field, so the field
+  is not committed. The email, URL, phone and password widgets' fallback labels
+  are `ui` messages (`widget.email`, `widget.url`, `widget.phone`,
+  `widget.password`). A host that overrides `ui` messages can translate them; a
+  test that counts a password field's buttons meets one more.
+- 16842e9: A `shell#drawers-<edge>` child may declare `attach(tab)` instead of `render`: `DrawerRail` renders its tab, hands the
+  tab's button to `attach` and runs the detach it returns on unmount, and the tab opens no drawer. With an error-reporting
+  DSN, `@angee/app` starts Sentry's feedback form and adds a Feedback tab (`base.feedback`) to the console's right edge to
+  open it. Feedback names the signed-in person, and error events carry none.
+
+### Patch Changes
+
+- 20e2aed: `resolveSchemaReference` follows a pointer through nested definitions (`#/$defs/schema_0/$defs/Item`), as a
+  workflow's composed input schema writes them, so the Run workflow form opens for such a workflow instead of failing
+  with "unsupported reference". Pointers that leave the definitions are still refused.
+- 920418f: A grantable relation's label comes from its model: each `grantable` entry of the
+  resource metadata carries the `label` declared beside the grant in
+  `rebac_grantable` (`RecordGrant` in `angee.base.permissions`), and `label` is now
+  required. `ResourceVocabulary.relations` is removed, with the app vocabulary's
+  validation of it: an app no longer relabels a relation, so several addons label
+  their own relations of one model in every app. `ManageAccessDialog` shows the
+  label as given; it no longer lower-cases a relation name in its place.
+- 4dce0cf: The `jsonSchemaFields` widget reads as a list of fields (name, type, and whether each is required) instead of raw JSON;
+  a value that is not an object schema still reads as JSON.
+- 9ed3083: `@angee/app` and `@angee/ui` require `react-hook-form` `^7.92.0`, and `@angee/ui`
+  requires `@base-ui/react` `^1.9.0`; the earlier ranges admitted releases these
+  packages do not work with. React Hook Form 7.92.0 replaces a field array's errors
+  with its resolver's answer after a row operation, which a record form's lines rely
+  on to drop a server's reasons when a line is added, duplicated, removed or moved.
+  Base UI 1.9.0 accepts a readonly array as a multiple combobox's value, which the
+  resource search box passes; on 1.8.0 and earlier `@angee/ui` does not typecheck.
+- 200ba48: Keep selected search predicates specific to their field and render fixed board grouping without a misleading remove action. Keyboard removal continues to clear editable filters beside fixed grouping.
+
+  Make the reconnect control an immediate retry button with a reduced-motion-aware spinner, retaining the native recovery schedule and unsaved edits.
+
+- ea90e0a: `SurfaceHeader` aligns its actions to the bottom of the row, so a labelled control (a picker under its label) and
+  plain buttons share one line; a dashboard's Edit button no longer floats above a labelled picker beside it.
+- Updated dependencies [920418f]
+  - @angee/metadata@0.3.0
+  - @angee/refine@0.3.0
+
 ## 0.2.0
 
 ### Minor Changes
