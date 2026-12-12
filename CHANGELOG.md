@@ -10,6 +10,21 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **The chatter-kind upgrade adopts parentless chatter threads (#702, #720).** A
+  thread from before threads carried their record, with no channel and exactly one
+  chatter edge, adopts that edge's record as its parent, and its history rows do
+  too. Its family rows (messages, parts, reactions, recipients, message edges,
+  followers, attachments), and those of threads merged into it that carry a
+  record, move to the new canonical access parent as `Thread.merge_fields` moves
+  them; message files move with their messages, or their parts take the file the
+  new parent already holds with the same content. Two edges, a channel, a record
+  that no longer exists, or an access parent that would not exist are all found
+  before any row changes and refused together, naming the first 20 threads and
+  edges of each kind. The `kind` index moves to
+  `chatter_kind_schema`, so PostgreSQL builds it after the data step commits.
+  **Upgrade:** hosts that have not applied `chatter_kind` copy both current
+  templates, in order; hosts that already applied them keep their copies.
+
 - **The universal admin holds the workflow-wide roles (#737).** `workflows/role`
   admits `angee/role:admin#member` again, and the workflows install grants link
   `workflows/role:editor` and `workflows/role:runner` to it, so `rebac.W004` no
@@ -412,11 +427,17 @@ live in code docstrings.
   **Upgrade:** after `parent_link`, copy
   `src/angee/messaging/compose_migrations/messaging/chatter_kind.py` into the
   host's messaging history and replace its placeholder with that explicit leaf,
-  before automatic migration authoring or provisioning. It classifies threads,
-  retains follower receipts and notifications, then removes live chatter edges;
-  reversal recreates those edges with new ids. Keep this template until hosts
-  carrying chatter attachments have crossed the upgrade. Fresh hosts use their
-  initial migrations. No permission grants change.
+  then copy `chatter_kind_schema.py` directly after it (its placeholder names
+  `chatter_kind`), before automatic migration authoring or provisioning. The data
+  step classifies threads (a parentless chatter thread adopts its only chatter
+  edge's record as parent, with its family and history rows), retains follower
+  receipts and notifications, then removes live chatter edges; the schema step
+  then indexes `kind` and adds the chatter constraints. Reversal recreates those
+  edges with new ids. A refused data step names the threads and edges it
+  refuses and changes nothing: give each thread its record or remove the stray
+  edge, then migrate again. Keep these templates until hosts carrying chatter attachments have
+  crossed the upgrade. Fresh hosts use their initial migrations. No permission
+  grants change.
 
 - **Populated pre-R1 hosts cross R1 and the parent rename with templates.** The
   R1 schema templates add columns but carry no data, and the `parent_link`

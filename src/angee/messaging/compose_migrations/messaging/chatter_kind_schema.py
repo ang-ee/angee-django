@@ -1,4 +1,4 @@
-"""Chatter as a thread kind, schema step: the constraints that follow the data step.
+"""Chatter as a thread kind, schema step: the indexes and constraints that follow the data step.
 
 Copy this module to ``runtime/messaging/migrations/<next>_chatter_kind_schema.py``
 directly after the copied ``chatter_kind``, replacing ``0000_messaging_chatter_kind``
@@ -16,6 +16,22 @@ class Migration(migrations.Migration):
     dependencies = [("messaging", "0000_messaging_chatter_kind")]
 
     operations = [
+        migrations.AlterField(
+            model_name="thread",
+            name="kind",
+            field=StateField(
+                choices=[("chatter", "Chatter"), ("conversation", "Conversation")],
+                default="conversation",
+            ),
+        ),
+        migrations.AlterField(
+            model_name="historicalthread",
+            name="kind",
+            field=StateField(
+                choices=[("chatter", "Chatter"), ("conversation", "Conversation")],
+                default="conversation",
+            ),
+        ),
         migrations.AddConstraint(
             model_name="thread",
             constraint=models.UniqueConstraint(
