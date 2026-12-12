@@ -10,7 +10,7 @@ export function pageDragPayload(row: KnowledgeTreeRow): DndPayload<string> {
 }
 
 /** Registry glyph for a page's kind. */
-export function pageIcon(kind: string): string {
+export function pageIcon(kind: string | null): string {
   switch (kind) {
     case "folder": return "folder";
     case "template": return "template";

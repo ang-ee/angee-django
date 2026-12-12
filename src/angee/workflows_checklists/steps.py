@@ -28,13 +28,19 @@ from angee.workflows_checklists.subjects import ChecklistRunSubject, ItemOutcome
 logger = logging.getLogger(__name__)
 
 UNCHECKED_DETAIL = "This item could not be checked."
-RECORD_LOCK_TIMEOUT = timedelta(seconds=5)
+RECORD_LOCK_TIMEOUT = timedelta(seconds=25)
 """How long a step that records on a record waits for the record's lock, which its owner may share widely.
 
 The engine applies it to a DATABASE body as ``Step.lock_timeout``: the wait
 then ends as a failure the step may retry, not as a statement that ran into
-its thirty seconds.
+its thirty seconds. An owner that holds the lock for tens of seconds (a
+ledger's company, while a bill is created) leaves room for one wait in the
+queue behind it.
 """
+CHECKLIST_STATEMENT_TIMEOUT = timedelta(seconds=120)
+"""How long one statement of a checklist item may run: an item reads its record's evidence through
+permission-scoped queries that, under a full worker pool, run past the engine's 30-second default."""
+
 RECORD_RETRY = RetryPolicy(max_attempts=3, backoff=timedelta(seconds=2))
 """A step that could not take the lock in time tries twice more, then leaves its work to the next refresh."""
 
@@ -132,7 +138,9 @@ class RunChecklistItem(DecisionStep[ItemInput, ItemOutput, None]):
     """
 
     key = "checklist_item"
+    icon = "circle-check"
     label = "Checklist item"
+    summary = "Check one checklist item, asking its question at most once."
     outcomes = {
         ItemOutcome.DONE: "Checked",
         ItemOutcome.ADVANCED: "Record updated; checks restarted",
@@ -141,6 +149,7 @@ class RunChecklistItem(DecisionStep[ItemInput, ItemOutput, None]):
     empty_outcomes = Step.empty_outcomes | {ItemOutcome.ADVANCED, ItemOutcome.STALE}
     retry = RECORD_RETRY
     lock_timeout = RECORD_LOCK_TIMEOUT
+    timeout = CHECKLIST_STATEMENT_TIMEOUT
 
     @classmethod
     def row_label(cls, input: Any, *, subject_model: Any) -> str:
@@ -259,7 +268,9 @@ class RecordUncheckedItems(Step[UncheckedInput, None, None]):
     """
 
     key = "checklist_unchecked"
+    icon = "circle-x"
     label = "Record unchecked items"
+    summary = "Record the checklist items that could not be checked."
     retry = RECORD_RETRY
     lock_timeout = RECORD_LOCK_TIMEOUT
 

@@ -10,7 +10,7 @@ from rebac import to_object_ref
 
 from angee.base.models.base import AngeeDataModel
 from angee.workflows.subjects import RunSubject
-from angee.workflows.triggers import RecordChangedOptIn, TriggerGrantTarget
+from angee.workflows.triggers import DelegationTarget, RecordChangedOptIn
 
 
 class RunSubjectRecord(RunSubject, AngeeDataModel):
@@ -58,7 +58,7 @@ class _KnowledgeObservation(RecordChangedOptIn):
     @classmethod
     def record_changed_grant_targets(cls, trigger):
         return (
-            TriggerGrantTarget(
+            DelegationTarget(
                 to_object_ref(vault),
                 "viewer",
                 "write",

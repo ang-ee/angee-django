@@ -12,6 +12,38 @@ import { RUN_MODELS, StartableRecordWorkflowsDocument } from "./documents.consol
 import { WORKFLOW_MODEL } from "./catalogue/resources";
 import { useWorkflowsT } from "./i18n";
 
+const RECORD_START_MODELS = [...RUN_MODELS, "decisions.Decision", "decisions.DecisionRecord"];
+
+type StartOperation = "start_workflow_run" | "start_workflow_run_without_subject";
+
+/**
+ * Start one workflow's published version under a draft's request key. A key an earlier attempt used with
+ * other input reads as `conflict` (the caller's words), and the input form's fields come back without the
+ * mutation's `input.` envelope. The record actions and the Studio's Run share this one start.
+ */
+export function useStartWorkflow(operation: StartOperation, invalidateModels: readonly string[], conflict: string) {
+  const [start] = useActionOutcomeMutation<ActionFieldName>(operation, {
+    idArgument: "workflow_id", dataProviderName: "console", invalidateModels: [...invalidateModels],
+  });
+  return React.useCallback(async (
+    workflowId: string, payload: Record<string, unknown>, requestKey: string,
+  ): Promise<ActionOutcome | null | undefined> => {
+    let outcome;
+    try {
+      outcome = await start(workflowId, { ...payload, request_key: requestKey });
+    } catch (cause) {
+      if (failedWriteOutcome(cause) !== "conflict") throw cause;
+      return { ok: false, code: "CREATION_KEY_CONFLICT", message: conflict };
+    }
+    // The dialog's schema fields live inside the mutation's JSON input envelope.
+    if (outcome?.validationErrors) return { ...outcome, validationErrors: Object.fromEntries(
+      Object.entries(outcome.validationErrors).map(([path, messages]) =>
+        [path.startsWith("input.") ? path.slice(6) : path, messages]),
+    ) };
+    return outcome;
+  }, [start, conflict]);
+}
+
 /** Every saved record offers the published workflows its actor may start. */
 export function RunWorkflowRecordActions(): React.ReactElement | null {
   const chrome = useRecordChromeContext();
@@ -22,10 +54,7 @@ export function RunWorkflowRecordActions(): React.ReactElement | null {
   const workflows = useAuthoredQuery(StartableRecordWorkflowsDocument, { models: [...models] }, {
     models: [WORKFLOW_MODEL, "workflows.WorkflowVersion"], enabled: Boolean(chrome.record),
   });
-  const [start] = useActionOutcomeMutation<ActionFieldName>("start_workflow_run", {
-    idArgument: "workflow_id", dataProviderName: "console",
-    invalidateModels: [...RUN_MODELS, "decisions.Decision", "decisions.DecisionRecord"],
-  });
+  const start = useStartWorkflow("start_workflow_run", RECORD_START_MODELS, t("action.startedEarlier"));
   const settle = useActionResultRun({ noResultTitle: t("action.startFailed") });
   const keys = useIdempotencyKeys();
   const actions = React.useMemo<readonly ActionDescriptor[]>(() =>
@@ -36,24 +65,8 @@ export function RunWorkflowRecordActions(): React.ReactElement | null {
       const schema = parseFormSpec(published.input_schema);
       // Starting one workflow on one record is one draft: every attempt until a run starts carries its key.
       const scope = `workflows.start:${workflow.id}:${chrome.resource}:${chrome.recordId}`;
-      const startWith = async (values: Record<string, unknown>, requestKey: string): Promise<ActionOutcome | null | undefined> => {
-        let outcome;
-        try {
-          outcome = await start(workflow.id, {
-            subject: { model: chrome.resource, id: chrome.recordId }, input: values, request_key: requestKey,
-          });
-        } catch (cause) {
-          if (failedWriteOutcome(cause) !== "conflict") throw cause;
-          // An earlier attempt started a run with other input under this draft's key, in this action's words.
-          return { ok: false, code: "CREATION_KEY_CONFLICT", message: t("action.startedEarlier") };
-        }
-        // The dialog's schema fields live inside the mutation's JSON input envelope.
-        if (outcome?.validationErrors) return { ...outcome, validationErrors: Object.fromEntries(
-          Object.entries(outcome.validationErrors).map(([path, messages]) =>
-            [path.startsWith("input.") ? path.slice(6) : path, messages]),
-        ) };
-        return outcome;
-      };
+      const startWith = (values: Record<string, unknown>, requestKey: string) =>
+        start(workflow.id, { subject: { model: chrome.resource, id: chrome.recordId }, input: values }, requestKey);
       return [{ id: workflow.id, label: workflow.name,
         ...(Object.keys(schema.properties ?? {}).length ? {
           args: () => jsonSchemaActionArgs(published.input_schema, widgets),

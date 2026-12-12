@@ -1,9 +1,27 @@
-"""Audience declarations composed into the project model in the messaging test host."""
+"""Consumer audience and narrow source admission in the messaging test host."""
 
 from django.apps import apps
 from django_compose.models import Composable
 
 from angee.messaging.models import AudienceMember, NotificationPolicy
+
+
+class PartFileMessageReader(Composable, extends="messaging.Message"):
+    """A source reader can hold an envelope without its access parent."""
+
+    class Meta:
+        abstract = True
+
+    direct_permissions = {"read": "part_file_reader"}
+
+
+class PartFileReader(Composable, extends="messaging.Part"):
+    """The same source admission grants parts independently of their files."""
+
+    class Meta:
+        abstract = True
+
+    direct_permissions = {"read": "part_file_reader"}
 
 
 class CampaignProjectAudience(Composable, extends="projects.Project"):

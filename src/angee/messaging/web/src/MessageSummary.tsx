@@ -7,10 +7,10 @@ import { useMessagingT } from "./i18n";
 /** The facts a message's summary row shows, as the `messages` resource returns them. */
 export interface MessageSummaryData {
   title?: string | null;
-  preview: string;
+  preview: string | null;
   starred?: boolean | null;
   sent_at?: string | null;
-  created_at: string;
+  created_at: string | null;
   sender?: SenderIdentity | null;
   channel?: { display_name: string } | null;
   platform?: string | null;
@@ -41,7 +41,7 @@ export function useMessageChannelLabel(): (message: Pick<MessageSummaryData, "ch
 
 /** Messaging's compact pointer for a pane; the caller owns its destination. */
 export function MessagePaneRow({ message, onOpenConversation, ...props }: {
-  message: MessageSummaryData & { platform?: string | null };
+  message: MessageSummaryData;
   onOpenConversation?: () => void;
 } & Pick<PaneRowProps, "onOpen" | "href" | "selected" | "detail" | "sub" | "meta" | "icon" | "verb">): React.ReactElement {
   const t = useMessagingT();
@@ -49,6 +49,8 @@ export function MessagePaneRow({ message, onOpenConversation, ...props }: {
   const update = isStatusUpdate(message);
   const source = channelLabel(message);
   const sender = senderDisplayName(message.sender, t("message.unknownSender"));
+  // A reference stub has no preview; keep its place without offering actions on hidden content.
+  if (message.preview === null) return <PaneRow icon="lock" title={t("messages.bodyUnavailable")} />;
   return <PaneRow icon="channel" title={update ? sender : message.title || sender}
     avatar={props.icon ? undefined : { src: senderAvatarUrl(message.sender), initials: avatarInitials(sender) }}
     detail={source}
@@ -91,6 +93,7 @@ export function MessageSummary({ message }: { message: MessageSummaryData }): Re
   const t = useMessagingT();
   const channelLabel = useMessageChannelLabel();
   const sender = senderDisplayName(message.sender, t("message.unknownSender"));
+  if (message.preview === null) return <MessagePaneRow message={message} />;
   return (
     <div className="flex min-w-0 items-start gap-3 whitespace-normal py-3">
       <Avatar size="sm" src={senderAvatarUrl(message.sender)} initials={avatarInitials(sender)} />

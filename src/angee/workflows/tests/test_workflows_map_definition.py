@@ -123,6 +123,16 @@ def test_external_items_are_validated_at_every_index(body):
         definition.validate_input({"items": [{field: 2}, {field: "invalid"}]})
 
 
+def test_a_whole_item_binding_publishes_like_the_default_body_input():
+    """Binding the whole item states the default explicitly; it must not conflict with itself."""
+    for source in (True, False):
+        body = {"step": Echo.key, "input": {"from": "item"}}
+        definition, issues = Definition.check(document(body=body, source=source))
+        assert issues == []
+        assert schemas_match(definition.node_input_schema("each"), Definition.check(document(source=source))[0]
+                             .node_input_schema("each"))
+
+
 def test_literal_items_are_checked_against_the_body_contract():
     """The publication boundary rejects malformed literal items in any position."""
     data = document(source=False)

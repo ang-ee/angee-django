@@ -27,14 +27,20 @@ from rebac import RebacMixin, actor_context
 from rebac.schema.walker import field_gated_actions
 
 from angee.base.fields.state import StateField
-from angee.base.models.identity import instance_from_public_id, public_id_for
+from angee.base.models.identity import instances_from_public_ids, public_id_for
 from angee.base.permissions import effective_rebac_definition, require_rebac_queryset
 from angee.base.refs import generic_pointer_model
 from angee.base.validators import SavedRow
 from angee.decisions.mixins import DecisionTargetMixin
 from angee.graphql.data.metadata import data_resource_contributions
 from angee.graphql.schema import schema_parts_for
-from angee.provenance.evidence import EvidenceFact, EvidenceReference, FactAuthority
+from angee.provenance.evidence import (
+    EvidenceFact,
+    EvidenceReference,
+    FactAuthority,
+    ReferenceAdmissionDenied,
+    current_reference_policy,
+)
 
 
 class DecisionRecordReference(EvidenceReference):
@@ -326,12 +332,13 @@ class RecordActions(BaseModel):
                         queryset = require_rebac_queryset(related_model, actor=context["actor"])
                     except ImproperlyConfigured as error:
                         raise ValueError(f"The related record for {name} does not support actor scoping.") from error
-                    related = []
-                    for identity in identities:
-                        instance = instance_from_public_id(related_model, identity, queryset=queryset)
-                        if instance is None:
-                            raise ValueError(f"The related record for {name} is absent or unreadable.")
-                        related.append(instance)
+                    policy = current_reference_policy() if context.get("reference", False) else None
+                    if policy is not None:
+                        queryset = policy.queryset(related_model, context["actor"], role="asking")
+                    by_id = instances_from_public_ids(related_model, identities, queryset=queryset)
+                    if by_id.keys() != set(identities):
+                        raise ReferenceAdmissionDenied(f"The related record for {name} is absent or unreadable.")
+                    related = [by_id[identity] for identity in identities]
                     context.get("related_records", []).extend(related)
                     decoded = tuple(related) if field.many_to_many else next(iter(related), None)
                     if not field.many_to_many and related:

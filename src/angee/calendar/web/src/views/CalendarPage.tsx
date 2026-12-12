@@ -110,7 +110,10 @@ export function CalendarPage(): React.ReactElement {
   );
 
   const sources = React.useMemo<readonly AnyCalendarWindowSource[]>(() => {
-    const listed = calendars.data?.calendars ?? [];
+    // A calendar the reader cannot read is an identity stub, with no name to toggle it by: its events
+    // show with the unnamed rest.
+    const listed = (calendars.data?.calendars ?? []).flatMap((calendar) =>
+      calendar.name === null ? [] : [{ ...calendar, name: calendar.name }]);
     const named = new Set(listed.map((calendar) => calendar.id));
     // Busy time shows as "Busy" and opens nothing; an event opens its row. An all-day occurrence is
     // the days its bounds fall on in its event's own zone, so every viewer sees it on those days.

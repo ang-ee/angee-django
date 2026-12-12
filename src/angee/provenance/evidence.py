@@ -2,19 +2,99 @@
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass
 from enum import StrEnum
-from typing import Any, Self
+from typing import Any, Literal, Self
 
 from django.apps import apps
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import models
 from pydantic import BaseModel, ConfigDict, JsonValue
+from rebac import SubjectRef, to_subject_ref
+from rebac.managers import RebacQuerySet
 from rebac.resources import model_resource_type
 
+from angee.base.models.base import AngeeModel
 from angee.base.models.identity import instances_from_public_ids, public_id_for
 from angee.base.permissions import reader_queryset, require_rebac_queryset
 from angee.base.refs import generic_pointer_model
+from angee.provenance.context import current_changeset
+
+type ReferenceRole = Literal["subject", "input", "evidence", "asking"]
+_AMBIENT_POLICY = object()
+
+
+class ReferenceAdmissionDenied(PermissionDenied):
+    """A reference was refused; an execution must discard its staged disclosures."""
+
+
+@dataclass(frozen=True)
+class ReferencePolicy:
+    """Trusted reference permissions bound to one principal, never a reader grant.
+
+    The workflow version supplies this value from its retained install map.
+    Permission selection is repeated for each actor, with the canonical model's
+    current allow-list and effective policy. No record instance selects policy.
+    """
+
+    principal: SubjectRef
+    permissions: Mapping[str, str]
+
+    def applies_to(self, actor: Any) -> bool:
+        return actor is not None and to_subject_ref(actor) == self.principal
+
+    def permission(self, model: type[models.Model], actor: Any, *, reference: bool, role: ReferenceRole) -> str:
+        """Select a canonical permission; :meth:`queryset` enforces it on concrete views."""
+        if role not in {"subject", "input", "evidence", "asking"}:
+            raise ValidationError("Unknown reference role.")
+        if not reference or not self.applies_to(actor):
+            return "read"
+        owner = generic_pointer_model(model)
+        permission = self.permissions.get(owner._meta.label_lower)
+        if permission is None:
+            return "read"
+        if not issubclass(owner, AngeeModel):
+            raise ReferenceAdmissionDenied("The referenced model has no reference admission contract.")
+        try:
+            owner.validate_reference_permissions(permission)
+        except ValidationError as error:
+            raise ReferenceAdmissionDenied(str(error)) from error
+        return permission
+
+    def queryset[M: models.Model](self, model: type[M], actor: Any, *, role: ReferenceRole) -> RebacQuerySet[M]:
+        """Admit canonical identities before exposing the requested concrete view.
+
+        A same-named child permission cannot substitute for the owner's selected
+        permission. Both scopes use native REBAC queries; the returned concrete
+        query keeps its own access, default-manager filters and field redaction.
+        """
+        permission = self.permission(model, actor, reference=True, role=role)
+        queryset = require_rebac_queryset(model, actor=actor).with_action(permission)
+        owner = generic_pointer_model(model)
+        if permission != "read" and owner is not model:
+            canonical = require_rebac_queryset(owner, actor=actor).with_action(permission)
+            queryset = queryset.filter(pk__in=canonical.values("pk"))
+        return queryset
+
+
+class ReferenceSource:
+    """An attribution origin that supplies a trusted, principal-bound policy.
+
+    This is a nominal contract on the origin, not a registry or a hook over
+    caller-supplied records. Consumers still re-read every referenced row.
+    """
+
+    @property
+    def reference_policy(self) -> ReferencePolicy | None:
+        return None
+
+
+def current_reference_policy() -> ReferencePolicy | None:
+    """Use the existing changeset origin; an unrelated boundary grants nothing."""
+    boundary = current_changeset()
+    origin = boundary.origin if boundary is not None else None
+    return origin.reference_policy if isinstance(origin, ReferenceSource) else None
 
 
 class FactAuthority(StrEnum):
@@ -66,6 +146,7 @@ class EvidenceReference(BaseModel):
 def _readable(
     refs: Sequence[EvidenceReference], actor: Any, *, permission: str, standing: bool,
     ignore_missing_models: bool = False,
+    reference: bool = False, role: ReferenceRole = "evidence", policy: ReferencePolicy | None = None,
 ) -> dict[EvidenceReference, Any]:
     """Resolve the records ``actor`` holds ``permission`` on, one scoped query per model.
 
@@ -90,15 +171,15 @@ def _readable(
             raise ValidationError({"context": "Unknown referenced model."}) from error
         if not model_resource_type(model):
             if standing:
-                raise PermissionDenied("Referenced records require a standing permission.")
+                raise ReferenceAdmissionDenied("Referenced records require a standing permission.")
             continue
         ids = sorted({ref.id for ref in labelled})
-        queryset = require_rebac_queryset(model, actor=actor) if standing else reader_queryset(model, actor)
-        found = instances_from_public_ids(
-            model,
-            ids,
-            queryset=queryset.with_action(permission),
-        )
+        if reference and policy:
+            queryset = policy.queryset(model, actor, role=role)
+        else:
+            queryset = require_rebac_queryset(model, actor=actor) if standing else reader_queryset(model, actor)
+            queryset = queryset.with_action(permission)
+        found = instances_from_public_ids(model, ids, queryset=queryset)
         resolved.update(
             (
                 EvidenceReference(model=label, id=ref.id, pointer=ref.pointer),
@@ -151,18 +232,37 @@ def readable_records(
     actors: Sequence[Any],
     *,
     permission: str = "read",
+    reference: bool = False,
+    role: ReferenceRole = "evidence",
+    policy: ReferencePolicy | None | object = _AMBIENT_POLICY,
 ) -> list[Any]:
-    """Admit references only when every actor holds ``permission`` on every record."""
+    """Re-read each reference under every participant's standing permission.
+
+    Ordinary read remains the default. Explicit reference admission can use the
+    trusted policy of the current attribution origin (or the starting version).
+    Each actor is resolved independently; a human occupying another role keeps
+    ordinary read. Returned rows are fresh, never the caller's instances, and
+    retain the first occurrence order of the supplied references.
+    """
 
     if not actors:
         raise ValidationError("Evidence admission requires a reader.")
-    wanted = {
+    if reference and permission != "read":
+        raise ValidationError("Reference admission cannot select an explicit permission.")
+    if policy is _AMBIENT_POLICY:
+        policy = current_reference_policy() if reference else None
+    assert policy is None or isinstance(policy, ReferencePolicy)
+    wanted = dict.fromkeys(
         EvidenceReference(model=ref.model.lower(), id=ref.id, pointer=ref.pointer)
         for ref in refs
-    }
+    )
     records: dict[EvidenceReference, Any] = {}
     for actor in actors:
-        records = _readable(refs, actor, permission=permission, standing=True)
-        if set(records) != wanted:
-            raise PermissionDenied("Every participant requires the declared permission on every referenced record.")
-    return [records[ref] for ref in sorted(wanted, key=lambda ref: (ref.model, ref.id, ref.pointer))]
+        records = _readable(
+            refs, actor, permission=permission, standing=True, reference=reference, role=role, policy=policy,
+        )
+        if records.keys() != wanted.keys():
+            raise ReferenceAdmissionDenied(
+                "Every participant requires the declared permission on every referenced record."
+            )
+    return [records[ref] for ref in wanted]

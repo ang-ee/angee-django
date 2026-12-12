@@ -1070,8 +1070,11 @@ def test_a_sets_merge_costs_a_counted_number_of_statements(db: None) -> None:
     Those lists grow with the models a run registers: collecting ``tests/test_task_create_access.py`` and
     ``tests/test_task_relation_freshness.py`` adds ``ProjectAccessTask`` and ``FreshnessTask``, whose subject
     references are two more probes (``scopedemo_projectaccesstask``, ``scopedemo_freshnesstask``), so the same set
-    costs 356 statements with this file alone and 358 with every file collected. The pin counts the rest: 310
-    statements, 19 of them actor-scoped, plus one probe for each entry of those two lists.
+    costs 360 statements with this file alone and 362 with every file collected. The pin counts the rest: 314
+    statements, 23 of them actor-scoped, plus one probe for each entry of those two lists. Since django-zed-rebac
+    0.50.3 a native relation load applies the reader's field gates: each of the four pair endpoints the record
+    merge loads (``PairAspect.merge``) adds its gate decision, and outside an evaluator scope the policy revision
+    check before it, eight statements per set, four of them actor-scoped.
     """
 
     del db
@@ -1082,7 +1085,7 @@ def test_a_sets_merge_costs_a_counted_number_of_statements(db: None) -> None:
     two = _merge_statements(owner, *sets[1:])
     probes = len(Party.moved_references()) + len(Party.merge_blockers())
 
-    assert (two[0] - one[0] - probes, two[1] - one[1]) == (310, 19)
+    assert (two[0] - one[0] - probes, two[1] - one[1]) == (314, 23)
 
 
 def _singles(owner: Any, count: int, tag: str) -> list[Any]:

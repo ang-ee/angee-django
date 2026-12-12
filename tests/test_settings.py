@@ -413,7 +413,7 @@ def test_composed_settings_use_addon_owned_defaults(tmp_path: Path):
         "angee.agents_integrate_openai", "angee.agents_integrate_ollama", "angee.webforms_messaging",
     )}
     _configure(production, tmp_path)
-    assert production["REBAC_LOCAL_BACKEND_STORAGE"] == "registry"
+    assert production["REBAC_LOCAL_BACKEND_STORAGE"] == "denormalized"
     assert production["REBAC_STRICT_MODE"] is True
     assert production["CELERY_WORKER_PREFETCH_MULTIPLIER"] == 1
     steps = production["ANGEE_WORKFLOW_STEP_CLASSES"]

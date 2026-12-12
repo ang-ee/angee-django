@@ -8,7 +8,7 @@ import { usePartiesT } from "./i18n";
  * "Merge into…": choose the other record, then open the compare page for the
  * pair (`parties.merge`), which owns the merge, its choices and its refusals.
  * The person form declares it as a record verb (`<Action {...mergeInto} />`),
- * offered only on a record whose projected permissions hold `merge_away`, what
+ * offered only on a record whose projected permissions hold `delete`, what
  * the server asks of the record merged away; a list's selection of one record
  * opens it through `ActionFormDialog`, whose rows carry no projection, so there
  * the compare page refuses whoever may not merge.

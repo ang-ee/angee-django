@@ -99,7 +99,7 @@ export const ToolbarGroup = React.forwardRef<HTMLDivElement, ToolbarGroupProps>(
 ToolbarGroup.displayName = "ToolbarGroup";
 
 export type ToolbarButtonProps = Omit<BaseToolbarButtonProps, "className"> &
-  Pick<ButtonProps, "variant" | "size" | "pressed" | "badge" | "active" | "loading"> & {
+  Pick<ButtonProps, "variant" | "size" | "pressed" | "badge" | "active" | "loading" | "disabledReason"> & {
     className?: string;
   };
 
@@ -115,12 +115,18 @@ export const ToolbarButton = React.forwardRef<
   { variant = "ghost", size = "sm", pressed, badge, active, loading, className, render, ...props },
   ref,
 ) {
+  // A disabled reason stays with the Button (its tooltip and description), only when given.
+  const reason = "disabledReason" in props ? { disabledReason: props.disabledReason } : {};
+  const { disabledReason, ...rest } = props;
+  // A shown reason disables the toolbar item too, so its roving-focus state matches the Button's.
+  const blocked = disabledReason !== undefined && disabledReason !== null && disabledReason !== false && disabledReason !== "";
   // A caller's `render` is the item itself (a select trigger, a toggle); the Button is the default.
   return (
     <BaseToolbar.Button
       ref={ref}
-      render={render ?? <Button variant={variant} size={size} pressed={pressed} badge={badge} active={active} loading={loading} className={className} />}
-      {...props}
+      render={render ?? <Button variant={variant} size={size} pressed={pressed} badge={badge} active={active} loading={loading} className={className} {...reason} />}
+      {...rest}
+      disabled={rest.disabled || blocked}
     />
   );
 });

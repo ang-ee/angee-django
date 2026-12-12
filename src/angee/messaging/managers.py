@@ -69,6 +69,8 @@ from rebac import (
 )
 from rebac.actors import is_anonymous_actor, is_sudo
 from rebac.audit import audit_denials, naming_denial
+from rebac.field_visibility import mark_denied_fields
+from rebac.relation_loading import relation_actor
 from rebac.resources import model_resource_type
 
 from angee.base.email_addresses import ADDRESS_WHITESPACE
@@ -85,6 +87,7 @@ from angee.base.permissions import (
     reader_queryset,
     relation_read_queryset,
     require_rebac_queryset,
+    scoped_relation_read,
 )
 from angee.base.prefetch import InstancePrefetch, ReaderMemo, prefetched_objects
 from angee.base.querysets import (
@@ -1158,17 +1161,21 @@ class ThreadManager[ThreadT: Thread](_ThreadManagerBase[ThreadT]):
 
         Source attachments can keep an otherwise unmerged thread shared, as before.
         Independently retained conversations are never deleted with a record parent.
+        The target owns the lock order, including locks preceding its own row.
         """
 
         _READABLE_THREADS.forget(target)
         if target.pk is None:
             return
-        content_type, object_id = generic_pointer_target(target)
-        target_model = content_type.model_class()
-        if target_model is None:
-            return
         with system_context(reason="messaging.record_thread.teardown"), transaction.atomic():
-            row_lock_queryset(target_model).filter(pk=object_id).exists()
+            if isinstance(target, AngeeModel):
+                target.lock_for_delete()
+            else:
+                content_type, object_id = generic_pointer_target(target)
+                target_model = content_type.model_class()
+                if target_model is None:
+                    return
+                row_lock_queryset(target_model).filter(pk=object_id).exists()
             threads = list(self.model._base_manager.all().lock_if_supported().filter(
                 self.for_record_filter(target),
             ).order_by("pk"))
@@ -3116,6 +3123,26 @@ class MessageQuerySet[MessageT: Message](
             queryset = queryset.searching(term)
         return queryset.distinct()
 
+    def in_record(
+        self, record: Any, message_id: str, *, role: str = "chatter", trashed: bool = False,
+    ) -> MessageT | None:
+        """Return one message of ``record``'s thread by public id, in or out of the trash.
+
+        Elevated structural lookup, like the transcript it serves: the caller has
+        gated the record's read and, for a trashed message, its moderation; a role
+        other than the record's own chatter also requires the thread's read.
+        """
+
+        thread = apps.get_model("messaging", "Thread").objects.readable_for_record(record, role=role)
+        if thread is None:
+            return None
+        return (
+            self.sudo(reason="messaging.message.in_record")
+            .for_thread(thread)
+            .filter(is_trashed=trashed, **self.model.public_id_lookup(str(message_id)))
+            .first()
+        )
+
     def for_record(
         self,
         record: Any,
@@ -4824,26 +4851,6 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
 
         return self._moderate_in_thread(message, thread=thread, trash=False)
 
-    def in_record(
-        self, record: Any, message_id: str, *, role: str = "chatter", trashed: bool = False,
-    ) -> MessageT | None:
-        """Return one message of ``record``'s thread by public id, in or out of the trash.
-
-        Elevated structural lookup, like the transcript it serves: the caller has
-        gated the record's read and, for a trashed message, its moderation; a role
-        other than the record's own chatter also requires the thread's read.
-        """
-
-        thread = apps.get_model("messaging", "Thread").objects.readable_for_record(record, role=role)
-        if thread is None:
-            return None
-        return (
-            self.sudo(reason="messaging.message.in_record")
-            .for_thread(thread)
-            .filter(is_trashed=trashed, **self.model.public_id_lookup(str(message_id)))
-            .first()
-        )
-
     def _moderate_in_thread(self, message: Any, *, thread: Any, trash: bool, reason: str = "") -> Any:
         """Lock, re-authorize and trash or restore one comment, then recount its thread."""
 
@@ -5866,11 +5873,23 @@ PartUnscopedManager = AngeeUnscopedManager.from_queryset(PartUnscopedQuerySet)
 class PartQuerySet[PartT: Part](_PartContentWrites[PartT], ThreadBindingWrites, AngeeQuerySet[PartT]):
     """Chainable read scopes for message body parts."""
 
-    def fragment_uses(self, fragment: Any) -> Self:
-        """Count shared-fragment uses only through this actor's readable messages."""
+    def fragment_use_counts(self, fragment_ids: Collection[Any]) -> dict[Any, tuple[int, int]]:
+        """Count each fragment's parts and messages through this actor's readable messages, in one read.
 
+        The readable-message scope is one permission-scoped subquery whose cost does not
+        shrink with the filter, so a page counts all its fragments in one grouped read.
+        """
+
+        if not fragment_ids:
+            return {}
         messages = relation_read_queryset(apps.get_model("messaging", "Message"), self).using(self.db)
-        return self.filter(fragment=fragment, message_id__in=messages.order_by().values("pk"))
+        rows = (
+            self.filter(fragment_id__in=fragment_ids, message_id__in=messages.order_by().values("pk"))
+            .order_by()
+            .values("fragment_id")
+            .annotate(_parts=models.Count("pk"), _messages=models.Count("message_id", distinct=True))
+        )
+        return {row["fragment_id"]: (row["_parts"], row["_messages"]) for row in rows}
 
     def signings(self) -> Iterator[Signing]:
         """Yield each pairing of a signature fragment with a sender who signed it, once.
@@ -5901,9 +5920,12 @@ class PartQuerySet[PartT: Part](_PartContentWrites[PartT], ThreadBindingWrites, 
                     yield Signing(fragment_hash, texts[fragment_id] or "", sender_id, party_id, owner_id)
 
     def attachments(self) -> Self:
-        """Return parts that carry a stored file — a message's attachment parts."""
+        """Return parts carrying a stored file readable by this queryset's actor."""
 
-        return self.filter(file__isnull=False)
+        if self.query.is_empty():
+            return self
+        files = scoped_relation_read(apps.get_model("storage", "File"), self)
+        return self.filter(file_id__in=files.order_by().values("pk"))
 
     def attached_files(self) -> Self:
         """Return file-bearing attachment Part uses within this queryset's scope.
@@ -5951,7 +5973,9 @@ class PartQuerySet[PartT: Part](_PartContentWrites[PartT], ThreadBindingWrites, 
 
     def _attached_file_reason(self) -> AttachedFileSkipReason:
         actor, bypass = self.effective_actor(strict=True)
-        tree = self.model.objects.filter(message_id__in=self.through_parent().order_by().values("message_id"))
+        # The classifier already correlates each row to its own message; pre-filtering by the parent set
+        # only made the planner materialise that set inside every correlated use.
+        tree = self.model.objects.all()
         readable = (tree.system_context(reason="messaging attached-file lineage for an elevated queryset")
                     if bypass else tree.with_actor(actor)).scoped_for_aggregate()
         return AttachedFileSkipReason(readable)
@@ -6035,11 +6059,11 @@ class PartManager[PartT: Part](_PartManagerBase[PartT]):
 
     Tree reads falling back to the base manager require callers to authorize
     the parent Message, including record-scoped chatter projections. Each
-    operation loads that message's parts once, with fragment/file/MIME joins,
-    or reuses a native ``parts`` prefetch of already authorized rows when its
-    parts and related rows are fully loaded.
-    Incomplete caches fall back to that single joined read. Prefetch the relation with
-    those joins for repeated queries without SQL; no separate tree cache is kept.
+    operation loads that message's parts once, joining fragments and batching
+    files through the explicit, message-bound or ambient reader's file scope.
+    Unrestricted reads retain their file/MIME joins. A complete native ``parts``
+    prefetch of already authorized rows is reused, including absent unreadable
+    files; incomplete caches fall back to the batched read. No separate tree cache is kept.
     Explicit reader-scoped tree reads always load fresh Parts through their read policy.
     """
 
@@ -6277,10 +6301,10 @@ class PartManager[PartT: Part](_PartManagerBase[PartT]):
         follows a forward FK descriptor onto another message.
         """
 
+        file_field = self.model.file.field
         parts = prefetched_objects(message, "parts") if actor is None else None
         if parts is not None:
             fragment_field = self.model.fragment.field
-            file_field = self.model.file.field
             file_model = file_field.related_model
             assert file_model is not None
             mime_field = file_model._meta.get_field("mime_type")
@@ -6293,21 +6317,33 @@ class PartManager[PartT: Part](_PartManagerBase[PartT]):
                     # Reject incomplete prefetches so the fallback batches all navigation reads.
                     any(row.get_deferred_fields() for row in (part, fragment, file, mime_type) if row is not None)
                     or (part.fragment_id is not None and fragment is None)
-                    or (part.file_id is not None and file is None)
+                    or (part.file_id is not None and not file_field.is_cached(part))
                     or (file is not None and mime_field.value_from_object(file) is not None and mime_type is None)
                 ):
                     parts = None
                     break
         if parts is None:
             rows = self.model._base_manager.all() if actor is None else reader_queryset(self.model, actor)
-            parts = list(
+            rows = (
                 rows.filter(message=message)
-                .select_related("fragment", "file", "file__mime_type")
+                .select_related("fragment")
                 .order_by("parent_part_id", "position", "sqid")
             )
+            reader = actor or relation_actor(message)
+            if reader is None:
+                rows = rows.select_related("file", "file__mime_type")
+            else:
+                file_model = file_field.related_model
+                assert file_model is not None
+                rows = rows.prefetch_related(models.Prefetch(
+                    "file", queryset=reader_queryset(file_model, reader).select_related("mime_type"),
+                ))
+            parts = list(rows)
         by_id: dict[Any, Part] = {}
         siblings: dict[Any | None, list[Part]] = {}
         for part in parts:
+            if part.file_id is not None and part.file is None:
+                mark_denied_fields(part, {"file"}, mode="redact")
             by_id[part.pk] = part
             siblings.setdefault(part.parent_part_id, []).append(part)
         parent_field = self.model.parent_part.field

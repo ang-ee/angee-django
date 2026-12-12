@@ -31,6 +31,8 @@ class TurnOutcome:
     error: str = ""
     """Public refusal composed by the runtime; never raw provider exception text."""
     text: str = ""
+    output: Any = None
+    """The object answer of a turn posted with an output schema."""
     replay_state: Any = field(default_factory=list)
 
 

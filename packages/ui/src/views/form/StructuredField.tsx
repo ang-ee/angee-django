@@ -7,7 +7,9 @@ import type { WidgetDefinition, WidgetField, WidgetRenderProps } from "../../wid
 import type { FormSpecFieldDescriptor } from "./form-spec";
 import { initialFormSpecValue } from "./form-spec";
 import { LabeledDescriptorField } from "./DescriptorFieldList";
+import { presentedValue } from "./descriptor-presence-control";
 import { updatedRecord } from "./field-values";
+import { isFieldControlVisible } from "./form-view-model";
 import { messagesForDottedPath } from "./validation-errors";
 
 type StructuredWidgetField = WidgetField & {
@@ -22,21 +24,29 @@ type StructuredWidgetField = WidgetField & {
 function ObjectField({ value, field, messages = [], readOnly = false, disabled, onChange, onCommit, controlRef }: WidgetRenderProps): React.ReactElement {
   const objectTemplate = structuredField(field).objectTemplate;
   if (!objectTemplate) throw new Error('The "object" widget requires field.objectTemplate.');
-  const template = objectTemplate.filter((child) => !child.hidden);
   const objectValue = recordValue(value);
+  // A child's `showWhen` reads its siblings as shown: a sibling holding nothing reads as its default.
+  const shownValues = { ...objectValue, ...Object.fromEntries(objectTemplate.map((child) => [child.name, presentedValue(child, objectValue[child.name])])) };
+  const template = objectTemplate.filter((child) => isFieldControlVisible(child, shownValues));
+  // Writes in one interaction compose: a child that changes its value and a sibling's builds on both. The
+  // value a render commits resets it; events only run after a commit, so no write reads a stale value.
+  const latest = React.useRef(objectValue);
+  React.useLayoutEffect(() => { latest.current = objectValue; }, [objectValue]);
+  const write = (next: Record<string, unknown>) => { latest.current = next; onChange?.(next); };
   const name = requiredName(field, "object");
   const focusIndex = template.findIndex((child) => !child.readOnly);
   return (
-    <fieldset id={field?.controlProps?.id} aria-labelledby={field?.controlProps?.["aria-labelledby"]} aria-describedby={field?.controlProps?.["aria-describedby"]} className="space-y-3 rounded-6 border border-border p-3">
+    <fieldset id={field?.controlProps?.id} aria-labelledby={field?.controlProps?.["aria-labelledby"]} aria-describedby={field?.controlProps?.["aria-describedby"]} className={field?.widgetOptions?.frame === false ? "space-y-3" : "space-y-3 rounded-6 border border-border p-3"}>
       {template.map((child, index) => {
         const path = `${name}.${child.name}`;
         return <LabeledDescriptorField key={child.name} field={{ ...child, name: path }}
-          value={objectValue[child.name]} messages={messagesForDottedPath(messages, path)}
+          value={objectValue[child.name]} dialogValues={objectValue} messages={messagesForDottedPath(messages, path)}
           readOnly={readOnly || child.readOnly}
           disabled={disabled}
           controlRef={index === focusIndex ? controlRef : undefined}
           onCommit={onCommit}
-          onChange={(next) => onChange?.(updatedRecord(objectValue, child.name, next))} />;
+          onChange={(next) => write(updatedRecord(latest.current, child.name, next))}
+          onRowChange={(patch) => write({ ...latest.current, ...patch })} />;
       })}
     </fieldset>
   );

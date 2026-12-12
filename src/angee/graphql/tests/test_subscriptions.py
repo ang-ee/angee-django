@@ -5,7 +5,10 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import multiprocessing
+import threading
 from collections.abc import AsyncGenerator, Awaitable, Callable
+from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from typing import Any, cast
 
@@ -15,6 +18,7 @@ import strawberry_django
 from asgiref.sync import sync_to_async
 from channels.layers import InMemoryChannelLayer
 from channels.testing import WebsocketCommunicator
+from channels_redis.core import RedisChannelLayer
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import AnonymousUser, Group
 from django.core.exceptions import ImproperlyConfigured, ValidationError
@@ -465,6 +469,130 @@ def test_inmemory_channel_layer_requires_brokerless_dev_or_test_opt_in(
                 publishing.change_channel_layer()
 
 
+class PoolCountingLayer(RedisChannelLayer):
+    """A channels-redis layer that counts its per-loop connection pools and opens no socket.
+
+    Its ``group_send`` only resolves the client a real send starts with, through
+    the layer's own per-loop ``connection``, so each counted pool is one a real
+    send would have connected.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.pools = 0
+        self.sent = 0
+
+    def create_pool(self, index: int) -> Any:
+        self.pools += 1
+        return super().create_pool(index)
+
+    async def group_send(self, group: str, message: dict[str, Any]) -> None:
+        self.connection(self.consistent_hash(group))
+        self.sent += 1
+
+
+def _broadcast_group_change(_: object = None) -> None:
+    publishing.broadcast_group("angee.changes.auth.group", _payload())
+
+
+def test_sync_broadcasts_share_one_redis_connection_pool(monkeypatch) -> None:
+    """Broadcasts from sync code, in order or from several threads, reuse one Redis pool.
+
+    channels-redis keeps a connection pool per running event loop, so a fresh loop
+    per send would open and drop a Redis connection for every change a worker makes.
+    """
+
+    layer = PoolCountingLayer()
+    monkeypatch.setattr(publishing, "change_channel_layer", lambda: layer)
+    for _ in range(20):
+        _broadcast_group_change()
+    with ThreadPoolExecutor(max_workers=4) as threads:
+        list(threads.map(_broadcast_group_change, range(20)))
+    assert (layer.sent, layer.pools) == (40, 1)
+
+
+# The parent forks with its transport thread running: that is the case under test.
+@pytest.mark.filterwarnings("ignore:This process .* is multi-threaded:DeprecationWarning")
+def test_forked_worker_broadcasts_through_a_pool_of_its_own(monkeypatch) -> None:
+    """A prefork child, which inherits the parent's loop but not its thread, opens one pool of its own."""
+
+    layer = PoolCountingLayer()
+    monkeypatch.setattr(publishing, "change_channel_layer", lambda: layer)
+    _broadcast_group_change()
+
+    def worker(result: Any) -> None:
+        for _ in range(5):
+            _broadcast_group_change()
+        result.put((layer.sent, layer.pools))
+
+    context = multiprocessing.get_context("fork")
+    result = context.Queue()
+    process = context.Process(target=worker, args=(result,))
+    process.start()
+    try:
+        process.join(10)
+        assert process.exitcode == 0
+        assert result.get(timeout=2) == (6, 2)
+    finally:
+        if process.is_alive():
+            process.kill()
+
+
+def test_a_stopped_transport_loop_is_started_again(monkeypatch) -> None:
+    """A transport loop that stopped is replaced, with a pool of its own, instead of hanging every later send."""
+
+    layer = PoolCountingLayer()
+    monkeypatch.setattr(publishing, "change_channel_layer", lambda: layer)
+    _broadcast_group_change()
+    stopped = publishing._transport.loop
+    assert stopped is not None
+    stopped.call_soon_threadsafe(stopped.stop)
+    assert publishing._transport.thread is not None
+    publishing._transport.thread.join(5)
+    _broadcast_group_change()
+    assert publishing._transport.loop is not stopped
+    assert (layer.sent, layer.pools) == (2, 2)
+
+
+class StalledLayer(PoolCountingLayer):
+    """A shared layer whose send never completes, noting that it was cancelled."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.cancelled = threading.Event()
+
+    async def group_send(self, group: str, message: dict[str, Any]) -> None:
+        try:
+            await asyncio.sleep(30)
+        except asyncio.CancelledError:
+            self.cancelled.set()
+            raise
+
+
+def test_a_send_that_outlasts_the_layer_timeout_is_cancelled(monkeypatch) -> None:
+    layer = StalledLayer()
+    monkeypatch.setattr(publishing, "change_channel_layer", lambda: layer)
+    monkeypatch.setattr(publishing, "CHANNEL_LAYER_SOCKET_TIMEOUT_SECONDS", 0.2)
+    with pytest.raises(TimeoutError):
+        _broadcast_group_change()
+    assert layer.cancelled.wait(5)
+
+
+class ProcessLocalLayer(InMemoryChannelLayer):
+    """An in-memory layer under another name: still process-local."""
+
+
+@override_settings(
+    DEBUG=False, CELERY_BROKER_URL="redis://localhost:6379/0", ANGEE_GRAPHQL_ALLOW_INMEMORY_CHANNEL_LAYER=False,
+    CHANNEL_LAYERS={"default": {"BACKEND": f"{__name__}.ProcessLocalLayer"}},
+)
+def test_any_in_memory_layer_is_refused_where_writers_run_in_another_process() -> None:
+    """One predicate decides what is process-local, for the deployment check and for how a change is sent."""
+
+    with pytest.raises(ImproperlyConfigured, match="cannot deliver GraphQL changes across processes"):
+        publishing.validate_channel_layer()
+
+
 def test_ws_consumer_uses_rebac_channels_mixin() -> None:
     """The GraphQL WS consumer delegates actor setup to REBAC."""
 
@@ -615,7 +743,7 @@ def test_ws_queries_refresh_identity_eligibility_and_timeline_admission() -> Non
         @strawberry_django.field
         def record_admitted(self, info: strawberry.Info) -> bool:
             try:
-                timeline_schema._timeline(info, record._meta.label, record.public_id)
+                timeline_schema._timeline(info, record._meta.label, strawberry.ID(record.public_id))
             except ValidationError as error:
                 assert error.code == "not_found"
                 return False

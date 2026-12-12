@@ -2,24 +2,30 @@
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
 from django.apps import apps
 from django.core.exceptions import PermissionDenied, ValidationError
-from django.db import models
+from django.db import InterfaceError, OperationalError, close_old_connections, models
+from django.utils import timezone
+from pydantic import JsonValue
 from rebac.resources import model_resource_type
 
 from angee.base.models.identity import instance_from_public_id, public_id_for
 from angee.base.permissions import require_rebac_queryset
 from angee.base.querysets import row_lock_paths
 from angee.decisions.contracts import DecisionRequest
+from angee.provenance.evidence import ReferenceAdmissionDenied, ReferenceRole
 from angee.workflows.states import DONE_OUTCOME, NoteTone, RunRelation
-from angee.workflows.steps import Ask, Done, Fail, NextPage, Step, StepMode, Wait
+from angee.workflows.steps import SETTLEMENT_ALLOWANCE, Ask, Done, Fail, NextPage, Step, StepMode, Wait
 
 if TYPE_CHECKING:
     from angee.workflows.execution import WorkflowExecutor
+
+logger = logging.getLogger(__name__)
 
 
 @dataclass
@@ -40,7 +46,7 @@ class StepContext:
     runner: WorkflowExecutor = field(repr=False)
     _io_deadline_cap: datetime | None = field(default=None, repr=False, kw_only=True)
     pending_records: list[models.Model] = field(default_factory=list, init=False, repr=False)
-    pending_notes: list[dict[str, str]] = field(default_factory=list, init=False, repr=False)
+    pending_notes: list[dict[str, Any]] = field(default_factory=list, init=False, repr=False)
 
     @property
     def state(self) -> Any:
@@ -77,19 +83,21 @@ class StepContext:
         """Resolve the run's declared subject through the shared reference owner."""
         return self._subject(lock=False)
 
-    def subject_for_update(self) -> models.Model:
+    def subject_for_update(self, *, reference: bool = False) -> models.Model:
         """Lock the actor-readable subject after the already-held workflow rows."""
         self._require_mode(StepMode.DATABASE)
-        subject = self._subject(lock=True)
+        subject = self._subject(lock=True, reference=reference)
         if subject is None:
             raise ValidationError("This run has no subject.")
         return subject
 
-    def _subject(self, *, lock: bool) -> models.Model | None:
+    def _subject(self, *, lock: bool, reference: bool = False) -> models.Model | None:
         model = self.run.subject_model_class
         if model is None:
             return None
-        return self.load(model, public_id_for(model, self.run.subject_object_id), lock=lock)
+        return self.load(
+            model, public_id_for(model, self.run.subject_object_id), lock=lock, reference=reference, role="subject",
+        )
 
     def load[M: models.Model](
         self,
@@ -98,18 +106,29 @@ class StepContext:
         *,
         permission: str = "read",
         lock: bool = False,
+        reference: bool = False,
+        role: ReferenceRole = "evidence",
     ) -> M:
-        """Load a public id through native identity and permission scoping."""
+        """Re-read a public id, using ordinary read unless trusted step code opts in.
+
+        ``reference=True`` selects only the run's principal-bound reference map;
+        it cannot be combined with an explicit permission. Locking grants no write.
+        """
         if lock:
             self._require_mode(StepMode.DATABASE)
+        if reference and permission != "read":
+            raise ValidationError("Reference admission cannot select an explicit permission.")
         if not model_resource_type(model):
-            raise PermissionDenied(f"{model._meta.label} has no actor-scoped read contract.")
-        queryset = require_rebac_queryset(model, actor=self.actor).with_action(permission)
+            raise ReferenceAdmissionDenied(f"{model._meta.label} has no actor-scoped read contract.")
+        if reference and (policy := self.run.reference_policy) is not None:
+            queryset = policy.queryset(model, self.actor, role=role)
+        else:
+            queryset = require_rebac_queryset(model, actor=self.actor).with_action(permission)
         if lock:
             queryset = queryset.select_for_update(no_key=True, of=row_lock_paths(model))
         instance = instance_from_public_id(model, public_id, queryset=queryset)
         if instance is None:
-            raise PermissionDenied("The requested record is absent or inaccessible.")
+            raise ReferenceAdmissionDenied("The requested record is absent or inaccessible.")
         return instance
 
     def done(self, output: Any = None, *, outcome: str = DONE_OUTCOME) -> Done:
@@ -161,31 +180,79 @@ class StepContext:
         self._require_mode(StepMode.IO)
         self.runner.begin_effect(self.step_run)
 
+    def retract_effect(self) -> None:
+        """Withdraw :meth:`begin_effect` when the external call provably sent nothing, so a write may retry."""
+        self._require_mode(StepMode.IO)
+        self.runner.retract_effect(self.step_run)
+
     def heartbeat(self) -> None:
         """Extend this IO attempt's deadline through the fenced transition owner."""
         self._require_mode(StepMode.IO)
         self.runner.heartbeat(self.step_run, until=self._io_deadline_cap)
+
+    def io_seconds(self) -> float:
+        """Seconds a long external call may take: the claim left, less a reserve to settle its answer.
+
+        The reserve is :data:`~angee.workflows.steps.SETTLEMENT_ALLOWANCE`, at most half the step's timeout.
+        Call :meth:`heartbeat` first, so the claim is fresh, and :meth:`renew` after the call.
+        """
+        self._require_mode(StepMode.IO)
+        reserve = min(SETTLEMENT_ALLOWANCE, self.step.timeout / 2)
+        return (self.step_run.deadline_at - timezone.now() - reserve).total_seconds()
+
+    def renew(self) -> None:
+        """Renew the claim after a long external call; on a database failure, settle on what is left of it.
+
+        The renewal is the first statement on a connection the call left idle. A lost
+        fence (``Superseded``) still propagates.
+        """
+        try:
+            self.heartbeat()
+        except (OperationalError, InterfaceError):
+            logger.warning("Step run %s could not renew its claim; settling on the claim left.", self.step_run.pk,
+                           exc_info=True)
+            close_old_connections()
 
     def raise_if_canceled(self) -> None:
         """Stop cooperative IO work when cancellation or a newer attempt won."""
         self._require_mode(StepMode.IO)
         self.runner.raise_if_canceled(self.step_run)
 
-    def record(self, record: models.Model, label: str = "", *, operation: str = "read") -> Any:
+    def record(
+        self, record: models.Model, label: str = "", *, operation: str = "read", reference: bool = False,
+    ) -> Any:
         """Stage actor-readable evidence for this attempt's successful settlement.
 
         The returned link is unsaved until settlement commits. Failed or
-        superseded attempts discard their staged evidence.
+        superseded attempts discard their staged evidence. A refused admission
+        also discards staged notes. ``reference=True`` opts in to the run's map.
         """
-        link = self.runner.record(self.step_run, record, label=label, operation=operation, actor=self.actor)
+        try:
+            link = self.runner.record(
+                self.step_run, record, label=label, operation=operation, actor=self.actor, reference=reference,
+            )
+        except PermissionDenied:
+            self.pending_notes.clear()
+            self.pending_records.clear()
+            raise
         self.pending_records.append(link)
         return link
 
-    def note(self, message: str, *, tone: str = "info") -> None:
-        """Retain a reader-facing note with this attempt's successful outcome."""
+    def note(self, message: str, *, tone: str = "info", kind: str = "", data: JsonValue = None) -> None:
+        """Retain a reader-facing note with this attempt, whether it succeeds or fails.
+
+        ``kind`` names a typed note (such as ``tool_call``) that readers may render
+        from ``data``; the message stays the plain reading. ``StepAttempt.keep_notes``
+        owns the per-step cap.
+        """
         if tone not in NoteTone.values or not message.strip():
             raise ValidationError("A note needs a message and a supported tone.")
-        self.pending_notes.append({"tone": tone, "message": message})
+        note: dict[str, Any] = {"tone": tone, "message": message}
+        if kind:
+            note["kind"] = kind
+        if data is not None:
+            note["data"] = data
+        self.pending_notes.append(note)
 
     def start_run(self, workflow: Any, *, subject: Any = None, input: Any = None,
                   request_key: str | None = None, relation: str = str(RunRelation.OWNED), version: Any = None) -> Any:

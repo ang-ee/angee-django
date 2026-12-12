@@ -11,13 +11,15 @@ from types import get_original_bases
 from typing import Any, ClassVar, Literal, TypeVar, cast, get_args, get_origin
 
 from django.apps import apps
+from django.core import checks
 from django.core.exceptions import ImproperlyConfigured, ValidationError
+from django.db.models import Q
 from django.utils import timezone
 from pydantic import BaseModel, ConfigDict, PydanticInvalidForJsonSchema
 from rebac import system_context
 
-from angee.base.implementations import ImplBase, check_impl_registry, resolve_impl_class
-from angee.base.serialization import strip_null_bytes
+from angee.base.implementations import ImplBase, check_impl_registry, impl_registry, resolve_impl_class
+from angee.base.serialization import canonical_json, strip_null_bytes
 from angee.base.validators import check_schema, get_type_adapter, validate, validate_value, validator
 from angee.decisions.contracts import DecisionRequest
 from angee.workflows.scheduling import ExecutionLimits, get_scheduler
@@ -28,6 +30,12 @@ from angee.workflows.states import (
     Outcome,
     WaitingKind,
 )
+
+STEP_OUTPUT_MAX_BYTES = 2 * 1024 * 1024
+"""The largest output one step run keeps, as canonical JSON; a map multiplies it by its items."""
+
+SETTLEMENT_ALLOWANCE = timedelta(minutes=2)
+"""How much of an IO claim a long external call leaves for settling its answer, at most half the step's timeout."""
 
 
 class Retryable(Exception):
@@ -112,6 +120,9 @@ class Done(Settlement):
             schema = step.output_schema(config=config, outcomes={outcome})
             if schema:
                 validate(validator(schema), output)
+        if len(canonical_json(output).encode()) > STEP_OUTPUT_MAX_BYTES:
+            limit = STEP_OUTPUT_MAX_BYTES // 1024 // 1024
+            raise ValidationError(f"The output of step {step.key!r} is over {limit} MiB.")
         return Done(output=output, outcome=outcome)
 
     def transition(self, rows: Any, step_run: Any, attempt: Any) -> int:
@@ -180,7 +191,10 @@ class Fail(Settlement):
 
 @dataclass(frozen=True)
 class Ask(Settlement):
-    """One question admitted with the step's continuation state."""
+    """One question whose concerns use the run's reference map when applicable.
+
+    The decision's participants still require ordinary read on its concerns.
+    """
 
     request: DecisionRequest
     decision_id: Any = None
@@ -198,25 +212,44 @@ class Ask(Settlement):
         return replace(self, request=request, state=step.serialize_state(self.state))
 
     def admit(self, ctx: Any) -> Ask:
+        """Admit the question; a step asking again while its own is open keeps or replaces that one.
+
+        It keeps the open question when it asks the same (``Decision.asks_the_same``),
+        and otherwise replaces it as the run holding it (``supersede``); ``adopt`` is
+        for a step holding no open question. A question the step no longer waits on
+        stays its run's ``created`` record.
+        """
         manager = apps.get_model("decisions", "Decision").objects
-        if ctx.step_run.decision_id is not None:
-            previous = ctx.step_run.decision
-            if previous.is_open:
-                raise ValidationError("This step still has an open decision.")
+        previous = ctx.step_run.decision
+        held = previous is not None and previous.is_open
+        if held and previous.asks_the_same(self.request):
+            # Unchanged: its people keep it, and it is not asked, or mailed, again.
+            return replace(self, decision_id=previous.pk, adopt=None)
+        if previous is not None:
             ctx.record(previous, operation="created")
-        adopted = None
-        if self.adopt is not None:
-            questions = apps.get_model("decisions", "Decision")
-            with system_context(reason="workflows.ask.adopt"):
-                adopted = cast(Any, questions).system_queryset().open().filter(
-                    pk=getattr(self.adopt, "pk", self.adopt),
-                ).first()
-            if adopted is not None and not adopted.asks_the_same(self.request):
-                adopted = None
-        # A question taken over is the one its people already have: it is not asked, or mailed, again.
-        decision = adopted if adopted is not None else manager.ask(self.request, actor=ctx.actor, ownerless=True)
+        if held:
+            with system_context(reason="workflows.ask.again"):
+                decision = manager.supersede(
+                    previous, self.request, actor=ctx.actor, reason="Its step asked it again.", held_by=ctx.run,
+                )
+        else:
+            adopted = None
+            if self.adopt is not None:
+                questions = apps.get_model("decisions", "Decision")
+                with system_context(reason="workflows.ask.adopt"):
+                    adopted = cast(Any, questions).system_queryset().open().filter(
+                        pk=getattr(self.adopt, "pk", self.adopt),
+                    ).first()
+                if adopted is not None and not adopted.asks_the_same(self.request):
+                    adopted = None
+            # A question taken over is the one its people already have: it is not asked, or mailed, again.
+            decision = adopted if adopted is not None else manager.ask(self.request, actor=ctx.actor, ownerless=True)
+        policy = ctx.run.reference_policy
         for record in self.request.records:
-            ctx.record(record)
+            reference = policy is not None and policy.permission(
+                type(record), ctx.actor, reference=True, role="evidence",
+            ) != "read"
+            ctx.record(record, reference=reference)
         return replace(self, decision_id=decision.pk, adopt=None)
 
     def transition(self, rows: Any, step_run: Any, attempt: Any) -> int:
@@ -236,6 +269,8 @@ class AttemptRecord:
     retryable: bool = False
     timed_out: bool = False
     retry_reason: str = ""
+    notes: tuple[dict[str, Any], ...] = ()
+    """The body's notes, written to its attempt whether it succeeded or failed."""
 
     @classmethod
     def from_settlement(cls, settlement: Settlement) -> AttemptRecord:
@@ -275,6 +310,7 @@ class Step[I, O, C](ImplBase):
 
     config_form_spec_json_fields = True
     registry_setting = "ANGEE_WORKFLOW_STEP_CLASSES"
+    icon = "versions"
 
     input_model: ClassVar[Any] = None
     output_model: ClassVar[Any] = None
@@ -302,6 +338,13 @@ class Step[I, O, C](ImplBase):
     retry: ClassVar[RetryPolicy] = RetryPolicy()
     effect_idempotent: ClassVar[bool] = False
     internal: ClassVar[bool] = False
+    schema_depends_on_config: ClassVar[bool] = False
+    """Whether a node's config changes this step's input or output contract.
+
+    A step that overrides ``input_schema`` or ``output_schema`` to read its node's
+    config declares it, so a map collects each item's configured output and the
+    step catalogue says only a configured node knows the exact contract.
+    """
 
     def __init_subclass__(cls, **kwargs: Any) -> None:
         super().__init_subclass__(**kwargs)
@@ -343,14 +386,53 @@ class Step[I, O, C](ImplBase):
         return schema
 
     @classmethod
-    def input_schema(cls) -> dict[str, Any]:
-        """Return the input model's cached validation schema."""
+    def input_schema(cls, *, config: Any = None) -> dict[str, Any]:
+        """Return the input model's cached validation schema.
+
+        A step whose accepted input depends on its node's config, such as a tool
+        call taking that tool's arguments, overrides this as ``output_schema`` does
+        and declares :attr:`schema_depends_on_config`.
+        """
         return cls._schema(cls.input_model, "validation")
 
     @classmethod
     def output_schema(cls, *, config: Any = None, outcomes: set[str] | None = None) -> dict[str, Any]:
         """Return the output model's cached persisted-value schema."""
         return cls._schema(cls.output_model, "serialization")
+
+    @classmethod
+    def unconfigured_schema(cls, name: str) -> dict[str, Any] | None:
+        """Return a contract known without a node's config, or None when only a configured node knows it.
+
+        Overrides answer an unconfigured call with ``{}`` (unknown) or their static base contract.
+        """
+        return getattr(cls, name)() or None
+
+    @classmethod
+    def subject_for(cls, config: Any) -> str | None:
+        """Return the subject model this node requires; a config that names its own record may need none."""
+        return cls.subject
+
+    @classmethod
+    def grant_targets(cls, config: Any) -> tuple[Any, ...]:
+        """The records this node's config names that the workflow principal acts on.
+
+        Returns ``DelegationTarget`` values. Publication refuses the node while its
+        publisher cannot delegate one; the body rechecks them on every run, since the
+        publisher's access can change after publication.
+        """
+        del config
+        return ()
+
+    @classmethod
+    def effect_idempotent_for(cls, config: Any) -> bool:
+        """Whether this node's effect may run twice without harm, for its parsed config.
+
+        The default is the class's ``effect_idempotent``. A step whose effect depends on
+        its config, such as an HTTP request's method, overrides this.
+        """
+        del config
+        return cls.effect_idempotent
 
     @classmethod
     def outcomes_for(cls, config: Any) -> dict[Outcome, str]:
@@ -442,3 +524,36 @@ def resolve_step(key: str, *, validate_deployment: bool = True) -> type[Step[Any
 
 
 check_step_registry = partial(check_impl_registry, Step)
+
+
+def check_live_version_steps(app_configs: Any = None, databases: Any = None, **kwargs: Any) -> list[Any]:
+    """Warn about a published version, or one an unfinished run follows, that names a step no addon registers.
+
+    A step key retired from the registry breaks every such version: its runs fail and
+    it cannot be started. Keep the key registered (``internal``) until this lists nothing.
+    """
+    from angee.base.checks import stored_rows_current
+
+    if not databases or "default" not in databases:
+        return []
+    read = (apps.get_model("workflows", name) for name in ("Workflow", "WorkflowVersion", "WorkflowRun"))
+    if not stored_rows_current("default", *read):
+        return []
+    registered = set(impl_registry(Step.registry_setting))
+    versions = apps.get_model("workflows", "WorkflowVersion")._base_manager
+    published = apps.get_model("workflows", "Workflow")._base_manager.exclude(published=None).values("published_id")
+    live = versions.filter(Q(pk__in=published) | Q(runs__finished_at=None, runs__stopped_at=None)).distinct()
+    messages = []
+    for version in live.select_related("workflow").order_by("pk"):
+        nodes = (version.document or {}).get("nodes", {})
+        steps = {node.get("step") for node in nodes.values()} | {
+            (node.get("body") or {}).get("step") for node in nodes.values() if isinstance(node.get("body"), dict)
+        }
+        missing = sorted(step for step in steps - registered if isinstance(step, str))
+        if missing:
+            messages.append(checks.Warning(
+                f"{version.workflow.key} version {version.number} names unregistered steps: {', '.join(missing)}.",
+                hint="Keep each step key registered as an internal step until no live version names it.",
+                obj=version, id="workflows.W003",
+            ))
+    return messages

@@ -39,7 +39,7 @@ export function DecisionStory({ appearance, multiple = false, closed = false, in
   const schemas = useMemo(() => {
     let conflicting = conflict;
     let rejectAttempt = invalidAttempt;
-    let current = decisionFixture({ permissions: readOnly ? [] : ["act"], context: { facts: [{ pointer: "/reference", label: "Reference", value: "R-7", authority: "source" }], references: [] } });
+    let current = decisionFixture({ permissions: readOnly ? [] : ["write"], context: { facts: [{ pointer: "/reference", label: "Reference", value: "R-7", authority: "source" }], references: [] } });
     if (multiple) current = { ...current, proposal: { ...v.parse(ProposalSchema, current.proposal), multiple: true } };
     if (closed) current = { ...current, is_open: false, permissions: [], verdict: ["accept"], verdict_label: "Accept and archive",
       answered_by: { display_name: "Reviewer" }, answered_at: "2026-09-29T09:30:00Z" };
@@ -49,7 +49,7 @@ export function DecisionStory({ appearance, multiple = false, closed = false, in
     const listed = () => ({ ...current, kind_label: "Review", assignees: [{ id: "usr_reviewer", display_name: "Reviewer" }] });
     return storySchema({
       decide: (args) => {
-        if (conflicting) { current = { ...current, revision: current.revision + 1 }; conflicting = false; }
+        if (conflicting) { current = { ...current, revision: (current.revision ?? 0) + 1 }; conflicting = false; }
         if (args.revision !== current.revision) {
           throw new GraphQLError("The decision has changed.", { path: ["decide"], extensions: { code: "STALE_REVISION" } });
         }
@@ -59,7 +59,7 @@ export function DecisionStory({ appearance, multiple = false, closed = false, in
         }
         const chosen = v.parse(v.array(v.string()), args.chosen);
         if (!chosen.length || chosen.some((key) => key !== "accept" && key !== "reject")) throw new Error("Unexpected choice.");
-        current = { ...current, is_open: false, permissions: [], revision: current.revision + 1,
+        current = { ...current, is_open: false, permissions: [], revision: (current.revision ?? 0) + 1,
           verdict: chosen, verdict_label: chosen.map((key) => key === "accept" ? "Accept and archive" : "Keep what is on the record").join("; "),
           answered_by: { display_name: "Reviewer" }, answered_at: "2026-09-29T09:30:00Z" };
         return { ok: true, message: "Decision recorded.", id: current.id };

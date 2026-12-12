@@ -20,6 +20,7 @@ from scripts.changed_path_selection import (
     select,
     selection_plan,
     web_plan,
+    with_runtime_providers,
 )
 from scripts.postgres_selection import entries, groups, kept
 
@@ -512,6 +513,34 @@ def test_new_resource_owner_reaches_composed_validation(addon_repo, monkeypatch,
     assert stack.paths == (addon,)
 
 
+def test_selected_stack_composes_the_scheduler_its_workflows_need() -> None:
+    graph = AppGraph(
+        {Path("src/angee/integrate"): "angee.integrate"},
+        {
+            "angee.workflows": [],
+            "angee.workflows_celery": ["angee.workflows"],
+            "angee.workflows_integrate": ["angee.workflows", "angee.integrate"],
+            "angee.integrate": [],
+        },
+        {},
+    )
+    reached = Selection(
+        "selected", "changed inputs reach these tests", ("angee.integrate", "angee.workflows_integrate"),
+    )
+    assert with_runtime_providers(reached, graph).paths == (
+        "angee.integrate", "angee.workflows_celery", "angee.workflows_integrate",
+    )
+    # A stack that composes no workflows needs no scheduler.
+    plain = Selection("selected", "changed inputs reach these tests", ("angee.integrate",))
+    assert with_runtime_providers(plain, graph) == plain
+    # A full stack keeps its profile's addons, and an unknown provider is never invented.
+    full = Selection("full", "shared input", ("angee.workflows_integrate",))
+    assert with_runtime_providers(full, graph) == full
+    without_celery = AppGraph({}, {"angee.workflows": [], "angee.workflows_integrate": ["angee.workflows"]}, {})
+    lone = Selection("selected", "changed inputs reach these tests", ("angee.workflows_integrate",))
+    assert with_runtime_providers(lone, without_celery) == lone
+
+
 def test_full_stack_keeps_known_new_addons_without_inventing_manual_roots(tmp_path, monkeypatch) -> None:
     git(tmp_path, "init")
     removed = tmp_path / "removed.py"
@@ -898,7 +927,7 @@ def test_runner_change_in_stacked_history_keeps_first_parent_plan_full(addon_rep
     assert rebased["shared"].mode == "selected"
 
 
-def test_consumer_deferred_selection_can_use_all_five_shards(addon_repo, monkeypatch) -> None:
+def test_consumer_deferred_selection_can_use_all_six_shards(addon_repo, monkeypatch) -> None:
     root, graph, _ = addon_repo
     git(root, "init")
     base = commit(root)
@@ -910,16 +939,16 @@ def test_consumer_deferred_selection_can_use_all_five_shards(addon_repo, monkeyp
 
     assert plan["shared"].mode == "selected"
     assert plan["shared"].paths == ()
-    assert dispatch["consumer_splits"] == 5
+    assert dispatch["consumer_splits"] == 6
 
 
 @pytest.mark.parametrize(("testpaths", "args", "splits"), [
     (["tests/test_profile.py"], (), 1),
     (["fixture_addons/leaf/tests/test_contract.py"], (), 0),
-    (["tests"], (), 5),
+    (["tests"], (), 6),
     (["tests"], ("tests/test_profile.py", "tests/test_registry.py"), 2),
-    (["tests/test_profile.py"], ("--custom-collector",), 5),
-    (["tests/test_profile.py"], ("-o", "testpaths=tests"), 5),
+    (["tests/test_profile.py"], ("--custom-collector",), 6),
+    (["tests/test_profile.py"], ("-o", "testpaths=tests"), 6),
 ])
 def test_consumer_preflight_bounds_only_explicit_shared_files(addon_repo, monkeypatch, testpaths, args, splits) -> None:
     root, graph, _ = addon_repo
@@ -940,7 +969,7 @@ def test_consumer_preflight_bounds_only_explicit_shared_files(addon_repo, monkey
     assert "fixture_addons.leaf" in plan["hosts"].paths
 
 
-def test_consumer_native_hosts_keep_five_workers(addon_repo, monkeypatch) -> None:
+def test_consumer_native_hosts_keep_six_workers(addon_repo, monkeypatch) -> None:
     root, graph, _ = addon_repo
     suites = {Path(f"addons/addon{index}"): f"addon{index}" for index in range(8)}
     for path in suites:
@@ -953,7 +982,7 @@ def test_consumer_native_hosts_keep_five_workers(addon_repo, monkeypatch) -> Non
     _, dispatch = selection_plan(root, None, None, framework=False, apps=(), extra=(), donor=None, pytest_args=())
 
     shards = dispatch["sqlite"]["matrix"]
-    assert len(shards) == 5
+    assert len(shards) == 6
     assigned = [addon for shard in shards for addon in shard["addons"]]
     assert sorted(assigned) == sorted(set(graph.owners.values()) | set(suites.values()))
 

@@ -18,7 +18,7 @@ import type { ReactNode } from "react";
 import type { ModelFieldMetadata } from "@angee/metadata";
 
 import type { WidgetOption } from "../../widgets";
-import type { ColumnDescriptor, FieldDescriptor } from "../page";
+import { columnId, type ColumnDescriptor, type FieldDescriptor } from "../page";
 import { titleCase } from "../../lib/titleCase";
 import { enumValueLabel, groupFieldLabel } from "../../lib/labels";
 import { isTone, type Tone } from "../../lib/tones";
@@ -286,7 +286,7 @@ function columnWithMetadataDefaults<TRow extends object>(
     ...(column.queryField === undefined && metadata?.resource.query.fields[column.field]
       ? { queryField: metadata.resource.query.fields[column.field] }
       : {}),
-    ...(relationLabelField ? { id: column.id ?? column.field, field: relationLabelField } : {}),
+    ...(relationLabelField ? { id: columnId(column), field: relationLabelField } : {}),
     ...(relationRepresentation
       ? { selectionPaths: [...new Set([...relationRepresentation.selectionPaths, ...(column.selectionPaths ?? [])])] }
       : {}),

@@ -64,17 +64,14 @@ rows:
                   Write a self-contained knowledge page titled "{input[title]}".
                   {input[instruction]} Find supporting pages with search_pages,
                   read the ones you rely on with read_page, and answer with the
-                  page's Markdown only.
+                  page's Markdown in `markdown`.
                 grounding: {search: [search_pages], fetch: [read_page]}
-            next: {done: texts}
-
-          texts:
-            step: map
-            input:
-              items: {from: write}
-            body:
-              step: knowledge_file_page_text
-              input: {from: item, path: [output], project: true}
+                output:
+                  type: object
+                  properties:
+                    markdown: {type: string, minLength: 1, description: The page's Markdown, with no remarks to the reader.}
+                  required: [markdown]
+                  additionalProperties: false
             next: {done: draft}
 
           draft:
@@ -84,7 +81,7 @@ rows:
               folder: {from: read, path: [folder]}
               prefix: {from: read, path: [title]}
               items: {from: plan, path: [output, items]}
-              texts: {from: texts}
+              texts: {from: write}
             config:
               title: "{prefix}: {number}. {title}"
             next: {done: contribute}

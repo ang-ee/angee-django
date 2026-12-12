@@ -315,7 +315,7 @@ def test_later_step_decision_link_folds_the_question_and_claims_are_silent(revie
         change_published.disconnect(observed)
         bulk_updated.disconnect(batch, sender=StepRun)
     assert len(batches) == 1
-    assert all({"input", "output", "state", "notes"} <= row.get_deferred_fields() for row in batches[0])
+    assert all({"input", "output", "state"} <= row.get_deferred_fields() for row in batches[0])
     assert published.count(WorkflowRun) == 0  # Run advancement publishes its completed state separately.
     assert published.count(Decision) == 1
     assert timeline_entries(subject, actor, kind="decisions.decision") == []

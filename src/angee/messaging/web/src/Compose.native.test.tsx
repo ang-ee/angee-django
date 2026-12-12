@@ -425,7 +425,7 @@ test("Reply answers an email from the box docked under the conversation, sends o
   await waitFor(() => expect(document.activeElement).toBe(transcriptList()));
   const [sent] = sends();
   // What the server receives: the arguments the document fills.
-  expect(Object.keys(sent ?? {}).filter((name) => sent?.[name] != null).sort()).toEqual(["idempotency_key", "reply_to", "queued", "text"]);
+  expect(Object.keys(sent ?? {}).filter((name) => sent?.[name] != null).sort()).toEqual(["idempotency_key", "queued", "reply_to", "text"]);
   expect(sent).toMatchObject({ reply_to: MESSAGE.request, text: "Thanks, adding you now.", queued: true });
   const written_row = await row("Thanks, adding you now.");
   expect(within(written_row).getByText("Queued")).toBeTruthy();

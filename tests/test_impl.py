@@ -279,7 +279,7 @@ def test_an_implementation_key_pickles_as_its_own_member() -> None:
 
     member = ImplClassField(_EnumImpl).to_python("base")
     assert pickle.loads(pickle.dumps(member)) is member
-    query = VcsBridge.objects.filter(backend_class="stub").query
+    query = VcsBridge._base_manager.filter(backend_class="stub").query
     assert str(pickle.loads(pickle.dumps(query))) == str(query)
 
 
@@ -923,6 +923,70 @@ def test_typed_config_rejects_exclusive_number_bounds_and_free_form_structured_f
 
     with pytest.raises(ImproperlyConfigured, match="free-form mapping"):
         NestedDeclaredExtensibleImpl.config_form_spec()
+
+
+def test_typed_config_keeps_an_authored_schema_fields_widget_over_raw_json() -> None:
+    """An object JSON schema member keeps its field-list editor and carries raw JSON."""
+
+    class SchemaConfig(BaseModel):
+        output: dict[str, object] = Field(json_schema_extra={"widget": "jsonSchemaFields"})
+
+    class SchemaImpl(ImplBase):
+        config_model = SchemaConfig
+
+    spec = SchemaImpl.config_form_spec()
+    assert spec is not None
+    assert spec["properties"]["output"] == {
+        "type": "object", "widget": "jsonSchemaFields", "label": "Output", "presenceRequired": True}
+
+
+def test_typed_config_carries_widget_options_and_refuses_a_non_object() -> None:
+    """``widgetOptions`` reaches the FormSpec as written; a non-object value is an invalid annotation."""
+
+    class OptionsConfig(BaseModel):
+        output: dict[str, object] = Field(
+            json_schema_extra={"widget": "jsonSchemaFields", "widgetOptions": {"valueField": "fallback"}})
+        fallback: dict[str, object] = Field(json_schema_extra={"widget": "json"})
+
+    class OptionsImpl(ImplBase):
+        config_model = OptionsConfig
+
+    spec = OptionsImpl.config_form_spec()
+    assert spec is not None
+    assert spec["properties"]["output"]["widgetOptions"] == {"valueField": "fallback"}
+
+    class BadOptionsConfig(BaseModel):
+        output: dict[str, object] = Field(json_schema_extra={"widget": "jsonSchemaFields", "widgetOptions": "fallback"})
+
+    class BadOptionsImpl(ImplBase):
+        config_model = BadOptionsConfig
+
+    with pytest.raises(ImproperlyConfigured, match="invalid form annotation"):
+        BadOptionsImpl.config_form_spec()
+
+
+def test_typed_config_carries_show_when_and_refuses_a_malformed_one() -> None:
+    """``showWhen`` reaches the FormSpec as written; one without its sibling's values is refused."""
+
+    class ShowConfig(BaseModel):
+        method: Literal["GET", "POST"] = "GET"
+        body: str = Field(default="", json_schema_extra={"showWhen": {"field": "method", "in": ["POST"]}})
+
+    class ShowImpl(ImplBase):
+        config_model = ShowConfig
+
+    spec = ShowImpl.config_form_spec()
+    assert spec is not None
+    assert spec["properties"]["body"]["showWhen"] == {"field": "method", "in": ["POST"]}
+
+    class BadShowConfig(BaseModel):
+        body: str = Field(default="", json_schema_extra={"showWhen": {"field": "method"}})
+
+    class BadShowImpl(ImplBase):
+        config_model = BadShowConfig
+
+    with pytest.raises(ImproperlyConfigured, match="invalid form annotation"):
+        BadShowImpl.config_form_spec()
 
 
 def test_typed_config_projects_explicit_dynamic_json_and_datetime_widgets() -> None:
@@ -2016,3 +2080,16 @@ def test_a_release_whose_registry_lacks_a_key_reads_and_saves_its_rows_and_refus
         with override_settings(ANGEE_TEST_IMPLS=both):
             current = NewRelease.objects.get(pk=written.pk)
             assert (current.label, current.get_adapter_impl()) == ("renamed", _RefinedImpl)
+
+
+def test_a_choice_without_a_category_is_grouped_under_its_addon():
+    from angee.base.implementations import ImplBase
+
+    class Uncategorised(ImplBase):
+        registry_setting = "UNUSED"
+        key = "uncategorised"
+
+    Uncategorised.__module__ = "angee.workflows.steps"
+    assert Uncategorised.choice().category == apps.get_app_config("workflows").verbose_name
+    Uncategorised.category = "Flow"
+    assert Uncategorised.choice().category == "Flow"

@@ -464,11 +464,9 @@ def test_published_labels_describe_node_and_run_outcomes(schema, execution):
     run = start_run(workflow, actor=actor)
     run_until(run)
     assert run.outcome == "accepted"
-    assert str(run).startswith("Labeled flow")
-    # The start time reads in the active time zone, not the stored UTC.
+    # The name carries no start time, so no time zone can make it disagree with the page.
     with timezone.override("Pacific/Auckland"):
-        assert str(run) == f"Labeled flow · {timezone.localtime(run.created_at).strftime('%Y-%m-%d %H:%M')}"
-        assert run.created_at.strftime("%H:%M") != timezone.localtime(run.created_at).strftime("%H:%M")
+        assert str(run) == "Labeled flow"
     data = result_data(
         execute_schema(
             schema,

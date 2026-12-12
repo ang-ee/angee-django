@@ -1485,6 +1485,9 @@ repaired at their owners on 2026-10-20; the “no owner” lists stay empty.
   required/presence gates must let that resolver report value constraints and
   their specific messages; a short value must not silently disable submission.
   Keep this opt-in adapter out of the UI main entry so other forms do not load Ajv.
+  Schema-authoring addons also import `jsonSchemaFieldsWidget` from that subpath
+  and register it as `widgets: { jsonSchemaFields: jsonSchemaFieldsWidget }` in
+  their manifest; its sibling-value validation is opt-in with the editor.
   A dialog that checks its rules itself (a `MutationDialog`, an `ActionFormDialog`
   without a resolver) validates in RHF's `onChange` mode, so a value a person enters
   that breaks a rule shows its message while the gate disables submission.
@@ -2256,7 +2259,7 @@ the toolbar through `RecordChromeContext.toolbarHost`
 | `related#groups`, `<model>#groups` | one group of the Links tab per edge: rows that link to their records and one verb | `RelatedGroupContent` |
 | `shell#notices` | notices below the console navigation | `ReactNode` |
 | `shell#user-menu` | user-menu items between the theme item and sign-out | `ReactNode` |
-| `shell#drawers-right`, `shell#drawers-bottom` | non-modal drawers docked on that edge | `DockedDrawerContent` |
+| `shell#drawers-right`, `shell#drawers-bottom` | non-modal drawers docked on that edge (`render`), and tabs that open a widget of their own (`attach`, such as the Feedback tab error reporting adds) | `DockedDrawerContent` |
 | `auth.login#method` | sign-in methods on the login page | `ReactNode` |
 | `auth.login#password-help` | password help on the login page | `ReactNode` |
 | `auth.login#hero` | the login page's one hero, from a branding fragment; see [Login hero](#login-hero) | `LoginHeroContent` |

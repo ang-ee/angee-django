@@ -97,8 +97,8 @@ export interface FormViewProps extends UseFormViewSurfaceProps {
   toolbar?: React.ReactNode;
   /** Saved-record content rendered below, but outside, the form element. */
   recordExtras?: (context: RecordPanelContext) => React.ReactNode;
-  /** Read-only content shown after the heading and before the document body. */
-  beforeBody?: React.ReactNode;
+  /** Read-only content shown after the heading and before the document body; a function reads the record, as `headerExtras` does. */
+  beforeBody?: React.ReactNode | ((context: RecordToolbarContext) => React.ReactNode);
   /** Non-form content rendered after the sheet's sections for both create and edit. */
   formExtras?: (context: RecordToolbarContext) => React.ReactNode;
   /** Compact read-only content rendered with the record heading. */
@@ -281,7 +281,7 @@ function FormViewContent({ surface, ...props }: FormViewProps & {
       <Skeleton shape="text" className="h-6 w-2/3" />
       <Skeleton className="h-32 w-full" />
     </SkeletonStatus>
-  ) : <FormViewSheet surface={surface} groupLayout={groupLayout} beforeBody={props.beforeBody} {...lineProps} />;
+  ) : <FormViewSheet surface={surface} groupLayout={groupLayout} beforeBody={typeof props.beforeBody === "function" ? props.beforeBody(recordToolbarContext) : props.beforeBody} {...lineProps} />;
   const hasRail = surface.railGroups.length > 0;
   const sheetContent = <div className="@container w-full">
     <div className={cn("grid gap-6", hasRail && "@min-[52rem]:grid-cols-[minmax(0,1fr)_14rem]")}>

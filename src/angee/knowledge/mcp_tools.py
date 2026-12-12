@@ -39,9 +39,13 @@ def register(server: FastMCP) -> None:
             GraphQLTool(
                 operation="create_page",
                 name="create_page",
-                fields=("sqid", "title", "kind", _MARKDOWN),
-                args=("vault", "title"),
-                description="Create a page in a writable vault. Supply the vault public id and title.",
+                fields=("sqid", "title", "kind", "write_operation", _MARKDOWN),
+                source_label="title",
+                writes="created_or_changed",
+                args=("vault", "title", "body", "if_exists"),
+                description="Create a page in a writable vault. Supply the vault public id and title, "
+                "and optionally its Markdown body. A page with that title already in the vault is refused, "
+                "unless if_exists is 'update': then its body is replaced.",
             ),
             GraphQLTool(
                 operation="vaults",

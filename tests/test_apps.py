@@ -225,7 +225,6 @@ def test_agents_config_owns_builtin_mcp_demo_seed() -> None:
         "resources/demo/020_agents.mcpserver.yaml",
         "resources/demo/030_agents.mcpserverkey.yaml",
     ]
-    assert manifest["demo"][0]["adopt"] == "name"
     assert manifest["demo"][1]["kind"] == "agents.mcpserverkey"
     # No key is committed: the server declares none and the load generates one.
     mcp_rows = _resource_rows(config, "demo", "resources/demo/020_agents.mcpserver.yaml")

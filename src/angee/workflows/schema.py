@@ -23,7 +23,7 @@ from strawberry_django.queryset import run_type_get_queryset
 from angee.base.implementations import resolve_all_impl_classes
 from angee.base.models.base import record_display_label
 from angee.base.models.identity import public_id_for
-from angee.base.permissions import require_rebac_queryset
+from angee.base.permissions import relation_read_queryset, require_rebac_queryset
 from angee.base.prefetch import prefetched
 from angee.decisions.schema import DecisionType
 from angee.graphql.actions import (
@@ -54,13 +54,13 @@ from angee.graphql.subscriptions import changes
 from angee.iam.identity import user_public_id
 from angee.iam.schema import UserType
 from angee.provenance.evidence import readable_evidence
-from angee.workflows.definition import Body, Definition, Issue
+from angee.workflows.definition import Body, Definition, DefinitionInvalid, Issue
 from angee.workflows.managers import StepRunQuerySet
 from angee.workflows.models import RunGraphNode
 from angee.workflows.states import RunOrigin, StepRunStatus, WaitingKind
 from angee.workflows.steps import Step
 from angee.workflows.timeline import RECORD_RUN_LIMIT, TimelineSelection, run_summary, waits_prefetch
-from angee.workflows.triggers import TriggerGrantTarget
+from angee.workflows.triggers import DelegationTarget
 
 strawberry.enum(cast(Any, RunOrigin))
 strawberry.enum(cast(Any, StepRunStatus))
@@ -86,6 +86,22 @@ _REPROCESS_DETAIL_DESCRIPTION = (
 
 
 _GRAPH_STEP_RUNS = "_graph_step_runs"
+_NOTE_ATTEMPTS = "_note_attempts"
+
+
+def _note_attempt_rows() -> Any:
+    """The attempt columns a note read needs, in attempt order; the step's read rule already admitted them."""
+    return StepAttempt.system_queryset().only("step_run_id", "number", "notes").order_by("number")
+
+
+def _note_attempts(info: strawberry.Info) -> Prefetch:
+    """Read the listed steps' own attempt notes once."""
+    return Prefetch("attempts", queryset=_note_attempt_rows(), to_attr=_NOTE_ATTEMPTS)
+
+
+def _reused_note_attempts(info: strawberry.Info) -> Prefetch:
+    """A reprocessed row reuses another row's result, so its notes are that row's attempts'."""
+    return Prefetch("reused_from__attempts", queryset=_note_attempt_rows(), to_attr=_NOTE_ATTEMPTS)
 
 
 def _graph_step_runs(info: strawberry.Info) -> Prefetch:
@@ -132,7 +148,13 @@ class WorkflowType(AngeeNode):
     name: auto
     description: auto
     subject_model: auto
-    permissions = permissions_field(('read', "write", 'comment'))
+    permissions = permissions_field(('read', "write", 'comment', 'publish'))
+
+    @strawberry_django.field(only=["id"])
+    def editable_fields(self) -> list[str]:
+        """Project which identity fields the workflow still lets a person change."""
+
+        return cast(list[str], cast(Any, self).editable_fields)
     draft: JSON | None
     draft_revision: int | None
     layout: JSON | None
@@ -170,7 +192,7 @@ class WorkflowRunType(RecordReferenceNode):
     """Execution state, admission and result visible through the run's policy."""
 
     display_name: str = strawberry_django.field(
-        resolver=AngeeNode.display_name, annotate=_RUN_LABEL, only=["created_at", "version_id"],
+        resolver=AngeeNode.display_name, annotate=_RUN_LABEL, only=["version_id"],
     )
     workflow_name: str = strawberry_django.field(annotate=_RUN_LABEL, only=["version_id"])
     """The run's workflow by name, readable with the run, as its own name carries it."""
@@ -275,6 +297,17 @@ class StepNoteType:
 
     tone: str
     message: str
+    attempt: int
+    kind: str = ""
+    data: JSON | None = None
+
+
+@strawberry.type
+class StepOutputSizeType:
+    """How big a step's answer is, without sending it: ``items`` counts its list, ``fields`` its fields."""
+
+    kind: str
+    count: int
 
 
 @strawberry_django.type(StepRun)
@@ -330,10 +363,30 @@ class StepRunType(AngeeNode):
     created_at: auto
     updated_at: auto
 
-    @strawberry_django.field(only=["notes"])
+    @strawberry_django.field(only=["output"])
+    def output_size(self) -> StepOutputSizeType | None:
+        """The answer's size for a list of items: its list's length (its own, or its one list field's), else its
+        field count; ``None`` for a scalar or an empty answer. The answer itself is read one item at a time."""
+        output = cast(Any, self).output
+        if isinstance(output, list):
+            return StepOutputSizeType(kind="items", count=len(output))
+        if not isinstance(output, dict) or not output:
+            return None
+        lists = [value for value in output.values() if isinstance(value, list)]
+        if lists:
+            return StepOutputSizeType(kind="items", count=len(lists[0]))
+        return StepOutputSizeType(kind="fields", count=len(output))
+
+    @strawberry_django.field(only=["reused_from_id"], prefetch_related=[_note_attempts, _reused_note_attempts])
     def notes(self) -> list[StepNoteType]:
-        """Expose the note's small contract rather than untyped JSON."""
-        return [StepNoteType(**note) for note in cast(Any, self).notes]
+        """Every attempt's notes in order, each told with its attempt number; a reused row reads the row that ran."""
+        step = cast(Any, self)
+        own = getattr(step, _NOTE_ATTEMPTS)
+        ran = step.reused_from if not own and step.reused_from_id is not None else step
+        return [
+            StepNoteType(**note, attempt=attempt.number)
+            for attempt in getattr(ran, _NOTE_ATTEMPTS) for note in attempt.notes
+        ]
 
     @strawberry_django.field(only=["node_key", "run_id"], prefetch_related=_map_steps)
     def map_steps(self, info: strawberry.Info) -> list[StepRunType]:
@@ -396,6 +449,12 @@ class StepAttemptType(AngeeNode):
     stacktrace: str | None
     effect_started_at: auto
 
+    @strawberry_django.field(only=["notes", "number"])
+    def notes(self) -> list[StepNoteType]:
+        """This attempt's reader-facing notes."""
+        attempt = cast(Any, self)
+        return [StepNoteType(**note, attempt=attempt.number) for note in attempt.notes]
+
     @strawberry_django.field(only=["acknowledged_by_id"])
     def acknowledged_by(self) -> PublicID | None:
         """Return the operator's public identity without exposing a user row."""
@@ -416,6 +475,17 @@ class WorkflowRunGraphStatusCount:
 
     status: StepRunStatus
     count: int
+
+
+@strawberry.type
+class WorkflowRunGraphBody:
+    """A map's published body step, read-only: its step, its config and the form that config fills."""
+
+    step: str
+    step_label: str
+    config: JSON | None
+    """Null unless the reader can read the run's version; a record the reader cannot read is nulled in it."""
+    config_schema: JSON | None
 
 
 @strawberry.type
@@ -458,6 +528,28 @@ class WorkflowRunGraphNode:
         return cast(RunGraphNode, self).node.body_key
 
     @strawberry.field
+    def body(self, info: strawberry.Info) -> WorkflowRunGraphBody | None:
+        """The step a map runs for each item, as its version published it; null for other nodes.
+
+        Its config and form follow the version's own read, as ``WorkflowVersionType.document`` does,
+        and each record the config names that the reader cannot read reads as null.
+        """
+        node = cast(RunGraphNode, self)
+        body = node.node.body
+        if body is None:
+            return None
+        config = schema = None
+        actor = get_current_user(info)
+        run = node.run
+        versions = relation_read_queryset(WorkflowVersion, WorkflowVersion._default_manager.all())
+        if run is not None and versions.filter(pk=run.version_id).exists():
+            definition = run.policy_version.definition
+            readable = readable_evidence(list(definition.body_config_evidence(node.node.key)), actor)
+            config, schema = definition.redacted_body_config(
+                node.node.key, {(ref.model.lower(), ref.id) for ref in readable})
+        return WorkflowRunGraphBody(step=body.step, step_label=body.step_label, config=config, config_schema=schema)
+
+    @strawberry.field
     def outcomes(self) -> list[WorkflowRunGraphOutcome]:
         """Expose the definition owner's named ports as a typed collection."""
         return [WorkflowRunGraphOutcome(outcome=key, label=label)
@@ -472,6 +564,12 @@ class WorkflowRunGraphEdge:
     outcome: str
     target: str
     taken: bool
+    item_count: int | None = strawberry.field(
+        description=(
+            "Items a taken edge carried: into a map, the items it admitted; otherwise the length of the "
+            "source's `items` output list. Null when not taken or not known."
+        ),
+    )
 
 
 @strawberry.type
@@ -571,7 +669,7 @@ class TriggerType(AngeeNode):
         """List live direct tuples; reveal a target label only through readable rows."""
         actor = get_current_user(info)
         rows = cast(Any, self).granted_relationships(actor=actor)
-        targets = [TriggerGrantTarget.from_stored({
+        targets = [DelegationTarget.from_stored({
             "resource_type": str(row.resource_type), "resource_id": str(row.resource_id),
             "relation": str(row.relation),
         }) for row in rows]
@@ -630,8 +728,10 @@ _WORKFLOW_RESOURCE = hasura_model_resource(
     record_search_fields=("name", "key"),
     sortable=["key", "name", "created_at"],
     aggregatable=["id"],
-    insert=False,
-    update=False,
+    # A workflow starts in the Studio: its key, name and description; the graph is the draft the Studio saves.
+    insertable=["key", "name", "description", "subject_model"],
+    # The subject model stays updatable only until the first version; the model refuses it after.
+    updatable=["name", "description", "subject_model"],
     delete=False,
     filter_expressions={
         "can_start": partial(permission_expression, name="comment"),
@@ -796,6 +896,17 @@ _TRIGGER_EVENT_RESOURCE = hasura_model_resource(
 )
 
 
+def _start_manual_run(
+    info: strawberry.Info, workflow_id: Any, record: Any, input: Any, request_key: str,
+) -> "ActionResult":
+    """One manual start under the workflow's start scope; the subject is checked against its model."""
+    workflow = authorized_permission_target(info, Workflow, workflow_id, 'comment')
+    run = WorkflowRun.objects.start(
+        workflow, actor=get_current_user(info), subject=record, input=input, request_key=request_key,
+    )
+    return ActionResult(ok=True, message=f"{workflow.name} started", id=run.sqid)
+
+
 @strawberry.input
 class WorkflowRunSubjectInput:
     """The actor-readable record a manual run works on."""
@@ -815,12 +926,16 @@ class WorkflowActionMutation:
         input: JSON, request_key: str,
     ) -> ActionResult:
         """Admit or replay a manual run through the start and record read scopes."""
-        workflow = authorized_permission_target(info, Workflow, workflow_id, 'comment')
         record = authorized_permission_target(info, apps.get_model(subject.model), subject.id, "read")
-        run = WorkflowRun.objects.start(
-            workflow, actor=get_current_user(info), subject=record, input=input, request_key=request_key,
-        )
-        return ActionResult(ok=True, message=f"{workflow.name} started", id=run.sqid)
+        return _start_manual_run(info, workflow_id, record, input, request_key)
+
+    @strawberry.mutation
+    @action_guard("Start workflow failed.", camel_case_keys=False)
+    def start_workflow_run_without_subject(
+        self, info: strawberry.Info, workflow_id: PublicID, input: JSON, request_key: str,
+    ) -> ActionResult:
+        """Admit or replay a manual run of a workflow that works on no record, as its Studio's Run starts it."""
+        return _start_manual_run(info, workflow_id, None, input, request_key)
 
     @strawberry.mutation
     @action_guard("Enable trigger failed.")
@@ -856,8 +971,8 @@ class WorkflowActionMutation:
     @strawberry.mutation
     @action_guard("Cancel run failed.")
     def cancel_workflow_run(self, info: strawberry.Info, id: PublicID) -> ActionResult:
-        """Cancel one writable active run through the execution owner."""
-        run = authorized_action_target(info, WorkflowRun, id, "write")
+        """Cancel one authorized run's open work through the execution owner."""
+        run = authorized_action_target(info, WorkflowRun, id, "cancel")
         result = WorkflowRun.objects.cancel(run, actor=get_current_user(info))
         return ActionResult(ok=True, message=result.message)
 
@@ -914,6 +1029,18 @@ class WorkflowStepChoice(ImplChoice):
 
     internal: bool
     outcomes: JSON
+    input_schema: JSON | None = strawberry.field(
+        description="Accepted input; null when only a configured node knows it.",
+    )
+    output_schema: JSON | None = strawberry.field(
+        description="Produced output; null when only a configured node knows it.",
+    )
+    schema_depends_on_config: bool = strawberry.field(
+        description="True when a node's config changes its input or output; a configured node has the exact contract.",
+    )
+    example: JSON = strawberry.field(
+        description="The smallest node of this step that a draft saves: its key and its default config.",
+    )
 
     @classmethod
     def from_step(cls, step: type[Step]) -> WorkflowStepChoice:
@@ -922,7 +1049,13 @@ class WorkflowStepChoice(ImplChoice):
         outcomes, _ = Definition.node_outcomes(
             step.key, Body(step=step.key, config=choice.defaults.get("config", {})), [], implementation=step,
         )
-        return cls.from_choice(choice, internal=step.internal, outcomes=outcomes)
+        return cls.from_choice(
+            choice, internal=step.internal, outcomes=outcomes,
+            input_schema=step.unconfigured_schema("input_schema"),
+            output_schema=step.unconfigured_schema("output_schema"),
+            schema_depends_on_config=step.schema_depends_on_config,
+            example={"step": step.key, "config": choice.defaults.get("config", {})},
+        )
 
 
 @strawberry.input
@@ -948,6 +1081,8 @@ class WorkflowConfiguredOutcomes:
     node: str
     outcomes: JSON
     issues: list[WorkflowIssue]
+    input_schema: JSON | None = strawberry.field(description="The node's input schema under its config.")
+    output_schema: JSON | None = strawberry.field(description="The node's output schema under its config.")
 
 
 @strawberry.type
@@ -955,10 +1090,29 @@ class WorkflowStudioQuery:
     """Monitor-readable adapters over the rowless implementation and step owners."""
 
     @strawberry.field
-    def workflow_step_choices(self, info: strawberry.Info, id: PublicID) -> list[WorkflowStepChoice]:
-        """Offer registered steps, including internal metadata for retained nodes."""
+    def workflow_step_choices(
+        self, info: strawberry.Info, id: PublicID, offset: int = 0, limit: int | None = None,
+        category: str | None = None, search: str | None = None,
+    ) -> list[WorkflowStepChoice]:
+        """Offer registered steps in key order, including internal metadata for retained nodes.
+
+        ``offset`` and ``limit`` page the list for a bounded reader, ``category`` keeps one palette
+        group, and ``search`` keeps steps whose key, label, category or summary contains it, ignoring
+        case; Studio reads it whole.
+        """
         authorized_permission_target(info, Workflow, id, 'read')
-        return [WorkflowStepChoice.from_step(step) for step in resolve_all_impl_classes(Step)]
+        needle = (search or "").strip().casefold()
+
+        def wanted(step: type[Step]) -> bool:
+            choice = step.choice()
+            if category is not None and choice.category != category:
+                return False
+            text = " ".join((choice.key, choice.label, choice.category, choice.summary)).casefold()
+            return needle in text
+
+        steps = sorted((step for step in resolve_all_impl_classes(Step) if wanted(step)), key=lambda step: step.key)
+        end = None if limit is None else offset + max(limit, 0)
+        return [WorkflowStepChoice.from_step(step) for step in steps[max(offset, 0):end]]
 
     @strawberry.field
     def workflow_step_outcomes(
@@ -974,8 +1128,10 @@ class WorkflowStudioQuery:
                 node=node,
                 outcomes=cast(JSON, outcomes),
                 issues=cast(list[WorkflowIssue], issues),
+                input_schema=cast(JSON, input_schema),
+                output_schema=cast(JSON, output_schema),
             )
-            for node, outcomes, issues in Workflow.objects.authoring_outcomes(
+            for node, outcomes, issues, input_schema, output_schema in Workflow.objects.authoring_outcomes(
                 [{"node": entry.node, "step": entry.step, "config": entry.config}
                  for entry in configurations],
                 actor=get_current_user(info),
@@ -983,11 +1139,21 @@ class WorkflowStudioQuery:
         ]
 
 
+def _count(number: int, noun: str) -> str:
+    """``1 node`` or ``2 nodes``: a count for a one-line summary."""
+    return f"{number} {noun}{'' if number == 1 else 's'}"
+
+
 @strawberry.type
 class WorkflowDraftAcknowledgement:
-    """Revision accepted by this save and its non-blocking diagnostics."""
+    """Whether the draft saved, its revision, a one-line summary, and its diagnostics.
 
+    A blocked save is ``ok: false`` with the unchanged revision and the blocking issues.
+    """
+
+    ok: bool
     revision: int
+    summary: str
     diagnostics: list[WorkflowIssue]
 
 
@@ -1016,23 +1182,34 @@ class WorkflowStudioMutation:
     ) -> WorkflowDraftAcknowledgement:
         """Save the authored document and layout against the observed revision."""
         workflow = authorized_permission_target(info, Workflow, id, "write")
-        saved = Workflow.objects.save_draft(
-            workflow,
-            draft=draft,
-            layout=layout,
-            expected_revision=expected_revision,
-            node_keys=node_keys,
-            actor=get_current_user(info),
-        )
+        try:
+            saved = Workflow.objects.save_draft(
+                workflow,
+                draft=draft,
+                layout=layout,
+                expected_revision=expected_revision,
+                node_keys=node_keys,
+                actor=get_current_user(info),
+            )
+        except DefinitionInvalid as blocked:
+            return WorkflowDraftAcknowledgement(
+                ok=False, revision=expected_revision,
+                summary=f"Not saved: {_count(len(blocked.issues), 'issue')} must be fixed first.",
+                diagnostics=cast(list[WorkflowIssue], blocked.issues),
+            )
+        nodes = draft.get("nodes") if isinstance(draft, dict) else None
+        results = draft.get("results") if isinstance(draft, dict) else None
         return WorkflowDraftAcknowledgement(
-            revision=saved.revision,
+            ok=True, revision=saved.revision,
+            summary=f"Saved revision {saved.revision}: {_count(len(nodes or {}), 'node')}, "
+            f"{_count(len(results or []), 'result')}, {_count(len(saved.issues), 'issue')} to fix before publishing.",
             diagnostics=cast(list[WorkflowIssue], saved.issues),
         )
 
     @strawberry.mutation
     def publish_workflow(self, info: strawberry.Info, id: PublicID, expected_revision: int) -> WorkflowPublication:
-        """Publish the saved revision through its publication owner."""
-        workflow = authorized_permission_target(info, Workflow, id, "write")
+        """Publish the saved revision through its publication owner; the workflow-wide editor role cannot."""
+        workflow = authorized_permission_target(info, Workflow, id, "publish")
         published = Workflow.objects.publish(
             workflow,
             expected_revision=expected_revision,
@@ -1177,7 +1354,8 @@ def related_counts() -> tuple[RelatedCount, ...]:
 schemas = {
     "console": {
         "query": [WorkflowStudioQuery, RecordTimelineQuery, *(resource.query for resource in _RESOURCES)],
-        "mutation": [WorkflowStudioMutation, WorkflowActionMutation, _TRIGGER_RESOURCE.mutation],
+        "mutation": [WorkflowStudioMutation, WorkflowActionMutation, _WORKFLOW_RESOURCE.mutation,
+                     _TRIGGER_RESOURCE.mutation],
         "subscription": [changes(WorkflowRun, field="workflowRunChanged"), changes(StepRun, field="stepRunChanged")],
         "types": [
             RunOrigin,

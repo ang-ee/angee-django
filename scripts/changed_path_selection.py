@@ -30,7 +30,7 @@ from django.core.exceptions import ImproperlyConfigured
 from packaging.markers import Marker
 
 GROUP = "angee.addons"
-CONSUMER_HOST_LIMIT = 5
+CONSUMER_HOST_LIMIT = 6
 EMPTY_SHARED = "no shared pytest targets after standalone exclusion"
 GRAPH_INPUTS = {
     "pyproject.toml", "uv.lock", "pytest.ini", "setup.cfg", "tox.ini",
@@ -43,6 +43,10 @@ PERMISSION_INPUTS = {Path("permissions.zed"), Path("permissions.extends.zed")}
 WORKSPACE_INPUTS = {Path("pyproject.toml"), Path("uv.lock")}
 JS_INPUTS = {Path("package.json"), Path("pnpm-workspace.yaml"), Path("pnpm-lock.yaml")}
 STACK_LOCK = Path(".github/ci/pnpm-lock.yaml")
+# A selected stack replaces the profile's addons, so it composes the runtime provider
+# that an addon it requires cannot run without: installed workflows need a scheduler
+# (workflows.E003), and only the Celery workflow addon configures one.
+STACK_RUNTIME_PROVIDERS = {"angee.workflows": "angee.workflows_celery"}
 WEB_CODEGEN_INPUTS = {
     Path(f"packages/app/{name}") for name in (
         "bin/angee-web-codegen.mjs", "src/web-codegen.mjs", "src/web-codegen.d.mts",
@@ -259,6 +263,22 @@ def reverse_addons(changed: set[str], dependencies: dict[str, list[str]]) -> set
     while (consumers := {app for app, needs in dependencies.items() if affected.intersection(needs)}) - affected:
         affected.update(consumers)
     return affected
+
+
+def with_runtime_providers(stack: Selection, apps: AppGraph) -> Selection:
+    """A selected stack also composes the runtime providers its addons' requirements need."""
+    if stack.mode != "selected":
+        return stack
+    required, pending = set(), list(stack.paths)
+    while pending:
+        if (name := pending.pop()) not in required:
+            required.add(name)
+            pending.extend(apps.dependencies.get(name, ()))
+    known = set(apps.dependencies) | set(apps.owners.values())
+    providers = {
+        provider for need, provider in STACK_RUNTIME_PROVIDERS.items() if need in required and provider in known
+    }
+    return Selection("selected", stack.reason, tuple(sorted(providers | set(stack.paths))))
 
 
 def isolated_suites(root: Path, owners: dict[Path, str]) -> dict[Path, str]:
@@ -1256,6 +1276,7 @@ def selection_plan(
             if directory / "pyproject.toml" in plan.changes and absent_at(root, base, directory)
         }
         stack = Selection("full", stack.reason, tuple(sorted(new_roots | set(stack.paths))))
+    stack = with_runtime_providers(stack, plan.graph)
     configs = suite_runner_inputs(plan.suites)
     changed = any(path not in configs and selectable(path, plan.graph) for path in plan.python)
     tests = {}

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Sequence
 from typing import Any
 
@@ -20,6 +21,10 @@ def country_choices() -> Countries:
     return countries
 
 
+_SPELLED_CODE = re.compile(r"(?:[A-Za-z][.\s]*){2,3}")
+"""An ISO alpha-2 or alpha-3 code written with dots or spaces, such as ``U.S.A.``."""
+
+
 def normalize_country_code(value: Any) -> str:
     """Resolve an ISO code or exact upstream-recognized name to alpha-2.
 
@@ -27,19 +32,17 @@ def normalize_country_code(value: Any) -> str:
     ``COUNTRIES_OVERRIDE`` names win; the complete pycountry ISO catalogue is an
     exact-match fallback only when that catalogue has no match, keeping the
     field's contract full ISO completeness rather than a validation gate.
-    Deliberately reject fuzzy or colloquial names so ingestion cannot silently
-    attach an address to the wrong jurisdiction.
+    A code spelled with dots or spaces (``U.S.A.``, ``U.S.``) resolves as its two
+    or three letters alone. Deliberately reject fuzzy or colloquial names so
+    ingestion cannot silently attach an address to the wrong jurisdiction.
     """
 
     candidate = force_str(value or "").strip()
     if not candidate:
         return ""
-    code = countries.alpha2(candidate) or countries.by_name(candidate)
-    if not isinstance(code, str) or not code:
-        try:
-            code = pycountry.countries.lookup(candidate).alpha_2
-        except LookupError:
-            code = ""
+    code = _catalogue_alpha2(candidate)
+    if not code and _SPELLED_CODE.fullmatch(candidate):
+        code = _catalogue_alpha2(re.sub(r"[.\s]", "", candidate))
     if not code:
         raise ValidationError(
             "%(value)s is not a recognized country code or name.",
@@ -47,6 +50,16 @@ def normalize_country_code(value: Any) -> str:
             params={"value": candidate},
         )
     return code
+
+
+def _catalogue_alpha2(candidate: str) -> str:
+    code = countries.alpha2(candidate) or countries.by_name(candidate)
+    if isinstance(code, str) and code:
+        return code
+    try:
+        return pycountry.countries.lookup(candidate).alpha_2
+    except LookupError:
+        return ""
 
 
 class CountryCodeField(models.CharField):

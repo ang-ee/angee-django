@@ -11,6 +11,7 @@ import yaml
 from django.apps import apps
 from django.core.exceptions import PermissionDenied
 from rebac import actor_context, system_context
+from rebac.roles import revoke as revoke_role
 
 from angee.base.models.identity import public_id_of
 from angee.base.testing.permissions import grant_test_relation as _grant
@@ -24,6 +25,7 @@ from angee.workflows.testing.drivers import (
     replay_decision_wakes,
     run_until,
     start_run,
+    step_notes,
 )
 from angee.workflows_knowledge.steps import (
     CheckKnowledgeContribution,
@@ -269,7 +271,79 @@ def test_read_page_refuses_a_missing_run_subject_readably(execution: Any) -> Non
         run = execute(SubjectlessReadKnowledgePage, actor)
 
     assert run.status == "failed"
-    assert run.failure_reason == "The workflow subject must be a knowledge page."
+    assert run.failure_reason == "Choose a page, or start the workflow on a knowledge page."
+
+
+def test_read_page_reads_its_configured_page_without_a_run_subject(
+    page_tree: tuple[Any, Any, Any, Any],
+) -> None:
+    actor, vault, folder, page = page_tree
+
+    class SubjectlessReadKnowledgePage(ReadKnowledgePage):
+        key = "test_knowledge_read_configured_page"
+        subject = None
+
+    with register_steps(SubjectlessReadKnowledgePage):
+        run = execute(SubjectlessReadKnowledgePage, actor, config={"page": public_id_of(page)})
+
+    assert_succeeded(run)
+    assert run.output["title"] == "Brief"
+    assert run.output["vault"] == public_id_of(vault)
+    assert run.output["folder"] == public_id_of(folder)
+
+
+def test_a_configured_page_needs_no_workflow_subject_but_an_unconfigured_read_does() -> None:
+    configured = {"nodes": {"read": {"step": "knowledge_read_page", "config": {"page": "pg_invented"}}}}
+    unconfigured = {"nodes": {"read": {"step": "knowledge_read_page"}}}
+
+    assert Definition.check(configured, subject_model="")[1] == []
+    assert any(issue.code == "subject" for issue in Definition.check(unconfigured, subject_model="")[1])
+
+
+def test_read_page_refuses_a_configured_page_the_actor_cannot_read(
+    page_tree: tuple[Any, Any, Any, Any],
+) -> None:
+    owner, _vault, _folder, page = page_tree
+    stranger = create_user("read-page-stranger@example.com")
+
+    class SubjectlessReadKnowledgePage(ReadKnowledgePage):
+        key = "test_knowledge_read_unreadable_page"
+        subject = None
+
+    with register_steps(SubjectlessReadKnowledgePage):
+        run = execute(
+            SubjectlessReadKnowledgePage, stranger, config={"page": public_id_of(page)}, workflow_owner=owner,
+        )
+
+    assert run.status == "failed"
+
+
+def test_read_page_refuses_a_configured_page_its_publisher_can_no_longer_read(execution: Any) -> None:
+    """The run's actor can read the page, but the publisher who chose it lost access: refuse the read."""
+    publisher, _deliveries = execution
+    reader = create_user("read-page-reader@example.com")
+    with actor_context(reader):
+        vault = Vault.objects.create_for(reader, name="Reader-only vault")
+        page = Page.objects.create_in(vault, title="Private brief", body="Only the reader sees this.")
+
+    class SubjectlessReadKnowledgePage(ReadKnowledgePage):
+        key = "test_knowledge_read_unpublishable_page"
+        subject = None
+
+    with register_steps(SubjectlessReadKnowledgePage):
+        workflow = load_workflow(
+            {"nodes": {"entry": {"step": SubjectlessReadKnowledgePage.key, "config": {"page": public_id_of(page)}}},
+             "results": [{"from": "entry"}]},
+            key="test-read-unpublishable-page", actor=publisher, subject_model="",
+        )
+        workflow.with_actor(publisher).grant_record_access("commenter", reader)
+        with system_context(reason="tests.knowledge.publisher_loses_admin"):
+            revoke_role(actor=publisher, role="angee/role:admin")
+        run = run_until(WorkflowRun.objects.start(workflow, actor=reader, input={}))
+        run = WorkflowRun.system_queryset().get(pk=run.pk)
+
+    assert run.status == "failed"
+    assert "cannot run as the workflow principal" in (run.failure_reason or "")
 
 
 def test_shipped_workflows_start_on_the_console_base_page_subject(
@@ -350,7 +424,7 @@ def test_human_starter_requires_the_agent_comment_permission(
     )
     plan = StepRun.system_queryset().get(run=run, node_key="plan")
     assert plan.outcome == "no_answer"
-    assert plan.notes == [{
+    assert step_notes(plan) == [{
         "tone": "warning",
         "message": "Agent is not running — provision it first. The fallback was used.",
     }]
@@ -426,12 +500,12 @@ def test_file_pages_creates_ordered_markdown_from_projected_text(
                 {
                     "index": 0,
                     "outcome": "done",
-                    "output": {"text": "Context text."},
+                    "output": {"output": {"markdown": "Context text."}},
                 },
                 {
                     "index": 1,
                     "outcome": "done",
-                    "output": {"text": "Checks text."},
+                    "output": {"output": {"markdown": "Checks text."}},
                 },
             ],
         },
@@ -464,7 +538,7 @@ def test_file_pages_creates_top_level_markdown_beside_a_top_level_brief(
             "folder": None,
             "prefix": "Top-level brief",
             "items": [{"title": "Answer"}],
-            "texts": [{"index": 0, "outcome": "done", "output": {"text": "Answer body."}}],
+            "texts": [{"index": 0, "outcome": "done", "output": {"output": {"markdown": "Answer body."}}}],
         },
         config={"title": "{prefix}: {title}"},
     )
@@ -494,7 +568,7 @@ def test_file_pages_refuses_a_nonfolder_parent_before_creating_any_page(
             "texts": [{
                 "index": 0,
                 "outcome": "done",
-                "output": {"text": "Body."},
+                "output": {"output": {"markdown": "Body."}},
             }],
         },
         config={"title": "{prefix}: {number}. {title}"},
@@ -521,7 +595,7 @@ def test_file_pages_refuses_a_composed_title_over_the_page_limit(
             "texts": [{
                 "index": 0,
                 "outcome": "done",
-                "output": {"text": "Body."},
+                "output": {"output": {"markdown": "Body."}},
             }],
         },
         config={"title": "{prefix}: {title}"},
@@ -614,7 +688,7 @@ def test_contribution_grants_source_read_then_the_editor_accepts_and_owns_the_co
         operation="created",
     ).exists()
     step.refresh_from_db()
-    assert step.notes == [{
+    assert step_notes(step) == [{
         "tone": "info",
         "message": (
             "Current writers of 'Shared handbook' received viewer shares on "
@@ -914,3 +988,24 @@ def test_both_shipped_workflow_definitions_have_no_issues_with_the_real_steps() 
         "declined": "neutral",
     }
     assert contribution.published_document()["outcome_reads_as"] == {"declined": "neutral"}
+
+
+def test_shipped_workflows_pass_their_declaration_checks() -> None:
+    """The mapped writers' ``output.markdown`` fits the filing step: no shipped workflow is refused."""
+
+    from django.core import checks
+
+    refused = [message.msg for message in checks.run_checks() if message.id == "workflows.E003"]
+    assert refused == []
+
+
+def test_a_version_published_before_markdown_answers_still_files_its_text() -> None:
+    """``knowledge_file_page_text`` stays registered (internal), and the filing step takes its ``{text}``."""
+    from angee.workflows.steps import resolve_step
+    from angee.workflows_knowledge.steps import FilePageText
+
+    assert resolve_step("knowledge_file_page_text").internal is True
+    assert FilePageText.model_validate({"text": "# Old"}).markdown == "# Old"
+    assert FilePageText.model_validate({"output": {"markdown": "# New"}, "session": "s"}).markdown == "# New"
+    with pytest.raises(ValueError, match="output.markdown"):
+        FilePageText.model_validate({"other": "x"})

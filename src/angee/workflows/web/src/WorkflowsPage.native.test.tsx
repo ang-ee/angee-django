@@ -3,6 +3,7 @@ import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeAll, expect, test, vi } from "vitest";
 
 import { CatalogueStory } from "./WorkflowsPage.stories";
+import { subjectModelField } from "./WorkflowsPage";
 
 beforeAll(() => {
   class ResizeObserverStub { observe(): void {} unobserve(): void {} disconnect(): void {} }
@@ -13,7 +14,7 @@ test("opens a workflow from the catalogue with its retained versions and recent 
   render(<CatalogueStory list />);
   const workflow = await screen.findByRole("link", { name: /record_review/ });
   expect(new URL(workflow.getAttribute("href")!, "https://example.test").pathname).toBe("/workflows/wfl_review");
-  expect(screen.queryByRole("button", { name: /New/ })).toBeNull();
+  expect(screen.getByRole("button", { name: "New workflow" })).toBeTruthy();
   fireEvent.click(workflow);
   expect(await screen.findByRole("heading", { level: 1, name: "Record review" })).toBeTruthy();
   fireEvent.click(screen.getByRole("tab", { name: "Versions" }));
@@ -90,3 +91,10 @@ test("transport errors offer the shared reload action", async () => {
   expect(screen.getByRole("button", { name: "Retry" })).toBeTruthy();
   expect(screen.queryByText("Record unavailable")).toBeNull();
 }, 15000);
+
+test("the subject model is editable on New and before a version, read-only after", () => {
+  expect(subjectModelField({})).toEqual({ readOnly: false });
+  expect(subjectModelField({ editable_fields: [] })).toEqual({ readOnly: false });
+  expect(subjectModelField({ editable_fields: ["name", "description", "subject_model"] })).toEqual({ readOnly: false });
+  expect(subjectModelField({ editable_fields: ["name", "description"] })).toEqual({ readOnly: true });
+});

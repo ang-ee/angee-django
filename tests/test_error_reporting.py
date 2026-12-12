@@ -26,6 +26,21 @@ from angee.graphql.testing.schemas import schema_addon
 from tests.test_settings_composition_errors import _environment, _project
 
 DSN = "https://publickey@sentry.example.invalid/1"
+# sentry-sdk 3 resolves every category; no person, request content or local state is collected.
+_PRIVATE_DATA_COLLECTION = {
+    "user_info": False,
+    "cookies": {"mode": "off"},
+    "http_headers": {"request": {"mode": "denylist"}},
+    "http_bodies": [],
+    "url_query_params": {"mode": "denylist"},
+    "graphql": {"document": True, "variables": False},
+    "gen_ai": {"inputs": False, "outputs": False},
+    "mcp": {"inputs": False, "outputs": False},
+    "database_query_data": False,
+    "queues": False,
+    "stack_frame_variables": False,
+    "frame_context_lines": 5,
+}
 _RESOLVER_SECRET = "resolver-value-canary"
 
 
@@ -63,8 +78,8 @@ print(json.dumps({
     "active": client.is_active(),
     "dsn": client.dsn,
     "environment": client.options.get("environment"),
-    "send_default_pii": client.options.get("send_default_pii"),
-    "include_local_variables": client.options.get("include_local_variables"),
+    "data_collection": client.options.get("data_collection"),
+    "attach_stacktrace": client.options.get("attach_stacktrace"),
     "max_request_body_size": client.options.get("max_request_body_size"),
     "integrations": sorted(client.integrations),
 }))
@@ -122,8 +137,8 @@ def test_a_dsn_starts_sentry_with_privacy_preserving_options(tmp_path: Path, env
         "active": True,
         "dsn": DSN,
         "environment": environment,
-        "send_default_pii": False,
-        "include_local_variables": False,
+        "data_collection": _PRIVATE_DATA_COLLECTION,
+        "attach_stacktrace": False,
         "max_request_body_size": "never",
     }
     assert {"django", "celery", "logging"} <= set(client["integrations"])

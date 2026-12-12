@@ -27,3 +27,14 @@ test("a read-only tag list shows each distinct tag without remove buttons", () =
   expect(screen.getByText("backend")).toBeTruthy();
   expect(screen.queryByRole("button")).toBeNull();
 });
+
+test("with many tags the field grows to fit wrapped rows instead of keeping one row's height", () => {
+  const Edit = tagInputWidget.edit;
+  const tags = Array.from({ length: 14 }, (_, index) => `column_${index + 1}`);
+  const { container } = render(<Edit value={tags} field={{ label: "Columns" }} />);
+  const box = container.firstElementChild as HTMLElement;
+  const classes = box.className.split(" ");
+  expect(classes).toEqual(expect.arrayContaining(["flex-wrap", "h-auto", "min-h-input-h", "gap-1", "py-1"]));
+  expect(classes).not.toContain("h-input-h");
+  expect(screen.getAllByRole("button", { name: /^Remove / })).toHaveLength(14);
+});

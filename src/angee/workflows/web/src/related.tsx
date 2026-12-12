@@ -1,7 +1,7 @@
 import { useAuthoredQuery } from "@angee/refine";
 import {
   AbsoluteTime, Button, Collapsible, ErrorBanner, PaneRow, PaneRows, PaneRowsSkeleton, RecordReferenceRow, StatusBadge, useEnumOptions, useRouteHref,
-  useResourceRecordHrefLookup, type ChatterViewContext, type ContainerChild, type RelatedGroupContent, type RelatedGroupLabel,
+  useResourceRecordHrefLookup, useStatusTone, type ChatterViewContext, type ContainerChild, type RelatedGroupContent, type RelatedGroupLabel,
 } from "@angee/ui";
 import { useMemo, useState, type ReactElement } from "react";
 
@@ -107,7 +107,7 @@ function RunDecisionsGroup({ context, label }: { context: ChatterViewContext; la
     {query.error ? <ErrorBanner description={query.error.message} />
       : !query.data ? <PaneRowsSkeleton loadingLabel={t("related.loading")} rowCount={1} />
         : <PaneRows>{steps.map((step) => <li key={step.id}>
-          <PaneRow icon="check" tone={step.decision.is_open ? "warning" : "success"} needsMe={step.decision.is_open}
+          <PaneRow icon="check" tone={step.decision.is_open ? "warning" : "success"} needsMe={step.decision.is_open ?? undefined}
             title={step.decision.kind_label}
             detail={step.decision.is_open ? t("related.open") : step.decision.verdict_label}
             meta={<AbsoluteTime value={step.decision.answered_at ?? step.decision.created_at} display="date" />}
@@ -172,6 +172,7 @@ export function currentAndEarlierRuns<TRun extends Parameters<typeof runTitle>[0
 
 function RecordRunsGroup({ context, label }: { context: ChatterViewContext; label: RelatedGroupLabel }): ReactElement {
   const t = useWorkflowsT();
+  const resolveTone = useStatusTone();
   const recordHref = useResourceRecordHrefLookup();
   const statuses = useEnumOptions(RUN_MODEL, "status", { casing: "upper" });
   const query = useRecordRuns(context);
@@ -181,7 +182,7 @@ function RecordRunsGroup({ context, label }: { context: ChatterViewContext; labe
   const rows = (runs: typeof current) => <PaneRows>{runs.map((run) => <li key={run.id}>
     <PaneRow icon="workflow" title={runTitle(run)}
       detail={run.summary || undefined}
-      meta={<StatusBadge value={run.status} options={statuses} display="dot" tone={runOutcomeTone(run, run.status)} />}
+      meta={<StatusBadge value={run.status} options={statuses} display="dot" tone={runOutcomeTone(run, run.status, resolveTone)} />}
       sub={<AbsoluteTime value={run.created_at} display="datetime" />}
       href={recordHref(RUN_MODEL, run.id)} />
   </li>)}</PaneRows>;

@@ -5,11 +5,11 @@ from typing import Annotated, Any, cast
 from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.utils.text import Truncator
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator
-from rebac import actor_context
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
+from rebac import actor_context, to_object_ref
 
 from angee.base.models.base import record_display_label
-from angee.base.models.identity import public_id_for, public_id_of
+from angee.base.models.identity import instance_from_public_id, public_id_for, public_id_of
 from angee.decisions.contracts import (
     DecisionContext,
     DecisionFact,
@@ -22,6 +22,7 @@ from angee.workflows.decision_steps import DecisionStep
 from angee.workflows.formatting import render_format_text
 from angee.workflows.maps import MapItem
 from angee.workflows.steps import Settlement, Step, StepMode
+from angee.workflows.triggers import DelegationTarget
 
 PageId = Annotated[
     str,
@@ -92,26 +93,48 @@ class ReadPageOutput(BaseModel):
 
 
 class ReadPageConfig(BaseModel):
-    """Bound how much retained page text a run may copy."""
+    """Choose the page, or the run subject when unset, and bound how much text a run may copy."""
 
     model_config = ConfigDict(extra="forbid")
+    page: PageId | None = None
     max_body_length: int = Field(default=20_000, ge=1)
 
 
 class ReadKnowledgePage(Step[None, ReadPageOutput, ReadPageConfig]):
-    """Read the subject Markdown page and the place beside it where drafts belong."""
+    """Read the configured or subject Markdown page and the place beside it where drafts belong."""
 
     key = "knowledge_read_page"
+    icon = "file"
     label = "Read knowledge page"
+    summary = "Read a knowledge page's text and where it is filed."
     subject = "knowledge.Page"
     mode = StepMode.DATABASE
+
+    @classmethod
+    def subject_for(cls, config: Any) -> str | None:
+        """A configured page needs no run subject; otherwise the subject is the page."""
+        return None if config is not None and config.page is not None else cls.subject
+
+    @classmethod
+    def grant_targets(cls, config: Any) -> tuple[DelegationTarget, ...]:
+        """A configured page, which the principal reads."""
+        if config is None or config.page is None:
+            return ()
+        model = apps.get_model("knowledge", "Page")
+        page = instance_from_public_id(model, config.page, queryset=model.system_queryset())
+        if page is None:
+            raise ValidationError("The configured page does not exist.")
+        return (DelegationTarget(to_object_ref(page), "viewer", grant_permission="read"),)
 
     def run(self, ctx: Any) -> Settlement:
         page_model = apps.get_model("knowledge", "Page")
         vault_model = apps.get_model("knowledge", "Vault")
-        page = ctx.subject
+        # The body is content: pin ``read`` so a step-wide admission permission never widens this load.
+        page = ctx.load(page_model, ctx.config.page, permission="read") if ctx.config.page is not None else ctx.subject
+        # A publisher-chosen page is read as the run's actor: its publisher must be able to read it too.
+        ctx.run.version.require_publisher_access(self.grant_targets(ctx.config))
         if page is None:
-            raise ValidationError("The workflow subject must be a knowledge page.")
+            raise ValidationError("Choose a page, or start the workflow on a knowledge page.")
         page = page.require_markdown()
         if len(page.body) > ctx.config.max_body_length:
             raise ValidationError(
@@ -134,8 +157,24 @@ class ReadKnowledgePage(Step[None, ReadPageOutput, ReadPageConfig]):
         ))
 
 
-class FilePageText(BaseModel):
-    """Producer-independent text ready to file as one Markdown page."""
+class PageMarkdown(BaseModel):
+    """One page's Markdown, as a writer answers it."""
+
+    model_config = ConfigDict(extra="ignore")
+    markdown: str
+
+    @field_validator("markdown")
+    @classmethod
+    def non_blank(cls, value: str) -> str:
+        """Refuse an empty page without changing authored Markdown whitespace."""
+
+        if not value.strip():
+            raise ValueError("Page Markdown must not be blank.")
+        return value
+
+
+class PageText(BaseModel):
+    """Text ready to file as one Markdown page, the shape writers answered before ``{markdown}``."""
 
     model_config = ConfigDict(extra="forbid")
     text: str
@@ -144,21 +183,49 @@ class FilePageText(BaseModel):
     @classmethod
     def non_blank(cls, value: str) -> str:
         """Refuse an empty page without changing authored Markdown whitespace."""
-
         if not value.strip():
             raise ValueError("Page text must not be blank.")
         return value
 
 
-class SelectFilePageText(Step[FilePageText, FilePageText, None]):
-    """Project any producer's successful text to the filing addon's own shape."""
+class SelectFilePageText(Step[PageText, PageText, None]):
+    """Retired: writers now answer ``{markdown}`` and bind to the filing step directly.
+
+    Kept registered and internal so a version published before that still runs.
+    ``workflows.W003`` lists the versions that still name it.
+    """
 
     key = "knowledge_file_page_text"
     label = "Select page text"
     mode = StepMode.DATABASE
+    internal = True
 
     def run(self, ctx: Any) -> Settlement:
         return ctx.done(ctx.input)
+
+
+class FilePageText(BaseModel):
+    """A writer's answer, ``output.markdown``, filed as one Markdown page.
+
+    Other fields of the producer's output are ignored, so an agent step whose output
+    schema has ``markdown`` binds here directly; this addon never imports an agent adapter's output type.
+    A version published before writers answered ``{markdown}`` files the retired step's ``text`` instead.
+    """
+
+    model_config = ConfigDict(extra="ignore")
+    output: PageMarkdown | None = None
+    text: str | None = None
+
+    @model_validator(mode="after")
+    def one_text(self) -> FilePageText:
+        """Require the writer's Markdown, or a retired version's text."""
+        if (self.output is None) == (self.text is None) or (self.text is not None and not self.text.strip()):
+            raise ValueError("A filed page needs the writer's output.markdown.")
+        return self
+
+    @property
+    def markdown(self) -> str:
+        return self.output.markdown if self.output is not None else str(self.text)
 
 
 class FilePagesInput(BaseModel):
@@ -192,7 +259,9 @@ class FileKnowledgePages(Step[FilePagesInput, FilePagesOutput, FilePagesConfig])
     """Render ordered titles, then dispatch one all-or-none Markdown batch."""
 
     key = "knowledge_file_pages"
+    icon = "files"
     label = "File knowledge pages"
+    summary = "Create the written pages in a vault, all or none."
     mode = StepMode.DATABASE
 
     def run(self, ctx: Any) -> Settlement:
@@ -203,7 +272,7 @@ class FileKnowledgePages(Step[FilePagesInput, FilePagesOutput, FilePagesConfig])
         items = cast(list[dict[str, Any]], ctx.input.items)
         prepared = []
         for number, (item, mapped) in enumerate(zip(items, ctx.input.texts), start=1):
-            output = cast(FilePageText, mapped.output)
+            answer = cast(FilePageText, mapped.output)
             prepared.append((
                 render_format_text(
                     ctx.config.title,
@@ -214,7 +283,7 @@ class FileKnowledgePages(Step[FilePagesInput, FilePagesOutput, FilePagesConfig])
                     },
                     label="page title template",
                 ),
-                output.text,
+                answer.markdown,
             ))
         created = page_model.objects.create_markdown_pages(
             vault,
@@ -249,7 +318,9 @@ class CheckKnowledgeContribution(Step[CheckContributionInput, None, None]):
     """Offer the subject vault before later workflow work begins."""
 
     key = "knowledge_check_contribution"
+    icon = "circle-check"
     label = "Check knowledge contribution"
+    summary = "Check that the page's vault can be offered before work starts."
     subject = "knowledge.Page"
     mode = StepMode.DATABASE
 
@@ -283,7 +354,9 @@ class ContributeKnowledgePages(DecisionStep[ContributePagesInput, ContributePage
     """Ask destination writers to copy contributed Markdown pages into their vault."""
 
     key = "knowledge_contribute_pages"
+    icon = "help"
     label = "Contribute knowledge pages"
+    summary = "Ask the destination's writers to accept the new pages."
     subject = "knowledge.Page"
     mode = StepMode.DATABASE
     kind = "knowledge_contribution"

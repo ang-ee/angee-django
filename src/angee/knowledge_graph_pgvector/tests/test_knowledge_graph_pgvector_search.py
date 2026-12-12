@@ -34,14 +34,14 @@ def test_mixed_source_search_respects_access_and_keeps_public_citations(passage_
     rebuild_page(page)
     channel = make_integration("search-message-channel", model=Channel, backend_class="manual")
     reader = create_user("search-mixed-reader")
-    with system_context(reason="tests.pgvector.mixed_sources"):
+    with system_context(reason="fixtures.load"):
         Channel.objects.filter(pk=channel.pk).update(search_index_enabled=True)
         message = Message.objects.create(channel=channel, external_id="search-message", created_by=records.owner)
         title = Fragment.objects.upsert(text="Team mail")
         body = Fragment.objects.upsert(text="Calibration follows the evening allocation.")
         Part.objects.create(message=message, fragment=title, role=Part.PartRole.TITLE)
         root = Part.objects.create(message=message)
-        part = Part.objects.create(message=message, parent=root, fragment=body)
+        part = Part.objects.create(message=message, parent_part=root, fragment=body)
         party = Party.objects.create(
             display_name="Contact profile",
             notes="Instrument owner memo",
@@ -50,9 +50,10 @@ def test_mixed_source_search_respects_access_and_keeps_public_citations(passage_
         )
     rebuild_source(message)
     rebuild_source(party)
-    grant_test_relation(page, "viewer", reader)
-    grant_test_relation(message, "reader", reader)
-    grant_test_relation(party, "identity_reader", reader)
+    with actor_context(records.owner):
+        page.grant_record_access("viewer", reader)
+        party.grant_record_access("viewer", reader)
+    channel.integration_ptr.with_actor(channel.owner).grant_record_access("viewer", reader)
 
     with actor_context(reader):
         assert party.with_actor(reader).has_access("read")
@@ -97,7 +98,7 @@ def test_mixed_source_search_respects_access_and_keeps_public_citations(passage_
     assert result["truncated"] is False
     assert result["failures"] == []
 
-    with system_context(reason="tests.pgvector.edit_part_without_reindex"):
+    with system_context(reason="fixtures.load"):
         part.delete()
     with actor_context(reader):
         assert search("Orion").hits == (page_hit,)

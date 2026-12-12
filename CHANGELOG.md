@@ -10,6 +10,356 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **Policy change: a workflow run's starter may cancel its own run.** The run's
+  `cancel` permission admits its starter or a workflow `write` holder, including
+  a service user that started it with only `comment`. Immediate and deferred
+  cancellation, GraphQL and console eligibility use this permission. Retry,
+  operator resumption, reprocess, question answering, editing and error visibility
+  keep their existing permissions.
+
+- **A waiting workflow step asks its open question again.** Its asker calls
+  `executor.reask_decision(decision_id)` (when the question's assignees went stale,
+  say), and `DecisionStep.run` asks again: an unchanged question is kept
+  (`Decision.asks_the_same`), a changed one is replaced through
+  `Decision.objects.supersede(..., held_by=run)`, and a step that finishes without
+  asking withdraws it. Supersede still refuses a question a requesting record
+  retains unless `held_by` names that one holder. A run's actor now reads, and never
+  answers, the questions its steps asked, so a question without a requester can be
+  asked again with permissions enforced; consumers' per-kind copies of that read
+  become redundant. **Migration: none**; `rebac sync` applies the new read arms.
+
+- **Notion sync avoids unchanged JSON rewrites and stream starvation (#732).**
+  Record-link observations save only changed fields; presence refreshes create
+  no history or save-hook events. Notion delta queries filter by `last_edited_time`
+  with a boundary-minute overlap; full inventories run daily by default, including
+  the pages stream's discovery sweep. Integrate gives waiting peers priority while
+  preserving container dependencies. **Migration: none.** Existing unset stream
+  intervals adopt the declaration on open. New mapped payloads omit
+  `inventory_started_at`; existing payloads ignore and retain it until a real
+  source payload change, avoiding an upgrade-wide rewrite.
+
+- **Sentry feedback tab.** With a web DSN, `startErrorReporting` also starts
+  Sentry's feedback form, and the console's right edge shows a Feedback tab after
+  the Agents tab (`base.feedback`, sequence 20) that opens it. Feedback names the
+  signed-in person (id, username, email; the real person during a preview) and can
+  include a screenshot. Error events carry no person. A docked-drawer child may now
+  declare `attach` instead of `render`: `DrawerRail` hands the tab's button to it
+  and runs the returned detach on unmount, and the tab opens no drawer. Without a
+  DSN, the SDK is never loaded and no tab appears. An app that narrows
+  `shell#drawers-right` with `only` hides the tab too. The child exists only while
+  reporting runs, so a layer that names `base.feedback` in `only` or `except` fails
+  to compose on a host without a web DSN.
+- **The framework requires django-zed-rebac 0.50.4.** Since 0.50.3 a native
+  relation load (a lazy to-one access or a prefetch) applies the reader's field
+  gates, so a row reached through a relation carries that reader's redactions. A
+  label shown across a permission boundary comes from its owner: the workflow
+  publisher refusal names the publisher through `user_display_label`. Each gated
+  lazy load adds its gate decision; a parties merge set costs eight more
+  statements, four of them actor-scoped. 0.50.4 adds `REBAC_EVALUATOR_SCOPE_REUSE`,
+  off by default, which keeps decisions for one evaluator scope.
+- **sentry-sdk 3.** `angee.base` and `angee.graphql` require `sentry-sdk>=3.1,<4`.
+  sentry-sdk 3 removed `send_default_pii` and `include_local_variables`, so a host
+  with `SENTRY_DSN` set failed at settings import (#728). The privacy policy is now
+  `data_collection`: no user identity, cookies, request bodies, GraphQL variables,
+  generative-AI or MCP payloads, database query parameters, queue payloads or
+  stack-frame variables. Error logs still become events, through an explicit
+  `LoggingIntegration` (events at ERROR, breadcrumbs at INFO, no Sentry Logs), and
+  message events still carry no stack (`attach_stacktrace=False`), as on 2.x. CI
+  composes with a DSN against the locked SDK, so the path is covered.
+
+- **Trusted reference admission for workflow service users.** Canonical models
+  allow-list narrow permissions; trusted installs bind a map to a workflow's own
+  user. Versions pin the map and subject model outside editable graph documents.
+  Explicit step/input opt-ins, decision asking and checklist evidence re-read
+  current rows without changing reader, child or write access. `Ask` records its
+  concerns through the pinned map where applicable; participant reads stay ordinary.
+  A concrete model and its canonical model share one map entry. Refused recording
+  discards notes and rolls back database body writes. Checks `angee.E058` and
+  `angee.E059` validate the model and workflow declarations. `angee.E059` and
+  `workflows.W003` pass over tables and columns that pending migrations have yet
+  to add, so `migrate` starts on a fresh or previous-release database. **Upgrade:** before
+  automatic authoring, copy [the migration template](src/angee/workflows/compose_migrations/workflows/reference_admission.py)
+  into the host's workflows migration history and pin its explicit dependency.
+  It adds empty maps and backfills retained subject types without changing graph
+  hashes. Keep the template for hosts predating this release; fresh hosts use
+  their initial schema. See [the contract](src/angee/workflows/README.md#reference-admission).
+- **Web surfaces read redaction stubs.** A reference to a record the reader cannot
+  read is an identity stub (`id`, `display_name`, `redacted_fields`; every other
+  field null), so the generated types make those fields nullable. The addon web
+  packages treat a null list as empty and a null value as absent, with no
+  assertions. A decision card the reader cannot read shows "You cannot see this
+  question." with no choices. `senderDisplayName` (`@angee/parties`) treats a stub
+  sender, whose `value` reads null, as no sender: the caller's fallback stands, so an
+  outgoing message keeps its channel's name. A calendar the reader cannot name
+  offers no toggle; its events show with the rest. Fixtures name the current
+  permissions: `write` for a decision and a held send, `delete` for "Merge into…".
+- **Stored checklist state.** A model whose every token change reaches a refresh
+  (`ChecklistRunSubject`) keeps the status rule's answer per record in the new
+  `checklists.ChecklistState` table. Its lists, filters, counts, `ChecklistNode`
+  projection and `checklist_in_flight_page` read it through
+  `ChecklistStatuses.for_rows`, one indexed probe per row instead of the token and
+  every item. It is derived from results, kept by the result writers and the
+  refresh, and rebuilt by `manage.py checklist_states` (`--all`, `--check`), which
+  every provision runs. The status rule and `ChecklistAssessment` gates are
+  unchanged.
+  **Upgrade:** hosts that review their own migration history must author the new
+  table (`manage.py makemigrations checklists`) before provisioning; without it
+  provision fails and the services it holds stay stopped. The first provision then
+  assesses a state for every record with results.
+- **Lists lag a token change until the refresh.** For a kept model, a list cell,
+  filter, count, the node projection (record pages and mutation payloads included)
+  and in-flight show what was assessed before a change of the content token,
+  until `refresh_checklist()`, `refresh_checklists()` or the minute sweep reaches
+  the record. `checklist_assessment()`, `blocking_unmet`, `checklist_completion`,
+  `announce_completion` and recording read the current token. In-flight is never
+  `pending` for a record without a token. **Consumer action:** a test that changes a
+  record and then reads those lists brings the state current through the recording
+  verbs or `ChecklistState.objects.rebuild(everything=True)`.
+- **A page's `ChecklistAssessment.revision` is the stored token for a kept model.**
+  It moves with the stored statuses beside it. ARP's
+  `Invoice.bill_next_step_facts` compares it with the asking question's token
+  (`approval_checks_need_attention`) next to the same stored status, so the pair
+  lags together and stays coherent.
+- **Checklist results have one insert path.** `ChecklistResultManager.record` and
+  `record_batch` are the only way to insert a result: a save, bulk insert or
+  fixture load of a `ChecklistResult` is refused, so every result reaches its
+  record's state. **Consumer action:** a fixture that inserted results directly
+  (ARP's `retired()`) records them through the verbs, declaring a retired key for
+  the recording only.
+- **Removed keywords.** `ChecklistRunSubject.checklist_in_flight_page` no longer
+  takes `revisions`, and `checklist_completion` no longer takes `record_ids` or
+  `revisions`; no caller passes them.
+- **A record's latest result per item is one index probe per result.** The page's
+  latest results and the rule's retired-key status no longer re-rank a record's
+  results once per result row, which was quadratic in a record's results.
+- **A change broadcast waits at most the channel layer's socket timeout.** A send
+  that outlasts it is cancelled and raises; a transport loop that stopped is
+  started again, and one predicate decides what is an in-memory layer.
+
+- `angee.workflows_integrate`, `angee.integrate`: **HTTP request step and HTTP API
+  connections.** `http_request` sends one request and returns its parsed body
+  (JSON, XML through `angee.integrate.xml`, or text). Without a connection its
+  URL names an https host literally; with an `integrate.HttpApiConnection` (a
+  base URL, exact allowed hosts and a credential: a static token in a named
+  header or query parameter, or OAuth or basic auth) it joins paths to the base
+  URL. Each value a placeholder puts in the URL is percent-encoded and `.`/`..`
+  segments are refused. Changing where a connection sends its credential, and
+  lending it to a workflow principal (`delegate`), needs write on that
+  credential. A request that provably sent nothing retries, even a POST; the
+  request has a total deadline within its claim (`HttpClient.request(deadline=)`).
+  **Removed:** the `http_fetch`, `feed_sources_from_markdown` and `dedupe_items`
+  steps that came and went with this change set.
+
+- `angee.workflows`: **Transform data and Read table steps.** `transform_data`
+  maps the fields of one object, or of each item of a list, by dotted paths and
+  constants; `read_table` returns the first Markdown table's rows. Configs share
+  `workflows.schemas`' `TemplateText`, `TemplateLine`, `JsonSchema`,
+  `ObjectSchema`, `InputNames` and `NamedInputsConfig`.
+
+- `angee.workflows`: **Workflow-wide roles.** `workflows/role:editor` writes and
+  creates any workflow but never publishes (`publish` is the workflow's own
+  editors and managers); `workflows/role:runner` reads and starts any workflow.
+  A run is read by its starter and the workflow's `read_runs` (viewers,
+  commenters, editors, managers), never through a role. Never grant a role to a
+  shared assistant's service user.
+
+- `angee.workflows`: **Templates read items only.** Workflow format text renders
+  through `TemplateFormatter`: `{input[key]}` lookups, no attribute access, no
+  conversion and no format spec. A step run keeps at most 2 MiB of output.
+
+- `angee.workflows_agents`: **`call_tool` passes the assistant's tool gate.** A
+  tool runs only when the built-in catalogue enables it, the run's actor holds
+  `use` and it needs no approval (`agents.grants.allowed_tools`), checked at
+  publication and when the step runs; a human-published version runs its tools
+  only for its publisher (`WorkflowVersion.require_publisher_runs`).
+
+- `angee.workflows`: **Retired step keys stay registered.** `close_conversation`
+  (a pass-through) and `knowledge_file_page_text` stay registered as internal
+  steps for versions published before they retired; `workflows.W003` (a
+  database check) lists a live version that names an unregistered step.
+
+- `angee.mcp`: **Nullable outputs list null among their types.** A nullable
+  GraphQL field's output schema is `{"type": [T, "null"]}`, so a binding path
+  reads through it; only an untyped node takes an `anyOf` null branch. The MCP
+  `search` argument filters only when a tool declares `search_fields`, and
+  passes to the resolver otherwise.
+
+- `angee.knowledge`, `angee.mcp`: **A write says what it did.** The page
+  `PageManager.create_in` and `create_or_replace_titled` return carries
+  `write_operation` (`created` or `changed`), projected on `PageType`; an MCP
+  mutation tool that declares `writes="created_or_changed"` reads it, instead
+  of inferring a creation from a first revision.
+
+- `angee.base`: **`schema_assignable` reads tuples and pattern properties.**
+  Arrays compare each position, its `prefixItems` entry or else `items`; a
+  property the source does not list meets its matching `patternProperties`
+  before `additionalProperties`, so a closed target no longer accepts a source
+  whose patterns admit more keys.
+
+- `angee.workflows`: **`schema_depends_on_config` is declared.** A step that
+  overrides `input_schema` or `output_schema` to read its node's config sets the
+  class attribute `schema_depends_on_config = True`; it is no longer inferred
+  from method identity. The Studio reads each node's, and each map body's,
+  projected input contract instead of adding the configured `inputs` itself.
+
+- `angee.integrate`: **One untrusted-XML parser.** `angee.integrate.xml`
+  (`parse_untrusted_xml`, `DtdRefused`) refuses any document type in bounded
+  feeds for CardDAV and the HTTP request step; `angee.integrate` registers the
+  Expat floor check `angee.E035`.
+
+- `@angee/ui`: **FormSpec `showWhen` and the model-label widget.** A field may
+  declare `showWhen: {field, in}` to show beside a sibling's value; `modelLabel`
+  picks a model by its readable name. `RowsField` stays fixed-length; a
+  variable list of name/value rows uses the `list` widget.
+
+- `angee.workflows_*`: **Every step type names an icon.** `Step.icon` defaults
+  to the workflows glyph (`versions`); steps declare a base-registry glyph where
+  one fits (`agent`, `filter`, `link`, …), as other implementations do.
+
+- `angee.workflows_*`: **Step addons name themselves.** The agents,
+  checklists, extraction, integrate, knowledge, parties and posts workflow
+  addons declare an `AppConfig.verbose_name`, so a step's palette `category`
+  reads "Agents" instead of Django's default "Workflows_Agents".
+
+- `angee.workflows`: **Run graph edges carry an item count.**
+  `WorkflowRunGraphEdge.item_count` gives, for a taken edge into a map, the
+  items that map admitted; for any other taken edge, the length of the
+  source's `items` output list. Both are read as row annotations, never the
+  payload; the count is null when the edge was not taken or no list is known.
+
+- `angee.workflows`: **A run's name is its workflow's name.** It no longer
+  carries a start time: the server has no reader time zone, so the time in the
+  name disagreed with the page's own start time. Read `created_at` for the time.
+
+- `angee.mcp`, `angee.workflows_agents`: **A refused tool call keeps its cause.**
+  A form-level validation error and any other expected refusal now reach the
+  agent and the `call_tool` failure reason with their public message; only an
+  internal error stays "The operation could not be completed."
+
+- `angee.workflows`, `angee.ui`: **Studio graph reads once.** A node shows its
+  label (or its step type) over its key, with the type badge only when it adds
+  something. An `error` outcome gets a port only when the draft routes it. The
+  Studio turns off `GraphEditor`'s new `connectionList`, so the canvas fills the
+  tab and links carry no repeated port name.
+
+- `angee.workflows`, `angee.ui`: **Studio inspector edits routes.** The step
+  inspector reads header (title, key, summary), Settings, Inputs, Output and
+  Next. Each bound input shows its source as a "node / field" pill. Output lists
+  the step's fields (`workflow_step_choices.output_schema`), closed for a fixed
+  output. Next picks each outcome's target (another step, a new step, or no
+  route; an unrouted error "Ends the run") and offers "Insert a step here" and
+  "Remove route", all by keyboard. The `jsonSchemaFields` widget now reads as a
+  field list (name, type, required) instead of raw JSON.
+
+- `angee.ui`, `angee.workflows`: **Studio and run graphs share one look.**
+  `GraphViewEdgeStyle.curve` draws bezier edges whose arrow takes the edge's
+  colour; a routed port is filled and an unrouted one hollow; a status chip
+  carries its tone's icon. The Studio and the run graph both curve their edges.
+  A run graph node's status says how long a settled step took, and untaken
+  routes fade.
+
+- `angee.workflows`: **Steps panel reads calmly.** Steps show their name; only
+  the highlighted one shows its summary. Steps the workflow uses are marked
+  "in use", groups show their count, and a panel opened from a route says
+  "Adds after {step} › {outcome}".
+
+- `angee.workflows`: **Run graph routes count their items.** A taken edge reads
+  `WorkflowRunGraphEdge.item_count` and labels the route ("30 items").
+
+- `angee.workflows`: **A failed run closes as handled.** `can_cancel` still
+  settles a failed run's error hold; on a failed run the action reads "Close as
+  handled", while a running run keeps "Stop and do it manually".
+
+- `angee.workflows`: **The run graph's step inspector reads result first.**
+  Selecting a step shows its status, outcome, how long it took and where it
+  went, then its error and Retry when `can_retry`, then its input and output
+  (`StepRunResult`, read only for the selected step); attempts, page and dates
+  follow. A map lists its items a page at a time through the shared resource
+  list (status, outcome, `StepRun.output_size` and duration) and reads one
+  item's result only when it is opened.
+
+- `angee.base` / `@angee/ui`: **FormSpec `widgetOptions`.** A field annotation
+  (object of JSON values) carries widget-specific options from Python
+  `json_schema_extra` to the widget as `field.widgetOptions`. `jsonSchemaFields`
+  reads `valueField`: the named sibling holds one value per schema field, shown
+  as a value column, written with the schema (rename moves it, remove drops it),
+  shown in the JSON view, with a validity line. A host can confirm a removal
+  through `SchemaFieldRemovalProvider`. The object widget now passes its value as
+  `row` and an `onRowChange` to its children.
+- `angee.workflows_agents` / `angee.workflows`: **Agent call fallback in the
+  output editor.** `AgentCallConfig.output` declares `valueField: "fallback"`;
+  the Studio no longer renders `fallback` as its own JSON field, shows each
+  fallback in Output, and asks before removing a field a later step binds.
+
+- `angee.workflows`: **Steps panel shows each step's glyph.** A step reads its
+  `workflow_step_choices.icon` through the icon registry, and its group heading
+  is the server's `category` as given.
+
+- `angee.workflows_agents`: **`call_tool` runs only for its publisher, reads included.**
+  A read-only tool also runs as the run's actor and its result lands in a run the
+  publisher can read, so a delegated starter is refused for every tool, not only
+  for writes.
+
+- `angee.workflows_agents`, `angee.agents`: **Agent steps share one contract.**
+  `AgentPromptConfig` and `AgentStep` own the agent, prompt, named inputs, the
+  `output` answer schema and the access checks of `agent_call` and
+  `start_conversation`. `AgentSession.post(output_schema=)` makes a turn end on
+  a matching object (kept in `AgentTurn.output`); the pydantic-ai runner asks
+  again with the reasons when it does not match. The research writers answer
+  `{markdown}`, and `knowledge_file_pages` files `output.markdown`. A map's item
+  schema now carries its body's configured output. **Removed:**
+  `close_conversation`; a run closes the conversations it started when it
+  finishes. Workflows that routed to it drop that node.
+
+- `angee.workflows`, `angee.ui`: **Studio reads every step the same way.** The
+  inspector shows type, input sources, settings and each outcome's target or
+  "Not connected"; one problems list holds every draft issue and selects its
+  node. The palette groups step types by category (or addon) and searches name,
+  key and summary. Wrong bindings stay a server draft check, not a client copy.
+  The `jsonSchemaFields` widget edits an object JSON schema as a field list and
+  keeps each field's constraints; the agent call's output uses it. The run page
+  lists notes under each attempt when a step ran more than once.
+
+- `angee.workflows`, `angee.mcp`: **An assistant can author and run workflows.**
+  Six MCP tools: `list_step_types` (with a `search` word matched against each
+  step's key, label, category and summary), `create_workflow`,
+  `read_workflow_draft` (the generated `read_workflow` stays the resource
+  reader), `edit_draft` (a whole draft against its revision; returns its
+  issues), `start_run` and `explain_run`; none publishes.
+  `workflow_step_choices` lists step types in key order and takes optional
+  `offset` and `limit`. Steps declare `grant_targets(config)`; publish refuses
+  a node whose publisher cannot delegate a target (`publisher_access`). An MCP
+  tool refused for a stale revision now says the current revision.
+- `angee.workflows`: **A step's notes belong to the attempt that wrote them.**
+  `ctx.note(message, *, tone, kind, data)` notes are kept on `StepAttempt.notes`,
+  a failed attempt's too, bounded per attempt; `StepRun.notes` is removed. The
+  GraphQL `notes` of a step lists every attempt's notes in order with its
+  attempt number. A reprocess no longer copies notes: a reused row links the row
+  that ran (`StepRun.reused_from`) and shows its attempts' notes.
+  **Upgrade:** a host whose workflows history has `StepRun.notes` copies
+  `compose_migrations/workflows/step_notes_to_attempts.py` unchanged, pinning its
+  placeholder to the host's workflows leaf, before `makemigrations`. It adds the
+  two fields, links reused rows, gives each row's notes to its latest attempt,
+  logs how many rows had notes and no attempt, and drops `StepRun.notes`.
+
+- **The REBAC storage layout default is now `denormalized`** (`angee.base`
+  autoconfig, `REBAC_LOCAL_BACKEND_STORAGE`), and the framework requires
+  django-zed-rebac 0.50.2. With enforcement off it still resolves the request's
+  actor; lazily scoped querysets stay scoped when used as CTE bodies, set
+  operands or raw SQL; `rebac sync` refuses unsafe relation edits. Measured on the framework's policy, registry list
+  reads cost about twice as much, and at 40,000 rows per type they exceed five
+  seconds where denormalized stays under 0.6 s; 1.0 of the engine removes the
+  registry layout. **Upgrade:** a stack whose relationships are in the registry
+  tables either pins `REBAC_LOCAL_BACKEND_STORAGE: registry` in its
+  `settings.yaml` (rebac's `W005` then warns that registry is deprecated), or
+  stops writes and runs
+  `python manage.py rebac migrate-storage --to denormalized --replace` before
+  restarting on the new default. Without either, rebac refuses: `rebac.E031`
+  fails startup checks, and the first relationship write raises
+  `ImproperlyConfigured`, so provisioning cannot load grants into the empty
+  table. After a cutover `rebac.W022` reports the retained registry copy until
+  it is cleared.
+
 - **Checklist citations respect source read access.** Scalar, page and GraphQL
   assessments retain readable findings while withholding private citation identities.
   Native field gates also protect evidence identity columns on reverse relations,

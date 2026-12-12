@@ -21,22 +21,22 @@ from angee.workflows.managers import PublishResult
 from angee.workflows.states import RunOrigin
 from angee.workflows.steps import Settlement, Step
 from angee.workflows.testing import drivers as test_drivers
-from angee.workflows.triggers import RecordChanged, RecordChangedOptIn, TriggerGrantTarget, TriggerSource
+from angee.workflows.triggers import DelegationTarget, RecordChanged, RecordChangedOptIn, TriggerSource
 
 EXPECTED_MODELS = (
     "HistoricalStepWatch HistoricalWorkflow StepAttempt StepRecord StepRun StepWatch Trigger TriggerEvent "
-    "Workflow WorkflowRun WorkflowVersion"
+    "Workflow WorkflowRole WorkflowRun WorkflowVersion"
 )
 
 EXPECTED_VERBS = {
-    "StepAttempt.queryset": "close mark_effect_started",
+    "StepAttempt.queryset": "close mark_effect_started retract_effect",
     "StepRecord.queryset": "change_related_records",
     "StepRun.manager": "record_await retry_step",
     "StepRun.queryset": (
         "answered_decisions cancel_open changed_records claim collect_map due expire expired "
         "extend_deadline fail_attempt fenced for_map graph_rows holding in_active_runs item_counts nodes "
-        "overdue_deliveries ready_for_delivery ready_stamps reserve_delivery return_delivery settle terminal_runs "
-        "to_ready to_running to_succeeded to_waiting"
+        "open_decisions overdue_deliveries ready_for_delivery ready_stamps reserve_delivery return_delivery settle "
+        "terminal_runs to_ready to_running to_succeeded to_waiting"
     ),
     "StepWatch.manager": "record_changes register wait_kind",
     "Trigger.manager": (
@@ -70,6 +70,7 @@ EXPECTED_TYPES = {
     "awaits": "AwaitRun AwaitRunConfig AwaitRunInput",
     "context": "StepContext",
     "maps": "Map MapInput MapItem",
+    "transform_steps": "ReadTable ReadTableConfig ReadTableInput TransformConfig TransformData TransformInput",
     "decision_steps": "AskDecision DecisionConfig DecisionStep",
     "scheduling": "ExecutionLimits MissingWorkflowScheduler WorkflowScheduler",
     "steps": (
@@ -80,14 +81,15 @@ EXPECTED_TYPES = {
 
 EXPECTED_RUNNER = tuple(
     f"WorkflowExecutor.{name}" for name in (
-        "advance", "begin_effect", "cancel", "execute", "heartbeat", "raise_if_canceled", "reap", "record", "recover",
-        "redispatch", "tick", "wake", "wake_decisions", "wake_records", "wake_runs",
+        "advance", "begin_effect", "cancel", "execute", "heartbeat", "raise_if_canceled", "reap", "reask_decision",
+        "record", "recover", "redispatch", "retract_effect", "tick", "wake", "wake_decisions", "wake_records",
+        "wake_runs",
     )
 )
 
 EXPECTED_TEST_DRIVERS = (
     "RunFactory", "decide", "load_workflow", "publish_draft", "register_steps",
-    "replay_cancel", "replay_decision_wakes", "run_until", "start_run",
+    "replay_cancel", "replay_decision_wakes", "run_until", "start_run", "step_notes",
 )
 
 
@@ -188,7 +190,7 @@ def test_trigger_principal_and_source_grant_surface() -> None:
     assert issubclass(RecordChanged, TriggerSource)
     assert callable(TriggerSource.grant_targets)
     assert callable(RecordChangedOptIn.record_changed_grant_targets)
-    assert tuple(TriggerGrantTarget.__dataclass_fields__) == (
+    assert tuple(DelegationTarget.__dataclass_fields__) == (
         "resource", "relation", "grant_permission", "grant_resource",
     )
 

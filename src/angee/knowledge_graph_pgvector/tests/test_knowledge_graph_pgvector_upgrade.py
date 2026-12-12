@@ -294,12 +294,13 @@ def _version(row):
 @pytest.mark.parametrize("declared", [True, False], ids=["upgrade", "guard"])
 def test_published_page_vault_history_preserves_passages_and_vectors(passage_records, tmp_path, declared):
     records = passage_records
-    with system_context(reason="test.pgvector.published_history"):
+    with system_context(reason="fixtures.load"):
         extraction = InferenceModel.objects.create(
             provider=records.model.provider,
             name="extraction-test",
             model_use=InferenceModelUse.CHAT,
         )
+    with system_context(reason="test.pgvector.published_history"):
         channel = make_integration("upgraded", model=Channel, backend_class="manual")
         message = Message.objects.create(channel=channel, external_id="retained", created_by=records.owner)
         party = Party.objects.create(display_name="Retained party", notes="Evidence", owner=records.owner)

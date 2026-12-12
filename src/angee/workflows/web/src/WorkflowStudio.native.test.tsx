@@ -25,11 +25,31 @@ beforeAll(() => {
 });
 afterEach(() => { cleanup(); guards.callbacks = []; graph.props = undefined; graph.router = undefined; });
 
-test("Studio composes the native readable initial view and navigable MiniMap in a filling canvas", async () => {
+
+/** The Studio drives GraphEditor through its props; the canvas shows no Connections list. */
+function editor(): GraphEditorProps {
+  if (!graph.props) throw new Error("GraphEditor has not rendered");
+  return graph.props;
+}
+function nodeId(key: string): string | undefined {
+  return graph.props?.nodes.find((node) => node.code === key)?.id;
+}
+function hasLink(from: string, port: string, to: string): boolean {
+  return Boolean(graph.props?.links.some((link) => link.from === nodeId(from) && link.port === port && link.to === nodeId(to)));
+}
+
+/** The draft's problems list, where every issue is listed once. */
+function problemsList(): Promise<HTMLElement> {
+  return screen.findByRole("region", { name: "Problems" });
+}
+
+test("Studio composes the native readable initial view in a filling canvas without a minimap", async () => {
   render(<StudioStory linked />);
-  await screen.findByRole("button", { name: "Delete link from Entry (entry), Done, to Second (second)" });
-  expect(graph.props).toMatchObject({ layoutOptions: { rankdir: "LR" }, initialView: { minZoom: 0.65, ready: true }, miniMap: true });
-  expect(document.querySelector(".react-flow__minimap")).toBeTruthy();
+  await waitFor(() => expect(hasLink("entry", "done", "second")).toBe(true));
+  expect(graph.props).toMatchObject({ layoutOptions: { rankdir: "LR" }, initialView: { minZoom: 1, align: "start", ready: true }, connectionList: false });
+  expect(graph.props?.miniMap).toBeUndefined();
+  expect(screen.queryByRole("heading", { name: "Connections" })).toBeNull();
+  expect(document.querySelector(".react-flow__minimap")).toBeNull();
   const canvas = screen.getByTestId("workflow-studio-canvas");
   expect(canvas.className).toContain("flex-1");
   expect(canvas.className).toContain("min-h-0");
@@ -109,7 +129,7 @@ test("publication issues locate the generated config field and flag its node", a
   render(<StudioStory invalid />);
   await selectEntry();
   fireEvent.click(screen.getByRole("button", { name: "Publish" }));
-  expect(await screen.findByText("Threshold is too small.")).toBeTruthy();
+  expect(await within(await problemsList()).findByText("Threshold is too small.")).toBeTruthy();
   expect(await screen.findByText("Issues")).toBeTruthy();
   expect(screen.getByText("Draft could not be published. Resolve the highlighted issues.")).toBeTruthy();
   const threshold = screen.getByRole("textbox", { name: "Threshold" });
@@ -128,7 +148,7 @@ test.each([[true, false, "Draft could not be saved. Resolve the highlighted issu
     fireEvent.change(screen.getByRole("textbox", { name: "Label" }), { target: { value: "Edited" } });
     fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
     expect(await screen.findByText(message)).toBeTruthy();
-    expect(screen.getByText("Threshold is too small.")).toBeTruthy();
+    expect(within(await problemsList()).getByText("Threshold is too small.")).toBeTruthy();
     if (saveInvalid) expect(screen.queryByText(/Draft saved\./)).toBeNull();
   });
 
@@ -186,7 +206,7 @@ test("local duplicate-key refusal uses its own message and never acknowledges a 
 
 test("configured outcome issues are visible and flag their node", async () => {
   render(<StudioStory outcomeIssue />);
-  expect(await screen.findByText("entry: This step's configured outcome is invalid.")).toBeTruthy();
+  expect(await within(await problemsList()).findByText("This step's configured outcome is invalid.")).toBeTruthy();
   expect(await screen.findByText("Issues")).toBeTruthy();
 });
 
@@ -205,13 +225,24 @@ test("an empty persisted layout displays automatic horizontal positions without 
   expect(save.variables.layout.second[1]).toBe(save.variables.layout.entry[1]);
 });
 
+test("the palette finds a step by its summary and says when nothing matches", async () => {
+  render(<StudioStory />);
+  await screen.findByTestId("rf__node-entry");
+  fireEvent.click(screen.getByRole("button", { name: "Add step" }));
+  const search = await screen.findByPlaceholderText("Search 1 steps");
+  fireEvent.change(search, { target: { value: "unchanged" } });
+  expect(await screen.findByRole("option", { name: /^Echo/ })).toBeTruthy();
+  fireEvent.change(search, { target: { value: "no such step" } });
+  expect(await screen.findByText("No step matches.")).toBeTruthy();
+});
+
 test("palette excludes internal steps and structural edits persist layout", async () => {
   const requests = vi.fn();
   render(<StudioStory onRequest={requests} />);
   await screen.findByTestId("rf__node-entry");
   fireEvent.click(screen.getByRole("button", { name: "Add step" }));
-  expect(screen.queryByRole("button", { name: "Internal" })).toBeNull();
-  fireEvent.click(await screen.findByRole("button", { name: "Echo" }));
+  expect(screen.queryByRole("option", { name: /^Internal/ })).toBeNull();
+  fireEvent.click(await screen.findByRole("option", { name: /^Echo/ }));
   const key = await screen.findByRole("textbox", { name: "Key" });
   expect((key as HTMLInputElement).value).toBe("echo");
   fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
@@ -227,13 +258,16 @@ test("adding from a port, inserting, disconnecting, deleting and moving compose 
   const requests = vi.fn();
   render(<StudioStory onRequest={requests} />);
   await selectEntry();
-  fireEvent.click(await screen.findByRole("button", { name: "Add from Done on Entry (entry)" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Echo" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Insert on Entry (entry), Done, to Echo (echo)" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Echo" }));
+  await waitFor(() => expect(editor().readOnly).toBe(false));
+  act(() => editor().onAddFromPort("entry", "done", { x: 300, y: 60 }));
+  fireEvent.click(await screen.findByRole("option", { name: /^Echo/ }));
+  await waitFor(() => expect(hasLink("entry", "done", "echo")).toBe(true));
+  act(() => editor().onInsertOnLink({ from: "entry", port: "done", to: nodeId("echo")! }, { x: 300, y: 200 }));
+  fireEvent.click(await screen.findByRole("option", { name: /^Echo/ }));
   expect((await screen.findByRole("textbox", { name: "Key" }) as HTMLInputElement).value).toBe("echo_2");
-  fireEvent.click(await screen.findByRole("button", { name: "Delete link from Entry (entry), Done, to Echo (echo_2)" }));
-  fireEvent.click(screen.getByRole("button", { name: "Delete Echo (echo_2)" }));
+  await waitFor(() => expect(hasLink("entry", "done", "echo_2")).toBe(true));
+  act(() => editor().onUnlink({ from: "entry", port: "done", to: nodeId("echo_2")! }));
+  act(() => editor().onDelete([nodeId("echo_2")!]));
   const entry = screen.getByTestId("rf__node-entry");
   fireEvent.click(entry);
   fireEvent.keyDown(entry, { key: "ArrowRight" });
@@ -269,7 +303,7 @@ test("monitor-only Studio displays the draft and inspector without editing contr
 test("Studio projects extension points and immutable contributed nodes with their source addon", async () => {
   const requests = vi.fn();
   render(<StudioStory extended onRequest={requests} />);
-  expect(await screen.findByText("Extension points: after_entry")).toBeTruthy();
+  expect(await screen.findByText(/Extension points: after_entry/)).toBeTruthy();
   const contributed = await screen.findByTestId("rf__node-contributed_review");
   expect(graph.props?.nodes.find((node) => node.id === "contributed_review")).toMatchObject({
     readOnly: true, detail: "Contributed by tests.extcontrib",
@@ -277,7 +311,7 @@ test("Studio projects extension points and immutable contributed nodes with thei
   fireEvent.click(contributed);
   expect(screen.getAllByText("Contributed by tests.extcontrib").length).toBeGreaterThan(0);
   expect(screen.getByText("after_entry")).toBeTruthy();
-  expect(screen.getByRole("button", { name: "Delete Contributed review (contributed_review)" }).matches("[disabled], [aria-disabled='true']")).toBe(true);
+  expect(screen.getByRole("button", { name: "Delete selection" }).matches("[disabled], [aria-disabled='true']")).toBe(true);
 
   fireEvent.click(screen.getByTestId("rf__node-entry"));
   fireEvent.change(await screen.findByRole("textbox", { name: "Label" }), { target: { value: "Edited entry" } });
@@ -296,7 +330,7 @@ test("typing config keeps graph outcomes and editing available until the history
   render(<StudioStory outcomesGate={gate} onRequest={requests} />);
   await selectEntry();
   const threshold = screen.getByRole("textbox", { name: "Threshold" });
-  await screen.findByRole("button", { name: "Add from Done on Entry (entry)" });
+  await waitFor(() => expect(editor().readOnly).toBe(false));
   const count = requests.mock.calls.filter(([request]) => request.fields.includes("workflow_step_outcomes")).length;
   fireEvent.focus(threshold);
   fireEvent.change(threshold, { target: { value: "12" } });
@@ -304,8 +338,8 @@ test("typing config keeps graph outcomes and editing available until the history
   expect(requests.mock.calls.filter(([request]) => request.fields.includes("workflow_step_outcomes"))).toHaveLength(count);
   fireEvent.blur(threshold);
   await waitFor(() => expect(requests.mock.calls.filter(([request]) => request.fields.includes("workflow_step_outcomes"))).toHaveLength(count + 1));
-  expect(screen.getByRole("button", { name: "Add from Done on Entry (entry)" }).matches("[disabled], [aria-disabled='true']")).toBe(false);
-  expect(screen.getByRole("button", { name: "Delete Entry (entry)" }).matches("[disabled], [aria-disabled='true']")).toBe(false);
+  expect(editor().readOnly).toBe(false);
+  expect(screen.getByRole("button", { name: "Delete selection" }).matches("[disabled], [aria-disabled='true']")).toBe(false);
   release?.();
 });
 
@@ -329,17 +363,17 @@ test("new nodes have distinct accessible keys and never reuse a deleted node key
   await selectEntry();
   const add = async () => {
     fireEvent.click(screen.getByRole("button", { name: "Add step" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Echo" }));
+    fireEvent.click(await screen.findByRole("option", { name: /^Echo/ }));
   };
   await add();
-  await screen.findByRole("button", { name: "Select Echo (echo)" });
-  fireEvent.click(await screen.findByRole("button", { name: "Delete Echo (echo)" }));
+  await waitFor(() => expect(nodeId("echo")).toBeTruthy());
+  act(() => editor().onDelete([nodeId("echo")!]));
   await add();
-  await screen.findByRole("button", { name: "Select Echo (echo_2)" });
+  await waitFor(() => expect(nodeId("echo_2")).toBeTruthy());
   const ids = requests.mock.calls.filter(([request]) => request.fields.includes("workflow_step_outcomes"))
     .flatMap(([request]) => request.variables.configurations).filter((entry) => entry.node !== "entry").map((entry) => entry.node);
   expect(new Set(ids).size).toBe(2);
-  expect(screen.queryByRole("button", { name: "Select Echo (echo)" })).toBeNull();
+  expect(nodeId("echo")).toBeUndefined();
 });
 
 test("a hidden retained Studio keeps its navigation guard and selection opens the inspector pane", async () => {
@@ -357,7 +391,6 @@ test("a hidden retained Studio keeps its navigation guard and selection opens th
   expect((await screen.findByRole("textbox", { name: "Key" }) as HTMLInputElement).value).toBe("retained");
   expect(screen.getByTestId("workflow-studio-canvas").className).toContain("flex-1");
   expect(screen.getByTestId("workflow-studio-canvas").className).toContain("min-h-0");
-  expect(document.querySelector(".react-flow__minimap")).toBeTruthy();
 });
 
 test("an edited Studio lets a move within its page through without asking", async () => {
@@ -378,33 +411,78 @@ test("links wait for their declared source handles on the first outcomes load", 
   render(<StudioStory linked outcomesGate={gate} />);
   await screen.findByTestId("rf__node-entry");
   await waitFor(() => expect(release).toBeTypeOf("function"));
-  expect(screen.queryByRole("button", { name: "Delete link from Entry (entry), Done, to Second (second)" })).toBeNull();
+  expect(hasLink("entry", "done", "second")).toBe(false);
   await act(async () => { release?.(); });
-  expect(await screen.findByRole("button", { name: "Delete link from Entry (entry), Done, to Second (second)" })).toBeTruthy();
+  await waitFor(() => expect(hasLink("entry", "done", "second")).toBe(true));
 });
 
 test("adding a client identity retains issues on existing nodes", async () => {
   render(<StudioStory invalid />);
   await selectEntry();
   fireEvent.click(screen.getByRole("button", { name: "Publish" }));
-  await screen.findByText("Threshold is too small.");
+  await within(await problemsList()).findByText("Threshold is too small.");
   fireEvent.click(screen.getByRole("button", { name: "Add step" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Echo" }));
-  await screen.findByRole("button", { name: "Select Echo (echo)" });
+  fireEvent.click(await screen.findByRole("option", { name: /^Echo/ }));
+  await waitFor(() => expect(nodeId("echo")).toBeTruthy());
   fireEvent.click(screen.getByTestId("rf__node-entry"));
   await screen.findByRole("textbox", { name: "Key" });
-  expect(screen.getByText("Threshold is too small.")).toBeTruthy();
+  expect(within(await problemsList()).getByText("Threshold is too small.")).toBeTruthy();
   expect(screen.getByText("Issues")).toBeTruthy();
 });
 
-test("unrendered document and config issues appear once in the node-prefixed summary", async () => {
+test("an input issue shows in the summary and on the binding; an unrendered config issue only in the summary", async () => {
   render(<StudioStory unrenderedIssues />);
   await selectEntry();
   fireEvent.click(screen.getByRole("button", { name: "Publish" }));
-  const summary = await screen.findByText(/entry: Missing binding\. entry: Unknown config field\./);
-  expect(summary).toBeTruthy();
-  expect(screen.getAllByText(/Missing binding\./)).toHaveLength(1);
+  const problems = await problemsList();
+  expect(await within(problems).findByText("Missing binding.")).toBeTruthy();
+  expect(within(problems).getByText("Unknown config field.")).toBeTruthy();
+  // The binding a person edits says what is wrong with it, beside its picker.
+  expect(await screen.findAllByText(/Missing binding\./)).toHaveLength(2);
+  expect(screen.getAllByText(/Unknown config field\./)).toHaveLength(1);
 });
+
+test("an input binds field by field from an earlier step's output", async () => {
+  const requests = vi.fn();
+  render(<StudioStory linked onRequest={requests} />);
+  fireEvent.click(await screen.findByTestId("rf__node-second"));
+  const source = await screen.findByRole("combobox", { name: "Source of focus" });
+  expect(source.textContent).toContain("data");
+  fireEvent.click(source);
+  const unbound = await screen.findByRole("option", { name: "Not bound" });
+  fireEvent.pointerDown(unbound, { pointerType: "mouse" });
+  fireEvent.click(unbound);
+  // `focus` was only a binding, not a field Echo declares, so its row goes with it.
+  await waitFor(() => expect(screen.queryByRole("combobox", { name: "Source of focus" })).toBeNull());
+  fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
+  await waitFor(() => expect(requests.mock.calls.some(([request]) => request.fields.includes("save_workflow_draft"))).toBe(true));
+  const save = requests.mock.calls.map(([request]) => request).find((request) => request.fields.includes("save_workflow_draft"));
+  // With its one binding gone the step takes no input at all: the draft says so as `input: {}`.
+  expect(save.variables.draft.nodes.second.input).toEqual({});
+});
+
+
+test("picking Fixed value keeps the stored binding until a value is typed", async () => {
+  const requests = vi.fn();
+  render(<StudioStory linked onRequest={requests} />);
+  fireEvent.click(await screen.findByTestId("rf__node-second"));
+  const source = await screen.findByRole("combobox", { name: "Source of focus" });
+  fireEvent.click(source);
+  const fixed = await screen.findByRole("option", { name: "Fixed value" });
+  fireEvent.pointerDown(fixed, { pointerType: "mouse" });
+  fireEvent.click(fixed);
+  const box = await screen.findByRole("textbox", { name: "Fixed value of focus" });
+  // An empty box written nowhere: the draft is still clean, so nothing is saved.
+  fireEvent.blur(box);
+  expect((screen.getByRole("button", { name: "Save draft" }) as HTMLButtonElement).getAttribute("aria-disabled")).toBe("true");
+  fireEvent.change(box, { target: { value: "UPDATE" } });
+  fireEvent.blur(box);
+  fireEvent.click(screen.getByRole("button", { name: "Save draft" }));
+  await waitFor(() => expect(requests.mock.calls.some(([request]) => request.fields.includes("save_workflow_draft"))).toBe(true));
+  const save = requests.mock.calls.map(([request]) => request).find((request) => request.fields.includes("save_workflow_draft"));
+  expect(save.variables.draft.nodes.second.input).toEqual({ focus: { value: "UPDATE" } });
+});
+
 
 test("config issues are reapplied after history resets the form", async () => {
   render(<StudioStory invalid />);
@@ -420,9 +498,9 @@ test("config issues are reapplied after history resets the form", async () => {
   fireEvent.blur(threshold);
   fireEvent.click(screen.getByRole("button", { name: "Undo" }));
   fireEvent.click(screen.getByRole("button", { name: "Publish" }));
-  await screen.findByText("Threshold is too small.");
+  await within(await problemsList()).findByText("Threshold is too small.");
   fireEvent.click(screen.getByRole("button", { name: "Redo" }));
-  expect(screen.getByText("Threshold is too small.")).toBeTruthy();
+  expect(within(await problemsList()).getByText("Threshold is too small.")).toBeTruthy();
 });
 
 // Undo and redo replay whole frames in one step: a subscriber never sees a step half built. A replay
@@ -432,23 +510,110 @@ test("undo removes an added step and redo brings it back", async () => {
   render(<StudioStory />);
   await screen.findByTestId("rf__node-entry");
   fireEvent.click(screen.getByRole("button", { name: "Add step" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Echo" }));
-  await screen.findByRole("button", { name: "Select Echo (echo)" });
+  fireEvent.click(await screen.findByRole("option", { name: /^Echo/ }));
+  await waitFor(() => expect(nodeId("echo")).toBeTruthy());
   fireEvent.click(screen.getByRole("button", { name: "Undo" }));
-  await waitFor(() => expect(screen.queryByRole("button", { name: "Select Echo (echo)" })).toBeNull());
+  await waitFor(() => expect(nodeId("echo")).toBeUndefined());
   fireEvent.click(screen.getByRole("button", { name: "Redo" }));
-  expect(await screen.findByRole("button", { name: "Select Echo (echo)" })).toBeTruthy();
+  await waitFor(() => expect(nodeId("echo")).toBeTruthy());
   expect(errors.mock.calls.map(([first]) => String(first)).filter((message) => message.includes("TypeError"))).toEqual([]);
   errors.mockRestore();
 });
 
 test("undo brings back a deleted step and redo removes it again", async () => {
   render(<StudioStory linked />);
-  fireEvent.click(await screen.findByRole("button", { name: "Select Second (second)" }));
-  fireEvent.click(await screen.findByRole("button", { name: "Delete Second (second)" }));
-  await waitFor(() => expect(screen.queryByRole("button", { name: "Select Second (second)" })).toBeNull());
+  fireEvent.click(await screen.findByTestId("rf__node-second"));
+  fireEvent.click(await screen.findByRole("button", { name: "Delete selection" }));
+  await waitFor(() => expect(nodeId("second")).toBeUndefined());
   fireEvent.click(screen.getByRole("button", { name: "Undo" }));
-  expect(await screen.findByRole("button", { name: "Select Second (second)" })).toBeTruthy();
+  await waitFor(() => expect(nodeId("second")).toBeTruthy());
   fireEvent.click(screen.getByRole("button", { name: "Redo" }));
-  await waitFor(() => expect(screen.queryByRole("button", { name: "Select Second (second)" })).toBeNull());
+  await waitFor(() => expect(nodeId("second")).toBeUndefined());
+});
+
+test("a node reads its label, else its step type, over its key; an unrouted error gets no port", async () => {
+  render(<StudioStory linked />);
+  await waitFor(() => expect(hasLink("entry", "done", "second")).toBe(true));
+  expect(editor().nodes.find((node) => node.code === "entry")).toMatchObject({ title: "Entry", kindLabel: "Entry", detail: "Echo", ariaLabel: "Entry (entry)" });
+  expect(editor().nodes.map((node) => node.ports.map((port) => port.id))).toEqual([["done"], ["done"]]);
+  fireEvent.click(screen.getByRole("button", { name: "Add step" }));
+  fireEvent.click(await screen.findByRole("option", { name: /^Echo/ }));
+  await waitFor(() => expect(nodeId("echo")).toBeTruthy());
+  expect(editor().nodes.find((node) => node.code === "echo")).toMatchObject({ title: "Echo", kindLabel: "Echo" });
+  act(() => editor().onLink({ from: "entry", port: "error", to: nodeId("echo")! }));
+  await waitFor(() => expect(editor().nodes.find((node) => node.code === "entry")?.ports.map((port) => port.id)).toEqual(["done", "error"]));
+});
+
+test("the inspector reads header, settings, inputs, output and next, with each input's source and the fixed output closed", async () => {
+  render(<StudioStory linked />);
+  await waitFor(() => expect(hasLink("entry", "done", "second")).toBe(true));
+  fireEvent.click(screen.getByTestId("rf__node-second"));
+  const label = await screen.findByRole("textbox", { name: "Label" });
+  const inspector = label.closest("header")!.parentElement!;
+  expect(within(inspector).getAllByRole("heading").map((heading) => heading.textContent))
+    .toEqual(["Second", "Settings", "Input", "Output · 1 field, read-only", "Next"]);
+  expect(within(inspector).getByText("second")).toBeTruthy();
+  expect(within(inspector).getByText("Return the input unchanged.")).toBeTruthy();
+  expect(within(inspector).getByText("Entry / data")).toBeTruthy();
+  const output = within(inspector).getByRole("button", { name: /^Output/ });
+  expect(output.getAttribute("aria-expanded")).toBe("false");
+  fireEvent.click(output);
+  expect(await within(inspector).findByText(/required/)).toBeTruthy();
+  expect(within(inspector).getByRole("combobox", { name: "Next step for Error" }).textContent).toContain("Ends the run");
+});
+
+test("Next reroutes, removes and inserts on a route from the inspector", async () => {
+  render(<StudioStory linked />);
+  await waitFor(() => expect(hasLink("entry", "done", "second")).toBe(true));
+  await selectEntry();
+  const done = screen.getByRole("combobox", { name: "Next step for Done" });
+  expect(done.textContent).toContain("Second (second)");
+  fireEvent.click(screen.getByRole("button", { name: "More for Done" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Remove route" }));
+  await waitFor(() => expect(hasLink("entry", "done", "second")).toBe(false));
+  expect(screen.queryByRole("button", { name: "Delete selection" })).toBeTruthy();
+  fireEvent.click(screen.getByRole("combobox", { name: "Next step for Done" }));
+  const second = await screen.findByRole("option", { name: "Second (second)" });
+  fireEvent.pointerDown(second, { pointerType: "mouse" });
+  fireEvent.click(second);
+  await waitFor(() => expect(hasLink("entry", "done", "second")).toBe(true));
+  fireEvent.click(screen.getByRole("button", { name: "More for Done" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Insert a step here" }));
+  fireEvent.click(await screen.findByRole("option", { name: /^Echo/ }));
+  await waitFor(() => expect(hasLink("entry", "done", "echo")).toBe(true));
+  await waitFor(() => expect(hasLink("echo", "done", "second")).toBe(true));
+  expect(hasLink("entry", "done", "second")).toBe(false);
+});
+
+test("the steps panel marks steps in use, heads each group and says where a step from a route goes", async () => {
+  render(<StudioStory linked />);
+  await waitFor(() => expect(hasLink("entry", "done", "second")).toBe(true));
+  await selectEntry();
+  fireEvent.click(screen.getByRole("button", { name: "More for Done" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Insert a step here" }));
+  const dialog = await screen.findByRole("dialog");
+  expect(within(dialog).getByText("Adds after Entry › Done")).toBeTruthy();
+  // The server's category reads as given, as its group's heading inside the listbox.
+  expect(within(dialog).getByText("Core steps")).toBeTruthy();
+  expect(within(dialog).getByText("in use")).toBeTruthy();
+  expect(within(dialog).getByRole("option", { name: /Echo/ })).toBeTruthy();
+});
+
+test("one outcome leads to several steps that then run side by side", async () => {
+  render(<StudioStory linked />);
+  await waitFor(() => expect(hasLink("entry", "done", "second")).toBe(true));
+  fireEvent.click(screen.getByRole("button", { name: "Add step" }));
+  fireEvent.click(await screen.findByRole("option", { name: /^Echo/ }));
+  await waitFor(() => expect(nodeId("echo")).toBeTruthy());
+  await selectEntry();
+  fireEvent.click(screen.getByRole("button", { name: "More for Done" }));
+  fireEvent.click(await screen.findByRole("menuitem", { name: "Also go to another step" }));
+  const routes = await screen.findAllByRole("combobox", { name: "Next step for Done" });
+  expect(routes).toHaveLength(2);
+  fireEvent.click(routes[1]!);
+  const echo = await screen.findByRole("option", { name: "Echo (echo)" });
+  fireEvent.pointerDown(echo, { pointerType: "mouse" });
+  fireEvent.click(echo);
+  await waitFor(() => expect(hasLink("entry", "done", "echo")).toBe(true));
+  expect(hasLink("entry", "done", "second")).toBe(true);
 });
