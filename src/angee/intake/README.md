@@ -14,12 +14,12 @@ A request's position is its Task's stage; after promotion it follows the project
 
 - [`Need.objects.file_task`](models.py) owns atomic task filing and fingerprints the full request, including its party; queue, party and task permissions stay with their owners.
 - The [setup contributor](models.py) links only unassigned needs after share checks, then delegates to the other project setup owners.
-- [`Need.reset_access`](models.py) requires confirmation, revision and share authority; it asks a fresh independent decision while retaining the party and prior answers. Requester access follows the Need owner's admitted account through ReBAC; IAM owns credentials.
+- [`Need.reset_access`](models.py) requires confirmation, revision and share authority; it clears the admission receipt and asks a fresh independent decision while retaining the party and prior answers. Explicit target grants control requester access and survive a reset; IAM owns credentials.
 - A Need [resource row](resources.py) may carry `access: approve|deny` with `access_by`, the xref of who answered. After the row saves and asks its question, the adapter answers it once through `decide_access` as that user, only while it is open; a later load keeps the stored answer.
 - The [Task record contribution](web/src/index.tsx) shows each Need's current access decision as a card with the permitted Need verbs beside its requester. The decision link opens the audit history owned by [Decisions](../decisions/README.md). IAM owns credential issuance separately; deciding or resetting request access does not change a password.
 - Both task schema nodes project the first linked Need as `requester { display_name email }`. The name uses the linked party or captured claim; the email is returned only to a task writer. Lists select this field without reading a second collection.
 - A webform channel's `intake_field_map` maps a request's fields (`title`, `note`, `due_date`, `priority`, `estimate`, `claimed_name`) to the answers of a form submission, by question name. Intake reads the answers from the message's `webform` envelope (`Message.webform_submission()`) and checks only the map's shape and its own targets: it does not know the form, so a name the submission does not carry maps nothing, as does an answer the request's field refuses.
-- A channel's `intake_requester_domains` lists the domains whose claimed webform addresses get a passwordless account on capture; `["*"]` covers every domain. A claimed address is unverified: with `["*"]`, anyone who submits the form gets an account for whatever address they type. That account has no credential, no admission and no membership, so it reads nothing until the access decision admits it, and the address is only proposed to its party for review, never confirmed. Configure `["*"]` only where such accounts are acceptable; changing the list requires channel write and account-create permission.
+- A channel's `intake_requester_domains` lists the domains whose claimed webform addresses get a passwordless account on capture; `["*"]` covers every domain. A claimed address is unverified: with `["*"]`, anyone who submits the form gets an account for whatever address they type. That account has no credential, no admission and no membership; reading a task requires its explicit access grants. The address is only proposed to its party for review, never confirmed. Configure `["*"]` only where such accounts are acceptable; changing the list requires channel write and account-create permission.
 
 ## Clarifying a request
 
@@ -34,15 +34,15 @@ work's hold, awaiting that account, until `reply_by` when given; a hold never
 awaits the asker.
 
 The question is a comment on the task's chatter, addressed to the requester when
-their account may reply there, as an admitted requester may. A requester without
+their account has comment permission there. A requester without
 an admitted account also gets it by email when the reviewer may answer their
-request (`Message.require_reply`: `reply` on its channel) and messaging can
+request (`Message.require_reply`: `comment` on its channel) and messaging can
 (`Message.reply_error`): an email with a `Reply-To` naming an address, else
 with a sender, on a channel with an outbound sender. A `Reply-To` that names no
 address is never answered at the sender, which may be a relay. Messaging's
 `compose` addresses, titles and threads the reply and queues its delivery. A
-requester reachable neither way is refused, not awaited: approve their access
-first. When the email is the only way and the reviewer alone may not send it,
+requester reachable neither way is refused, not awaited: grant comment access
+to the task first. When the email is the only way and the reviewer alone may not send it,
 the reviewer is refused with their own permission refusal instead.
 
 One rule decides which message wakes the hold, and work owns it
@@ -65,8 +65,9 @@ Access questions assign the target's current sharers when asked. Later grants do
 not rewrite that assignment. The Need owner consumes its current answer synchronously inside the answer
 transaction, rechecking normal share and account authority; the Decision owner
 records chosen keys and emits the answer signal. The nullable `admitted_user` records
-the account granted access after successful owner application; a verdict alone
-grants no access. Reset or identity replacement clears that receipt. Failed application rolls back the verdict and owner changes together. Replacing
+the account approved after successful owner application; neither the verdict nor
+the receipt grants target access. Reset or identity replacement clears that receipt
+without revoking explicit target grants. Failed application rolls back the verdict and owner changes together. Replacing
 an unanswered question withdraws it; answered questions remain audit history.
 
 Task merges move Needs through their model-owned reference contract and normal

@@ -19,6 +19,7 @@ import { applyFormErrors, invalidFormSubmit, jsonSchemaErrorMessage, markMemberE
 const translateDefault: UiTranslate = createAngeeI18nInstance(enUiBundle).getFixedT(null, "ui");
 
 export { createJsonSchemaAjv } from "./json-schema-validator";
+export { jsonSchemaFieldsWidget } from "../../widgets/jsonSchemaFields";
 
 /** A caller-owned message, with native keyword parameters available for translation. */
 export type JsonSchemaErrorMessage = (error: ErrorObject<string, Record<string, unknown>>) => string;

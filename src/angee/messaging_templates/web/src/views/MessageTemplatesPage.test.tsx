@@ -97,7 +97,7 @@ describe("MessageTemplateForm", () => {
 
     expect(parsePageFields(children(form)).map((field) => field.name)).toEqual([
       "name",
-      "kind", "key", "language", "carries_message_fields", "permissions",
+      "kind", "key", "language", "carries_message_fields", "is_baseline", "permissions",
       "subject", "preheader", "layout",
       "format", "source", "text_source",
       "variables", "key_must_print",

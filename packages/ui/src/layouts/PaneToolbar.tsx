@@ -7,6 +7,7 @@ import { ActionMenu, ActionTrigger } from "../toolbars/ActionMenu";
 import { Button } from "../ui/button";
 import { DropdownMenu } from "../ui/dropdown-menu";
 import { ToolbarButton, ToolbarRoot } from "../ui/toolbar";
+import { FORM_VIEW_COLUMN_CLASS } from "./record-column";
 import { createLayoutBand } from "./layout-band";
 
 /**
@@ -26,26 +27,42 @@ export interface PaneToolbarHostProps extends Pick<React.HTMLAttributes<HTMLDivE
   back?: { label: React.ReactNode; onClick: () => void };
   /** The pane's title, after the way back; strip tabs name themselves in the strip. */
   title?: React.ReactNode;
+  /**
+   * `record` lines the row's content up with the record form's column (its tab strip and fields),
+   * for a full-bleed record tab; the row's border still spans the pane. A record row has no way
+   * back or title. Defaults to `pane`.
+   */
+  align?: "pane" | "record";
   className?: string;
 }
 
 /** A side pane's frame: the toolbar row, then the pane's content filling the rest.
  * @owner PaneToolbar
  */
-export function PaneToolbarHost({ children, back, title, className, ...rest }: PaneToolbarHostProps): React.ReactElement {
+export function PaneToolbarHost({ children, back, title, align = "pane", className, ...rest }: PaneToolbarHostProps): React.ReactElement {
   const [host, setHost] = React.useState<HTMLElement | null>(null);
   return (
     <div className={cn("flex h-full min-h-0 min-w-0 flex-1 flex-col", className)} {...rest}>
       {/* The row shows only while something sits in it: a way back, a title or a published band. */}
-      <div className="hidden h-8 shrink-0 items-center gap-1 border-b border-border-subtle bg-sheet px-2 has-[>*:not(:empty)]:flex">
-        {back ? (
-          <Button type="button" variant="link" size="sm" onClick={back.onClick} className="shrink-0 gap-0 px-0 text-13 hover:underline">
-            <Glyph name="chevron-left" />{back.label}
-          </Button>
-        ) : null}
-        {title ? <span className="min-w-0 shrink truncate text-13 font-semibold">{title}</span> : null}
-        <div ref={setHost} className="flex min-w-0 flex-1 items-center gap-1" />
-      </div>
+      {align === "record" ? (
+        // A record row sits between the record's tab strip and its content: its 28px controls get equal
+        // space above and below, so they centre between the strip's underline and the row's own border.
+        <div className="hidden shrink-0 items-center border-b border-border-subtle bg-sheet py-1.5 has-[>div>*:not(:empty)]:flex">
+          <div className={cn(FORM_VIEW_COLUMN_CLASS, "flex min-w-0 items-center gap-1")}>
+            <div ref={setHost} className="flex min-w-0 flex-1 items-center gap-1" />
+          </div>
+        </div>
+      ) : (
+        <div className="hidden h-8 shrink-0 items-center gap-1 border-b border-border-subtle bg-sheet px-2 has-[>*:not(:empty)]:flex">
+          {back ? (
+            <Button type="button" variant="link" size="sm" onClick={back.onClick} className="shrink-0 gap-0 px-0 text-13 hover:underline">
+              <Glyph name="chevron-left" />{back.label}
+            </Button>
+          ) : null}
+          {title ? <span className="min-w-0 shrink truncate text-13 font-semibold">{title}</span> : null}
+          <div ref={setHost} className="flex min-w-0 flex-1 items-center gap-1" />
+        </div>
+      )}
       <band.Provider host={host}>{children}</band.Provider>
     </div>
   );
@@ -55,7 +72,8 @@ export interface PaneToolbarAction {
   icon: string;
   label: string;
   onClick?: () => void;
-  tone?: "danger";
+  /** Opt-in emphasis: `danger` for a destructive verb, `primary` for the one main verb a toolbar offers. */
+  tone?: "danger" | "primary";
   /** Show the label beside the icon; the default is an icon-only button. */
   text?: boolean;
   /** A count on the icon button (unread, needs you). */
@@ -63,6 +81,8 @@ export interface PaneToolbarAction {
   /** The control's toggle state (a search field that is open). */
   pressed?: boolean;
   disabled?: boolean;
+  /** Opt-in: why the action cannot run. A reason disables it and is its tooltip; the label stays the verb. */
+  disabledReason?: React.ReactNode;
   /** Make the action a menu: the button opens these items instead of running `onClick`. */
   items?: readonly PaneToolbarMenuItem[];
 }
@@ -100,7 +120,8 @@ export function PaneToolbar({ scope, selector, search = false, onSearch, actions
             badge={action.badge} disabled={action.disabled} items={action.items} />
         ) : (
           <PaneToolbarButton key={action.label} icon={action.icon} label={action.label} text={action.text} tone={action.tone}
-            badge={action.badge} pressed={action.pressed} disabled={action.disabled} onClick={action.onClick} />
+            badge={action.badge} pressed={action.pressed} disabled={action.disabled} onClick={action.onClick}
+            {..."disabledReason" in action ? { disabledReason: action.disabledReason } : {}} />
         )) : (actions as React.ReactNode)}
         {overflow === true ? <PaneToolbarButton icon="more-horizontal" label={t("paneToolbar.more")} onClick={onOverflow} /> : overflow || null}
       </span>
@@ -111,16 +132,17 @@ export function PaneToolbar({ scope, selector, search = false, onSearch, actions
 /** One descriptor control: the toolbar `Button` at `iconSm`, or a small labelled verb.
  * @owner PaneToolbar
  */
-function PaneToolbarButton({ icon, label, text, tone, badge, pressed, disabled, onClick }: Omit<PaneToolbarAction, "items">): React.ReactElement {
+function PaneToolbarButton({ icon, label, text, tone, badge, pressed, disabled, onClick, ...rest }: Omit<PaneToolbarAction, "items">): React.ReactElement {
+  const reason = "disabledReason" in rest ? { disabledReason: rest.disabledReason } : {};
   if (text) {
     return (
-      <ToolbarButton size="sm" variant={tone === "danger" ? "danger" : "ghost"} disabled={disabled} onClick={onClick} badge={badge} pressed={pressed} className="h-control-xs whitespace-nowrap px-1.5 text-12">
+      <ToolbarButton size="sm" variant={tone ?? "ghost"} disabled={disabled} onClick={onClick} badge={badge} pressed={pressed} {...reason} className="h-control-xs whitespace-nowrap px-1.5 text-12">
         <Glyph name={icon} /> {label}
       </ToolbarButton>
     );
   }
   return (
-    <ToolbarButton size="iconSm" variant={tone === "danger" ? "danger" : "ghost"} aria-label={label} title={label} disabled={disabled} onClick={onClick} badge={badge} pressed={pressed}>
+    <ToolbarButton size="iconSm" variant={tone ?? "ghost"} aria-label={label} title={label} disabled={disabled} onClick={onClick} badge={badge} pressed={pressed} {...reason}>
       <Glyph name={icon} />
     </ToolbarButton>
   );

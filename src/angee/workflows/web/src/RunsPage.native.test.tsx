@@ -182,6 +182,16 @@ test("cancel reports the backend outcome through the shared action lifecycle", a
   expect(requests.filter(({ fields }) => fields.includes("cancel_workflow_run")).map(({ variables }) => variables.id)).toEqual(["wfr_review"]);
 });
 
+test("a failed run's open hold is closed as handled through the same cancellation", async () => {
+  const requests: GraphQLWireRequest[] = [];
+  render(<RunStory run={runFixture({ status: "FAILED", can_cancel: true })} onRequest={(request) => requests.push(request)} />);
+  fireEvent.click(await screen.findByRole("button", { name: "Close as handled" }));
+  expect(screen.queryByRole("button", { name: "Stop and do it manually" })).toBeNull();
+  const dialog = await screen.findByRole("alertdialog", { name: "Close as handled" });
+  fireEvent.click(within(dialog).getByRole("button", { name: "Close as handled" }));
+  await waitFor(() => expect(requests.filter(({ fields }) => fields.includes("cancel_workflow_run")).map(({ variables }) => variables.id)).toEqual(["wfr_review"]));
+});
+
 test("step rows are paged in execution order without per-row detail queries", async () => {
   const requests: GraphQLWireRequest[] = [];
   const steps = Array.from({ length: 11 }, (_, index) => stepRunFixture({ id: `wsr_${index}`, node_key: `step-${index}`, rank: index }));

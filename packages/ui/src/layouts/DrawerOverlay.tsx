@@ -21,7 +21,8 @@ export function DrawerOverlay({
 }: {
   edge: DrawerEdge;
 }): ReactElement | null {
-  const drawers = useDrawers(edge);
+  // An attached tab opens a widget of its own, never this panel.
+  const drawers = useDrawers(edge).filter((drawer) => drawer.render !== undefined);
   const { openId, close } = useDrawerState();
   const t = useUiT();
   const [visited, setVisited] = useState<readonly string[]>([]);

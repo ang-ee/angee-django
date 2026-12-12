@@ -257,7 +257,7 @@ def test_shared_verbs_trash_inbox_messages_but_never_record_chatter(discussion: 
     with actor_context(owner):
         assert not Message.objects.untrashed().filter(pk=inbox.pk).exists()
     with actor_context(admin):
-        assert Message.objects.filter(pk=inbox.pk, is_trashed=True).exists()
+        assert Message.objects.including_trashed().filter(pk=inbox.pk, is_trashed=True).exists()
     restored = result_data(execute_schema(schema, SHARED_RESTORE, {"id": inbox.sqid}, user=owner))
     assert restored == {"restore_record": {"ok": True}}
 

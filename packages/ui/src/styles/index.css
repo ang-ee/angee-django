@@ -637,3 +637,14 @@
 @keyframes skeleton-shimmer {
   to { transform: translateX(100%); }
 }
+
+/* React Flow's controls and minimap on the theme tokens, so every graph follows light and dark. */
+.react-flow {
+  --xy-controls-button-background-color: var(--surface-sheet);
+  --xy-controls-button-background-color-hover: var(--surface-inset);
+  --xy-controls-button-color: var(--text-primary);
+  --xy-controls-button-color-hover: var(--text-primary);
+  --xy-controls-button-border-color: var(--border-subtle);
+  --xy-minimap-background-color: var(--surface-sheet);
+  --xy-minimap-mask-background-color: color-mix(in oklab, var(--surface-inset) 60%, transparent);
+}

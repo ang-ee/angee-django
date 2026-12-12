@@ -52,6 +52,7 @@ class ImplChoice:
         "defaults; a key it does not read, an extra its config would allow included, is dropped."
     ))
     config_schema: JSON | None
+    summary: str = strawberry.field(description="One reader-facing sentence on what this implementation does.")
 
     @classmethod
     def from_choice(cls, choice: BaseImplChoice, **extra: Any) -> Self:

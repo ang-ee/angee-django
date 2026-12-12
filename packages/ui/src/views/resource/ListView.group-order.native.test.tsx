@@ -5,7 +5,7 @@
 // order it is asked for, as a server does.
 
 import * as React from "react";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import type { GetListParams } from "@refinedev/core";
 import { createTable, getCoreRowModel, getGroupedRowModel, getSortedRowModel, type OnChangeFn, type SortingState } from "@tanstack/react-table";
 import { gql } from "graphql-tag";
@@ -260,16 +260,12 @@ async function mount({ kind, declared, groupStack, columns, pane = false, rows =
   return { view: () => view.current!, custom, initial, titles: new Set(rows.map((row) => String(row.title))) };
 }
 
-/** Until the document stops changing for three tasks in a row: the list's reads have answered. */
-async function settled(limit = 80): Promise<void> {
-  for (let task = 0, quiet = 0; task < limit && quiet < 3; task += 1) {
-    let changed = false;
-    const observer = new MutationObserver(() => { changed = true; });
-    observer.observe(document.body, { subtree: true, childList: true, characterData: true, attributes: true });
-    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
-    observer.disconnect();
-    quiet = changed ? 0 : quiet + 1;
-  }
+/** The list and any expanded group's reads have rendered; unrelated DOM changes do not delay it. */
+async function settled(): Promise<void> {
+  await waitFor(() => {
+    expect(document.querySelector('.resource-list-frame[aria-busy="false"]')).not.toBeNull();
+    expect(document.querySelector('[aria-busy="true"]')).toBeNull();
+  });
 }
 
 /** Open every closed group, level by level (a browser list's groups start closed). */

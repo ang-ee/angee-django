@@ -30,7 +30,10 @@ def test_notification_acknowledgement_locks_the_recipient_scoped_row(audience_re
         ThreadNotification.objects.mark_read(notice, case.recipient)
     locks = [query["sql"] for query in captured
              if "FOR UPDATE" in query["sql"] and ThreadNotification._meta.db_table in query["sql"]]
-    assert len(locks) == 1
+    # Recipient admission locks first; persistence validation then locks that same row.
+    assert len(locks) == 2
+    notice.refresh_from_db()
+    assert notice.read_at is not None
 
 
 def test_two_acknowledgers_return_the_same_first_read_timestamp(audience_record):
@@ -42,8 +45,6 @@ def test_two_acknowledgers_return_the_same_first_read_timestamp(audience_record)
     def acknowledge():
         close_old_connections()
         try:
-            with connection.cursor() as cursor:
-                cursor.execute("SET lock_timeout TO '5s'")
             ready.wait(timeout=5)
             with actor_context(case.recipient):
                 return ThreadNotification.objects.mark_read(notice, case.recipient).read_at

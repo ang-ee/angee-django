@@ -47,6 +47,24 @@ Markdown, including properties that are absent from the current source schema. K
 backlinks. Integrate owns resumable cursors, source identity, retries and conflict
 resolution; rerunning the sync updates the same pages.
 
+After the first inventory, ordinary polls query data sources with a
+[`last_edited_time` filter](https://developers.notion.com/reference/filter-data-source-entries)
+and ascending timestamp sort. The retained cursor re-reads the entire boundary
+minute, including equal timestamps, and keeps that boundary fixed across all
+pages of a pass. Full inventories run once per `SyncStream.reconcile_interval`,
+defaulting to one day to bound discovery/deletion delay without re-listing large
+workspaces on every poll. Both mapped streams and the Knowledge pages stream use
+this cadence. A long inventory resumes its committed cursor across cycles.
+If the interval elapses during a delta, the next pass starts the inventory.
+Notion declares `reconciles_on_pull`: its cursor owns native pagination and the
+driver commits inventory completion with the final page.
+
+Search supports timestamp sorting but no edited-since filter: the pages stream
+reads newest-first until it passes the overlap boundary. Its known data sources
+use the same filtered queries as mappings. The daily inventory also discovers
+newly shared older pages; search omission still never deletes imported Knowledge.
+The local hierarchy/link pass reuses retained snapshots to resolve dependencies.
+
 **Rewrite page links** is enabled by default. Links and page mentions whose
 targets have been imported into this connection's vault use Knowledge's native
 wikilinks, including backlinks. The final identity pass resolves forward links;
@@ -123,8 +141,9 @@ the names of its input slots, and its translator configuration.
 ]
 ```
 
-Lower sequence numbers run first. Put the data sources that other records
-reference before the records that reference them. The sequence and destination
+Lower sequence numbers are the initial scheduling preference. Waiting streams
+take priority after a long pass, so references must tolerate arrival in a later
+cycle; retained reference passes and native retries resolve them. The sequence and destination
 mapping are fixed for an existing source partition. Field bindings and
 translator settings can be updated and replay using the same native record
 links. If a sync is running, retry the mapping change after it finishes. Set
@@ -144,11 +163,20 @@ forward references using the retained observations.
 
 Notion read failures cannot establish absence. A confirmed move or trash
 withdraws that source record's assertions. The native absence threshold applies
-to rows missing from complete, nonempty inventories. An empty inventory checks
+to rows missing from complete, nonempty reconciliation inventories, never delta
+queries. A removal is first marked unavailable at the next daily inventory and
+tombstoned when the stream's absence threshold is reached. An empty inventory checks
 retained page identities directly, withdrawing confirmed moves or trash and
 reporting unresolved access or contradictory inventory. Each mapped link retains
 its Notion page identity and source URL. Knowledge has its own pages stream and
 continues to import the shared pages independently of these bindings.
+
+Inventory membership uses the link's `last_seen_at`, not its JSON payload. New
+mapped payloads omit `inventory_started_at`. Existing payloads ignore that legacy
+key and keep their bytes on unchanged observations; the next actual source
+payload change removes it. No host schema or data migration is required. Existing
+streams with no interval adopt the daily declaration when opened, and old cursors
+finish their current full pass before keeping a delta watermark.
 
 Enable `bind_knowledge` on a mapping to attach its source page to the mapped
 record as a related Knowledge page. The page must belong to this connection,

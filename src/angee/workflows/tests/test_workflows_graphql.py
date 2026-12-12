@@ -15,7 +15,9 @@ from rebac import RelationshipTuple, system_context, to_object_ref, to_subject_r
 from angee.base.models.base import record_display_label
 from angee.graphql.schema import SCHEMA_PART_KEYS, GraphQLSchemas
 from angee.graphql.testing.documents import execute_schema, result_data
+from angee.graphql.testing.schemas import addon_schema
 from angee.graphql.testing.schemas import schema_addon as SchemaAddon
+from angee.iam.testing import create_user
 from angee.knowledge.testing import vault_for
 from angee.workflows import schema as workflow_schema
 from angee.workflows.definition import Definition
@@ -83,6 +85,7 @@ def test_execution_resources_expose_reads_without_engine_crud(schema):
     fields = set(schema._schema.mutation_type.fields)
     assert fields == {
         "start_workflow_run",
+        "start_workflow_run_without_subject",
         "cancel_workflow_run",
         "reprocess_workflow_run",
         "reprocess_workflow_run_from_step",
@@ -92,6 +95,9 @@ def test_execution_resources_expose_reads_without_engine_crud(schema):
         "enable_workflow_trigger",
         "disable_workflow_trigger",
         "revoke_workflow_trigger_grant",
+        # A workflow's identity is created and renamed here; its graph only through draft and publish.
+        "insert_workflow_one",
+        "update_workflow_by_pk",
         "insert_trigger_one",
         "update_trigger_by_pk",
         "delete_trigger_by_pk",
@@ -314,8 +320,8 @@ def test_cancel_action_checks_requester_before_calling_owner(schema, callers):
     workflow = load_workflow(document("entry"), actor=admin)
     for actor in (owner, other):
         workflow.with_actor(admin).grant_record_access("commenter", actor)
-    workflow.with_actor(admin).grant_record_access("editor", owner)
     run = start_run(workflow, actor=owner)
+    assert not workflow.with_actor(owner).has_access("write")
     denied = result_data(action(schema, "cancel_workflow_run", run, other))
     assert not denied["cancel_workflow_run"]["ok"]
     assert action(schema, "cancel_workflow_run", run, None).errors
@@ -571,6 +577,7 @@ def test_origin_enum_has_native_choice_labels(schema):
     }
 
 
+@pytest.mark.parametrize("starter_write", [False, True], ids=["starter", "writer"])
 @pytest.mark.parametrize(
     ("step_key", "settle", "cancel", "reprocess", "retry"),
     [
@@ -580,11 +587,13 @@ def test_origin_enum_has_native_choice_labels(schema):
         ("pause", True, True, False, False),
     ],
 )
-def test_viewer_facts_share_state_and_permission_owners(schema, callers, step_key, settle, cancel, reprocess, retry):
-    """A reader sees execution but never gains an operator affordance from its state."""
+def test_viewer_facts_share_state_and_permission_owners(
+    schema, callers, step_key, settle, cancel, reprocess, retry, starter_write,
+):
+    """Console cancellation follows cancel; recovery and diagnostics still follow write."""
     admin, owner, reader = callers
     workflow = load_workflow(document("entry", step=step_key), actor=admin)
-    workflow.with_actor(admin).grant_record_access("editor", owner)
+    workflow.with_actor(admin).grant_record_access("editor" if starter_write else "commenter", owner)
     run = start_run(workflow, actor=owner)
     with system_context(reason="fixtures.load"):
         run.version.workflow.system_grant_record_access('viewer', reader)
@@ -592,12 +601,15 @@ def test_viewer_facts_share_state_and_permission_owners(schema, callers, step_ke
     if settle:
         runner.execute(row.pk)
     query = """{
-      workflowrun { can_cancel can_reprocess step_runs { can_retry requires_duplicate_acknowledgement } }
+      workflowrun { permissions can_cancel can_reprocess step_runs { can_retry requires_duplicate_acknowledgement } }
     }"""
-    for actor, expected in ((owner, (cancel, reprocess, retry)), (reader, (False, False, False))):
+    for actor, expected in (
+        (owner, (cancel, reprocess and starter_write, retry and starter_write)), (reader, (False, False, False)),
+    ):
         data = result_data(execute_schema(schema, query, user=actor))["workflowrun"]
         assert data == [
             {
+                "permissions": ["write"] if actor == owner and starter_write else [],
                 "can_cancel": expected[0],
                 "can_reprocess": expected[1],
                 "step_runs": [{"can_retry": expected[2], "requires_duplicate_acknowledgement": False}],
@@ -728,7 +740,8 @@ def test_studio_native_field_reads_require_write_on_every_path_and_batch(
     assert len(rows) == 5
     for row in rows:
         assert row["permissions"] == (
-            {"viewer": ["read"], "commenter": ["comment", "read"], "editor": ["comment", "read", "write"]}[relation]
+            {"viewer": ["read"], "commenter": ["comment", "read"],
+             "editor": ["comment", "publish", "read", "write"]}[relation]
         )
         assert row["draft"] == (document("entry") if visible else None)
         assert row["draft_revision"] == (1 if visible else None)
@@ -779,9 +792,16 @@ def test_studio_save_conflict_precedes_validation_and_publish_checks_revision(sc
     )
     assert unchanged == published
     variables["revision"] = revision + 1
-    invalid = execute_schema(schema, query, variables, user=editor)
-    assert invalid.errors[0].extensions["code"] == "VALIDATION"
-    assert invalid.errors[0].extensions["validationErrors"]
+    blocked = """mutation($id: ID!, $draft: JSON!, $layout: JSON!, $revision: Int!) {
+      save_workflow_draft(id: $id, draft: $draft, layout: $layout, expected_revision: $revision) {
+        ok revision summary diagnostics { code message }
+      }
+    }"""
+    invalid = result_data(execute_schema(schema, blocked, variables, user=editor))["save_workflow_draft"]
+    # A blocked save answers in band: nothing saved, the same revision, and the issues that block it.
+    assert (invalid["ok"], invalid["revision"]) == (False, revision + 1)
+    assert invalid["summary"].startswith("Not saved:") and invalid["diagnostics"]
+    assert Workflow.system_queryset().get(pk=workflow.pk).draft == draft
 
 
 def test_studio_outcomes_resolve_await_contracts_and_isolate_bad_nodes(schema, callers, register_step):
@@ -932,6 +952,54 @@ def test_studio_registry_projection_resolves_and_builds_each_choice_once(monkeyp
     projected = next(choice for choice in choices if choice.key == Projected.key)
     assert projected.defaults == build().defaults
     assert projected.outcomes == {"done": "Done", "error": "Error"}
+
+
+def test_step_choices_carry_summary_and_contracts(register_step) -> None:
+    """The palette reads each step's summary and contracts; config-shaped contracts say so."""
+    from angee.base.implementations import resolve_all_impl_classes
+    from angee.workflows.schema import WorkflowStepChoice
+
+    class Described(Step[Value, Value, None]):
+        key = "studio_described"
+        summary = "Echo one value."
+
+    register_step(Described)
+    choices = {choice.key: choice for choice in (
+        WorkflowStepChoice.from_step(step) for step in resolve_all_impl_classes(Step)
+    )}
+    described = choices["studio_described"]
+    assert described.summary == "Echo one value."
+    assert described.input_schema == Described.input_schema()
+    assert described.output_schema == Described.output_schema()
+    assert described.schema_depends_on_config is False
+    awaited = choices["await_run"]
+    assert awaited.schema_depends_on_config is True
+    assert awaited.output_schema is None
+
+
+def test_step_choices_search_matches_key_label_category_and_summary(schema, callers, register_step) -> None:
+    """A reader finds steps by one word, without case, across key, label, category and summary."""
+
+    class Described(Step[Value, Value, None]):
+        key = "studio_searchable"
+        summary = "Ping a REMOTE Beacon."
+
+    register_step(Described)
+    admin, _, reader = callers
+    workflow = load_workflow(document("entry"), actor=admin)
+    workflow.with_actor(admin).grant_record_access("viewer", reader)
+    query = "query($id: ID!, $search: String) { workflow_step_choices(id: $id, search: $search) { key } }"
+
+    def keys(search: str | None) -> set[str]:
+        data = result_data(execute_schema(schema, query, {"id": workflow.sqid, "search": search}, user=reader))
+        return {item["key"] for item in data["workflow_step_choices"]}
+
+    everything = keys(None)
+    assert Described.key in everything
+    assert keys("remote beacon") == {Described.key}
+    assert keys("STUDIO_SEARCH") == {Described.key}
+    assert keys("  ") == everything
+    assert keys("no step says this") == set()
 
 
 @pytest.mark.parametrize("broken", ["retired", "tightened", "malformed"])
@@ -1223,3 +1291,130 @@ def test_record_start_accepts_a_workflow_for_the_canonical_mti_ancestor(schema, 
     assert rows == [{"id": workflow.sqid}]
     assert start_on_record(schema, workflow, subject, actor)["ok"]
     assert WorkflowRun.objects.with_actor(actor).get().subject_model_class is MtiParent
+
+
+def test_every_step_choice_names_an_icon() -> None:
+    """The palette draws each step type's declared glyph; an undeclared step gets the workflows glyph."""
+    from angee.base.implementations import resolve_all_impl_classes
+    from angee.workflows.maps import Map
+
+    assert all(step.choice().icon for step in resolve_all_impl_classes(Step))
+    assert Map.choice().icon == "list-ordered"
+
+
+@pytest.mark.django_db(transaction=True)
+def test_an_admin_starts_a_workflow_with_key_name_and_description(execution: Any) -> None:
+    """The Studio's New form creates the identity; the graph stays the Studio's draft, and others cannot create."""
+    admin, _sent = execution
+    schema = addon_schema(workflow_schema.schemas, "console")
+    create = """mutation { insert_workflow_one(object: {
+      key: "weekly_fixed", name: "Weekly summary", description: "Fixed URLs."
+    }) { id key name description } }"""
+    assert execute_schema(schema, create, user=create_user("workflow-outsider")).errors
+    created = result_data(execute_schema(schema, create, user=admin))["insert_workflow_one"]
+    assert {key: created[key] for key in ("key", "name", "description")} == {
+        "key": "weekly_fixed", "name": "Weekly summary", "description": "Fixed URLs.",
+    }
+    row = Workflow.system_queryset().get(sqid=created["id"])
+    assert (row.draft, row.published_id) == ({}, None)
+    rename = """mutation($id: String!) {
+      update_workflow_by_pk(pk_columns: {id: $id}, _set: {name: "Renamed"}) { name }
+    }"""
+    assert result_data(execute_schema(schema, rename, {"id": row.sqid}, user=admin))["update_workflow_by_pk"] == {
+        "name": "Renamed"}
+    rekey = """mutation($id: String!) { update_workflow_by_pk(pk_columns: {id: $id}, _set: {key: "other"}) { key } }"""
+    assert execute_schema(schema, rekey, {"id": row.sqid}, user=admin).errors
+
+
+@pytest.mark.django_db(transaction=True)
+def test_the_subject_model_is_set_on_create_and_changes_only_until_a_version(execution: Any) -> None:
+    """New takes an optional subject model; it stays editable until the first version, then is refused."""
+    admin, _sent = execution
+    schema = addon_schema(workflow_schema.schemas, "console")
+    create = """mutation { insert_workflow_one(object: {
+      key: "for_records", name: "For records", subject_model: "workflows.Workflow"
+    }) { id subject_model editable_fields } }"""
+    created = result_data(execute_schema(schema, create, user=admin))["insert_workflow_one"]
+    assert created["subject_model"] == "workflows.Workflow"
+    assert "subject_model" in created["editable_fields"]
+    change = """mutation($id: String!, $model: String!) {
+      update_workflow_by_pk(pk_columns: {id: $id}, _set: {subject_model: $model}) { subject_model }
+    }"""
+    changed = execute_schema(schema, change, {"id": created["id"], "model": "workflows.WorkflowRun"}, user=admin)
+    assert result_data(changed)["update_workflow_by_pk"] == {"subject_model": "workflows.WorkflowRun"}
+
+    versioned = load_workflow(
+        document("entry"), key="versioned_subject", actor=admin, subject_model="workflows.Workflow",
+    )
+    read = """query($id: String!) { workflow_by_pk(id: $id) { editable_fields } }"""
+    assert "subject_model" not in result_data(
+        execute_schema(schema, read, {"id": versioned.sqid}, user=admin))["workflow_by_pk"]["editable_fields"]
+    refused = execute_schema(schema, change, {"id": versioned.sqid, "model": "workflows.WorkflowRun"}, user=admin)
+    assert refused.errors
+    assert Workflow.system_queryset().get(pk=versioned.pk).subject_model == "workflows.Workflow"
+
+
+def test_step_outcomes_give_each_node_its_configured_schemas(schema: Any, callers: Any) -> None:
+    """An editor offers the fields a binding may name from the node's configured input and output."""
+    admin, _, _ = callers
+    workflow = load_workflow(document("entry"), actor=admin)
+    query = """query($id: ID!, $configurations: [WorkflowStepConfiguration!]!) {
+      workflow_step_outcomes(id: $id, configurations: $configurations) { node input_schema output_schema }
+    }"""
+    configurations = [
+        {"node": "shape", "step": "transform_data",
+         "config": {"inputs": ["source"], "fields": {"type": "object", "properties": {"title": {"type": "string"}}}}},
+        {"node": "broken", "step": "transform_data", "config": {"limit": "many"}},
+    ]
+    by_id = {item["node"]: item for item in result_data(execute_schema(
+        schema, query, {"id": workflow.sqid, "configurations": configurations}, user=admin))["workflow_step_outcomes"]}
+    assert {"data", "source"} <= set(by_id["shape"]["input_schema"]["properties"])
+    assert by_id["shape"]["output_schema"]["properties"]["items"]["type"] == "array"
+    assert by_id["broken"]["input_schema"] is None and by_id["broken"]["output_schema"] is None
+
+
+def test_a_workflow_without_a_subject_model_starts_with_no_subject(schema, callers):
+    """The Studio's Run starts the published version with no record."""
+    admin, actor, _ = callers
+    workflow = load_workflow(document("entry"), actor=admin)
+    workflow.with_actor(admin).grant_record_access("commenter", actor)
+    query = """mutation($workflow: ID!, $key: String!) {
+      start_workflow_run_without_subject(workflow_id: $workflow, input: {}, request_key: $key) { ok id }
+    }"""
+    started = result_data(execute_schema(schema, query, {"workflow": workflow.sqid, "key": str(uuid4())}, user=actor))
+    run = WorkflowRun.objects.with_actor(actor).get(sqid=started["start_workflow_run_without_subject"]["id"])
+    assert run.subject is None
+
+
+def test_a_workflow_with_a_subject_model_refuses_a_start_without_its_record(schema, callers):
+    admin, actor, _ = callers
+    subject = vault_for(actor)
+    workflow = load_workflow(document("entry"), actor=admin, subject_model=subject._meta.label)
+    workflow.with_actor(admin).grant_record_access("commenter", actor)
+    result = execute_schema(schema, """mutation($workflow: ID!) {
+      start_workflow_run_without_subject(workflow_id: $workflow, input: {}, request_key: "k") { ok message }
+    }""", {"workflow": workflow.sqid}, user=actor)
+    refused = result_data(result)["start_workflow_run_without_subject"]
+    assert refused["ok"] is False and "wrong model" in refused["message"]
+
+
+def test_a_model_label_column_projects_the_shared_model_picker() -> None:
+    """Every ModelLabelField classifies to the shared `modelLabel` widget; owners never name it."""
+    from angee.graphql.data.resource_fields import is_resource_field_widget, resource_field_widget
+
+    assert resource_field_widget(Workflow._meta.get_field("subject_model"), "scalar") == "modelLabel"
+    trigger_model_label = apps.get_model("workflows", "Trigger")._meta.get_field("model_label")
+    assert resource_field_widget(trigger_model_label, "scalar") == "modelLabel"
+    assert is_resource_field_widget("modelLabel")
+
+
+def test_a_step_run_projects_its_output_size_without_its_output(schema, callers):
+    """A map's item list sizes each answer from ``output_size``; the answer is read one item at a time."""
+    admin, owner, _operator = callers
+    workflow = load_workflow(document("entry"), actor=admin)
+    workflow.with_actor(admin).grant_record_access("commenter", owner)
+    run_until(start_run(workflow, actor=owner, input={"value": 3}))
+    query = '{ steprun(where: {node_key: {_eq: "entry"}}) { output_size { kind count } } }'
+    assert result_data(execute_schema(schema, query, user=owner))["steprun"] == [
+        {"output_size": {"kind": "fields", "count": 1}},
+    ]

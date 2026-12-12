@@ -132,9 +132,13 @@ def test_a_new_email_carries_each_argument_to_compose(console: Any, desk: Any) -
     message = Message._base_manager.get(sqid=composed["id"])
     with system_context(reason="tests.messaging.compose.graphql.new"):
         roles = sorted(Recipient._base_manager.filter(message=message).values_list("role", "handle__value"))
-        attached = list(Part._base_manager.filter(message=message, file__isnull=False).values_list("file", flat=True))
+        attached = list(Part._base_manager.filter(message=message, file__isnull=False).select_related("file"))
+        assert len(attached) == 1
+        assert attached[0].file.parent == message.parent
+        assert attached[0].file.blob_id == attachment.blob_id
+        assert attached[0].file.read_verified(max_bytes=100) == b"Invoice 42: 100.00"
     assert roles == [("bcc", "blind@example.test"), ("cc", "copy@example.test"), ("to", "client@example.test")]
-    assert (message.title(), attached) == ("Invoice 42", [attachment.pk])
+    assert message.title() == "Invoice 42"
     row, _channel = _delivery(console, desk.owner, composed["id"], desk)
     assert (row["status"], row["scheduled_at"]) == ("DRAFT", later.isoformat())
 

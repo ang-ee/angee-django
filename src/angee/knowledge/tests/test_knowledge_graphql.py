@@ -248,6 +248,20 @@ def test_create_vault_and_page_flow(db: None) -> None:
     assert page["vault_label"] == "Research"
     assert page["parent"] is None
 
+    written = result_data(execute_schema(
+        schema,
+        """
+        mutation CreateWritten($vault: ID!) {
+          create_page(vault: $vault, title: "Morning notes", body: "# Today\\n\\nOne line.") {
+            title markdown { body }
+          }
+        }
+        """,
+        {"vault": vault["id"]},
+        user=alice,
+    ))["create_page"]
+    assert written["markdown"]["body"] == "# Today\n\nOne line."
+
     child = result_data(execute_schema(
         schema,
         """

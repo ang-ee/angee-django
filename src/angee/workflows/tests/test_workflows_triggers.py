@@ -166,7 +166,7 @@ def test_workflow_principal_grants_are_listable_and_repaired_on_reenable(trigger
     }]
 
     delete_relationship(RelationshipTuple(
-        resource=triggers.TriggerGrantTarget.from_stored(enabled.granted_targets[0]).resource,
+        resource=triggers.DelegationTarget.from_stored(enabled.granted_targets[0]).resource,
         relation="viewer", subject=to_subject_ref(workflow.user),
     ))
     assert not enabled.granted_relationships(actor=actor)
@@ -293,7 +293,7 @@ def test_condition_cannot_observe_records_hidden_from_the_principal(trigger_setu
     hidden = vault_for(create_user("hidden-vault-owner", audience="member"), name="Ready")
 
     def targets(cls, candidate):
-        return (triggers.TriggerGrantTarget(to_object_ref(visible), "viewer", "write"),)
+        return (triggers.DelegationTarget(to_object_ref(visible), "viewer", "write"),)
 
     monkeypatch.setattr(Vault, "record_changed_grant_targets", classmethod(targets))
     Trigger.objects.enable(trigger, actor=admin)

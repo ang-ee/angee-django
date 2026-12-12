@@ -10,6 +10,12 @@ import type { RunGraphData } from "./run-graph";
 export default { title: "Workflows/Run graph", parameters: { angeeOwnRuntime: true, layout: "fullscreen" }, excludeStories: ["RunGraphStory"] };
 export const Failed = { render: (_args: unknown, { globals }: { globals: Record<string, unknown> }) => <RunGraphStory appearance={storyAppearance(globals)} /> };
 export const MapProgress = { render: (_args: unknown, { globals }: { globals: Record<string, unknown> }) => <RunGraphStory appearance={storyAppearance(globals)} graph={mappedRunGraphFixture()} /> };
+/** A taken route labels the items it carried. */
+export const ItemCounts = { render: (_args: unknown, { globals }: { globals: Record<string, unknown> }) => {
+  const graph = runGraphFixture();
+  graph.edges[0] = { ...graph.edges[0]!, taken: true, item_count: 30 };
+  return <RunGraphStory appearance={storyAppearance(globals)} graph={graph} />;
+} };
 export const Paging = { render: (_args: unknown, { globals }: { globals: Record<string, unknown> }) => <RunGraphStory appearance={storyAppearance(globals)} graph={runGraphFixture(stepRunFixture({
   status: "RUNNING", failure_reason: null, outcome: "", outcome_label: "", page_index: 3,
 }))} /> };

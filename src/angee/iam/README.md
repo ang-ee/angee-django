@@ -34,7 +34,8 @@ Use positive membership scopes independent of the new audience column: the guard
 asks REBAC for effective membership, including indirect grants. Both demotion and grant writes use the same hook;
 the mandatory platform-admin scope cannot be removed by a donor. The grant guard
 locks a user subject's row or a group/role subject's guest members, never unrelated
-accounts. The hook guards tuple-backed membership: a field- or attribute-backed
+accounts, `FOR NO KEY UPDATE`: foreign-key checks on rows naming the account do
+not wait for it. The hook guards tuple-backed membership: a field- or attribute-backed
 relation also needs an invariant on the model write that changes that relation.
 The hook alone does not guard those model writes.
 

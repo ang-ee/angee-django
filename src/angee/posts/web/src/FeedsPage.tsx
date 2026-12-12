@@ -87,9 +87,10 @@ function FeedPostRow({
 }): React.ReactElement {
   const author = senderDisplayName(message.sender, t("post.author"));
   const timestamp = message.sent_at ?? message.created_at;
-  const reactions = useReactionGroups(message.reaction_groups);
+  // A message the reader cannot read is an identity stub: no reactions, no parts.
+  const reactions = useReactionGroups(message.reaction_groups ?? []);
   const body = hasRenderableParts(message) ? (
-    <MessagePartsView parts={message.parts} />
+    <MessagePartsView parts={message.parts ?? []} />
   ) : (
     <span>{message.preview || t("post.emptyBody")}</span>
   );
@@ -111,7 +112,7 @@ function FeedPostRow({
 }
 
 function hasRenderableParts(message: FeedMessageRow): boolean {
-  return message.parts.some((part) => {
+  return (message.parts ?? []).some((part) => {
     const text = part.fragment?.text ?? "";
     return text.trim() !== "" || part.file !== null;
   });

@@ -1,8 +1,8 @@
 // @vitest-environment happy-dom
 
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, render, renderHook } from "@testing-library/react";
 import { afterEach, expect, test, vi } from "vitest";
-import { AppRuntimeProvider, CHATTER_CONTAINERS, RelatedCountProbe, containersFromChildren, type ChatterViewContext } from "@angee/ui";
+import { AppRuntimeProvider, CHATTER_CONTAINERS, RelatedCountProbe, containersFromChildren, useStatusTone, type ChatterViewContext } from "@angee/ui";
 
 const query = vi.hoisted(() => vi.fn());
 vi.mock("@angee/refine", async (original) => ({
@@ -11,7 +11,7 @@ vi.mock("@angee/refine", async (original) => ({
 
 import { DecisionStepsDocument, RecordRelatedRunsDocument, RunRelatedDocument } from "./documents.console";
 import { currentAndEarlierRuns, decisionRunGroup, recordRunsGroup, runDecisionsGroup, runRecordsGroup } from "./related";
-import { runOutcomeTone } from "./status-tones";
+import { WORKFLOW_STATUS_TONES, runOutcomeTone } from "./status-tones";
 
 afterEach(() => { cleanup(); query.mockReset(); });
 
@@ -83,8 +83,11 @@ test("a run without a workflow is listed by its own name, so two of them never f
 });
 
 test("a succeeded run's badge takes its tone from how its workflow says a reader takes the result", () => {
-  expect(runOutcomeTone({ status: "SUCCEEDED", outcome_reads_as: "neutral" }, "SUCCEEDED")).toEqual({ SUCCEEDED: "neutral" });
-  expect(runOutcomeTone({ status: "succeeded", outcome_reads_as: "attention" }, "plan_complete")).toEqual({ plan_complete: "warning" });
-  expect(runOutcomeTone({ status: "SUCCEEDED", outcome_reads_as: "success" }, "SUCCEEDED")).toBeUndefined();
-  expect(runOutcomeTone({ status: "FAILED", outcome_reads_as: "neutral" }, "FAILED")).toBeUndefined();
+  const { result } = renderHook(() => useStatusTone(), {
+    wrapper: ({ children }) => <AppRuntimeProvider runtime={{ statusTones: WORKFLOW_STATUS_TONES }}>{children}</AppRuntimeProvider>,
+  });
+  expect(runOutcomeTone({ status: "SUCCEEDED", outcome_reads_as: "neutral" }, "SUCCEEDED", result.current)).toEqual({ SUCCEEDED: "neutral" });
+  expect(runOutcomeTone({ status: "succeeded", outcome_reads_as: "attention" }, "plan_complete", result.current)).toEqual({ plan_complete: "warning" });
+  expect(runOutcomeTone({ status: "SUCCEEDED", outcome_reads_as: "success" }, "SUCCEEDED", result.current)).toBeUndefined();
+  expect(runOutcomeTone({ status: "FAILED", outcome_reads_as: "neutral" }, "FAILED", result.current)).toBeUndefined();
 });

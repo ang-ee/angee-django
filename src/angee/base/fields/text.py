@@ -33,7 +33,13 @@ class DiagnosticTextField(models.TextField):
 
 
 class ModelLabelField(models.CharField):
-    """Store Django's canonical ``app_label.ModelName`` for a configured model."""
+    """Store Django's canonical ``app_label.ModelName`` for a configured model.
+
+    Resource metadata classifies the column to the shared ``modelLabel`` picker, so
+    owners place the field and never name the widget.
+    """
+
+    angee_widget = "modelLabel"
 
     @staticmethod
     def get_model(value: str) -> type[models.Model]:

@@ -170,6 +170,10 @@ description: "Builds forms and widgets in an Angee addon: registered JSX forms (
        config_form_spec_json_fields = False   # True renders unsupported shapes through the json widget
    ```
 
+   `widgetOptions` (an object) passes widget-specific options through unchanged, read by the widget as
+   `field.widgetOptions` (`jsonSchemaFields` reads `valueField`, a sibling holding one value per field; see
+   `AgentCallConfig`). Use it instead of a new top-level key for one widget's needs.
+
    The supported shapes and annotation keys are the owner's contract: `config_form_spec` (forms.py)
    and `$defs.Annotations` in `form_spec.schema.json`; an unsupported shape fails unless
    `config_form_spec_json_fields`. The UI resolves the spec with `useFormSpecFields` (form-spec.ts)

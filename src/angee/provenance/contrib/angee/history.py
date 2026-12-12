@@ -351,18 +351,26 @@ class ModelHistory(CaptureHistory):
                 if not isinstance(relation.backing, FieldBinding):
                     relations[relation.name] = None
                     continue
-                resolved = resolve_field_backing(definition, relation)
-                if resolved is None:
+                arms = resolve_field_backing(definition, relation)
+                if not arms:
                     return False
-                first = target._meta.get_field(resolved.path.split("__", 1)[0])
-                if resolved.generic is None and not isinstance(first, (models.ForeignKey, models.OneToOneField)):
+                if any(
+                    arm.generic is None
+                    and not isinstance(
+                        target._meta.get_field(arm.path.split("__", 1)[0]),
+                        (models.ForeignKey, models.OneToOneField),
+                    )
+                    for arm in arms
+                ):
                     relations[relation.name] = None
                     continue
                 # Native preflight trusts an inserted FK's constraint. A history
                 # column retains the identity after the target itself is gone.
+                arm_for = {arm.target_resource_type: arm for arm in arms}
                 for subject in relations.get(relation.name) or ():
-                    if not resolved.target_model._base_manager.filter(
-                        **{resolved.target_id_attr: subject.subject_id},
+                    arm = arm_for.get(subject.subject_type)
+                    if arm is None or not arm.target_model._base_manager.filter(
+                        **{arm.target_id_attr: subject.subject_id},
                     ).exists():
                         relations[relation.name] = None
                         break

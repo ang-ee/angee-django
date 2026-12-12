@@ -3,6 +3,7 @@ import { describe, expect, test } from "vitest";
 import {
   Action,
   Column,
+  columnId,
   columnTone,
   Facet,
   Field,
@@ -16,6 +17,7 @@ import {
   parsePageFacets,
   parsePageFields,
   parsePageGroups,
+  resolvedColumns,
 } from "./index";
 import type { ColumnDescriptor } from "./Column";
 import { containerContents } from "../../lib/container-outlet";
@@ -44,6 +46,20 @@ describe("columnTone", () => {
 
   test("returns undefined when the column declares no tone map", () => {
     expect(columnTone({ field: "title" }, "anything")).toBeUndefined();
+  });
+});
+
+describe("column identity", () => {
+  test("a column is identified by its declared id, else by its field", () => {
+    expect(columnId({ field: "partner" })).toBe("partner");
+    expect(columnId({ id: "partner", field: "partner.display_name" })).toBe("partner");
+    expect(resolvedColumns([{ field: "title" }, { id: "owner", field: "owner.name" }]).map(({ id }) => id))
+      .toEqual(["title", "owner"]);
+  });
+
+  test("two columns of one identity are refused in development", () => {
+    expect(() => resolvedColumns([{ field: "partner" }, { id: "partner", field: "partner.display_name" }]))
+      .toThrow("Duplicate column identity: partner");
   });
 });
 

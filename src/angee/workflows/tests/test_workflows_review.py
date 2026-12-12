@@ -312,20 +312,6 @@ def test_answered_question_can_be_replaced_without_losing_its_run_association(re
     assert run.status == "succeeded" and run.output == {"prior": ["approve"], "current": ["approve"]}
 
 
-def test_open_question_cannot_be_replaced(review):
-    actor, _people, _sent, question = review
-    run, step = start_review(review)
-    current = questions(step)[0]
-    ctx = StepContext(run=run, step_run=step, step=question, attempt=None,
-                      input={}, config=None, actor=actor, now=run.created_at, runner=runner)
-    before = Decision.system_queryset().count()
-    with pytest.raises(ValidationError, match="still has an open decision"):
-        question().ask(ctx).admit(ctx)
-    assert Decision.system_queryset().count() == before and not ctx.pending_records
-    step.refresh_from_db()
-    assert step.decision_id == current.pk
-
-
 def test_undeclared_delete_is_rejected_at_ask(review):
     actor, people, _, question = review
     with pytest.raises(ValueError, match="Undeclared decision method"):

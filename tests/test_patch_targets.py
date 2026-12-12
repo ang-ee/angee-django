@@ -23,6 +23,8 @@ ALLOWED = {
     # The adopt race: another agent records the workspace between the conflict
     # check and the record; nothing public can interleave that window on SQLite.
     ("src/angee/agents/tests/test_agents_graphql.py", "type(agent)", "conflicting_instance_blocker"),
+    # Django exposes no setting to lower the backend parameter limit for small batching fixtures.
+    ("tests/test_hierarchy_moves.py", "type(connection.features)", "max_query_params"),
 }
 
 

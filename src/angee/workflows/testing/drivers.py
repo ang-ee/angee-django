@@ -98,6 +98,13 @@ def publish_draft(workflow: Any, *, draft: Any, actor: Any) -> Any:
     return result
 
 
+def step_notes(step_run: Any) -> list[dict[str, Any]]:
+    """Every note the attempts that produced ``step_run`` left, in attempt order."""
+    ran = step_run.reused_from if step_run.reused_from_id is not None else step_run
+    attempts = ran.attempts.system_context(reason="workflows testing notes").order_by("number")
+    return [note for notes in attempts.values_list("notes", flat=True) for note in notes]
+
+
 def start_run(workflow: Any, *, actor: Any, **kwargs: Any) -> Any:
     """Start a run through the composed workflow run manager."""
 

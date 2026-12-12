@@ -441,7 +441,8 @@ Use these owners instead of maintaining another contract in an addon:
   identifies external ISO reference data; it is not a row lifecycle state.
   `angee.parties.fields.CountryCodeField` therefore retains the GraphQL/string
   boundary while its Django choices supply selector labels through resource
-  metadata. It accepts ISO alpha-2/alpha-3 codes and exact names/aliases,
+  metadata. It accepts ISO alpha-2/alpha-3 codes, also spelled with dots or
+  spaces (`U.S.A.`), and exact names/aliases,
   resolved through the configured django-countries catalogue first (so
   `COUNTRIES_OVERRIDE` names win) and the complete pycountry ISO catalogue only
   as an exact-match fallback; fuzzy or colloquial names fail validation instead
@@ -747,6 +748,18 @@ data through REBAC, never a queryset bypass.
   Child resources follow their stored parent, and delegation targets that owner.
   Storage files inherit access from their canonical `parent`; changing a drive's
   `visibility` requires `manage`. See [storage](../../src/angee/storage/README.md).
+
+- **Reference admission is model-owned and opt-in.** A model or composed donor
+  declares `reference_permissions: ClassVar[frozenset[str]]` (empty by default).
+  The canonical generic-pointer owner supplies the allow-list for concrete
+  children. Trusted workflows may select only these effective, non-write
+  permissions for their own service user. Use the [shared admission owner](../../src/angee/provenance/evidence.py)
+  and [workflow contract](../../src/angee/workflows/README.md#reference-admission);
+  request data and record instances never select policy. Ordinary reads, child
+  visibility and writes keep their separate permission checks.
+  The allow-list is **owner-vouched**: `angee.E058` and `angee.E059` validate
+  permission names and policy presence, not semantic narrowness. The model owner
+  must vouch for the permission's expression and its record boundaries.
 
 - **One user identity for authorization and attribution.** An
   `AUTH_USER_MODEL` row identifies each execution actor. Workflows use their linked
@@ -1175,10 +1188,15 @@ data through REBAC, never a queryset bypass.
 - There is no `rebac_roles` command. Grant writable role memberships through
   `rebac.memberships`; change derived membership at its model field. Bulk-created
   and bulk-updated active superusers have const-admin reach immediately.
-- Never `select_related` a REBAC-guarded relation into an actor-scoped queryset —
-  it fails live ("loaded N rows outside actor scope") while passing unit tests.
-  Resolve the field elevated by FK id under `system_context`, and verify by
-  rendering the live page, not just the test.
+- Load independently guarded relations through their own reader scope with
+  Django `Prefetch` and `reader_queryset` / `relation_read_queryset`.
+  A readable source row does not grant its related row: omit an unreadable target
+  and redact its key with the native field-visibility owner where that key must
+  also remain hidden. A cached absent relation is a complete scoped answer, not
+  a reason to reload it unscoped. See messaging's
+  [`PartManager._parts_for_message`](../../src/angee/messaging/managers.py).
+  Keep `select_related` for unguarded rows or selections already restricted to
+  readable targets; never elevate a reader's relation lookup to make it succeed.
 - The relationship store has two storage modes: composed projects and bare
   `tests/settings.py` both use the FK-backed `registry` mode contributed by
   `angee` autoconfig. Since
@@ -1374,11 +1392,18 @@ non-ASCII space pads.
 the `checklist()` classmethod lists ordered categories and items, which composed
 donors extend through `super()`. `checklist_revision_expression()` names the
 record's content token. Results are append-only rows recorded with their evidence
-through [`ChecklistResultManager.record`](../../src/angee/checklists/managers.py).
-A checked record never carries a second status field or a retained review snapshot.
+through [`ChecklistResultManager.record`](../../src/angee/checklists/managers.py),
+their one insert path. A checked record never carries a second status field.
 [`ChecklistStatuses`](../../src/angee/checklists/managers.py) is the one status rule.
-Cells, filters, counts and record projections read it, so a list cell, its filter
-and a dashboard count cannot disagree. Result access follows the checked record;
+A model whose every token change reaches a refresh (`ChecklistRunSubject`) keeps
+the rule's answer per record, its [`ChecklistState`](../../src/angee/checklists/models.py),
+derived from results, kept by the result writers and the refresh, and rebuilt by
+`manage.py checklist_states`. Its lists, filters, counts, node projection and
+in-flight read that stored answer, and other models' read the rule, both through
+`ChecklistStatuses.for_rows`, so a list cell, its filter and a dashboard count
+cannot disagree. The stored answer lags a change of the token until the refresh
+or the sweep reaches it; gates read the record's own `ChecklistAssessment` at its
+current token. Result access follows the checked record;
 private source identities are withheld without hiding a readable finding, for
 signed-in and anonymous readers. Deleting an evidence record deletes the results
 it supports. The checklist type's addon declares its parent relation
@@ -2579,7 +2604,8 @@ bridge advisory lock as polling and delivery settlement.
   version of the stream's generation (a plain declaration's, or the one the stream
   assigned its composed mapping), promotes the primary link and pins the history
   row written for that application. Observation saves the source on the link without changing that
-  protected pointer. History is the observation log; inbound state retains
+  protected pointer. History records changed observations, not presence-only
+  refreshes (`RecordLinkManager.observe`); inbound state retains
   simultaneous and closed failures, and refused writes retain link outbox state.
   Unlinked event failures belong to the stream's `inbound` state. Mapping or
   dependency changes count as remote changes. Intermediate adapter promotion is refused and rolled back. Explicit
@@ -2614,6 +2640,10 @@ bridge advisory lock as polling and delivery settlement.
   enumeration.
   Callers pulse until the checkpoint is empty; only then is reconciliation
   complete. Root and child absence passes are bounded too.
+  A source with native paginated inventory and absence checks can instead finish
+  through `StreamPage.reconciled`, declaring `BridgeImpl.reconciles_on_pull` to
+  own interval inventories in its ordinary cursor. The driver commits that
+  completion with the final page, never through an adapter writing stream state.
 - **Compound children belong to one aggregate.** A link's optional immutable
   `parent` is a root link in the same stream. Enumerate aggregate keys only:
   children cannot independently become absent, and child retries read and
@@ -2848,7 +2878,9 @@ bridge advisory lock as polling and delivery settlement.
   `workflows.wake_decisions` after commit, and its tick recovers failed or skipped wakes.
   A continuation may ask again after an answer when its reviewed facts changed;
   the previous question remains a native execution record associated with its run.
-  Open questions cannot be replaced. Check the owning record's revision before
+  An open question is replaced only by the step waiting on it, when its asker wakes
+  that step to ask again (`WorkflowExecutor.reask_decision`); an unchanged question
+  is kept. Check the owning record's revision before
   applying an old answer; a fresh question must not certify changed facts.
   The resumed body applies the chosen alternatives through record write owners
   as the run actor, unless its step applies them as the person who answered. A

@@ -1,0 +1,25 @@
+// @rebac_package: referencepermissions
+// @rebac_schema_revision: 1
+use typechecking
+
+definition checklists/evidence {
+    relation parent__referencepermissions_selection: referencepermissions/selection // rebac:field=parent
+
+    permission comment = parent__referencepermissions_selection->comment
+    permission create = parent__referencepermissions_selection->write
+    permission delete = parent__referencepermissions_selection->manage
+    permission manage = parent__referencepermissions_selection->manage
+    permission read = parent__referencepermissions_selection->read
+    permission write = parent__referencepermissions_selection->write
+}
+
+definition checklists/result {
+    relation parent__referencepermissions_selection: referencepermissions/selection // rebac:field=parent
+
+    permission comment = parent__referencepermissions_selection->comment
+    permission create = parent__referencepermissions_selection->write
+    permission delete = parent__referencepermissions_selection->manage
+    permission manage = parent__referencepermissions_selection->manage
+    permission read = parent__referencepermissions_selection->read
+    permission write = parent__referencepermissions_selection->write
+}

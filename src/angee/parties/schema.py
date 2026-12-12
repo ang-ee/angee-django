@@ -83,8 +83,8 @@ _ORGANIZATION_EXTENSION_PUBLIC_ID_FIELDS = tuple(
     name for name in _ORGANIZATION_EXTENSION_WRITE_FIELDS if Organization._meta.get_field(name).is_relation
 )
 
-# What a person's and an organization's record form reads: `write` (editable), `delete` (Trash and
-# Restore), `share` (Share) and `merge_away` ("Merge into…").
+# What a person's and an organization's record form reads: `write` (editable), `delete` (Trash,
+# Restore, and "Merge into…", which merges the record away) and `manage` (its owner and sharing).
 _PARTY_PERMISSIONS = ("delete", "manage", "write")
 
 
@@ -615,7 +615,7 @@ class PartiesReviewQuery:
         (``canonical_ids``), and the survivor is read in the actor's canonical scope.
         """
 
-        party = Party.objects.all().from_public_id(id)
+        party = Party.objects.including_trashed().from_public_id(id)
         if party is None:
             return None
         survivor = Party.canonical_ids((party.pk,)).get(party.pk)

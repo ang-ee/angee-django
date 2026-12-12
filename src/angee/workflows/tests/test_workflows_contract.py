@@ -155,3 +155,83 @@ def test_context_acknowledgement_belongs_to_its_claimed_attempt():
 def test_settlement_base_cannot_be_returned_as_an_unimplemented_transition():
     with pytest.raises(TypeError, match="abstract"):
         Settlement()
+
+
+def test_an_output_over_the_kept_size_is_refused() -> None:
+    """A step run keeps at most ``STEP_OUTPUT_MAX_BYTES`` of output; a map multiplies it by its items."""
+    from angee.workflows.steps import STEP_OUTPUT_MAX_BYTES, Done
+
+    class Echo(Step[dict, dict, None]):
+        key = "test_output_cap_echo"
+
+        def run(self, ctx: StepContext) -> Settlement:
+            return ctx.done(ctx.input)
+
+    assert Done(output={"text": "x"}).check(Echo).output == {"text": "x"}
+    with pytest.raises(ValidationError, match="over 2 MiB"):
+        Done(output={"text": "x" * STEP_OUTPUT_MAX_BYTES}).check(Echo)
+
+
+def test_a_step_whose_contract_reads_its_config_declares_it() -> None:
+    """Each registered step that overrides a schema hook declares ``schema_depends_on_config``, and only those."""
+    from angee.base.implementations import impl_registry
+
+    for key in sorted(impl_registry(Step.registry_setting)):
+        step = resolve_step(key, validate_deployment=False)
+        overrides = any(
+            getattr(step, name).__func__ is not getattr(Step, name).__func__
+            for name in ("input_schema", "output_schema")
+        )
+        assert step.schema_depends_on_config is overrides, key
+
+
+def test_a_live_version_naming_an_unregistered_step_is_listed(execution: object) -> None:
+    """``workflows.W003`` lists a published version whose step key no addon registers any more."""
+    from angee.workflows.steps import Done, check_live_version_steps
+    from angee.workflows.testing.drivers import load_workflow, register_steps
+
+    class Retiring(Step[dict, dict, None]):
+        key = "test_retiring_step"
+
+        def run(self, ctx: StepContext) -> Settlement:
+            return Done(output=ctx.input)
+
+    admin, _sent = execution  # type: ignore[misc]
+    with register_steps(Retiring):
+        document = {"nodes": {"entry": {"step": "test_retiring_step"}}}
+        load_workflow(document, key="retiring", actor=admin, subject_model="")
+        assert check_live_version_steps(databases=["default"]) == []
+    warnings = check_live_version_steps(databases=["default"])
+    assert [warning.id for warning in warnings] == ["workflows.W003"]
+    assert "retiring version 1 names unregistered steps: test_retiring_step" in warnings[0].msg
+
+
+def test_the_live_version_check_passes_over_the_previous_release_schema(
+    execution: object, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """At the start of ``migrate`` W003 reads no table or column a pending migration has yet to add."""
+    from django.db import connections
+
+    from angee.workflows.steps import Done, check_live_version_steps
+    from angee.workflows.testing.drivers import load_workflow, register_steps
+
+    class Retiring(Step[dict, dict, None]):
+        key = "test_retiring_step"
+
+        def run(self, ctx: StepContext) -> Settlement:
+            return Done(output=ctx.input)
+
+    admin, _sent = execution  # type: ignore[misc]
+    with register_steps(Retiring):
+        document = {"nodes": {"entry": {"step": "test_retiring_step"}}}
+        load_workflow(document, key="retiring", actor=admin, subject_model="")
+    assert check_live_version_steps(databases=["default"])
+    introspection = connections["default"].introspection
+    described = introspection.get_table_description
+    monkeypatch.setattr(introspection, "get_table_description", lambda cursor, table: [
+        column for column in described(cursor, table) if column.name != "reference_admission"
+    ])
+    assert check_live_version_steps(databases=["default"]) == []
+    monkeypatch.undo()
+    monkeypatch.setattr(introspection, "table_names", lambda *args, **kwargs: [])
+    assert check_live_version_steps(databases=["default"]) == []

@@ -12,8 +12,9 @@ reserve a replacement under the run and step locks, skipping locked runs
 before applying the batch limit. A reservation increments `dispatches` for
 the current READY episode. Rearming, hand-back and claims clear that count.
 
-`ANGEE_WORKFLOW_QUEUE` optionally routes step execution to a dedicated
-workflow worker. Tick, wake and cancellation messages use the general queue.
+`ANGEE_WORKFLOW_QUEUE` optionally routes step execution, the tick and wake
+messages to a dedicated workflow worker, so a long general queue never holds a
+run back. Cancellation messages use the general queue.
 
 Existing deployments moving to this addon can keep queued `workflows.*` tasks.
 The historical scheduler path `angee.workflows.delivery.CeleryScheduler` and

@@ -71,12 +71,17 @@ export interface ContainerKinds {
   hero: LoginHeroContent;
 }
 
-/** A docked drawer: its stripe-tab title and glyph, and the panel it renders. */
-export interface DockedDrawerContent {
-  title: string;
-  icon?: string;
-  render: () => ReactNode;
-}
+/**
+ * A docked drawer's stripe tab: its title and glyph, and exactly one of
+ * `render`, the panel the tab toggles, or `attach`, for a tab that opens a
+ * widget of its own (a feedback form): it binds the widget to the tab's button
+ * and returns the detach, which runs when the tab unmounts. An attached tab
+ * opens no panel.
+ */
+export type DockedDrawerContent = { title: string; icon?: string } & (
+  | { render: () => ReactNode; attach?: never }
+  | { attach: (tab: HTMLButtonElement) => () => void; render?: never }
+);
 
 /** A resource view kind as the switcher offers it and the collection renders it. */
 export interface ResourceViewKindContent {
@@ -506,7 +511,7 @@ export function useContainer<TContent = unknown>(
   );
 }
 
-/** The drawers docked on one edge (`shell#drawers-<edge>`), in composed order.
+/** The drawers and attached tabs docked on one edge (`shell#drawers-<edge>`), in composed order.
  * @owner DrawerRail
  */
 export function useDrawers(edge: DrawerEdge): readonly DrawerContribution[] {

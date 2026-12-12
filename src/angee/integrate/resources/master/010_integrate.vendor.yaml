@@ -37,3 +37,7 @@
   slug: openai
   display_name: OpenAI
   website_url: https://openai.com
+- xref: http_api
+  slug: http_api
+  display_name: HTTP API
+  icon: link

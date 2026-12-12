@@ -136,7 +136,7 @@ class IntakeCampaign(IntakeAccessCase):
     def test_project_reader_loses_restricted_task_need_but_keeps_direct_need(self):
         with system_context(reason="tests.t3.need_targets"):
             project = apps.get_model("projects", "Project").objects.create(title="Project", owner=self.owner)
-            project.grant_record_access("reader", self.reader)
+            project.grant_record_access("viewer", self.reader)
             task = self.Task.objects.create(title="Task", project=project, owner=self.owner)
             task_need = self.Need.objects.create(task=task, body="Task request")
             direct = self.Need.objects.create(project=project, body="Project request")
@@ -150,24 +150,29 @@ class IntakeCampaign(IntakeAccessCase):
         with actor_context(self.reader):
             self.assertEqual(list(self.Need.objects.for_project(project).values_list("pk", flat=True)), [direct.pk])
 
-    def test_two_requesters_comment_without_writing_and_filer_identity_revokes_with_task(self):
-        """D1 grants requester comment only after an approved access decision."""
+    def test_two_requesters_require_explicit_comment_grants_and_revocation_hides_the_task(self):
+        """Approval records admission; explicit task grants own the requesters' access."""
         first = self.need(party=self.party(self.reader))
         with system_context(reason="tests.t3.second_requester"):
             second_user = self.User.objects.create_user(username="second-requester", email="second@example.test")
             second = self.Need.objects.create(task=first.task, party=self.party(second_user), body="Another request")
             first.task.set_visibility("restricted")
             for user in (self.reader, second_user):
-                first.task.revoke_record_access("reader", user)
+                first.task.revoke_record_access("viewer", user)
         for user in (self.reader, second_user):
             self.assertFalse(first.task.with_actor(user).has_access("comment"))
         self.as_user(first).decide_access("intake.approve")
         self.as_user(second).decide_access("intake.approve")
         for user in (self.reader, second_user):
+            self.assertFalse(first.task.with_actor(user).has_access("comment"))
+            first.task.with_actor(self.owner).grant_record_access("commenter", user)
+        for user in (self.reader, second_user):
             self.assertTrue(first.task.with_actor(user).has_access("comment"))
         self.assertFalse(first.task.with_actor(self.reader).has_access("write"))
         current = self.as_user(first)
         current.reset_access(confirmed=True, expected_revision=current.revision)
+        self.assertTrue(first.task.with_actor(self.reader).has_access("comment"))
+        first.task.with_actor(self.owner).revoke_record_access("commenter", self.reader)
         self.assertFalse(self.Task.objects.as_user(self.reader).filter(pk=first.task_id).exists())
         self.assertFalse(self.Party.objects.as_user(self.reader).filter(pk=second.party_id).exists())
         with actor_context(self.reader), self.assertRaises(PermissionDenied):
@@ -237,8 +242,13 @@ class CaptureCampaign(TransactionTestCase):
 
     def test_domain_configuration_requires_account_creation_authority(self):
         channel = self.webform()
-        with actor_context(self.actor):
-            candidate = type(channel)._base_manager.get(pk=channel.pk).with_actor(self.actor)
+        with system_context(reason="tests.intake.channel_writer"):
+            writer = apps.get_model("iam", "User").objects.create_user(
+                username="channel-writer", audience="member",
+            )
+        channel.integration_ptr.with_actor(self.actor).grant_record_access("editor", writer)
+        with actor_context(writer):
+            candidate = type(channel)._base_manager.get(pk=channel.pk).with_actor(writer)
             self.assertTrue(candidate.has_access("write"))
             candidate.intake_requester_domains = ["example.test"]
             with self.assertRaises(PermissionDenied):

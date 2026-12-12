@@ -52,7 +52,7 @@ from angee.resources.loader import build_resource
 from angee.resources.tiers import ResourceTier
 from angee.resources.widgets import resolve_ledger_xref
 from angee.workflows.runner import runner
-from angee.workflows.testing.drivers import load_workflow, run_until, start_run
+from angee.workflows.testing.drivers import load_workflow, run_until, start_run, step_notes
 from angee.workflows.triggers import TriggerSource
 from angee.workflows_agents.steps import (
     MAX_PENDING_REDISPATCHES,
@@ -225,14 +225,9 @@ class CommentReplyTests(TransactionTestCase):
                     "step": "start_conversation",
                     "input": {"from": "input", "project": True},
                     "config": config if grounding is None else {**config, "grounding": grounding},
-                    "next": {"done": "schedule", "no_reply": "close"},
+                    "next": {"done": "schedule"},
                 },
-                "schedule": {
-                    "step": "schedule_reply",
-                    "input": {"from": "converse"},
-                    "next": {"scheduled": "close", "replied": "close"},
-                },
-                "close": {"step": "close_conversation", "input": {"from": "converse"}},
+                "schedule": {"step": "schedule_reply", "input": {"from": "converse"}},
             },
             "results": [
                 {"from": "check", "when": ["replied"]},
@@ -316,7 +311,7 @@ class CommentReplyTests(TransactionTestCase):
             key=f"workflow-reply:{run.sqid}",
         )
         self.assertEqual(claim.created_row.pk, reply.pk)
-        self.assertIn("approval", self.step(run, "schedule").notes[0]["message"])
+        self.assertIn("approval", step_notes(self.step(run, "schedule"))[0]["message"])
         self.assertEqual(AgentSession.system_queryset().get(pk=session.pk).status, "closed")
         self.assertFalse(StepWatch.system_queryset().filter(step_run__run=run).exists())
         self.assertTrue(
@@ -526,7 +521,7 @@ class CommentReplyTests(TransactionTestCase):
         run = WorkflowRun.system_queryset().get(subject_object_id=self.comment.pk)
         run_until(run)
         self.assertEqual((run.status, run.outcome), ("succeeded", "replied"))
-        self.assertIn("already answered", self.step(run, "check").notes[0]["message"])
+        self.assertIn("already answered", step_notes(self.step(run, "check"))[0]["message"])
         self.assertEqual(self.replies().get().pk, existing.pk)
         self.assertFalse(AgentSession.system_queryset().exists())
         self.assertEqual(self.fake.prompts, [])
@@ -724,6 +719,12 @@ class CommentReplyTests(TransactionTestCase):
         self.complete(run, session)
         self.assertEqual((run.status, run.outcome, self.replies().count()), ("succeeded", "scheduled", 1))
         self.assertEqual(self.step(run).output["text"], "A useful answer.")
+        self.assertEqual(
+            [(note["kind"], note["data"]) for note in step_notes(self.step(run)) if note.get("kind") == "tool_call"],
+            [("tool_call", {"tool": tool, "status": status}) for tool, status in (
+                ("web_search", "failed"), ("web_search", "completed"), ("fetch_url", "completed"),
+            )],
+        )
 
     def test_operator_retry_after_an_ungrounded_answer_asks_again_with_the_reason(self):
         run, session = self.grounded_run("ungrounded-retry")
@@ -947,7 +948,7 @@ class CommentReplyTests(TransactionTestCase):
         reply = self.replies().get()
         self.assertEqual((run.output["status"], reply.status), ("draft", "draft"))
         self.assertEqual(datetime.fromisoformat(run.output["scheduled_at"]), reply.scheduled_at)
-        self.assertIn("scheduled for", self.step(run, "schedule").notes[0]["message"])
+        self.assertIn("scheduled for", step_notes(self.step(run, "schedule"))[0]["message"])
 
     def test_zero_hold_reports_queued_delivery(self):
         with actor_context(self.owner):
@@ -958,7 +959,7 @@ class CommentReplyTests(TransactionTestCase):
         reply = self.replies().get()
         self.assertEqual((run.output["status"], reply.status), ("queued", "queued"))
         self.assertIsNone(reply.scheduled_at)
-        self.assertEqual(self.step(run, "schedule").notes[0]["message"], "Reply queued for delivery.")
+        self.assertEqual(step_notes(self.step(run, "schedule"))[0]["message"], "Reply queued for delivery.")
 
     def test_foreign_run_cannot_schedule_another_runs_turn(self):
         run, session = self.waiting_run()

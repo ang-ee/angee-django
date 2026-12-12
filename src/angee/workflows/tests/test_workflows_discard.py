@@ -188,7 +188,8 @@ def test_discard_refuses_work_shared_with_an_outside_step(review, reference):
     assert type(question)._base_manager.get(pk=question.pk).is_open
 
 
-def test_discard_reason_cannot_delete_protected_children(execution):
+@pytest.mark.parametrize("path", ["save", "save_base", "update", "bulk_update"])
+def test_discard_reason_cannot_delete_protected_children(execution, path):
     actor, _ = execution
     workflow = load_workflow(document("entry"), actor=actor)
     run = start_run(workflow, actor=actor, subject=vault_for(actor))
@@ -197,8 +198,19 @@ def test_discard_reason_cannot_delete_protected_children(execution):
             StepRecord.objects.filter(run=run).owner_delete()
         with pytest.raises(PermissionDenied):
             StepRun.objects.filter(run=run).delete()
+        row = StepRun.objects.get(run=run)
+        row.input = {"forged": True}
         with pytest.raises(PermissionDenied):
-            StepRun.objects.filter(run=run).update(input={})
+            if path == "save":
+                row.save(update_fields=["input"])
+            elif path == "save_base":
+                row.save_base(update_fields=["input"])
+            elif path == "bulk_update":
+                StepRun.objects.bulk_update([row], ["input"])
+            else:
+                StepRun.objects.filter(pk=row.pk).update(input=row.input)
+    row.refresh_from_db()
+    assert row.input != {"forged": True}
 
 
 def test_exact_trigger_event_discard_requires_manage_and_an_unreferenced_event(trigger_setup):

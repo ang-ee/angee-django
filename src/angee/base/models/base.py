@@ -25,6 +25,8 @@ from rebac.field_visibility import redacted_fields
 from rebac.managers import RebacManager
 from rebac.models import active_relationship_model
 from rebac.resources import model_resource_type, resource_id_attr
+from rebac.schema import Schema
+from rebac.schema.walker import find_permission
 
 from angee.base.fields.ordering import FractionalRankField
 from angee.base.grants import write_grants
@@ -46,6 +48,7 @@ from angee.base.permissions import (
     RecordGrant,
     declared_grants,
     declared_rebac_definition,
+    effective_rebac_definition,
     instance_actor,
 )
 from angee.base.querysets import row_lock_paths
@@ -75,6 +78,33 @@ class AngeeModel(
 
     _angee_base: ClassVar[models.Manager[Self]] = AngeeUnscopedManager()
     """Unfiltered tracked writes for Django's relation and base-manager paths."""
+
+    reference_permissions: ClassVar[frozenset[str]] = frozenset()
+    """Permissions trusted automation may use to cite this canonical record.
+
+    An owner or composed donor opts in explicitly. This declares no grant and
+    changes no ordinary read, child access, or write. Concrete children use
+    their canonical parent's declaration. Ordinary read and write-shaped names
+    cannot be reference-only permissions; ``angee.E058`` checks the declaration.
+    """
+
+    @classmethod
+    def validate_reference_permissions(cls, permission: str | None = None, *, schema: Schema | None = None) -> None:
+        """Require a reference-only permission allow-listed by the canonical owner.
+
+        Runtime callers use effective policy, including overrides. Declaration
+        checks supply the composed schema before a database is available.
+        """
+        allowed = cls.reference_permissions
+        if not isinstance(allowed, frozenset) or not all(isinstance(name, str) for name in allowed):
+            raise ValidationError(f"{cls._meta.label}.reference_permissions must be a frozenset of names.")
+        for name in sorted(allowed) if permission is None else (permission,):
+            if (not name or name == "read" or name.split("_", 1)[0] in {"write", "manage", "delete", "create"}
+                    or name not in allowed):
+                raise ValidationError(f"{cls._meta.label} does not allow reference permission {name!r}.")
+            definition = effective_rebac_definition(cls, schema=schema)
+            if definition is None or find_permission(definition, name) is None:
+                raise ValidationError(f"{cls._meta.label} has no effective reference permission {name!r}.")
 
     def replace_lines(
         self,

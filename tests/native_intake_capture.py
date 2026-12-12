@@ -17,7 +17,7 @@ from django.db.migrations.state import ProjectState
 from django.test import TransactionTestCase
 from django.test.utils import CaptureQueriesContext
 from graphql import GraphQLInputObjectType, concat_ast, get_named_type, validate
-from rebac import PermissionDenied, actor_context, system_context
+from rebac import PermissionDenied, actor_context, generic_target, system_context
 from rebac.actors import to_subject_ref
 from rebac.roles import grant as grant_role
 
@@ -64,7 +64,9 @@ class ChannelIntakeCaptureTests(TransactionTestCase):
         self.Message = apps.get_model("messaging", "Message")
         self.Need = apps.get_model("intake", "Need")
         with system_context(reason="test intake capture setup"):
-            self.actor = get_user_model().objects.create_user(username="intake-owner")
+            self.actor = get_user_model().objects.create_user(username="intake-owner", audience="member")
+            # Ownerless captured tasks need a standing reviewer, as a provisioned host has.
+            grant_role(actor=self.actor, role="angee/role:admin")
             apps.get_model("integrate", "Vendor").objects.get_or_create(
                 slug="manual",
                 defaults={"display_name": "Manual messages"},
@@ -313,15 +315,18 @@ class FormCaptureTests(TransactionTestCase):
         self.assertFalse(need.task.thread_reader_allowed(requester))
         self.assertFalse(need.task.message_is_follower(user=requester))
 
-    def test_requester_role_admission_and_removal_track_the_read(self):
+    def test_requester_follow_tracks_explicit_read_when_admitted_and_removed(self):
         channel = self.webform()
         self.submit(channel)
         need = self.Need._base_manager.get()
         with system_context(reason="test.intake.requester_role"):
             requester = get_user_model().objects.create_user(username="requester-role-person", kind="person")
+            self.assertFalse(need.task.thread_reader_allowed(requester))
+            need.task.with_actor(self.actor).grant_record_access("commenter", requester)
             need.with_actor(self.actor).admit_requester(requester)
             self.assertTrue(need.task.thread_reader_allowed(requester))
             self.assertTrue(need.task.message_is_follower(user=requester))
+        need.task.with_actor(self.actor).revoke_record_access("commenter", requester)
         need.remove_requester()
         with system_context(reason="test.intake.requester_role.verify_removal"):
             self.assertFalse(need.task.thread_reader_allowed(requester))
@@ -363,9 +368,15 @@ class IntakeAccessCase(TransactionTestCase):
         self.Party = apps.get_model("parties", "Party")
         self.User = get_user_model()
         with system_context(reason="test request access setup"):
-            self.owner = self.User.objects.create_user(username="request-owner", email="owner@example.com")
-            self.writer = self.User.objects.create_user(username="request-writer", email="writer@example.com")
-            self.reader = self.User.objects.create_user(username="request-reader", email="reader@example.com")
+            self.owner = self.User.objects.create_user(
+                username="request-owner", email="owner@example.com", audience="member",
+            )
+            self.writer = self.User.objects.create_user(
+                username="request-writer", email="writer@example.com", audience="member",
+            )
+            self.reader = self.User.objects.create_user(
+                username="request-reader", email="reader@example.com", audience="member",
+            )
             self.admin = self.User.objects.create_user(
                 username="request-admin", email="admin@example.com", audience="member",
             )
@@ -379,7 +390,7 @@ class IntakeAccessCase(TransactionTestCase):
             task.owner = self.owner
             task.assignee = self.writer
             task.save()
-            task.grant_record_access("reader", self.reader)
+            task.grant_record_access("viewer", self.reader)
             return self.Need.objects.create(
                 task=task,
                 party=party,
@@ -604,14 +615,16 @@ class NeedAccessDecisionTests(IntakeAccessCase):
                 queue_id = self.queue.pk
                 with system_context(reason="tests.intake.lock_survivor"):
                     survivor = Task.objects.create(title="Survivor", owner=self.owner)
+                    follower_model = apps.get_model("messaging", "ThreadFollower")
+                    follower_ids = list(follower_model._base_manager.filter(
+                        **generic_target(need.task).lookups(follower_model, "parent"),
+                    ).values_list("pk", flat=True))
                 def write():
                     try:
                         def observe(execute, sql, params, many, context):
                             if "FOR UPDATE" in sql and Decision._meta.db_table in sql:
                                 entered.set()
                             return execute(sql, params, many, context)
-                        with connection.cursor() as cursor:
-                            cursor.execute("SET lock_timeout = '5s'")
                         with connection.execute_wrapper(observe), system_context(reason="tests.intake.lock_writer"):
                             row = self.Need.system_queryset().get(pk=need_id)
                             if operation == "assignment":
@@ -628,7 +641,10 @@ class NeedAccessDecisionTests(IntakeAccessCase):
                         Decision.system_queryset().select_for_update().get(pk=question_id)
                         future = pool.submit(write)
                         try:
-                            self.assertTrue(entered.wait(10), "writer did not try its question lock")
+                            reached = entered.wait(10)
+                            if not reached and future.done():
+                                future.result()
+                            self.assertTrue(reached, "writer did not try its question lock")
                             # A decision owner can still acquire the Need while the
                             # competing assignment waits for that decision.
                             self.Need.system_queryset().select_for_update(nowait=True).get(pk=need_id)
@@ -636,6 +652,13 @@ class NeedAccessDecisionTests(IntakeAccessCase):
                             # Leave atomic before waiting for a worker blocked on it.
                             raise
                     future.result(timeout=15)
+                if operation == "merge":
+                    need.refresh_from_db()
+                    self.assertEqual(need.task_id, survivor.pk)
+                    self.assertTrue(follower_ids)
+                    followers = follower_model._base_manager.filter(pk__in=follower_ids)
+                    self.assertEqual(followers.count(), len(follower_ids))
+                    self.assertTrue(all(follower.parent == survivor for follower in followers))
 
     def test_system_assignment_can_withdraw_an_open_question_without_a_user(self):
         need = self.need(email="", party=self.party(self.reader))
@@ -770,7 +793,7 @@ class NeedAccessTests(IntakeAccessCase):
         hidden = self.need(name="Robin Anonymous")
         other = self.need(name="Other Requester")
         with system_context(reason="test mixed task visibility"):
-            hidden.task.revoke_record_access("reader", self.reader)
+            hidden.task.revoke_record_access("viewer", self.reader)
             other.task.title = "Another predicate"
             other.task.save(update_fields=("title",))
         self.assertTrue(visible.task.with_actor(self.reader).has_access("read"))
@@ -811,12 +834,14 @@ class NeedAccessTests(IntakeAccessCase):
             self.Need.objects.create(project=project, party=self.party(self.reader), body="Project request")
             first.task.assignee = None
             first.task.save(update_fields=("assignee",))
-            first.task.revoke_record_access("reader", self.reader)
+            first.task.revoke_record_access("viewer", self.reader)
             hidden.task.assignee = None
             hidden.task.save(update_fields=("assignee",))
-            hidden.task.revoke_record_access("reader", self.reader)
+            hidden.task.revoke_record_access("viewer", self.reader)
         self.as_user(first).decide_access("intake.approve")
         self.as_user(later).decide_access("intake.approve")
+        first.task.with_actor(self.owner).grant_record_access("viewer", self.reader)
+        first.task.with_actor(self.owner).grant_record_access("viewer", self.writer)
         self.assertLess((first.created_at, first.pk), (later.created_at, later.pk))
         self.assertTrue(first.task.with_actor(self.writer).has_access("read"))
         for bucket in ("public", "console"):
@@ -916,13 +941,13 @@ class NeedAccessTests(IntakeAccessCase):
         self.assertTrue(decision.assignees.sudo(reason="test.intake.assignees").filter(pk=self.owner.pk).exists())
         for user, allowed in ((self.owner, True), (self.writer, False), (self.reader, False)):
             self.assertEqual(decision.with_actor(user).has_access("read"), allowed)
-            self.assertEqual(decision.with_actor(user).has_access("act"), allowed)
+            self.assertEqual(decision.with_actor(user).has_access("write"), allowed)
         with actor_context(self.owner):
             task = need.task.with_actor(self.owner)
-            task.grant_record_access("editor", self.reader)
-        self.assertTrue(decision.with_actor(self.reader).has_access("act"))
+            task.grant_record_access("manager", self.reader)
+        self.assertFalse(decision.with_actor(self.reader).has_access("write"))
         fresh = self.as_user(need, self.owner).reset_access(confirmed=True, expected_revision=need.revision)
-        self.assertTrue(fresh.access_decision.with_actor(self.reader).has_access("act"))
+        self.assertTrue(fresh.access_decision.with_actor(self.reader).has_access("write"))
 
     def test_writer_cannot_assign_party_on_insert_update_full_save_or_capture(self):
         need = self.need()
@@ -1007,11 +1032,13 @@ class NeedAccessTests(IntakeAccessCase):
         self.assertIsNone(reader.claimed_email)
         writer = self.as_user(need, self.writer)
         self.assertEqual(writer.claimed_email, "new@example.com")
+        self.assertIsNone(reader.access_decision_id)
+        self.assertIsNone(reader.access_verdict)
+        self.assertIsNone(reader.access_answered_by_id)
+        self.assertIsNone(reader.access_answered_at)
+        self.assertEqual(writer.access_decision_id, decision_id)
+        self.assertEqual(writer.access_verdict, ["intake.deny"])
         for candidate in (reader, writer):
-            self.assertIsNone(candidate.access_decision_id)
-            self.assertIsNone(candidate.access_verdict)
-            self.assertIsNone(candidate.access_answered_by_id)
-            self.assertIsNone(candidate.access_answered_at)
             with self.assertRaises(PermissionDenied):
                 candidate.decide_access("intake.deny")
         projection = self.graphql(
@@ -1021,7 +1048,7 @@ class NeedAccessTests(IntakeAccessCase):
             } }
         """,
             {},
-            user=self.writer,
+            user=self.reader,
         )["intake_needs"]
         self.assertEqual(
             projection,
@@ -1040,38 +1067,45 @@ class NeedAccessTests(IntakeAccessCase):
         self.assertEqual(need.access_verdict, ["intake.deny"])
         self.assertEqual(need.access_answered_by_id, self.owner.pk)
 
-    def test_requester_comment_and_filer_read_derive_from_need_without_preview(self):
+    def test_requester_comment_requires_explicit_sharing_without_account_preview(self):
         party = self.party(self.reader)
         need = self.need(party=party)
         with system_context(reason="test restricted request"):
             need.task.set_visibility("restricted")
-            need.task.revoke_record_access("reader", self.reader)
+            need.task.revoke_record_access("viewer", self.reader)
         requester_task = need.task.with_actor(to_subject_ref(self.reader))
         for permission in ("read", "comment"):
             self.assertFalse(requester_task.has_access(permission))
         self.as_user(need).decide_access("intake.approve")
         for permission in ("read", "comment"):
+            self.assertFalse(requester_task.has_access(permission))
+        need.task.with_actor(self.owner).grant_record_access("commenter", self.reader)
+        for permission in ("read", "comment"):
             self.assertTrue(requester_task.has_access(permission))
         for user in (self.owner, self.writer):
             self.assertTrue(need.task.with_actor(to_subject_ref(user)).has_access("write"))
+            self.assertFalse(self.Party.objects.as_user(user).filter(pk=party.pk).exists())
+            party.party_ptr.with_actor(self.admin).grant_record_access("viewer", user)
             self.assertTrue(self.Party.objects.as_user(user).filter(pk=party.pk).exists())
             self.assertTrue(apps.get_model("parties", "Person").objects.as_user(user).filter(pk=party.pk).exists())
-            self.assertFalse(self.reader.with_actor(to_subject_ref(user)).has_access("view_as"))
+            self.assertFalse(self.reader.with_actor(to_subject_ref(user)).has_access("manage"))
             self.assertIsNone(self.User.objects.admit_view_as(user, str(self.reader.sqid)))
-        self.assertTrue(self.reader.with_actor(to_subject_ref(self.admin)).has_access("view_as"))
+        self.assertTrue(self.reader.with_actor(to_subject_ref(self.admin)).has_access("manage"))
         self.assertEqual(self.User.objects.admit_view_as(self.admin, str(self.reader.sqid)), self.reader)
 
     def test_filer_name_sorts_readable_requesters_and_redacts_hidden_parties(self):
         with system_context(reason="test filer parties"):
             stranger = self.User.objects.create_user(username="request-stranger", email="stranger@example.com")
             project = apps.get_model("projects", "Project").objects.create(title="Project", owner=self.owner)
-            project.grant_record_access("reader", self.writer)
+            project.grant_record_access("viewer", self.writer)
             parties = {
                 name: self.party(user)
                 for name, user in (("Bea", self.reader), ("Al", self.owner), ("Zed", stranger), ("", self.writer))
             }
             for name, party in parties.items():
                 self.Party._base_manager.filter(pk=party.pk).update(display_name=name)
+            for name in ("Al", "Bea"):
+                parties[name].party_ptr.with_actor(self.admin).grant_record_access("viewer", self.writer)
             # A project request's party is not readable through a filed task.
             hidden = self.Need.objects.create(project=project, party=parties["Zed"], body="Request")
         bea = self.need(party=parties["Bea"])
@@ -1106,6 +1140,7 @@ class NeedAccessTests(IntakeAccessCase):
         explicit ``*_nulls_last`` keeps them last when descending."""
 
         named_party = self.party(self.reader)
+        named_party.party_ptr.with_actor(self.admin).grant_record_access("viewer", self.writer)
         blank_party = self.party(self.writer)
         with system_context(reason="test filer null placement"):
             self.Party._base_manager.filter(pk=named_party.pk).update(display_name="Named requester")
@@ -1167,8 +1202,8 @@ class NeedAccessTests(IntakeAccessCase):
         with actor_context(self.owner):
             task = need.task.with_actor(self.owner)
             task.set_visibility("restricted")
-            task.revoke_record_access("reader", self.reader)
-            task.grant_record_access("reader", self.owner)
+            task.revoke_record_access("viewer", self.reader)
+            task.grant_record_access("viewer", self.owner)
         with system_context(reason="test.intake.transfer_share"):
             task = self.Task.objects.sudo(reason="test.intake.transfer_share").get(pk=task.pk)
             task.owner = self.writer
@@ -1180,7 +1215,9 @@ class NeedAccessTests(IntakeAccessCase):
         self.assertIsNone(need.admitted_user_id)
         self.assertFalse(need.task.with_actor(self.reader).has_access("read"))
         self.assertFalse(need.task.message_is_follower(user=self.reader))
-        # A new sharer is eligible even though the original question named the old one.
+        # A new sharer refreshes the question's retained assignment before answering.
+        need = self.as_user(need, self.writer).reset_access(confirmed=True, expected_revision=need.revision)
+        decision = need.access_decision
         with patch.object(self.Need, "apply_access_answer", side_effect=ValidationError("owner refused")):
             with self.assertRaisesMessage(ValidationError, "owner refused"):
                 decision.decide(actor=self.writer, chosen=["intake.approve"])
@@ -1189,8 +1226,8 @@ class NeedAccessTests(IntakeAccessCase):
         decision.decide(actor=self.writer, chosen=["intake.approve"])
         need.refresh_from_db()
         self.assertEqual(need.admitted_user_id, self.reader.pk)
-        self.assertTrue(need.task.with_actor(self.reader).has_access("read"))
-        self.assertTrue(need.task.message_is_follower(user=self.reader))
+        self.assertFalse(need.task.with_actor(self.reader).has_access("read"))
+        self.assertFalse(need.task.message_is_follower(user=self.reader))
 
     def test_retained_answer_cannot_apply_to_a_replacement_question(self):
         need = self.as_user(self.need(party=self.party(self.reader)), self.owner)
@@ -1222,9 +1259,9 @@ class NeedAccessTests(IntakeAccessCase):
             (self.Task, "comment"),
             (self.Party, "read"),
             (apps.get_model("parties", "Person"), "read"),
-            (self.User, "view_as"),
+            (self.User, "manage"),
             (apps.get_model("decisions", "Decision"), "read"),
-            (apps.get_model("decisions", "Decision"), "act"),
+            (apps.get_model("decisions", "Decision"), "write"),
         ]
         for model, permission in permissions:
             with self.subTest(model=model, permission=permission):
@@ -1233,15 +1270,18 @@ class NeedAccessTests(IntakeAccessCase):
 
 
 class NeedResetAccessTests(IntakeAccessCase):
-    def test_reset_revokes_requester_access_and_preserves_identity_password_and_history(self):
+    def test_reset_clears_admission_and_preserves_explicit_access_identity_password_and_history(self):
         party = self.party(self.reader)
         need = self.need(email="", party=party)
         with system_context(reason="tests.intake.requester_only"):
             need.task.set_visibility("restricted")
-            need.task.revoke_record_access("reader", self.reader)
+            need.task.revoke_record_access("viewer", self.reader)
         self.as_user(need).decide_access("intake.approve")
         need.refresh_from_db()
         requester_task = self.Task.objects.as_user(self.reader).filter(pk=need.task_id)
+        self.assertTrue(need.requester_access_granted)
+        self.assertFalse(requester_task.exists())
+        need.task.with_actor(self.owner).grant_record_access("commenter", self.reader)
         self.assertTrue(requester_task.exists())
         password = self.User._base_manager.get(pk=self.reader.pk).password
         previous = need.access_decision
@@ -1269,8 +1309,9 @@ class NeedResetAccessTests(IntakeAccessCase):
         self.assertEqual(need.access_verdict, None)
         self.assertEqual(previous.verdict, ["intake.approve"])
         self.assertEqual(self.User._base_manager.get(pk=self.reader.pk).password, password)
-        self.assertFalse(requester_task.exists())
-        self.assertFalse(need.task.with_actor(to_subject_ref(self.reader)).has_access("comment"))
+        self.assertFalse(need.requester_access_granted)
+        self.assertTrue(requester_task.exists())
+        self.assertTrue(need.task.with_actor(to_subject_ref(self.reader)).has_access("comment"))
         with self.assertRaises(StaleRevisionError):
             owner_need.reset_access(confirmed=True, expected_revision=revision)
 

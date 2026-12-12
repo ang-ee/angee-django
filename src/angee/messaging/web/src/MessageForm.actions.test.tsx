@@ -38,7 +38,7 @@ test.each([
   expect(parsePageFields(result.current.props.children).some((field) => field.name === "revision")).toBe(true);
   expect(parsePageFields(result.current.props.children).some((field) => field.name === "delivery_actions")).toBe(true);
   expect(action.visibleWhen?.({ id: "msg_1", revision: 7, delivery_actions: [verb] })).toBe(true);
-  expect(action.visibleWhen?.({ id: "msg_1", revision: 7, status: "UNCERTAIN", permissions: ["send_held"] })).toBe(false);
+  expect(action.visibleWhen?.({ id: "msg_1", revision: 7, status: "UNCERTAIN", permissions: ["write"] })).toBe(false);
   expect(action.visibleWhen?.({ id: "msg_1", revision: 7, delivery_actions: [] })).toBe(false);
   expect(action.visibleWhen?.({ id: "msg_1", delivery_actions: [verb] })).toBe(false);
   render(<Provider><ModalsHost><ToastProvider>
@@ -57,7 +57,7 @@ test.each([
 test("delivery recovery controls are hidden when the server withholds admission", () => {
   const { result } = renderHook(() => (messageForm.Component as (props: RegisteredFormProps) => ReactElement<FormProps>)({ resource: "messaging.Message" }));
   render(<Provider><ModalsHost><ToastProvider>
-    <RecordActionBar fillBand record={{ id: "msg_1", revision: 7, status: "UNCERTAIN", delivery_actions: [], permissions: ["send_held"] }}
+    <RecordActionBar fillBand record={{ id: "msg_1", revision: 7, status: "UNCERTAIN", delivery_actions: [], permissions: ["write"] }}
       actions={parsePageActions(result.current.props.children)} />
   </ToastProvider></ModalsHost></Provider>);
   expect(screen.queryByRole("button", { name: "Retry delivery" })).toBeNull();

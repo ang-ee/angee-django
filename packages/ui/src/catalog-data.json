@@ -4156,6 +4156,15 @@
   },
   {
     "package": "@angee/ui",
+    "name": "SchemaFieldRemovalProvider",
+    "source": "packages/ui/src/widgets/schema-field-removal.tsx",
+    "kind": null,
+    "reason": "Provider infrastructure: schema field removal context.",
+    "status": "stable",
+    "storyId": null
+  },
+  {
+    "package": "@angee/ui",
     "name": "SchemaPathPicker",
     "source": "packages/ui/src/views/SchemaPathPicker.tsx",
     "kind": "surface",
@@ -9096,6 +9105,16 @@
     "source": "packages/ui/src/runtime/runtime.ts",
     "kind": "contribution",
     "owner": "@angee/ui:ViewAsPicker",
+    "status": "stable",
+    "storyId": null
+  },
+  {
+    "package": "@angee/ui",
+    "name": "useSchemaFieldRemoval",
+    "source": "packages/ui/src/widgets/schema-field-removal.tsx",
+    "kind": null,
+    "owner": "@angee/ui:SchemaFieldRemovalProvider",
+    "reason": "Provider infrastructure: schema field removal context.",
     "status": "stable",
     "storyId": null
   },

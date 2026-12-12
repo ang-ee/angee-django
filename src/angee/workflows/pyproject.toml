@@ -10,5 +10,9 @@ dynamic = ["entry-points"]
 
 [tool.angee]
 
+[[tool.angee.resources.install]]
+path = "install/010_admin_role_grants.yaml"
+kind = "grants"
+
 [tool.angee.platform]
 category = "Workflows"

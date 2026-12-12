@@ -1,4 +1,5 @@
 import * as React from "react";
+import { holdsPermission } from "@angee/metadata";
 import { useAuthoredMutation, useAuthoredQuery } from "@angee/refine";
 import { Button, Collapsible, ErrorBanner, LoadingPanel, PaneRow, PaneRows, errorMessage, useResourceRecordHrefLookup } from "@angee/ui";
 
@@ -56,8 +57,7 @@ function SourceCopiesPanel({ messageId, renderActions }: SourceCopiesProps): Rea
       <PaneRows>
         {copies.data?.message_source_copies.map((copy) => {
           const href = recordHref("messaging.Message", copy.id);
-          const canSeparate = copy.id !== messageId && current?.permissions.includes("write")
-            && copy.permissions.includes("write");
+          const canSeparate = copy.id !== messageId && holdsPermission(current, "write") && holdsPermission(copy, "write");
           return (
             <li key={copy.id}>
               <PaneRow

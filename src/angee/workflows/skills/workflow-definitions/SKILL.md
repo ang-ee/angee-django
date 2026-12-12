@@ -26,14 +26,29 @@ The reference example is `examples/src/example/notes` (steps, rows, trigger, tes
 | `src/angee/workflows/decision_steps.py` | `apply_proposals`, `DecisionStep`, built-in `AskDecision` | docstrings |
 | `src/angee/workflows/definition.py`, `models.py`, `managers.py` | `Definition`, `WorkflowExtension`; `Workflow`, `WorkflowVersion`, `Trigger`; `WorkflowManager.install_definition`, `save_draft`, `publish`, `WorkflowRunManager.start` | [README](../../README.md) |
 | `src/angee/workflows/resources.py` | `WorkflowDefinitionResource`, `TriggerResource`, `WorkflowExtensionResourceKind` | docstrings |
-| `src/angee/workflows/triggers.py`, `subjects.py` | `TriggerSource`, `RecordChangedOptIn`, `TriggerGrantTarget`, `RecordChanged`, `Schedule`; `RunSubject` | docstrings |
-| `src/angee/workflows/testing/` | `register_steps`, `load_workflow`, `publish_draft`, `start_run`, `decide`, `run_until`, `RunFactory` (`drivers.py`); fixtures `register_step`, `execution`, `run_factory` (`fixtures.py`) | `testing/__init__.py` docstring |
+| `src/angee/workflows/triggers.py`, `subjects.py` | `TriggerSource`, `RecordChangedOptIn`, `DelegationTarget`, `RecordChanged`, `Schedule`; `RunSubject` | docstrings |
+| `src/angee/workflows/testing/` | `register_steps`, `load_workflow`, `publish_draft`, `start_run`, `decide`, `run_until`, `step_notes`, `RunFactory` (`drivers.py`); fixtures `register_step`, `execution`, `run_factory` (`fixtures.py`) | `testing/__init__.py` docstring |
 
 ## Reuse first
 
-- The built-in steps before a new one: `ask_decision`, `map` (`Map` in `src/angee/workflows/maps.py`), `await_run` (`AwaitRun` in `awaits.py`).
+- The built-in steps before a new one: `ask_decision`, `map` (`Map` in `src/angee/workflows/maps.py`), `await_run` (`AwaitRun` in `awaits.py`),
+  `transform_data` and `read_table` (`TransformData`, `ReadTable` in `transform_steps.py`); the capability steps `http_request`
+  (`HttpRequest` in `src/angee/workflows_integrate/http_steps.py`), `agent_call`, `start_conversation` and `call_tool`
+  (`src/angee/workflows_agents/steps.py`, `tool_steps.py`). A step with named inputs subclasses `NamedInputsConfig` and types its
+  settings with `TemplateText`, `TemplateLine`, `JsonSchema` and `ObjectSchema` from `src/angee/workflows/schemas.py`.
 - `StepContext` verbs for every record touch: `ctx.subject` / `ctx.subject_for_update()`, `ctx.load(model, id, permission=, lock=)`,
-  `ctx.record(record, operation=)`, `ctx.watch(record)`, `ctx.note(message)`; never a raw `Model.objects` read in a body.
+  `ctx.record(record, operation=)`, `ctx.watch(record)`, `ctx.note(message, tone=, kind=, data=)` (kept on the attempt,
+  a failed one too, except when reference recording is refused); never a raw `Model.objects` read in a body.
+  Ordinary read is the default. Trusted automation explicitly uses `reference=True` on `load`,
+  `subject_for_update` or `record` only with the model allow-list and installed workflow map described in
+  [reference admission](../../README.md#reference-admission). Agent and prompt-building steps never opt in.
+- `Step.grant_targets(config)` for each record a node's config names that the principal acts on: publish refuses the node
+  while its publisher cannot delegate a target (`publisher_access`), and the body rechecks the same targets with
+  `ctx.run.version.require_publisher_access(self.grant_targets(ctx.config))` (`AgentCall`, `ReadKnowledgePage`).
+- For an assistant building a workflow at run time: the six MCP tools `list_step_types` (schemas and an
+  `example` node per step), `create_workflow`, `read_workflow_draft`, `edit_draft` (whole draft against its revision;
+  `ok`, `summary` and its issues, a blocked save in band), `start_run` (the published version, as the caller,
+  `ACTION_RESULT`) and `explain_run` (`workflows/mcp_tools.py`); none publishes.
 - The subject model's own verbs for domain work (`Note.publish`, `Note.publication_summary`,
   `examples/src/example/notes/models.py`); a step dispatches, it does not decide.
 - `DecisionRequest`, `DecisionProposal`, `DecisionContext`, `DecisionFact` (`src/angee/decisions/contracts.py`);
@@ -79,6 +94,12 @@ The reference example is `examples/src/example/notes` (steps, rows, trigger, tes
    [Workflow contracts](../../../../../docs/backend/guidelines.md#workflow-contracts) fixes the boundary: database steps
    keep external I/O out; IO bodies cannot roll back their writes.
 
+   **Wait through an existing kind, never a private loop.** The engine calls `run` again on each wake; the body
+   reloads its handle from `ctx.state` and returns `done`, `fail` or `wait` again. A record change: `ctx.watch(record)`
+   plus `ctx.wait(until=deadline, state=)`, with a `watch_only` `TriggerSource` naming the model and fields
+   (`AgentTurnWatch`, `workflows_agents/watches.py`). A time: `ctx.wait(until=)`. A person: a `DecisionStep` and
+   `ctx.ask`. Another run: `await_run`. `WaitingKind` (`states.py`) lists them; the run page shows each the same way.
+
 4. **Register the key in `<addon>/autoconfig.py`.**
 
    ```python
@@ -95,7 +116,9 @@ The reference example is `examples/src/example/notes` (steps, rows, trigger, tes
    `ask(ctx)` returning `ctx.ask(DecisionRequest(kind=, requester=ctx.actor, records=, assignees=, proposal=, context=))` and map
    each alternative's `outcome` into `outcomes`; override `continue_with` only to shape typed output — `ReviewNotePublication`
    (`notes/steps.py`). `apply_proposals` applies the verdict's record actions in the resumed body before `continue_with`
-   (`DecisionStep.run` in `decision_steps.py`); a config-only question is the built-in `ask_decision` node. **Owner rule:** decisions owns the
+   (`DecisionStep.run` in `decision_steps.py`); a config-only question is the built-in `ask_decision` node. To ask a waiting
+   step's open question again, as when its assignees went stale, call `executor.reask_decision(decision_id)`
+   (`WorkflowExecutor` in `execution.py`): `ask(ctx)` runs again and keeps an unchanged question. **Owner rule:** decisions owns the
    question and verdict; record owners apply the chosen actions as the run actor
    ([Workflow contracts](../../../../../docs/backend/guidelines.md#workflow-contracts), "Reviews retain one current decision per step").
 
@@ -133,8 +156,8 @@ The reference example is `examples/src/example/notes` (steps, rows, trigger, tes
    ```python
    class Note(RecordChangedOptIn, OwnerMixin, AuditMixin, ThreadedModelMixin, HistoryMixin, AngeeDataModel):
        @classmethod
-       def record_changed_grant_targets(cls, trigger: Any) -> tuple[TriggerGrantTarget, ...]:
-           return (TriggerGrantTarget(ObjectRef("notes/role", "trigger_editor"), "member", "effective_member",
+       def record_changed_grant_targets(cls, trigger: Any) -> tuple[DelegationTarget, ...]:
+           return (DelegationTarget(ObjectRef("notes/role", "trigger_editor"), "member", "effective_member",
                                       ObjectRef("angee/role", "admin")),)
    ```
 

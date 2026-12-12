@@ -5,12 +5,14 @@ from django.apps import apps
 from django.core.exceptions import PermissionDenied
 from django.db import IntegrityError, connection, transaction
 from rebac import system_context, to_subject_ref
+from rebac.models import PermissionAuditEvent
 
 from angee.iam.testing import create_user
 from angee.workflows.managers import WorkflowRunManager
 from angee.workflows.runner import runner
 from angee.workflows.signals import isolated_run_cleanup, run_stopping
-from angee.workflows.testing.drivers import load_workflow, replay_cancel
+from angee.workflows.testing.drivers import load_workflow, replay_cancel, run_until, start_run
+from angee.workflows.testing.review import questions
 from angee.workflows.testing.steps import Echo, document
 
 StepRun = apps.get_model("workflows", "StepRun")
@@ -32,6 +34,71 @@ def target(execution):
 def cancellations(sent):
     """Select task payloads without simulating the transport or transition owner."""
     return [ids for name, ids in sent if name == "cancel"]
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("principal", ["person", "service"])
+@pytest.mark.parametrize("deferred", [False, True], ids=["immediate", "deferred"])
+def test_starter_cancellation_retains_actor_and_terminal_audit(review, principal, deferred):
+    """A starter without workflow write stops its review with its own withdrawal audit."""
+    admin, _people, sent, question = review
+    workflow = load_workflow({"nodes": {"review": {"step": question.key}}}, actor=admin)
+    starter = workflow.user if principal == "service" else create_user("cancel-starter")
+    workflow.with_actor(admin).grant_record_access("commenter", starter)
+    question.review_subject.with_actor(admin).grant_record_access("viewer", starter)
+    run = start_run(workflow, actor=starter, subject=question.review_subject)
+    run_until(run)
+    step = StepRun.system_queryset().get(run=run)
+    decision = questions(step)[0]
+    assert run.status == "waiting" and decision.is_open
+    assert workflow.with_actor(starter).has_access("comment")
+    assert not workflow.with_actor(starter).has_access("write")
+    assert not decision.with_actor(starter).has_access("write")
+    sent.clear()
+    audit_count = PermissionAuditEvent.objects.filter(reason="workflows.lock_run_tree").count()
+
+    if deferred:
+        with transaction.atomic():
+            run.cancel_on_commit(starter)
+            assert cancellations(sent) == []
+            run.refresh_from_db()
+            assert run.status == "waiting"
+        assert cancellations(sent) == [(run.pk, str(to_subject_ref(starter)))]
+        replay_cancel(*cancellations(sent)[0])
+    else:
+        assert WorkflowRun.objects.cancel(run, actor=starter).canceled
+
+    run.refresh_from_db()
+    step.refresh_from_db()
+    decision = questions(step)[0]
+    assert run.is_terminal and run.status == "canceled" and run.outcome == "canceled"
+    assert run.finished_at is not None and run.stopped_at is not None
+    assert run.run_as_id == starter.pk and step.status == "canceled"
+    assert decision.verdict == [] and decision.answered_by_id == starter.pk
+    assert decision.answered_at is not None and not decision.is_open
+    assert PermissionAuditEvent.objects.filter(reason="workflows.lock_run_tree").count() > audit_count
+    assert not run.can_cancel(starter)
+
+
+def test_starter_cannot_answer_a_review_through_cancellation(review):
+    """Run ownership does not make its requester an assignee of the question."""
+    admin, people, _sent, question = review
+    workflow = load_workflow({"nodes": {"review": {"step": question.key}}}, actor=admin)
+    starter = create_user("review-starter")
+    workflow.with_actor(admin).grant_record_access("commenter", starter)
+    question.review_subject.with_actor(admin).grant_record_access("viewer", starter)
+    run = start_run(workflow, actor=starter, subject=question.review_subject)
+    run_until(run)
+    decision = questions(StepRun.system_queryset().get(run=run))[0]
+    assert not decision.with_actor(starter).has_access("write")
+    with pytest.raises(PermissionDenied):
+        decision.decide(actor=starter, chosen=["reject"])
+    decision.refresh_from_db()
+    run.refresh_from_db()
+    assert decision.is_open and run.status == "waiting"
+    decision.decide(actor=people[0], chosen=["reject"])
+    decision.refresh_from_db()
+    assert decision.verdict == ["reject"] and decision.answered_by_id == people[0].pk
 
 
 @pytest.mark.django_db(transaction=True)

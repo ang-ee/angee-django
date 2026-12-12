@@ -12,7 +12,7 @@ import {
 test("FormSpec registers only its presentation annotations with JSON Schema validators", () => {
   expect(FORM_SPEC_ANNOTATIONS).toEqual([
     "propertyOrder", "widget", "label", "addLabel", "removeLabel", "placeholder",
-    "hidden", "layout", "omittable", "presenceRequired", "defaultValue", "options", "relation",
+    "hidden", "showWhen", "layout", "omittable", "presenceRequired", "defaultValue", "options", "relation", "widgetOptions",
   ]);
 });
 
@@ -781,4 +781,15 @@ describe("form-spec runtime boundary", () => {
     expect(() => deserializeFormSpec({ properties: { title: { defaultValue: () => "unsafe" } } }, defaultWidgets))
       .toThrow(/title\.defaultValue/);
   });
+});
+
+test("a declared showWhen shows the field only while its sibling holds one of the listed values", () => {
+  const fields = deserializeFormSpec({ properties: {
+    method: { type: "string", enum: ["GET", "POST"] },
+    body: { type: "string", showWhen: { field: "method", in: ["POST"] } },
+  } }, defaultWidgets);
+  const body = fields.find((field) => field.name === "body")!;
+  expect(body.showWhen?.({ method: "POST" })).toBe(true);
+  expect(body.showWhen?.({ method: "GET" })).toBe(false);
+  expect(fields.find((field) => field.name === "method")!.showWhen).toBeUndefined();
 });

@@ -32,6 +32,7 @@ class WorkflowsAgentsConfig(AppConfig):
     """Attach conversation cleanup without a runtime registry."""
 
     name = "angee.workflows_agents"
+    verbose_name = "Agents"
     default = True
 
     def ready(self) -> None:

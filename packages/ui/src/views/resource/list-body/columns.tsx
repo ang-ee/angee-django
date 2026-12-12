@@ -6,7 +6,7 @@ import { DefinitionPair } from "../../../fragments/DefinitionPair";
 import { useUiT, type UiTranslate } from "../../../i18n";
 import { useResolvedWidget, type WidgetDefinition } from "../../../widgets";
 import { StatusBadge } from "../../../widgets/statusBadge";
-import type { ColumnDescriptor } from "../../page";
+import { resolvedColumns, type ColumnDescriptor } from "../../page";
 import { cellContent, columnLabelText, groupFieldLabel, headerPresses, headerSort, pressedSorting, readPath } from "./cell-utils";
 import { groupLabel } from "./grouping";
 import { queryForColumns } from "../resource-query";
@@ -97,8 +97,8 @@ function displayColumns<TRow extends Row>(
   columns: readonly ColumnDescriptor<TRow>[],
   options: BuildColumnsOptions,
 ): ColumnDef<TRow>[] {
-  return columns.map((column) => ({
-    id: column.id ?? column.field,
+  return resolvedColumns(columns).map(({ id, column }) => ({
+    id,
     accessorFn: (row) => readPath(row, column.field),
     enableHiding: column.hideable !== false,
     minSize: column.minWidth,

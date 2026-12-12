@@ -3,7 +3,7 @@ import * as v from "valibot";
 import { useAuthoredQuery, useSetAuthoredQueryData } from "@angee/refine";
 import { holdsPermission, useSchemaFieldMetadata, modelMetadataForLabel } from "@angee/metadata";
 import {
-  Button, Card, Checkbox, ErrorBanner, FieldDescriptorControl, FieldValue, JsonValueSchema, MetaGrid, RadioGroup, RecordReference,
+  Button, Card, Checkbox, ErrorBanner, FieldDescriptorControl, FieldValue, Glyph, JsonValueSchema, MetaGrid, RadioGroup, RecordReference,
   RelativeTime, StatusIcon, cn, radioGroupVariants, textRoleVariants,
   actionFormSubmitResult, formSubmitError, titleCase, useAuthoredResourceMutation, useRevealedRecordField,
 } from "@angee/ui";
@@ -32,13 +32,16 @@ export function DecisionCard({ decision: incomingDecision, selfId, highlighted, 
     enabled: false,
   }).data?.decisions_by_pk;
   const acceptDecision = useSetAuthoredQueryData();
-  const decision = accepted && accepted.revision > incomingDecision.revision ? accepted : incomingDecision;
+  const decision = accepted && (accepted.revision ?? 0) > (incomingDecision.revision ?? 0) ? accepted : incomingDecision;
+  // A decision the reader cannot read arrives as an identity stub: every field but its id is null.
+  const records = decision.records ?? [];
+  const assignees = decision.assignees ?? [];
   const ref = useRef<HTMLElement>(null);
   const closedRef = useRef<HTMLParagraphElement>(null);
   const domId = useId();
   const metadata = useSchemaFieldMetadata();
   const revealed = useRevealedRecordField();
-  const fieldLabel = (id: string, field: string, model?: string) => modelMetadataForLabel(metadata, model ?? decision.records.find((record) => record.record_id === id)?.record_model ?? "")?.fields[field]?.label
+  const fieldLabel = (id: string, field: string, model?: string) => modelMetadataForLabel(metadata, model ?? records.find((record) => record.record_id === id)?.record_model ?? "")?.fields[field]?.label
     ?? titleCase(field);
   const proposal = v.safeParse(ProposalSchema, decision.proposal);
   highlighted ||= proposal.success && revealed != null && revealed.id === selfId && proposal.output.alternatives.some((alternative) =>
@@ -78,7 +81,7 @@ export function DecisionCard({ decision: incomingDecision, selfId, highlighted, 
   }, [open, acceptedRevision]);
   const [decide] = useAuthoredResourceMutation(DecideDocument, {
     dataProviderName: "console", shouldInvalidate: (data) => data?.decide.ok === true, invalidateModels: [...new Set([...DECISION_MODELS,
-      ...decision.records.flatMap((record) => record.record_model ? [record.record_model] : []),
+      ...records.flatMap((record) => record.record_model ? [record.record_model] : []),
       ...(proposal.success ? proposal.output.alternatives.flatMap((alternative) => Object.values(alternative.actions)
         .flatMap((action) => action.model ? [action.model] : [])) : []),
     ])],
@@ -92,31 +95,36 @@ export function DecisionCard({ decision: incomingDecision, selfId, highlighted, 
   const references = contextRecords(context);
   const canAnswer = open && holdsPermission(decision, "write");
   const submit = async () => {
-    if (locked || !complete) return;
+    const revision = decision.revision;
+    if (locked || !complete || revision === null) return;
     setBusy(true); setError(undefined);
     try {
-      const result = await decide({ id: decision.id, revision: decision.revision, chosen, values })
+      const result = await decide({ id: decision.id, revision, chosen, values })
         .then((data) => actionFormSubmitResult(data, "decide")).catch(formSubmitError);
       if (result.status === "ok") {
         focusAfterLocalAnswer.current = true;
-        setAcceptedRevision(decision.revision);
+        setAcceptedRevision(revision);
       } else setError(result.status === "conflict" ? t("decision.conflict")
         : [...new Set([...result.issues.formErrors, ...Object.values(result.issues.fieldErrors).flat()])].join(" "));
     } finally { setBusy(false); }
   };
   const recordLink = (id: string) => {
-    const record = decision.records.find((record) => record.record_id === id);
+    const record = records.find((record) => record.record_id === id);
     const reference = references.find((reference) => reference.id === id);
     return record?.record_model && record.record_id ? <RecordReference model={record.record_model} id={record.record_id}
       label={reference?.label || undefined} tab={reference?.tab} search={reference?.search} /> : null;
   };
   const fieldValue = (id: string, field: string, value: v.InferOutput<typeof JsonValueSchema>, model?: string) => {
     const reference = references.find((reference) => reference.id === value);
-    return <FieldValue model={model ?? decision.records.find((record) => record.record_id === id)?.record_model ?? undefined} field={field} value={value}
+    return <FieldValue model={model ?? records.find((record) => record.record_id === id)?.record_model ?? undefined} field={field} value={value}
       relationModel={reference?.model} label={reference?.label} tab={reference?.tab} search={reference?.search}
       row={context.success ? context.output.facts.find((fact) => Object.keys(fact.row).length)?.row : undefined}
       emptyLabel={t("decision.none")} />;
   };
+  if (decision.revision === null) {
+    return <p className={cn(textRoleVariants({ role: "caption" }), "flex items-center gap-1.5")} data-decision={decision.id}>
+      <Glyph name="lock" decorative />{t("decision.hidden")}</p>;
+  }
   if (!open) {
     const withdrawn = verdict.success && verdict.output.length === 0;
     const supplied = v.safeParse(VerdictValuesSchema, decision.verdict_values);
@@ -127,13 +135,13 @@ export function DecisionCard({ decision: incomingDecision, selfId, highlighted, 
         <span key={alternative.key}>{index ? "; " : ""}{alternative.label}{Object.entries(alternative.actions).flatMap(([id, action]) => Object.entries(action.fields)
           .filter(([field, operation]) => operation.choose && Object.hasOwn(supplied.output[id] ?? {}, field))
           .map(([field]) => <span key={`${id}:${field}`}>: {fieldValue(id, field, supplied.output[id]![field]!, action.model)}</span>))}</span>)}</>
-      : t("decision.chose", { labels: decision.verdict_label })}</span>
+      : t("decision.chose", { labels: decision.verdict_label ?? "" })}</span>
       {decision.answered_at ? <>{" · "}<RelativeTime value={decision.answered_at} /></> : null}</p>;
     if (!detail) return summary;
     // The decision's page: the question's origin, reason, every alternative with the chosen
     // ones marked and their retained values, then the records and facts it was decided on.
     const chosenKeys = verdict.success ? verdict.output : [];
-    return <DecisionProvider value={{ decision }}><section aria-label={decision.kind_label} data-decision={decision.id} className="grid min-w-0 gap-3">
+    return <DecisionProvider value={{ decision }}><section aria-label={decision.kind_label ?? undefined} data-decision={decision.id} className="grid min-w-0 gap-3">
       {summary}
       {!inStep ? <div className={textRoleVariants({ role: "caption" })}><DecisionOriginOutlet />
         {decision.requester ? <>{" · "}{t("decision.requestedBy", { name: decision.requester.display_name })}</> : null}</div> : null}
@@ -160,9 +168,9 @@ export function DecisionCard({ decision: incomingDecision, selfId, highlighted, 
         })}
       </ul> : <ErrorBanner description={t("decision.invalidProposal")} />}
       <div className="min-w-0 border-t border-border-subtle pt-2">
-        <div className="flex min-w-0 flex-wrap gap-1">{decision.records.map((record) => record.record_id && record.record_id !== selfId
+        <div className="flex min-w-0 flex-wrap gap-1">{records.map((record) => record.record_id && record.record_id !== selfId
           ? <span key={record.id}>{recordLink(record.record_id)}</span> : null)}</div>
-        <DecisionContext context={context} representedRecords={decision.records.flatMap((record) => record.record_id ? [record.record_id] : [])} />
+        <DecisionContext context={context} representedRecords={records.flatMap((record) => record.record_id ? [record.record_id] : [])} />
       </div>
     </section></DecisionProvider>;
   }
@@ -175,7 +183,7 @@ export function DecisionCard({ decision: incomingDecision, selfId, highlighted, 
           label: fieldLabel(id, field, actions.model),
           value: (() => {
             if (operation.choose) return chosen.includes(alternative.key) ? <FieldDescriptorControl
-              key={`${decision.revision}:${id}:${field}`} resource={actions.model ?? decision.records.find((record) => record.record_id === id)?.record_model ?? ""}
+              key={`${decision.revision}:${id}:${field}`} resource={actions.model ?? records.find((record) => record.record_id === id)?.record_model ?? ""}
               field={{ name: field }} where={operation.choose.filter} value={values[id]?.[field]} disabled={locked || !canAnswer}
               onChange={(next) => setChoice((current) => ({ ...current, values: { ...current.values,
                 [id]: { ...current.values[id], [field]: v.parse(JsonValueSchema, next) } } }))} /> : t("decision.chooseValue");
@@ -186,7 +194,7 @@ export function DecisionCard({ decision: incomingDecision, selfId, highlighted, 
       </span>)}</span>;
   const editField = alternatives.flatMap((alternative) => Object.keys(alternative.actions[selfId ?? ""]?.fields ?? {}))[0];
   return <DecisionProvider value={{ decision }}><Card asChild className={cn("min-w-0 p-3 shadow-none", highlighted && "border-brand ring-2 ring-brand/30")}>
-    <section ref={ref} aria-label={decision.kind_label} data-decision={decision.id}>
+    <section ref={ref} aria-label={decision.kind_label ?? undefined} data-decision={decision.id}>
       <div className="flex min-w-0 items-start gap-2"><StatusIcon tone="warning" size="sm" icon="help" className="mt-0.5" />
         <div className="min-w-0 flex-1"><h2 className={cn(textRoleVariants({ role: "value" }), "font-semibold [overflow-wrap:anywhere]")}>{decision.kind_label}</h2>
           {!inStep ? <div className={cn(textRoleVariants({ role: "caption" }), "mt-0.5")}><DecisionOriginOutlet />
@@ -196,9 +204,9 @@ export function DecisionCard({ decision: incomingDecision, selfId, highlighted, 
       <DecisionContext context={context} reasonOnly />
       {/* What the question is about comes before the choices: read, then decide. */}
       {!compact ? <div className="mt-3">
-        <div className="flex min-w-0 flex-wrap gap-1">{decision.records.map((record) => record.record_id && record.record_id !== selfId && !inStep?.records.includes(record.record_id)
+        <div className="flex min-w-0 flex-wrap gap-1">{records.map((record) => record.record_id && record.record_id !== selfId && !inStep?.records.includes(record.record_id)
           ? <span key={record.id}>{recordLink(record.record_id)}</span> : null)}</div>
-        <DecisionContext context={context} representedRecords={decision.records.flatMap((record) => record.record_id ? [record.record_id] : [])} />
+        <DecisionContext context={context} representedRecords={records.flatMap((record) => record.record_id ? [record.record_id] : [])} />
       </div> : null}
       {proposal.success ? <>
         <div className={cn("mt-3", !compact && "border-t border-border-subtle pt-3")}>{proposal.output.multiple ? <div role="group" aria-label={t("decision.multipleAlternatives")} className="grid gap-1.5">
@@ -224,10 +232,10 @@ export function DecisionCard({ decision: incomingDecision, selfId, highlighted, 
         {actions}
       </div>
       {/* Someone who cannot answer is told who can, never left with disabled choices and no reason. */}
-      {!canAnswer ? <p className={cn(textRoleVariants({ role: "meta" }), "mt-2")}>{decision.assignees.length
-        ? t("decision.waitingOn", { names: decision.assignees.map(({ display_name }) => display_name).join(", ") })
+      {!canAnswer ? <p className={cn(textRoleVariants({ role: "meta" }), "mt-2")}>{assignees.length
+        ? t("decision.waitingOn", { names: assignees.map(({ display_name }) => display_name).join(", ") })
         : t("decision.cannotAnswer")}</p>
-        : decision.assignees.length ? <p className={cn(textRoleVariants({ role: "caption" }), "mt-2")}>{t("decision.mayAnswer", { names: decision.assignees.map(({ display_name }) => display_name).join(", ") })}</p> : null}
+        : assignees.length ? <p className={cn(textRoleVariants({ role: "caption" }), "mt-2")}>{t("decision.mayAnswer", { names: assignees.map(({ display_name }) => display_name).join(", ") })}</p> : null}
     </section>
   </Card></DecisionProvider>;
 }

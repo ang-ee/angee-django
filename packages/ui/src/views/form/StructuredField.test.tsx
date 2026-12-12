@@ -283,6 +283,21 @@ describe("structured FormSpec widgets", () => {
     expect((input as HTMLInputElement).value).toBe("3180");
   });
 
+  test("an object shows a child with showWhen only while its sibling, or that sibling's default, matches", () => {
+    const [config] = deserializeFormSpec({ properties: { config: { type: "object", widget: "object", properties: {
+      method: { type: "string", enum: ["GET", "POST"], defaultValue: "GET", omittable: true },
+      body: { type: "string", label: "Body", omittable: true, showWhen: { field: "method", in: ["POST"] } },
+    } } } }, defaultWidgets);
+    const { rerender } = render(<AppRuntimeProvider runtime={{ widgets: defaultWidgets }}>
+      <LabeledDescriptorField field={config!} value={{}} onChange={() => {}} />
+    </AppRuntimeProvider>);
+    expect(screen.queryByText("Body")).toBeNull();
+    rerender(<AppRuntimeProvider runtime={{ widgets: defaultWidgets }}>
+      <LabeledDescriptorField field={config!} value={{ method: "POST" }} onChange={() => {}} />
+    </AppRuntimeProvider>);
+    expect(screen.getByText("Body")).toBeTruthy();
+  });
+
   test("rejects malformed persisted structured values instead of replacing them with empties", () => {
     const ObjectEdit = objectWidget.edit!;
     const ListEdit = listWidget.edit!;

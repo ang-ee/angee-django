@@ -12,7 +12,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from django.apps import apps
-from django.core.exceptions import PermissionDenied, ValidationError
+from django.core.exceptions import ValidationError
 from django.db import OperationalError, connection, transaction
 from django.utils import timezone
 from rebac import SubjectRef, actor_context, generic_target, system_context
@@ -22,6 +22,7 @@ from angee.base.exceptions import exception_text
 from angee.base.permissions import ensure_evaluator_scope
 from angee.base.signals import publish_change
 from angee.provenance.context import changeset
+from angee.provenance.evidence import EvidenceReference, ReferenceAdmissionDenied, readable_records
 from angee.workflows.context import StepContext
 from angee.workflows.scheduling import ExecutionLimits, get_scheduler
 from angee.workflows.states import RecordOperation, StepRunStatus
@@ -61,7 +62,6 @@ class WorkflowExecutor:
         settlement: AttemptRecord | None = None,
         *,
         records: list[Any] | None = None,
-        notes: list[dict[str, str]] | None = None,
         limits: ExecutionLimits | None = None,
     ) -> None:
         """Advance a locked run, classifying a failure for the run to record durably.
@@ -73,7 +73,7 @@ class WorkflowExecutor:
         if limits is None:
             limits = get_scheduler().execution_limits()
         try:
-            run.advance(step_run, settlement, records=records, notes=notes)
+            run.advance(step_run, settlement, records=records)
         except Superseded:
             raise
         except Exception as failure:
@@ -144,9 +144,11 @@ class WorkflowExecutor:
                     with isolate_failure("run change publication"):
                         publish_change(run, action="update", update_fields=None)
                 if settlement is not None:
+                    if ctx is not None:
+                        settlement = replace(settlement, notes=tuple(ctx.pending_notes))
                     self.advance(
                         run, step_run, settlement, records=ctx.pending_records if ctx is not None else None,
-                        notes=ctx.pending_notes if ctx is not None else None, limits=limits,
+                        limits=limits,
                     )
             if settlement is None:
                 assert ctx is not None
@@ -196,6 +198,8 @@ class WorkflowExecutor:
             ) as failed:
                 if is_sudo():
                     raise RuntimeError("The step body must run under its actor, outside system_context.")
+                if (policy := ctx.run.reference_policy) is not None and policy.applies_to(ctx.actor):
+                    ctx.run.policy_version.admit_references(ctx.run.input, ctx.actor, subject=ctx.run.subject_reference)
                 settlement = ctx.step.check(ctx.step().run(ctx), config=ctx.config)
                 settlement = settlement.admit(ctx)
                 if isinstance(settlement, Fail):
@@ -206,6 +210,9 @@ class WorkflowExecutor:
         except Superseded:
             raise
         except Exception as failure:
+            if isinstance(failure, ReferenceAdmissionDenied):
+                ctx.pending_notes.clear()
+                ctx.pending_records.clear()
             return self._failure(failure, limits)
 
     def _settle_io(self, ctx: StepContext, settlement: AttemptRecord, limits: ExecutionLimits) -> bool:
@@ -214,8 +221,8 @@ class WorkflowExecutor:
             try:
                 with self._fenced(ctx.step_run) as current:
                     self.advance(
-                        current.run, current, settlement, records=ctx.pending_records,
-                        notes=ctx.pending_notes, limits=limits,
+                        current.run, current, replace(settlement, notes=tuple(ctx.pending_notes)),
+                        records=ctx.pending_records, limits=limits,
                     )
                     return True
             except Superseded:
@@ -248,6 +255,11 @@ class WorkflowExecutor:
         with self._fenced(step_run) as current:
             current.attempts.filter(number=step_run.attempt).mark_effect_started()
 
+    def retract_effect(self, step_run: Any) -> None:
+        """Withdraw the attempt's effect marker under the same lock, for a call that sent nothing."""
+        with self._fenced(step_run) as current:
+            current.attempts.filter(number=step_run.attempt).retract_effect()
+
     def heartbeat(self, step_run: Any, *, until: datetime | None = None) -> None:
         """Extend a live claim from database time, retaining the context's deadline."""
         with self._fenced(step_run) as current:
@@ -265,12 +277,15 @@ class WorkflowExecutor:
         with self._fenced(step_run):
             pass
 
-    def record(self, step_run: Any, record: Any, *, label: str, operation: str, actor: Any) -> Any:
+    def record(
+        self, step_run: Any, record: Any, *, label: str, operation: str, actor: Any, reference: bool = False,
+    ) -> Any:
         """Stage an actor-readable canonical reference while the attempt is live."""
-        readable = type(record).objects.with_actor(actor)
-        if not readable.filter(pk=record.pk).exists():
-            raise PermissionDenied("Read access to the step record is required.")
-        target = generic_target(record)
+        fresh, = readable_records(
+            (EvidenceReference.of(record),), (actor,), reference=reference, role="evidence",
+            policy=step_run.run.reference_policy if reference else None,
+        )
+        target = generic_target(fresh)
         if operation not in RecordOperation.values:
             raise ValidationError("Unknown step record operation.")
         with self._fenced(step_run) as current:
@@ -308,6 +323,17 @@ class WorkflowExecutor:
     def wake_decisions(self, decision_id: Any = None) -> int:
         """Worker delivery and the tick sweep share the run-lock owner."""
         candidates = self.step_model.objects.answered_decisions(decision_id=decision_id)
+        return self._each_candidate(candidates, self.step_model.wake)
+
+    def reask_decision(self, decision_id: Any) -> int:
+        """Wake the steps still waiting on the open question ``decision_id`` to ask it again; return how many.
+
+        For its asker, when what the question asks has gone stale (its assignees, say).
+        A decision step keeps an unchanged question and replaces a changed one
+        (``DecisionStep.run``). An answered question wakes through ``wake_decisions``
+        instead, and a run another transaction holds is skipped, as the tick skips it.
+        """
+        candidates = self.step_model.objects.open_decisions(decision_id=decision_id)
         return self._each_candidate(candidates, self.step_model.wake)
 
     def cancel(self, run_id: int, *, actor: SubjectRef | None) -> None:

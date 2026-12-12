@@ -3,13 +3,16 @@ from __future__ import annotations
 
 import copy
 from collections.abc import Iterable, Iterator, Sequence
-from typing import Any
+from typing import Annotated, Any, ClassVar
 
 from django.core.exceptions import ValidationError
+from pydantic import AfterValidator, BaseModel, ConfigDict, Field, StringConstraints, field_validator
+from pydantic.json_schema import JsonDict
 
 from angee.base.schemas.references import (
     SCHEMA_ANNOTATIONS,
     LocalSchemaReferences,
+    schema_assignable,
     schema_intersection,
     schema_nodes,
     schemas_match,
@@ -94,8 +97,8 @@ def schema_at(
 def unmatched_properties(source: dict[str, Any], target: dict[str, Any]) -> Iterator[str]:
     """Yield target fields whose declared contract cannot be supplied by source.
 
-    Missing optional fields are permitted. Present fields require structural
-    equality; this does not prove that source values contain required fields.
+    Missing optional fields are permitted. Present fields must fit the target's
+    contract; this does not prove that source values contain required fields.
     Names follow target declaration order, retaining local reference scope.
     """
     target = schema_at(target, []) or {}
@@ -104,7 +107,7 @@ def unmatched_properties(source: dict[str, Any], target: dict[str, Any]) -> Iter
         target_field = schema_at(target, [name])
         if source_field is None and name not in target.get("required", []):
             continue
-        if source_field is None or target_field is None or not schemas_match(source_field, target_field):
+        if source_field is None or target_field is None or not schema_assignable(source_field, target_field):
             yield name
 
 
@@ -207,6 +210,12 @@ def compose_schema(
     seen: dict[tuple[str | int, ...], dict[str, Any]] = {}
     for path, expected, required, project in constraints:
         identity = tuple(path)
+        if not path and not schema and not seen and not project:
+            # The first whole-root contract on an empty schema is the result itself, not a constraint on it.
+            result = copy.deepcopy(expected)
+            definitions = result.setdefault("$defs", {})
+            seen[identity] = expected
+            continue
         known = seen.get(identity) or schema_at(result, path)
         if known and expected and not schemas_match(known, expected) and not project:
             raise ValidationError("Consumers declare incompatible schemas for the same path.")
@@ -218,3 +227,91 @@ def compose_schema(
     if not definitions:
         result.pop("$defs")
     return result
+
+
+InputName = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_]{0,39}$")]
+RESERVED_INPUT_NAMES = frozenset({"data", "session", "label"})
+
+
+def unique_input_names(names: list[str]) -> list[str]:
+    """Refuse repeated names and the input fields the step already owns."""
+    if len(set(names)) != len(names):
+        raise ValueError("Input names must be unique.")
+    if reserved := RESERVED_INPUT_NAMES.intersection(names):
+        raise ValueError(f"Input names cannot be {', '.join(sorted(reserved))}.")
+    return names
+
+
+def named_input_schema(base: dict[str, Any], names: list[str], *, keep_data: bool = False) -> dict[str, Any]:
+    """Add one required field per configured input name, replacing ``data`` unless ``keep_data``."""
+    properties = {key: value for key, value in base.get("properties", {}).items() if keep_data or key != "data"}
+    properties.update({name: {"title": name.replace("_", " ").capitalize()} for name in names})
+    required = [name for name in base.get("required", []) if keep_data or name != "data"] + names
+    return {**base, "properties": properties, "required": required, "additionalProperties": False}
+
+
+TEMPLATE_WIDGET: JsonDict = {"widget": "textarea", "widgetOptions": {"template": {"inputs": "inputs"}}}
+LINE_WIDGET: JsonDict = {"widget": "textarea", "widgetOptions": {"template": {"inputs": "inputs", "singleLine": True}}}
+
+TemplateText = Annotated[str, Field(json_schema_extra=TEMPLATE_WIDGET)]
+"""Format text that reads ``{input[name]}``, edited with its placeholders highlighted."""
+TemplateLine = Annotated[str, Field(json_schema_extra=LINE_WIDGET)]
+"""One line of format text that reads ``{input[name]}``: a URL, a path, a title."""
+
+
+def _embeddable(schema: dict[str, Any]) -> dict[str, Any]:
+    try:
+        embed_schema(schema, {})
+    except ValidationError as error:
+        raise ValueError("; ".join(error.messages)) from None
+    return schema
+
+
+def _object_schema(schema: dict[str, Any]) -> dict[str, Any]:
+    if schema.get("type") != "object":
+        raise ValueError("The schema must have type object.")
+    return _embeddable(schema)
+
+
+JsonSchema = Annotated[
+    dict[str, Any], AfterValidator(_embeddable), Field(json_schema_extra={"widget": "jsonSchemaFields"}),
+]
+"""A checked JSON schema a step's output schema can embed, edited field by field."""
+ObjectSchema = Annotated[
+    dict[str, Any], AfterValidator(_object_schema), Field(json_schema_extra={"widget": "jsonSchemaFields"}),
+]
+"""A :data:`JsonSchema` of type object: the fields of an answer or of each item."""
+InputNames = Annotated[
+    list[InputName], AfterValidator(unique_input_names), Field(json_schema_extra={"widget": "tagInput"}),
+]
+"""Unique named inputs, none of the fields a step already owns (``RESERVED_INPUT_NAMES``)."""
+
+
+class NamedInputsConfig(BaseModel):
+    """A step config whose ``inputs`` name the fields bound on their own beside the step's base input.
+
+    A step's ``input_schema`` hook passes its base input contract to :meth:`input_schema`,
+    which adds one required field per name. ``owned_input_names`` are more fields the
+    step's own input keeps (an HTTP request's ``context``); ``keep_base_data`` keeps its
+    ``data`` beside the named inputs.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+    inputs: InputNames = []
+    """Named inputs, each bound on its own; templates and settings read them as ``input[name]``."""
+
+    owned_input_names: ClassVar[frozenset[str]] = frozenset()
+    keep_base_data: ClassVar[bool] = False
+
+    @field_validator("inputs")
+    @classmethod
+    def not_owned(cls, names: list[str]) -> list[str]:
+        """Refuse a name the step's own input already holds."""
+        if owned := cls.owned_input_names.intersection(names):
+            raise ValueError(f"Input names cannot be {', '.join(sorted(owned))}.")
+        return names
+
+    def input_schema(self, base: dict[str, Any]) -> dict[str, Any]:
+        """The step's input contract: ``base`` closed, with one required field per named input."""
+        closed = {**base, "additionalProperties": False}
+        return named_input_schema(closed, self.inputs, keep_data=self.keep_base_data) if self.inputs else closed

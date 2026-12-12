@@ -28,7 +28,7 @@ from contextlib import nullcontext
 from dataclasses import dataclass, field
 from functools import partial
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, Literal
 
 from asgiref.sync import sync_to_async
 from django.contrib.auth import get_user_model
@@ -71,7 +71,7 @@ from angee.graphql.access import assert_no_gated_read_fields
 from angee.graphql.actions import ActionResult
 from angee.graphql.introspection import django_model
 from angee.graphql.schema import GraphQLSchemas
-from angee.mcp.protocol import PUBLIC_SOURCES_META
+from angee.mcp.protocol import PUBLIC_SOURCES_META, WRITTEN_RECORDS_META
 from mcp.types import ToolAnnotations
 
 _SCALAR_JSON = {
@@ -189,7 +189,9 @@ def _tool_error(error: Any) -> ToolError:
 
     ``AngeeSchema.process_errors`` has already classified rebac denials and Django
     validation onto ``error.extensions``; reuse that instead of forwarding the raw
-    message, which can carry ORM/model internals. FastMCP masks every *other* exception
+    message, which can carry ORM/model internals. A form-level validation error and any
+    other expected refusal keep the public message ``process_errors`` already set; only an
+    ``INTERNAL`` error stays generic. FastMCP masks every *other* exception
     (``mask_error_details``), so only this curated text reaches the agent.
     """
 
@@ -200,6 +202,17 @@ def _tool_error(error: Any) -> ToolError:
         return ToolError("This operation requires an authenticated actor.")
     if extensions.get("validationErrors"):
         return ToolError(f"Invalid input: {extensions['validationErrors']}.")
+    if extensions.get("formErrors"):
+        return ToolError(f"Invalid input: {' '.join(extensions['formErrors'])}")
+    if extensions.get("code") == "STALE_REVISION":
+        current = extensions.get("current_revision")
+        if current is None:
+            return ToolError("The record no longer exists.")
+        return ToolError(f"The record changed since it was read: its revision is now {current}. Read it again.")
+    if extensions.get("code") not in (None, "INTERNAL") and error.path is not None and error.message:
+        # A resolver's expected refusal already carries the public text ``process_errors`` gave every
+        # client. A request-level error (no path) can echo submitted values, so it stays generic.
+        return ToolError(error.message)
     return ToolError("The operation could not be completed.")
 
 
@@ -261,6 +274,10 @@ class GraphQLTool:
     tags: frozenset[str] = frozenset()
     result_metadata: dict[str, tuple[str, ...]] = field(default_factory=dict)
     source_label: str | None = None
+    writes: Literal["created", "changed", "created_or_changed"] | None = None
+    """On a mutation with ``source_label``: the record it returns was created or changed, published under
+    :data:`WRITTEN_RECORDS_META` so a caller (a workflow step) can record what the call wrote.
+    ``created_or_changed`` reads the projected ``write_operation`` the mutation sets on the record it returns."""
 
 
 def register_graphql_tools(server: Any, specs: list[GraphQLTool]) -> None:
@@ -309,6 +326,9 @@ class _Projection(BaseModel):
             properties = {child.key: child.json_schema(child_node) for child in self.children}
             obj = {"type": "object", "properties": properties}
             schema = {"type": "array", "items": obj} if self.is_list else obj
+        if field is not None and not isinstance(field.type, GraphQLNonNull) and schema:
+            # A nullable GraphQL field may answer null; advertise that so consumers validate real results.
+            schema = _nullable(schema)
         if field is not None and field.description:
             schema["description"] = field.description
         return schema
@@ -325,6 +345,21 @@ class _Projection(BaseModel):
 
 
 _Projection.model_rebuild()
+
+
+def _nullable(schema: dict[str, Any]) -> dict[str, Any]:
+    """Admit null: a typed node lists ``null`` among its types, so paths through it still read its properties
+    and items; an untyped one gains a null branch."""
+
+    kind = schema.get("type")
+    if isinstance(kind, str):
+        nullable = {**schema, "type": [kind, "null"]}
+        if isinstance(schema.get("enum"), list) and None not in schema["enum"]:
+            nullable["enum"] = [*schema["enum"], None]
+        return nullable
+    if isinstance(kind, list):
+        return schema if "null" in kind else {**schema, "type": [*kind, "null"]}
+    return {"anyOf": [schema, {"type": "null"}]}
 
 
 def project_row(projections: tuple[_Projection, ...], row: dict[str, Any]) -> dict[str, Any]:
@@ -359,6 +394,16 @@ class _CompiledTool(Tool):
     search_fields: tuple[str, ...] = ()
     result_metadata: dict[str, tuple[str, ...]] = {}
     record_source: tuple[str, str] | None = None
+    writes: str | None = None
+
+    def _written(self, row: dict[str, Any]) -> str:
+        """Whether the call created or changed one returned record, as the mutation says."""
+        if self.writes != "created_or_changed":
+            return str(self.writes)
+        operation = row.get("write_operation")
+        if operation not in ("created", "changed"):
+            raise ToolError("The write did not say whether it created or changed the record.")
+        return str(operation)
 
     async def run(self, arguments: dict[str, Any]) -> ToolResult:
         """Return the actor-scoped projection with any declared result metadata."""
@@ -380,13 +425,17 @@ class _CompiledTool(Tool):
         }
         if self.record_source is not None:
             model, label_field = self.record_source
-            references = [
-                {"model": model, "id": sqid, "label": label}
+            written = [
+                ({"model": model, "id": sqid, "label": label}, row)
                 for row in projected
                 if isinstance(sqid := row["sqid"], str) and sqid
                 and isinstance(label := row[label_field], str) and label.strip()
             ]
-            if references:
+            references = [reference for reference, _ in written]
+            if references and self.writes is not None:
+                metadata[WRITTEN_RECORDS_META] = {"references": [
+                    {**reference, "operation": self._written(row)} for reference, row in written]}
+            elif references:
                 metadata[PUBLIC_SOURCES_META] = {"references": references}
         return ToolResult(structured_content=structured_content, meta=metadata or None)
 
@@ -406,8 +455,8 @@ class _CompiledTool(Tool):
                 variables["pagination"] = {"limit": value}
             elif self.limit_wire_arg:
                 variables[self.limit_wire_arg] = value
-        search = str(args.pop("search", "") or "").strip()
-        if search and self.search_fields:
+        search = str(args.pop("search", "") or "").strip() if self.search_fields else ""
+        if search:
             clauses = [{name: {"_ilike": f"%{search}%"}} for name in self.search_fields]
             variables["where"] = clauses[0] if len(clauses) == 1 else {"_or": clauses}
         if self.id_arg and sqid is not None:
@@ -487,6 +536,7 @@ def _compile(spec: GraphQLTool) -> _CompiledTool:
         search_fields=spec.search_fields,
         result_metadata=spec.result_metadata,
         record_source=_record_source(spec, schemas, node, leaves, op_type),
+        writes=spec.writes,
     )
 
 
@@ -498,11 +548,14 @@ def _record_source(
     label = spec.source_label
     if label is None:
         return None
-    if op_type != "query" or PUBLIC_SOURCES_META in spec.result_metadata:
+    if (op_type == "query") == (spec.writes is not None) or PUBLIC_SOURCES_META in spec.result_metadata:
         raise ImproperlyConfigured(
-            f"MCP tool {spec.name!r}: source_label requires a query without explicit source metadata."
+            f"MCP tool {spec.name!r}: source_label requires a query without explicit source metadata, "
+            "or a mutation that declares what it writes."
         )
     fields = {leaf.key: node.fields[leaf.wire] for leaf in leaves if not leaf.children and leaf.wire in node.fields}
+    if spec.writes == "created_or_changed" and "write_operation" not in fields:
+        raise ImproperlyConfigured(f"MCP tool {spec.name!r}: created_or_changed reads the projected write_operation.")
     sqid_field = fields.get("sqid")
     label_field = fields.get(label)
     if (

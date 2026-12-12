@@ -102,15 +102,22 @@ def _grant_tuples(
     """Return the explicit grant and compatible grants on its MTI ancestors.
 
     Literal refs and plain rows yield exactly one tuple. Ancestor expansion
-    follows the native schema's allowed subjects and relation backing. Never
-    filter the explicit tuple: invalid requests must fail at the native writer.
+    follows the native schema's allowed subjects and relation backing. The row's
+    own tuple is written whenever its type declares the relation, valid or not,
+    so an invalid request fails at the native writer. A row whose own type does
+    not declare a relation an ancestor accepts (a role held on the parent party
+    of an organization) grants the ancestors only; when no identity accepts it,
+    the own tuple is kept so the native writer refuses the unknown relation.
     """
 
     subject = _resolve_subject(row, ledger_model, addon_aliases)
     own, *ancestors = _resolve_resource_refs(row, ledger_model, addon_aliases)
-    tuples = [RelationshipTuple(resource=own, relation=row.relation, subject=subject)]
+    tuples: list[RelationshipTuple] = []
     if ancestors:
         schema = backend().schema()
+        definition = schema.get_definition(own.resource_type)
+        if definition is not None and find_relation(definition, row.relation) is not None:
+            tuples.append(RelationshipTuple(resource=own, relation=row.relation, subject=subject))
         for resource in ancestors:
             definition = schema.get_definition(resource.resource_type)
             relation = find_relation(definition, row.relation) if definition is not None else None
@@ -120,7 +127,7 @@ def _grant_tuples(
                 and subject_allowed_by_relation(relation, subject, caveat_name="")
             ):
                 tuples.append(RelationshipTuple(resource=resource, relation=row.relation, subject=subject))
-    return tuples
+    return tuples or [RelationshipTuple(resource=own, relation=row.relation, subject=subject)]
 
 
 def _resolve_resource_refs(

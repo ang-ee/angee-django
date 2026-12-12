@@ -497,7 +497,7 @@ def test_cancel_authorizes_once_before_acquiring_the_run_lock(execution, monkeyp
     monkeypatch.setattr(WorkflowRun, "require_access", require_access)
     monkeypatch.setattr(WorkflowRunQuerySet, "lock_run", lock_run)
     WorkflowRun.objects.cancel(run, actor=actor)
-    assert observed == [("authorize", "write"), ("lock", run.pk)]
+    assert observed == [("authorize", "cancel"), ("lock", run.pk)]
     assert terminal_fields(run)["status"] == RunStatus.CANCELED
 
 

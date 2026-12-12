@@ -65,7 +65,7 @@ class PMDemoTests(TransactionTestCase):
             reviews = list(Review.objects.select_related("proposal", "reviewer"))
             self.assertTrue(reviews)
             for review in reviews:
-                self.assertTrue(review.proposal.with_actor(review.reviewer).has_access("evaluate"))
+                self.assertTrue(review.with_actor(review.reviewer).has_access("write"))
             child = Resource.objects.resolve("projects.opening_day_signs", model=self.Task)
             sibling = self.Task.objects.create(
                 title="Later child task", parent=child.parent, project=child.project, queue=child.queue,

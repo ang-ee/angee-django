@@ -1,7 +1,8 @@
 import { defineBaseAddon, resourcePageRoutes } from "@angee/app";
 import { Field, Group } from "@angee/ui";
+import { jsonSchemaFieldsWidget } from "@angee/ui/views/json-schema";
 import { createElement } from "react";
-import { Redo2, Workflow } from "lucide-react";
+import { Play, Redo2, Workflow } from "lucide-react";
 import { lazyRouteComponent } from "@tanstack/react-router";
 import { RUN_MODEL } from "./documents.console";
 import { WORKFLOW_MODEL } from "./catalogue/resources";
@@ -79,9 +80,10 @@ export default defineBaseAddon({
     "decisions.Decision#groups": { "workflows.run": decisionRunGroup },
   },
   statusTones: WORKFLOW_STATUS_TONES,
-  icons: { workflow: Workflow, "redo-2": Redo2 },
+  icons: { workflow: Workflow, "redo-2": Redo2, play: Play },
 
   widgets: {
+    jsonSchemaFields: jsonSchemaFieldsWidget,
     "angee.workflows.condition": { read: TriggerCondition, edit: TriggerCondition },
     runStatus: runStatusWidget,
   },

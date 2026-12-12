@@ -32,6 +32,11 @@ class CountryRecord(models.Model):
         ("US", "US"),
         ("USA", "US"),
         ("CYP", "CY"),
+        ("U.S.A", "US"),
+        ("U.S.A.", "US"),
+        ("U.S.", "US"),
+        ("u. s. a.", "US"),
+        ("D E U", "DE"),
         ("", ""),
         (None, ""),
     ],
@@ -47,7 +52,7 @@ def test_country_code_field_normalizes_supported_input_as_plain_strings(value: o
     assert isinstance(row.country, str)
 
 
-@pytest.mark.parametrize("value", ["Atlantis", "The Netherlands"])
+@pytest.mark.parametrize("value", ["Atlantis", "The Netherlands", "U.K.", "the U.S.", "U.S. of A.", "U.S.A.X."])
 def test_country_code_field_rejects_unknown_or_colloquial_names(value: str) -> None:
     field = CountryRecord._meta.get_field("country")
 

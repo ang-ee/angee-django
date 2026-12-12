@@ -6,17 +6,17 @@ from django.apps import apps
 from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db import transaction
 from pydantic import BaseModel, ConfigDict, Field
-from rebac import PermissionDenied, RebacMixin, actor_context
+from rebac import PermissionDenied, RebacMixin, actor_context, system_context
 
 from angee.base.models.identity import public_id_of
 from angee.base.models.persistence import PersistenceMixin
 from angee.base.permissions import require_rebac_queryset
-from angee.base.querysets import row_lock_paths
+from angee.base.querysets import row_lock_paths, row_lock_queryset
 from angee.decisions.contracts import DecisionContext, DecisionProposal, DecisionRequest
 from angee.provenance.evidence import EvidenceReference
 from angee.provenance.statements import StatementsMixin
 from angee.workflows.states import DONE_OUTCOME
-from angee.workflows.steps import Settlement, Step, StepMode
+from angee.workflows.steps import Done, Settlement, Step, StepMode
 
 
 def apply_proposals(decision: Any, *, actor: Any, ctx: Any = None) -> str:
@@ -102,9 +102,23 @@ class DecisionStep[I, O, C](Step[I, O, C]):
             raise ImproperlyConfigured("Decision steps require DATABASE mode.")
 
     def run(self, ctx: Any) -> Settlement:
-        if ctx.step_run.decision_id is None:
-            return self.ask(ctx)
-        decision = ctx.step_run.decision.with_actor(ctx.actor)
+        """Ask, then apply the verdict once the question is answered.
+
+        A step woken while its question is still open (``WorkflowExecutor.reask_decision``)
+        asks again (``Ask.admit``). The question is locked first, so an answer given
+        meanwhile is applied here or refused as stale. A step that finishes without
+        asking again withdraws it: nothing would apply its answer.
+        """
+        question = ctx.step_run.decision
+        if question is not None and question.is_open:
+            question = row_lock_queryset(type(question)).get(pk=question.pk)
+        if question is None or question.is_open:
+            settlement = self.ask(ctx)
+            if question is not None and isinstance(settlement, Done):
+                with system_context(reason="workflows.ask.withdraw"):
+                    question.withdraw(actor=ctx.actor, reason="Its step finished without asking it again.")
+            return settlement
+        decision = question.with_actor(ctx.actor)
         outcome = self.apply(ctx, decision)
         return self.continue_with(ctx, decision, outcome)
 
@@ -134,7 +148,9 @@ class AskDecision(DecisionStep[None, None, DecisionConfig]):
     """A configured question about the run's record."""
 
     key = "ask_decision"
+    icon = "help"
     label = "Ask decision"
+    summary = "Ask a person a configured question about the run's record."
 
     @classmethod
     def outcomes_for(cls, config: DecisionConfig) -> dict[str, str]:

@@ -43,7 +43,7 @@ RESOURCE_FIELD_SCALARS = frozenset(
 
 RESOURCE_FIELD_WIDGETS = frozenset({
     "select", "many2one", "tagInput", "switch", "integer", "float", "money", "datetime", "date", "time", "json",
-    "visibility", "tone", "color",
+    "visibility", "tone", "color", "modelLabel",
 })
 
 ENUM_FIELD_WIDGETS = frozenset({"select", "tone"})

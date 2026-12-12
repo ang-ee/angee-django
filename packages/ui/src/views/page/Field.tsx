@@ -64,6 +64,11 @@ export interface FieldDescriptor extends FieldPresentation {
    * tests that watch for it.
    */
   omittable?: boolean;
+  /**
+   * Drop the "Not set" action shown under a present value; for a control that already offers its
+   * own way to clear (removable tags). Off by default.
+   */
+  hideOmitAction?: boolean;
   hasDefault?: boolean;
   minimum?: number;
   maximum?: number;

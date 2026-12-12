@@ -15,8 +15,10 @@ const initialNodes: GraphEditorNode[] = [
 export const Controlled: Story = { render: () => <EditorFixture /> };
 export const LeftToRight: Story = { render: () => <EditorFixture horizontal /> };
 export const ReadOnly: Story = { render: () => <EditorFixture readOnly /> };
+/** Ports carry the outcome names; the caller edits routes in its own inspector. */
+export const WithoutConnectionList: Story = { render: () => <EditorFixture horizontal connectionList={false} /> };
 
-function EditorFixture({ readOnly = false, horizontal = false }: { readOnly?: boolean; horizontal?: boolean }): React.ReactElement {
+function EditorFixture({ readOnly = false, horizontal = false, connectionList }: { readOnly?: boolean; horizontal?: boolean; connectionList?: boolean }): React.ReactElement {
   const [nodes, setNodes] = React.useState(initialNodes);
   const [links, setLinks] = React.useState<GraphEditorLink[]>([{ from: "a", port: "left", to: "b" }]);
   const [layout, setLayout] = React.useState<GraphEditorLayout>(horizontal ? {} : { a: { x: 40, y: 40 }, b: { x: 40, y: 230 }, c: { x: 310, y: 230 } });
@@ -36,7 +38,7 @@ function EditorFixture({ readOnly = false, horizontal = false }: { readOnly?: bo
   return <GraphEditor
     className="h-screen bg-sheet" nodes={nodes} links={links} layout={layout}
     layoutOptions={horizontal ? { rankdir: "LR" } : undefined}
-    selected={selected} onSelectionChange={setSelected} readOnly={readOnly}
+    selected={selected} onSelectionChange={setSelected} readOnly={readOnly} connectionList={connectionList}
     status={{ a: { label: "Selected", tone: "info" } }}
     canLink={(from, _port, to) => from !== to}
     onLayoutChange={setLayout}

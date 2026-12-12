@@ -13,6 +13,7 @@ from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import schema_addon as SchemaAddon
 from angee.iam.testing import create_user
 from angee.workflows import schema as workflow_schema
+from angee.workflows.steps import Retryable, StepMode
 from angee.workflows.testing.drivers import load_workflow, replay_cancel, run_until, start_run
 from angee.workflows.testing.steps import Echo, document
 from angee.workflows.tests.test_workflows_cancel import cancellations
@@ -51,6 +52,16 @@ def operator_schema():
     return GraphQLSchemas([SchemaAddon({"console": parts})]).build("console")
 
 
+def test_run_cancel_permission_separates_starter_writer_and_other_commenter(operator_run):
+    """Point checks and actor-scoped rows agree on the run's cancellation policy."""
+    workflow, run, _author, starter, operator, other = operator_run
+    for actor, allowed in ((starter, True), (operator, True), (other, False)):
+        assert workflow.with_actor(actor).has_access("read")
+        assert workflow.with_actor(actor).has_access("comment")
+        assert run.with_actor(actor).has_access("cancel") is allowed
+        assert WorkflowRun.objects.with_actor(actor).with_action("cancel").filter(pk=run.pk).exists() is allowed
+
+
 def test_workflow_editor_operates_its_workflow_without_sharing(operator_run, execution):
     workflow, run, _author, _starter, operator, other = operator_run
     unrelated = load_workflow(document("entry"), key="unrelated-operator-workflow", actor=execution[0])
@@ -63,6 +74,9 @@ def test_workflow_editor_operates_its_workflow_without_sharing(operator_run, exe
     assert set(Workflow.objects.with_actor(operator).values_list("pk", flat=True)) == {workflow.pk}
     assert set(WorkflowRun.objects.with_actor(operator).values_list("pk", flat=True)) == {run.pk}
     assert not unrelated_run.can_cancel(operator)
+    assert workflow.with_actor(other).has_access("read")
+    assert workflow.with_actor(other).has_access("comment")
+    assert not workflow.with_actor(other).has_access("write")
     assert not run.can_cancel(other)
     assert run.can_cancel(operator)
     with pytest.raises(PermissionDenied):
@@ -72,6 +86,47 @@ def test_workflow_editor_operates_its_workflow_without_sharing(operator_run, exe
     assert WorkflowRun.objects.cancel(run, actor=operator).canceled
     run.refresh_from_db()
     assert run.status == "canceled"
+
+
+@pytest.mark.django_db(transaction=True)
+@pytest.mark.parametrize("operator_wait", [False, True], ids=["retry", "resume"])
+def test_starter_cannot_retry_or_resume_with_cancel(operator_run, execution, register_step, operator_wait):
+    """Cancel access never becomes write when the console batches its run facts."""
+    workflow, run, _author, starter, operator, _other = operator_run
+    if operator_wait:
+        class OperatorHold(Echo):
+            key = "operator_hold"
+            mode = StepMode.IO
+            effect_idempotent = False
+
+            def run(self, ctx):
+                ctx.begin_effect()
+                raise Retryable("The effect needs an operator's acknowledgement.")
+
+        register_step(OperatorHold)
+        admin, _sent = execution
+        workflow = load_workflow(document("entry", step=OperatorHold.key), key="resume-target", actor=admin)
+        workflow.with_actor(admin).grant_record_access("commenter", starter)
+        workflow.with_actor(admin).grant_record_access("editor", operator)
+        run = start_run(workflow, actor=starter)
+    run_until(run)
+    step = StepRun.system_queryset().get(run=run)
+    assert step.status == ("waiting" if operator_wait else "failed")
+    if operator_wait:
+        assert step.waiting_kind == "error"
+    assert not workflow.with_actor(starter).has_access("write")
+    assert not run.with_actor(starter).has_access("read__error")
+    WorkflowRun.prepare_cancel([run], starter)
+    assert run.can_cancel(starter)
+    assert not run.can_reprocess(starter)
+    step.run = run
+    assert not step.can_retry(starter)
+    with pytest.raises(PermissionDenied, match="write"):
+        StepRun.objects.retry_step(step, actor=starter, accept_duplicate=operator_wait)
+    with pytest.raises(PermissionDenied, match="write"):
+        WorkflowRun.objects.reprocess(run, actor=starter)
+    assert step.can_retry(operator)
+    assert StepRun.objects.retry_step(step, actor=operator, accept_duplicate=operator_wait).status == "ready"
 
 
 def test_workflow_operator_retries_and_reprocesses_another_users_run(operator_run):
@@ -117,11 +172,12 @@ def test_workflow_operator_deferred_cancel_rechecks_the_workflow_grant(
 
 
 @pytest.mark.django_db(transaction=True)
-@pytest.mark.parametrize("authorized", [False, True])
-def test_context_cancellation_uses_workflow_operator_authority(operator_run, execution, register_step, authorized):
+@pytest.mark.parametrize("role", ["starter", "operator", "other"])
+def test_context_cancellation_uses_run_cancel_authority(operator_run, execution, register_step, role):
     _workflow, target, _author, starter, operator, other = operator_run
     admin, sent = execution
-    actor = operator if authorized else other
+    actor = {"starter": starter, "operator": operator, "other": other}[role]
+    authorized = role != "other"
     with system_context(reason="fixtures.load"):
         target.version.workflow.system_grant_record_access('viewer', other)
 

@@ -51,6 +51,15 @@ describe("GraphEditor", () => {
     expect(props.onLayoutChange).not.toHaveBeenCalled();
     expect(new Set(canvas().nodes.map((node) => node.position?.x)).size).toBeGreaterThan(1);
   });
+  test("the connection list and link labels are shown by default and both turn off with connectionList", () => {
+    const { view } = setup();
+    expect(canvas().edges[0]!.label).toBe("First");
+    view.unmount();
+    setup({ connectionList: false });
+    expect(screen.queryByRole("heading", { name: "Connections" })).toBeNull();
+    expect(canvas().edges[0]!.label).toBeUndefined();
+    expect(canvas().edges[0]!.sourceHandle).toBe("one");
+  });
   test("rejects duplicate links through the canvas and accessible connection list", async () => {
     const { props } = setup();
     const duplicate = { source: "a", sourceHandle: "one", target: "b" };

@@ -15,7 +15,8 @@ export function AccessFollowers({ targetId, resource }: AccessRoleOwnerProps): n
     records: [{ model: resource.modelLabel, id: targetId }],
   });
   const people = React.useMemo<readonly AccessPerson[]>(() =>
-    (query.data?.record_thread?.followers ?? []).flatMap(({ user }) => user
+    // A follower the reader cannot read is an identity stub, with no subject to place on the roster.
+    (query.data?.record_thread?.followers ?? []).flatMap(({ user }) => user?.assignment_subject
       ? [{ subject: user.assignment_subject, label: user.username ?? user.assignment_subject, following: true }]
       : []), [query.data]);
   const onRetry = React.useCallback(() => { void query.refetch(); }, [query.refetch]);

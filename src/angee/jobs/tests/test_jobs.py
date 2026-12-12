@@ -11,6 +11,8 @@ from typing import Any
 from unittest.mock import Mock
 
 import pytest
+from celery import Task, shared_task
+from celery.exceptions import Retry
 from django.apps import apps
 from django.db import transaction
 from rebac import current_evaluator, evaluator_scope
@@ -420,3 +422,26 @@ def test_capture_tasks_fixture_and_scoped_failure(capture_tasks):
     celery_app.send_task("outer-again", kwargs={"id": 3})
     assert [name for name, _ in capture_tasks] == ["outer", "outer-again"]
     assert [name for name, _ in nested] == ["inner"]
+
+
+@shared_task(bind=True, name="tests.jobs.retried_once", max_retries=1, default_retry_delay=5)
+def retried_once(self: Task, value: int) -> None:
+    """A task that asks to be tried again, as a busy refresh does."""
+
+    del value
+    raise self.retry()
+
+
+def test_a_retried_task_is_captured_as_celery_sends_it() -> None:
+    """A retry re-queues through ``send_task`` positionally; the capture records it like any send."""
+
+    retried_once.push_request(args=[], kwargs={"value": 7}, id="first-try", retries=0, called_directly=False)
+    try:
+        with capture_task_sends() as sent, pytest.raises(Retry):
+            retried_once.run(value=7)
+    finally:
+        retried_once.pop_request()
+    [(name, envelope)] = sent
+    assert name == "tests.jobs.retried_once"
+    assert (tuple(envelope["args"]), envelope["kwargs"]) == ((), {"value": 7})
+    assert (envelope["task_id"], envelope["retries"], envelope["countdown"]) == ("first-try", 1, 5)

@@ -192,6 +192,7 @@ export {
 export {
   GraphEditor,
   type GraphEditorNode,
+  type GraphEditorControls,
   type GraphEditorLink,
   type GraphEditorLayout,
   type GraphEditorSelection,

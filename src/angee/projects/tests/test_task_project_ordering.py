@@ -234,7 +234,9 @@ class TaskProjectOrderingTests(WorkCase):
         with system_context(reason="tests.task_order.independent_setup"):
             other = self.Project.objects.create(title="Independent project", owner=self.owner)
             row = self.Task.objects.create(title="Independent task", project=other, owner=self.owner)
-        for operation in ("insert", "save", "queryset", "bulk_create", "create_forest", "bulk_update", "graphql"):
+        for operation in (
+            "insert", "save", "queryset", "create_forest_with_parent", "create_forest", "bulk_update", "graphql",
+        ):
             with self.subTest(operation=operation):
                 acquired, release = Event(), Event()
                 def ingest():
@@ -257,10 +259,17 @@ class TaskProjectOrderingTests(WorkCase):
                                 target.save(update_fields=("sort_order",))
                             elif operation == "queryset":
                                 selected.update(sort_order=-2048)
-                            elif operation == "bulk_create":
-                                self.Task._base_manager.bulk_create([
-                                    self.Task(title="Bulk independent", project=other, owner=self.owner),
-                                ])
+                            elif operation == "create_forest_with_parent":
+                                parent = self.Task(title="Independent parent", project=other, owner=self.owner)
+                                child = self.Task(
+                                    title="Independent child", parent=parent, project=other, owner=self.owner,
+                                )
+                                self.Task.objects.create_forest([parent, child])
+                                parent.refresh_from_db()
+                                child.refresh_from_db()
+                                self.assertTrue(parent.path)
+                                self.assertTrue(child.path.startswith(parent.path))
+                                self.assertEqual(child.parent_id, parent.pk)
                             elif operation == "create_forest":
                                 self.Task.objects.create_forest([
                                     self.Task(title="Forest independent", project=other, owner=self.owner),

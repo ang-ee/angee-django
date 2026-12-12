@@ -59,8 +59,8 @@ def test_fanout_chunks_account_read_gates_and_delivers_exactly_the_readable_half
     statements = [statement_body(q["sql"]) for q in gate_queries]
     chunks = [sql for sql in statements if statement_startswith(sql, "SELECT") and "EXISTS(" in sql]
     # Native check_bulk_permissions decides 50 items per batch: statements per batch, not per user.
-    # 0.42 splits the current registry policy into four bounded statements per batch.
-    per_batch = 4
+    # 0.50 groups same-shape relations: two bounded statements per batch of 50, flat in the audience size.
+    per_batch = 2
     batches = size // 50
     assert len(chunks) == per_batch * batches
     # 0.31 (1 per batch -> 0): actor memberships are predicates of the bound statements, never a separate read.

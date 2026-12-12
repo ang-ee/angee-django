@@ -9,6 +9,7 @@ import {
   useEnumOptions,
   useResourceRecordHrefLookup,
   useResourceViewMaybe,
+  useStatusTone,
   type ListColumn,
   type WidgetDefinition,
   type WidgetRenderProps,
@@ -36,6 +37,7 @@ function RunStatusLabel() {
 
 function RunStatusCell({ row }: WidgetRenderProps<unknown, Row>) {
   const t = useWorkflowsT();
+  const resolveTone = useStatusTone();
   const statusOptions = useEnumOptions(RUN_MODEL, "status");
   const recordHref = useResourceRecordHrefLookup();
   const resource = useResourceViewMaybe()?.resource ?? "";
@@ -72,7 +74,7 @@ function RunStatusCell({ row }: WidgetRenderProps<unknown, Row>) {
   if (!run) return <span aria-label={query.error ? t("run.statusUnavailable") : undefined}>—</span>;
   // The status is the run's: the pill opens the run, so a reader can follow what it is waiting on.
   const href = recordHref(RUN_MODEL, run.id);
-  const badge = <StatusBadge value={run.status} options={statusOptions} tone={runOutcomeTone(run, run.status)} />;
+  const badge = <StatusBadge value={run.status} options={statusOptions} tone={runOutcomeTone(run, run.status, resolveTone)} />;
   return href ? <NavLink href={href} variant="inline" className="no-underline">{badge}</NavLink> : badge;
 }
 

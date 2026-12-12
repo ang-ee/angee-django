@@ -140,7 +140,7 @@ def test_a_reader_who_may_not_merge_is_refused_before_any_lock() -> None:
             outcomes = future.result(timeout=1.5)
 
     assert outcomes == [
-        ("refused", "Only an active person who may change every one of these records merges them in a batch."),
+        ("refused", "Only a person managing every record may merge them in a batch."),
     ]
 
 

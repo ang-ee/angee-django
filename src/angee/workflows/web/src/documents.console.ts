@@ -19,6 +19,13 @@ export const StepDecisionDocument = graphql(`
   }
 `);
 
+/** The selected run-graph step's result: what it took and gave, and whether it may run again. */
+export const StepRunResultDocument = graphql(`
+  query StepRunResult($id: String!) {
+    steprun_by_pk(id: $id) { id input output can_retry requires_duplicate_acknowledgement }
+  }
+`);
+
 export const RecordTimelineDocument = graphql(`
   query RecordTimeline($records: [TimelineRecordInput!]!, $runLimit: Int = 20, $run: String) {
     record_timeline(records: $records, run_limit: $runLimit, run: $run) {
@@ -40,7 +47,7 @@ export const RecordTimelineDocument = graphql(`
           }
         }
         graph_step_runs {
-          id label status hold outcome outcome_label failure_reason wait_reason notes { tone message }
+          id label status hold outcome outcome_label failure_reason wait_reason notes { tone message attempt }
           attempt page_index map_total map_settled created_at updated_at
           can_retry requires_duplicate_acknowledgement
           awaited_run { id display_name status }
@@ -48,7 +55,7 @@ export const RecordTimelineDocument = graphql(`
           records { id label operation record_model record_id }
           decision { ...DecisionCardFields }
           map_steps {
-            id label node_label map_index status hold outcome_label failure_reason wait_reason notes { tone message }
+            id label node_label map_index status hold outcome_label failure_reason wait_reason notes { tone message attempt }
             can_retry requires_duplicate_acknowledgement updated_at
             awaited_run { id display_name status }
             child_runs { id display_name status }
@@ -93,9 +100,10 @@ export const WorkflowRunGraphDocument = graphql(`
       graph {
         nodes {
           key label step_label rank body_key outcomes { outcome label }
+          body { step step_label config config_schema }
           item_counts { status count } item_attempts step_run_id
         }
-        edges { source outcome target taken }
+        edges { source outcome target taken item_count }
       }
     }
   }
@@ -121,24 +129,24 @@ export const RevokeWorkflowTriggerGrantDocument = graphql(`
 export const WorkflowStudioDocument = graphql(`
   query WorkflowStudio($id: String!, $target: ID!) {
     workflow_by_pk(id: $id) {
-      id permissions draft draft_revision layout published { number document }
+      id permissions subject_model draft draft_revision layout published { number document input_schema }
     }
     workflow_step_choices(id: $target) {
-      key label icon category defaults config_schema internal outcomes
+      key label icon category summary defaults config_schema internal outcomes input_schema output_schema schema_depends_on_config
     }
   }
 `);
 
 export const WorkflowStepOutcomesDocument = graphql(`
   query WorkflowStepOutcomes($id: ID!, $configurations: [WorkflowStepConfiguration!]!) {
-    workflow_step_outcomes(id: $id, configurations: $configurations) { node outcomes issues { node path code message } }
+    workflow_step_outcomes(id: $id, configurations: $configurations) { node outcomes input_schema output_schema issues { node path code message } }
   }
 `);
 
 export const SaveWorkflowDraftDocument = graphql(`
   mutation SaveWorkflowDraft($id: ID!, $draft: JSON!, $layout: JSON!, $revision: Int!, $nodeKeys: JSON!) {
     save_workflow_draft(id: $id, draft: $draft, layout: $layout, expected_revision: $revision, node_keys: $nodeKeys) {
-      revision diagnostics { node path code message }
+      ok revision diagnostics { node path code message }
     }
   }
 `);

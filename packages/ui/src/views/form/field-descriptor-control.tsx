@@ -162,6 +162,7 @@ function FieldDescriptorControlInstance({
     ...(field.minItems !== undefined ? { minItems: field.minItems } : {}),
     ...(field.maxItems !== undefined ? { maxItems: field.maxItems } : {}),
     ...(field.currencyField ? { currencyField: field.currencyField } : {}),
+    ...(field.widgetOptions ? { widgetOptions: field.widgetOptions } : {}),
     ...(field.statusDisplay ? { statusDisplay: field.statusDisplay } : {}),
     ...(field.relationEdit === null ? { relationEdit: null } : {}),
   };

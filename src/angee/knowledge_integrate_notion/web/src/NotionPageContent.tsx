@@ -18,7 +18,8 @@ const ROW_PAGE_SIZE = 20;
 
 type DatabaseRow = {
   id: string;
-  title: string;
+  /** Null for a page the reader cannot read: an identity stub. */
+  title: string | null;
   stale: boolean;
   properties: ReadonlyMap<string, NotionProperty>;
 };

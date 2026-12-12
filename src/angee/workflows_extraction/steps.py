@@ -112,7 +112,9 @@ class PreparePagesStep(_IOStep, Step[ExtractionSourceInput, PreparePagesOutput, 
     """Prepare each authorized source once before mapping its raster pages."""
 
     key = "prepare_pages"
+    icon = "files"
     label = "Prepare document pages"
+    summary = "Prepare a document's pages for recognition."
     outcomes = {"prepared": "Prepared"}
 
     def run(self, ctx: Any) -> Done:
@@ -145,7 +147,9 @@ class RecognizePageStep(_IOStep, Step[RecognizePageInput, RecognitionOutput, Inf
     """Recognize exactly one page at the fenced external-effect boundary."""
 
     key = "recognize_page"
+    icon = "eye"
     label = "Recognize one page"
+    summary = "Recognize the text on one document page."
     outcomes = {"recognized": "Recognized"}
 
     def run(self, ctx: Any) -> Done:
@@ -272,7 +276,9 @@ class ProcessEvidenceStep(_IOStep, Step[ProcessEvidenceInput, ProcessEvidenceOut
     """Interpret carriers through their profile and retain one immutable revision."""
 
     key = "process_evidence"
+    icon = "file"
     label = "Retain processed evidence"
+    summary = "Interpret recognized pages and keep one revision of the evidence."
     outcomes = {"processed": "Processed", "source_hold": "Source hold"}
 
     def run(self, ctx: Any) -> Done:
@@ -382,7 +388,9 @@ class InferEvidenceStep(_IOStep, Step[InferEvidenceInput, InferEvidenceOutput, I
     """Infer unresolved evidence while retaining failures and detecting stale bases."""
 
     key = "infer_evidence"
+    icon = "search"
     label = "Infer unresolved evidence"
+    summary = "Fill in evidence that recognition left unresolved."
     outcomes = {
         "inferred": "Inferred",
         "unchanged": "Unchanged",

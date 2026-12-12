@@ -1012,6 +1012,8 @@ class ThreadBindingMixin(PersistenceRulesMixin):
 class ThreadParentMixin(ParentAccessMixin, ThreadBindingMixin):
     """One thread-access parent rule, shared by instance, raw and collection writes."""
 
+    # Thread.merge_fields rebinds these copies when it folds the owning chatter.
+    merge_policies: ClassVar[Mapping[str, Any]] = {"parent": MergePolicy.KEEP}
     binding_fields = ("parent_content_type", "parent_object_id")
     binding_move_reasons = ("merge", "messaging.message.correct_source_thread")
     objects = ThreadBindingManager()
@@ -2722,22 +2724,33 @@ class Fragment(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True):
             raise ValidationError("Fragment content is immutable.")
         super().save(*args, **kwargs)
 
-    def part_count(self) -> int:
-        """Return how many actor-readable parts use this fragment."""
+    _use_answers = ReaderMemo("_messaging_fragment_uses")
 
-        return int(apps.get_model("messaging", "Part").objects.fragment_uses(self).count())
+    @classmethod
+    def prepare_use_counts(cls, fragments: Sequence[Fragment], actor: Any) -> None:
+        """Count every listed fragment's actor-readable uses once and remember each answer."""
 
-    def message_count(self) -> int:
-        """Return how many actor-readable messages use this fragment."""
+        pending = [fragment for fragment in fragments if cls._use_answers.get(fragment, "uses", actor) is None]
+        if not pending:
+            return
+        counts = cls._countable_parts(actor).fragment_use_counts([fragment.pk for fragment in pending])
+        for fragment in pending:
+            cls._use_answers.remember(fragment, "uses", actor, counts.get(fragment.pk, (0, 0)))
 
-        return int(
-            apps.get_model("messaging", "Part")
-            .objects.fragment_uses(self)
-            .order_by()
-            .values("message_id")
-            .distinct()
-            .count()
-        )
+    def use_counts(self, actor: Any) -> tuple[int, int]:
+        """The actor-readable (parts, messages) using this fragment: the page's batch, else one read."""
+
+        remembered = self._use_answers.get(self, "uses", actor)
+        if remembered is not None:
+            return remembered
+        return self._countable_parts(actor).fragment_use_counts([self.pk]).get(self.pk, (0, 0))
+
+    @staticmethod
+    def _countable_parts(actor: Any) -> Any:
+        """Parts the actor may read; with no ambient actor (permissions off) the manager's own scope."""
+
+        parts = apps.get_model("messaging", "Part").objects
+        return parts if actor is None else parts.with_actor(actor)
 
     def __str__(self) -> str:
         """Return a truncated preview for Django displays."""

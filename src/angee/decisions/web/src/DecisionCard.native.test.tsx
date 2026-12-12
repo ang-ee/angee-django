@@ -25,7 +25,7 @@ test("Decide closes the card before its run read refetch resolves", async () => 
   const open = decisionFixture({ records: [] });
   const answered = decisionFixture({
     ...open,
-    revision: open.revision + 1, is_open: false, permissions: [], verdict: ["accept"],
+    revision: (open.revision ?? 0) + 1, is_open: false, permissions: [], verdict: ["accept"],
     verdict_label: "Accept and archive", answered_at: "2026-11-03T10:00:00Z",
     answered_by: { display_name: "Reviewer" },
   });

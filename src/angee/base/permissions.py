@@ -265,6 +265,15 @@ def declared_rebac_schema(app_config: AppConfig) -> Schema | None:
     return binding.schema
 
 
+def composed_rebac_schema() -> Schema:
+    """Collect installed declarations for checks that must run before database sync."""
+    return Schema(definitions=[
+        definition for config in apps.get_app_configs()
+        if (schema := declared_rebac_schema(config)) is not None
+        for definition in schema.definitions
+    ])
+
+
 def declared_rebac_definition(model: type[models.Model]) -> Definition | None:
     """Read one model declaration without consulting database-backed policy."""
 

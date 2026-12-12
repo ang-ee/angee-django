@@ -1407,7 +1407,7 @@ def test_activity_completion_notifies_the_records_activity_followers() -> None:
             audience="member", username="activity-watcher", email="activity-watcher@example.com",
         )
         doc = ChatterDoc.objects.create(title="Activity notification")
-        _record_holders(doc, writer=author, reader=watcher)
+        _record_holders(doc, manager=author, reader=watcher)
         doc.message_subscribe(user=watcher, notification_policy="email", subtype_keys=("activity_done",))
 
     with actor_context(author):
@@ -1668,7 +1668,7 @@ def test_threaded_model_schedules_and_completes_an_activity() -> None:
     with system_context(reason="test threaded model record activity setup"):
         user = user_model.objects.create_user(audience="member", username="assignee", email="assignee@example.com")
         ticket = ChatterDoc.objects.create(title="Record activity case")
-        _record_holders(ticket, writer=user)
+        _record_holders(ticket, manager=user)
 
     with actor_context(user):
         ticket = ChatterDoc.objects.get(pk=ticket.pk)

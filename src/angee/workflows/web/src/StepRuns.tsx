@@ -58,6 +58,7 @@ export function StepRuns({ runId, nodeKeys }: {
       <Column field="map_total" header={t("step.mapTotal")} showWhen={(row) => row.is_map === true} />
       <Column field="status" header={t("run.status")} widget="statusBadge" />
       <Column field="outcome_label" header={t("run.outcome")} />
+      <Column field="failure_reason" header={t("run.failureReason")} />
       <Column field="attempt" header={t("step.attempts")} />
     </List>
     <Form readOnly returning={["can_retry", "requires_duplicate_acknowledgement", "can_reprocess_from", "reprocess_reruns",

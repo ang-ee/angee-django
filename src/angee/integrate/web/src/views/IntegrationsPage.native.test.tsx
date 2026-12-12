@@ -75,7 +75,8 @@ function Links() {
 function mountApp(childRouted = true) {
   const resources = [
     "integrate.Integration", "integrate.Vendor", "integrate.WebhookSubscription", "integrate.OAuthClient",
-    "integrate.ExternalAccount", "integrate.Credential", RECORD_LINK_MODEL, "example.RecordBridge", "notes.Note",
+    "integrate.ExternalAccount", "integrate.Credential", "integrate.HttpApiConnection", RECORD_LINK_MODEL,
+    "example.RecordBridge", "notes.Note",
   ].map((model) => testDataResource(model));
   history.replaceState(null, "", "/start");
   const app = createApp({

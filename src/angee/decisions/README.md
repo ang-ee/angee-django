@@ -18,6 +18,17 @@ administrator; concern links are references and do not lend authority. Existing 
 validation remains in the decision owner. Area packages must adapt producers
 that relied on the retired concern-based access scheme.
 
+Admission re-reads concerns before proposal validation and `prepare_request`.
+Ask-phase related IDs are read in batches. The asker, when it is the current
+workflow run's own service user, may cite references through the version's
+[trusted admission map](../workflows/README.md#reference-admission). Requesters,
+assignees and actorless evidence readers still need ordinary `read`, even when
+one also occupies the asking role. Applying an answer keeps ordinary related-row
+read and target write checks. Requests and evidence cannot choose permissions.
+Related-record admission refusals propagate as `ReferenceAdmissionDenied`
+(a `PermissionDenied`) through proposal validation and answering. Preserving
+that exception lets workflow execution discard staged disclosures on refusal.
+
 A consumer may contribute assignment fields through `Decision.assignee_fields()`
 and admission values through `Decision.prepare_request()`; their contracts and
 declaration check live on [Decision](models.py). Preparation runs in the ask's
@@ -172,7 +183,8 @@ open question in one transaction, again only in the asking owner's system contex
 asks `request`, withdraws the old question with the reason and links the replacement as
 `superseded_by`, so one question stays open and a stale answer to the old one meets the
 revision refusal. A question a requesting record retains (`requester_querysets`, a
-workflow step's) belongs to that asker, so supersede refuses it. Escalation is a
+workflow step's) belongs to that asker: supersede replaces it only when `held_by=`
+names that asker as its one requesting record, and refuses it otherwise. Escalation is a
 supersede naming the escalation's assignees; no question changes in place.
 `decision.replacement_request(due_at=, remind_after=, assignees=None)` derives that
 request from the stored question (kind, concerned records, proposal, context,

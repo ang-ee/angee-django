@@ -13,6 +13,7 @@ from angee.iam_integrate_oidc.models import CredentialOidc as AbstractCredential
 from angee.iam_integrate_oidc.models import OAuthClientOidc as AbstractOAuthClientOidc
 from angee.integrate.models import Credential as AbstractCredential
 from angee.integrate.models import ExternalAccount as AbstractExternalAccount
+from angee.integrate.models import HttpApiConnection as AbstractHttpApiConnection
 from angee.integrate.models import OAuthClient as AbstractOAuthClient
 from angee.integrate.models import Vendor as AbstractVendor
 from angee.integrate.models import WebhookSubscription as AbstractWebhookSubscription
@@ -46,7 +47,7 @@ from angee.storage.models import File as AbstractFile
 from angee.storage.models import Folder as AbstractFolder
 from angee.storage.models import MimeType as AbstractMimeType
 from angee.tags.testing import models as tags_models  # noqa: F401 -- register source-test models
-from angee.workflows.triggers import RecordChangedOptIn, TriggerGrantTarget
+from angee.workflows.triggers import DelegationTarget, RecordChangedOptIn
 from tests import (
     extraction_models,  # noqa: F401 -- register shared FK targets before database setup
     proposals_models,  # noqa: F401 -- register source-test models
@@ -128,7 +129,7 @@ class Vault(RecordChangedOptIn, VaultSpace, VaultProjects, AbstractVault):
         """The source delegates viewer shares on the workflow owner's existing vaults."""
         owner = trigger.workflow.owner
         return tuple(
-            TriggerGrantTarget(to_object_ref(vault), "viewer", "share")
+            DelegationTarget(to_object_ref(vault), "viewer", "share")
             for vault in cls.objects.with_actor(owner).filter(owner=owner).order_by("pk")
         )
 
@@ -173,6 +174,15 @@ class MarkdownPage(AbstractMarkdownPage, Page):
         app_label = "knowledge"
         db_table = "test_knowledge_markdown_page"
         rebac_resource_type = "knowledge/markdown_page"
+
+
+class HttpApiConnection(AbstractHttpApiConnection, Integration):
+    """HTTP API connection child, so the integrate console schema composes."""
+
+    class Meta(AbstractHttpApiConnection.Meta):
+        abstract = False
+        app_label = "integrate"
+        db_table = "test_integrate_http_api_connection"
 
 
 class NotionConnection(AbstractNotionConnection, Integration):

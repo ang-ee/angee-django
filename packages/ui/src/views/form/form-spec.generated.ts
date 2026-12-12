@@ -98,12 +98,14 @@ export interface FormSpecWire {
   removeLabel?: string;
   placeholder?: string;
   hidden?: boolean;
+  showWhen?: ShowWhen;
   layout?: "context" | "input";
   omittable?: boolean;
   presenceRequired?: boolean;
   defaultValue?: JsonValue;
   options?: Options;
   relation?: Relation;
+  widgetOptions?: WidgetOptions;
   minLength?: number;
   maxLength?: number;
   minItems?: number;
@@ -130,6 +132,16 @@ export interface FormSpecWire {
   prefixItems?: FormSpecWire[];
 }
 /**
+ * Show the field only while the sibling field holds one of the listed values.
+ */
+export interface ShowWhen {
+  field: string;
+  /**
+   * @minItems 1
+   */
+  in: [JsonValue, ...JsonValue[]];
+}
+/**
  * This interface was referenced by `undefined`'s JSON-Schema
  * via the `definition` "Relation".
  */
@@ -147,6 +159,9 @@ export interface Relation {
     title?: string;
   };
 }
+export interface WidgetOptions {
+  [k: string]: JsonValue;
+}
 /**
  * This interface was referenced by `undefined`'s JSON-Schema
  * via the `definition` "Annotations".
@@ -162,11 +177,13 @@ export interface Annotations {
   removeLabel?: string;
   placeholder?: string;
   hidden?: boolean;
+  showWhen?: ShowWhen;
   layout?: "context" | "input";
   omittable?: boolean;
   presenceRequired?: boolean;
   defaultValue?: JsonValue;
   options?: Options;
   relation?: Relation;
+  widgetOptions?: WidgetOptions;
   [k: string]: unknown;
 }

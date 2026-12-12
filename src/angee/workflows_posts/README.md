@@ -55,13 +55,9 @@ rows:
                 Read comment {subject[sqid]} and its thread, consult knowledge
                 where useful, and return the answer text. Return empty text
                 when no reply is needed.
-            next: {done: schedule, no_reply: close}
+            next: {done: schedule}
           schedule:
             step: schedule_reply
-            input: {from: converse}
-            next: {scheduled: close, replied: close}
-          close:
-            step: close_conversation
             input: {from: converse}
         results:
           - {from: check, when: [replied]}
@@ -70,9 +66,8 @@ rows:
           - {from: converse, when: [no_reply]}
 ```
 
-The result bindings preserve `replied`, `scheduled` or `no_reply` while
-`close_conversation` closes sessions after answered and empty turns through
-`AgentSession.close`. The consumer supplies its agent, workflow, feed trigger
+The result bindings preserve `replied`, `scheduled` or `no_reply`. The run
+closes the conversation it started when it finishes, whatever its outcome. The consumer supplies its agent, workflow, feed trigger
 and grants through resource documents. Install `workflows_messaging` for
 `message_ingested`, scoped to feed channels with condition
 `{direction: {_eq: inbound}, is_original_post: {_eq: false}}`. Historical and

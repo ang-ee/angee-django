@@ -28,7 +28,7 @@ from angee.graphql.testing.schemas import schema_addon as SchemaAddon
 from angee.iam.testing import create_user
 from angee.knowledge.testing import vault_for
 from angee.mcp.graphql import DEFAULT_QUERY_LIMIT, MAX_QUERY_LIMIT
-from angee.mcp.protocol import PUBLIC_SOURCES_META
+from angee.mcp.protocol import PUBLIC_SOURCES_META, WRITTEN_RECORDS_META
 from angee.mcp.tool_tags import ALWAYS_LOADED_TOOL_TAG
 from angee.provenance.evidence import EvidenceReference, readable_evidence
 
@@ -111,14 +111,19 @@ def test_read_page_projects_outline_and_backlinks() -> None:
         "backlinks { page title display_text } "
         "} }"
     )
+    # Nullable fields list null among their types, so a binding path still reads through them.
     markdown = tool.output_schema["properties"]["markdown"]
+    assert markdown["type"] == ["object", "null"]
     assert set(markdown["properties"]) == {"body", "body_hash", "word_count", "outline"}
-    assert markdown["properties"]["outline"]["items"]["properties"] == {
+    outline = markdown["properties"]["outline"]
+    assert outline["type"] == ["array", "null"]
+    assert outline["items"]["properties"] == {
         "level": {"type": "integer"},
         "text": {"type": "string"},
         "slug": {"type": "string"},
     }
     backlinks = tool.output_schema["properties"]["backlinks"]
+    assert backlinks["type"] == ["array", "null"]
     assert set(backlinks["items"]["properties"]) == {"page", "title", "display_text"}
 
 
@@ -186,6 +191,56 @@ def test_page_tools_publish_only_returned_pages_as_sources(transactional_db: Non
 
 
 @pytest.mark.usefixtures("knowledge_discovery")
+def test_create_page_publishes_the_page_it_created(transactional_db: None) -> None:
+    """A caller learns which record the write created, not as a cited source but as written."""
+    owner = create_user("knowledge-mcp-writer")
+    vault = vault_for(owner, name="Briefs")
+    with actor_context(owner):
+        created = async_to_sync(_registered_tools()["create_page"].run)({"vault": str(vault.sqid), "title": "Brief"})
+    sqid = created.structured_content["sqid"]
+    assert created.meta == {WRITTEN_RECORDS_META: {"references": [
+        {"model": "knowledge.Page", "id": sqid, "label": "Brief", "operation": "created"},
+    ]}}
+
+
+@pytest.mark.usefixtures("knowledge_discovery")
+def test_create_page_updates_the_titled_page_only_when_asked(transactional_db: None) -> None:
+    """A writer that runs again keeps one page: it changes it, and says it changed it."""
+    owner = create_user("knowledge-mcp-rewriter")
+    vault = vault_for(owner, name="Daily")
+    create = _registered_tools()["create_page"].run
+    with actor_context(owner):
+        first = async_to_sync(create)({"vault": str(vault.sqid), "title": "Today", "body": "one"})
+        with pytest.raises(ToolError, match="already exists"):
+            async_to_sync(create)({"vault": str(vault.sqid), "title": "Today", "body": "two"})
+        again = async_to_sync(create)(
+            {"vault": str(vault.sqid), "title": "Today", "body": "two", "if_exists": "UPDATE"},
+        )
+        body = apps.get_model("knowledge", "MarkdownPage").objects.get(sqid=first.structured_content["sqid"]).body
+    sqid = first.structured_content["sqid"]
+    assert again.structured_content["sqid"] == sqid
+    assert again.meta == {WRITTEN_RECORDS_META: {"references": [
+        {"model": "knowledge.Page", "id": sqid, "label": "Today", "operation": "changed"},
+    ]}}
+    assert body == "two"
+
+
+@pytest.mark.usefixtures("knowledge_discovery")
+def test_create_page_reports_the_operation_the_write_performed(transactional_db: None) -> None:
+    """The write says what it did: an update-or-create that found no page created one; a rewrite changed it."""
+    owner = create_user("knowledge-mcp-upserter")
+    vault = vault_for(owner, name="Weekly")
+    create = _registered_tools()["create_page"].run
+    arguments = {"vault": str(vault.sqid), "title": "Week", "body": "same", "if_exists": "UPDATE"}
+    with actor_context(owner):
+        made = async_to_sync(create)(arguments)
+        kept = async_to_sync(create)(arguments)
+    assert made.structured_content["write_operation"] == "created"
+    assert kept.structured_content["write_operation"] == "changed"
+    assert [item["operation"] for item in kept.meta[WRITTEN_RECORDS_META]["references"]] == ["changed"]
+
+
+@pytest.mark.usefixtures("knowledge_discovery")
 def test_search_passages_projects_ranked_evidence() -> None:
     tool = _registered_tools()["search_passages"]
     assert tool.annotations.readOnlyHint is True
@@ -240,7 +295,9 @@ def test_body_write_tools_project_the_payload(
     assert set(tool.parameters["properties"]) == args
     assert tool.parameters["required"] == required
     assert set(tool.output_schema["properties"]) == {"ok", "error", "error_code", "markdown"}
-    assert tool.output_schema["properties"]["markdown"]["properties"] == {"body_hash": {"type": "string"}}
+    assert tool.output_schema["properties"]["markdown"] == {
+        "type": ["object", "null"], "properties": {"body_hash": {"type": ["string", "null"]}},
+    }
 
 
 @pytest.mark.usefixtures("knowledge_discovery")

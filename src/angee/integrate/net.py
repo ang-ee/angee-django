@@ -59,12 +59,14 @@ class AddressNotAllowedError(ValidationError):
         super().__init__("URL host resolves to an address that is not allowed.")
 
 
-def parse_http_url(url: str) -> SplitResult:
+def parse_http_url(url: str, *, secure: bool = False) -> SplitResult:
     """Return a parsed HTTP(S) URL with a well-formed port and host, or raise ``ValidationError``.
 
     The scheme + host gate shared by the webhook delivery layer (which then pins
     the resolved address) and ``validate_public_url`` (which then checks every
     resolved address). Callers that need the public-IP check call the latter.
+    ``secure`` also requires https and refuses a user name or password in the
+    URL, for a URL a credential or a workflow sends to.
     """
 
     try:
@@ -76,6 +78,10 @@ def parse_http_url(url: str) -> SplitResult:
         raise ValidationError("URL must use http or https.")
     if not parsed.hostname:
         raise ValidationError("URL must include a host.")
+    if secure and parsed.scheme != "https":
+        raise ValidationError("URL must use https.")
+    if secure and (parsed.username is not None or parsed.password is not None):
+        raise ValidationError("URL cannot carry a user name or password.")
     return parsed
 
 

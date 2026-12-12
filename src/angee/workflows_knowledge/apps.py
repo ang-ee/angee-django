@@ -17,7 +17,10 @@ def end_deleted_contributions(sender: Any, *, instance: Any, **kwargs: Any) -> N
 
 
 class WorkflowsKnowledgeConfig(AppConfig):
+    """Name the addon readably: its steps are grouped under this name in Studio."""
+
     name = "angee.workflows_knowledge"
+    verbose_name = "Knowledge"
     default = True
 
     def ready(self) -> None:

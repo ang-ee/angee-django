@@ -53,6 +53,14 @@ describe("senderDisplayName", () => {
     expect(senderDisplayName(null, "Unknown")).toBe("Unknown");
     expect(senderDisplayName({ display_name: "", value: "" }, "—")).toBe("—");
   });
+
+  test("a sender the viewer cannot read, an identity stub, names no one: the fallback stands", () => {
+    const stub = { display_name: "parties.Handle hdl_2", value: null, avatar: null, party: null,
+      party_link_confirmed: null, merged_into: null };
+    expect(senderDisplayName(stub, "Support desk")).toBe("Support desk");
+    expect(senderDisplayName(stub)).toBe("");
+    expect(senderAvatarUrl(stub)).toBeUndefined();
+  });
 });
 
 describe("resolvedSender", () => {

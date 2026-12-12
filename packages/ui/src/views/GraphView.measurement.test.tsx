@@ -70,7 +70,7 @@ test("native measured anchored viewport is readable and the Fit control still fi
   await waitFor(() => expect(capture.instance!.getViewport().zoom).toBe(1));
   const anchor = capture.instance!.getNodesBounds(["node-0"]);
   const viewport = capture.instance!.getViewport();
-  expect(viewport.x + (anchor.x + anchor.width / 2) * viewport.zoom).toBeCloseTo(capture.width / 2);
+  expect(viewport.x + anchor.x * viewport.zoom).toBeCloseTo(24);
   expect(document.querySelector(".react-flow__minimap")).toBeTruthy();
   fireEvent.click(screen.getByRole("button", { name: /fit view/i }));
   await waitFor(() => expect(capture.instance!.getViewport().zoom).toBeLessThan(0.7));

@@ -62,6 +62,7 @@ class ChangesetLike(Protocol):
     touched: list[str]
     counts: dict[str, int]
     created_row: models.Model | None
+    origin: models.Model | None
     _state: ModelState
 
     def save(self, *, force_insert: bool = False, using: str | None = None) -> None: ...

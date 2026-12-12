@@ -54,6 +54,7 @@ def test_same_request_key_concurrent_starts_return_one_run(execution):
     """Separate PostgreSQL connections converge on the committed unique request."""
     actor, _ = execution
     workflow = load_workflow(document("entry"), key="same_key_start", actor=actor)
+    published = workflow.published
     ready = Barrier(3)
 
     def start():
@@ -68,6 +69,8 @@ def test_same_request_key_concurrent_starts_return_one_run(execution):
         ready.wait(timeout=10)
         assert first.result(timeout=15) == second.result(timeout=15)
     assert WorkflowRun.system_queryset().filter(request_key="test:concurrent_same_key").count() == 1
+    # Admission must not invalidate the relation cache another caller is using.
+    assert workflow.published is published
 
 
 def test_t1_duplicate_database_delivery_executes_one_body(execution, register_step):

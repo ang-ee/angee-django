@@ -1,6 +1,8 @@
 import { createUiTestProviders, type UiTestProviderOptions } from "@angee/ui/testing";
+import { ToastProvider } from "@angee/ui";
 import type { DataProvider, DocumentVariables } from "@angee/refine";
 import { testDataResource } from "@angee/metadata/testing";
+import type { ComponentProps } from "react";
 
 import type { DocumentType } from "@angee/gql/console";
 
@@ -33,7 +35,7 @@ export interface AcpProviderOptions {
   onPreferredAgentRead?: () => void;
 }
 export function createAcpTestProviders(agent: FakeAcpAgent, protocolVersion: number = agent.version, options: AcpProviderOptions = {}) {
-  return createUiTestProviders({
+  const providers = createUiTestProviders({
     resources: options.sessionBootstrap ? [sessionResource, ...(options.resources ?? [])] : options.resources,
     queryClientConfig: { defaultOptions: { queries: { retry: false, staleTime: Infinity } } },
     dataProvider: {
@@ -71,4 +73,8 @@ export function createAcpTestProviders(agent: FakeAcpAgent, protocolVersion: num
       },
     },
   });
+  function Provider({ children, ...props }: ComponentProps<typeof providers.Provider>) {
+    return <providers.Provider {...props}><ToastProvider>{children}</ToastProvider></providers.Provider>;
+  }
+  return { ...providers, Provider };
 }

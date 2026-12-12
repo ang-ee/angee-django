@@ -5,9 +5,9 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from contextvars import Context
 from dataclasses import replace
-from datetime import datetime
+from datetime import datetime, timedelta
 from time import monotonic
-from typing import Any, ClassVar, Literal, cast
+from typing import Any, ClassVar, Literal, Self, cast
 from urllib.parse import quote, urlencode
 from uuid import UUID
 
@@ -22,7 +22,7 @@ from rebac import actor_context, evaluator_scope, system_context
 from angee.base.implementations import resolve_impl_class
 from angee.base.models.merge import MergeableMixin
 from angee.base.models.trash import TrashMixin
-from angee.base.serialization import canonical_json_sha256
+from angee.base.serialization import canonical_json_sha256, json_equal
 from angee.integrate.credentials import CredentialKind
 from angee.integrate.discovery import ConnectionDiscovery
 from angee.integrate.errors import MAPPING_REFUSED, IntegrationError
@@ -237,14 +237,48 @@ class NotionMappedSnapshot(BaseModel):
     parent_key: str
     last_edited_time: datetime
     values: dict[str, Any] = Field(default_factory=dict)
-    inventory_started_at: datetime | None = Field(default=None, exclude_if=lambda value: value is None)
 
     @classmethod
     def from_node(cls, node: NotionNode) -> NotionMappedSnapshot:
         return cls(id=node.id, label=node.label, parent_key=node.parent_key, last_edited_time=node.last_edited_time)
 
 
-class NotionCursor(BaseModel):
+class NotionSyncCursor(BaseModel):
+    """Keep a fixed overlap boundary throughout a resumable delta or full inventory.
+
+    Old cursors without a watermark finish their full pass. Completed passes keep
+    only the watermark; the next starts a new observation window. Never advance
+    past the pass's start, since an edit can arrive while a listing is paginated.
+    """
+
+    watermark: datetime | None = None
+    started_at: datetime = Field(default_factory=timezone.now)
+    inventory: bool = True
+    latest: datetime | None = None
+
+    @classmethod
+    def for_stream(cls, stream: Any) -> Self:
+        cursor = cls.model_validate(stream.cursor)
+        if "started_at" not in stream.cursor:
+            cursor.inventory = cursor.watermark is None or stream.sweep_due()
+        return cursor
+
+    @property
+    def edited_since(self) -> datetime | None:
+        """Re-read the whole boundary minute, including edits sharing its timestamp."""
+        if self.inventory or self.watermark is None:
+            return None
+        return self.watermark.replace(second=0, microsecond=0)
+
+    def observe(self, nodes: Sequence[NotionNode]) -> None:
+        times = [node.last_edited_time for node in nodes]
+        self.latest = max([value for value in (self.latest, self.watermark, *times) if value is not None], default=None)
+
+    def completed(self) -> dict[str, Any]:
+        return {"watermark": min(self.latest or self.watermark or self.started_at, self.started_at).isoformat()}
+
+
+class NotionCursor(NotionSyncCursor):
     """Resume a bounded inventory, then resolve parents and links between known identities."""
 
     phase: Literal["search", "sources", "hierarchy"] = "search"
@@ -295,7 +329,7 @@ class NotionMapping(BaseModel):
 
     @property
     def stream_key(self) -> str:
-        """The native driver sorts partitions lexically and drains this bridge serially."""
+        """Stable sequence preference among equally serviced partitions of this serial bridge."""
         return f"{_MAPPED_STREAM_PREFIX}{self.sequence:04d}"
 
     @property
@@ -323,11 +357,10 @@ class NotionConfig(BaseModel):
         return mappings
 
 
-class NotionMappingCursor(BaseModel):
+class NotionMappingCursor(NotionSyncCursor):
     """Finish a current inventory before bounded absence and reference passes."""
 
     phase: Literal["inventory", "absence", "confirm_empty", "references", "withdraw"] = "inventory"
-    started_at: datetime = Field(default_factory=timezone.now)
     start_cursor: str | None = None
     pending: list[NotionNode] = Field(default_factory=list)
     after: str = ""
@@ -366,9 +399,11 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
     defaults = {"vendor": "notion"}
     requires_connection_discovery = True
     supports_identity_reads = True
+    reconciles_on_pull = True
     sync_parallelism = 1
     mapping_version: ClassVar[int] = 5
     mapped_version: ClassVar[int] = 2
+    reconcile_interval: ClassVar[timedelta] = timedelta(days=1)
     config_model = NotionConfig
     config_form_spec_json_fields = True
 
@@ -435,7 +470,10 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
         # Read configuration behind a concurrent save's row lock.
         with transaction.atomic():
             self.bridge.config = self.bridge.lock_capability().config
-        yield StreamDefinition("pages", kind=StreamKind.RECORD_REPLICA, mapping_version=self.mapping_version)
+        yield StreamDefinition(
+            "pages", kind=StreamKind.RECORD_REPLICA, mapping_version=self.mapping_version,
+            reconcile_interval=self.reconcile_interval,
+        )
         retained, bindings = self._validated_bindings()
         for partition, binding in bindings.items():
             retained.pop(partition, None)
@@ -496,24 +534,42 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
                 MappingContribution(digest, mapper_version, sequence=1),
             ),
             snapshot=not enabled,
+            reconcile_interval=self.reconcile_interval if enabled else None,
         )
 
-    def _listing(self, path: str, *, bound: int, after: str | None) -> NotionListing:
+    def _listing(
+        self, path: str, *, bound: int, after: str | None, edited_since: datetime | None = None,
+    ) -> NotionListing:
         payload: dict[str, Any] = {"page_size": bound}
         if after is not None:
             payload["start_cursor"] = after
+        if path == "search":
+            # Search has no timestamp filter. Read its newest prefix through the
+            # boundary minute; inventories keep reading to the end.
+            payload["sort"] = {"timestamp": "last_edited_time", "direction": "descending"}
+        else:
+            payload["sorts"] = [{"timestamp": "last_edited_time", "direction": "ascending"}]
+            if edited_since is not None:
+                payload["filter"] = {
+                    "timestamp": "last_edited_time", "last_edited_time": {"on_or_after": edited_since.isoformat()},
+                }
         try:
-            return self._request(NotionListing, path, payload=payload)
+            listing = self._request(NotionListing, path, payload=payload)
         except NotionResponseError as error:
             if error.refusal.status == 400 and after:
                 raise CursorInvalid() from error
             raise
+        if path == "search" and edited_since is not None:
+            recent = [node for node in listing.results if node.last_edited_time >= edited_since]
+            if len(recent) < len(listing.results):
+                listing = listing.model_copy(update={"results": recent, "has_more": False, "next_cursor": None})
+        return listing
 
     def extract(self, stream: Any, page_bound: int, *, deadline: float | None = None) -> StreamPage:
         """Commit each bounded batch with its continuation."""
         if stream.key.startswith(_MAPPED_STREAM_PREFIX):
             return self._extract_mapping(stream, min(page_bound, 100), deadline=deadline)
-        cursor = NotionCursor.model_validate(stream.cursor)
+        cursor = NotionCursor.for_stream(stream)
         bound = min(page_bound, 10)
         snapshots: list[NotionSnapshot] = []
         if cursor.phase == "hierarchy" and not cursor.pending:
@@ -521,7 +577,10 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
             records = self._changes(stream, [NotionSnapshot.model_validate(link.source_payload) for link in links])
             cursor.after = links[-1].external_key if links else ""
             exhausted = len(links) < bound
-            return StreamPage(records, {} if exhausted else cursor.model_dump(mode="json"), exhausted=exhausted)
+            return StreamPage(
+                records, cursor.completed() if exhausted else cursor.model_dump(mode="json"),
+                exhausted=exhausted, reconciled=exhausted and cursor.inventory,
+            )
 
         if not cursor.pending:
             source = None
@@ -538,7 +597,7 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
                     return StreamPage((), cursor.model_dump(mode="json"), exhausted=False)
             path = "search" if source is None else f"data_sources/{source.external_key}/query"
             try:
-                listing = self._listing(path, bound=bound, after=cursor.start_cursor)
+                listing = self._listing(path, bound=bound, after=cursor.start_cursor, edited_since=cursor.edited_since)
             except NotionResponseError as error:
                 if source is None or error.refusal.status not in {403, 404}:
                     raise
@@ -546,6 +605,7 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
                 snapshots.append(NotionSnapshot(node=source_snapshot.node, unavailable=True))
                 listing = NotionListing(results=[], has_more=False, next_cursor=None)
             cursor.pending = listing.results
+            cursor.observe(listing.results)
             cursor.start_cursor = listing.continuation(cursor.start_cursor)
             if not listing.has_more:
                 if source is not None:
@@ -570,7 +630,7 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
 
     def _extract_mapping(self, stream: Any, bound: int, *, deadline: float | None) -> StreamPage:
         binding = self._active_binding(stream)
-        cursor = NotionMappingCursor.model_validate(stream.cursor)
+        cursor = NotionMappingCursor.for_stream(stream)
         if binding is None:
             cursor.phase = "withdraw"
             rows = stream.links.exclude(status=LinkStatus.TOMBSTONE)
@@ -580,12 +640,14 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
             if not cursor.pending:
                 listing = self._listing(
                     f"data_sources/{stream.partition}/query", bound=bound, after=cursor.start_cursor,
+                    edited_since=cursor.edited_since,
                 )
                 if listing.request_status is not None and listing.request_status.get("type") != "complete":
                     raise IntegrationError("Notion returned an incomplete data source inventory.")
                 if any(not node.belongs_to(stream.partition) for node in listing.results):
                     raise IntegrationError("Notion returned a row outside the selected data source.")
                 cursor.pending = listing.results
+                cursor.observe(listing.results)
                 cursor.start_cursor = listing.continuation(cursor.start_cursor)
                 cursor.listed |= bool(listing.results)
             previous = {
@@ -603,14 +665,13 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
                     if not records or not error.transient:
                         raise
                     break
-                snapshot.inventory_started_at = cursor.started_at
                 records.append(self._mapped_change(
                     snapshot, binding, link, tombstone=node.is_trashed, failure=failure,
                 ))
             del cursor.pending[:len(records)]
             if not cursor.pending and cursor.start_cursor is None:
                 # An empty listing cannot establish absence for retained links.
-                cursor.phase = "absence" if cursor.listed else "confirm_empty"
+                cursor.phase = ("absence" if cursor.listed else "confirm_empty") if cursor.inventory else "references"
             return StreamPage(records, cursor.model_dump(mode="json"), exhausted=False)
         elif cursor.phase == "absence":
             rows = stream.links.absence_candidates(started=cursor.started_at, children=False)
@@ -619,7 +680,7 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
         else:
             rows = stream.links.filter(
                 status=LinkStatus.CURRENT,
-                source_payload__inventory_started_at=cursor.model_dump(mode="json")["started_at"],
+                last_seen_at__gte=cursor.started_at,
             )
 
         if cursor.phase in {"absence", "confirm_empty"}:
@@ -648,7 +709,10 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
                 self._mapped_change(NotionMappedSnapshot.model_validate(link.source_payload), binding, link)
                 for link in links
             ]
-        return StreamPage(records, {} if exhausted else cursor.model_dump(mode="json"), exhausted=exhausted)
+        return StreamPage(
+            records, ({} if binding is None else cursor.completed()) if exhausted else cursor.model_dump(mode="json"),
+            exhausted=exhausted, reconciled=exhausted and cursor.inventory and binding is not None,
+        )
 
     def _verify_source_fields(self, binding: NotionMapping) -> None:
         source = self._read_node("data_source", binding.data_source_id)
@@ -764,6 +828,12 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
                     details={"message": "The configured mapping could not read one or more Notion property values."},
                 )
         payload = snapshot.model_dump(mode="json")
+        if link is not None and "inventory_started_at" in link.source_payload:
+            # Compatibility without a mass rewrite: ignore the retired marker
+            # when comparing, and drop it only alongside a real payload change.
+            prior = {key: value for key, value in link.source_payload.items() if key != "inventory_started_at"}
+            if json_equal(prior, payload):
+                payload = link.source_payload
         return RecordChange(
             external_key=str(snapshot.id), source_payload=payload,
             source_hash="" if tombstone else canonical_json_sha256(snapshot.values),
@@ -1143,8 +1213,7 @@ class NotionBackend(BridgeImpl, HttpClientMixin):
                     link.external_key, link.source_payload, link.source_hash,
                     remote_version=link.remote_version, failure=unavailable,
                 )
-            snapshot = previous.model_copy(update={"inventory_started_at": None})
-            return self._mapped_change(snapshot, binding, link, failure=unavailable)
+            return self._mapped_change(previous, binding, link, failure=unavailable)
         if node.is_trashed or not node.belongs_to(stream.partition):
             return self._mapped_change(NotionMappedSnapshot.from_node(node), binding, link, tombstone=True)
         snapshot, failure = self._mapped_snapshot(node, binding, previous=previous)

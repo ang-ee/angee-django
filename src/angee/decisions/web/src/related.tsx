@@ -36,9 +36,10 @@ function DecisionConcernsGroup({ context, label }: { context: ChatterViewContext
   const query = useDecisionRead(recordId(context));
   const decision = query.data?.decisions_by_pk;
   const references = useMemo(() => contextRecords(parseDecisionContext(decision?.context)), [decision?.context]);
-  const records = decision?.records.flatMap((record) => record.record_model && record.record_id
+  // A decision the reader cannot read is an identity stub: it concerns no record they may see.
+  const records = (decision?.records ?? []).flatMap((record) => record.record_model && record.record_id
     ? [{ model: record.record_model, id: record.record_id, label: references.find((reference) => reference.id === record.record_id)?.label || undefined }]
-    : []) ?? [];
+    : []);
   return <>{label()}<li>
     {query.error ? <ErrorBanner description={query.error.message} />
       : !query.data ? <PaneRowsSkeleton loadingLabel={t("related.loading")} rowCount={1} />
@@ -61,7 +62,7 @@ function recordDecisions(data: ReturnType<typeof useRecordDecisions>["data"]) {
   const decisions = data?.decision_records.flatMap((link) => link.decision ? [link.decision] : []) ?? [];
   // Open questions first, then the newest answers.
   return decisions.sort((a, b) => Number(b.is_open) - Number(a.is_open)
-    || (b.answered_at ?? b.created_at).localeCompare(a.answered_at ?? a.created_at));
+    || (b.answered_at ?? b.created_at ?? "").localeCompare(a.answered_at ?? a.created_at ?? ""));
 }
 
 /** Decisions are their own record pages; every other record lists the decisions that concern it. */
@@ -90,7 +91,7 @@ function RecordDecisionsGroup({ context, label }: { context: ChatterViewContext;
     {query.error ? <ErrorBanner description={query.error.message} />
       : !query.data ? <PaneRowsSkeleton loadingLabel={t("related.loading")} rowCount={1} />
         : <PaneRows>{decisions.map((decision) => <li key={decision.id}>
-          <PaneRow icon="check" tone={decision.is_open ? "warning" : "success"} needsMe={decision.is_open}
+          <PaneRow icon="check" tone={decision.is_open ? "warning" : "success"} needsMe={decision.is_open ?? undefined}
             title={decision.kind_label}
             detail={decision.is_open ? t("related.open") : decision.verdict_label}
             meta={<AbsoluteTime value={decision.answered_at ?? decision.created_at} display="date" />}

@@ -20,7 +20,7 @@ import { fieldWidgetId, type FieldDescriptor } from "../page";
 import { directDottedPathMessages } from "./validation-errors";
 import { fieldErrorMessages, isCompositeFieldDescriptor, missingDraftValues, pathHolding, seedPreset, visibleFields, type FormValues } from "./form-view-model";
 import { usePresetMemory } from "./ActionFormProvider";
-import { DescriptorPresenceControl } from "./descriptor-presence-control";
+import { DescriptorPresenceControl, presentedValue } from "./descriptor-presence-control";
 import {
   RecordFieldMarkControl, UnregisteredImplementationExplanation, explainsBeside, useUnregisteredImplementationExplanation,
 } from "./record-field-marks";
@@ -119,12 +119,14 @@ export interface DescriptorFieldListProps {
    * controls also unmount for tabs and sections.
    */
   unregisterHidden?: boolean;
+  /** Draw each field's label. Off when a surrounding heading already names a single field. Defaults to on. */
+  showLabels?: boolean;
 }
 
 /** Render descriptors in the value tree of the enclosing ActionFormProvider's React Hook Form form.
  * @kind surface
  */
-export function DescriptorFieldList({ fields, readOnly = false, unregisterHidden = false }: DescriptorFieldListProps): React.ReactElement {
+export function DescriptorFieldList({ fields, readOnly = false, unregisterHidden = false, showLabels = true }: DescriptorFieldListProps): React.ReactElement {
   const form = useFormContext<Record<string, unknown>>();
   const memory = usePresetMemory();
   if (!form) throw new Error("DescriptorFieldList requires a React Hook Form FormProvider.");
@@ -156,6 +158,7 @@ export function DescriptorFieldList({ fields, readOnly = false, unregisterHidden
         <LabeledDescriptorField
           key={field.controlKey}
           field={field}
+          showLabel={showLabels}
           value={control.value}
           dialogValues={values}
           messages={fieldState.error ? fieldErrorMessages(
@@ -225,6 +228,7 @@ export function LabeledDescriptorField({
   showDescription = true,
   loading = false,
   onChange: changeValue,
+  onRowChange: changeRow,
   onCommit,
   controlRef,
 }: {
@@ -246,6 +250,8 @@ export function LabeledDescriptorField({
   /** The control's own pending state (the record form's repair: its answer, or a save, is pending). */
   loading?: boolean;
   onChange: (value: unknown) => void;
+  /** Patch sibling values in `dialogValues` together with this field's own. */
+  onRowChange?: (patch: Record<string, unknown>) => void;
   onCommit?: () => void;
   controlRef?: (target: WidgetFocusTarget | null) => void;
 }): React.ReactElement | null {
@@ -254,6 +260,9 @@ export function LabeledDescriptorField({
   const onChange = (next: unknown) => {
     if (!readOnly && !disabled) changeValue(next);
   };
+  const onRowChange = changeRow && ((patch: Record<string, unknown>) => {
+    if (!readOnly && !disabled) changeRow(patch);
+  });
   const controlId = `mutation-field-${generatedId}`;
   const labelId = `${controlId}-label`;
   const isCompositeField = isCompositeFieldDescriptor(field);
@@ -283,12 +292,13 @@ export function LabeledDescriptorField({
     </FieldLabel>
     <RecordFieldMarkControl field={field.name} label={field.label} /></div>
   ) : null;
+  const shown = presentedValue(field, value);
   const control = (
     <DescriptorPresenceControl field={field} value={value} readOnly={readOnly || disabled} onChange={onChange} onCommit={onCommit} controlRef={controlRef}>
     {field.control ? (
       field.control({
         id: controlId,
-        value,
+        value: shown,
         readOnly: Boolean(readOnly || disabled),
         invalid,
         controlRef,
@@ -305,7 +315,7 @@ export function LabeledDescriptorField({
         invalid={invalid}
         field={field}
         relation={field.relation}
-        value={value}
+        value={shown}
         readOnly={readOnly || disabled}
         onChange={onChange}
         onCommit={onCommit}
@@ -314,11 +324,12 @@ export function LabeledDescriptorField({
     ) : (
       <FieldDescriptorControl
         field={field}
-        value={value}
+        value={shown}
         row={dialogValues}
         messages={messages}
         readOnly={readOnly}
         disabled={disabled}
+        onRowChange={onRowChange}
         controlProps={{
           id: controlId,
           "aria-invalid": invalid || undefined,

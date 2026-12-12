@@ -261,10 +261,11 @@ again; merging the two withdraws the directory's proposal. The `same_as` rule's
 reconciler withdraws only its own rule's pairs, so it leaves the directory's
 standing, and the rule's earlier proposals of address pairs stay reviewable.
 
-The survivor of a merge takes every link of the merged person, so a person who
-writes both may merge any pair, an account's own person or a person a two-way
-card names included, except two live contacts of one pull-only directory: the
-source keeps them separate, and the directory's statements would overwrite each
+The survivor of a merge takes every link of the merged person. A person needs
+`write` on the survivor and `delete` on each merged record. Those permissions also
+admit an account's own person or a contact named by a two-way card. Two live
+contacts of one pull-only directory are refused: the source keeps them separate,
+and the directory's statements would overwrite each
 other on every sync. A tombstoned link does not count, so once the source has
 merged or removed one of them, the two merge (`PartyManager.directory_merge_blocker`,
 from `Party.validate_merge`). A trashed person is
@@ -596,17 +597,16 @@ caller gave; so a person's merge (`merge_records`) admits only another spelling 
 kept address, the same platform and person-matching key as the rule computes it
 from each value (never the stored column, which the key repair may not have
 reached; a number the phone rule reads only as its digits, `Handle.is_fallback_key`,
-is no one address), unless that person is a contact
-administrator: an effective member of `parties/role:contact_admin`, as platform
-administrators are. Anyone else is refused and merges the contacts instead,
+is no one address), unless that person manages the current contact of every
+involved handle (`Handle.validate_merge`). An unlinked handle has no contact
+authority for this exception. Anyone else is refused and merges the contacts instead,
 which says two addresses reach one person and moves no address. Messages already
 written keep the handle they were written to. A system fold (`reidentify`
 folding an `@lid` into its number) merges any two handles on one platform. The
 merge writes the redirect before it resolves both handles' parties, so a contact
-administrator, who writes a handle only through the party it reaches, completes
-it. That merge leaves the merged handle on no contact, so the administrator
-cannot revert it: a platform administrator can, and so can the handles' creator
-when the contact is also theirs to write.
+manager, who writes a handle only through the party it reaches, completes
+it. Reverting the merge requires current authority over the retained handle and
+the moved rows.
 
 A handle's ingestion keys, `platform`, `value` and `external_id`, are written
 once (`Handle.immutable_fields`, through the foundation's `ImmutableFieldsMixin`).
@@ -724,13 +724,9 @@ dialog says what to do. A grouped list gives a set per group. Under the list's
 "Select all N" (`selectAllMatching`), a list grouped by one text merge field
 gives every group its read matches, each a set, listed page by page through the
 list resource's own groups read (at most 1,000 a confirm). The dialog lists the
-sets before anything merges. Only an active person account that may merge every record away may (the party's
-`batch_merge` permission, `merge_away & person->active_member`: a set's oldest
-survives, so each member may be the one merged; a contact manager, who writes but
-merges nothing away, is offered no set, and a set where exactly one record lacks
-`merge_away` is not offered though it could merge with that record surviving, on
-the compare page); a service or agent
-account merges nothing, and no agent tool offers it. A set never holds an account's
+sets before anything merges. `PartyManager.batch_mergeable` admits only a person
+who holds `manage` on every member. A service or agent account merges nothing
+through this batch verb, and no agent tool offers it. A set never holds an account's
 own person (merged by hand, on the compare page), records of two kinds, a trashed
 or merged record, or two records a person kept apart; each is refused for that set
 with its reason, and a set merges exactly as the person confirmed it or not at all.

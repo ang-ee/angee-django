@@ -677,14 +677,21 @@ class StatementPairManager[T: StatementPair](_StatementPairManagerBase[T]):
         )
 
     def for_pair(self, left: Any, right: Any) -> Any:
+        """Read both persisted endpoints, including retained trash, before binding their evidence pair.
+
+        The pair carries ``left``'s audited system reason when it has one, else its actor: with
+        enforcement off every caller is unscoped, yet a person still asks as themselves.
+        """
+
         model = _statement_foreign_key(self.model, "left").remote_field.model
         if not all(isinstance(row, model) and row.pk is not None for row in (left, right)) or left.pk == right.pk:
             raise ValidationError("A pair requires two distinct persisted endpoints of its declared model.")
         actor = instance_actor(left)
         _, elevated = left.effective_actor(strict=True)
         if not (elevated and actor is None) and not StatementSourceMixin.is_trusted_system_source(actor):
+            visible = model._default_manager.including_trashed()
+            visible = visible.with_actor(actor).with_action("read") if actor is not None else visible.none()
             for endpoint in (left, right):
-                visible = require_rebac_queryset(model, actor=actor).with_action("read")
                 if not visible.filter(pk=endpoint.pk).exists():
                     raise PermissionDenied("A pair requires read on both endpoints.")
         ordered = sorted((left, right), key=lambda endpoint: endpoint.pk)
@@ -694,9 +701,9 @@ class StatementPairManager[T: StatementPair](_StatementPairManagerBase[T]):
                 left_id=ordered[0].pk,
                 right_id=ordered[1].pk,
             )
-            if elevated:
-                pair.sudo(reason=system_write_reason(left))
-            else:
+            if (reason := system_write_reason(left)) is not None:
+                pair.sudo(reason=reason)
+            elif actor is not None:
                 pair.with_actor(actor)
             if pair.is_trashed:
                 if actor is not None or not elevated:

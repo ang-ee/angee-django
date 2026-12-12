@@ -243,6 +243,7 @@ class ClarifyTests(IntakeAccessCase):
     def admitted(self, user):
         need = self.need(email="", party=self.party(user))
         self.as_user(need).decide_access("intake.approve")
+        need.task.with_actor(self.owner).grant_record_access("commenter", user)
         return need
 
     def channel(self, backend_class="email"):
@@ -539,7 +540,7 @@ class ClarifyTests(IntakeAccessCase):
 
         with system_context(reason="tests.intake.review.reviewer"):
             self.Task._base_manager.get(pk=need.task_id).grant_record_access("editor", self.writer)
-        channel.with_actor(self.owner).grant_record_access("reader", self.writer)
+        channel.integration_ptr.with_actor(self.owner).grant_record_access("viewer", self.writer)
         return self.writer
 
     @override_settings(MAILERS=TRANSPORT)
@@ -575,7 +576,7 @@ class ClarifyTests(IntakeAccessCase):
         message_model = apps.get_model("messaging", "Message")
         channel = self.channel()
         replier = self.writer
-        channel.with_actor(self.owner).grant_record_access("replier", replier)
+        channel.integration_ptr.with_actor(self.owner).grant_record_access("commenter", replier)
         with system_context(reason="tests.intake.review.stranger"):
             stranger = self.User.objects.create_user(username="route-stranger")
         rows = {

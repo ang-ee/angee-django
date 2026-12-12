@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 from django.apps import apps
+from django.core.exceptions import ValidationError
 from django.db import OperationalError
 from django.db.models.functions import Now
 from django.utils import timezone
@@ -21,13 +22,14 @@ from angee.agents.backends import InferenceDiagnostic, TransientInferenceError
 from angee.agents.models import AgentLifecycle, RuntimeStatus
 from angee.agents.testing.providers import make_provider
 from angee.agents_integrate_ollama.backend import OllamaInferenceBackend
+from angee.iam.testing import create_user
 from angee.workflows.context import StepContext
 from angee.workflows.definition import DefinitionInvalid
 from angee.workflows.execution import executor
 from angee.workflows.states import RunStatus, StepRunStatus
-from angee.workflows.steps import Step
-from angee.workflows.testing.drivers import load_workflow, run_until, start_run
-from angee.workflows_agents.steps import SETTLEMENT_ALLOWANCE, AgentCall
+from angee.workflows.steps import SETTLEMENT_ALLOWANCE, Step
+from angee.workflows.testing.drivers import load_workflow, publish_draft, run_until, start_run, step_notes
+from angee.workflows_agents.steps import AgentCall
 
 pytestmark = pytest.mark.django_db(transaction=True)
 
@@ -230,7 +232,7 @@ def test_an_unusable_answer_settles_the_fallback_after_one_request(
     assert rows["agent"].status == StepRunStatus.SUCCEEDED
     assert rows["agent"].outcome == "no_answer"
     assert rows["agent"].output == {"output": FALLBACK}
-    [note] = rows["agent"].notes
+    [note] = step_notes(rows["agent"])
     assert note["tone"] == "warning" and reason in note["message"]
     assert rows["consume"].input == {"relevant": True, "escalate": False}
     assert run.status == RunStatus.SUCCEEDED
@@ -275,7 +277,7 @@ def test_a_call_that_runs_out_of_time_keeps_its_claim_and_settles_the_fallback(
     assert rows["agent"].status == StepRunStatus.SUCCEEDED
     assert rows["agent"].outcome == "no_answer"
     assert rows["agent"].output == {"output": FALLBACK}
-    [note] = rows["agent"].notes
+    [note] = step_notes(rows["agent"])
     assert InferenceDiagnostic.TEMPORARY_FAILURE.message in note["message"]
     assert run.status == RunStatus.SUCCEEDED
 
@@ -343,7 +345,7 @@ def test_an_agent_that_cannot_answer_settles_the_fallback_without_a_request(
     assert model.requests == []
     assert rows["agent"].outcome == "no_answer"
     assert rows["agent"].output == {"output": FALLBACK}
-    assert reason in rows["agent"].notes[-1]["message"]
+    assert reason in step_notes(rows["agent"])[-1]["message"]
     assert run.status == RunStatus.SUCCEEDED
 
 
@@ -393,3 +395,111 @@ def test_publication_refuses_a_bad_fallback_and_an_undeclared_binding(
         load_workflow(document(agent, **change), key="agent-call", actor=actor, subject_model="agents.Agent")
 
     assert {(issue.node, issue.code) for issue in refused.value.issues} == {(node, code)}
+
+
+def start_subjectless_call(agent: Any, actor: Any, *, template: str) -> Any:
+    graph = document(agent)
+    graph["nodes"]["agent"]["config"]["prompt_template"] = template
+    workflow = load_workflow(graph, key="agent-call-subjectless", actor=actor, subject_model="")
+    return start_run(workflow, actor=actor, input={"text": "Invented text."})
+
+
+def test_a_run_without_a_subject_asks_with_only_its_input(
+    execution: Any, model: Model, settings: Any,
+) -> None:
+    actor, _sent = execution
+    agent = make_agent(actor)
+    settings.ANGEE_INFERENCE_APPROVED_DEPLOYMENTS = {"protected_chat": [agent.model.deployment_identity()]}
+    model.script.append(json.dumps(ANSWER))
+
+    run = run_until(start_subjectless_call(agent, actor, template="Decide: {input[text]}"))
+    rows = rows_of(run)
+
+    assert rows["agent"].outcome == "done"
+    assert run.status == RunStatus.SUCCEEDED
+    [(messages, _info, _acting)] = model.requests
+    [prompt] = [
+        part.content for message in messages if isinstance(message, ModelRequest)
+        for part in message.parts if isinstance(part, UserPromptPart)
+    ]
+    assert prompt == "Decide: Invented text."
+
+
+def test_a_subject_template_in_a_run_without_a_subject_fails_readably(execution: Any, model: Model) -> None:
+    actor, _sent = execution
+    agent = make_agent(actor)
+
+    run = run_until(start_subjectless_call(agent, actor, template="Record {subject[sqid]}"))
+
+    assert run.status == RunStatus.FAILED
+    assert model.requests == []
+    assert "prompt template" in (run.failure_reason or "")
+
+
+def test_named_inputs_take_each_value_from_its_own_source(execution: Any, model: Model, settings: Any) -> None:
+    """Two producers fill two named inputs; the template reads both."""
+    actor, _sent = execution
+    agent = make_agent(actor)
+    settings.ANGEE_INFERENCE_APPROVED_DEPLOYMENTS = {"protected_chat": [agent.model.deployment_identity()]}
+    model.script.append(json.dumps(ANSWER))
+    graph = document(agent)
+    graph["nodes"]["agent"]["config"]["inputs"] = ["text", "focus"]
+    graph["nodes"]["agent"]["config"]["prompt_template"] = "Focus {input[focus]}: {input[text]}"
+    graph["nodes"]["agent"]["input"] = {
+        "text": {"from": "input", "path": ["text"]},
+        "focus": {"value": "tools"},
+    }
+    workflow = load_workflow(graph, key="agent-call-named", actor=actor, subject_model="")
+
+    run = run_until(start_run(workflow, actor=actor, input={"text": "Invented text."}))
+
+    assert run.status == RunStatus.SUCCEEDED
+    [(messages, _info, _acting)] = model.requests
+    [prompt] = [
+        part.content for message in messages if isinstance(message, ModelRequest)
+        for part in message.parts if isinstance(part, UserPromptPart)
+    ]
+    assert prompt == "Focus tools: Invented text."
+
+
+@pytest.mark.parametrize("change", ["undeclared", "missing", "reserved"])
+def test_named_inputs_are_checked_at_publication(execution: Any, model: Model, change: str) -> None:
+    actor, _sent = execution
+    agent = make_agent(actor)
+    graph = document(agent)
+    graph["nodes"]["agent"]["config"]["inputs"] = ["data"] if change == "reserved" else ["text", "focus"]
+    graph["nodes"]["agent"]["input"] = {"text": {"from": "input", "path": ["text"]}}
+    if change == "undeclared":
+        graph["nodes"]["agent"]["input"].update({"focus": {"value": "x"}, "other": {"value": "y"}})
+
+    with pytest.raises(DefinitionInvalid):
+        load_workflow(graph, key=f"agent-call-named-{change}", actor=actor, subject_model="")
+
+
+def test_publication_refuses_an_agent_its_publisher_cannot_call(execution: Any, model: Model) -> None:
+    actor, _sent = execution
+    agent = make_agent(actor)
+    workflow = load_workflow(document(agent), key="agent-call-editor", actor=actor, subject_model="agents.Agent")
+    editor = create_user("editor@example.test")
+    with system_context(reason="tests.agent_call.editor"):
+        workflow.system_grant_record_access("editor", editor)
+
+    with pytest.raises(DefinitionInvalid) as refused:
+        publish_draft(workflow, draft=document(agent), actor=editor)
+
+    [issue] = [issue for issue in refused.value.issues if issue.code == "publisher_access"]
+    assert issue.node == "agent"
+    assert "commenter" in issue.message
+
+
+@pytest.mark.parametrize("inputs", [["text", "text"], ["session"]])
+def test_both_agent_steps_refuse_the_same_bad_inputs_with_the_same_message(inputs: list[str]) -> None:
+    from angee.workflows_agents.steps import StartConversation
+
+    config = {"agent": "agt_any", "prompt_template": "{input}", "inputs": inputs}
+    messages = []
+    for step, extra in ((AgentCall, {"output": {"type": "object"}, "fallback": {}}), (StartConversation, {})):
+        with pytest.raises(ValidationError) as refused:
+            step.parse_config({**config, **extra})
+        messages.append(refused.value.message_dict)
+    assert messages[0] == messages[1]

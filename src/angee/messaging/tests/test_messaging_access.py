@@ -18,7 +18,7 @@ Vendor = apps.get_model("integrate", "Vendor")
 
 
 def test_tag_attachment_requires_write_on_the_conversation(db: str) -> None:
-    """Conversation writers tag readable messages, including retained trash; viewers cannot."""
+    """Conversation writers tag active messages; viewers and hidden targets are refused."""
 
     del db
     with system_context(reason="tests.messaging.annotation_setup"):
@@ -39,7 +39,8 @@ def test_tag_attachment_requires_write_on_the_conversation(db: str) -> None:
     with actor_context(annotator):
         assert len(TagAssignment.objects.attach("messaging/message", message.sqid, [tag.sqid])) == 1
         assert TagAssignment.objects.detach("messaging/message", message.sqid, [tag.sqid]) == 1
-        assert len(TagAssignment.objects.attach("messaging/message", hidden.sqid, [tag.sqid])) == 1
+        with pytest.raises(ValueError, match="tag target not found"):
+            TagAssignment.objects.attach("messaging/message", hidden.sqid, [tag.sqid])
         with pytest.raises(ValueError):
             TagAssignment.objects.attach("messaging/message", unrelated.sqid, [tag.sqid])
     channel.integration_ptr.with_actor(owner).revoke_record_access("editor", annotator)

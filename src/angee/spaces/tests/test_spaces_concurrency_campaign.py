@@ -7,7 +7,7 @@ import pytest
 from django.apps import apps
 from django.db import close_old_connections, connection, connections, transaction
 from django.test.utils import CaptureQueriesContext
-from rebac import PermissionDenied, actor_context
+from rebac import PermissionDenied, actor_context, system_context
 
 from angee.messaging.models import NotificationPolicy
 from angee.spaces.testing.fixtures import roster as roster
@@ -80,7 +80,8 @@ def test_pending_preference_writer_observes_dismissal_after_waiting_for_row_lock
     with ThreadPoolExecutor(max_workers=1) as pool:
         with transaction.atomic():
             Membership._base_manager.select_for_update().get(pk=pk)
-            Membership._base_manager.filter(pk=pk).update(is_dismissed=True)
+            with system_context(reason="fixtures.load"):
+                Membership._base_manager.filter(pk=pk).update(is_dismissed=True)
             future = pool.submit(in_connection, write)
             assert attempted_lock.wait(timeout=5)
         future.result(timeout=15)
@@ -89,10 +90,11 @@ def test_pending_preference_writer_observes_dismissal_after_waiting_for_row_lock
     assert row.notification_policy == "inbox" and row.subtype_keys == []
 
 
-def test_two_moderators_reconfirm_the_same_existing_roster_pair(roster):
+def test_two_managers_reconfirm_the_same_existing_roster_pair(roster):
     row = roster.rows["member"]
-    Membership._base_manager.filter(pk=row.pk).update(is_confirmed=False, is_dismissed=True)
-    actor = roster.actors["moderator"]
+    with system_context(reason="fixtures.load"):
+        Membership._base_manager.filter(pk=row.pk).update(is_confirmed=False, is_dismissed=True)
+    actor = roster.actors["owner"]
     ready = Barrier(2)
 
     def reconfirm():

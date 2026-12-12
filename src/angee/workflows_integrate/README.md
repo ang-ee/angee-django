@@ -111,3 +111,25 @@ Implementations import `ArchiveExtractor` and `ArchiveExecutionReporter` from
 `angee.workflows_integrate.archive_steps`. Safe ZIP helpers live in
 `angee.storage.archives`. The framework's workflow and decision owners handle
 review settlement, map fan-out, retries, and run results.
+
+## HTTP request
+
+[`HttpRequest`](http_steps.py) (`http_request`) sends one request through
+integrate's pinned client and returns `{"body": <parsed answer>, "context": …}`:
+JSON, XML (through `angee.integrate.xml`, which refuses any document type) or
+text. With no connection its URL names an https host literally; placeholders go
+in its path or query, and each value they insert is percent-encoded, so a value
+cannot add a path segment, a query or a fragment, and `.`/`..` segments are
+refused. With an HTTP API connection the URL is a path joined to the
+connection's base URL, or a full URL to one of its exact allowed hosts, and auth
+comes only from the connection's credential: request rows refuse auth and
+well-known API-key headers.
+
+Lending a connection to a workflow principal needs write on the connection and
+on its credential (the connection's `delegate` permission); a trigger-started run
+reads the connection through the viewer grant its trigger delegated when it was
+enabled, so a connection shared after that needs the trigger enabled again. GET
+and HEAD retry; another method that may have been sent waits for the duplicate
+acknowledgement, and one that provably sent nothing retries. The request has a
+total deadline within its claim, less a settlement reserve, and renews the claim
+after it; it reads at most 2 MB.

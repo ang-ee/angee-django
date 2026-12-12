@@ -55,7 +55,7 @@ SETTINGS: _Settings = {
     # stopped providing a key adds its line with a yamlconf dotted key, e.g.
     # ``"ANGEE_IMPL_KEY_REMEDIES.<REGISTRY_SETTING>.<key>"``.
     "ANGEE_IMPL_KEY_REMEDIES": {},
-    "REBAC_LOCAL_BACKEND_STORAGE": "registry",
+    "REBAC_LOCAL_BACKEND_STORAGE": "denormalized",
     "REBAC_STRICT_MODE": True,
     "REBAC_LINT_BARE_PREFETCH": False,
     "REBAC_FIELD_READ_MODE": "redact",

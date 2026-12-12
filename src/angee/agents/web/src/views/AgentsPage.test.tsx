@@ -91,7 +91,7 @@ function renderToolsRecord({ canConfigureTools = true, nativeReadToolsOnly = fal
   ];
   mocks.formRecord = {
     id: "agt_test", name: "Test agent", can_chat: true, runs_in_process: true, expects_service: false,
-    permissions: canConfigureTools ? ["connect", "write", "configure_tools"] : ["connect", "write"],
+    permissions: canConfigureTools ? ["comment", "write", "manage"] : ["comment", "write"],
     native_read_tools_only: nativeReadToolsOnly, mcp_tools: [], mcp_servers: [], resource_reader: false,
   };
   mocks.requestedTab = "tools";
@@ -117,7 +117,7 @@ describe("agent record page", () => {
 
   test("a callable embedded agent opens in Chat without operator panels", () => {
     render(<Provider><ToastProvider><AgentsPage /></ToastProvider></Provider>);
-    const embedded = { can_chat: true, runs_in_process: true, expects_service: false, permissions: ["call", "connect"] };
+    const embedded = { can_chat: true, runs_in_process: true, expects_service: false, permissions: ["comment"] };
     const external = { runs_in_process: false, expects_service: true };
     const tabs = mocks.props?.recordTabs ?? [];
     for (const id of ["service", "workspace"]) {
@@ -128,7 +128,7 @@ describe("agent record page", () => {
     const defaultTab = mocks.props?.defaultRecordTab;
     if (typeof defaultTab !== "function") throw new Error("Expected the agent's default tab rule");
     expect(defaultTab(embedded)).toBe("chat");
-    expect(defaultTab({ ...embedded, permissions: ["connect"] })).toBe("chat");
+    expect(defaultTab({ ...embedded, permissions: ["read"] })).toBeUndefined();
     expect(defaultTab({ ...embedded, permissions: [] })).toBeUndefined();
     expect(defaultTab({ ...embedded, can_chat: false })).toBeUndefined();
   });
@@ -136,7 +136,7 @@ describe("agent record page", () => {
   test.each([
     { permissions: [], requestedTab: undefined, selected: "Access details" },
     { permissions: [], requestedTab: "chat", selected: "Access details" },
-    { permissions: ["connect"], requestedTab: undefined, selected: "Test agent conversation" },
+    { permissions: ["comment"], requestedTab: undefined, selected: "Test agent conversation" },
   ])("selects an authorized native panel for $permissions with requested tab $requestedTab", async ({ permissions, requestedTab, selected }) => {
     mocks.formRecord = { id: "agt_test", name: "Test agent", can_chat: true, runs_in_process: true, expects_service: false, permissions };
     mocks.requestedTab = requestedTab;
@@ -158,7 +158,7 @@ describe("agent record page", () => {
     expect(screen.queryByText("Test agent conversation")).toBeNull();
   });
 
-  test("an agent editor needs the tool configuration permission to edit Tools", async () => {
+  test("an agent editor needs manage permission to edit Tools", async () => {
     renderToolsRecord({ canConfigureTools: false });
 
     await screen.findByText(/angee data access follows the agent’s permissions/i);
@@ -195,7 +195,7 @@ describe("agent record page", () => {
       if (meta?.gqlQuery !== AgentCataloguePermissions) throw new Error("Unexpected catalogue query");
       return { data: { current_user: { permitted: allowed ? [permission] : [] } } };
     });
-    mocks.record = { id: "agt_template", permissions: ["instantiate"] };
+    mocks.record = { id: "agt_template", permissions: ["read"] };
     render(<Provider dataProvider={{ custom }}><ToastProvider><TemplatesPage /></ToastProvider></Provider>);
 
     expect(mocks.props?.hideCreate).toBe(true);

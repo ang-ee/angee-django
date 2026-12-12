@@ -131,7 +131,9 @@ class Decision(OwnerMixin, OptimisticLockMixin, AppendOnlyModel, AngeeDataModel,
         """Validate contributor admission and return contributor-owned concrete create fields.
 
         Runs inside admission's transaction, before its system scope. Refusal rolls
-        back the ask. Framework constructor values and assignment M2Ms are reserved.
+        back the ask. Concerns are fresh rows re-read under the asker's standing
+        admission permission. Framework constructor values and assignment M2Ms
+        are reserved.
         """
         return {}
 

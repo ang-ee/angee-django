@@ -102,15 +102,21 @@ def test_parent_templates_preserve_links_and_leave_no_migration_drift(tmp_path, 
     upgrades = {label: template.Migration("0002_parent_link", label) for label, template in templates.items()}
     chatter_template = import_module("angee.messaging.compose_migrations.messaging.chatter_kind")
     chatter_upgrade = chatter_template.Migration("0003_chatter_kind", "messaging")
+    chatter_schema_template = import_module("angee.messaging.compose_migrations.messaging.chatter_kind_schema")
+    chatter_schema_upgrade = chatter_schema_template.Migration("0004_chatter_kind_schema", "messaging")
     post_parent = legacy_state()
+    post_chatter = post_parent.clone()
+    for operation in chatter_upgrade.operations:
+        operation.state_forwards("messaging", post_chatter)
     before = pre_rename_state()
     fields = {key: [(old, new) for old, (new, _field) in fields.items()] for key, fields in FIELDS.items()}
     upgraded = before.clone()
     for label, upgrade in upgrades.items():
         for operation in upgrade.operations:
             operation.state_forwards(label, upgraded)
-    for operation in chatter_upgrade.operations:
-        operation.state_forwards("messaging", upgraded)
+    for migration in (chatter_upgrade, chatter_schema_upgrade):
+        for operation in migration.operations:
+            operation.state_forwards("messaging", upgraded)
     changes = MigrationAutodetector(
         upgraded,
         ProjectState.from_apps(apps),
@@ -122,8 +128,11 @@ def test_parent_templates_preserve_links_and_leave_no_migration_drift(tmp_path, 
     }
     legacy = set()
     chatter_legacy = False
+    chatter_schema_legacy = False
     executor = MigrationExecutor(connection)
     try:
+        executor.unapply_migration(post_chatter.clone(), chatter_schema_upgrade)
+        chatter_schema_legacy = True
         executor.unapply_migration(post_parent.clone(), chatter_upgrade)
         chatter_legacy = True
         expected = {}
@@ -185,8 +194,13 @@ def test_parent_templates_preserve_links_and_leave_no_migration_drift(tmp_path, 
                 "messaging", chatter_template, "0003_chatter_kind",
                 {"0000_messaging_parent_link_leaf": "0002_parent_link"},
             )
-            history.migrate("messaging", "0003_chatter_kind")
+            history.copy(
+                "messaging", chatter_schema_template, "0004_chatter_kind_schema",
+                {"0000_messaging_chatter_kind": "0003_chatter_kind"},
+            )
+            history.migrate("messaging", "0004_chatter_kind_schema")
             chatter_legacy = False
+            chatter_schema_legacy = False
             output = StringIO()
             call_command("makemigrations", check=True, dry_run=True, interactive=False, stdout=output)
             assert "No changes detected" in output.getvalue()
@@ -201,3 +215,5 @@ def test_parent_templates_preserve_links_and_leave_no_migration_drift(tmp_path, 
                 executor.apply_migration(before.clone(), upgrades[label])
         if chatter_legacy:
             executor.apply_migration(post_parent.clone(), chatter_upgrade)
+        if chatter_schema_legacy:
+            executor.apply_migration(post_chatter.clone(), chatter_schema_upgrade)

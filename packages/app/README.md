@@ -7,8 +7,9 @@ Install: `pnpm add @angee/app`
 The rendered host calls `bootApp({ target, loadSchemas, create, errorReporting })`
 to load generated metadata before composition. `create` receives the loaded
 schemas and returns the app to mount. `errorReporting` carries the host's Sentry
-DSN and environment; without a DSN no reporting SDK is loaded. See the
-[frontend guidelines](../../docs/frontend/guidelines.md).
+DSN and environment; without a DSN no reporting SDK is loaded. With one, the
+console's right edge offers a Feedback tab that opens Sentry's feedback form.
+See the [frontend guidelines](../../docs/frontend/guidelines.md).
 
 A top-level menu root is an app. Its menu entry may declare `home` (a route
 name inside the root, where `/` lands when the app is selected), `brand`

@@ -22,7 +22,7 @@ export const ProposalSchema = v.strictObject({
   })), v.minLength(1), v.check((alternatives) => new Set(alternatives.map(({ key }) => key)).size === alternatives.length)),
 });
 
-export function decisionFieldMarks(decisions: readonly { is_open: boolean; proposal: unknown }[], recordId: string) {
+export function decisionFieldMarks(decisions: readonly { is_open: boolean | null; proposal: unknown }[], recordId: string) {
   const marks: { field: string }[] = [];
   for (const decision of decisions) {
     if (!decision.is_open) continue;

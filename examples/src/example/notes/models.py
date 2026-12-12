@@ -16,7 +16,7 @@ from angee.base.models.base import AngeeDataModel
 from angee.base.models.ownership import OwnerMixin
 from angee.messaging.models import ThreadedModelMixin
 from angee.provenance.contrib.angee.history import HistoryMixin
-from angee.workflows.triggers import RecordChangedOptIn, TriggerGrantTarget
+from angee.workflows.triggers import DelegationTarget, RecordChangedOptIn
 
 
 class Note(RecordChangedOptIn, OwnerMixin, AuditMixin, ThreadedModelMixin, HistoryMixin, AngeeDataModel, concrete=True):
@@ -27,9 +27,9 @@ class Note(RecordChangedOptIn, OwnerMixin, AuditMixin, ThreadedModelMixin, Histo
 
 
     @classmethod
-    def record_changed_grant_targets(cls, trigger: Any) -> tuple[TriggerGrantTarget, ...]:
+    def record_changed_grant_targets(cls, trigger: Any) -> tuple[DelegationTarget, ...]:
         """Let this workflow principal publish notes through the example's role."""
-        return (TriggerGrantTarget(
+        return (DelegationTarget(
             ObjectRef("notes/role", "trigger_editor"), "member", "member",
             ObjectRef("angee/role", "admin"),
         ),)

@@ -67,7 +67,7 @@ function dataProvider({ count = 2, limit = 100, fail = false, transportFailure =
   const rows: MessageListRow[] = Array.from({ length: count }, (_, index) => ({
     id: String(index + 1), title: `Message ${index + 1}`, preview: "A held reply",
     created_at: "2026-10-01T00:00:00Z", channel: { id: "channel", display_name: "Discussion" }, sender: SENDER,
-    revision: index + 3, permissions: ["read", "delete", "send_held"], is_trashed: false,
+    revision: index + 3, permissions: ["read", "delete", "write"], is_trashed: false,
   }));
   const custom = vi.fn(async ({ meta }: { meta?: Record<string, unknown> }) => {
     if (meta?.gqlQuery === ActionSelectionLimit) {

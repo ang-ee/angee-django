@@ -243,13 +243,53 @@ class FragmentType(AngeeNode):
     def part_count(self) -> int:
         """How many actor-readable parts share this fragment."""
 
-        return cast(Any, self).part_count()
+        return cast(Any, self).use_counts(current_actor())[0]
 
     @strawberry.field(name="message_count")
     def message_count(self) -> int:
         """How many distinct messages reference this fragment through their parts."""
 
-        return cast(Any, self).message_count()
+        return cast(Any, self).use_counts(current_actor())[1]
+
+
+_FRAGMENT_COUNT_FIELDS = frozenset({"part_count", "message_count"})
+
+
+def _selects(selections: Any, names: frozenset[str]) -> bool:
+    """Whether ``selections`` (through fragment spreads) name any of ``names``."""
+
+    for selection in selections:
+        if getattr(selection, "name", None) in names:
+            return True
+        if not hasattr(selection, "arguments") and _selects(getattr(selection, "selections", ()), names):
+            return True
+    return False
+
+
+def _with_fragment_counts(parts: list[PartModel], info: strawberry.Info) -> list[PartModel]:
+    """Prime the listed fragments' use counts in one read when this query asks for them.
+
+    Each count is one permission-scoped read whose cost does not shrink with its
+    filter; counting a page's fragments one by one cost seconds per fragment.
+    """
+
+    fragment_fields = [
+        selection for field in info.selected_fields for selection in _walk(field.selections)
+        if getattr(selection, "name", None) == "fragment"
+    ]
+    if any(_selects(field.selections, _FRAGMENT_COUNT_FIELDS) for field in fragment_fields):
+        Fragment.prepare_use_counts([part.fragment for part in parts if part.fragment_id is not None], current_actor())
+    return parts
+
+
+def _walk(selections: Any) -> Any:
+    """Yield fields through fragment spreads and inline fragments, one level deep."""
+
+    for selection in selections:
+        if hasattr(selection, "arguments"):
+            yield selection
+        else:
+            yield from _walk(getattr(selection, "selections", ()))
 
 
 @strawberry_django.type(Part)
@@ -432,10 +472,10 @@ class MessageType(TrashedRefMixin, TaggedNode, AngeeNode):
         graphql_type=list[PartType], prefetch_related=["parts__fragment", "parts__file__mime_type"]
     )
     @staticmethod
-    def parts(message: strawberry.Parent[MessageModel]) -> list[PartModel]:
+    def parts(message: strawberry.Parent[MessageModel], info: strawberry.Info) -> list[PartModel]:
         """Return this message's MIME parts in depth-first reading order."""
 
-        return Part.objects.reading_order_for_message(message)
+        return _with_fragment_counts(Part.objects.reading_order_for_message(message), info)
 
     @strawberry.field
     def title(self) -> str:
@@ -566,10 +606,10 @@ class RecordMessageType(TrashedRefMixin, AngeeNode):
 
     @strawberry.field(graphql_type=list[PartType])
     @staticmethod
-    def parts(message: strawberry.Parent[MessageModel]) -> list[PartModel]:
+    def parts(message: strawberry.Parent[MessageModel], info: strawberry.Info) -> list[PartModel]:
         """Return this record message's MIME parts in depth-first reading order."""
 
-        return Part.objects.reading_order_for_message(message)
+        return _with_fragment_counts(Part.objects.reading_order_for_message(message), info)
 
     @strawberry.field
     def title(self) -> str:

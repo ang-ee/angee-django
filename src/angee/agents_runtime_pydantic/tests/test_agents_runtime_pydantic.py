@@ -18,6 +18,7 @@ from anthropic import AsyncAnthropic
 from asgiref.sync import async_to_sync, sync_to_async
 from django.apps import apps
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
 from openai import AsyncOpenAI, DefaultAsyncHttpxClient
 from pydantic_ai import DeferredToolRequests, DeferredToolResults, ModelRetry, RunContext, Tool, ToolOutput
 from pydantic_ai.capabilities import AbstractCapability
@@ -38,7 +39,7 @@ from pydantic_ai.messages import (
     UserPromptPart,
 )
 from pydantic_ai.models.anthropic import AnthropicModel
-from pydantic_ai.models.function import FunctionModel
+from pydantic_ai.models.function import DeltaToolCall, FunctionModel
 from pydantic_ai.models.openai import OpenAIChatModel
 from pydantic_ai.models.test import TestModel
 from pydantic_ai.output import OutputContext, OutputSpec
@@ -456,7 +457,7 @@ def test_buffered_runner_rejects_an_output_outside_its_text_contract() -> None:
             return (*super().agent_output_type(), cast(OutputSpec[SessionOutput], unsupported))
 
     saved: list[dict[str, Any]] = []
-    with pytest.raises(TypeError, match="session output must be text or a deferred tool request"):
+    with pytest.raises(TypeError, match="session output must be text, an object or a deferred tool request"):
         async_to_sync(InvalidRunner()._run_async)(
             prompt="Answer.",
             history=[],
@@ -1018,3 +1019,54 @@ def test_stream_cancellation_and_deadline_close_sdk_client(monkeypatch: Any, exp
         assert len(clients) == 1 and clients[0].is_closed()
 
     async_to_sync(cancel_request)()
+
+
+def test_a_turn_posted_with_an_output_schema_ends_with_a_matching_object(
+    capture_tasks: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A non-matching answer is asked again with the reason; the turn keeps the object and shows it as JSON."""
+
+    del capture_tasks
+    owner = get_user_model().objects.create_user(username="structured-turn-owner")
+    with system_context(reason="test structured turn agent"):
+        agent = Agent.objects.create(
+            name="Structured agent", owner=owner, runtime_class="pydantic", instructions="Answer.",
+            lifecycle=AgentLifecycle.READY, runtime_status=RuntimeStatus.RUNNING,
+        )
+    schema = {"type": "object", "properties": {"markdown": {"type": "string"}}, "required": ["markdown"],
+              "additionalProperties": False}
+    answers = iter([{"text": "chatter"}, {"markdown": "# Page"}])
+    asked: list[list[str]] = []
+
+    async def answer(messages: list[ModelMessage], info: Any) -> AsyncIterator[dict[int, DeltaToolCall]]:
+        asked.append([tool.name for tool in info.output_tools])
+        yield {0: DeltaToolCall(name=info.output_tools[0].name, json_args=json.dumps(next(answers)))}
+
+    monkeypatch.setattr(Agent, "inference_model", lambda _agent, _model: FunctionModel(stream_function=answer))
+    monkeypatch.setattr(pydantic_runner, "toolsets_for_session", lambda selected: [])
+    with actor_context(owner):
+        session = AgentSession.objects.start(agent, user=owner, context={})
+        turn = session.post("Write the page.", output_schema=schema)
+        run_session.run(session.pk)
+        turn.refresh_from_db()
+
+    assert turn.status == TurnStatus.COMPLETED
+    assert len(asked) == 2  # the first answer missed `markdown` and was asked again
+    assert turn.output_schema == schema
+    assert turn.output == {"markdown": "# Page"}
+    assert json.loads(turn.text) == {"markdown": "# Page"}
+
+
+def test_a_post_refuses_an_output_schema_that_is_not_an_object(capture_tasks: list[Any]) -> None:
+    del capture_tasks
+    owner = get_user_model().objects.create_user(username="structured-refusal-owner")
+    with system_context(reason="test structured refusal agent"):
+        agent = Agent.objects.create(
+            name="Refusing agent", owner=owner, runtime_class="pydantic", instructions="Answer.",
+            lifecycle=AgentLifecycle.READY, runtime_status=RuntimeStatus.RUNNING,
+        )
+    with actor_context(owner):
+        session = AgentSession.objects.start(agent, user=owner, context={})
+        with pytest.raises(ValidationError):
+            session.post("Write.", output_schema={"type": "string"})

@@ -65,6 +65,12 @@ describe("a field whose empty value is null has no present-but-empty state", () 
     expect(screen.getByRole("slider", { name: "Progress" })).toBeTruthy();
   });
 
+  test("an optional relation whose default is null, holding nothing, shows its own picker with no Use default", () => {
+    renderField({ name: "connection", label: "Connection", kind: "string", relation: { resource: "integrate.HttpApiConnection" }, nullable: true, omittable: true, hasDefault: true, defaultValue: null } as never, undefined);
+    expect(screen.queryByRole("button", { name: "Use default" })).toBeNull();
+    expect(screen.getByText("Optional")).toBeTruthy();
+  });
+
   test("a nullable number holding nothing, with no default, shows its own control and never writes a 0", () => {
     const changes = renderField({ name: "limit", label: "Limit", kind: "integer", widget: "integer", nullable: true }, undefined);
     expect(screen.queryByRole("button", { name: "Set value" })).toBeNull();
@@ -98,10 +104,13 @@ describe("a field whose empty value is null has no present-but-empty state", () 
     expect(changes).toHaveBeenLastCalledWith("");
   });
 
-  test("guard: an omittable number with a default, holding nothing, offers Use default, which writes the default", () => {
+  test("an omittable number with a default, holding nothing, shows its control holding the default, with no Use default or Not set", () => {
     const changes = renderField({ name: "limit", label: "Limit", kind: "integer", widget: "integer", omittable: true, hasDefault: true, defaultValue: 60 }, undefined);
-    expect(screen.queryByRole("button", { name: "Set value" })).toBeNull();
-    fireEvent.click(screen.getByRole("button", { name: "Use default" }));
-    expect(changes).toHaveBeenLastCalledWith(60);
+    expect(screen.queryByRole("button", { name: "Use default" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Not set" })).toBeNull();
+    const input = screen.getByRole("textbox", { name: "Limit" }) as HTMLInputElement;
+    expect(input.value).toBe("60");
+    fireEvent.change(input, { target: { value: "7" } });
+    expect(changes).toHaveBeenLastCalledWith(7);
   });
 });

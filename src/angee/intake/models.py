@@ -917,7 +917,7 @@ class Need(ResourceLoadMixin, HistoryMixin, OptimisticLockMixin, AuditMixin, Ang
 
     @transaction.atomic
     def remove_requester(self) -> None:
-        """Remove the requester seat and its decision-backed read together."""
+        """Clear the requester and admission receipt; explicit target grants remain independent."""
 
         self.party = None
         self.save(update_fields=("party", "updated_at"))
@@ -925,9 +925,8 @@ class Need(ResourceLoadMixin, HistoryMixin, OptimisticLockMixin, AuditMixin, Ang
     def reset_access(self, *, confirmed: bool, expected_revision: int) -> Any:
         """Retain requester identity and ask a fresh independent access question.
 
-        A fresh pending decision revokes decision-backed requester access. Account
-        credentials and the previous decision's audit history remain with their
-        existing owners.
+        A fresh pending decision clears the admission receipt. Explicit target
+        grants, account credentials and prior decision history stay with their owners.
         """
 
         if not confirmed:
@@ -1177,7 +1176,8 @@ class TaskIntake(Composable, extends="projects.Task"):
                 # The requester can be reached by email; it is the reviewer who may not send it.
                 raise refused
             raise ValidationError(
-                {"to": "The requester can neither reply on this task nor be reached by email; approve their access."}
+                {"to": "The requester can neither reply on this task nor be reached by email; "
+                 "share the task with them."}
             )
         cast("TaskWork", self).snooze(reply_by, awaiting=account, expected_revision=expected_revision)
         self.message_post(question, recipient_user_ids=(account.pk,) if posts else ())

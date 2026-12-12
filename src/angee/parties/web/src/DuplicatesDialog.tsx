@@ -756,7 +756,8 @@ function OutcomeLine({ outcome }: { outcome: DuplicateSetOutcome }): React.React
 
 /** Every address a source states for a member, the one it holds included, once each. */
 function memberAddresses(member: DuplicateSetMember): string[] {
-  return [...new Set(member.statements.flatMap((statement) => (statement.handle ? [statement.handle.value] : [])))];
+  // A statement the reader cannot read is an identity stub, without the address it states.
+  return [...new Set((member.statements ?? []).flatMap((statement) => (statement.handle?.value ? [statement.handle.value] : [])))];
 }
 
 /** A set's state as the person sees it: its outcome and the digest of everything shown of it. */
@@ -796,5 +797,5 @@ function movedMembers(preview: DuplicateSetPreview, grouping: DuplicateSetInput[
 
 /** The kinds of source that state a member's addresses, once each. */
 function memberSources(member: DuplicateSetMember): string[] {
-  return [...new Set(member.statements.map((statement) => String(statement.source_kind)))];
+  return [...new Set((member.statements ?? []).map((statement) => String(statement.source_kind)))];
 }

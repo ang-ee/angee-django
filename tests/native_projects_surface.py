@@ -1,6 +1,5 @@
 """Real GraphQL contracts and project-follow rules on the shared emitted graph."""
 
-from copy import deepcopy
 from datetime import date
 from unittest.mock import patch
 
@@ -10,12 +9,8 @@ from django.db import connection
 from django.test.utils import CaptureQueriesContext
 from graphql import parse, validate
 from rebac import actor_context, system_context
-from rebac.backends import backend
-from rebac.schema.parser import parse_zed
-from rebac.testing import install_schema
 
 from angee.graphql.schema import GraphQLSchemas
-from angee.work.testing.fixtures import withhold_assignees
 from tests.native_intake_capture import IntakeAccessCase
 from tests.native_work import WorkCase
 
@@ -26,7 +21,7 @@ class ProjectSurfaceCampaign(WorkCase):
     def person(self, name):
         return super().person(f"{self._testMethodName}-{name}")
 
-    def test_promoted_phase_discloses_only_name_to_requester_and_is_not_a_query_axis(self):
+    def test_promoted_phase_follows_project_read_and_is_not_a_query_axis(self):
         task = self.task()
         self.share(task, self.reader)
         with system_context(reason="tests.t3.phase_requester"):
@@ -42,28 +37,21 @@ class ProjectSurfaceCampaign(WorkCase):
         query = "{ project_tasks { id promoted_phase project { id } milestone { id } } projects { id } }"
         before = self.graphql(query, {}, user=self.reader)
         self.assertIsNone(before["project_tasks"][0]["promoted_phase"])
-        active = backend()
-        original = active.schema()
-        schema = deepcopy(original)
-        fragment = parse_zed("definition projects/task { permission read_promoted_phase = requester }").definitions[0]
-        schema.definitions = [
-            definition.extend(permission_arms=fragment.permissions)
-            if definition.resource_type == "projects/task"
-            else definition
-            for definition in schema.definitions
-        ]
-        install_schema(schema, backend=active)
-        self.addCleanup(install_schema, original, backend=active)
+        self.assertFalse(self.Project.objects.as_user(self.reader).filter(pk=project.pk).exists())
+        self.assertFalse(self.Milestone.objects.as_user(self.reader).filter(pk=phase.pk).exists())
+        project.with_actor(self.owner).grant_record_access("viewer", self.reader)
         data = self.graphql(query, {}, user=self.reader)
         self.assertEqual(
             data,
             {
                 "project_tasks": [{"id": task.sqid, "promoted_phase": phase.name, "project": None, "milestone": None}],
-                "projects": [],
+                "projects": [{"id": project.sqid}],
             },
         )
-        self.assertFalse(self.Project.objects.as_user(self.reader).filter(pk=project.pk).exists())
-        self.assertFalse(self.Milestone.objects.as_user(self.reader).filter(pk=phase.pk).exists())
+        self.assertTrue(self.Project.objects.as_user(self.reader).filter(pk=project.pk).exists())
+        self.assertTrue(self.Milestone.objects.as_user(self.reader).filter(pk=phase.pk).exists())
+        project.with_actor(self.owner).revoke_record_access("viewer", self.reader)
+        self.assertIsNone(self.graphql(query, {}, user=self.reader)["project_tasks"][0]["promoted_phase"])
         with actor_context(self.reader):
             self.assertFalse(task.promoted_projects.exists())
         gql = GraphQLSchemas.from_discovery().build("public")
@@ -88,8 +76,8 @@ class ProjectSurfaceCampaign(WorkCase):
           project_tasks(limit: $limit, order_by: {title: asc}) { id permissions promoted_phase }
         }"""
         for user, expected in (
-            (self.owner, {"write", "share", "delete", "narrow", "widen", "comment"}),
-            (self.assignee, {"write", "narrow", "comment"}),
+            (self.owner, {"write", "share", "delete", "manage", "comment"}),
+            (self.assignee, {"write", "comment"}),
             (self.member, {"comment"}),
         ):
             counts = []
@@ -120,7 +108,7 @@ class ProjectSurfaceCampaign(WorkCase):
           project_milestones(limit: $limit) { id permissions }
         }"""
         for user, project_expected, milestone_expected in (
-            (self.owner, {"write", "share", "delete", "transfer"}, {"write", "reach"}),
+            (self.owner, {"write", "share", "delete", "manage"}, {"write"}),
             (self.reader, set(), set()),
         ):
             counts = []
@@ -144,7 +132,7 @@ class ProjectSurfaceCampaign(WorkCase):
             self.assertEqual(counts[0], counts[1])
         with actor_context(self.owner):
             for project in self.Project.objects.all():
-                project.revoke_record_access("reader", self.reader)
+                project.revoke_record_access("viewer", self.reader)
         self.assertEqual(
             self.graphql(query, {"limit": 6}, user=self.reader),
             {
@@ -232,7 +220,7 @@ class ProjectSurfaceCampaign(WorkCase):
             persisted = self.Stage._base_manager.get(pk=self.stages["Final"].pk)
             self.assertEqual((persisted.rule_owned, persisted.queue_id), (True, self.queue.pk))
 
-    def test_public_queue_withheld_scope_removes_stages_tasks_and_keeps_managers(self):
+    def test_restricting_public_queue_hides_stages_and_tasks_but_keeps_managers(self):
         with system_context(reason="tests.t3.public_queue"):
             self.queue.visibility = "public"
             self.queue.save(update_fields=("visibility",))
@@ -240,7 +228,9 @@ class ProjectSurfaceCampaign(WorkCase):
         self.task(assignee=self.moderator)
         task = self.task()
         self.assertTrue(self.scoped(task, self.outsider))
-        withhold_assignees(self)
+        with actor_context(self.manager):
+            self.queue.visibility = "private"
+            self.queue.save(update_fields=("visibility",))
         for row in (self.queue, self.stages["Ready"], task):
             self.assertFalse(self.scoped(row, self.outsider))
             self.assertTrue(self.scoped(row, self.moderator))

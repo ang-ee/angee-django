@@ -101,6 +101,23 @@ export const ReadOnly: Story = {
   ),
 };
 
+/** Left to right: outcome ports on the trailing edge (filled when routed), curved edges with arrows, status icons. */
+export const FlowLeftToRight: Story = {
+  render: () => (
+    <div className="h-screen bg-canvas p-6">
+      <GraphView
+        className="h-full rounded-6 border border-border-subtle bg-sheet"
+        layout={{ rankdir: "LR" }}
+        nodes={initialNodes}
+        edges={initialEdges}
+        nodeStyles={nodeStyles}
+        defaultEdgeStyle={{ curve: "bezier" }}
+        status={{ a: { label: "Succeeded · 1.2s", tone: "success" }, b: { label: "Failed", tone: "danger" } }}
+      />
+    </div>
+  ),
+};
+
 export const Editable: Story = {
   render: () => <EditableGraphFixture />,
 };

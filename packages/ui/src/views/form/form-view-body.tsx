@@ -27,7 +27,7 @@ import {
   type EditableLineSupplementalColumn,
   type EditableLinesProps,
 } from "./EditableLines";
-import { DescriptorPresenceControl } from "./descriptor-presence-control";
+import { DescriptorPresenceControl, presentedValue } from "./descriptor-presence-control";
 import { DATE_TIME_WIDGETS } from "./field-values";
 import { fieldWidgetId, type FieldDescriptor } from "../page";
 import type { RelationFieldInfo } from "../resource/model-metadata-defaults";
@@ -115,8 +115,7 @@ function WrappingTitleEditor({
 }
 
 /** Shared centered body width for the form and its saved-record panels. */
-export const FORM_VIEW_COLUMN_CLASS =
-  "mx-auto w-full max-w-[1100px] px-6 sm:px-8";
+export { FORM_VIEW_COLUMN_CLASS } from "../../layouts/record-column";
 
 /** The form's record header on the shared `RecordHeader`: eyebrow · title (read, editable, or a
  * relation) with its marks · statusbar on the title row · facts line · header extras.
@@ -767,6 +766,7 @@ function BoundFieldRow({
   controlRef?: (target: import("../../widgets").WidgetFocusTarget | null) => void;
 }): React.ReactElement {
   const controlId = React.useId();
+  const shown = presentedValue(field, value);
   const effectiveReadOnly = Boolean(readOnly);
   const developerTitle = useDeveloperFieldTitle();
   const composite = isCompositeFieldDescriptor(field);
@@ -810,7 +810,7 @@ function BoundFieldRow({
           <RelationFieldWidget
             controlRef={controlRef}
             controlProps={controlProps}
-            value={relationValueId(value) || null}
+            value={relationValueId(shown) || null}
             onChange={onChange}
             onCommit={onCommit}
             readOnly={effectiveReadOnly}
@@ -825,7 +825,7 @@ function BoundFieldRow({
           <RelationMultiFieldWidget
             controlRef={controlRef}
             controlProps={controlProps}
-            value={Array.isArray(value) ? value : []}
+            value={Array.isArray(shown) ? shown : []}
             onChange={onChange}
             onCommit={onCommit}
             readOnly={effectiveReadOnly}
@@ -838,7 +838,7 @@ function BoundFieldRow({
           <FieldDescriptorControl
             controlRef={controlRef}
             field={field}
-            value={value}
+            value={shown}
             row={row}
             messages={messages}
             readOnly={effectiveReadOnly}
@@ -877,6 +877,7 @@ function BodyFieldControl({
   controlRef?: (target: import("../../widgets").WidgetFocusTarget | null) => void;
 }): React.ReactElement {
   const controlId = React.useId();
+  const shown = presentedValue(field, value);
   const composite = isCompositeFieldDescriptor(field);
   const messages = [...fieldErrorMessages(errors, composite ? field.name : undefined), ...(serverMessages ?? [])];
   const descriptionId = field.description ? `${controlId}-description` : undefined;
@@ -887,7 +888,7 @@ function BodyFieldControl({
       <FieldDescriptorControl
         controlRef={controlRef}
         field={field}
-        value={value}
+        value={shown}
         row={row}
         messages={messages}
         readOnly={readOnly}

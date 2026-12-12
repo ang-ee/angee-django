@@ -14,7 +14,7 @@ import type {
   ActionScalarArg,
   ActionSubmitResult,
 } from "./Action";
-import type { ColumnDescriptor, ColumnProps } from "./Column";
+import { columnId, type ColumnDescriptor, type ColumnProps } from "./Column";
 import type { FacetDescriptor, FacetProps } from "./Facet";
 import type { FieldDescriptor, FieldProps } from "./Field";
 import type { GroupDescriptor, GroupProps } from "./Group";
@@ -24,7 +24,9 @@ import { pageChildren, pageChildrenCacheKey, pageElementProps } from "./types";
 export { Action, type ActionConfirm } from "./Action";
 export {
   Column,
+  columnId,
   columnTone,
+  resolvedColumns,
   type ColumnAggregate,
   type PageColumnAlign,
 } from "./Column";
@@ -86,7 +88,7 @@ export function parsePageColumns<TRow extends object = Record<string, unknown>>(
     });
     return assertUniqueDescriptor(
       columns,
-      (column) => column.id ?? column.field,
+      columnId,
       "column identity",
     );
   });

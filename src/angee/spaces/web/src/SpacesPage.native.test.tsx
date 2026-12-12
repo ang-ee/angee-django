@@ -24,8 +24,9 @@ const resources = [
     roots: { list: "space_memberships", aggregate: "space_memberships_aggregate", detail: "space_memberships_by_pk" },
     typeNames: { node: "SpaceMembershipType", filter: "space_memberships_bool_exp", order: "space_memberships_order_by" },
     fields: [field("id"), choices("role", ["OWNER", "MODERATOR", "MEMBER", "VIEWER"]),
-      choices("notification_policy", ["INBOX", "EMAIL", "MUTED"]), field("is_confirmed", "Boolean"), field("is_dismissed", "Boolean"), field("created_at", "DateTime")],
-    query: queryFields(["id", "group", "party.display_name", "role", "is_confirmed", "is_dismissed", "created_at"]),
+      choices("notification_policy", ["INBOX", "EMAIL", "MUTED"]), field("viewer_is_holder", "Boolean"),
+      field("is_confirmed", "Boolean"), field("is_dismissed", "Boolean"), field("created_at", "DateTime")],
+    query: queryFields(["id", "group", "party.display_name", "role", "viewer_is_holder", "is_confirmed", "is_dismissed", "created_at"]),
   }),
   testDataResource("spaces.GroupThread", {
     capabilities: ["list", "detail"],
@@ -45,15 +46,15 @@ const resources = [
 
 const memberships = [
   { id: "mem_ada", party: { display_name: "Ada Lovelace" }, role: "MEMBER", is_confirmed: true, is_dismissed: false, created_at: "2026-10-01T09:00:00Z",
-    permissions: ["write", "write__role", "delete"], notification_policy: "INBOX", subtype_keys: [] },
+    permissions: ["write", "write__role", "delete"], viewer_is_holder: false, notification_policy: "INBOX", subtype_keys: [] },
   { id: "mem_self", party: { display_name: "Grace Hopper" }, role: "OWNER", is_confirmed: true, is_dismissed: false, created_at: "2026-10-02T09:00:00Z",
-    permissions: ["set_notifications"], notification_policy: "EMAIL", subtype_keys: ["comment"] },
+    permissions: [], viewer_is_holder: true, notification_policy: "EMAIL", subtype_keys: ["comment"] },
   { id: "mem_suggested", party: { display_name: "Suggested member" }, role: "MEMBER", is_confirmed: false, is_dismissed: false,
-    permissions: ["write"], notification_policy: "INBOX", subtype_keys: [] },
+    permissions: ["write"], viewer_is_holder: false, notification_policy: "INBOX", subtype_keys: [] },
   { id: "mem_dismissed", party: { display_name: "Dismissed member" }, role: "MEMBER", is_confirmed: false, is_dismissed: true,
-    permissions: ["write"], notification_policy: "INBOX", subtype_keys: [] },
+    permissions: ["write"], viewer_is_holder: false, notification_policy: "INBOX", subtype_keys: [] },
   { id: "mem_readonly", party: { display_name: "Read-only suggestion" }, role: "MEMBER", is_confirmed: false, is_dismissed: false,
-    permissions: [], notification_policy: "INBOX", subtype_keys: [] },
+    permissions: [], viewer_is_holder: false, notification_policy: "INBOX", subtype_keys: [] },
 ];
 const threadsByGroup: Record<string, readonly Record<string, unknown>[]> = {
   grp_1: [
@@ -91,7 +92,8 @@ function groupSchemas(requests: GraphQLWireRequest[]) {
 
 /** One record tab as the group page mounts it, active, with the panel context FormView passes. */
 function GroupTab({ tab, recordId, record }: { tab: "roster" | "threads"; recordId: string; record: Record<string, unknown> }): ReactElement {
-  const entry = useGroupRecordTabs().find(({ id }) => id === tab)!;
+  const entry = useGroupRecordTabs().find(({ id }) => id === tab);
+  if (!entry) throw new Error(`No group tab named ${tab}.`);
   // The tabs read only the loaded group record from the form's save surface.
   const form = { displayRecord: record } as unknown as RecordPanelContext["form"];
   return <>{entry.render({ recordId, reload: () => undefined, focusField: () => undefined, fieldLabel: () => undefined, form, active: true })}</>;
@@ -103,7 +105,7 @@ const SIGNED_IN = { user: { id: "usr_grace", name: "Grace Hopper" }, status: "au
 function renderGroupTab(tab: "roster" | "threads", membershipRoles: readonly string[] = ["OWNER", "MODERATOR", "MEMBER", "VIEWER"]) {
   const requests: GraphQLWireRequest[] = [];
   const schemas = groupSchemas(requests);
-  const record = { permissions: ["write", "manage_roster"], membership_roles: membershipRoles };
+  const record = { permissions: ["write", "manage"], membership_roles: membershipRoles };
   const host = (recordId: string) => <RoutedRuntimeFixture activeSchema="console" schemas={schemas} collectionPath="/spaces">
     <AuthStateProvider auth={SIGNED_IN}><GroupTab tab={tab} recordId={recordId} record={record} /></AuthStateProvider>
   </RoutedRuntimeFixture>;
@@ -126,7 +128,7 @@ async function choose(dialog: HTMLElement, label: string, option: string) {
   await waitFor(() => expect(within(dialog).getByRole("combobox", { name: label }).textContent).toContain(option));
 }
 
-test("the roster lists the open group's members and offers each row only the verbs its permissions allow", async () => {
+test("the roster uses permissions for edits and offers Notifications only to the confirmed holder", async () => {
   const { requests } = renderGroupTab("roster");
   const ada = await membershipRow("Ada Lovelace");
   const grace = await membershipRow("Grace Hopper");
@@ -137,6 +139,9 @@ test("the roster lists the open group's members and offers each row only the ver
   expect(within(grace).getByRole("button", { name: "Notifications" })).toBeTruthy();
   expect(within(grace).queryByRole("button", { name: "Change role" })).toBeNull();
   expect(within(grace).queryByRole("button", { name: "Remove" })).toBeNull();
+  for (const name of ["Suggested member", "Dismissed member", "Read-only suggestion"]) {
+    expect(within(await membershipRow(name)).queryByRole("button", { name: "Notifications" })).toBeNull();
+  }
 });
 
 test.each([

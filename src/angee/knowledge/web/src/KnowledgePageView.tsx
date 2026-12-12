@@ -57,7 +57,7 @@ export function KnowledgePageView({ pageId, navigation }: KnowledgePageViewProps
   const Content = !detail.is_trashed ? content[0]?.content : undefined;
   const copiedFrom = detail.copied_from;
   const render: KnowledgePageContentProps["render"] = (presentation) => <WikilinkProvider documentId={detail.id} fragment={currentFragment} resolve={(title, fragment) => {
-    const target = detail.wikilinks.find((link) => link.title === title)?.page;
+    const target = (detail.wikilinks ?? []).find((link) => link.title === title)?.page;
     if (!target) return { broken: true };
     const pageHref = href("knowledge.page", { id: target });
     const anchor = fragment ? `#${encodeURIComponent(fragment)}` : "";
@@ -69,7 +69,7 @@ export function KnowledgePageView({ pageId, navigation }: KnowledgePageViewProps
         values: { title: detail.title, body: detail.markdown?.body ?? "" },
         reload: async () => (await query.refetch()).data?.pages_by_pk ?? null }}
       submit={detail.markdown ? submit : undefined}
-      eyebrow={[detail.vault_label, ...detail.ancestors.map((page) => page.title)].filter(Boolean).join(" / ")}
+      eyebrow={[detail.vault_label, ...(detail.ancestors ?? []).map((page) => page.title)].filter(Boolean).join(" / ")}
       contextLine={copiedFrom ? () => <>
         {detail.created_by_label ? <>{uiT("form.createdBy")} {detail.created_by_label} · </> : null}
         {t("page.copiedFrom")} <NavLink
@@ -80,8 +80,9 @@ export function KnowledgePageView({ pageId, navigation }: KnowledgePageViewProps
       toolbar={navigation ? <RecordPager navigation={navigation} /> : undefined}
       beforeBody={presentation?.beforeBody}
       recordExtras={() => {
-        if (detail.is_trashed || (detail.kind !== "folder" && !detail.has_children)) return null;
-        const branch = { page: detail.id, vault: detail.vault };
+        const vault = detail.vault;
+        if (detail.is_trashed || vault === null || (detail.kind !== "folder" && !detail.has_children)) return null;
+        const branch = { page: detail.id, vault };
         return presentation?.renderChildren ? presentation.renderChildren(branch) : <PageChildren {...branch} />;
       }}>
       <Field name="title" title label={t("editor.titleLabel")} />

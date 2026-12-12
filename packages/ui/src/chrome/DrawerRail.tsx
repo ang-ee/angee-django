@@ -30,11 +30,13 @@ const drawerRailVariants = tv({
 });
 
 /**
- * The edge stripe-tabs that pull out an edge's drawers — one tab per registered
- * drawer (`useDrawers(edge)`), toggling the shared `DrawerProvider` state.
- * Renders nothing when the edge has no contributed drawers. JetBrains-style:
- * every drawer toggle lives on the edge stripe (panes toggle from the TopBar).
- * Route admission closes a drawer whose tab is no longer present.
+ * The edge stripe-tabs, one per `shell#drawers-<edge>` child (`useDrawers(edge)`).
+ * A drawer's tab toggles its panel in the shared `DrawerProvider` state; an
+ * attached tab hands its button to the child's `attach`, whose widget opens from
+ * it, and opens no panel. Renders nothing when the edge has no children.
+ * JetBrains-style: every drawer toggle lives on the edge stripe (panes toggle
+ * from the TopBar). Route admission closes a drawer whose tab is no longer
+ * present; an attached tab never holds the edge open.
  * @kind region
  * @region drawer-rail
  */
@@ -46,7 +48,7 @@ export function DrawerRail({ edge }: { edge: DrawerEdge }): ReactElement | null 
 
   useEffect(() => {
     const active = openId(edge);
-    if (active && !drawers.some((drawer) => drawer.id === active)) close(edge);
+    if (active && !drawers.some((drawer) => drawer.id === active && drawer.render)) close(edge);
   }, [close, drawers, edge, openId]);
 
   if (drawers.length === 0) return null;
@@ -60,15 +62,19 @@ export function DrawerRail({ edge }: { edge: DrawerEdge }): ReactElement | null 
     >
       {drawers.map((drawer) => {
         const isOpen = active === drawer.id;
+        // React runs the ref's returned detach when the tab unmounts.
+        const behaviour = drawer.attach ? { ref: drawer.attach } : {
+          "aria-pressed": isOpen,
+          "aria-expanded": isOpen,
+          "aria-controls": drawerPanelId(edge),
+          onClick: () => toggle(edge, drawer.id),
+        };
         return (
           <button
             key={drawer.id}
             type="button"
-            aria-pressed={isOpen}
-            aria-expanded={isOpen}
-            aria-controls={drawerPanelId(edge)}
             className={styles.tab()}
-            onClick={() => toggle(edge, drawer.id)}
+            {...behaviour}
           >
             {drawer.icon ? <Glyph decorative name={drawer.icon} /> : null}
             <span>{drawer.title}</span>

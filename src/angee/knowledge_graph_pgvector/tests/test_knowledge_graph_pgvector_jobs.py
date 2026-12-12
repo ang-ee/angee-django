@@ -6,7 +6,7 @@ from unittest.mock import Mock
 import pytest
 from celery.exceptions import Retry
 from django.apps import apps
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import connection, transaction
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
@@ -89,14 +89,11 @@ def test_source_eligibility_is_batched_and_savepoint_work_stays_commit_bound(mon
 @pytest.mark.parametrize("field", ["vault", "vault_id"])
 def test_namespace_only_save_enqueues_source_from_native_field(passage_records, monkeypatch, field):
     records = passage_records
-    destination = vault_for(records.owner, name="Graph namespace destination")
-    with system_context(reason="test.pgvector.destination_selection"):
-        Vault.objects.filter(pk=destination.pk).update(retrieval_class="pgvector")
     send = Mock()
     monkeypatch.setattr("angee.jobs.enqueue.celery_app.send_task", send)
 
     with actor_context(records.owner), transaction.atomic():
-        records.page.vault = destination
+        # Saving either native spelling must preserve the page's vault binding.
         records.page.save(update_fields=(field,))
         send.assert_not_called()
 
@@ -105,9 +102,25 @@ def test_namespace_only_save_enqueues_source_from_native_field(passage_records, 
     assert send.call_args.kwargs["kwargs"] == {"model": "knowledge.markdownpage", "pk": records.page.pk}
 
 
+@pytest.mark.parametrize("field", ["vault", "vault_id"])
+def test_cross_vault_save_is_refused_without_enqueuing_source(passage_records, monkeypatch, field):
+    records = passage_records
+    destination = vault_for(records.owner, name="Graph namespace destination")
+    send = Mock()
+    monkeypatch.setattr("angee.jobs.enqueue.celery_app.send_task", send)
+
+    with actor_context(records.owner):
+        records.page.vault = destination
+        with pytest.raises(ValidationError, match="binding changes only"), transaction.atomic():
+            records.page.save(update_fields=(field,))
+        records.page.refresh_from_db()
+        assert records.page.vault_id == records.vault.pk
+    send.assert_not_called()
+
+
 @pytest.mark.parametrize("bulk", [False, True])
 def test_part_reparent_enqueues_both_message_keys_after_commit(monkeypatch, bulk):
-    with system_context(reason="test.parts.setup"), mute_changes():
+    with system_context(reason="fixtures.load"), mute_changes():
         channel = make_integration(
             "search-parts-channel", model=Channel, backend_class="manual", search_index_enabled=True
         )
@@ -116,7 +129,8 @@ def test_part_reparent_enqueues_both_message_keys_after_commit(monkeypatch, bulk
         part = Part.objects.create(message=first)
     send = Mock()
     monkeypatch.setattr("angee.jobs.enqueue.celery_app.send_task", send)
-    with system_context(reason="test.parts.bulk_reparent"), transaction.atomic():
+    # The merge writer is allowed to move the message binding on existing Parts.
+    with system_context(reason="merge"), transaction.atomic():
         if bulk:
             part.message = second
             Part.objects.bulk_update([part], ("message",))
@@ -175,7 +189,7 @@ def test_model_change_reembeds_without_rechunking(passage_records, monkeypatch):
     records = passage_records
     assert tasks.embed_page(records.page.pk) == 2
     original = [row.pk for row in records.passages]
-    with system_context(reason="test.pgvector.change_model"):
+    with system_context(reason="fixtures.load"):
         next_model = InferenceModel.objects.create(provider=records.model.provider, name="next", model_use="embedding")
         Vault.objects.filter(pk=records.vault.pk).update(embedding_model=next_model)
         assert not Passage.objects.current_readable().exists()
@@ -191,7 +205,7 @@ def test_late_provider_response_cannot_publish_over_changed_input(passage_record
     records = passage_records
 
     def edit():
-        with system_context(reason="test.pgvector.concurrent_edit"):
+        with system_context(reason="fixtures.load"):
             if change == "body":
                 MarkdownPage.objects.filter(pk=records.page.pk).update(body="Changed while provider worked")
             if change == "native_model":
@@ -333,8 +347,9 @@ def test_unapproved_selection_preserves_lexical_evidence_without_provider_io(pas
 
 def test_reconciler_collects_only_unselected_or_stale_model_vectors(passage_records):
     records = passage_records
-    with system_context(reason="test.index.vector_gc"):
+    with system_context(reason="fixtures.load"):
         other = InferenceModel.objects.create(provider=records.model.provider, name="unused", model_use="embedding")
+    with system_context(reason="test.index.vector_gc"):
         kept = PassageEmbedding.objects.create(
             passage=records.passages[0],
             model=records.model,

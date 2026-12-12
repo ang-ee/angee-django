@@ -138,3 +138,26 @@ def test_pin_and_unpin_use_their_native_writer_under_a_foreign_scope(source):
         assert RecordLink.objects.get(pk=source.link.pk).pinned
         source.link.unpin()
         assert not RecordLink.objects.get(pk=source.link.pk).pinned
+
+
+def test_a_receipt_substantiates_its_own_target_and_its_bound_aggregate_children(source):
+    """A record applied to several rows asserts each through the one receipt; other links lend nothing."""
+
+    def key(link):
+        stored = RecordLink._base_manager.get(pk=link.pk)
+        return (stored.target_content_type_id, stored.target_object_id)
+
+    with system_context(reason="tests.bridge.apply"), transaction.atomic():
+        stream = source.link.stream
+        bound = MtiChild.objects.create(title="Bound child")
+        foreign = MtiChild.objects.create(title="Another record's child")
+        child = RecordLink.objects.observe(stream, "person:1:account", parent=source.link)
+        RecordLink.objects.observe(stream, "person:1:unbound", parent=source.link)
+        other = RecordLink.objects.observe(stream, "person:2")
+        other_child = RecordLink.objects.observe(stream, "person:2:account", parent=other)
+        RecordLink.objects.bind_target(source.link, source.target)
+        RecordLink.objects.bind_target(child, bound)
+        RecordLink.objects.bind_target(other_child, foreign)
+    receipt = RecordLink._base_manager.get(pk=source.link.pk)
+    assert receipt.statement_target_keys() == {key(source.link), key(child)}
+    assert RecordLink._base_manager.get(pk=other.pk).statement_target_keys() == {key(other_child)}

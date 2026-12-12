@@ -17,6 +17,7 @@ _Settings = TypedDict(
         "ANGEE_OIDC_DISCOVERY_TTL": int,
         "ANGEE_OIDC_JWKS_TTL": int,
         "ANGEE_FIELD_MAPPING_CLASSES": dict[str, str],
+        "ANGEE_HTTP_API_CONNECTION_CLASSES": dict[str, str],
         "ANGEE_OAUTH_PROVIDER_TYPE_CLASSES": dict[str, str],
         "ANGEE_RESOURCE_SOURCE_CLASSES.url": str,
         "ANGEE_GRAPHQL_RELATED_COUNTS:append": list[str],
@@ -47,6 +48,7 @@ SETTINGS: _Settings = {
     # Lifetime of PyJWT's cached JWK set for ID-token verification (connect and login).
     "ANGEE_OIDC_JWKS_TTL": 3600,
     "ANGEE_FIELD_MAPPING_CLASSES": {},
+    "ANGEE_HTTP_API_CONNECTION_CLASSES": {"http_api": "angee.integrate.impl.HttpApiImpl"},
     "ANGEE_OAUTH_PROVIDER_TYPE_CLASSES": {
         "generic_oauth2": "angee.integrate.oauth.providers.GenericOAuth2",
     },

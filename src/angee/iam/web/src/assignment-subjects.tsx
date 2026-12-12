@@ -46,15 +46,16 @@ export function assignmentSubjectOptions(
   kinds?: readonly AssignmentSubjectKind[],
 ): readonly AssignmentSubjectOption[] {
   // Activity is a restricted field: unknown to a viewer who cannot read it, whose colleagues are active already.
+  // A user the viewer cannot read at all is an identity stub with no subject to assign.
   const users = (data?.users ?? [])
     .filter((user) => user.is_active !== false)
-    .map((user) => ({
+    .flatMap((user) => user.assignment_subject ? [{
       value: user.assignment_subject,
       label: userDisplayName(user, user.id),
       group: labels.users,
       kind: "user" as const,
       id: user.id,
-    }));
+    }] : []);
   const groups = (data?.groups ?? []).map((group) => ({
     value: group.assignment_subject,
     label: group.name,

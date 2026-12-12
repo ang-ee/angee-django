@@ -140,7 +140,7 @@ function MessageRecordReader(): React.ReactElement {
   });
   const message = query.data?.messages[0];
   const previewPart = React.useCallback((partId: string | null) => {
-    const fileId = partId ? message?.parts.find((part) => part.id === partId)?.file?.id : undefined;
+    const fileId = partId ? message?.parts?.find((part) => part.id === partId)?.file?.id : undefined;
     if (!fileId || !openBeside(FILE_MODEL, fileId)) setPreviewPartId(partId);
   }, [message, openBeside]);
   if (query.isFetching && !query.data) return <LoadingPanel loadingLabel={t("messages.loadingBody")} />;

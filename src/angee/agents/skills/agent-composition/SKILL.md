@@ -40,7 +40,7 @@ catalogue, the subject model and the seams; runtime and vendor addons own their 
 - A `StrEnum` role with `accepted_model_uses` (`InferenceRole`, as `ExtractionRole`), stated once; `inference_model_field(role)` on a step's config or run input for its picker; `choose` decides run, then step, then catalogue default, where the model is used.
 - `ServiceUserMixin` (`src/angee/iam/models.py`) — `Agent` composes it: `Agent.save` calls `sync_service_user()`; delete receivers call `deactivate_service_user()` (`deactivate_agent_service_user` in `signals.py`).
 - `integrate.Credential` and `integrate_vcs.Source`/`Template` for secrets, skill sources and workspace templates.
-- `workflows_agents` steps `start_conversation`/`close_conversation` (`src/angee/workflows_agents/steps.py`) when a workflow needs a turn;
+- `workflows_agents` step `start_conversation` (`src/angee/workflows_agents/steps.py`) when a workflow needs a turn (its run closes the conversation when it finishes);
   its `grounding` config (`GroundingPolicy`) when the answer must follow completed search or fetch calls.
 - `AgentTurn.tool_calls(*names)` to read a turn's saved tool calls as ACP `ToolCall`s by tool name, rather than re-folding `updates`.
 - Upstream: pydantic-ai (`Model`, toolsets, `UsageLimits`), `agent-client-protocol` SDK, FastMCP — [Stack](../../../../../docs/stack.md#backend): the pydantic-ai-slim, agent-client-protocol and FastMCP rows.

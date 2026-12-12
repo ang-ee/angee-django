@@ -11,7 +11,6 @@ import pytest
 import vobject
 from django.apps import apps
 from django.contrib.auth import get_user_model
-from django.core import checks
 from django.core.exceptions import ImproperlyConfigured, ValidationError
 from django.db import connection, transaction
 from rebac import PermissionDenied, system_context
@@ -24,9 +23,7 @@ from angee.integrate.http import HttpClient
 from angee.integrate.testing.http import mock_transport
 from angee.integrate.testing.records import make_integration
 from angee.parties import schema as parties_schema
-from angee.parties_integrate_carddav import apps as carddav_apps
 from angee.parties_integrate_carddav import schema as carddav_schema
-from angee.parties_integrate_carddav.apps import check_expat_version
 from angee.parties_integrate_carddav.backend import (
     CardDavDirectoryBackend,
     CardDavError,
@@ -90,22 +87,6 @@ ANNIVERSARY:18350101
 PHOTO;ENCODING=b;TYPE=PNG:QUJD
 NOTE:First programmer.
 END:VCARD"""
-
-
-@pytest.mark.parametrize("version", [(2, 7, 1), (2, 7, 2), (3, 0, 0)])
-def test_carddav_requires_expat_amplification_protections(
-    monkeypatch: pytest.MonkeyPatch,
-    version: tuple[int, int, int],
-) -> None:
-    monkeypatch.setattr(carddav_apps.pyexpat, "version_info", version)
-    errors = check_expat_version()
-    if version >= (2, 7, 2):
-        assert errors == []
-    else:
-        [error] = errors
-        assert isinstance(error, checks.Error)
-        assert "Expat 2.7.2 or later" in error.msg
-        assert ".".join(str(part) for part in version) in error.msg
 
 
 def _backend_with_http(http: Any) -> CardDavDirectoryBackend:

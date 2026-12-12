@@ -44,7 +44,7 @@ afterEach(() => {
 
 const VERBS = ["provision_agent", "adopt_agent", "replace_agent", "reprovision_agent", "deprovision_agent"];
 
-const draft: Row = { id: "agt_1", can_provision: true, can_deprovision: false, permissions: ["provision"] };
+const draft: Row = { id: "agt_1", can_provision: true, can_deprovision: false, permissions: ["manage"] };
 const conflicted = (kind: "WORKSPACE" | "SERVICE"): Row => ({
   id: "agt_1",
   can_provision: false,
@@ -110,7 +110,7 @@ test("template creation reuses a lost response's key, rotates on a confirmed con
   expect(screen.queryByRole("button", { name: label })).toBeNull();
   dismissOutsider();
 
-  const dismissAda = mount("ada", ["instantiate"]);
+  const dismissAda = mount("ada", ["read"]);
   const create = await screen.findByRole<HTMLButtonElement>("button", { name: label });
   const notifications = within(screen.getByRole("region", { name: "Notifications" }));
   fireEvent.click(create);
@@ -123,7 +123,7 @@ test("template creation reuses a lost response's key, rotates on a confirmed con
   await waitFor(() => expect(navigate).toHaveBeenCalledWith("/agents/agt_ada"));
   dismissAda();
 
-  const dismissGrace = mount("grace", ["instantiate"]);
+  const dismissGrace = mount("grace", ["read"]);
   fireEvent.click(screen.getByRole("button", { name: label }));
   await waitFor(() => expect(navigate).toHaveBeenCalledWith("/agents/agt_grace"));
   expect(keys).toEqual([expect.any(String), keys[0], expect.any(String), expect.any(String)]);

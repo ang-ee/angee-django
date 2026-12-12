@@ -297,7 +297,7 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
         Rows another sweep holds are skipped, and each reminder runs in its own
         savepoint, so one failing receiver neither starves nor rolls back the others;
         its question stays unreminded for the next sweep. A question a requesting record
-        retains keeps its asker's own timing (a workflow step wakes by its deadline).
+        retains keeps its asker's own timing (a workflow step asks it again).
         """
         if not 1 <= limit <= 1000:
             raise ValueError("Reminder limit must be between 1 and 1000.")
@@ -356,11 +356,23 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
         asking = users[actor_user_id(to_subject_ref(actor))] if actor is not None else None
         assignees = tuple(users[actor_user_id(to_subject_ref(person))] for person in request.assignees)
         requester = users[actor_user_id(to_subject_ref(request.requester))] if request.requester is not None else None
+        fresh = readable_records(
+            [DecisionRecordReference(model=record._meta.label, id=public_id_of(record)) for record in request.records],
+            (asking,) if asking is not None else tuple(users[identity] for identity in ids),
+            reference=asking is not None, role="asking",
+        )
+        fresh_by_key = {(type(row), row.pk): row for row in fresh}
+        request = request.model_copy(update={
+            "records": tuple(fresh_by_key[(type(row), row.pk)] for row in request.records),
+        })
         related_records: list[Any] = []
         try:
             DecisionProposal.model_validate(
                 request.proposal.model_dump(mode="json"),
-                context={"records": request.records, "actor": actor, "related_records": related_records},
+                context={
+                    "records": request.records, "actor": actor, "related_records": related_records,
+                    "reference": asking is not None,
+                },
             )
         except ValueError as error:
             raise ValidationError({"proposal": str(error)}) from error
@@ -371,7 +383,11 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
                 for record in (*request.records, *related_records)
             ),
         )
-        readable_records(references, tuple(users[identity] for identity in ids))
+        if asking is not None:
+            readable_records(references, (asking,), reference=True, role="asking")
+        readers = (*((requester,) if requester is not None else ()), *assignees, *evidence_readers)
+        if readers:
+            readable_records(references, readers, role="asking")
         targets = {generic_target(record) for record in request.records}
         with transaction.atomic():
             prepared = self.model.prepare_request(request, actor=actor)
@@ -423,16 +439,18 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
 
     def supersede(
         self, decision: Any, request: DecisionRequest, *, actor: Any, reason: str,
-        evidence_readers: Sequence[Any] = (),
+        evidence_readers: Sequence[Any] = (), held_by: Any = None,
     ) -> Any:
         """Replace one open question with ``request`` in one transaction; the asking owner's system context.
 
         The replaced question closes withdrawn by ``actor`` with ``reason`` and links
         its replacement as ``superseded_by``, so one question stays open and a stale
         answer to the old one meets the revision refusal. A question a requesting record
-        retains (a workflow step's) belongs to that asker and is refused. Escalation is
-        a supersede naming the escalation's assignees; no question changes in place.
-        Evidence readers, if supplied, apply only to the replacement's admission.
+        retains (a workflow step's) belongs to that asker: it is replaced only when
+        ``held_by`` names that asker as its one requesting record (``requesting_records``),
+        and refused otherwise. Escalation is a supersede naming the escalation's
+        assignees; no question changes in place. Evidence readers, if supplied, apply
+        only to the replacement's admission.
         """
         if not is_sudo():
             raise PermissionDenied("Superseding requires the authorized asking owner's system context.")
@@ -443,7 +461,8 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
             row = rows.lock_if_supported().get()
             if not row.is_open:
                 raise ValidationError({"revision": "The decision has changed; reload it."})
-            if rows.filter(rows.held_by_requesting_records_filter()).exists():
+            holders = set(row.requesting_records())
+            if holders and holders != {held_by}:
                 raise ValidationError({"decision": "Its requesting owner retains this question; replace it there."})
             replacement = self.ask(
                 request, actor=actor, evidence_readers=evidence_readers, ownerless=row.owner_id is None,

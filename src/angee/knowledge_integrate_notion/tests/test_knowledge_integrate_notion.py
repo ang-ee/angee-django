@@ -5,7 +5,7 @@ from __future__ import annotations
 import base64
 import json
 from contextvars import Context
-from datetime import timedelta
+from datetime import datetime, timedelta
 from urllib import parse
 from uuid import UUID
 
@@ -88,6 +88,7 @@ class NotionAPI:
         self.search = []
         self.sources = {}
         self.requests = []
+        self.listings = []
         self.refusals = {}
         # The bot user each token reads at users/me; content reads use the fixture's token ``x``.
         self.me = {"x": bot_user(WORKSPACE)}
@@ -114,7 +115,17 @@ class NotionAPI:
             return refusal
         if path == "search" or path.endswith("/query"):
             payload = json.loads(request.content)
+            self.listings.append((path, payload))
             keys = self.search if path == "search" else self.sources[path.split("/")[1]]
+            if "filter" in payload:
+                assert path != "search" and payload["filter"]["timestamp"] == "last_edited_time"
+                since = datetime.fromisoformat(payload["filter"]["last_edited_time"]["on_or_after"])
+                keys = [key for key in keys if datetime.fromisoformat(self.nodes[key]["last_edited_time"]) >= since]
+            order = payload.get("sort", next(iter(payload.get("sorts", [])), None))
+            if order is not None:
+                assert order["timestamp"] == "last_edited_time"
+                keys = sorted(keys, key=lambda key: datetime.fromisoformat(self.nodes[key]["last_edited_time"]),
+                              reverse=order["direction"] == "descending")
             start, size = int(payload.get("start_cursor", 0)), payload["page_size"]
             end = start + size
             return httpx2.Response(
@@ -241,7 +252,7 @@ def test_import_replay_database_rows_and_late_parents(bridge, api):
     assert sync_bridge(bridge) == 0
     assert not any(path.endswith("/markdown") for _, path in api.requests)
     assert {key: (row.pk, row.updated_at, row.parent_id) for key, row in targets(bridge).items()} == before
-    assert bridge.sync_streams.get().cursor == {}
+    assert bridge.sync_streams.get().cursor == {"watermark": "2026-10-26T12:00:00+00:00"}
 
 
 def test_remote_update_uses_body_history_and_local_edits_become_conflicts(bridge, api):
@@ -428,7 +439,7 @@ def test_a_page_whose_content_cannot_be_read_is_that_pages_refusal_and_its_neigh
     sync_bridge(bridge)
     assert Page.objects.filter(vault=bridge.vault, title="Healthy").exists()
     stream = bridge.sync_streams.get()
-    assert stream.cursor == {}
+    assert stream.cursor == {"watermark": "2026-10-26T12:00:00+00:00"}
     assert stream.links.get(external_key=key).failures(open_only=True)[0].code == code
 
 
@@ -626,7 +637,7 @@ def test_rewrite_converts_original_markup_once(bridge, api):
         f'<unknown url="https://example.com" alt="a &lt;b&gt; c"/> '
         f'<page url="https://notion.so/{destination}">Target</page>')
     sync_bridge(bridge)
-    assert bridge.sync_streams.get().cursor == {}
+    assert bridge.sync_streams.get().cursor == {"watermark": "2026-10-26T12:00:00+00:00"}
     assert "a <b> c" in targets(bridge)[source].markdown.body
 
 
@@ -856,6 +867,12 @@ def selected_stream(bridge, binding):
     return bridge.sync_streams.current_for_bridge(bridge, "mapped:0010").get(partition=binding["data_source_id"])
 
 
+def reconcile_due(stream):
+    """Age a completed inventory so a deletion test exercises the next scheduled sweep."""
+    stream.last_reconciled_at = timezone.now() - stream.reconcile_interval
+    stream.save(update_fields=["last_reconciled_at"])
+
+
 def test_a_part_of_a_mapped_row_opens_the_row_page(bridge, api, source_binding):
     binding, _save = source_binding
     row_id = add_mapped_row(api, binding, 83, "Row")
@@ -911,6 +928,177 @@ def test_mapping_import_reuses_identity_and_resolves_forward_reference(bridge, a
     assert child.target.pk == target_pk
     assert child.target.title == "Mapped Replayed"
     assert child.source_label == "Child"
+
+
+@pytest.mark.parametrize("upgrade", (False, True))
+def test_mapped_delta_uses_timestamp_filter_sort_and_keeps_legacy_payload(bridge, api, source_binding, upgrade):
+    binding, _save = source_binding
+    key = add_mapped_row(api, binding, 81, "Unchanged")
+    sync_bridge(bridge)
+    stream = selected_stream(bridge, binding)
+    link = stream.links.get(external_key=key)
+    assert "inventory_started_at" not in link.source_payload
+    legacy = {**link.source_payload, "inventory_started_at": "2020-01-01T00:00:00Z"}
+    link.source_payload = legacy
+    link.save(update_fields=["source_payload"])
+    if upgrade:
+        stream.cursor, stream.reconcile_interval, stream.last_reconciled_at = {}, None, None
+        stream.save(update_fields=["cursor", "reconcile_interval", "last_reconciled_at"])
+        with CaptureQueriesContext(connection) as queries:
+            assert sync_bridge(bridge) == 0
+        assert not any(
+            'UPDATE "integrate_recordlink"' in row["sql"] and '"source_payload" =' in row["sql"] for row in queries
+        )
+        stream.refresh_from_db()
+        assert stream.reconcile_interval == timedelta(days=1) and stream.generation == 1
+    before = link.history.count()
+    api.listings.clear()
+    with CaptureQueriesContext(connection) as queries:
+        assert sync_bridge(bridge) == 0
+    payload = next(payload for path, payload in api.listings if path.endswith("/query"))
+    assert payload["filter"] == {
+        "timestamp": "last_edited_time", "last_edited_time": {"on_or_after": "2026-10-26T12:00:00+00:00"},
+    }
+    assert payload["sorts"] == [{"timestamp": "last_edited_time", "direction": "ascending"}]
+    assert not any(
+        'UPDATE "integrate_recordlink"' in row["sql"] and '"source_payload" =' in row["sql"] for row in queries
+    )
+    link.refresh_from_db()
+    assert link.source_payload == legacy and link.history.count() == before
+    api.nodes[key]["properties"]["Custom title"]["title"] = [{"plain_text": "Changed"}]
+    assert sync_bridge(bridge) == 1
+    link.refresh_from_db()
+    assert "inventory_started_at" not in link.source_payload
+    assert link.source_payload["values"]["title"] == "Changed"
+
+
+def test_delta_overlap_reads_edits_earlier_in_the_boundary_minute_across_pages(bridge, api, source_binding):
+    binding, _save = source_binding
+    early = add_mapped_row(api, binding, 81, "Early")
+    boundary = add_mapped_row(api, binding, 82, "Boundary")
+    older = add_mapped_row(api, binding, 83, "Old")
+    api.nodes[early]["last_edited_time"] = "2026-10-26T11:59:00Z"
+    api.nodes[older]["last_edited_time"] = "2026-10-26T11:58:00Z"
+    api.nodes[boundary]["last_edited_time"] = "2026-10-26T12:00:40Z"
+    sync_bridge(bridge)
+    stream = selected_stream(bridge, binding)
+    old_seen = stream.links.get(external_key=older).last_seen_at
+    api.nodes[early]["last_edited_time"] = "2026-10-26T12:00:05Z"
+    api.nodes[early]["properties"]["Custom title"]["title"] = [{"plain_text": "Edited"}]
+    # A second edit with exactly the same timestamp is included too.
+    api.nodes[boundary]["properties"]["Custom title"]["title"] = [{"plain_text": "Also edited"}]
+    api.listings.clear()
+    assert sync_bridge(bridge) == 2
+    queries = [payload for path, payload in api.listings if path.endswith("/query")]
+    assert len(queries) == 2 and queries[1]["start_cursor"] == "1"
+    assert all(payload["filter"]["last_edited_time"] == {"on_or_after": "2026-10-26T12:00:00+00:00"}
+               for payload in queries)
+    assert stream.links.get(external_key=early).target.title == "Mapped Edited"
+    assert stream.links.get(external_key=boundary).target.title == "Mapped Also edited"
+    assert stream.links.get(external_key=older).last_seen_at == old_seen
+
+
+def test_reconcile_interval_defers_absence_and_never_marks_present_rows_missing(
+    bridge, api, source_binding, monkeypatch,
+):
+    binding, _save = source_binding
+    gone = add_mapped_row(api, binding, 81, "Removed")
+    present = add_mapped_row(api, binding, 82, "Present")
+    api.nodes[present]["last_edited_time"] = "2026-10-26T11:59:00Z"
+    sync_bridge(bridge)
+    stream = selected_stream(bridge, binding)
+    assert stream.reconcile_interval == timedelta(days=1)
+    assert stream.last_reconciled_at is not None
+    due = stream.last_reconciled_at + stream.reconcile_interval
+    api.sources[binding["data_source_id"]] = [present]
+    monkeypatch.setattr(timezone, "now", lambda: due - timedelta(seconds=1))
+    api.listings.clear()
+    sync_bridge(bridge)
+    assert stream.links.get(external_key=gone).absence_count == 0
+    assert all("filter" in payload for path, payload in api.listings if path.endswith("/query"))
+
+    monkeypatch.setattr(timezone, "now", lambda: due)
+    api.listings.clear()
+    sync_bridge(bridge)
+    assert all("filter" not in payload for path, payload in api.listings if path.endswith("/query"))
+    assert stream.links.get(external_key=gone).status == LinkStatus.UNAVAILABLE
+    assert stream.links.get(external_key=present).absence_count == 0
+    sync_bridge(bridge)
+    assert stream.links.get(external_key=gone).absence_count == 1
+    monkeypatch.setattr(timezone, "now", lambda: due + timedelta(days=1))
+    sync_bridge(bridge)
+    assert stream.links.get(external_key=gone).status == LinkStatus.TOMBSTONE
+    assert stream.links.get(external_key=present).status == LinkStatus.CURRENT
+    assert stream.links.get(external_key=present).absence_count == 0
+
+
+def test_pages_delta_stops_search_at_boundary_and_filters_known_data_sources(bridge, api):
+    source = api.add(node(70, "Database", source=True))
+    api.sources[source] = []
+    for number in range(1, 16):
+        key = api.add(node(number, f"Old {number}"), "Body")
+        api.nodes[key]["last_edited_time"] = "2026-10-26T10:00:00Z"
+    latest = api.add(node(90, "Latest"), "Latest body")
+    api.nodes[latest]["last_edited_time"] = "2026-10-26T12:01:40Z"
+    sync_bridge(bridge)
+    stream = bridge.sync_streams.get()
+    missed = api.add(node(99, "Shared old page"), "Discovered at reconciliation")
+    api.nodes[missed]["last_edited_time"] = "2026-10-26T09:00:00Z"
+    api.listings.clear()
+    assert sync_bridge(bridge) == 0
+    searches = [payload for path, payload in api.listings if path == "search"]
+    assert len(searches) == 1 and searches[0]["sort"]["direction"] == "descending"
+    query = next(payload for path, payload in api.listings if path.endswith("/query"))
+    assert query["filter"]["last_edited_time"] == {"on_or_after": "2026-10-26T12:01:00+00:00"}
+    assert not stream.links.filter(external_key=missed).exists()
+    reconcile_due(stream)
+    api.listings.clear()
+    sync_bridge(bridge)
+    assert stream.links.filter(external_key=missed).exists()
+    assert all("filter" not in payload for path, payload in api.listings if path.endswith("/query"))
+
+
+def test_inventory_becoming_due_during_a_delta_waits_for_the_next_pass(bridge, api, source_binding, monkeypatch):
+    binding, _save = source_binding
+    add_mapped_row(api, binding, 81, "Present")
+    sync_bridge(bridge)
+    stream = selected_stream(bridge, binding)
+    reconciled = stream.last_reconciled_at
+    due = reconciled + stream.reconcile_interval
+    monkeypatch.setattr(timezone, "now", lambda: due - timedelta(seconds=1))
+    api.listings.clear()
+    result = advance_stream(stream, bridge.capability_impl, page_bound=1)
+    assert not result.exhausted and result.stream.cursor["inventory"] is False
+    monkeypatch.setattr(timezone, "now", lambda: due + timedelta(seconds=1))
+    sync_bridge(bridge)
+    stream.refresh_from_db()
+    assert stream.last_reconciled_at == reconciled and stream.reconcile_state == {}
+    queries = [payload for path, payload in api.listings if path.endswith("/query")]
+    assert queries and all("filter" in payload for payload in queries)
+    api.listings.clear()
+    sync_bridge(bridge)
+    stream.refresh_from_db()
+    assert stream.last_reconciled_at == due + timedelta(seconds=1)
+    queries = [payload for path, payload in api.listings if path.endswith("/query")]
+    assert queries and all("filter" not in payload for payload in queries)
+
+
+def test_zero_reconcile_interval_runs_one_inventory_per_pass(bridge, api, source_binding):
+    binding, _save = source_binding
+    gone = add_mapped_row(api, binding, 81, "Removed")
+    present = add_mapped_row(api, binding, 82, "Present")
+    sync_bridge(bridge)
+    stream = selected_stream(bridge, binding)
+    stream.reconcile_interval = timedelta(0)
+    stream.save(update_fields=["reconcile_interval"])
+    api.sources[binding["data_source_id"]] = [present]
+    for count in (1, 2):
+        api.listings.clear()
+        sync_bridge(bridge)
+        assert stream.links.get(external_key=gone).absence_count == count
+        assert stream.links.get(external_key=present).absence_count == 0
+        queries = [payload for path, payload in api.listings if path.endswith("/query")]
+        assert len(queries) == 1 and "filter" not in queries[0]
 
 
 def test_mapping_null_missing_and_paginated_values(bridge, api, source_binding):
@@ -1010,9 +1198,11 @@ def test_denied_or_partial_mapped_inventory_cannot_withdraw(bridge, api, source_
 
     del api.refusals[endpoint]
     api.sources[binding["data_source_id"]] = [neighbor]
+    reconcile_due(stream)
     sync_bridge(bridge)
     link.refresh_from_db()
     assert link.status == LinkStatus.UNAVAILABLE
+    reconcile_due(stream)
     sync_bridge(bridge)
     link.refresh_from_db()
     assert link.status == LinkStatus.TOMBSTONE and link.target is not None
@@ -1044,6 +1234,7 @@ def test_empty_mapping_inventory_requires_exact_identity_confirmation(bridge, ap
     api.sources[binding["data_source_id"]] = []
     api.nodes[moved]["parent"] = {"type": "page_id", "page_id": str(UUID(int=200))}
     api.refusals[f"pages/{inaccessible}"] = httpx2.Response(404)
+    reconcile_due(selected_stream(bridge, binding))
     assert sync_bridge(bridge) == 1
     links = selected_stream(bridge, binding).links
     assert links.get(external_key=moved).status == LinkStatus.TOMBSTONE
@@ -1109,6 +1300,7 @@ def test_failed_mapped_identity_withdraws_only_when_exact_read_confirms_move(bri
     api.sources[binding["data_source_id"]] = [neighbor]
     api.nodes[moved]["parent"] = {"type": "page_id", "page_id": str(UUID(int=200))}
     api.refusals[f"pages/{denied}"] = httpx2.Response(404)
+    reconcile_due(stream)
     sync_bridge(bridge)
     assert stream.links.get(external_key=moved).status == LinkStatus.TOMBSTONE
     denied_link = stream.links.get(external_key=denied)
@@ -1142,6 +1334,7 @@ def test_mapped_page_prepares_applications_and_withdrawals_through_mapper(bridge
 
     api.sources[binding["data_source_id"]] = [second, skip]
     NotionFixtureMapping.prepared.clear()
+    reconcile_due(selected_stream(bridge, binding))
     sync_bridge(bridge)
     assert [(first, None)] in NotionFixtureMapping.prepared
 
@@ -1356,8 +1549,10 @@ def test_opted_in_knowledge_binding_works_in_both_arrival_orders(bridge, api, kn
     assert record_bindings.count() == 0
     if page_first:
         api.sources[binding["data_source_id"]].append(key)
+        reconcile_due(selected_stream(bridge, binding))
     else:
         api.search.append(key)
+        reconcile_due(bridge.sync_streams.current_for_bridge(bridge, "pages").get())
     sync_bridge(bridge)
     page = knowledge_page_link(bridge, key).target
     party = selected_stream(bridge, binding).links.get(external_key=key).target
@@ -1403,6 +1598,7 @@ def test_binding_callback_cannot_use_the_worker_bypass_and_retains_imported_page
     outsider = create_user("notion-party-owner")
     party.with_actor(bridge.owner).transfer_ownership(outsider)
     api.search.append(key)
+    reconcile_due(bridge.sync_streams.current_for_bridge(bridge, "pages").get())
     with pytest.raises(IntegrationError, match="Notion data was imported, but a Knowledge binding was refused"):
         sync_bridge(bridge)
     page = knowledge_page_link(bridge, key).target
@@ -1422,6 +1618,7 @@ def test_knowledge_binding_skips_a_trashed_mapped_target(bridge, api, knowledge_
     with actor_context(bridge.owner):
         target.trash()
     api.search.append(key)
+    reconcile_due(bridge.sync_streams.current_for_bridge(bridge, "pages").get())
     sync_bridge(bridge)
     assert knowledge_page_link(bridge, key).target is not None
     assert not apps.get_model("knowledge", "RecordBinding").objects.for_record(target).exists()
@@ -1437,6 +1634,7 @@ def test_knowledge_binding_does_not_reuse_a_stale_source_partition(bridge, api, 
     api.search.append(key)
     backend = NotionBackend(bridge)
     stream = open_stream(bridge, "pages", "", backend)
+    reconcile_due(stream)
     assert advance_stream(stream, backend).count == 1
     assert knowledge_page_link(bridge, key).status == LinkStatus.CURRENT
     assert not apps.get_model("knowledge", "RecordBinding").objects.for_record(mapped.target).exists()

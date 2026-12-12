@@ -21,6 +21,7 @@ from rebac.actors import to_subject_ref
 
 from angee.integrate.errors import IntegrationFailure
 from angee.integrate.impl import BridgeImpl
+from angee.integrate.models import RecordLinkQuerySet
 from angee.integrate.net import AddressResolutionError
 from angee.integrate.states import (
     ConflictKeep,
@@ -48,7 +49,7 @@ from angee.provenance.statements import (
 )
 from angee.workflows.runner import runner
 from angee.workflows.steps import Retryable, Wait
-from angee.workflows.testing.drivers import decide, load_workflow, run_until
+from angee.workflows.testing.drivers import decide, load_workflow, run_until, step_notes
 from angee.workflows_celery.testing import deliver_decision_wakes
 from angee.workflows_integrate import steps
 from angee.workflows_integrate.steps import ConflictReview, CoverageInput, Rescan, StreamStage
@@ -367,11 +368,6 @@ def test_stream_stage_finishes_after_a_due_retry_backs_off(cycle, monkeypatch):
 @pytest.mark.parametrize("held_write", [False, True], ids=["child", "held_write"])
 def test_sync_steps_finish_after_selecting_untouched_failures_once(cycle, monkeypatch, step, held_write):
     """An unchanged due failure cannot starve later identities or keep a run alive."""
-    if held_write:
-        cycle.transport.direction = StreamDirection.BIDIRECTIONAL
-        # Admission refuses two-way workflows in production. Exercise the held-write
-        # driver branch behind that gate without changing its separate contract tests.
-        monkeypatch.setattr(steps, "_pull_only", lambda stream: stream)
     stream = open_stream(cycle.bridge, "records", "", cycle.adapter)
     advance_stream(stream, cycle.adapter)
     failures, holds = [], []
@@ -389,12 +385,21 @@ def test_sync_steps_finish_after_selecting_untouched_failures_once(cycle, monkey
                     retry_at=timezone.now() + timedelta(hours=1),
                 ))
     if held_write:
-        record = cycle.adapter_class.record
+        # Retained outbound failures may outlive a stream's write-back configuration.
+        # A newer observation during transport makes the retry stale, leaving both
+        # the due inbound failure and the outbound hold untouched.
+        read_keys = cycle.adapter_class.read_keys
+        version = 0
 
-        def edited_record(self, stream, offset):
-            return replace(record(self, stream, offset), projection={"local": offset})
+        def observed_during_read(self, stream, keys):
+            nonlocal version
+            records = read_keys(self, stream, keys)
+            for record in records:
+                version += 1
+                RecordLink.objects.observe(stream, record.external_key, remote_version=str(version))
+            return records
 
-        monkeypatch.setattr(cycle.adapter_class, "record", edited_record)
+        monkeypatch.setattr(cycle.adapter_class, "read_keys", observed_during_read)
     cycle.applied.clear()
     value = {"key": "records", "page_bound": 1} if step is StreamStage else {"streams": [{"key": "records"}]}
     # A later run must get its own retry budget even though these failures never changed.
@@ -638,8 +643,7 @@ def test_sync_steps_select_retries_in_the_drivers_system_scope(cycle, monkeypatc
                 kind=SyncFailureKind.SEMANTIC, code="held", source_hash=f"source-{offset}",
             ).retry()
     scopes = []
-    queryset = type(stream.links.all())
-    rescan = queryset.rescan
+    rescan = RecordLinkQuerySet.rescan
     current_stream = steps.StreamReference.current_stream
     advance = steps.advance_stream
 
@@ -655,7 +659,7 @@ def test_sync_steps_select_retries_in_the_drivers_system_scope(cycle, monkeypatc
         scopes.append(self.effective_actor(strict=True)[1])
         return rescan(self, **kwargs)
 
-    monkeypatch.setattr(queryset, "rescan", select)
+    monkeypatch.setattr(RecordLinkQuerySet, "rescan", select)
     monkeypatch.setattr(steps.StreamReference, "current_stream", actor_stream)
     monkeypatch.setattr(steps, "advance_stream", actor_page)
     value = {"key": "records", "page_bound": 1} if step is StreamStage else {"streams": [{"key": "records"}]}
@@ -730,7 +734,7 @@ def test_two_partition_runs_wait_without_retry_or_effect_while_bridge_io_is_owne
     left, right = [cycle.start(StreamStage, {"key": "records", "partition": partition}, subject=bridge)
                    for partition in cycle.transport.partitions]
     checkpoint = {"retained": "unchanged"}
-    with system_context(reason="test serialized bridge checkpoint"):
+    with system_context(reason="workflows.advance"):
         StepRun.objects.filter(run=right).update(state=checkpoint)
 
     def execute(step_pk):
@@ -878,7 +882,7 @@ def test_a_step_waits_for_pending_discovery_without_an_attempt_and_resumes_once_
 
     waiting = step_row(run)
     assert (waiting.status, waiting.waiting_kind, waiting.retries) == ("waiting", "time", 0)
-    assert waiting.notes[-1]["message"] == "Connection discovery must finish before syncing."
+    assert step_notes(waiting)[-1]["message"] == "Connection discovery must finish before syncing."
     attempt = StepAttempt.system_queryset().get(step_run=waiting)
     assert attempt.effect_started_at is None and attempt.error == ""
     assert cycle.extracted == []
@@ -905,12 +909,12 @@ def test_a_step_waiting_on_a_due_discovery_backs_off_and_notes_once_per_attempt(
         assert runner.execute(step_row(run).pk)
         delays.append(step_row(run).wake_at - started)
     assert delays[1] > timedelta(seconds=1.5) and delays[2] > timedelta(seconds=3)
-    assert [note["message"] for note in step_row(run).notes] == [message]
+    assert [note["message"] for note in step_notes(step_row(run))] == [message]
     with system_context(reason="test discovery starts another attempt"):
         type(bridge).objects.filter(pk=bridge.pk).update(discovery_attempts=bridge.discovery_attempts + 1)
     wake(run)
     assert runner.execute(step_row(run).pk)
-    assert [note["message"] for note in step_row(run).notes] == [message, message]
+    assert [note["message"] for note in step_notes(step_row(run))] == [message, message]
     assert step_row(run).retries == 0 and cycle.extracted == []
 
 

@@ -81,7 +81,7 @@ function ChooseHarness({ initial = chooseDecision(), dataProvider = {} }: { init
   const [router] = useState(() => createRouter({ routeTree: createRootRoute(), history: createMemoryHistory() }));
   return <RouterContextProvider router={router}><Provider resources={[record, contact]} dataProvider={dataProvider}>
     <AppRuntimeProvider runtime={{ widgets: defaultWidgets }}><ModalsHost><ToastProvider>
-      <button onClick={() => setDecision({ ...decision, revision: decision.revision + 1 })}>Revise</button>
+      <button onClick={() => setDecision({ ...decision, revision: (decision.revision ?? 0) + 1 })}>Revise</button>
       <DecisionCard decision={decision} selfId="nte_7" />
     </ToastProvider></ModalsHost></AppRuntimeProvider>
   </Provider></RouterContextProvider>;
@@ -255,3 +255,18 @@ test.each([{ detail: false, is_open: true }, { detail: true, is_open: false }])(
     expect(screen.getAllByRole("alert").map((alert) => alert.textContent)).toEqual(["Context is unavailable."]);
   },
 );
+
+
+test("a decision the reader cannot read renders as hidden, with no choices or records", () => {
+  // The identity stub a redacting reference resolves to: its id, and null for every other field.
+  const stub = decisionFixture({
+    kind: null, kind_label: null, revision: null, created_at: null, is_open: null, permissions: null, context: null,
+    proposal: null, verdict: null, verdict_values: null, verdict_label: null, answered_at: null, records: null,
+    requester: null, assignees: null, answered_by: null,
+  });
+  const { container } = render(<Provider><DecisionCard decision={stub} /></Provider>);
+  expect(screen.getByText("You cannot see this question.")).toBeTruthy();
+  expect(container.querySelector(`[data-decision="${stub.id}"]`)).toBeTruthy();
+  expect(screen.queryByRole("radiogroup")).toBeNull();
+  expect(screen.queryByRole("button")).toBeNull();
+});

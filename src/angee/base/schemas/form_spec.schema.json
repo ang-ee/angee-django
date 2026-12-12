@@ -290,6 +290,9 @@
         "hidden": {
           "$ref": "#/$defs/Annotations/properties/hidden"
         },
+        "showWhen": {
+          "$ref": "#/$defs/Annotations/properties/showWhen"
+        },
         "layout": {
           "$ref": "#/$defs/Annotations/properties/layout"
         },
@@ -307,6 +310,9 @@
         },
         "relation": {
           "$ref": "#/$defs/Annotations/properties/relation"
+        },
+        "widgetOptions": {
+          "$ref": "#/$defs/Annotations/properties/widgetOptions"
         },
         "minLength": {
           "type": "integer",
@@ -441,6 +447,28 @@
         "hidden": {
           "type": "boolean"
         },
+        "showWhen": {
+          "type": "object",
+          "description": "Show the field only while the sibling field holds one of the listed values.",
+          "properties": {
+            "field": {
+              "type": "string",
+              "minLength": 1
+            },
+            "in": {
+              "type": "array",
+              "minItems": 1,
+              "items": {
+                "$ref": "#/$defs/JsonValue"
+              }
+            }
+          },
+          "required": [
+            "field",
+            "in"
+          ],
+          "additionalProperties": false
+        },
         "layout": {
           "enum": [
             "context",
@@ -483,6 +511,12 @@
         },
         "relation": {
           "$ref": "#/$defs/Relation"
+        },
+        "widgetOptions": {
+          "type": "object",
+          "additionalProperties": {
+            "$ref": "#/$defs/JsonValue"
+          }
         }
       },
       "title": "Annotations"

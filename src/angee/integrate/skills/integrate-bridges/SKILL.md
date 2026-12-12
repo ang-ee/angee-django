@@ -225,7 +225,7 @@ session exits within one wake on stop, shutdown and lost lock.
 
 ## Pitfalls
 
-- Declaration knobs `cursor`, `reconcile_interval`, `absence_threshold`, `tombstone_retention`, `config` seed the first generation only; a changed `direction`/`snapshot`, an increased `mapping_version` or any change of the `mapping_contributions` list opens a new baseline and a changed `kind` is refused (`src/angee/integrate/README.md`).
+- Declaration knobs `cursor`, `absence_threshold`, `tombstone_retention`, `config` seed the first generation only; an unset `reconcile_interval` adopts its declaration on open, and a changed snapshot mode takes its declared cadence. A changed `direction`/`snapshot`, an increased `mapping_version` or any change of the `mapping_contributions` list opens a new baseline and a changed `kind` is refused (`src/angee/integrate/README.md`).
 - A composed mapping's version is not the sum of its parts: removing a part lowers the sum and exchanging one can keep it, which would skip the replay. Declare the parts as `mapping_contributions` and let the stream retain them (`src/angee/integrate/README.md`); a change of their sequence order is a change, because parts apply in order, and a renumbering that keeps it is none.
 - A declared snapshot without `reconcile_interval` closes after its baseline; a missing interval alone never means read-once ([Integration and worker contracts](../../../../../docs/backend/guidelines.md#integration-and-worker-contracts) "Read-once requires a snapshot source and closure").
 - Advisory locks are process-local on SQLite: `claim_account` is serialized by the lock, not the database (`claim_account` in `src/angee/integrate/impl.py`, `task_locks_are_cross_process` in `src/angee/base/locks.py`).

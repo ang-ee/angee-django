@@ -121,7 +121,7 @@ def test_direct_grant_waits_for_requester_change_and_revalidates_the_fresh_round
 
     def grant() -> None:
         with actor_context(manager):
-            as_actor(proposal, manager).grant_record_access("reader", requester)
+            as_actor(proposal, manager).grant_record_access("viewer", requester)
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         with transaction.atomic():

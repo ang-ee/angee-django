@@ -41,11 +41,16 @@ export function resolvedSender<S extends { merged_into?: unknown }>(
 /** The one rule for a sender's shown name: the curated party name wins once the
  *  handle→party link is confirmed; otherwise the frozen envelope display name, then
  *  the raw address, then `fallback`. Compose this on every sender-render site so the
- *  precedence never diverges per view. */
+ *  precedence never diverges per view.
+ *
+ *  A handle the viewer cannot read arrives as an identity stub: its id and record label,
+ *  every other field null. A read handle always has its address, so a `value` read as
+ *  null is the stub; it names no one, and `fallback` stands as for no sender at all. */
 export function senderDisplayName(
   sender: SenderIdentity | null | undefined,
   fallback = "",
 ): string {
+  if (sender?.value === null) return fallback;
   const identity = resolvedSender(sender);
   const partyName = identity?.party_link_confirmed ? identity.party?.display_name : null;
   return partyName || sender?.display_name || sender?.value || fallback;

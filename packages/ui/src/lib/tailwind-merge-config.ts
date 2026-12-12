@@ -111,6 +111,11 @@ const Z_INDEX_TOKENS = [
   "modal",
 ];
 
+// Angee's named `--spacing-*` theme tokens (styles/index.css). Registered on the
+// spacing theme so size utilities merge: a later `h-auto` replaces `h-input-h`
+// instead of both staying and the fixed height winning by stylesheet order.
+const SPACING_TOKENS = ["avatar-lg", "avatar-md", "avatar-sm", "avatar-xl", "avatar-xxl", "breadcrumbbar-h", "btn-lg", "btn-md", "btn-sm", "control-h", "control-xs", "icon-btn-lg", "icon-btn-md", "icon-btn-sm", "input-h", "input-h-lg", "kbd-h", "modal-list-max-h", "modal-top", "modal-w", "rail-expanded-w", "rail-w", "search-w", "tag-h", "topbar-h"];
+
 /**
  * One merge config for every class-composition path in @angee/ui.
  *
@@ -134,6 +139,7 @@ export const ANGEE_TW_MERGE_CONFIG = {
   extend: {
     theme: {
       radius: RADIUS_TOKENS,
+      spacing: SPACING_TOKENS,
     },
     classGroups: {
       "font-size": [{ text: FONT_SIZE_TOKENS }],

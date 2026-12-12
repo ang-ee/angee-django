@@ -9,7 +9,7 @@ from django.apps import AppConfig, apps
 from django.conf import settings
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.core import checks
-from django.core.exceptions import FieldDoesNotExist
+from django.core.exceptions import FieldDoesNotExist, ValidationError
 from django.db import connections, models
 from django.db.models.functions import Cast
 from rebac.resources import model_resource_type
@@ -31,18 +31,45 @@ from rebac.schema.rendering import render_zed
 from rebac.schema.walker import find_permission
 
 from angee.base.fields.implementation import ImplClassField
+from angee.base.models.base import AngeeModel
 from angee.base.models.ownership import OwnerMixin
 from angee.base.models.parent_access import ParentAccessMixin
 from angee.base.models.refs import RecordRefMixin
 from angee.base.origins import public_origin
 from angee.base.permissions import (
+    composed_rebac_schema,
     declared_rebac_definition,
     declared_rebac_schema,
     declared_schema_path,
     effective_rebac_definition,
 )
+from angee.base.refs import generic_pointer_model
 
 CLOSED_PERMISSIONS = frozenset({"read", "comment", "write", "manage", "create", "delete", "share"})
+
+
+def check_reference_permissions(
+    app_configs: Sequence[AppConfig] | None = None,
+    **kwargs: object,
+) -> list[checks.CheckMessage]:
+    """E058: reference allow-lists name effective, non-write permissions only.
+
+    Use the complete composed declaration, including every installed donor.
+    Django also runs model checks before migration tables exist. Stored policy
+    overrides are validated by runtime admission, not this declaration check.
+    """
+    del kwargs
+    schema = composed_rebac_schema()
+    findings: list[checks.CheckMessage] = []
+    for config in app_configs if app_configs is not None else apps.get_app_configs():
+        for model in config.get_models():
+            if not issubclass(model, AngeeModel) or generic_pointer_model(model) is not model:
+                continue
+            try:
+                model.validate_reference_permissions(schema=schema)
+            except ValidationError as error:
+                findings.append(checks.Error(str(error), obj=model, id="angee.E058"))
+    return findings
 
 
 def check_parent_record_refs(
@@ -51,7 +78,7 @@ def check_parent_record_refs(
     """Require a lifecycle owner for generic parents, or the owner of a bound copy."""
 
     del kwargs
-    findings = []
+    findings: list[checks.CheckMessage] = []
     for config in app_configs if app_configs is not None else apps.get_app_configs():
         for model in config.get_models():
             if not issubclass(model, ParentAccessMixin):
@@ -426,6 +453,33 @@ def check_public_origin(
             id="angee.E051",
         )
     ]
+
+
+def stored_rows_current(alias: str, *read: type[models.Model]) -> bool:
+    """Whether every table and column these models read is already in the database.
+
+    Database checks also run at the start of ``migrate``, while the database is
+    still the previous release's. A check that reads whole rows passes over a
+    model whose pending migrations have yet to create its table or add a column:
+    nothing is stored there under this release. ``check --database`` after the
+    migration reads them.
+    """
+
+    connection = connections[alias]
+    tables = set(connection.introspection.table_names())
+    columns: dict[str, set[str]] = {}
+    with connection.cursor() as cursor:
+        for model in read:
+            for field in model._meta.concrete_fields:
+                table = field.model._meta.db_table
+                if table not in tables:
+                    return False
+                if table not in columns:
+                    described = connection.introspection.get_table_description(cursor, table)
+                    columns[table] = {column.name for column in described}
+                if field.column not in columns[table]:
+                    return False
+    return True
 
 
 def check_stored_impl_keys(

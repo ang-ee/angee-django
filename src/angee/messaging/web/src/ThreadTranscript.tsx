@@ -500,6 +500,7 @@ function DeliveryMeta({ message, status, t, timezone }: {
 }): React.ReactElement {
   const recordHref = useResourceRecordHrefLookup();
   const value = message.status;
+  const attempts = message.delivery_attempts ?? 0;
   const due = message.scheduled_at && (value === "DRAFT" || value === "QUEUED") ? message.scheduled_at : null;
   const href = value === "FAILED" || value === "UNCERTAIN" ? recordHref(MESSAGE_MODEL, message.id) : undefined;
   return <span className="inline-flex flex-wrap items-center gap-x-2 gap-y-0.5">
@@ -507,8 +508,8 @@ function DeliveryMeta({ message, status, t, timezone }: {
     {/* The label precedes the time element: the namespace translator interpolates text, never an element. */}
     {due ? <span>{t(value === "DRAFT" ? "transcript.sendsAt" : "transcript.nextTry")}{" "}
       <AbsoluteTime value={due} timeZone={timezone} display="datetime" /></span> : null}
-    {message.delivery_attempts > 0 && value !== "SENT"
-      ? <span>{t("transcript.attempts", { count: message.delivery_attempts })}</span> : null}
+    {attempts > 0 && value !== "SENT"
+      ? <span>{t("transcript.attempts", { count: attempts })}</span> : null}
     {href ? <NavLink href={href} variant="inline">{t("transcript.deliveryDetails")}</NavLink> : null}
   </span>;
 }
@@ -577,7 +578,7 @@ function TranscriptMessage({ message, t, status, reply, timezone, onPreviewFile,
     <ReplyButton {...reply} message={message.id}
       label={t("compose.replyTo", { author, time: formatDateTime(timestamp, { timeZone: timezone }) })} />
   ) : null;
-  const reactions = useReactionGroups(message.reaction_groups);
+  const reactions = useReactionGroups(message.reaction_groups ?? []);
   const channel = direction === "INTERNAL"
     ? <Chip tone="warning">{t("transcript.noteLabel")}</Chip>
     : direction === "OUTBOUND"
@@ -601,7 +602,7 @@ function TranscriptMessage({ message, t, status, reply, timezone, onPreviewFile,
         href={onOpenReply ? undefined : recordHref("messaging.Message", message.reply_to.id)}
         onOpen={onOpenReply ? () => onOpenReply(message.reply_to!) : undefined} /> : null}
       <MessagePartsView
-        parts={message.parts}
+        parts={message.parts ?? []}
         onPreviewFile={
           onPreviewFile ? (part) => onPreviewFile(message, part) : undefined
         }

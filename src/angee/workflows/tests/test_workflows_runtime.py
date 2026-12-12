@@ -572,7 +572,7 @@ def test_workflow_verbs_deny_an_explicit_outsider_and_preserve_the_pinned_actor(
                 expected_revision=workflow.draft_revision,
                 actor=outsider,
             )
-        with pytest.raises(PermissionDenied, match="'write'"):
+        with pytest.raises(PermissionDenied, match="'publish'"):
             Workflow.objects.publish(
                 workflow.with_actor(admin), expected_revision=workflow.draft_revision, actor=outsider
             )
@@ -580,7 +580,7 @@ def test_workflow_verbs_deny_an_explicit_outsider_and_preserve_the_pinned_actor(
             WorkflowRun.objects.start(workflow.with_actor(admin), actor=outsider)
         with pytest.raises(PermissionDenied, match="'write'"):
             WorkflowRun.objects.reprocess(run.with_actor(admin), actor=outsider)
-        with pytest.raises(PermissionDenied, match="'write'"):
+        with pytest.raises(PermissionDenied, match="'cancel'"):
             WorkflowRun.objects.cancel(run.with_actor(admin), actor=outsider)
         published = Workflow.objects.publish(
             workflow.with_actor(admin), expected_revision=workflow.draft_revision
@@ -923,11 +923,11 @@ def test_start_permission_does_not_grant_workflow_editing(execution):
         )
     with pytest.raises(PermissionDenied):
         Workflow.objects.install_definition(key=workflow.key, name=workflow.name, draft=document("entry"), actor=actor)
-    with pytest.raises(PermissionDenied, match="write"):
-        WorkflowRun.objects.cancel(run, actor=actor)
-    workflow.with_actor(admin).grant_record_access("editor", actor)
     WorkflowRun.objects.cancel(run, actor=actor)
     assert WorkflowRun.system_queryset().get(pk=run.pk).status == RunStatus.CANCELED
+    with pytest.raises(PermissionDenied, match="write"):
+        WorkflowRun.objects.reprocess(run, actor=actor)
+    workflow.with_actor(admin).grant_record_access("editor", actor)
     replay = WorkflowRun.objects.reprocess(run, actor=actor)
     assert replay.pk != run.pk and replay.run_as_id == actor.pk
 
@@ -935,11 +935,10 @@ def test_start_permission_does_not_grant_workflow_editing(execution):
     other = create_user("another_starter", audience="member")
     workflow.with_actor(admin).grant_record_access("commenter", other)
     other_run = WorkflowRun.objects.start(workflow, actor=other)
-    with pytest.raises(PermissionDenied, match="write"):
+    with pytest.raises(PermissionDenied, match="cancel"):
         WorkflowRun.objects.cancel(other_run, actor=actor)
-    with pytest.raises(PermissionDenied, match="write"):
-        WorkflowRun.objects.cancel(other_run, actor=other)
-    WorkflowRun.objects.cancel(other_run, actor=admin)
+    WorkflowRun.objects.cancel(other_run, actor=other)
+    assert WorkflowRun.system_queryset().get(pk=other_run.pk).status == RunStatus.CANCELED
     with pytest.raises(PermissionDenied, match="write"):
         WorkflowRun.objects.reprocess(other_run, actor=actor)
 

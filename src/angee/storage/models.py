@@ -2107,6 +2107,9 @@ class File(
                     transaction.on_commit(lambda: storage.discard(uploaded_path, context="finalize.shared_blob"))
         except IntegrityError as error:
             # A concurrent finalize for the same bytes won the dedup constraint.
+            # The savepoint rolled back the row, not bind_blob's in-memory key.
+            # Cleanup must discard this upload, never the winner's shared bytes.
+            self.refresh_from_db(fields=("blob", "storage_path"))
             winner = (
                 type(self)
                 ._base_manager.filter(

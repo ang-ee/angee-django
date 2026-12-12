@@ -439,7 +439,7 @@ test("native bootstrap prefers the latest open session over newer closed history
 test("an access change refreshes the saved record and releases private permission prompts while retaining the readable transcript", async () => {
   const agent = new FakeAcpAgent(2);
   const sessionId = await agent.history("Shared question", "Shared answer");
-  let permissions = ["inspect", "post"];
+  let permissions = ["manage", "comment"];
   const hook = await mount(agent, sessionId, 2, {}, {
     sessionBootstrap: { session_id: sessionId },
     sessionAccess: () => ({ status: "IDLE", permissions }),
@@ -449,7 +449,7 @@ test("an access change refreshes the saved record and releases private permissio
   await waitFor(() => expect(hook.result.current.permissions).toHaveLength(1));
 
   const restores = agent.restored.length;
-  permissions = ["inspect"];
+  permissions = ["manage"];
   await act(async () => {
     await [...agent.peers][0]?.sendV2?.({ sessionId, update: { sessionUpdate: "session_info_update" } });
   });
@@ -459,7 +459,7 @@ test("an access change refreshes the saved record and releases private permissio
   expect(text(hook)).toContain("Shared answer");
   expect(agent.restored).toHaveLength(restores);
 
-  permissions = ["post"];
+  permissions = ["comment"];
   await act(async () => { await agent.notifyAccess(sessionId, "changed"); await request; });
   await waitFor(() => expect(hook.result.current.canPost).toBe(true));
   expect(hook.result.current.contextScope).toBeUndefined();
@@ -492,7 +492,7 @@ test.each([
   const replay = new Promise<void>((resolve) => { releaseReplay = resolve; });
   const hook = await mount(agent, sessionId, version, {}, {
     sessionBootstrap: { session_id: sessionId },
-    sessionAccess: () => ({ status: "IDLE", permissions: inspecting ? ["inspect", "post"] : ["post"] }),
+    sessionAccess: () => ({ status: "IDLE", permissions: inspecting ? ["manage", "comment"] : ["comment"] }),
     mint: async () => { if (!inspecting) await replay; },
   });
   await waitFor(() => expect(hook.result.current.canInspect).toBe(true));
@@ -888,7 +888,7 @@ test("an Inspect change keeps the unsent native v1 composer draft while context 
   const renderPrompt = vi.fn(() => context);
   const hook = await mount(agent, sessionId, 1, {}, {
     sessionBootstrap: { session_id: sessionId },
-    sessionAccess: () => ({ status: "IDLE", permissions: inspecting ? ["inspect", "post"] : ["post"] }),
+    sessionAccess: () => ({ status: "IDLE", permissions: inspecting ? ["manage", "comment"] : ["comment"] }),
     renderPrompt,
   });
   await waitFor(() => expect(hook.result.current.canPost).toBe(true));

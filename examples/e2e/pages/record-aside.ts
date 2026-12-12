@@ -1,5 +1,7 @@
 import { expect, requireGraphQLData, type Locator, type Page } from "@angee/e2e";
 
+type RecordAsideTab = "Timeline" | "Discussion" | "Activities" | "Related";
+
 /** The shell's shared context aside, independent of the record's page. */
 export class RecordAside {
   constructor(private readonly page: Page) {}
@@ -8,7 +10,7 @@ export class RecordAside {
     return this.page.getByRole("complementary", { name: "Context", exact: true });
   }
 
-  tab(name: "Timeline" | "Discussion" | "Tasks" | "Related"): Locator {
+  tab(name: RecordAsideTab): Locator {
     return this.root.getByRole("tab", { name: new RegExp(`^${name}(?:\\s*\\d+)?$`) });
   }
 
@@ -19,7 +21,7 @@ export class RecordAside {
     await expect(this.root).toBeInViewport();
   }
 
-  async open(name: "Timeline" | "Discussion" | "Tasks" | "Related"): Promise<void> {
+  async open(name: RecordAsideTab): Promise<void> {
     await this.reveal();
     await expect(this.tab(name)).toBeVisible();
     await this.tab(name).click();

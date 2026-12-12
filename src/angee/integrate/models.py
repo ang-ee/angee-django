@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 import secrets
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
@@ -111,10 +112,10 @@ from angee.integrate.errors import (
 )
 from angee.integrate.events import EventKind
 from angee.integrate.fields import OAuthClientIdField, OAuthClientSecretField
-from angee.integrate.impl import BridgeImpl, IntegrationImpl, LiveBridgeImpl, OAuthConnectIntent
+from angee.integrate.impl import BridgeImpl, HttpApiImpl, IntegrationImpl, LiveBridgeImpl, OAuthConnectIntent
 from angee.integrate.live import PairingProjection, PairingState, armed_material_key
 from angee.integrate.mixins import SyncStateMixin
-from angee.integrate.net import validate_public_url
+from angee.integrate.net import parse_http_url, validate_public_url
 from angee.integrate.oauth.client import OAuthClientProtocol
 from angee.integrate.oauth.discovery import discovery_document as oidc_metadata_document
 from angee.integrate.oauth.errors import (
@@ -167,6 +168,7 @@ from angee.provenance.context import current_changeset
 from angee.provenance.contrib.angee.history import HistoryMixin, ModelHistory
 from angee.provenance.contrib.angee.managers import AngeeHistoryManager, AngeeHistoryUnscopedManager
 from angee.provenance.contrib.angee.querysets import AngeeHistoryQuerySet
+from angee.provenance.history import ModelHistory as CaptureHistory
 from angee.provenance.querysets import model_history
 from angee.provenance.statements import (
     SourceKind,
@@ -5613,7 +5615,9 @@ class SyncStreamManager[SyncStreamT: SyncStream](_SyncStreamManagerBase[SyncStre
         """Return the latest epoch, creating its baseline once per partition.
 
         Cursor and policy arguments seed only the first epoch; subsequent calls
-        preserve persisted progress and policy. Kind is immutable; direction or
+        preserve persisted progress and policy, except an unset reconcile interval
+        adopts a newly declared interval. Changing snapshot mode takes the new
+        mode's declared cadence, so a withdrawal can close. Kind is immutable; direction or
         snapshot changes start a new baseline generation with the persisted policy.
         A newer mapping version also starts one baseline: its persisted version
         makes repeated opens idempotent and revisits already-applied identities.
@@ -5671,6 +5675,9 @@ class SyncStreamManager[SyncStreamT: SyncStream](_SyncStreamManagerBase[SyncStre
                 return self.create(integration_id=bridge.pk, **fields, mapping_contributions=composed)
             if stream.kind != definition.kind:
                 raise ValidationError("A stream's kind cannot change between declarations.")
+            if stream.reconcile_interval is None and definition.reconcile_interval is not None:
+                stream.reconcile_interval = definition.reconcile_interval
+                stream.save(update_fields=["reconcile_interval", "updated_at"])
             if container is not None and stream.container_id is None:
                 stream.container = container
                 stream.allow_immutable_save("container_id")
@@ -5691,9 +5698,10 @@ class SyncStreamManager[SyncStreamT: SyncStream](_SyncStreamManagerBase[SyncStre
             version, composed = self._mapping_identity(
                 definition, declared, stream.mapping_version, retained, stamps["highest"]
             )
+            snapshot_changed = stream.snapshot != definition.snapshot
             if (
                 stream.direction != definition.direction
-                or stream.snapshot != definition.snapshot
+                or snapshot_changed
                 or version > stream.mapping_version
                 or stream.state == StreamState.RETIRED
             ):
@@ -5704,6 +5712,9 @@ class SyncStreamManager[SyncStreamT: SyncStream](_SyncStreamManagerBase[SyncStre
                     mapping_version=version,
                     mapping_contributions=composed,
                 )
+                if snapshot_changed and stream.reconcile_interval != definition.reconcile_interval:
+                    stream.reconcile_interval = definition.reconcile_interval
+                    stream.save(update_fields=["reconcile_interval", "updated_at"])
             elif stream.mapping_version != version:
                 stream.mapping_version = version
                 stream.save(update_fields=["mapping_version", "updated_at"])
@@ -6157,6 +6168,15 @@ class SyncStream(ImmutableFieldsMixin, SyncStateMixin, AuditMixin, AngeeDataMode
 class RecordLinkQuerySet[RecordLinkT: RecordLink](AngeeHistoryQuerySet[RecordLinkT]):
     """Load comparison evidence for a bounded collection of replica identities."""
 
+    def _changes_tracked_state(
+        self, history: CaptureHistory, model: type[models.Model], values: Mapping[str, Any],
+    ) -> bool:
+        """Presence refreshes retain no new evidence; substantive changes keep native capture."""
+        return super()._changes_tracked_state(
+            history, model,
+            {name: value for name, value in values.items() if name not in self.model.observation_fields},
+        )
+
     def absence_eligible(self) -> Self:
         """Roots, and children whose parent has absence evidence, may accumulate absence."""
 
@@ -6355,6 +6375,8 @@ class RecordLinkManager[RecordLinkT: RecordLink](_RecordLinkManagerBase[RecordLi
 
         A child belongs to one root link in the same stream. Omitted bindings
         remain unchanged; ``target=None`` withdraws the projection explicitly.
+        Only changed columns are written. Presence-only refreshes use the captured
+        queryset's telemetry policy: no save signals, history or new application base.
         """
 
         with system_context(reason="integrate.record.observe"), transaction.atomic():
@@ -6362,6 +6384,12 @@ class RecordLinkManager[RecordLinkT: RecordLink](_RecordLinkManagerBase[RecordLi
             if stream.kind != StreamKind.RECORD_REPLICA:
                 raise ValidationError("Event feeds do not create record links.")
             link, _ = self.lock_if_supported().get_or_create(stream=stream, external_key=external_key)
+            fields = (
+                "status", "source_payload", "source_hash", "remote_version", "last_seen_at",
+                "last_verified_generation", "absence_count", "metadata", "parent_id",
+                "target_content_type_id", "target_object_id",
+            )
+            before = {name: getattr(link, name) for name in fields}
             if parent is not UNSET:
                 if parent is not None:
                     parent = self.filter(pk=parent.pk).lock_if_supported().get()
@@ -6396,22 +6424,18 @@ class RecordLinkManager[RecordLinkT: RecordLink](_RecordLinkManagerBase[RecordLi
                 if target is None:
                     link.status = LinkStatus.WITHDRAWN
             link.update_sync_status()
-            link.save(
-                update_fields=[
-                    "status",
-                    "source_payload",
-                    "source_hash",
-                    "remote_version",
-                    "last_seen_at",
-                    "last_verified_generation",
-                    "absence_count",
-                    "metadata",
-                    "parent_id",
-                    "target_content_type_id",
-                    "target_object_id",
-                    "updated_at",
-                ],
-            )
+            changed = {}
+            for name in fields:
+                value = getattr(link, name)
+                equal = (
+                    json_equal(before[name], value) if name in {"source_payload", "metadata"} else before[name] == value
+                )
+                if not equal:
+                    changed[name] = value
+            if changed.keys() - link.observation_fields:
+                link.save(update_fields=[*changed, "updated_at"])
+            elif changed:
+                self.filter(pk=link.pk).update(**changed)
             return link
 
     def release_target(self, link: Any) -> Any:
@@ -6797,6 +6821,12 @@ class RecordLink(
     # A link's history is sync evidence read through its target: no timeline of its own.
     timeline_subject = False
     history = ModelHistory(inherit=True, excluded_fields=("local_version",))
+    observation_fields: ClassVar[frozenset[str]] = frozenset({"last_seen_at", "last_verified_generation"})
+    """Presence telemetry: refreshing only these columns creates no history or save hooks.
+
+    They remain in real-change snapshots; absence counts and status transitions
+    are evidence and retain their normal save lifecycle.
+    """
 
     merge_policy = MergePolicy.MOVE
     accepts_any_record_target = True
@@ -6807,21 +6837,33 @@ class RecordLink(
     presentation_related: ClassVar[tuple[str, ...]] = ("stream__integration",)
 
     def statement_target_keys(self) -> set[tuple[int, str]]:
-        """Canonical targets this persisted receipt can substantiate.
+        """Canonical targets this persisted receipt can substantiate: its own and its aggregate's.
 
-        Protocol addons may add targets from their own retained associations.
-        The statement writer always calls this on a freshly loaded receipt.
+        A mapper that applies one remote record to several local rows retains each
+        further target on a child link of this receipt; the record stays the evidence
+        for all of them. Protocol addons may add targets from their own retained
+        associations. The statement writer always calls this on a freshly loaded receipt.
         """
 
-        if self.target_content_type_id is None:
-            return set()
-        return {(self.target_content_type_id, self.target_object_id)}
+        targets = set(
+            type(self)._base_manager.filter(parent=self, target_content_type__isnull=False)
+            .exclude(target_object_id=None)
+            .values_list("target_content_type_id", "target_object_id")
+        )
+        if self.target_content_type_id is not None:
+            targets.add((self.target_content_type_id, self.target_object_id))
+        return targets
 
     def authorize_statement(self, subject: Any, source: SubjectRef) -> None:
-        """An audited import may assert only through its own persisted target link.
+        """An audited import may assert only about a target its own persisted receipt links.
 
-        This grants no row read/write access to an integration principal. Human
-        assertions keep the ordinary subject-write and evidence-read checks.
+        Those targets are :meth:`statement_target_keys`: the receipt's own target
+        and the targets of its aggregate's child links, which a mapper that
+        applies one remote record to several local rows retains, all read from
+        the stored receipt. The import's integration must be the receipt
+        stream's, and the receipt's recorded asserter. This grants no row
+        read/write access to an integration principal. Human assertions keep the
+        ordinary subject-write and evidence-read checks.
         """
 
         if StatementSourceMixin.is_trusted_system_source(source):
@@ -7293,3 +7335,115 @@ class RecordLink(
         rebac_id_attr = "pk"
         constraints = (models.UniqueConstraint(fields=("stream", "external_key"), name="uniq_stream_record_key"),)
         indexes = (models.Index(fields=("target_content_type", "target_object_id")),)
+
+
+_LABEL = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+_HOSTNAME = re.compile(rf"^(?=.{{1,253}}$){_LABEL}(?:\.{_LABEL})*$")
+_TOKEN_NAME = re.compile(r"^[A-Za-z0-9!#$%&'*+.^_`|~-]{1,128}$")
+_ABSOLUTE_URL = re.compile(r"^[A-Za-z][A-Za-z0-9+.-]*://")
+
+
+class HttpApiConnection(ImplDefaultsMixin, Composable, metaclass=RebacModelBase, inherits="integrate.Integration"):
+    """An HTTP API a workflow request sends to: its https base URL, the exact hosts it may reach, and its credential.
+
+    Workflow requests read only :meth:`request_url` and :meth:`auth`. The base URL's
+    host is always allowed; ``allowed_hosts`` adds exact names, with no wildcards. A
+    connection never reaches a private address. Where requests go follows the
+    credential: changing the base URL or the allowed hosts of a connection that holds
+    a credential needs write access to that credential, so an editor of the
+    connection cannot send its owner's key to another host. A static token's key goes
+    in the header or query parameter the connection names, else as a bearer token.
+    """
+
+    integration_create_mode: ClassVar[IntegrationCreateMode | None] = IntegrationCreateMode.FORM
+    backend_class = ImplClassField(HttpApiImpl, default=HttpApiImpl.key, create_only=True)
+    base_url = models.URLField(
+        max_length=2048, help_text="The https URL a request path joins, such as https://api.example.com/v1.",
+    )
+    allowed_hosts = models.JSONField(
+        default=list, blank=True,
+        help_text="Other exact host names a full URL may use. The base URL's host is always allowed.",
+    )
+    api_key_header = models.CharField(
+        max_length=128, blank=True, default="",
+        help_text="The header a static token's key is sent in, such as X-API-Key. Empty sends a bearer token.",
+    )
+    api_key_query = models.CharField(
+        max_length=128, blank=True, default="",
+        help_text="The query parameter a static token's key is sent in, for an API that reads its key there.",
+    )
+
+    class Meta:
+        """Compose a native integration child with inherited access and lifecycle."""
+
+        abstract = True
+        verbose_name = "HTTP API connection"
+        rebac_resource_type = "integrate/http_api_connection"
+
+    def clean(self) -> None:
+        """Require an https base URL, exact host names and header-safe key names; guard the credential's reach."""
+        super().clean()
+        try:
+            parse_http_url(self.base_url or "", secure=True)
+        except ValidationError as error:
+            raise ValidationError({"base_url": error.messages}) from None
+        if not isinstance(self.allowed_hosts, list) or not all(
+            isinstance(host, str) and _HOSTNAME.match(host) for host in self.allowed_hosts
+        ):
+            raise ValidationError(
+                {"allowed_hosts": "Allowed hosts must be exact lower-case host names, with no wildcards."},
+            )
+        for name in ("api_key_header", "api_key_query"):
+            value = getattr(self, name)
+            if value and not _TOKEN_NAME.match(value):
+                raise ValidationError({name: "A key name has only letters, digits and - _ . characters."})
+        if self.api_key_header and self.api_key_query:
+            raise ValidationError({"api_key_query": "Send the key in a header or a query parameter, not both."})
+        self._require_credential_authority()
+
+    def _require_credential_authority(self) -> None:
+        """Refuse moving where the credential goes unless the acting user may write that credential."""
+        if self._state.adding or self.credential_id is None:
+            return
+        saved = type(self)._base_manager.filter(pk=self.pk).values("base_url", "allowed_hosts").first()
+        if saved is None or (saved["base_url"], saved["allowed_hosts"]) == (self.base_url, self.allowed_hosts):
+            return
+        actor = instance_actor(self)
+        if actor is None or is_sudo():
+            return
+        credentials = apps.get_model("integrate", "Credential").objects.for_write().with_actor(actor)
+        if not credentials.filter(pk=self.credential_id).exists():
+            raise PermissionDenied(
+                "Changing where this connection sends its credential needs write access to that credential.",
+            )
+
+    @property
+    def hosts(self) -> frozenset[str]:
+        """The hosts a request through this connection may reach."""
+        return frozenset([urlsplit(self.base_url).hostname or "", *self.allowed_hosts]) - {""}
+
+    def request_url(self, target: str) -> str:
+        """Join a path to the base URL, or accept a full https URL to an allowed host; refuse anything else."""
+        if _ABSOLUTE_URL.match(target):
+            url = target
+        else:
+            url = f"{self.base_url.rstrip('/')}/{target.lstrip('/')}" if target else self.base_url
+        parts = parse_http_url(url, secure=True)
+        if (parts.hostname or "") not in self.hosts:
+            raise ValidationError(f"The host {parts.hostname or '(none)'} is not allowed by this connection.")
+        return url
+
+    def auth(self) -> tuple[dict[str, str], list[tuple[str, str]]]:
+        """Return the credential's auth headers and query parameters; a connection with no credential sends none.
+
+        A static token's key goes in :attr:`api_key_header` or :attr:`api_key_query` when one is named, else
+        the credential's own headers (a bearer token, OAuth or basic auth) are sent.
+        """
+        credential = self.credential
+        if credential is None:
+            return {}, []
+        if credential.kind == CredentialKind.STATIC_TOKEN and self.api_key_header:
+            return {self.api_key_header: credential.secret_value()}, []
+        if credential.kind == CredentialKind.STATIC_TOKEN and self.api_key_query:
+            return {}, [(self.api_key_query, credential.secret_value())]
+        return credential.auth_headers(), []

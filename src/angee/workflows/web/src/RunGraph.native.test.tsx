@@ -1,5 +1,5 @@
 // @vitest-environment happy-dom
-import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeAll, expect, test, vi } from "vitest";
 import { createAngeeChangeLiveProvider } from "@angee/refine";
 import { createRefineTestProviders } from "@angee/refine/testing";
@@ -16,6 +16,11 @@ beforeAll(() => {
 const { createClient, clearClients } = createRefineTestProviders();
 afterEach(() => { cleanup(); clearClients(); });
 
+/** Step runs sit in the inspector's collapsed technical details. */
+async function openTechnical(): Promise<void> {
+  fireEvent.click(await within(screen.getByTestId("shell-chatter")).findByRole("button", { name: "Technical details" }));
+}
+
 test.each(["click", "Enter"])("%s selects the URL node and expands the native inspector", async (activation) => {
   render(<RunGraphStory retained />);
   fireEvent.click(await screen.findByRole("button", { name: "Collapse inspector" }));
@@ -24,6 +29,7 @@ test.each(["click", "Enter"])("%s selects the URL node and expands the native in
   else fireEvent.keyDown(node, { key: "Enter" });
   await waitFor(() => expect(screen.getByTestId("graph-node-selection").textContent).toBe("inspect"));
   expect(screen.getByTestId("graph-pane-state").textContent).toBe(`false:${RUN_GRAPH_INSPECTOR_TAB}`);
+  await openTechnical();
   expect(await screen.findByRole("button", { name: "Open Inspect source" })).toBeTruthy();
   expect(screen.queryByRole("dialog", { name: "Step Run" })).toBeNull();
   fireEvent.click(screen.getByRole("button", { name: "Open Inspect source" }));
@@ -59,20 +65,16 @@ test("retained tabs preserve the canvas and selection while withdrawing their in
   expect(screen.getByTestId("graph-node-selection").textContent).toBe("finish");
 });
 
-test("a map inspector shows complete progress and filters the node and its items", async () => {
+test("a map inspector shows complete progress and pages its items through the step list, not the timeline", async () => {
   const requests: GraphQLWireRequest[] = [];
   render(<RunGraphStory graph={mappedRunGraphFixture()} onRequest={(request) => requests.push(request)} />);
   const node = await screen.findByTestId("rf__node-reviews");
   expect(node.textContent).toContain("Waiting");
   expect(node.textContent).toContain("119/122");
   fireEvent.click(await screen.findByTestId("rf__node-reviews"));
-  await waitFor(() => expect(requests.some(({ fields }) => fields.includes("steprun"))).toBe(true));
-  // `_and` is commutative; the shared filter owner decides clause order.
-  const where = requests.find(({ fields }) => fields.includes("steprun"))?.variables.where as { _and: unknown[] };
-  expect(where._and).toHaveLength(2);
-  expect(where._and).toEqual(expect.arrayContaining([
-    { run: { _eq: "wfr_review" } }, { node_key: { _in: ["reviews", "reviews.body"] } },
-  ]));
+  await waitFor(() => expect(requests.some(({ fields, variables }) => fields.includes("steprun")
+    && JSON.stringify(variables).includes('"reviews.body"') && JSON.stringify(variables).includes('"wfr_review"'))).toBe(true));
+  expect(requests.some(({ operationName }) => operationName === "RecordTimeline")).toBe(false);
   expect(screen.queryByRole("dialog", { name: "Step Run" })).toBeNull();
   const query = requests.find(({ operationName }) => operationName === "WorkflowRunGraph")!.query;
   expect(query).not.toMatch(/\b(input|output|state|stacktrace)\b/);
@@ -114,6 +116,7 @@ test("a node deep link selects the node and opens its inspector without a modal"
   const node = await screen.findByTestId("rf__node-inspect");
   await waitFor(() => expect(node.className).toContain("selected"));
   expect(screen.getByTestId("graph-pane-state").textContent).toBe(`false:${RUN_GRAPH_INSPECTOR_TAB}`);
+  await openTechnical();
   expect(await screen.findByRole("button", { name: "Open Inspect source" })).toBeTruthy();
   expect(screen.queryByRole("dialog", { name: "Step Run" })).toBeNull();
 });
@@ -125,4 +128,27 @@ test("an unknown node deep link opens the empty inspector", async () => {
   expect(screen.getByText("Select a node to inspect its progress and retained evidence.")).toBeTruthy();
   expect(screen.getByTestId("rf__node-inspect").className).not.toContain("selected");
   expect(screen.getByTestId("graph-node-selection").textContent).toBe("removed");
+});
+
+test("a failed step's inspector reads result first: status, error, Retry, then the input it got", async () => {
+  const requests: GraphQLWireRequest[] = [];
+  render(<RunGraphStory onRequest={(request) => requests.push(request)} />);
+  fireEvent.click(await screen.findByTestId("rf__node-inspect"));
+  const inspector = within(screen.getByTestId("shell-chatter"));
+  const retry = await inspector.findByRole("button", { name: "Retry" });
+  const error = inspector.getByText("The operation did not finish.");
+  const input = inspector.getByText("R-7");
+  // Error before input, input before the machinery.
+  expect(error.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(input.compareDocumentPosition(inspector.getByText("Technical details")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+  expect(retry).toBeTruthy();
+  expect(requests.filter(({ operationName }) => operationName === "StepRunResult").map(({ variables }) => variables.id)).toEqual(["wsr_inspect"]);
+});
+
+test("a map node reads its own result for its Input and Output", async () => {
+  const requests: GraphQLWireRequest[] = [];
+  render(<RunGraphStory graph={mappedRunGraphFixture()} onRequest={(request) => requests.push(request)} />);
+  fireEvent.click(await screen.findByTestId("rf__node-reviews"));
+  await waitFor(() => expect(requests.filter(({ operationName }) => operationName === "StepRunResult")
+    .map(({ variables }) => variables.id)).toEqual(["wsr_reviews"]));
 });

@@ -38,9 +38,9 @@ test("Related uploads a file, follows its record link and binds a knowledge page
       await expect(page).toHaveURL((url) => url.pathname === `/storage/${fileId}`);
       await expect(page.getByRole("heading", { name: filename, exact: true })).toBeVisible();
       await expect(aside.tab("Timeline")).toBeVisible();
-      // Files have history and reverse attachments, but no chatter or task edge.
+      // Files have history and reverse attachments, but no chatter or activity edge.
       await expect(aside.tab("Discussion")).toHaveCount(0);
-      await expect(aside.tab("Tasks")).toHaveCount(0);
+      await expect(aside.tab("Activities")).toHaveCount(0);
     });
 
     await test.step("the file's reverse attachment group links back to the note", async () => {

@@ -110,6 +110,7 @@ import {
   type HostAppearanceDefaults,
 } from "@angee/ui/theme";
 import { composeAppVocabulary } from "./providers/i18n";
+import { feedbackTab, setFeedbackUser } from "./error-reporting";
 import {
   type BaseAddon,
   type BaseAddonRoute,
@@ -300,11 +301,15 @@ export function createApp(input: CreateAppInput): AngeeApp {
   const modelLabelInventory = mergeModelLabelInventory(
     Object.values(schemas).map((schema) => schema.fieldMetadata),
   );
+  // While error reporting runs (`bootApp` starts it before creating the app), the
+  // console's right edge offers its feedback form, after the agents' tab.
+  const feedback = feedbackTab();
   const composed = composeAddons(
     [
       { id: "base", icons: baseIcons, layoutProviders: layoutNamesForRoutes(input.layouts)
         .filter((layout) => layout !== "console")
         .map((layout) => ({ id: "view-as", layout, component: ViewAsLayoutNotice })),
+        ...(feedback ? { containers: { "shell#drawers-right": { "base.feedback": { sequence: 20, content: feedback } } } } : {}),
       },
       ...input.addons,
     ],
@@ -987,6 +992,9 @@ function AppFrame({
   const invalidateAuthStore = useInvalidateAuthStore();
   const sourceLogoutAction = useLogoutAction();
   const actorId = auth.status === "resolving" ? null : auth.user?.id ?? "anonymous";
+  // Feedback comes from the person signed in, not the one they preview.
+  const reporter = identity?.realUser ?? identity;
+  useEffect(() => { setFeedbackUser(reporter); }, [reporter]);
   useEffect(() => {
     if (typeof window === "undefined") return;
     const onStorage = (event: StorageEvent) => {

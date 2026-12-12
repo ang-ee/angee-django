@@ -42,7 +42,7 @@ GRAPH = """query($id: String!) {
         key label step_label rank body_key outcomes { outcome label }
         item_counts { status count } item_attempts step_run_id
       }
-      edges { source outcome target taken }
+      edges { source outcome target taken item_count }
     }
   }
 }"""
@@ -108,7 +108,10 @@ def test_fork_join_graph_keeps_pinned_labels_ports_and_taken_edges(schema, execu
     }
     assert "input" not in entry["step_run"] and "output" not in entry["step_run"] and "state" not in entry["step_run"]
     run_until(run)
-    assert sum(edge["taken"] for edge in read_graph(schema, run, actor)["graph"]["edges"]) == 4
+    edges = read_graph(schema, run, actor)["graph"]["edges"]
+    assert sum(edge["taken"] for edge in edges) == 4
+    # No edge here enters a map, so none knows the items it carried.
+    assert all(edge["item_count"] is None for edge in edges)
 
 
 def test_map_graph_counts_all_items_and_attempts_at_constant_query_cost(schema, execution, settings):
@@ -125,9 +128,12 @@ def test_map_graph_counts_all_items_and_attempts_at_constant_query_cost(schema, 
         run = start_run(workflow, actor=actor, input={"items": [{"value": index} for index in range(size)]})
         run_until(run)
         with CaptureQueriesContext(connection) as queries:
-            nodes = graph_nodes(read_graph(schema, run, actor))
+            read = read_graph(schema, run, actor)
+            nodes = graph_nodes(read)
         counts.append(len(queries))
         assert len(nodes) == node_count
+        # A taken edge into a map carries the items that map admitted.
+        assert [edge["item_count"] for edge in read["graph"]["edges"]] == [size] * (node_count - 1)
         for node in nodes:
             assert node["label"] == f"Items {node['key'].rsplit('_', 1)[1]}"
             assert node["label"] == StepRun.system_queryset().get(run=run, node_key=node["key"]).node_label
@@ -261,7 +267,7 @@ def test_reader_input_sets_aside_only_consumers_an_unregistered_step_owns(execut
 
     class BrokenConsumer(ReaderConsumer):
         @classmethod
-        def input_schema(cls):
+        def input_schema(cls, *, config=None):
             raise ImproperlyConfigured("broken consumer contract")
 
     register_step(BrokenConsumer)
@@ -295,7 +301,9 @@ def test_failure_routed_error_edge_is_taken(schema, execution):
     run = start_run(workflow, actor=actor)
     run_until(run)
     graph = read_graph(schema, run, actor)["graph"]
-    assert graph["edges"] == [{"source": "entry", "outcome": "error", "target": "recover", "taken": True}]
+    assert graph["edges"] == [
+        {"source": "entry", "outcome": "error", "target": "recover", "taken": True, "item_count": None},
+    ]
 
 
 def test_run_failure_reason_prefers_output_then_first_retained_failed_error(execution, register_step):
@@ -607,3 +615,106 @@ def test_drill_in_map_item_decisions_are_prefetched(schema, review, settings):
       } } }
     }""", {"id": run.sqid}, user=actor))["workflowrun_by_pk"]["graph_step_runs"][0]["map_steps"]
     assert all(item["decision"]["records"] and item["decision"]["assignees"] for item in cards)
+
+
+def test_edge_counts_read_no_payload_and_cost_no_query_per_listed_run(execution):
+    """A taken edge carries its source's ``items`` count, or the map's admitted items; a list pays per batch."""
+    actor, _ = execution
+    workflow = load_workflow({"nodes": {
+        "entry": {"step": "echo", "next": {"done": "each"}},
+        "each": {"step": "map", "body": {"step": "echo"}, "next": {"done": "after"},
+                 "input": {"items": {"from": "input", "path": ["items"]}}},
+        "after": {"step": "echo", "input": {"value": {"value": 1}}},
+    }}, key="edge_counts", actor=actor)
+    runs = [start_run(workflow, actor=actor, input={"items": [{"value": index} for index in range(size)]})
+            for size in (3, 2, 4)]
+    for run in runs:
+        run_until(run)
+    costs = []
+    for listed in (runs[:1], runs):
+        rows = list(WorkflowRun.objects.with_actor(actor).filter(pk__in=[run.pk for run in listed]))
+        with CaptureQueriesContext(connection) as queries:
+            graphs = WorkflowRun.graphs_for(rows, actor)
+        costs.append(len(queries))
+        for run in listed:
+            edges = {(edge.source, edge.target): edge.item_count for edge in graphs[run.pk].edges}
+            size = len(run.input["items"])
+            # Into the map: the items it admitted. Out of it: its output has no items list.
+            assert edges == {("entry", "each"): size, ("each", "after"): None}
+    assert costs[0] == costs[1], costs
+
+
+BODY = """query($id: String!) { workflowrun_by_pk(id: $id) { graph { nodes { key body {
+  step step_label config config_schema
+} } } } }"""
+
+
+def _body(schema, run, actor):
+    read = result_data(execute_schema(schema, BODY, {"id": run.sqid}, user=actor))
+    nodes = read["workflowrun_by_pk"]["graph"]["nodes"]
+    return next(node["body"] for node in nodes if node["body"] is not None)
+
+
+def _vault_body_step(register_step):
+    from typing import Annotated
+
+    from pydantic import Field
+
+    class VaultConfig(BaseModel):
+        vault: str = Field(json_schema_extra={"relation": {"resource": "knowledge.Vault"}})
+        vaults: list[Annotated[str, Field(json_schema_extra={"relation": {"resource": "knowledge.Vault"}})]] = []
+        note: str = ""
+
+    class VaultItem(Step[None, None, VaultConfig]):
+        key = "graph_body_vault_item"
+
+        def run(self, ctx):
+            return ctx.done(ctx.input)
+
+    register_step(VaultItem)
+    return VaultItem
+
+
+def test_map_body_config_needs_the_version_read_and_hides_unreadable_records(schema, execution, register_step):
+    """A run's starter who no longer reads its workflow reads the run but not its version: the body step and
+    no config. A workflow viewer reads both, so it gets the config with each record it cannot read nulled."""
+    actor, _ = execution
+    step = _vault_body_step(register_step)
+    mine, theirs = vault_for(actor, name="Readable"), vault_for(actor, name="Private")
+    config = {"vault": theirs.sqid, "vaults": [mine.sqid, theirs.sqid], "note": "kept"}
+    items = {"items": {"from": "input", "path": ["items"]}}
+    workflow = load_workflow({"nodes": {"items": {"step": "map", "input": items,
+        "body": {"step": step.key, "config": config}}}}, key="graph-body-config", actor=actor)
+    starter = create_user("body-run-starter")
+    workflow.with_actor(actor).grant_record_access("commenter", starter)
+    started = start_run(workflow, actor=starter, input={"items": []})
+    run_until(started)
+    workflow.with_actor(actor).revoke_record_access("commenter", starter)
+    assert _body(schema, started, starter) == {
+        "step": step.key, "step_label": step.display_label(), "config": None, "config_schema": None,
+    }
+    run = start_run(workflow, actor=actor, input={"items": []})
+    run_until(run)
+    version_reader = create_user("body-version-reader")
+    workflow.with_actor(actor).grant_record_access("viewer", version_reader)
+    mine.with_actor(actor).grant_record_access("viewer", version_reader)
+
+    body = _body(schema, run, version_reader)
+    assert body["config"] == {"vault": None, "vaults": [mine.sqid, None], "note": "kept"}
+    assert body["config_schema"]["properties"]["note"]
+    assert _body(schema, run, actor)["config"] == config
+
+
+def test_map_body_config_is_null_once_its_step_is_unregistered(schema, execution, register_step, settings):
+    """An unregistered body step's references are unknown, so its config is not returned."""
+    actor, _ = execution
+    step = _vault_body_step(register_step)
+    vault = vault_for(actor, name="Gone")
+    items = {"items": {"from": "input", "path": ["items"]}}
+    workflow = load_workflow({"nodes": {"items": {"step": "map", "input": items,
+        "body": {"step": step.key, "config": {"vault": vault.sqid}}}}}, key="graph-body-gone", actor=actor)
+    run = start_run(workflow, actor=actor, input={"items": []})
+    run_until(run)
+    without_step(settings, step.key)
+    body = _body(schema, run, actor)
+    assert body["step"] == step.key and body["config"] is None and body["config_schema"] is None

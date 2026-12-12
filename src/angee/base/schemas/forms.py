@@ -17,7 +17,7 @@ from angee.base.schemas.references import SCHEMA_ANNOTATIONS, LocalSchemaReferen
 from angee.base.serialization import canonical_json
 from angee.base.validators import check_schema, validate, validation_issues, validator
 
-_SCHEMA_COMMON_KEYS = frozenset({"title", "description", "default", "widget", "relation"})
+_SCHEMA_COMMON_KEYS = frozenset({"title", "description", "default", "widget", "relation", "widgetOptions", "showWhen"})
 
 @cache
 def form_spec_schema() -> dict[str, Any]:
@@ -101,7 +101,7 @@ class _ConfigFormSpecProjector:
 
     def _project(self, schema: Any, *, path: str, refs: tuple[str, ...]) -> dict[str, Any]:
         try:
-            if isinstance(schema, dict) and schema.get("widget") == "json":
+            if isinstance(schema, dict) and schema.get("widget") in RAW_JSON_WIDGETS:
                 return self._json_field(schema)
             return self._project_supported(schema, path=path, refs=refs)
         except _UnsupportedConfigSchema:
@@ -111,7 +111,8 @@ class _ConfigFormSpecProjector:
 
     def _json_field(self, schema: dict[str, Any]) -> dict[str, Any]:
         projected = {"type": schema.get("type") if schema.get("type") in {"object", "array"} else "any"}
-        return {**self._metadata(projected, schema), "widget": "json"}
+        widget = schema.get("widget")
+        return {**self._metadata(projected, schema), "widget": widget if widget in RAW_JSON_WIDGETS else "json"}
 
     def _project_supported(self, schema: Any, *, path: str, refs: tuple[str, ...]) -> dict[str, Any]:
         if not isinstance(schema, dict):
@@ -251,6 +252,10 @@ class _ConfigFormSpecProjector:
             result["widget"] = schema["widget"]
         if "relation" in schema:
             result["relation"] = copy.deepcopy(schema["relation"])
+        if "widgetOptions" in schema:
+            result["widgetOptions"] = copy.deepcopy(schema["widgetOptions"])
+        if "showWhen" in schema:
+            result["showWhen"] = copy.deepcopy(schema["showWhen"])
         return result
 
     def _reject_keywords(self, schema: dict[str, Any], allowed: set[str] | frozenset[str], path: str) -> None:
@@ -261,6 +266,9 @@ class _ConfigFormSpecProjector:
     def _unsupported(self, path: str, detail: str) -> NoReturn:
         raise _UnsupportedConfigSchema(f"{self.owner}.config_model field {path!r} uses unsupported schema: {detail}.")
 
+
+RAW_JSON_WIDGETS = frozenset({"json", "jsonSchemaFields"})
+"""Authored widgets whose member carries raw JSON: ``jsonSchemaFields`` edits an object JSON schema as a field list."""
 
 def config_form_spec(schema: dict[str, Any], *, owner: str, json_fields: bool = False) -> dict[str, Any]:
     """Project a Pydantic model through the shared bounded FormSpec owner.

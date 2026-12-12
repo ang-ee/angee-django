@@ -126,6 +126,11 @@ def guard_guest_grants(grants: tuple[RelationshipTuple, ...], *, using: str) -> 
     with demotion. A group or included-role subject uses native subject lookup and
     locks only its guests. Unrelated inconsistent guests never block this write.
     Revocation alone cannot add membership in these positive role scopes.
+
+    The lock is ``FOR NO KEY UPDATE``: it still waits for an audience change, a
+    deletion and another grant write on the account, but not for the ``FOR KEY
+    SHARE`` that foreign-key checks take on every row naming that account, so a
+    principal that receives many grants does not hold up rows it created.
     """
 
     scopes = {resource for resource, _permission in member_only_roles()}
@@ -157,7 +162,7 @@ def guard_guest_grants(grants: tuple[RelationshipTuple, ...], *, using: str) -> 
         raise ImproperlyConfigured("Account and grant writes must use the same database for the audience guard.")
     users = model._base_manager.using(using).filter(
         Q(pk__in=direct) | Q(pk__in=inherited, audience="guest"),
-    ).order_by("pk").select_for_update().values_list("pk", "audience")
+    ).order_by("pk").select_for_update(no_key=True).values_list("pk", "audience")
     guests = [pk for pk, audience in users if audience == "guest"]
     yield
     require_guest_eligible(guests)

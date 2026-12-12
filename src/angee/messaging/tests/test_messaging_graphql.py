@@ -434,7 +434,8 @@ def test_transcript_parts_reuse_complete_prefetch_at_list_scale(
             file, _created = StorageFile.objects.ingest_bytes(f"Attachment {index}".encode(), filename=f"{index}.txt")
             assert file.mime_type_id is not None
             messaging_models.Part.objects.create(
-                message=message, position=4, type="text/plain", disposition="attachment", file=file, created_by=admin
+                message=message, position=4, type="text/plain", disposition="attachment",
+                file=file.occurrence(message.parent), created_by=admin,
             )
             # The helper inserts in depth-first order; the attachment is the last root.
             expected.append(

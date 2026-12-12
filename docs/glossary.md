@@ -539,7 +539,16 @@ evidence record deletes the results it supports.
 
 **Content token** — the opaque string a checklist type declares through
 `checklist_revision_expression()`. A passed result recorded against another
-token reads unresolved.
+token reads unresolved: at once in the record's own assessment, and in a kept
+checklist state once the refresh reaches the change.
+
+**Checklist state** — the status rule's stored answer for one record and one
+checklist model (`ChecklistState`), at the content token it was assessed at,
+for a model whose every token change reaches a refresh. It is derived from
+results, kept by the result writers and the refresh, and rebuilt by
+`manage.py checklist_states`. Lists, filters, counts, the node projection and
+in-flight read it, so they lag a change of the token until the refresh; gates
+read the record's assessment at its current token.
 
 **Item rule** — `checklist_finding(key, actor=)`, the method a model implements
 to return the finding for one declared item from its stored facts. It only

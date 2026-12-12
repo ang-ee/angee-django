@@ -6,9 +6,12 @@ import type { ThreadTranscriptRevalidateDocument, ThreadTranscriptRow } from "./
 export function messageFeedRows<TMessage extends Pick<ThreadTranscriptRow, "id" | "feed_order_key">>(
   data: InfiniteData<KeysetFeedPage<TMessage>, KeysetFeedCursor> | undefined,
 ): TMessage[] {
-  return keysetFeedRows(data, (left, right) =>
-    left.feed_order_key < right.feed_order_key ? 1 : left.feed_order_key > right.feed_order_key ? -1 : 0,
-  );
+  // A message the reader cannot read carries no order key; it sorts after every keyed one.
+  return keysetFeedRows(data, (left, right) => {
+    const leftKey = left.feed_order_key ?? "";
+    const rightKey = right.feed_order_key ?? "";
+    return leftKey < rightKey ? 1 : leftKey > rightKey ? -1 : 0;
+  });
 }
 
 /** Adapt Messaging's wire vocabulary to the schema-independent feed owner. */

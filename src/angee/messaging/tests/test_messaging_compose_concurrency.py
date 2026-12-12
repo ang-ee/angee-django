@@ -8,13 +8,13 @@ from typing import Any
 
 import pytest
 from django.apps import apps
-from django.db import connection, transaction
-from django.db.models.expressions import RawSQL
+from django.db import connection, models, transaction
 from django.test import override_settings
 from rebac import actor_context, system_context, to_subject_ref
 
 from angee.base.testing.locks import submit, wait_for_lock
 from angee.integrate.testing.records import make_integration
+from angee.messaging import managers as messaging_managers
 from angee.messaging.testing.campaign import make_user
 from angee.parties.managers import HandleManager
 from angee.provenance.context import changeset_model
@@ -54,17 +54,21 @@ def test_bulk_part_edit_waits_for_the_message_before_locking_the_part(moves_whil
     part = Part._base_manager.get(message=source, role="body")
 
     def edit() -> int:
-        with system_context(reason="tests.messaging.part_lock.edit"):
+        with system_context(reason="fixtures.load"):
             return Part.objects.filter(pk=part.pk, message=source).update(position=part.position + 1)
 
     with ThreadPoolExecutor(max_workers=1) as pool:
-        with transaction.atomic(), system_context(reason="tests.messaging.part_lock.publish"):
+        with transaction.atomic(), system_context(reason="messaging.message.correct_source_thread"):
             Message._base_manager.select_for_update(of=("self",)).get(pk=source.pk)
             contender, pid = submit(pool, edit)
             wait_for_lock(pid, contender)
             Part._base_manager.select_for_update(of=("self",), nowait=True).get(pk=part.pk)
             if moves_while_waiting:
-                assert Part.objects.filter(pk=part.pk).update(message=destination) == 1
+                assert Part.objects.filter(pk=part.pk).update(
+                    message=destination,
+                    parent_content_type_id=destination.parent_content_type_id,
+                    parent_object_id=destination.parent_object_id,
+                ) == 1
         assert contender.result(timeout=10) == (0 if moves_while_waiting else 1)
 
     old_position = part.position
@@ -82,23 +86,28 @@ def test_bulk_part_edit_waits_for_the_message_before_locking_the_part(moves_whil
         assert destination.original_author_id == channel.owner_id
 
 
-def test_bulk_part_edit_evaluates_each_foreign_key_proposal_once() -> None:
-    with transaction.atomic(), system_context(reason="tests.messaging.volatile_part_assignment"):
-        source, first, later = (Message.objects.create() for _ in range(3))
+def test_bulk_part_edit_evaluates_each_foreign_key_proposal_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A proposal changed after selection cannot redirect the locked update."""
+
+    with transaction.atomic(), system_context(reason="messaging.message.correct_source_thread"):
+        thread = Thread.objects.create()
+        source, first, later = (Message.objects.create(thread=thread) for _ in range(3))
+        source.reply_to = first
+        source.save(update_fields=("reply_to",))
         part = Part.objects.create(message=source)
-        with connection.cursor() as cursor:
-            cursor.execute("CREATE TEMPORARY SEQUENCE part_fk_proposal")
-            proposal = RawSQL(
-                "CASE nextval('pg_temp.part_fk_proposal') WHEN 1 THEN %s ELSE %s END",
-                (first.pk, later.pk),
-                output_field=Message._meta.pk,
-            )
-            assert Part.objects.filter(pk=part.pk).update(message_id=proposal) == 1
-            cursor.execute("SELECT last_value FROM pg_temp.part_fk_proposal")
-            assert cursor.fetchone() == (1,)
-            cursor.execute("DROP SEQUENCE pg_temp.part_fk_proposal")
+        proposal = models.Subquery(Message._base_manager.filter(pk=source.pk).values("reply_to_id")[:1])
+        lock_messages = messaging_managers.lock_content_messages
+
+        def change_proposal(**kwargs: Any) -> Any:
+            source.reply_to = later
+            source.save(update_fields=("reply_to",))
+            return lock_messages(**kwargs)
+
+        monkeypatch.setattr(messaging_managers, "lock_content_messages", change_proposal)
+        assert Part.objects.filter(pk=part.pk).update(message_id=proposal) == 1
         part.refresh_from_db()
         assert part.message_id == first.pk
+        assert Message._base_manager.get(pk=source.pk).reply_to_id == later.pk
 
 
 def test_a_thread_is_opened_outside_any_transaction() -> None:

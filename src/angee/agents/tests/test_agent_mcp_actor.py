@@ -356,24 +356,66 @@ def test_internal_servers_never_accept_each_others_bearers(db: None) -> None:
     assert resolve_actor(own) == agent.principal_subject()
 
 
-def test_the_demo_internal_server_key_is_generated_at_load_and_kept_on_reload(db: None) -> None:
-    """No key is committed: the load generates one, and a reload keeps it."""
+@pytest.mark.parametrize("sync_first", [True, False], ids=["sync-then-demo", "demo-then-sync"])
+def test_builtin_catalogue_and_demo_share_one_server(db: None, sync_first: bool) -> None:
+    """Both load orders retain server identity, agent selections and the generated key."""
 
     resource_model = apps.get_model("resources", "Resource")
     addons = (apps.get_app_config("iam"), apps.get_app_config("agents"))
-    resource_model.objects.load_addons(addons, tiers=[resource_model.Tier.DEMO], allow_non_dev=True)
+    if sync_first:
+        MCPTool.objects.sync_builtin()
+    else:
+        resource_model.objects.load_addons(addons, tiers=[resource_model.Tier.DEMO], allow_non_dev=True)
+
+    with system_context(reason="test.mcp.demo_selection"):
+        original = resource_model.objects.resolve("agents.mcp_angee", model=MCPServer)
+        original_ledger = resource_model.objects.values().get(source_addon="angee.agents", xref="mcp_angee")
+        agent = Agent.objects.create(name="Builtin catalogue consumer")
+        agent.mcp_servers.add(original)
+
+    if sync_first:
+        resource_model.objects.load_addons(addons, tiers=[resource_model.Tier.DEMO], allow_non_dev=True)
+    else:
+        MCPTool.objects.sync_builtin()
+
     with system_context(reason="test.mcp.demo_key"):
-        server = MCPServer.objects.select_related("credential").get(name="angee-demo")
+        server = MCPServer.objects.builtin()
+        assert server.pk == original.pk
+        assert server.name == "angee-demo"
+        assert server.description == "The Angee platform's own MCP tools."
+        assert server.placement == MCPPlacement.INTERNAL
+        assert server.transport == "http"
+        assert server.url == ""
+        assert server.config == {"builtin": "angee"}
+        assert resource_model.objects.resolve("agents.mcp_angee", model=MCPServer) == server
+        assert agent.mcp_servers.get() == server
+        assert MCPTool.objects.filter(server=server).exists()
+        assert not MCPTool.objects.exclude(server=server).exists()
+        ledger = resource_model.objects.values().get(source_addon="angee.agents", xref="mcp_angee")
+        assert ledger["id"] == original_ledger["id"]
+        assert ledger["target_id"] == original_ledger["target_id"]
+        assert ledger["tier"] == resource_model.Tier.DEMO
+        assert ledger["source_path"] == "resources/demo/020_agents.mcpserver.yaml"
+        if not sync_first:
+            assert ledger == original_ledger
+            assert server.credential_id == original.credential_id
         key = server.credential.secret_value()
         server.full_clean()
+        server_values = MCPServer.objects.values().get(pk=server.pk)
 
     assert server.credential.kind == CredentialKind.STATIC_TOKEN
     assert len(key) >= MCPServer.internal_key_min_length
     assert key != "demo-mcp-bearer-token"
 
-    resource_model.objects.load_addons(addons, tiers=[resource_model.Tier.DEMO], allow_non_dev=True)
+    reloaded = resource_model.objects.load_addons(addons, tiers=[resource_model.Tier.DEMO], allow_non_dev=True)
+    assert reloaded.created == 0
+    assert reloaded.updated == 0
     with system_context(reason="test.mcp.demo_key.reload"):
-        assert MCPServer.objects.select_related("credential").get(name="angee-demo").credential.secret_value() == key
+        assert MCPServer.objects.builtin().pk == server.pk
+        assert MCPServer.objects.values().get(pk=server.pk) == server_values
+        assert resource_model.objects.values().get(source_addon="angee.agents", xref="mcp_angee") == ledger
+        assert agent.mcp_servers.get() == server
+        assert MCPServer.objects.select_related("credential").get(pk=server.pk).credential.secret_value() == key
 
 
 def test_mcp_bearer_from_server_the_agent_lacks_is_declined(db: None) -> None:

@@ -24,7 +24,7 @@ test("a note's context strip opens a creation change and returns from its deep l
 
   await test.step("the strip contains the record-wide capabilities in order", async () => {
     await expect(aside.root.getByRole("tab")).toHaveText([
-      /^Timeline/, /^Discussion/, /^Tasks/, /^Related/,
+      /^Timeline/, /^Discussion/, /^Activities/, /^Related/,
     ]);
     await expect(aside.root.getByRole("tab", { name: "History", exact: true })).toHaveCount(0);
   });

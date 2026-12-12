@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import enum
 from collections.abc import Callable
 from dataclasses import replace
 from functools import partial
@@ -206,6 +207,11 @@ class PageType(AuthoredRefMixin, TrashedRefMixin, AngeeNode):
     created_at: auto
     updated_at: auto
     permissions = permissions_field(("write", "delete"))
+
+    @strawberry_django.field(only=["id"])
+    def write_operation(self) -> str | None:
+        """What the write that returned this page did, ``created`` or ``changed``; null when the page is read."""
+        return cast("PageModel", self).write_operation
 
     @strawberry_django.field(annotate={"_has_children": lambda info: Page.objects.has_children_expression()})
     def has_children(self) -> bool:
@@ -669,6 +675,14 @@ class KnowledgeQuery:
         )
 
 
+@strawberry.enum
+class CreatePageIfExists(enum.Enum):
+    """What create_page does when the vault already has a page with the title."""
+
+    FAIL = "fail"
+    UPDATE = "update"
+
+
 @strawberry.type
 class KnowledgeMutation:
     """Vault, binding and markdown writes owned by knowledge."""
@@ -698,12 +712,27 @@ class KnowledgeMutation:
         return ActionResult(ok=True, message="Vault created.", id=require_public_id(Vault, vault.pk))
 
     @strawberry.mutation(name="create_page")
-    def create_page(self, vault: PublicID, title: str, kind: str = "note", parent: PublicID | None = None) -> PageType:
-        """Create the requested concrete page through its vault-owned preflight."""
+    def create_page(
+        self, vault: PublicID, title: str, kind: str = "note", parent: PublicID | None = None, body: str = "",
+        if_exists: CreatePageIfExists = CreatePageIfExists.FAIL,
+    ) -> PageType:
+        """Create the requested concrete page, with its optional body, in one vault-owned write.
+
+        ``if_exists=UPDATE`` replaces the body of the vault's page with that title instead of
+        refusing it, so a writer that runs again (a daily workflow) keeps one page.
+        """
 
         vault_row = require_instance_for_id(Vault, vault)
         parent_row = require_instance_for_id(Page, parent) if parent is not None else None
-        return cast(PageType, Page._default_manager.create_in(vault_row, title=title, kind=kind, parent=parent_row))
+        if if_exists is CreatePageIfExists.UPDATE:
+            # The result is the page row, as on create; its markdown resolves from it.
+            return cast(PageType, Page._default_manager.create_or_replace_titled(
+                vault_row, title=title, body=body, kind=kind, parent=parent_row,
+            ))
+        fields: dict[str, Any] = {"body": body} if body else {}
+        return cast(
+            PageType, Page._default_manager.create_in(vault_row, title=title, kind=kind, parent=parent_row, **fields),
+        )
 
     @strawberry.mutation(name="bind_knowledge_record")
     def bind_knowledge_record(self, input: RecordBindingInput) -> RecordBindingType:

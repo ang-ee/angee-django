@@ -9,6 +9,7 @@ class WorkflowsChecklistsConfig(AppConfig):
 
     default = True
     name = "angee.workflows_checklists"
+    verbose_name = "Checklists"
 
     def ready(self) -> None:
         super().ready()

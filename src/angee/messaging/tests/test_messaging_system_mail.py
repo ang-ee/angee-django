@@ -670,8 +670,8 @@ def test_a_system_mail_whose_kept_handle_is_merged_again_before_delivery_is_deli
     system_mailer: Any, merger: str,
 ) -> None:
     """The account's address was merged into another when the mail was written; that handle is then merged into a
-    third, by a contact manager or a platform administrator. The fold re-points the account's redirect at the
-    third, the survivor of the row's handle, whose merges still hold the address: the mail goes there."""
+    third by a contact manager; platform administration alone cannot perform that merge. The fold re-points
+    the account's redirect at the third, whose merges still hold the address: the mail goes there."""
 
     with system_context(reason="tests.messaging.system_mail.merged_again"):
         account, kept, outer = (
@@ -685,8 +685,9 @@ def test_a_system_mail_whose_kept_handle_is_merged_again_before_delivery_is_deli
         _merge_as_contact_manager(outer, kept)
     else:
         administrator = create_platform_admin("system-mail-second-merger")
-        with actor_context(administrator):
+        with actor_context(administrator), pytest.raises(ValidationError, match="Managing both contacts"):
             Handle._base_manager.get(pk=outer.pk).with_actor(administrator).merge(records=[public_id_of(kept)])
+        _merge_as_contact_manager(outer, kept)
     with system_context(reason="tests.messaging.system_mail.merged_again"):
         assert Handle._base_manager.get(pk=account.pk).merged_into_id == outer.pk
     assert _deliver(message).to == ["account@example.test"]

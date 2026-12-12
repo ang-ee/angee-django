@@ -187,7 +187,8 @@ def test_admission_holds_its_grant_while_other_triggers_enable(trigger_setup, mo
     event = TriggerEvent.system_queryset().get(trigger=trigger)
     entered, release = Event(), Event()
     grant = active_relationship_model().objects.filter(
-        resource_type="knowledge/role", resource_id="vault_viewer", relation="member",
+        resource_type="knowledge/vault", resource_id=str(record.pk), relation="viewer",
+        subject_type="auth/user",
         subject_id=str(workflow.user_id),
     )
 
@@ -226,6 +227,7 @@ def test_a_load_reapplying_a_trigger_waits_for_an_operators_verb_and_keeps_its_o
 ):
     """The operator first: the load reads the activation it keeps once the operator's verb commits."""
     admin, _sent = execution
+    vault_for(admin, name="Trigger source")
     release = InstalledTriggers(tmp_path)
     release.load()
     record, _schedule = release.triggers()
@@ -263,6 +265,7 @@ def test_an_operators_verb_waits_for_a_load_that_reapplies_its_trigger_and_its_o
 ):
     """The load first: it holds the workflow, then the trigger, before it saves, so the verb waits on the workflow."""
     admin, _sent = execution
+    vault_for(admin, name="Trigger source")
     release = InstalledTriggers(tmp_path)
     release.load()
     record, _schedule = release.triggers()
@@ -352,6 +355,7 @@ def test_a_writer_holding_the_workflow_then_taking_the_trigger_never_deadlocks_w
 ):
     """A transaction holding the workflow disables the trigger a load re-applies: the load waits at the workflow."""
     admin, _sent = execution
+    vault_for(admin, name="Trigger source")
     release = InstalledTriggers(tmp_path)
     release.load()
     record, _schedule = release.triggers()

@@ -10,6 +10,7 @@ import { RecordTimeline } from "./RecordTimeline";
 import { StepRuns } from "./StepRuns";
 import { RunGraph } from "./RunGraph";
 import { RunHeaderRecords } from "./RunHeaderRecords";
+import { RunResult } from "./RunResult";
 import { useRunCancelActions } from "./run-cancel";
 
 export function RunsPage() {
@@ -75,7 +76,9 @@ export function RunsList({ baseFilter, embedded = false }: {
       }}
       contextFields={["created_at"]}
       // The source the run started from and the record it produced, beside the title.
-      headerExtras={({ record }) => typeof record?.id === "string" ? <RunHeaderRecords runId={record.id} /> : null}>
+      headerExtras={({ record }) => typeof record?.id === "string" ? <RunHeaderRecords runId={record.id} /> : null}
+      // What the run delivered leads the sheet.
+      beforeBody={({ record }) => typeof record?.id === "string" ? <RunResult runId={record.id} /> : null}>
       <Field name="status" widget="statusbar" status />
       <Group label={t("run.facts")} columns={2}>
         <Field name="outcome" hidden readOnly />

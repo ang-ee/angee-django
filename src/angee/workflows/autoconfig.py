@@ -30,6 +30,8 @@ SETTINGS: _Settings = {
     "ANGEE_WORKFLOW_STEP_CLASSES": {
         "ask_decision": "angee.workflows.decision_steps.AskDecision",
         "map": "angee.workflows.maps.Map",
+        "transform_data": "angee.workflows.transform_steps.TransformData",
+        "read_table": "angee.workflows.transform_steps.ReadTable",
         "await_run": "angee.workflows.awaits.AwaitRun",
     },
     "ANGEE_WORKFLOW_MAP_CONCURRENCY": 10,

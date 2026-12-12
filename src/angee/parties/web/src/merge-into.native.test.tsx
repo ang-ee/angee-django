@@ -39,8 +39,8 @@ async function renderVerbs(record: Row | null): Promise<void> {
 }
 
 describe("the person form's Merge into…", () => {
-  test("is offered on a record whose projected permissions hold merge_away", async () => {
-    await renderVerbs({ id: "pty_ada", permissions: ["merge_away", "write"] });
+  test("is offered on a record whose projected permissions hold delete", async () => {
+    await renderVerbs({ id: "pty_ada", permissions: ["delete", "write"] });
 
     fireEvent.click(screen.getByRole("button", { name: "Actions" }));
 
@@ -49,7 +49,7 @@ describe("the person form's Merge into…", () => {
 
   test.each([
     // A contact manager writes a person but merges none away: the server would refuse the merge.
-    ["a record whose projected permissions lack merge_away", { id: "pty_ada", permissions: ["write"] }],
+    ["a record whose projected permissions lack delete", { id: "pty_ada", permissions: ["write"] }],
     ["a create form, which has no record yet", null],
   ])("is absent from %s", async (_case, record) => {
     await renderVerbs(record);
