@@ -10,7 +10,8 @@ transaction after this data step commits. Fresh hosts need only their initial
 history.
 
 The upgrade preserves thread/message identity, history, followers and receipts.
-Only live chatter attachment rows are deleted. Reversal recreates those edges
+A parentless, channel-free thread with exactly one chatter edge adopts that
+edge's record as its parent. Only live chatter attachment rows are deleted. Reversal recreates those edges
 from chatter threads (new attachment ids), reconnecting record bookkeeping;
 source edges retain their ids and data in both directions. Historical chatter
 attachments remain evidence, never active links. Invalid legacy bindings abort
@@ -29,6 +30,24 @@ def forwards(apps: StateApps, schema_editor: BaseDatabaseSchemaEditor) -> None:
     threads = apps.get_model("messaging", "Thread")._base_manager.using(alias).order_by()
     edges = apps.get_model("messaging", "ThreadAttachment")._base_manager.using(alias).order_by()
     chatter = edges.filter(role="chatter")
+    # Chatter created before threads carried their record has no thread parent;
+    # its only chatter edge names that record, so adopt it before validating.
+    parentless = (
+        chatter.filter(
+            thread__parent_content_type_id__isnull=True,
+            thread__parent_object_id__isnull=True,
+            thread__channel_id__isnull=True,
+        )
+        .values("thread_id")
+        .annotate(edges=models.Count("pk"))
+        .filter(edges=1)
+        .values("thread_id")
+    )
+    for edge in chatter.filter(thread_id__in=parentless).values("thread_id", "content_type_id", "object_id"):
+        threads.filter(pk=edge["thread_id"]).update(
+            parent_content_type_id=edge["content_type_id"],
+            parent_object_id=edge["object_id"],
+        )
     invalid = chatter.exclude(
         thread__parent_content_type_id=models.F("content_type_id"),
         thread__parent_object_id=models.F("object_id"),
@@ -113,6 +132,8 @@ def backwards(apps: StateApps, schema_editor: BaseDatabaseSchemaEditor) -> None:
 class Migration(migrations.Migration):
     dependencies = [("messaging", "0000_messaging_parent_link_leaf")]
 
+    # The kind columns are indexed in chatter_kind_schema: PostgreSQL cannot build
+    # an index on a table that has pending foreign-key checks from the data step.
     operations = [
         migrations.AddField(
             model_name="thread",
@@ -120,6 +141,7 @@ class Migration(migrations.Migration):
             field=StateField(
                 choices=[("chatter", "Chatter"), ("conversation", "Conversation")],
                 default="conversation",
+                db_index=False,
             ),
         ),
         migrations.AddField(
@@ -128,6 +150,7 @@ class Migration(migrations.Migration):
             field=StateField(
                 choices=[("chatter", "Chatter"), ("conversation", "Conversation")],
                 default="conversation",
+                db_index=False,
             ),
         ),
         migrations.RunPython(forwards, backwards),

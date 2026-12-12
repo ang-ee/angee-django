@@ -172,9 +172,12 @@ def test_chatter_template_preserves_populated_history_and_reverses(tmp_path):
                 history.migrate("messaging", "0002_chatter_kind")
             assert set(old_edge.objects.order_by().values_list("pk", flat=True)) == old_ids
             old_edge.objects.filter(pk=chatter.pk).update(object_id=record.pk)
+            # Chatter from before threads carried their record adopts its edge's record.
+            old_thread.objects.filter(pk=thread.pk).update(parent_content_type=None, parent_object_id=None)
             history.migrate("messaging", "0003_chatter_kind_schema")
             legacy = False
             thread.refresh_from_db()
+            assert thread.parent_content_type_id == chatter.content_type_id
             source.refresh_from_db()
             assert thread.kind == "chatter" and source.kind == "conversation"
             assert thread.pk == message.thread_id and thread.parent_object_id == record.pk
