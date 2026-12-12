@@ -297,7 +297,7 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
         Rows another sweep holds are skipped, and each reminder runs in its own
         savepoint, so one failing receiver neither starves nor rolls back the others;
         its question stays unreminded for the next sweep. A question a requesting record
-        retains keeps its asker's own timing (a workflow step wakes by its deadline).
+        retains keeps its asker's own timing (a workflow step asks it again).
         """
         if not 1 <= limit <= 1000:
             raise ValueError("Reminder limit must be between 1 and 1000.")
@@ -439,16 +439,18 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
 
     def supersede(
         self, decision: Any, request: DecisionRequest, *, actor: Any, reason: str,
-        evidence_readers: Sequence[Any] = (),
+        evidence_readers: Sequence[Any] = (), held_by: Any = None,
     ) -> Any:
         """Replace one open question with ``request`` in one transaction; the asking owner's system context.
 
         The replaced question closes withdrawn by ``actor`` with ``reason`` and links
         its replacement as ``superseded_by``, so one question stays open and a stale
         answer to the old one meets the revision refusal. A question a requesting record
-        retains (a workflow step's) belongs to that asker and is refused. Escalation is
-        a supersede naming the escalation's assignees; no question changes in place.
-        Evidence readers, if supplied, apply only to the replacement's admission.
+        retains (a workflow step's) belongs to that asker: it is replaced only when
+        ``held_by`` names that asker as its one requesting record (``requesting_records``),
+        and refused otherwise. Escalation is a supersede naming the escalation's
+        assignees; no question changes in place. Evidence readers, if supplied, apply
+        only to the replacement's admission.
         """
         if not is_sudo():
             raise PermissionDenied("Superseding requires the authorized asking owner's system context.")
@@ -459,7 +461,8 @@ class DecisionManager[T: Decision](_DecisionManagerBase[T]):
             row = rows.lock_if_supported().get()
             if not row.is_open:
                 raise ValidationError({"revision": "The decision has changed; reload it."})
-            if rows.filter(rows.held_by_requesting_records_filter()).exists():
+            holders = set(row.requesting_records())
+            if holders and holders != {held_by}:
                 raise ValidationError({"decision": "Its requesting owner retains this question; replace it there."})
             replacement = self.ask(
                 request, actor=actor, evidence_readers=evidence_readers, ownerless=row.owner_id is None,

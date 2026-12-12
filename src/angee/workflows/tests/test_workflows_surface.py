@@ -35,8 +35,8 @@ EXPECTED_VERBS = {
     "StepRun.queryset": (
         "answered_decisions cancel_open changed_records claim collect_map due expire expired "
         "extend_deadline fail_attempt fenced for_map graph_rows holding in_active_runs item_counts nodes "
-        "overdue_deliveries ready_for_delivery ready_stamps reserve_delivery return_delivery settle terminal_runs "
-        "to_ready to_running to_succeeded to_waiting"
+        "open_decisions overdue_deliveries ready_for_delivery ready_stamps reserve_delivery return_delivery settle "
+        "terminal_runs to_ready to_running to_succeeded to_waiting"
     ),
     "StepWatch.manager": "record_changes register wait_kind",
     "Trigger.manager": (
@@ -81,8 +81,9 @@ EXPECTED_TYPES = {
 
 EXPECTED_RUNNER = tuple(
     f"WorkflowExecutor.{name}" for name in (
-        "advance", "begin_effect", "cancel", "execute", "heartbeat", "raise_if_canceled", "reap", "record", "recover",
-        "redispatch", "retract_effect", "tick", "wake", "wake_decisions", "wake_records", "wake_runs",
+        "advance", "begin_effect", "cancel", "execute", "heartbeat", "raise_if_canceled", "reap", "reask_decision",
+        "record", "recover", "redispatch", "retract_effect", "tick", "wake", "wake_decisions", "wake_records",
+        "wake_runs",
     )
 )
 

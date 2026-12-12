@@ -26,6 +26,7 @@ from rebac.models import active_relationship_model
 
 from angee.base.exceptions import exception_text
 from angee.base.fields.implementation import ImplClassField
+from angee.base.fields.relations import RetainedGenericRelation
 from angee.base.fields.state import StateField
 from angee.base.fields.text import DiagnosticTextField, ModelLabelField
 from angee.base.models.append_only import AppendOnlyModel, AppendOnlyQuerySet
@@ -1180,7 +1181,12 @@ class WorkflowRun(ReferenceSource, RecordRefMixin, AngeeDataModel, concrete=True
 class WorkflowDecision(Composable, extends="decisions.Decision"):
     """Contribute retained requesting runs to the decision owner's reference seam."""
 
+    step_records = RetainedGenericRelation("workflows.StepRecord")
+    """The step records naming this question; a ``created`` one is a run whose step asked it, then asked anew."""
+
     class Meta:
+        """This virtual reverse relation contributes no database column."""
+
         abstract = True
 
     @classmethod

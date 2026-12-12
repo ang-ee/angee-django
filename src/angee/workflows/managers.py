@@ -1683,6 +1683,16 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
             waiting = waiting.filter(decision_id=decision_id)
         return waiting
 
+    def open_decisions(self, *, decision_id: Any) -> Any:
+        """Select the steps still waiting on the open question ``decision_id``, which asking it again wakes."""
+        still_open = cast(Any, apps.get_model("decisions", "Decision")).system_queryset().open().filter(
+            pk=OuterRef("decision_id"),
+        )
+        return self.filter(
+            Exists(still_open),
+            status=StepRunStatus.WAITING, waiting_kind=WaitingKind.DECISION, decision_id=decision_id,
+        )
+
     def terminal_runs(self) -> Any:
         """Select run waiters whose protected target has reached a terminal state."""
         return self.filter(status=StepRunStatus.WAITING, waiting_kind=WaitingKind.RUN,

@@ -17,6 +17,17 @@ live in code docstrings.
   operator resumption, reprocess, question answering, editing and error visibility
   keep their existing permissions.
 
+- **A waiting workflow step asks its open question again.** Its asker calls
+  `executor.reask_decision(decision_id)` (when the question's assignees went stale,
+  say), and `DecisionStep.run` asks again: an unchanged question is kept
+  (`Decision.asks_the_same`), a changed one is replaced through
+  `Decision.objects.supersede(..., held_by=run)`, and a step that finishes without
+  asking withdraws it. Supersede still refuses a question a requesting record
+  retains unless `held_by` names that one holder. A run's actor now reads, and never
+  answers, the questions its steps asked, so a question without a requester can be
+  asked again with permissions enforced; consumers' per-kind copies of that read
+  become redundant. **Migration: none**; `rebac sync` applies the new read arms.
+
 - **Notion sync avoids unchanged JSON rewrites and stream starvation (#732).**
   Record-link observations save only changed fields; presence refreshes create
   no history or save-hook events. Notion delta queries filter by `last_edited_time`
