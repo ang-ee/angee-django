@@ -453,6 +453,21 @@ def test_confirmed_ignores_unconfirmed_and_unlinked_handles(owner: Any) -> None:
     assert not Handle.objects.with_actor(owner).confirmed("email", "unlinked@example.test").exists()
 
 
+def test_held_finds_the_party_an_unconfirmed_address_resolves_to(owner: Any) -> None:
+    """A source's applied statement links the address to its party; no one confirmed it, and it is still held."""
+
+    with system_context(reason="test held handle lookup"):
+        party = Party.objects.create(display_name="Alex Example", created_by=owner)
+        handle = Handle.objects.create(platform="email", value="alex@example.test", created_by=owner)
+        Party.objects.assert_handle(party, handle, asserted_by=owner, confidence=1.0)
+        Handle.objects.create(platform="email", value="unlinked@example.test", created_by=owner)
+
+    held = Handle.objects.with_actor(owner).held("email", "ALEX@example.test")
+
+    assert [(row.pk, row.party_id, row.party_link_confirmed) for row in held] == [(handle.pk, party.pk, False)]
+    assert not Handle.objects.with_actor(owner).held("email", "unlinked@example.test").exists()
+
+
 def test_confirmed_preserves_actor_scope(owner: Any) -> None:
     """A confirmed foreign handle stays hidden from the pinned actor."""
 

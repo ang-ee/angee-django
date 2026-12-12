@@ -738,14 +738,29 @@ class Party(
         self.created_at = moved
         return True
 
+    @staticmethod
+    def kind_merge_blocker(survivor: str | None, merged: Iterable[str | None]) -> str | None:
+        """Why records of the ``merged`` concrete kinds cannot fold into a survivor of kind ``survivor``, or ``None``.
+
+        A person merges only into a person and an organization only into an
+        organization: each kind's own row holds facts the other kind has no place
+        for. A record of no kind (a plain party, such as a supplier a person named
+        from a bill) holds none, so it merges into a survivor of any kind and
+        adopts it: what pointed at it points at the survivor, whose kind it now
+        is. A survivor of no kind takes only records of no kind.
+        """
+
+        if any(kind is not None and kind != survivor for kind in merged):
+            return "Only people, or only organizations, merge together; a party of neither kind merges into either."
+        return None
+
     def validate_merge(self, merged: Sequence[Any]) -> None:
-        """Refuse a pair a person kept apart, and records of different kinds (a person and an organization)."""
+        """Refuse a pair a person kept apart, and records of a kind the survivor is not (:meth:`kind_merge_blocker`)."""
 
         super().validate_merge(merged)
-        kind = self.concrete_kind
+        if refusal := self.kind_merge_blocker(self.concrete_kind, (row.concrete_kind for row in merged)):
+            raise ValidationError(refusal)
         for row in merged:
-            if row.concrete_kind != kind:
-                raise ValidationError("Only people, or only organizations, merge together.")
             if self.same_as.kept_separate(self, row):
                 raise ValidationError("These parties have been marked to stay separate.")
         # The survivor takes every merged record's links: never two live contacts of one pull-only directory.

@@ -10,6 +10,20 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **A party of neither kind merges into a person or an organization.** A plain
+  party (a supplier a person named from a bill) holds no person's or organization's
+  own facts, so `Party.merge` folds it into a survivor of either kind, which it
+  adopts; a person and an organization still refuse each other, and a survivor of
+  neither kind takes only parties of neither kind. `Party.kind_merge_blocker` is
+  the one rule: the batch merge (`PartyManager.merge_duplicates`) reads it too, and
+  keeps the oldest member of the set's kind, so a plain party never survives a
+  person or an organization, and two plain parties now merge in a batch.
+  `HandleQuerySet.held` returns the handles of an address with the party it
+  resolves to, confirmed or not; `confirmed` narrows it. A pull replica record
+  that mints its party proposes it, as the `directory_match` rule
+  (`PartyManager.propose_replica_matches`), as each live party recorded before by
+  its display or legal name or a held email address, of a kind the two can merge
+  as and named by no other record of the stream, for the same-as review.
 - **Checklist findings carry declared codes.** `ChecklistFinding.codes` names
   why a finding has its status, for a program to count and branch on; its detail
   says it to a person. `Checklist.extend(codes=...)` declares, by item key, the

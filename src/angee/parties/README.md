@@ -263,7 +263,8 @@ parties linked to one address. What no address links is proposed by parties'
 contact's link and the replaced link: each other person a replaced record was
 linked to (a merge at the source, the directory base's `apply_record`), and an
 account whose sign-in address the contact states while no handle of theirs
-carries it. Both join the same-as review. A pair kept separate is not proposed
+carries it; and a party a replica's new record may be by name or address
+(below, Pull field mapping). Both join the same-as review. A pair kept separate is not proposed
 again; merging the two withdraws the directory's proposal. The `same_as` rule's
 reconciler withdraws only its own rule's pairs, so it leaves the directory's
 standing, and the rule's earlier proposals of address pairs stay reviewable.
@@ -734,16 +735,17 @@ list resource's own groups read (at most 1,000 a confirm). The dialog lists the
 sets before anything merges. `PartyManager.batch_mergeable` admits only a person
 who holds `manage` on every member. A service or agent account merges nothing
 through this batch verb, and no agent tool offers it. A set never holds an account's
-own person (merged by hand, on the compare page), records of two kinds, a trashed
-or merged record, or two records a person kept apart; each is refused for that set
+own person (merged by hand, on the compare page), records of two kinds (a person
+and an organization), a trashed or merged record, or two records a person kept apart; each is refused for that set
 with its reason, and a set merges exactly as the person confirmed it or not at all.
 A pair is certain when both are people, neither is an account's own person,
 exactly the two are linked to an address the pair cites, and both bear a real
 name, none of the pair's cited addresses (a record named after its e-mail has no
 name of its own), equal to the other's but for case, accents and hyphens. In each
-set the oldest record survives and the others fold into it in key order, under one
-lock pass: the oldest is the earliest `created_at`, which a source's creation time
-sets (below), so the record its sources have known longest survives. A batch records no value as the person's choice: each record's
+set the oldest record of the set's kind survives and the others fold into it in key
+order, under one lock pass: the oldest is the earliest `created_at`, which a source's
+creation time sets (below), so the record its sources have known longest survives,
+and a party of neither kind never survives a person or an organization. A batch records no value as the person's choice: each record's
 statements move to the survivor as their sources' own and the provenance ranking
 decides what shows; a field the survivor leaves empty takes a merged record's
 value as a plain value no one states (`Party.merge_values`). The dialog shows, for
@@ -760,7 +762,9 @@ since is refused under the lock and asks the person to look again; a
 person who wants to choose merges that pair on the compare page instead. A merge,
 batch or not, reverts from its changeset. A person's `anniversary` is a merge
 choice like their birthday; a party's `avatar` is not one yet. Merging a person
-with an organization is refused by every merge.
+with an organization is refused by every merge (`Party.kind_merge_blocker`); a
+party of neither kind, such as a supplier a person named from a bill, merges into
+either and takes its kind, since it holds no person's or organization's own facts.
 
 The `people`, `organizations` and `parties` resources read canonical parties
 (`PartyQuerySet.canonical()`: outside the trash, not retracted by every source,
@@ -794,6 +798,12 @@ The default subtype, record-key overrides, and choice-option overrides come
 from the mapping configuration. A change that would replace a bound subtype is
 refused. Contact points use the native handle spelling and claim rules.
 Importing a contact does not create a login or adopt a similar existing Party.
+A record that mints its Party instead proposes it, through the `directory_match`
+rule (`PartyManager.propose_replica_matches`), as each live party recorded
+before by its display or legal name or an email address it holds, of a kind the
+two can merge as (its own, or none), and named by no other record of the stream:
+a supplier a person named from a bill meets the directory's entry in the
+same-as review, which lists organization pairs as it lists people, and merges.
 
 Use `tags` for native tag IDs attached to every record and `option_tags` to
 attach existing tags by source choice ID. These assignments are additive.

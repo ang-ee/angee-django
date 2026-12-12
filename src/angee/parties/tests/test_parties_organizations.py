@@ -948,3 +948,72 @@ def test_a_withdrawn_primary_address_stops_being_primary(
         address.refresh_from_db()
         assert address.statements.current().get(link=link).status == "asserted"
         assert address.is_primary
+
+
+def test_a_minted_replica_party_is_proposed_as_each_earlier_party_by_name_or_address(
+    source: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A source lists a supplier a person named from a bill: the review offers the pair, and the pair merges.
+
+    A party of the same name, or holding the record's address, is proposed; one of a kind the record's party
+    cannot merge with, and another record of the same stream, are not.
+    """
+
+    del source
+    monkeypatch.setattr(ManualChannelBackend, "source_kind", SourceKind.IMPORT)
+    mapper = PartyFieldMapping()
+    config = PartyMappingConfig(default_kind="organization")
+
+    def apply(stream: Any, key: str, row: dict[str, Any]) -> Any:
+        link = RecordLink.objects.observe(stream, key)
+        projected = mapper.project(row, integration=stream.integration, external_key=key, config=config)
+        return mapper.apply_record(projected.values, link=link, owner=stream.integration.owner, config=config)
+
+    with system_context(reason="tests.replica_matches"):
+        channel = make_integration("replica-matches", model=Channel)
+        owner = channel.owner
+        stream = current_stream(channel, "contacts", kind=StreamKind.RECORD_REPLICA)
+        named = Party._base_manager.create(display_name="invented  supplier LTD", owner=owner, created_by=owner)
+        addressed = Party._base_manager.create(display_name="Accounts desk", owner=owner, created_by=owner)
+        handle = Handle._base_manager.create(platform="email", value="billing@supplier.example", created_by=owner)
+        Party.objects.assert_handle(addressed, handle, asserted_by=owner)
+        Person._base_manager.create(display_name="Invented Supplier Ltd", owner=owner, created_by=owner)
+        sibling = apply(stream, "sibling", {"display_name": "Invented Supplier Ltd"})
+        supplier = apply(stream, "supplier", {
+            "display_name": "Invented Supplier Ltd", "email": "Billing@supplier.example",
+        })
+
+    review = Party.objects.with_actor(owner).same_as_pairs()
+    paired = {
+        (pair.right if pair.left.pk == supplier.pk else pair.left).pk
+        for pair in review if supplier.pk in {pair.left.pk, pair.right.pk}
+    }
+    assert paired == {named.pk, addressed.pk}
+    assert sibling.pk not in paired
+    assert Organization._base_manager.filter(pk=supplier.pk).exists()
+
+    (outcome,) = Party.objects.merge_duplicates(actor=owner, sets=[[named.public_id, supplier.public_id]])
+    assert (str(outcome.outcome), outcome.survivor.pk) == ("merged", supplier.pk)
+    with system_context(reason="tests.replica_matches"):
+        assert Party._base_manager.get(pk=named.pk).merged_into_id == supplier.pk
+
+
+def test_a_minted_replica_person_is_proposed_as_a_plain_party_of_its_name_never_as_an_organization(
+    source: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    del source
+    monkeypatch.setattr(ManualChannelBackend, "source_kind", SourceKind.IMPORT)
+    mapper = PartyFieldMapping()
+    config = PartyMappingConfig()
+    with system_context(reason="tests.replica_person_matches"):
+        channel = make_integration("replica-person-matches", model=Channel)
+        owner = channel.owner
+        stream = current_stream(channel, "contacts", kind=StreamKind.RECORD_REPLICA)
+        plain = Party._base_manager.create(display_name="Ada Contractor", owner=owner, created_by=owner)
+        Organization._base_manager.create(display_name="Ada Contractor", owner=owner, created_by=owner)
+        link = RecordLink.objects.observe(stream, "ada")
+        projected = mapper.project({"display_name": "Ada Contractor"}, integration=channel, external_key="ada",
+                                   config=config)
+        person = mapper.apply_record(projected.values, link=link, owner=owner, config=config)
+        assert Person._base_manager.filter(pk=person.pk).exists()
+        assert [{pair.left.pk, pair.right.pk} for pair in Party.objects.same_as_pairs()] == [{plain.pk, person.pk}]
