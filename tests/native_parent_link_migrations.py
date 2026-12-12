@@ -11,6 +11,7 @@ from django.db import connection
 from django.db.migrations.autodetector import MigrationAutodetector
 from django.db.migrations.executor import MigrationExecutor
 from django.db.migrations.graph import MigrationGraph
+from django.db.migrations.operations import AddIndex
 from django.db.migrations.questioner import NonInteractiveMigrationQuestioner
 from django.db.migrations.state import ProjectState
 from django.test.utils import CaptureQueriesContext
@@ -28,6 +29,17 @@ from tests.parent_link_snapshot import FIELDS, OPTIONS
 pytest_plugins = ["angee.provenance.testing.fixtures"]
 
 LABELS = ("checklists", "extraction", "messaging", "portfolio", "posts", "projects", "storage", "tags")
+# Indexes the live models gained after the frozen baseline. A host's own makemigrations authors
+# them; no upgrade template carries them, so the upgraded state takes them before the drift check.
+POST_BASELINE_INDEXES = (("messaging", "message", "ix_message_admission_subject"),)
+
+
+def post_baseline_indexes():
+    """Each post-baseline index with its live model, as the host's makemigrations will author it."""
+
+    for label, model_name, name in POST_BASELINE_INDEXES:
+        model = apps.get_model(label, model_name)
+        yield label, model, next(index for index in model._meta.indexes if index.name == name)
 
 
 def pre_rename_state():
@@ -117,6 +129,8 @@ def test_parent_templates_preserve_links_and_leave_no_migration_drift(tmp_path, 
     for migration in (chatter_upgrade, chatter_schema_upgrade):
         for operation in migration.operations:
             operation.state_forwards("messaging", upgraded)
+    for label, model, index in post_baseline_indexes():
+        AddIndex(model._meta.model_name, index).state_forwards(label, upgraded)
     changes = MigrationAutodetector(
         upgraded,
         ProjectState.from_apps(apps),
@@ -130,7 +144,12 @@ def test_parent_templates_preserve_links_and_leave_no_migration_drift(tmp_path, 
     chatter_legacy = False
     chatter_schema_legacy = False
     executor = MigrationExecutor(connection)
+    later = {(label, model._meta.model_name, index.name) for label, model, index in post_baseline_indexes()}
     try:
+        # A pre-parent host has none of the indexes added after the baseline.
+        with connection.schema_editor() as editor:
+            for _label, model, index in post_baseline_indexes():
+                editor.remove_index(model, index)
         executor.unapply_migration(post_chatter.clone(), chatter_schema_upgrade)
         chatter_schema_legacy = True
         executor.unapply_migration(post_parent.clone(), chatter_upgrade)
@@ -185,7 +204,9 @@ def test_parent_templates_preserve_links_and_leave_no_migration_drift(tmp_path, 
                 assert set(columns) <= stored_columns
                 old_model = before.apps.get_model(label, name)
                 assert not {old_model._meta.get_field(old).column for old, _new in renamed} & stored_columns
-                assert all(index.name in indexes for index in model._meta.indexes)
+                assert all(
+                    index.name in indexes for index in model._meta.indexes if (label, name, index.name) not in later
+                )
                 assert all(
                     constraint.name in indexes
                     for constraint in post_parent.apps.get_model(label, name)._meta.constraints
@@ -199,6 +220,12 @@ def test_parent_templates_preserve_links_and_leave_no_migration_drift(tmp_path, 
                 {"0000_messaging_chatter_kind": "0003_chatter_kind"},
             )
             history.migrate("messaging", "0004_chatter_kind_schema")
+            # The host's own makemigrations then authors the post-baseline indexes.
+            call_command("makemigrations", "messaging", name="post_baseline_indexes", interactive=False, verbosity=0)
+            history.migrate("messaging", "0005_post_baseline_indexes")
+            with connection.cursor() as cursor:
+                for _label, model, index in post_baseline_indexes():
+                    assert index.name in connection.introspection.get_constraints(cursor, model._meta.db_table)
             chatter_legacy = False
             chatter_schema_legacy = False
             output = StringIO()
@@ -210,6 +237,14 @@ def test_parent_templates_preserve_links_and_leave_no_migration_drift(tmp_path, 
                 call_command("rebac", "build-zed", out=path)
             assert policies[0].read_bytes() == policies[1].read_bytes()
     finally:
+        with connection.cursor() as cursor:
+            missing = [
+                (model, index) for _label, model, index in post_baseline_indexes()
+                if index.name not in connection.introspection.get_constraints(cursor, model._meta.db_table)
+            ]
+        with connection.schema_editor() as editor:
+            for model, index in missing:
+                editor.add_index(model, index)
         for label in LABELS:
             if label in legacy:
                 executor.apply_migration(before.clone(), upgrades[label])
