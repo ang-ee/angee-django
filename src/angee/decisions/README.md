@@ -172,7 +172,8 @@ open question in one transaction, again only in the asking owner's system contex
 asks `request`, withdraws the old question with the reason and links the replacement as
 `superseded_by`, so one question stays open and a stale answer to the old one meets the
 revision refusal. A question a requesting record retains (`requester_querysets`, a
-workflow step's) belongs to that asker, so supersede refuses it. Escalation is a
+workflow step's) belongs to that asker: supersede replaces it only when `held_by=`
+names that asker as its one requesting record, and refuses it otherwise. Escalation is a
 supersede naming the escalation's assignees; no question changes in place.
 `decision.replacement_request(due_at=, remind_after=, assignees=None)` derives that
 request from the stored question (kind, concerned records, proposal, context,

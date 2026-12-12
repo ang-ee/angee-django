@@ -2866,7 +2866,9 @@ bridge advisory lock as polling and delivery settlement.
   `workflows.wake_decisions` after commit, and its tick recovers failed or skipped wakes.
   A continuation may ask again after an answer when its reviewed facts changed;
   the previous question remains a native execution record associated with its run.
-  Open questions cannot be replaced. Check the owning record's revision before
+  An open question is replaced only by the step waiting on it, when its asker wakes
+  that step to ask again (`WorkflowExecutor.reask_decision`); an unchanged question
+  is kept. Check the owning record's revision before
   applying an old answer; a fresh question must not certify changed facts.
   The resumed body applies the chosen alternatives through record write owners
   as the run actor, unless its step applies them as the person who answered. A
