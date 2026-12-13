@@ -2838,7 +2838,7 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
                 matched |= Q(pk__in=parties.named(name).values("pk"))
             for email in emails:
                 matched |= Q(pk__in=handles.held(handle_model.Platform.EMAIL, email).values("party_id"))
-            candidates = parties.canonical().filter(matched).exclude(pk=party.pk)
+            candidates: models.QuerySet[Party] = parties.canonical().filter(matched).exclude(pk=party.pk)
             if (kind := party.concrete_kind) is not None:
                 candidates = candidates.alias(_kind=party_model.concrete_kind_expression()).filter(
                     Q(_kind=kind) | Q(_kind__isnull=True),

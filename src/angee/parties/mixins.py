@@ -21,15 +21,16 @@ if TYPE_CHECKING:
 class PartyAspectMixin(StatementsMixin):
     """Lock a Party's identity owner before its dependent aspect subject."""
 
-    party: Any
+    party: models.ForeignKey[Party]
 
     class Meta:
         abstract = True
 
     def statement_link_targets(self) -> tuple[models.Model, ...]:
-        """Addresses and relationships are aspects of their persisted party."""
+        """An import link must name the aspect's persisted party."""
 
-        return (type(self)._base_manager.select_related("party").get(pk=self.pk).party,)
+        model = type(self)
+        return (model._base_manager.select_related(model.party.field.name).get(pk=self.pk).party,)
 
     def lock_subject(self, members: Mapping[str, Any] | None = None) -> Any:
         """Lock the owning Party before this dependent aspect subject."""

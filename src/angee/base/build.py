@@ -282,8 +282,8 @@ def _record_identity_gates(
             arrow = PermArrow(relation, "read")
             expression = arrow if isinstance(expression, PermNil) else PermBinOp("+", expression, arrow)
         permissions = tuple(Permission(f"read__{name}", expression) for name in (pointer.ct_field, pointer.fk_field))
-        names = {item.name for item in (*definition.relations, *definition.permissions)}
-        collisions = names.intersection(item.name for item in (*relations, *permissions))
+        names = {r.name for r in definition.relations} | {p.name for p in definition.permissions}
+        collisions = names & ({r.name for r in relations} | {p.name for p in permissions})
         if collisions:
             raise SchemaExtensionError(f"{model._meta.label}: record identity gate collision: {sorted(collisions)}")
         guarded = replace(definition, relations=(*definition.relations, *relations),

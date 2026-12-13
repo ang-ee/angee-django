@@ -10,7 +10,7 @@ from django.core.exceptions import ValidationError
 from django.db import IntegrityError, connection, transaction
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
-from rebac import actor_context, system_context
+from rebac import WildcardSubject, actor_context, system_context, user_subject_type
 
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema
@@ -94,6 +94,17 @@ def test_schedule_configuration_names_a_recurrence_and_no_record_scope(scheduled
     zoned = schedule(workflow, actor, **daily, recurrence_zone="Europe/Brussels")
     assert str(zoned) == "Schedule: FREQ=DAILY" and zoned.source_model == ""
     assert str(schedule(workflow, actor, recurrence="", recurrence_start=DAY_ONE)) == "Schedule"
+
+
+def test_enable_preview_reports_wildcard_run_readers(scheduled, monkeypatch):
+    actor, workflow = scheduled
+    trigger = schedule(workflow, actor, recurrence="FREQ=DAILY", recurrence_start=DAY_ONE)
+
+    def readers(*, subject_type, **kwargs):
+        return [WildcardSubject(subject_type)] if subject_type == user_subject_type() else []
+
+    monkeypatch.setattr(triggers.backend(), "lookup_subjects", readers)
+    assert Trigger.objects.enable_preview(trigger, actor=actor).run_readers == ("All users",)
 
 
 def test_enabling_sets_the_cursor_without_source_grants_and_disabling_clears_it(scheduled):

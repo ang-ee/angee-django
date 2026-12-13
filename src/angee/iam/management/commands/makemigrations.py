@@ -30,5 +30,6 @@ class Command(ComposeCommand):
                     and any(name == "audience" for name, _field in operation.fields)
                 ):
                     operations.append(migrations.RunPython(classify_existing_accounts, migrations.RunPython.noop))
-            migration.operations = operations
+            # Django Migration.__init__ copies the class operations to an instance list. Stubs say ClassVar.
+            migration.operations = operations  # type: ignore[misc]
         super().write_migration_files(changes, update_previous_migration_paths)

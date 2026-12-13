@@ -35,7 +35,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from operator import attrgetter
-from typing import Any, ClassVar, Self
+from typing import Any, ClassVar, Self, cast
 
 from django.apps import apps
 from django.contrib.contenttypes.fields import GenericForeignKey, GenericRelation
@@ -50,7 +50,7 @@ from rebac.resources import model_for_resource_type
 from angee.base.fields.ordering import FractionalRankField
 from angee.base.fields.text import ColorField
 from angee.base.models.audit import AuditMixin
-from angee.base.models.base import AngeeDataModel
+from angee.base.models.base import AngeeDataModel, AngeeModel
 from angee.base.models.identity import instance_from_public_id
 from angee.base.models.inputs import InputExtensionsMixin
 from angee.base.models.merge import MergeableMixin
@@ -239,14 +239,14 @@ class Tag(HistoryMixin, MergeableMixin, ArchiveMixin, AngeeDataModel, concrete=T
 class TagAssignmentQuerySet[AssignmentT: TagAssignment](AngeeHistoryQuerySet[AssignmentT]):
     """Chainable read scopes for the polymorphic tag edge."""
 
-    def for_record(self, record: models.Model) -> Self:
+    def for_record(self, record: TaggedModel) -> Self:
         """Return the edges on one row, keyed by its canonical generic target."""
 
         target = record.tag_parent()
         parent = target.content_type.get_object_for_this_type(pk=target.object_id)
         rows = self.filter(**generic_target(record).lookups(self.model, "target"))
         try:
-            return rows.for_parent(parent)
+            return rows.for_parent(cast(AngeeModel, parent))
         except PermissionDenied:
             return rows.none()
 
@@ -337,7 +337,7 @@ class TagAssignmentManager[AssignmentT: TagAssignment](_TagAssignmentManagerBase
         return deleted
 
     @contextmanager
-    def editing(self, record: models.Model) -> Iterator[Any]:
+    def editing(self, record: TaggedModel) -> Iterator[Any]:
         """Admit one locked tagged parent for this owner's batch persistence."""
 
         candidate = self.model(**generic_target(record).lookups(self.model, "target"))
@@ -553,7 +553,7 @@ class TagAssignment(ParentAccessMixin, HistoryMixin, AuditMixin, RecordRefMixin,
     merge_policy = MergePolicy.MOVE
     merge_identity = (("tag", "content_type", "object_id"),)
     merge_policies = {"parent": MergePolicy.MOVE}
-    parent_content_type = models.ForeignKey(
+    parent_content_type: models.ForeignKey[ContentType | None] = models.ForeignKey(
         ContentType,
         null=True,
         blank=True,

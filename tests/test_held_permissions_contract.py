@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 from django.apps import apps
+from django.db.models import QuerySet, Value
 from rebac import actor_context, system_context
+from rebac import permission_expression as native_permission_expression
 
 from angee.graphql.capabilities import held_permissions, permission_expression
 from tests.conftest import create_user
@@ -42,6 +44,32 @@ def test_permission_expression_holds_nothing_without_an_actor(db: None) -> None:
     with actor_context(owner):
         rows = ProposalTarget.objects.filter(pk=target.pk)
         assert list(rows.annotate(_held=bound).values_list("_held", flat=True)) == [True]
+
+
+def test_plain_queryset_projects_false_without_an_actor() -> None:
+    assert permission_expression(QuerySet(model=ProposalTarget), "write") == Value(False)
+
+
+def test_plain_queryset_projects_the_ambient_actors_permissions(db: None) -> None:
+    owner = create_user("plain-owner")
+    outsider = create_user("plain-outsider")
+    with system_context(reason="tests.held_contract.setup"):
+        target = ProposalTarget.objects.create(name="Owned", owner=owner)
+    rows = QuerySet(model=ProposalTarget).filter(pk=target.pk)
+    for actor, expected in ((owner, True), (outsider, False)):
+        with actor_context(actor):
+            projected = rows.annotate(
+                plain=permission_expression(rows, "write"),
+                unpinned=permission_expression(ProposalTarget.objects.all(), "write"),
+                explicit=native_permission_expression(ProposalTarget, "write", actor=actor),
+            )
+            assert projected.values_list("plain", "unpinned", "explicit").get() == (expected, expected, expected)
+
+
+def test_plain_queryset_projects_false_in_system_context(db: None) -> None:
+    owner = create_user("plain-elevated")
+    with actor_context(owner), system_context(reason="tests.held_contract.elevated"):
+        assert permission_expression(QuerySet(model=ProposalTarget), "write") == Value(False)
 
 
 def test_held_permissions_inside_system_context_are_the_actors_own(db: None) -> None:

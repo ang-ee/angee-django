@@ -8,7 +8,9 @@ from typing import Any, cast
 import strawberry
 import strawberry_django
 from django.apps import apps
+from django.core.exceptions import ImproperlyConfigured
 from django.db.models import F, Value
+from django.db.models.expressions import Combinable
 from rebac import current_actor, system_context, to_subject_ref
 from strawberry import auto
 from strawberry_django.auth.utils import get_current_user
@@ -158,6 +160,13 @@ class MilestoneWorkExtension:
     active_stage: WorkStageType | None = actor_scoped_to_one("active_stage")
 
 
+def _work_queue_key(info: strawberry.Info) -> Combinable:
+    expression = actor_scoped_relation_expression(Task.objects.all(), "queue__key", render=False)
+    if expression is None:
+        raise ImproperlyConfigured("Task.queue__key requires an actor-scoped relation.")
+    return expression
+
+
 @strawberry_django.type(Task, name="TaskType", extend=True)
 class TaskWorkExtension:
     """Contribute work columns onto projects' existing task node."""
@@ -195,9 +204,7 @@ class TaskWorkExtension:
     @strawberry_django.field(
         only=["number", "queue_id"],
         annotate={
-            "_work_queue_key": lambda info: actor_scoped_relation_expression(
-                Task.objects.all(), "queue__key", render=False,
-            ),
+            "_work_queue_key": _work_queue_key,
             "_work_queue_actor": lambda info: Value(
                 str(to_subject_ref(current_actor())) if current_actor() is not None else "",
             ),

@@ -278,7 +278,8 @@ def _with_fragment_counts(parts: list[PartModel], info: strawberry.Info) -> list
         if getattr(selection, "name", None) == "fragment"
     ]
     if any(_selects(field.selections, _FRAGMENT_COUNT_FIELDS) for field in fragment_fields):
-        Fragment.prepare_use_counts([part.fragment for part in parts if part.fragment_id is not None], current_actor())
+        fragments = [fragment for part in parts if (fragment := part.fragment) is not None]
+        Fragment.prepare_use_counts(fragments, current_actor())
     return parts
 
 
