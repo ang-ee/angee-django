@@ -853,7 +853,8 @@ def test_sync_stopped_at_its_time_budget_resumes_without_trashing_unread_files(
 
     (root / "z.txt").unlink()
     _write(root / "c.txt", b"c.txt", mtime_ns=BASE_MTIME_NS)
-    clock_reads = iter((0.0, 0.0))
+    # The run's start, then two files inside the budget; the third check finds it spent.
+    clock_reads = iter((0.0, 0.0, 0.0))
     monkeypatch.setattr(models_module, "monotonic", lambda: next(clock_reads, float("inf")), raising=False)
     assert _run_sync(mount) == 0
 

@@ -33,7 +33,6 @@ from angee.base.models.merge_references import has_live_references
 from angee.base.serialization import canonical_json
 from angee.base.testing.locks import submit, wait_for_lock
 from angee.integrate import streams as stream_driver
-from angee.integrate import sync as sync_context
 from angee.integrate.errors import IntegrationError, IntegrationFailure
 from angee.integrate.impl import AdapterContractError, BridgeImpl
 from angee.integrate.models import merge_json_state
@@ -2255,7 +2254,6 @@ def test_sync_bridge_deadline_partial_page_is_not_a_repeated_cursor(
     adapter = BudgetAdapter(pages=[page, page])
     stream_bridge.config = {"sync_time_budget": 1}
     monkeypatch.setattr(stream_driver, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(sync_context, "monotonic", lambda: clock[0])
     monkeypatch.setattr(Channel, "capability_impl", property(lambda self: adapter))
     with system_context(reason="fixtures.load"):
         assert sync_bridge(stream_bridge) == 2
@@ -2282,7 +2280,6 @@ def test_a_long_stream_cannot_starve_its_peer_across_cycles(
 
     stream_bridge.config = {"sync_time_budget": 1, "sync_parallelism": 1}
     monkeypatch.setattr(stream_driver, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(sync_context, "monotonic", lambda: clock[0])
     monkeypatch.setattr(Channel, "capability_impl", property(lambda self: LongStreamAdapter()))
     sync_bridge(stream_bridge)
     assert visited == ["a-long"]
@@ -2318,7 +2315,6 @@ def test_a_long_root_cannot_starve_an_unrelated_containers_child(
 
     stream_bridge.config = {"sync_time_budget": 1, "sync_parallelism": 1}
     monkeypatch.setattr(stream_driver, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(sync_context, "monotonic", lambda: clock[0])
     monkeypatch.setattr(Channel, "capability_impl", property(lambda self: BranchAdapter()))
     sync_bridge(stream_bridge)
     assert visited == ["a-long"]
@@ -2340,7 +2336,6 @@ def test_last_page_finishing_at_deadline_leaves_the_bridge_caught_up(
     adapter = FinalPageAdapter(pages=[StreamPage(("last-event",), {}, exhausted=True)])
     stream_bridge.config = {"sync_time_budget": 1}
     monkeypatch.setattr(stream_driver, "monotonic", lambda: clock[0])
-    monkeypatch.setattr(sync_context, "monotonic", lambda: clock[0])
     monkeypatch.setattr(Channel, "capability_impl", property(lambda self: adapter))
 
     with stream_bridge.sync_lock():

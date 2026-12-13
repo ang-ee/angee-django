@@ -345,7 +345,7 @@ class Mount(Bridge, inherits="integrate.Integration"):
         drive = self.drive
         if drive is None:
             raise ValidationError({"drive": "The mount requires a storage drive."})
-        deadline = sync_cycle_deadline(self.config)
+        deadline = sync_cycle_deadline(self.config, now=monotonic())
         with contextlib.closing(self.backend) as backend:
             return self._reconcile(backend, drive, deadline=deadline)
 
