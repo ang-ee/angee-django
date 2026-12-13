@@ -72,9 +72,9 @@ def sync_due_bridges(timestamp: int | None = None) -> None:
             logger.exception("Integration scheduler step %s failed.", step.__name__)
 
 
-@shared_task(name=RUN_SESSION_TASK, time_limit=None, soft_time_limit=None)
+@shared_task(name=RUN_SESSION_TASK)
 def run_bridge_session(model_label: str, pk: Any) -> dict[str, Any]:
-    """Run one bridge session using its implementation's isolation policy."""
+    """Run on the dedicated threads queue, where shutdown is cooperative."""
 
     return run_bridge_session_job(model_label, pk, stop_event=_shutdown)
 

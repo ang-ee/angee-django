@@ -10,6 +10,14 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **Celery workers support macOS spawn with namespace settings.** Jobs now
+  pins Celery from Git for thread-pool expiry and shutdown, routing and hard
+  timeout fixes. Celery brings in billiard 4.3.2 or later. Spawned workers and
+  embedded beat finish Django startup before accessing the database schedule.
+  Keep long-lived bridge sessions on their dedicated threads queues. Hosts
+  need a dependency refresh and restart. No migration or stack re-render
+  (`angee stack update`) is required.
+
 - **A task names the parties its source names.** `projects.Participant` is a
   party's involvement in one project or one task (`task` beside a now optional
   `project`; exactly one is set). The task mapping resolves bound `parties`
