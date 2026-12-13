@@ -1574,7 +1574,7 @@ def sync_bridge(bridge: Any) -> int:
     """
 
     config = bridge.config
-    deadline = sync_cycle_deadline(config)
+    deadline = sync_cycle_deadline(config, now=monotonic())
     adapter = bridge.capability_impl
     try:
         # The cycle's deadline is set once: _drain's identity reads and sweep read it, and each
