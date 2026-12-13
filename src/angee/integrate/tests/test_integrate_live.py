@@ -984,20 +984,23 @@ def test_live_channel_session_skips_a_message_that_cannot_land(
     from angee.messaging.session import LiveChannelSession
     from angee.storage.exceptions import UploadConflict
 
-    manager_class = type(Message.objects)
-    ingest_one = manager_class._ingest_one
+    messages = Message.objects
+    ingest = messages.ingest
 
-    def refuse_upload(self: Any, parsed: ParsedMessage, **kwargs: Any) -> Any:
-        if parsed.external_id == "fake/refused":
-            raise UploadConflict("The existing bytes belong to a personal file.")
-        return ingest_one(self, parsed, **kwargs)
+    def refuse_upload(parsed_messages: list[ParsedMessage], **kwargs: Any) -> Any:
+        # The owner commits each message on its own, so the ones before the refused one land first.
+        for index, parsed in enumerate(parsed_messages):
+            if parsed.external_id == "fake/refused":
+                ingest(parsed_messages[:index], **kwargs)
+                raise UploadConflict("The existing bytes belong to a personal file.")
+        return ingest(parsed_messages, **kwargs)
 
     def refuse_parse(self: Any, message: ParsedMessage) -> ParsedMessage:
         if message.external_id == "fake/unparsable":
             raise ValueError("Unknown vendor message shape.")
         return message
 
-    monkeypatch.setattr(manager_class, "_ingest_one", refuse_upload)
+    monkeypatch.setattr(messages, "ingest", refuse_upload)
     monkeypatch.setattr(FakeLiveChannelBackend, "parse_live_message", refuse_parse)
     channel = _live_channel()
     session = LiveChannelSession(channel, stop_event=threading.Event())
@@ -1024,10 +1027,10 @@ def test_live_channel_session_propagates_a_transient_landing_failure(
 
     from angee.messaging.session import LiveChannelSession
 
-    def drop_connection(self: Any, parsed: ParsedMessage, **kwargs: Any) -> Any:
+    def drop_connection(parsed_messages: list[ParsedMessage], **kwargs: Any) -> Any:
         raise OperationalError("server closed the connection unexpectedly")
 
-    monkeypatch.setattr(type(Message.objects), "_ingest_one", drop_connection)
+    monkeypatch.setattr(Message.objects, "ingest", drop_connection)
     channel = _live_channel()
     session = LiveChannelSession(channel, stop_event=threading.Event())
 
