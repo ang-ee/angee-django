@@ -10,13 +10,18 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.db import connection
 from django.test.utils import CaptureQueriesContext
-from rebac import SubjectRef, system_context
+from rebac import SubjectRef, WildcardSubject, system_context
 
 from angee.base.permissions import actor_user_id, user_subject_ref
 
 User = get_user_model()
 Agent = apps.get_model("agents", "Agent")
 Workflow = apps.get_model("workflows", "Workflow")
+
+
+def test_actor_user_id_skips_wildcard_readers() -> None:
+    excluded = SubjectRef.of("auth/user", "42")
+    assert actor_user_id(WildcardSubject("auth/user", excluded=frozenset({excluded}))) is None
 
 
 def test_actor_user_id_rejects_an_invalid_canonical_pk_without_query(

@@ -57,6 +57,7 @@ from rebac import (
 )
 from rebac.actors import current_sudo_reason
 from rebac.audit import audit_denials, naming_denial
+from rebac.managers import RebacManager
 
 from angee.base.email_addresses import ADDRESS_WHITESPACE
 from angee.base.fields import ModelLabelField
@@ -551,7 +552,8 @@ class Thread(
         remembered = self._label_answers.get(self, "label", actor)
         if remembered is not None:
             return remembered
-        return reader_queryset(type(self), actor).filter(pk=self.pk).conversation_labels().get(self.pk, "")
+        rows = reader_queryset(type(self).objects.all(), actor).filter(pk=self.pk)
+        return rows.conversation_labels().get(self.pk, "")
 
     parent_permissions = {
         **ParentAccessMixin.parent_permissions,
@@ -567,7 +569,7 @@ class Thread(
         "write__owner": "manage__direct",
     }
 
-    _angee_base = ThreadUnscopedManager()
+    _angee_base: ClassVar[models.Manager[Self]] = ThreadUnscopedManager()
 
     record_ref_name = "parent"
     merge_policy = MergePolicy.MOVE
@@ -644,12 +646,12 @@ class Thread(
             return sum(deleted.values()), dict(deleted)
 
     @classmethod
-    def binding_threads(cls, rows: Iterable[Self], *, using: str | None = None) -> list[models.Model]:
+    def binding_threads(cls, rows: Iterable[Self], *, using: str | None = None) -> list[Self]:
         """Thread-valued parents share the same deterministic batch lock as other access parents."""
 
         targets = []
         for row in rows:
-            if row.parent_content_type_id is None:
+            if row.parent_content_type is None:
                 continue
             parent_model = row.parent_content_type.model_class()
             if parent_model is not None and issubclass(parent_model, cls):
@@ -685,11 +687,15 @@ class Thread(
 
         integration = apps.get_model("integrate", "Integration")
         content_type = ContentType.objects.db_manager(self._state.db).get_for_model(integration)
-        return self.parent_content_type_id == content_type.pk and (
-            apps.get_model("messaging", "Channel")
-            ._base_manager.using(self._state.db)
-            .filter(pk=self.parent_object_id)
-            .exists()
+        return (
+            self.parent_content_type_id == content_type.pk
+            and self.parent_object_id is not None
+            and (
+                apps.get_model("messaging", "Channel")
+                ._base_manager.using(self._state.db)
+                .filter(pk=self.parent_object_id)
+                .exists()
+            )
         )
 
     def require_parent_eligible(self) -> None:
@@ -759,6 +765,7 @@ class Thread(
         thread = self.canonical()
         if thread.kind != self.Kind.CHATTER:
             return None
+        assert thread.parent_content_type is not None  # ck_thread_chatter_parent_channel
         model = thread.parent_content_type.model_class()
         return thread.record_ref if model is not None and issubclass(model, ThreadedModelMixin) else None
 
@@ -792,7 +799,7 @@ class Thread(
         PRIVATE = "private", "Private"
         RESTRICTED = "restricted", "Restricted"
 
-    parent_content_type = models.ForeignKey(
+    parent_content_type: models.ForeignKey[ContentType | None] = models.ForeignKey(
         ContentType,
         null=True,
         blank=True,
@@ -994,16 +1001,19 @@ class ThreadBindingMixin(PersistenceRulesMixin):
         abstract = True
 
     @classmethod
-    def binding_threads(cls, rows: Iterable[Self], *, using: str | None = None) -> list[models.Model]:
+    def binding_threads(cls, rows: Iterable[Self], *, using: str | None = None) -> list[Thread]:
         """Resolve persisted membership before locking a whole batch in key order."""
 
-        if cls.parent_message_field is None:
-            keys = {row.thread_id for row in rows if row.thread_id is not None}
-        else:
-            message_ids = {getattr(row, f"{cls.parent_message_field}_id") for row in rows}
+        field = cls._meta.get_field(cls.parent_message_field or "thread")
+        if not isinstance(field, models.ForeignKey):
+            raise ImproperlyConfigured("Thread bindings require a thread or message foreign key.")
+        keys = {field.value_from_object(row) for row in rows} - {None}
+        if cls.parent_message_field is not None:
             keys = set(
-                apps.get_model("messaging", "Message")._base_manager.using(using)
-                .filter(pk__in=message_ids).values_list("thread_id", flat=True)
+                apps.get_model("messaging", "Message")
+                ._base_manager.using(using)
+                .filter(pk__in=keys)
+                .values_list("thread_id", flat=True)
             ) - {None}
         thread = apps.get_model("messaging", "Thread")
         return [thread(pk=pk) for pk in sorted(keys)]
@@ -1014,10 +1024,10 @@ class ThreadParentMixin(ParentAccessMixin, ThreadBindingMixin):
 
     # Thread.merge_fields rebinds these copies when it folds the owning chatter.
     merge_policies: ClassVar[Mapping[str, Any]] = {"parent": MergePolicy.KEEP}
-    binding_fields = ("parent_content_type", "parent_object_id")
-    binding_move_reasons = ("merge", "messaging.message.correct_source_thread")
-    objects = ThreadBindingManager()
-    _angee_base = ThreadBindingUnscopedManager()
+    binding_fields: ClassVar[tuple[str, ...]] = ("parent_content_type", "parent_object_id")
+    binding_move_reasons: ClassVar[tuple[str, ...]] = ("merge", "messaging.message.correct_source_thread")
+    objects: ClassVar[RebacManager[Self]] = ThreadBindingManager()
+    _angee_base: ClassVar[models.Manager[Self]] = ThreadBindingUnscopedManager()
 
     @classmethod
     def parent_copy_source(cls) -> str:
@@ -1025,7 +1035,7 @@ class ThreadParentMixin(ParentAccessMixin, ThreadBindingMixin):
 
         return f"{cls.parent_message_field}__thread" if cls.parent_message_field else "thread"
 
-    parent_content_type = models.ForeignKey(
+    parent_content_type: models.ForeignKey[ContentType | None] = models.ForeignKey(
         ContentType,
         null=True,
         blank=True,
@@ -1053,7 +1063,7 @@ class ThreadParentMixin(ParentAccessMixin, ThreadBindingMixin):
 
         if self.parent_message_field is None:
             raise ValidationError({"parent": "A message-family row requires a persisted thread."})
-        message_model = self._meta.get_field(self.parent_message_field).related_model
+        message_model = cast(type[Message], self._meta.get_field(self.parent_message_field).related_model)
         message = message_model(pk=getattr(self, f"{self.parent_message_field}_id"))
         with lock_binding_targets([message], using=self._state.db) as locked:
             if locked[0].thread_id is not None:
@@ -1496,7 +1506,7 @@ class Message(
     def unthreaded_parent(self) -> GenericTarget:
         """Provider reservations and standalone events are rooted on their channel."""
 
-        if self.channel_id is None:
+        if self.channel is None:
             raise ValidationError({"parent": "A message requires a thread or a channel."})
         return generic_target(self.channel, using=self._state.db)
 

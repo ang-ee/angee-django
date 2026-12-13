@@ -71,6 +71,14 @@ def test_report_requires_write_on_the_target_and_denormalizes_health(reportable:
     assert (initiative.health, initiative.health_updated_at) == (None, None)
 
 
+def test_parent_reports_respect_explicit_actor_and_permission(reportable: dict[str, Any]) -> None:
+    manager, reader, initiative = reportable["manager"], reportable["reader"], reportable["initiative"]
+    with actor_context(manager):
+        report = Update.objects.report(parent=initiative, health="on_track")
+        assert Update.objects.for_parent(initiative, actor=reader).get() == report
+        assert not Update.objects.for_parent(initiative, actor=reader, permission="write").exists()
+
+
 def test_report_refuses_phasal_and_undeclared_targets(reportable: dict[str, Any]) -> None:
     manager, product = reportable["manager"], reportable["product"]
     with actor_context(manager):

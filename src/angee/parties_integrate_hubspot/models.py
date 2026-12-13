@@ -1,5 +1,7 @@
 """A HubSpot receipt substantiates only its retained, landed contact associations."""
 
+from typing import cast
+
 from django.apps import apps
 from django_compose.models import Composable
 
@@ -16,5 +18,5 @@ class RecordLink(Composable, extends="integrate.RecordLink"):
             pk=self.stream.integration_id, backend_class=HubSpotDirectoryBackend.key,
         ).first()
         if directory is not None:
-            targets.update(directory.backend.statement_target_keys(self))
+            targets.update(cast(HubSpotDirectoryBackend, directory.backend).statement_target_keys(self))
         return targets

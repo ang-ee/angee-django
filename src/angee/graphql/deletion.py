@@ -349,13 +349,13 @@ class DeletePreview:
         )
 
 
-def delete_by_public_id(
-    model: type[models.Model],
+def delete_by_public_id[M: models.Model](
+    model: type[M],
     public_id: str,
     *,
     confirm: bool = False,
-    queryset: models.QuerySet[models.Model] | None = None,
-    before_delete: Callable[[models.Model], None] | None = None,
+    queryset: models.QuerySet[M] | None = None,
+    before_delete: Callable[[M], None] | None = None,
     reason: str | None = None,
 ) -> DeletePreview:
     """Preview, then optionally delete, one public-id-addressed model row.

@@ -41,7 +41,7 @@ from simple_history.utils import get_history_manager_for_model
 from angee.base.fields.state import StateField
 from angee.base.lineage import most_derived_concrete
 from angee.base.managers import AngeeManager
-from angee.base.models.base import record_display_label
+from angee.base.models.base import AngeeModel, record_display_label
 from angee.base.models.identity import SqidMixin
 from angee.base.models.locks import OptimisticLockMixin
 from angee.base.models.merge_references import MergeContractMixin
@@ -476,21 +476,21 @@ class StatementManager[T: Statement](_StatementManagerBase[T]):
         for statement_batch in by_key(rows, sorted(ids)):
             for pk, subject_id in statement_batch.values_list("pk", "subject_id"):
                 affected.setdefault(subject_id, []).append(pk)
+        link_field = self.model.link_field()
         count = 0
         for subject_id, subject_keys in sorted(affected.items()):
             with transaction.atomic():
                 subject = self.model.statement_subject_model._base_manager.get(pk=subject_id)
                 subject = most_derived_concrete(subject).lock_subject()
                 for statement_batch in by_key(rows.filter(subject=subject), subject_keys):
-                    if self.model.statement_link:
-                        statement_batch = statement_batch.select_related("link")
+                    if link_field is not None:
+                        statement_batch = statement_batch.select_related(link_field.name)
                     for statement in statement_batch:
                         if withdrawal_actor is not None:
-                            subject.require_access("manage", withdrawal_actor)
+                            subject.require_statement_withdrawal(withdrawal_actor)
                         else:
-                            self.authorize_statement(
-                                subject, source, link=statement.link if self.model.statement_link else None,
-                            )
+                            linked = getattr(statement, link_field.name) if link_field is not None else None
+                            self.authorize_statement(subject, source, link=linked)
                 with system_context(reason="statements.transition"):
                     groups: dict[tuple[Any, ...], dict[str, Any]] = {}
                     for statement_batch in by_key(rows.filter(subject=subject), subject_keys):
@@ -689,7 +689,7 @@ class StatementPairManager[T: StatementPair](_StatementPairManagerBase[T]):
         actor = instance_actor(left)
         _, elevated = left.effective_actor(strict=True)
         if not (elevated and actor is None) and not StatementSourceMixin.is_trusted_system_source(actor):
-            visible = model._default_manager.including_trashed()
+            visible = cast(AngeeManager, model._default_manager).including_trashed()
             visible = visible.with_actor(actor).with_action("read") if actor is not None else visible.none()
             for endpoint in (left, right):
                 if not visible.filter(pk=endpoint.pk).exists():
@@ -972,19 +972,24 @@ class StatementsMixin(PersistenceMixin, HistoryDocumentMixin):
     class Meta:
         abstract = True
 
+    def require_statement_withdrawal(self, actor: Any) -> None:
+        """Admit a reset only on subjects with their own management authority."""
+
+        cast(AngeeModel, self).require_access("manage", actor)
+
     def withdraw_statements(self, *, actor: Any) -> int:
         """Withdraw this subject's current stances through their history-preserving transition.
 
         An explicit managing actor may withdraw every source, including one whose
         write permission has since been revoked. Authorship, values, evidence and
         superseded history stay retained and continue protecting referenced records.
-        MTI tables participate once each; pair subjects require their own admission.
+        MTI tables participate once each. Pair subjects cannot be reset independently.
         """
         if actor is None:
             raise PermissionDenied("Withdrawing a subject's statements requires an explicit managing actor.")
         with transaction.atomic(), actor_context(actor), system_context(reason="statements.withdraw_subject"):
             subject = most_derived_concrete(self).lock_subject()
-            subject.require_access("manage", actor)
+            subject.require_statement_withdrawal(actor)
             count = 0
             for manager in subject.statement_managers():
                 sources = manager.model._base_manager.filter(subject_id=subject.pk, superseded__isnull=True).exclude(
@@ -1216,7 +1221,7 @@ class StatementsMixin(PersistenceMixin, HistoryDocumentMixin):
         if StatementSourceMixin.is_trusted_system_source(actor):
             return
         rows = (
-            reader_queryset(type(self)._default_manager.including_trashed(), actor)
+            reader_queryset(cast(AngeeManager, type(self)._default_manager).including_trashed(), actor)
             if including_trashed and isinstance(self, TrashMixin)
             else require_rebac_queryset(type(self), actor=actor)
         )
@@ -1753,6 +1758,9 @@ class StatementPair(
     def require_statement_write(self, actor: SubjectRef | None, *, including_trashed: bool = False) -> None:
         for endpoint in (self.left, self.right):
             endpoint.require_statement_write(actor, including_trashed=including_trashed)
+
+    def require_statement_withdrawal(self, actor: Any) -> None:
+        raise PermissionDenied("Statement pairs cannot be reset independently.")
 
     def lock_subject(self, members: Mapping[str, Any] | None = None) -> Any:
         """Lock both endpoint owners in one pass (``lock_subjects``) before their retained pair."""

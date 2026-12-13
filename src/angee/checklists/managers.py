@@ -179,8 +179,8 @@ class _ReadScope:
             else require_rebac_queryset(_result_model(), actor=self.actor)
         )
         if self.model is not None and self.record_ids is not None:
-            return rows.for_parents(self.model, self.record_ids).scoped_for_aggregate()
-        return cast(Any, rows.with_action("read")).scoped_for_aggregate()
+            return cast(AngeeQuerySet, rows).for_parents(self.model, self.record_ids).scoped_for_aggregate()
+        return rows.with_action("read").scoped_for_aggregate()
 
     @classmethod
     def compiling(
