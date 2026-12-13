@@ -1041,7 +1041,10 @@ class FileManager[FileT: File](_FileManagerBase[FileT]):
         mime = require_image(content)
         drive = self.model.drive.field.related_model.objects.image_drive()
         if drive is None:
-            raise exceptions.UploadTargetNotFound("The image drive needs a default drive to provision it.")
+            raise exceptions.UploadTargetNotFound(
+                "No image drive: none can be provisioned without a default drive, "
+                "or the drive holding its slug was refused (see the log)."
+            )
         image, _created = self.ingest_bytes(
             content,
             filename=f"image{attachment_extension(mime)}",
@@ -1860,9 +1863,13 @@ class File(
         """Give an ingest owner read reach to the existing row its bytes deduplicated onto.
 
         Ingest deduplicates within one place. A record or message occurrence
-        never gains a second parent through this grant.
+        never gains a second parent through this grant. An ownerless ingest
+        grants nothing, so its hit in the same parent, a record included, is
+        simply that parent's existing row.
         """
 
+        if owner_id is None:
+            return
         with transaction.atomic():
             locked = type(self).system_queryset(lock=("self",)).get(pk=self.pk)
             if not locked.has_place_parent():
