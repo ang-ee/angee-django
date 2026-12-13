@@ -4,7 +4,7 @@ from types import SimpleNamespace
 from typing import Any, cast
 
 import pytest
-from rebac import SubjectRef
+from rebac import SubjectRef, WildcardSubject
 
 
 def test_record_readers_use_effective_people_index(
@@ -37,11 +37,20 @@ def test_record_readers_use_effective_people_index(
         calls.append(args)
         return target, ["reader"]
     monkeypatch.setattr(schema, "authorized_record_access", authorized)
-    monkeypatch.setattr(schema, "rebac_backend", lambda: SimpleNamespace(
-        lookup_subjects=lambda **_kwargs: (direct, derived, service),
-    ))
+    monkeypatch.setattr(
+        schema,
+        "rebac_backend",
+        lambda: SimpleNamespace(
+            lookup_subjects=lambda **_kwargs: (direct, derived, WildcardSubject(direct.subject_type), service),
+        ),
+    )
     monkeypatch.setattr(schema, "to_object_ref", lambda value: value)
-    monkeypatch.setattr(schema, "resolve_subjects", lambda _refs, **_kwargs: users)
+
+    def resolve(refs):
+        assert tuple(refs) == (direct, derived, service)
+        return users
+
+    monkeypatch.setattr(schema, "resolve_subjects", resolve)
     monkeypatch.setattr(schema, "session_user", lambda _info: viewer)
     monkeypatch.setattr(schema, "to_subject_ref", lambda value: value)
     monkeypatch.setattr(schema, "public_subject_ref", lambda ref: ref)

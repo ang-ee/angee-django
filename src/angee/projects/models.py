@@ -8,7 +8,7 @@ from contextlib import contextmanager, nullcontext
 from datetime import datetime
 from enum import StrEnum
 from graphlib import TopologicalSorter
-from typing import Any, ClassVar, Self, cast
+from typing import TYPE_CHECKING, Any, ClassVar, Self, cast, overload
 
 from django.apps import apps
 from django.conf import settings
@@ -34,7 +34,7 @@ from rebac.field_backing import canonical_model
 from angee.base.fields.ordering import FractionalRankExhausted, FractionalRankField
 from angee.base.fields.state import StateField
 from angee.base.models.audit import AuditMixin, retained_set_null
-from angee.base.models.base import AngeeDataModel
+from angee.base.models.base import AngeeDataModel, AngeeModel
 from angee.base.models.hierarchy import HierarchyMixin, HierarchyQuerySet
 from angee.base.models.identity import instances_from_public_ids
 from angee.base.models.locks import ImmutableFieldsMixin, OptimisticLockMixin
@@ -68,6 +68,9 @@ from angee.provenance.statements import Aspect, SourceKind, StatementRecords
 from angee.scheduling.due import Anchor, Due, DueRule, DueStatus, Term
 from angee.scheduling.fields import DueRuleField
 from angee.tags.models import TaggedModel
+
+if TYPE_CHECKING:
+    from angee.iam.models import User
 
 STATED_BY: tuple[SourceKind, ...] = (SourceKind.PERSON, SourceKind.SYSTEM_OF_RECORD)
 """Source precedence of every projects aspect.
@@ -844,7 +847,7 @@ class TaskQuerySet[TaskT: Task](
         """Project the phase name only when both the task and phase are readable."""
 
         project_model = self.model._meta.get_field("promoted_projects").related_model
-        phase_model = project_model._meta.get_field("current_milestone").related_model
+        phase_model = cast("type[Milestone]", project_model._meta.get_field("current_milestone").related_model)
         actor, _elevated = self.effective_actor()
         phases = phase_model.objects.filter(pk=models.OuterRef("promoted_projects__current_milestone_id"))
         return (
@@ -867,7 +870,7 @@ class TaskManager[TaskT: Task](_TaskManagerBase[TaskT]):
 class ActivityQuerySet[ActivityT: Activity](AngeeHistoryQuerySet[ActivityT]):
     """Record-local activity reads and the assignee's own work list."""
 
-    def for_record(self, record: models.Model, *, include_done: bool = True) -> Self:
+    def for_record(self, record: AngeeModel, *, include_done: bool = True) -> Self:
         self.model.validate_target(record)
         rows = self.for_parent(record)
         return rows if include_done else rows.filter(state=self.model.State.OPEN)
@@ -998,7 +1001,15 @@ class LinkManager[LinkT: Link](AngeeHistoryManager[LinkT]):
 class ProjectBindingQuerySet[BindingT: ProjectBinding](AngeeHistoryQuerySet[BindingT]):
     """Project navigation selected through its readable owner."""
 
-    def readable(self) -> Self:
+    @overload
+    def readable(self) -> Self: ...
+
+    @overload
+    def readable(self, field: str) -> models.Expression: ...
+
+    def readable(self, field: str | None = None) -> Self | models.Expression:
+        if field is not None:
+            return super().readable(field)
         projects = scoped_relation_read(self.model.project.field.related_model, self)
         return self.filter(project_id__in=projects.values("pk"))
 
@@ -1018,7 +1029,7 @@ class ProjectBindingManager[BindingT: ProjectBinding](_ProjectBindingManagerBase
         ):
             raise ValidationError({"target": "Project bindings reach an integration only through its channel."})
 
-    def bind(self, *, project: models.Model, target: models.Model) -> BindingT:
+    def bind(self, *, project: Project, target: AngeeModel) -> BindingT:
         """Link two saved containers without granting access to either."""
 
         if project.pk is None or target.pk is None:
@@ -1034,7 +1045,7 @@ class ProjectBindingManager[BindingT: ProjectBinding](_ProjectBindingManagerBase
                 )
         return binding.with_actor(actor) if actor is not None and not elevated else binding
 
-    def unbind(self, *, project: models.Model, target: models.Model) -> int:
+    def unbind(self, *, project: Project, target: AngeeModel) -> int:
         """Remove navigation after checking both endpoints' current grant authority."""
 
         actor, elevated = self.effective_actor(strict=True)
@@ -1887,13 +1898,24 @@ class Activity(ParentAccessMixin, RecordRefMixin, HistoryMixin, AngeeDataModel, 
     """Canonical record identity, assigned through ``rebac.generic_target``."""
     title = models.CharField(max_length=240)
     note = models.TextField(blank=True, default="")
-    assignee = models.ForeignKey(
-        settings.AUTH_USER_MODEL, null=True, blank=True, default=None, db_default=None,
-        on_delete=models.SET_NULL, related_name="+",
+    assignee: models.ForeignKey[User | None] = models.ForeignKey(
+        settings.AUTH_USER_MODEL,
+        null=True,
+        blank=True,
+        default=None,
+        db_default=None,
+        on_delete=models.SET_NULL,
+        related_name="+",
     )
-    activity_type = models.ForeignKey(
-        "projects.ActivityType", to_field="key", null=True, blank=True, default=None, db_default=None,
-        on_delete=models.PROTECT, related_name="+",
+    activity_type: models.ForeignKey[ActivityType | None] = models.ForeignKey(
+        "projects.ActivityType",
+        to_field="key",
+        null=True,
+        blank=True,
+        default=None,
+        db_default=None,
+        on_delete=models.PROTECT,
+        related_name="+",
     )
     due_date = models.DateField(null=True, blank=True, default=None, db_default=None, editable=False)
     state = StateField(choices_enum=State, default=State.OPEN, db_default=State.OPEN, editable=False)
@@ -1914,7 +1936,7 @@ class Activity(ParentAccessMixin, RecordRefMixin, HistoryMixin, AngeeDataModel, 
         super().validate_persistence(previous, fields=fields, reason=reason)
         if self.parent_content_type_id is None or self.parent_object_id is None:
             raise ValidationError({"parent": "An activity requires a record."})
-        model = self.parent_content_type.model_class()
+        model = cast(type[AngeeModel] | None, self.parent_content_type.model_class())
         if model is None:
             raise ValidationError({"parent": "The activity record is unavailable."})
         parent = model(pk=self.parent_object_id)
@@ -1925,7 +1947,7 @@ class Activity(ParentAccessMixin, RecordRefMixin, HistoryMixin, AngeeDataModel, 
         if (target.content_type.pk, target.object_id) != (self.parent_content_type_id, self.parent_object_id):
             raise ValidationError({"parent": "Use the record's canonical identity."})
         if self.assignee_id is not None and (
-            previous is None or ("assignee_id" in fields and previous.assignee_id != self.assignee_id)
+            previous is None or ("assignee_id" in fields and cast(Activity, previous).assignee_id != self.assignee_id)
         ):
             if (
                 not model.objects.with_actor(user_subject_ref(user_id=self.assignee_id))

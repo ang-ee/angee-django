@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager, nullcontext
 from contextvars import ContextVar
 from itertools import groupby
@@ -48,10 +48,16 @@ def retained_null(field: models.Field[Any, Any], value: Any, reason: str | None)
     return reason == "delete.retain" and isinstance(field, models.ForeignKey) and field.null and value is None
 
 
-@sensitive_variables()
-def _read_locked_binding_targets(
-    targets: Iterable[tuple[type[models.Model], Any]], alias: str,
-) -> list[models.Model]:
+def _sensitive_write[F: Callable[..., object]](write: F) -> F:
+    """Expose Django’s signature-preserving decorator to cooperative model bases."""
+    return sensitive_variables()(write)
+
+
+@_sensitive_write
+def _read_locked_binding_targets[T: models.Model](
+    targets: Iterable[tuple[type[T], Any]],
+    alias: str,
+) -> list[T]:
     """Read locked rows inside a reporter-protected call, including failed SQL."""
 
     locked = []
@@ -59,7 +65,7 @@ def _read_locked_binding_targets(
         ordered = sorted(targets, key=lambda item: (item[0]._meta.label_lower, item[1]))
         for model, group in groupby(ordered, key=lambda item: item[0]):
             keys = [pk for _, pk in group]
-            query = models.QuerySet(model=model, using=alias).filter(pk__in=keys).order_by("pk")
+            query = models.QuerySet[T](model=model, using=alias).filter(pk__in=keys).order_by("pk")
             if connections[alias].vendor == "sqlite":
                 query.update(**{model._meta.pk.attname: models.F("pk")})
             found = list(query.select_for_update())
@@ -70,7 +76,7 @@ def _read_locked_binding_targets(
 
 
 @contextmanager
-def lock_binding_targets(rows: Iterable[models.Model], *, using: str | None = None) -> Iterator[list[models.Model]]:
+def lock_binding_targets[T: models.Model](rows: Iterable[T], *, using: str | None = None) -> Iterator[list[T]]:
     """Lock shared binding targets before either side checks a home/root invariant.
 
     Both the child insert and home initialization must hold this context through
@@ -79,7 +85,7 @@ def lock_binding_targets(rows: Iterable[models.Model], *, using: str | None = No
     waits or fails with a database lock error, never commits a stale validation.
     """
 
-    targets = {(row._meta.concrete_model or type(row), row.pk): row for row in rows}
+    targets = {(cast(type[T], row._meta.concrete_model) or type(row), row.pk): row for row in rows}
     if any(pk is None for _, pk in targets):
         raise ValueError("Binding targets must already be persisted.")
     aliases = {using or row._state.db or router.db_for_write(type(row), instance=row) for row in targets.values()}
@@ -241,7 +247,7 @@ class PersistenceRulesMixin(models.Model):
         for candidate in candidates:
             candidate.validate_persistence(None, fields=fields, reason=reason)
 
-    @sensitive_variables()
+    @_sensitive_write
     def save_base(
         self,
         raw: bool = False,
@@ -306,7 +312,7 @@ class PersistenceRulesMixin(models.Model):
 class PersistenceRulesQuerySet[_ModelT: models.Model](models.QuerySet[_ModelT]):
     """The collection half of PersistenceRulesMixin; compose on both managers."""
 
-    @sensitive_variables()
+    @_sensitive_write
     def update(self, **kwargs: Any) -> int:
         if not issubclass(self.model, PersistenceRulesMixin) or not kwargs:
             return super().update(**kwargs)

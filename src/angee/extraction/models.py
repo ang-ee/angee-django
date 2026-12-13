@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from copy import deepcopy
 from dataclasses import replace
-from typing import Any, ClassVar, Literal
+from typing import TYPE_CHECKING, Any, ClassVar, Literal
 
 from django.contrib.contenttypes.fields import GenericForeignKey
 from django.contrib.contenttypes.models import ContentType
@@ -47,8 +47,17 @@ from angee.extraction.pointers import (
 from angee.extraction.profiles import ExtractionProfile
 from angee.provenance.evidence import FactAuthority
 
+if TYPE_CHECKING:
+    from angee.base.models.rules import PersistenceRulesMixin
+    from angee.messaging.models import Message
+    from angee.storage.models import File
 
-class RetainedEvidence(AppendOnlyModel):
+    class _EvidenceBase(AppendOnlyModel, PersistenceRulesMixin): ...
+else:
+    _EvidenceBase = AppendOnlyModel
+
+
+class RetainedEvidence(_EvidenceBase):
     """Let the retention owner admit inserts while generic insertion stays closed."""
 
     class Meta:
@@ -69,7 +78,7 @@ class RetainedEvidence(AppendOnlyModel):
 class ExtractionLineage(RetainedEvidence, AngeeModel, concrete=True):
     """Private row locked while allocating a revision and advancing its head."""
 
-    parent_content_type = models.ForeignKey(
+    parent_content_type: models.ForeignKey[ContentType | None] = models.ForeignKey(
         ContentType,
         null=True,
         blank=True,
@@ -114,7 +123,7 @@ class Extraction(ParentAccessMixin, RetainedEvidence, AuditMixin, AngeeDataModel
 
         return "target"
 
-    parent_content_type = models.ForeignKey(
+    parent_content_type: models.ForeignKey[ContentType | None] = models.ForeignKey(
         ContentType,
         null=True,
         blank=True,
@@ -188,7 +197,7 @@ class Extraction(ParentAccessMixin, RetainedEvidence, AuditMixin, AngeeDataModel
         indexes = (models.Index(fields=("parent_content_type", "parent_object_id")),)
 
     @staticmethod
-    def target_parent(target: models.Model) -> GenericTarget:
+    def target_parent(target: File | Message) -> GenericTarget:
         """Use the source owner's canonical parent; extraction never invents one."""
 
         if target._meta.label not in {"storage.File", "messaging.Message"}:
@@ -564,7 +573,7 @@ class ExtractionSource(ParentAccessMixin, RetainedEvidence, DerivedFrom, concret
 
         return "extraction"
 
-    parent_content_type = models.ForeignKey(
+    parent_content_type: models.ForeignKey[ContentType | None] = models.ForeignKey(
         ContentType,
         null=True,
         blank=True,
@@ -642,7 +651,7 @@ class ExtractionPage(ParentAccessMixin, RetainedEvidence, AngeeDataModel, concre
 
         return "extraction"
 
-    parent_content_type = models.ForeignKey(
+    parent_content_type: models.ForeignKey[ContentType | None] = models.ForeignKey(
         ContentType,
         null=True,
         blank=True,
@@ -700,7 +709,7 @@ class ExtractionPart(ParentAccessMixin, RetainedEvidence, AngeeDataModel, concre
 
         return "extraction"
 
-    parent_content_type = models.ForeignKey(
+    parent_content_type: models.ForeignKey[ContentType | None] = models.ForeignKey(
         ContentType,
         null=True,
         blank=True,

@@ -24,6 +24,7 @@ from angee.messaging.models import NotificationPolicy
 from angee.messaging.models import Thread as ThreadModel
 from angee.messaging.schema import FragmentType
 from angee.parties.schema import PartyType
+from angee.spaces.models import Membership as MembershipModel
 
 Group = apps.get_model("spaces", "Group")
 Membership = apps.get_model("spaces", "Membership")
@@ -213,6 +214,8 @@ _GROUP_RESOURCE = hasura_model_resource(
 )
 class MembershipWriteBackend(AngeeHasuraWriteBackend):
     """Keep console admission under the actor and roster persistence audited."""
+
+    model: type[MembershipModel]
 
     def _require_create(self, info: strawberry.Info, values: dict[str, Any]) -> None:
         self.model(**values).require_access("create")
