@@ -1,5 +1,7 @@
 """Connect run-owned ACP resource cleanup to the workflow engine."""
 
+from itertools import groupby
+from operator import attrgetter
 from typing import Any
 
 from django.apps import AppConfig, apps
@@ -21,11 +23,12 @@ def close_run_conversations(sender: Any, *, run: Any, **kwargs: Any) -> None:
             turns.objects.open()
             .system_context(reason="workflows_agents.run_stopping")
             .filter(pk__in=own_turns)
+            .exclude(session_id__in=owned)
             .select_related("session")
             .order_by("session_id", "index")
         )
-        for turn in open_turns:
-            turn.session.cancel_turn(turn)
+        for session, group in groupby(open_turns, key=attrgetter("session")):
+            session.stop_turns([turn.pk for turn in group])
 
 
 class WorkflowsAgentsConfig(AppConfig):

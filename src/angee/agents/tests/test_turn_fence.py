@@ -7,7 +7,6 @@ from concurrent.futures import ThreadPoolExecutor
 from contextvars import Context, copy_context
 from threading import Event
 from time import monotonic
-from unittest.mock import patch
 from uuid import uuid4
 
 import msgpack
@@ -61,7 +60,9 @@ def check_once(session, queued, runner, capture_tasks, caplog, *, result, sends=
     assert session.status == SessionStatus.IDLE
     assert runner.prompts == ["First"]
     assert second.status == TurnStatus.PENDING
-    assert [name for name, _ in capture_tasks] == ["agents.run_session"] * sends
+    assert [(name, payload["kwargs"]) for name, payload in capture_tasks] == [
+        ("agents.run_session", {"session_id": session.pk, "turn_id": second.pk}),
+    ] * sends
     settlements = [record for record in caplog.records if record.name == JOURNAL and hasattr(record, "content")]
     assert settlements[-1].result == result
 
@@ -81,14 +82,21 @@ def test_failure_after_commit_is_not_applied_twice(session, queued, runner, capt
 
 
 @pytest.mark.django_db(transaction=True)
-def test_ambiguous_commit_persists_once_and_leaves_delivery_to_4b(session, queued, runner, capture_tasks, caplog):
+def test_ambiguous_commit_is_repaired_by_the_sweep(session, queued, runner, capture_tasks, caplog):
     with (
-        patch("angee.jobs.enqueue.transaction.on_commit") as callbacks,
+        drivers.drop_commit_callbacks() as callbacks,
         drivers.fail_once(sessions, "_settle_once", OperationalError, after=True),
     ):
         sessions.run_next_turn(session.pk)
     assert callbacks.called
     check_once(session, queued, runner, capture_tasks, caplog, result="refused", sends=0)
+    _, second = queued
+    drivers.age_dispatch(second)
+    assert drivers.sweep()["sent"] == 1
+    assert len(capture_tasks) == 1
+    sessions.run_next_turn(**capture_tasks[0][1]["kwargs"])
+    second.refresh_from_db()
+    assert second.status == TurnStatus.COMPLETED and runner.prompts == ["First", "Next"]
 
 
 @pytest.mark.django_db(transaction=True)
@@ -107,7 +115,13 @@ def test_settlement_attempts_once_after_the_local_budget(session):
     claim = drivers.claim(session)
     with drivers.fail_once(AgentSession, "settle_turn", OperationalError, after=False):
         sessions._settle(
-            session, claim, outcome=TurnOutcome(kind="completed"), stopped=None, journal=None, until=monotonic() - 1
+            session,
+            claim,
+            outcome=TurnOutcome(kind="completed"),
+            stopped=None,
+            journal=None,
+            usage={},
+            until=monotonic() - 1,
         )
     claim.turn.refresh_from_db()
     assert claim.turn.status == TurnStatus.RUNNING
@@ -278,31 +292,8 @@ def test_claim_refuses_legacy_identity(session, attempt, token):
         models.TurnClaim(turn.pk, session.pk, attempt, token, session.agent.principal_subject(), 0, turn)
 
 
-@pytest.mark.parametrize("close", [False, True])
-def test_legacy_claim_is_left_to_its_old_worker(session, close):
-    turn = session.post("Old worker")
-    session.post("Queued")
-    with system_context(reason="fixtures.load"):
-        AgentTurn.objects.filter(pk=turn.pk).owner_update(status=TurnStatus.RUNNING)
-        session.mark_running()
-    turn.refresh_from_db()
-    assert (turn.attempt, turn.claim_token) == (0, None)
-    assert session.claim_turn() is None
-    claim = models.TurnClaim(turn.pk, session.pk, 1, uuid4(), session.agent.principal_subject(), 0, turn)
-    with actor_context(claim.principal):
-        assert AgentTurn.append_journal(claim, batch({"n": 1})) is models.JournalResult.LOST
-    assert session.settle_turn(claim, TurnOutcome(kind="completed")) is models.SettleResult.REFUSED
-    if close:
-        session.close()
-    else:
-        session.cancel_turn(turn)
-    turn.refresh_from_db()
-    assert turn.status == TurnStatus.CANCELED and turn.updates == []
-    assert session.status == (SessionStatus.CLOSED if close else SessionStatus.IDLE)
-
-
 def test_attempt_db_default_admits_old_inserts(session):
-    """Run historical INSERT and Stop against the upgraded table, with no Python defaults for new fields."""
+    """Run historical INSERT against the upgraded table, with no Python defaults for new fields."""
     state = ProjectState.from_apps(apps)
     for name in ("attempt", "claim_token"):
         state.remove_field("agents", "agentturn", name)
@@ -311,8 +302,7 @@ def test_attempt_db_default_admits_old_inserts(session):
     current = AgentTurn.objects.get(pk=turn.pk)
     assert (current.attempt, current.claim_token) == (0, None)
     claim = drivers.claim(session)
-    turn.status = "canceled"
-    turn.save(update_fields=["status"])
+    session.cancel_turn(current)
     assert drivers.append(claim, {"n": 1}) is models.JournalResult.STOPPED
     current.refresh_from_db()
     assert claim.owns(current)
@@ -368,11 +358,12 @@ def transport(monkeypatch):
 
 
 @pytest.mark.django_db(transaction=True)
-def test_claim_stamps_attempt_and_token(session, transport):
+def test_claim_stamps_started_and_deadline_in_database_time(session, transport):
     turn = session.post("Claim")
     claim = drivers.claim(session)
     turn.refresh_from_db()
     assert turn.attempt == claim.attempt == 1 and turn.claim_token == claim.token
+    assert turn.deadline_at - turn.started_at == models.task_claim_lease()
     assert str(claim.token) not in repr(claim)
     change = transport[-1]
     assert set(change.changed_values) == {"status", "error", "updated_at"}
@@ -662,7 +653,13 @@ def test_permanent_error_at_the_budget_still_releases_the_slot(session, runner):
     claim = drivers.claim(session)
     with drivers.fail_once(AgentSession, "_finish_turn", DataError, after=True):
         sessions._settle(
-            session, claim, outcome=runner.outcome, stopped=None, journal=batch({"n": 1}), until=monotonic() - 1
+            session,
+            claim,
+            outcome=runner.outcome,
+            stopped=None,
+            journal=batch({"n": 1}),
+            usage=runner.outcome.usage,
+            until=monotonic() - 1,
         )
     turn.refresh_from_db()
     assert turn.status == TurnStatus.FAILED and turn.error == protocol.TURN_PROGRESS_UNSAVED_MESSAGE

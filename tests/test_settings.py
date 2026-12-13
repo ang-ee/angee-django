@@ -378,11 +378,22 @@ def test_control_queue_routes_only_periodic_recovery(
         else:
             monkeypatch.delenv(key, raising=False)
     settings: dict[str, Any] = {
-        "INSTALLED_APPS": ("angee.workflows_celery", "angee.messaging", "angee.webforms", "angee.workflows_checklists"),
+        "INSTALLED_APPS": (
+            "angee.workflows_celery",
+            "angee.messaging",
+            "angee.webforms",
+            "angee.workflows_checklists",
+            "angee.agents",
+        ),
     }
     _configure(settings, tmp_path)
     schedule = settings["CELERY_BEAT_SCHEDULE"]
     assert settings["ANGEE_CONTROL_QUEUE"] == control
+    assert schedule["agents.sweep_turns"] == {
+        "task": "agents.sweep_turns",
+        "schedule": 15.0,
+        "options": {"queue": control or None, "expires": 15},
+    }
     tick = schedule["workflows.tick"]["options"]
     assert tick.get("queue") == (control or workflow or None)
     assert tick["expires"] == 45

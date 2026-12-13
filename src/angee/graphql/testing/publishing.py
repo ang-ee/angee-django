@@ -7,6 +7,8 @@ from unittest.mock import patch
 
 from django.db import models
 
+from angee.base.deadlines import EffectDeadline
+
 
 @contextmanager
 def capture_broadcasts(
@@ -22,7 +24,7 @@ def capture_broadcasts(
 
     payloads: list[dict[str, Any]] = []
 
-    def capture(model: type[models.Model], payload: dict[str, Any]) -> None:
+    def capture(model: type[models.Model], payload: dict[str, Any], *, deadline: EffectDeadline | None = None) -> None:
         payloads.append(payload)
         if observer is not None:
             observer(model, payload)

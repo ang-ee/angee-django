@@ -142,10 +142,16 @@ catalogue, the subject model and the seams; runtime and vendor addons own their 
 
 8. **Converse over ACP.** `AgentSession`/`AgentTurn` persist the chat; `run_session` (`tasks.py`) calls `run_next_turn`, which
    runs one claimed turn outside the transaction under the agent principal through the runtime's
-   `SessionRunner.run_turn`. Send ACP `session/update` payloads through the supplied `emit` callback.
+   `SessionRunner.run_turn`. Send ACP `session/update` payloads through the supplied `SessionUpdateSink`.
+   Call `emit.record_usage` as soon as the provider confirms counters, inside the native
+   result iterator before any await or cleanup can interrupt the run.
    Let `TurnStopped` propagate and finish every emission before returning the outcome.
    [TurnExecution](../../sessions.py) batches updates. [AgentTurn.append_journal](../../models.py)
    checks the claim and offset on each flush. `run_next_turn` handles settlement retries.
+   Stop a group through `session.stop_turns`. A running turn stays `STOPPING`
+   until acknowledged or expired by `agents.sweep_turns`. Keep unresolved tool
+   calls visible and check their effects before retrying. See
+   [turn recovery and delivery](../../README.md#turn-execution-and-recovery).
    The WebSocket route is `ACP_PATH` (`acp_server.py`).
    Sessions grant reader, contributor and inspector access independently of agent Call.
    The contributor can post and stop work. The creator manages sharing and closure.
@@ -168,6 +174,8 @@ catalogue, the subject model and the seams; runtime and vendor addons own their 
    [testing/drivers.py](../../testing/drivers.py) for the runtime boundary.
    For manual execution in tests, retain the claim from `drivers.claim(session)`, pass it to
    `drivers.append` and `session.settle_turn`, and compare their result enums by identity.
+   Use `RecordingSink` for direct runner tests. Use `drivers.make_claimed_row`
+   for fixtures that need a stamped running or stopping turn.
    See `test_flush_and_final_batch_check_the_agent_principal` in [test_agent_sessions.py](../../tests/test_agent_sessions.py)
    and the [ACP socket tests](../../../agents_runtime_pydantic/tests/test_agents_acp.py).
    Follow the [source-addon test model rules](../../../../../docs/checks.md#source-addon-test-models).

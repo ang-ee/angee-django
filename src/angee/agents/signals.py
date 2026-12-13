@@ -8,7 +8,13 @@ from django.core.exceptions import ValidationError
 from django.db.models.signals import post_delete, pre_delete
 
 from angee.agents.models import ACTIVE_TURN_DELETE_MESSAGE, Agent, AgentSession, AgentTurn
-from angee.base.signals import connect_for_models, publish_change, record_access_granted, record_access_revoked
+from angee.base.signals import (
+    connect_for_models,
+    publish_change,
+    record_access_granted,
+    record_access_revoked,
+    starts_delete,
+)
 
 
 def connect() -> None:
@@ -65,9 +71,10 @@ def refuse_session_delete(sender: Any, instance: AgentSession, **kwargs: Any) ->
 
 
 def refuse_active_turn_delete(sender: Any, instance: AgentTurn, *, origin: Any, **kwargs: Any) -> None:
-    """Refuse claimed work; direct deletes reread, cascades use collector-loaded state."""
-
-    current = type(instance)._base_manager.filter(pk=instance.pk).first() if origin is instance else instance
+    """Recheck direct targets in domain order. Cascades are covered by the session guard."""
+    if not starts_delete(instance, origin):
+        return
+    current = instance.lock_for_delete()
     if current is None:
         return
     if blocker := current.delete_blocker():

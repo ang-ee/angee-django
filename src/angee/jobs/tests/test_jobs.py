@@ -8,6 +8,7 @@ import sys
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from time import monotonic
 from typing import Any
 from unittest.mock import Mock
 
@@ -22,6 +23,7 @@ from django_celery_beat.models import IntervalSchedule, PeriodicTask
 from kombu import Producer
 from rebac import current_evaluator, evaluator_scope
 
+from angee.base.deadlines import bounded_effects
 from angee.base.testing.host import render_project_entrypoint
 from angee.jobs import scheduler as jobs_scheduler
 from angee.jobs.enqueue import celery_app, enqueue_task
@@ -591,3 +593,23 @@ def test_a_retried_task_is_captured_as_celery_sends_it() -> None:
     assert name == "tests.jobs.retried_once"
     assert (tuple(envelope["args"]), envelope["kwargs"]) == ((), {"value": 7})
     assert (envelope["task_id"], envelope["retries"], envelope["countdown"]) == ("first-try", 1, 5)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_effect_deadline_is_opt_in(capture_tasks):
+    with transaction.atomic():
+        with bounded_effects(monotonic() - 1):
+            enqueue_task("expired", kwargs={}, robust=True)
+            enqueue_task("required", kwargs={})
+        with bounded_effects(monotonic() + 10):
+            enqueue_task("bounded", kwargs={}, robust=True)
+        enqueue_task("ordinary", kwargs={}, robust=True)
+    assert [(name, options.get("retry")) for name, options in capture_tasks] == [
+        ("required", None),
+        ("bounded", False),
+        ("ordinary", None),
+    ]
+    with capture_task_sends(error=OperationalError("offline")) as failed, bounded_effects(monotonic() + 10):
+        enqueue_task("first", kwargs={}, robust=True)
+        enqueue_task("skipped", kwargs={}, robust=True)
+    assert [name for name, _ in failed] == ["first"]

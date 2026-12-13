@@ -14,7 +14,6 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
-from uuid import uuid4
 
 import httpx2
 import pytest
@@ -39,8 +38,9 @@ from rebac.memberships import containers_of
 
 from angee.agents import signals as agent_signals
 from angee.agents.context import render_view_context
-from angee.agents.models import MCPPlacement
+from angee.agents.models import ACTIVE_TURN_DELETE_MESSAGE, MCPPlacement
 from angee.agents.reader_role import RESOURCE_READER_ROLE
+from angee.agents.testing import drivers
 from angee.agents.testing.providers import make_provider as _provider
 from angee.agents.testing.schemas import console_schema as _schema
 from angee.base.exceptions import TransitionNotAllowed
@@ -78,6 +78,16 @@ User = get_user_model()
 
 # Imported only now that every agents concrete is registered.
 agents_provisioning = importlib.import_module("angee.agents.provisioning")
+
+
+def _active_turn(session, prompt, status):
+    turn = AgentTurn.objects.create(session=session, index=1, prompt=prompt)
+    if status == "awaiting_approval":
+        drivers.make_parked(turn)
+    else:
+        drivers.make_claimed_row(turn, status)
+    return turn
+
 
 _DELETE_AGENT_PREVIEW = """
     mutation DeleteAgent($id: ID!, $confirm: Boolean! = false) {
@@ -528,7 +538,7 @@ def test_agent_delete_preview_reports_provisioned_blocker(db: None, confirm: boo
 
 
 @pytest.mark.parametrize("confirm", [False, True])
-@pytest.mark.parametrize("status", ["running", "awaiting_approval"])
+@pytest.mark.parametrize("status", ["running", "stopping", "awaiting_approval"])
 def test_agent_delete_preview_reports_hidden_active_turn_blockers(
     db: None,
     confirm: bool,
@@ -541,7 +551,7 @@ def test_agent_delete_preview_reports_hidden_active_turn_blockers(
     with system_context(reason="fixtures.load"):
         agent = Agent.objects.create(name="Assistant", owner=owner)
         session = AgentSession.objects.create(agent=agent, user=other, title="Secret conversation")
-        turn = AgentTurn.objects.create(session=session, index=1, prompt="Secret prompt", status=status)
+        turn = _active_turn(session, "Secret prompt", status)
     preview = _data(
         execute_schema(
             _schema(),
@@ -555,7 +565,7 @@ def test_agent_delete_preview_reports_hidden_active_turn_blockers(
     messages = set(preview["refusals"])
     assert messages == {
         "Stop all active turns before deleting this agent.",
-        "An agent turn is still running or awaiting approval; stop it first.",
+        ACTIVE_TURN_DELETE_MESSAGE,
     }
     serialized = json.dumps(preview)
     for secret in (str(session.sqid), str(turn.sqid), "Secret conversation", "Secret prompt"):
@@ -578,7 +588,7 @@ def test_agent_delete_preview_has_constant_query_count_across_sessions(db: None)
             agents.append(agent)
             for _ in range(size):
                 session = AgentSession.objects.create(agent=agent, user=other)
-                AgentTurn.objects.create(session=session, index=1, prompt="Private question", status="running")
+                _active_turn(session, "Private question", "running")
     console = _schema()
     _data(execute_schema(console, _DELETE_AGENT_PREVIEW, {"id": str(agents[0].sqid)}, user=owner))
     counts = []
@@ -589,7 +599,7 @@ def test_agent_delete_preview_has_constant_query_count_across_sessions(db: None)
         assert preview["blocked"] == []
         assert preview["refusals"] == [
             "Stop all active turns before deleting this agent.",
-            "An agent turn is still running or awaiting approval; stop it first.",
+            ACTIVE_TURN_DELETE_MESSAGE,
         ]
         counts.append(len(captured))
     assert counts[0] == counts[1], counts
@@ -605,7 +615,7 @@ def test_graphql_delete_receivers_refuse_after_preview_race(
     with system_context(reason="fixtures.load"):
         agent = Agent.objects.create(name="Assistant", owner=owner, lifecycle="deprovisioned")
         session = AgentSession.objects.create(agent=agent, user=owner)
-        turn = AgentTurn.objects.create(session=session, index=1, prompt="Retained", status="running")
+        turn = _active_turn(session, "Retained", "running")
         principal = agent.user
     from_instance = DeletePreview.from_instance
 
@@ -621,7 +631,7 @@ def test_graphql_delete_receivers_refuse_after_preview_race(
     )
     preview = _data(result)["agents_delete"]
     assert preview["has_blockers"] is True
-    assert preview["refusals"] == ["An agent turn is still running or awaiting approval; stop it first."]
+    assert preview["refusals"] == [ACTIVE_TURN_DELETE_MESSAGE]
     assert preview["blocked"] == []
     with system_context(reason="test.agents.preview_race.verify"):
         assert User.objects.filter(pk=owner.pk).exists()
@@ -643,7 +653,7 @@ def test_agent_capabilities_have_constant_query_count(db: None) -> None:
             name="B active", owner=owner, runtime_class="pydantic", runtime_status="running",
         )
         session = AgentSession.objects.create(agent=active, user=other)
-        AgentTurn.objects.create(session=session, index=1, prompt="Private question", status="running")
+        _active_turn(session, "Private question", "running")
         Agent.objects.create(name="C rendered", owner=owner, lifecycle="ready", service="agent-service")
         waiting = Agent.objects.create(
             name="D waiting", owner=owner, runtime_class="pydantic", runtime_status="running", is_template=True,
@@ -877,7 +887,7 @@ def test_session_user_without_agent_ownership_cannot_delete_transcripts(db: None
         assert AgentTurn.objects.filter(pk=turn.pk).exists()
 
 
-@pytest.mark.parametrize("status", ["running", "awaiting_approval"])
+@pytest.mark.parametrize("status", ["running", "stopping", "awaiting_approval"])
 def test_agent_delete_refuses_active_turns_in_unreadable_sessions(db: None, status: str) -> None:
     """The projection and delete verb refuse all active work without disclosing its transcript."""
 
@@ -887,13 +897,14 @@ def test_agent_delete_refuses_active_turns_in_unreadable_sessions(db: None, stat
         agent = Agent.objects.create(name="Assistant", owner=owner)
         # Turn execution owns eligibility, even if the session projection is stale.
         session = AgentSession.objects.create(agent=agent, user=other)
-        turn = AgentTurn.objects.create(session=session, index=1, prompt="Private question", status=status)
+        turn = _active_turn(session, "Private question", status)
     with actor_context(owner):
         target = Agent.objects.get(pk=agent.pk)
         assert not target.can_delete
         assert target.delete_blocker() == "Stop all active turns before deleting this agent."
-        with pytest.raises(ValidationError, match="An agent turn is still running or awaiting approval; stop it first"):
+        with pytest.raises(ValidationError) as refusal:
             target.delete()
+        assert ACTIVE_TURN_DELETE_MESSAGE in refusal.value.messages
         assert not target.is_sudo()
     console = _schema()
     query = "{ agents { can_delete } agent_sessions { id title } agent_turns { id prompt } }"
@@ -905,12 +916,15 @@ def test_agent_delete_refuses_active_turns_in_unreadable_sessions(db: None, stat
     assert refused.errors is not None
     assert refused.errors[0].extensions == {"code": "BAD_USER_INPUT"}
     assert "Stop all active turns before deleting this agent." in refused.errors[0].message
-    assert "An agent turn is still running or awaiting approval; stop it first." in refused.errors[0].message
+    assert ACTIVE_TURN_DELETE_MESSAGE in refused.errors[0].message
     with system_context(reason="fixtures.load"):
         assert Agent.objects.filter(pk=agent.pk).exists()
         assert AgentSession.objects.filter(pk=session.pk).exists()
         assert AgentTurn.objects.filter(pk=turn.pk, status=status).exists()
-        turn.mark_canceled()
+        session.stop_turns([turn.pk])
+        if status != "awaiting_approval":
+            drivers.expire(turn)
+            assert drivers.sweep()["expired"] == 1
     with actor_context(owner):
         assert Agent.objects.get(pk=agent.pk).can_delete
     assert _data(execute_schema(console, query, user=owner)) == {
@@ -987,7 +1001,7 @@ def test_agent_delete_denies_before_locking_or_disclosing_session_counts(
     assert previews == []
 
 
-@pytest.mark.parametrize("status", ["running", "awaiting_approval"])
+@pytest.mark.parametrize("status", ["running", "stopping", "awaiting_approval"])
 def test_agent_session_delete_refuses_an_active_turn(db: None, status: str) -> None:
     """Even an admin, who may delete sessions, must Stop an active turn first."""
 
@@ -995,8 +1009,9 @@ def test_agent_session_delete_refuses_an_active_turn(db: None, status: str) -> N
     admin = _platform_admin(f"agt-active-session-admin-{status}")
     with system_context(reason="fixtures.load"):
         agent = Agent.objects.create(name="Assistant", owner=owner)
-        session = AgentSession.objects.create(agent=agent, user=owner, status=status)
-        turn = AgentTurn.objects.create(session=session, index=1, prompt="Question", status=status)
+        session_status = "running" if status == "stopping" else status
+        session = AgentSession.objects.create(agent=agent, user=owner, status=session_status)
+        turn = _active_turn(session, "Question", status)
     result = execute_schema(
         _schema(),
         "mutation Delete($id: String!) { delete_agent_sessions_by_pk(id: $id) { id } }",
@@ -1005,14 +1020,14 @@ def test_agent_session_delete_refuses_an_active_turn(db: None, status: str) -> N
     )
     assert result.errors is not None
     assert result.errors[0].extensions == {"code": "BAD_USER_INPUT"}
-    assert result.errors[0].message == "An agent turn is still running or awaiting approval; stop it first."
+    assert result.errors[0].message == ACTIVE_TURN_DELETE_MESSAGE
     with system_context(reason="test.agents.active_session_delete.verify"):
         assert AgentSession.objects.filter(pk=session.pk).exists()
         assert AgentTurn.objects.filter(pk=turn.pk, status=status).exists()
 
 
 @pytest.mark.parametrize("actor", ["owner", "admin", "system"])
-@pytest.mark.parametrize("status", ["running", "awaiting_approval"])
+@pytest.mark.parametrize("status", ["running", "stopping", "awaiting_approval"])
 def test_agent_queryset_delete_refuses_private_active_turns(
     db: None, actor: str, status: str,
 ) -> None:
@@ -1025,14 +1040,14 @@ def test_agent_queryset_delete_refuses_private_active_turns(
         agent = Agent.objects.create(name="Assistant", owner=owner, lifecycle="deprovisioned")
         idle = Agent.objects.create(name="Idle", owner=owner, lifecycle="deprovisioned")
         session = AgentSession.objects.create(agent=agent, user=other)
-        turn = AgentTurn.objects.create(session=session, index=1, prompt="Private question", status=status)
+        turn = _active_turn(session, "Private question", status)
         principal = agent.user
     targets = (
         Agent.system_queryset() if actor == "system" else Agent.objects.with_actor(owner if actor == "owner" else admin)
     )
     with pytest.raises(ValidationError) as refused:
         targets.filter(pk__in=[agent.pk, idle.pk]).delete()
-    assert refused.value.messages == ["An agent turn is still running or awaiting approval; stop it first."]
+    assert refused.value.messages == [ACTIVE_TURN_DELETE_MESSAGE]
     assert f"agents/turn:{turn.pk}" not in str(refused.value)
     assert str(turn.sqid) not in str(refused.value)
     with system_context(reason="test.agents.bulk_active.verify"):
@@ -1078,7 +1093,7 @@ def test_agent_queryset_delete_requires_deprovisioning(
 
 
 @pytest.mark.parametrize("model", [AgentSession, AgentTurn])
-@pytest.mark.parametrize("status", ["running", "awaiting_approval"])
+@pytest.mark.parametrize("status", ["running", "stopping", "awaiting_approval"])
 def test_transcript_queryset_delete_refuses_active_turns(
     db: None, model: type[models.Model], status: str,
 ) -> None:
@@ -1088,16 +1103,17 @@ def test_transcript_queryset_delete_refuses_active_turns(
     with system_context(reason="fixtures.load"):
         agent = Agent.objects.create(name="Assistant", owner=owner)
         session = AgentSession.objects.create(agent=agent, user=owner)
-        turn = AgentTurn.objects.create(session=session, index=1, prompt="Retained", status=status)
-    with pytest.raises(ValidationError, match="An agent turn is still running or awaiting approval; stop it first"):
+        turn = _active_turn(session, "Retained", status)
+    with pytest.raises(ValidationError) as refusal:
         model.system_queryset().filter(pk=session.pk if model is AgentSession else turn.pk).delete()
+    assert refusal.value.messages == [ACTIVE_TURN_DELETE_MESSAGE]
     with system_context(reason="test.agents.transcript_bulk.verify"):
         assert Agent.objects.filter(pk=agent.pk).exists()
         assert AgentSession.objects.filter(pk=session.pk).exists()
         assert AgentTurn.objects.filter(pk=turn.pk, status=status).exists()
 
 
-@pytest.mark.parametrize("status", ["running", "awaiting_approval"])
+@pytest.mark.parametrize("status", ["running", "stopping", "awaiting_approval"])
 @pytest.mark.parametrize(
     ("mutation", "is_preview"),
     [
@@ -1123,7 +1139,7 @@ def test_user_delete_retains_active_session_and_turn(
     with system_context(reason="fixtures.load"):
         agent = Agent.objects.create(name="Assistant", owner=owner, lifecycle="deprovisioned")
         session = AgentSession.objects.create(agent=agent, user=other)
-        turn = AgentTurn.objects.create(session=session, index=1, prompt="Retained", status=status)
+        turn = _active_turn(session, "Retained", status)
         principal = agent.user
     result = execute_schema(_schema(), mutation, {"id": str(other.sqid)}, user=admin)
     if is_preview:
@@ -1155,7 +1171,7 @@ def test_instance_delete_uses_current_lifecycle_state(db: None, model: type[mode
             if model is Agent:
                 Agent.objects.get(pk=agent.pk).mark_provisioning()
             else:
-                AgentTurn.objects.get(pk=turn.pk).mark_running(token=uuid4())
+                drivers.make_claimed_row(turn)
         with pytest.raises(ValidationError):
             stale.delete()
     with system_context(reason="test.agents.stale_delete.verify"):
@@ -1164,7 +1180,7 @@ def test_instance_delete_uses_current_lifecycle_state(db: None, model: type[mode
         assert AgentTurn.objects.filter(pk=turn.pk).exists()
 
 
-@pytest.mark.parametrize("status", ["running", "awaiting_approval"])
+@pytest.mark.parametrize("status", ["running", "stopping", "awaiting_approval"])
 def test_agent_owner_cannot_delete_session_with_hidden_active_turn(db: None, status: str) -> None:
     """Delete authority over a private session never bypasses hidden active work."""
 
@@ -1173,13 +1189,13 @@ def test_agent_owner_cannot_delete_session_with_hidden_active_turn(db: None, sta
     with system_context(reason="fixtures.load"):
         agent = Agent.objects.create(name="Assistant", owner=owner)
         session = AgentSession.objects.create(agent=agent, user=other)
-        turn = AgentTurn.objects.create(session=session, index=1, prompt="Private", status=status)
+        turn = _active_turn(session, "Private", status)
     with actor_context(owner):
         target = AgentSession.objects.with_action("delete").get(pk=session.pk)
         assert not target.turns.active().exists()
         with pytest.raises(ValidationError) as refused:
             target.delete()
-    assert refused.value.messages == ["An agent turn is still running or awaiting approval; stop it first."]
+    assert refused.value.messages == [ACTIVE_TURN_DELETE_MESSAGE]
     with system_context(reason="test.agents.hidden_active.verify"):
         assert AgentSession.objects.filter(pk=session.pk).exists()
         assert AgentTurn.objects.filter(pk=turn.pk, status=status).exists()
@@ -1266,11 +1282,13 @@ def test_agent_delete_after_stop_uses_current_capability(db: None) -> None:
         agent = Agent.objects.create(name="Assistant", owner=owner, lifecycle="deprovisioned")
         session = AgentSession.objects.create(agent=agent, user=owner)
         session.system_grant_record_access("commenter", owner)
-        turn = AgentTurn.objects.create(session=session, index=1, prompt="Retained", status="running")
+        turn = _active_turn(session, "Retained", "running")
     with actor_context(owner):
         target = Agent.objects.annotate(_has_active_turns=Agent.has_active_turns_expression()).get(pk=agent.pk)
         assert not target.can_delete
         session.cancel_turn(turn, actor=owner)
+        drivers.expire(turn)
+        assert drivers.sweep()["expired"] == 1
         target.delete()
     with system_context(reason="test.agents.stale_capability.verify"):
         assert not Agent.objects.filter(pk=agent.pk).exists()
@@ -1290,7 +1308,7 @@ def test_user_delete_leaves_their_agents_ownerless_with_running_work(db: None, l
             name="Assistant", owner=owner, lifecycle=lifecycle, workspace="ws-agent" if lifecycle == "ready" else "",
         )
         session = AgentSession.objects.create(agent=agent, user=other)
-        turn = AgentTurn.objects.create(session=session, index=1, prompt="Retained", status="running")
+        turn = _active_turn(session, "Retained", "running")
         principal = agent.user
     result = execute_schema(
         _schema(), "mutation Delete($id: String!) { delete_users_by_pk(id: $id) { id } }",
@@ -3859,7 +3877,7 @@ def test_deprovision_in_process_agent_closes_open_sessions(db: None) -> None:
         )
         for status in ("running", "awaiting_approval"):
             session = AgentSession.objects.create(agent=agent, user=admin, status=status)
-            AgentTurn.objects.create(session=session, index=1, prompt="Message", status=status)
+            _active_turn(session, "Message", status)
     result = _data(
         execute_schema(
             _schema(),
@@ -3871,7 +3889,8 @@ def test_deprovision_in_process_agent_closes_open_sessions(db: None) -> None:
     assert result == {"ok": True, "message": "Deprovisioned."}
     with system_context(reason="test.agents.deprovision_sessions.verify"):
         assert set(agent.sessions.values_list("status", flat=True)) == {"closed"}
-        assert set(AgentTurn.objects.filter(session__agent=agent).values_list("status", flat=True)) == {"canceled"}
+        statuses = AgentTurn.objects.filter(session__agent=agent).values_list("status", flat=True)
+        assert set(statuses) == {"canceled", "stopping"}
 
 
 def test_provision_workspace_inputs_from_agent_fields(db: None) -> None:

@@ -28,7 +28,7 @@ export const STATUS_TONES = {
   ],
   warning: [
     "draft", "paused", "review", "pending", "in_review",
-    "provisioning", "deprovisioning", "starting", "connecting",
+    "provisioning", "deprovisioning", "starting", "stopping", "connecting",
     "closed", "warning", "degraded", "waiting", "wait", "suspend",
     "at_risk", "escalated",
   ],

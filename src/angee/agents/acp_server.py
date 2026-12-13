@@ -1,7 +1,7 @@
 """ACP mappings and delivery; the SDK owns requests, schemas and version routing.
 
-A v1 prompt waits for its own retained turn. After a worker crash it deliberately
-waits until Stop; there is no task recovery or consumer-side model execution.
+A v1 prompt waits for its own retained turn. Both protocols observe committed
+settlement, including expiry, even when the terminal notification is lost.
 """
 
 from __future__ import annotations
@@ -24,10 +24,10 @@ from acp.experimental.v2 import schema as v2
 from channels.db import database_sync_to_async
 from django.apps import apps
 from django.core.exceptions import PermissionDenied
-from django.db import transaction
+from django.db.models import Q
 from rebac import evaluator_scope, permission_expression
 
-from angee.agents.models import TurnStatus
+from angee.agents.models import ACTIVE_TURN_STATUSES, TurnStatus
 from angee.agents.protocol import (
     ANGEE_META_KEY,
     TURN_FAILED_STOP_REASON,
@@ -41,6 +41,7 @@ from angee.graphql.subscriptions import subscribe
 
 logger = logging.getLogger(__name__)
 SESSION_PAGE_SIZE = 50
+ACP_PENDING_RECONCILE_SECONDS = 30
 _TRANSCRIPT_BATCH_SIZE = 100
 _CURSOR_SALT = "agents.acp.sessions"
 _AGENT_DEFAULT = "_agent_default"
@@ -373,22 +374,76 @@ class SessionAgent(ABC):
     async def _restore(self, session_id: str, batches: AsyncIterator[list[Any]], *, replay: bool) -> None:
         attachment = self.attachments[session_id]
         if replay:
+            missing = self._waiting(attachment.session.pk)
             attachment.turns.clear()
             attachment.pending.clear()
             async for batch in batches:
                 for turn in batch:
+                    missing.pop(str(turn.sqid), None)
+                    attachment.observe(turn)
                     await self._deliver(session_id, turn)
                     if session_id not in self.attachments:
                         return
+            if missing:
+                await self._refresh_pending(session_id, missing)
         elif not attachment.turns:
             async for batch in batches:
                 for turn in batch:
                     attachment.turns[str(turn.sqid)] = _Delivery(prompt_sent=True, status=turn.status)
 
+    def _waiting(self, session_pk: int) -> dict[str, int]:
+        """V1 can have outstanding prompt responses even during a reload."""
+        return {}
+
+    async def _classify(self, session_id: str, turn_ids: dict[str, int]) -> dict[str, Any] | None:
+        """Refresh under the connection lock. Use unscoped existence only to distinguish revocation from deletion."""
+        if not turn_ids:
+            return {}
+
+        def read() -> tuple[dict[str, Any], bool]:
+            visible = self.turn_model.objects.with_actor(self.user).filter(pk__in=turn_ids.values())
+            rows = {str(turn.sqid): turn for turn in visible}
+            missing = [turn_ids[key] for key in turn_ids.keys() - rows.keys()]
+            return rows, bool(missing) and self.turn_model._base_manager.filter(pk__in=missing).exists()
+
+        fresh, revoked = await self._db(read, thread_sensitive=False)
+        if revoked:
+            await self._revoke_attachment(session_id)
+            return None
+        for turn_id in turn_ids:
+            if turn_id not in fresh:
+                await self._pending_deleted(session_id, turn_id)
+        return fresh
+
+    async def _pending_deleted(self, session_id: str, turn_id: str) -> None:
+        self.attachments[session_id].pending.pop(turn_id, None)
+
+    async def _refresh_pending(self, session_id: str, turn_ids: dict[str, int]) -> None:
+        fresh = await self._classify(session_id, turn_ids)
+        if fresh is None:
+            return
+        self.attachments[session_id].pending.update(fresh)
+        for turn in fresh.values():
+            await self._deliver(session_id, turn)
+            if session_id not in self.attachments:
+                return
+
+    async def _reconcile_pending(self) -> None:
+        """Recover missed events without polling inactive attachments."""
+        while True:
+            await asyncio.sleep(ACP_PENDING_RECONCILE_SECONDS)
+            async with self.lock:
+                for session_id, attachment in list(self.attachments.items()):
+                    ids = self._waiting(attachment.session.pk)
+                    ids.update((key, turn.pk) for key, turn in attachment.pending.items())
+                    if ids:
+                        await self._refresh_pending(session_id, ids)
+
     async def _follow(self) -> None:
         try:
             async with asyncio.TaskGroup() as group:
                 group.create_task(self._follow_turns())
+                group.create_task(self._reconcile_pending())
                 group.create_task(self._follow_sessions())
                 group.create_task(self._follow_group_membership())
         except asyncio.CancelledError:
@@ -436,7 +491,11 @@ class SessionAgent(ABC):
                     await self._revoke_attachment(attached[pk])
                 if turn is None:
                     if payload.action == "delete":
-                        self._turn_deleted(payload.id)
+                        for sid in session_ids:
+                            attachment = self.attachments[sid]
+                            if payload.id in attachment.pending or payload.id in self._waiting(attachment.session.pk):
+                                await self._pending_deleted(sid, payload.id)
+                                await self._after_delete(sid)
                     continue
                 session_id = attached[turn.session_id]
                 self.attachments[session_id].observe(turn)
@@ -534,7 +593,7 @@ class SessionAgent(ABC):
                 turn.acp_projection, self.user, after=after, thread_sensitive=False,
             )
         except PermissionDenied:
-            await self._revoke_attachment(session_id)
+            await self._classify(session_id, {str(turn.sqid): turn.pk})
             return None
         if self.attachments[session_id].update_inspection(inspection):
             await self._notify_access(session_id, "changed")
@@ -579,8 +638,8 @@ class SessionAgent(ABC):
     async def observe_stream(self, event: StreamEvent) -> None:
         """Receive SDK-owned wire events; v1 needs no post-response delivery."""
 
-    def _turn_deleted(self, turn_id: str) -> None:
-        pass
+    async def _after_delete(self, session_id: str) -> None:
+        """V2 may now be able to open another queued bracket."""
 
     def _fail_waiters(self, error: RequestError, session_pk: Any = None) -> None:
         pass
@@ -640,17 +699,22 @@ class V1SessionAgent(SessionAgent):
     @rpc_operation
     async def cancel_session(self, session_id: str, **kwargs: Any) -> None:
         session = await self._db(self._session, session_id)
-        pending = tuple(turn.pk for turn, _ in self.waiters.values() if turn.session_id == session.pk)
+        pending = tuple(self._waiting(session.pk).values())
 
-        def cancel_pending() -> None:
-            # Keep the verbs' on-commit dispatch behind the whole Stop operation:
-            # canceling active work must not start this tab's queued waiter first.
-            with transaction.atomic():
-                for turn in session.turns.with_actor(self.user).filter(pk__in=pending, status=TurnStatus.PENDING):
-                    session.cancel_turn(turn, actor=self.user)
-                session.cancel_active_turn(actor=self.user)
+        def stop() -> None:
+            visible = session.turns.with_actor(self.user).filter(
+                Q(pk__in=pending, status=TurnStatus.PENDING) | Q(status__in=ACTIVE_TURN_STATUSES),
+            )
+            session.stop_turns(list(visible.values_list("pk", flat=True)), actor=self.user)
 
-        await self._db(cancel_pending)
+        await self._db(stop)
+
+    def _waiting(self, session_pk: int) -> dict[str, int]:
+        return {
+            key: turn.pk
+            for key, (turn, waiter) in self.waiters.items()
+            if turn.session_id == session_pk and not waiter.done()
+        }
 
     async def _user_message(self, session_id: str, turn: Any) -> None:
         await self._update(
@@ -668,7 +732,8 @@ class V1SessionAgent(SessionAgent):
                 session_id, {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": failure}},
             )
 
-    def _turn_deleted(self, turn_id: str) -> None:
+    async def _pending_deleted(self, session_id: str, turn_id: str) -> None:
+        await super()._pending_deleted(session_id, turn_id)
         waiter = self.waiters.get(turn_id)
         if waiter is not None and not waiter[1].done():
             waiter[1].set_exception(RequestError.resource_not_found(turn_id))
@@ -729,6 +794,7 @@ class V2SessionAgent(SessionAgent):
 
     async def _restore(self, session_id: str, batches: AsyncIterator[list[Any]], *, replay: bool) -> None:
         attachment = self.attachments[session_id]
+        prior = {key: turn.pk for key, turn in attachment.pending.items()}
         unacknowledged = {turn_id for turn_id in attachment.pending if not attachment.turns[turn_id].acknowledged}
         attachment.pending.clear()
         if replay:
@@ -743,18 +809,24 @@ class V2SessionAgent(SessionAgent):
             last_turn = batch[-1]
             for turn in batch:
                 turn_id = str(turn.sqid)
+                prior.pop(turn_id, None)
                 historical = historical and turn.status in STOP_REASONS
                 if historical and turn_id not in attachment.turns:
                     attachment.turns[turn_id] = _Delivery(prompt_sent=True, status=turn.status)
                 attachment.observe(turn)
                 if turn_id in unacknowledged:
                     attachment.turns[turn_id].acknowledged = False
-            if not blocked:
-                await self._drain(session_id, snapshot=not replay)
+            # Resume must close a missing foreground bracket before opening its successor.
+            if not blocked and (replay or not prior):
+                await self._drain(session_id, snapshot=not replay, fresh=True)
                 if session_id not in self.attachments:
                     return
                 blocked = bool(attachment.pending)
-        for turn in attachment.pending.values():
+        if prior:
+            await self._refresh_pending(session_id, prior)
+            if session_id not in self.attachments:
+                return
+        for turn in tuple(attachment.pending.values()):
             if not await self._echo_pending(session_id, turn):
                 return
         if not replay and not attachment.pending and attachment.state is None and last_turn is not None:
@@ -762,7 +834,22 @@ class V2SessionAgent(SessionAgent):
 
     async def _deliver(self, session_id: str, turn: Any) -> None:
         if await self._echo_pending(session_id, turn):
-            await self._drain(session_id)
+            await self._drain(session_id, event_id=str(turn.sqid))
+
+    async def _pending_deleted(self, session_id: str, turn_id: str) -> None:
+        await super()._pending_deleted(session_id, turn_id)
+        delivery = self.attachments[session_id].turns.pop(turn_id, None)
+        if delivery is not None and delivery.started:
+            await self._state(session_id, "idle", None)
+
+    async def _after_delete(self, session_id: str) -> None:
+        await self._drain(session_id)
+
+    async def _refresh_pending(self, session_id: str, turn_ids: dict[str, int]) -> None:
+        fresh = await self._classify(session_id, turn_ids)
+        if fresh is not None:
+            self.attachments[session_id].pending.update(fresh)
+            await self._drain(session_id, fresh=True)
 
     async def _echo_pending(self, session_id: str, turn: Any) -> bool:
         delivery = self.attachments[session_id].turns[str(turn.sqid)]
@@ -776,7 +863,14 @@ class V2SessionAgent(SessionAgent):
             delivery.prompt_sent = True
         return True
 
-    async def _drain(self, session_id: str, *, snapshot: bool = False) -> None:
+    async def _drain(
+        self,
+        session_id: str,
+        *,
+        snapshot: bool = False,
+        fresh: bool = False,
+        event_id: str | None = None,
+    ) -> None:
         """Settle a bracket before opening the next, even before its worker claim.
 
         Later turns may be echoed at insertion, but their output waits for every
@@ -785,6 +879,12 @@ class V2SessionAgent(SessionAgent):
         """
 
         attachment = self.attachments[session_id]
+        if not fresh:
+            ids = {key: turn.pk for key, turn in attachment.pending.items() if key != event_id}
+            rows = await self._classify(session_id, ids)
+            if rows is None:
+                return
+            attachment.pending.update(rows)
         for turn in sorted(attachment.pending.values(), key=lambda row: row.index):
             turn_id = str(turn.sqid)
             delivery = attachment.turns[turn_id]
@@ -792,7 +892,9 @@ class V2SessionAgent(SessionAgent):
                 break
             projected = await self._read_projection(session_id, turn, after=delivery.updates)
             if projected is None:
-                return
+                if session_id not in self.attachments or turn_id in attachment.pending:
+                    return
+                continue
             if not delivery.prompt_sent:
                 await self._user_message(session_id, turn)
                 delivery.prompt_sent = True

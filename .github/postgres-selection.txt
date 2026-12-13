@@ -6,6 +6,8 @@ src/angee/workflows/tests/test_workflows_definition.py
 src/angee/workflows/tests/test_workflows_concurrency.py
 src/angee/workflows/tests/test_workflows_execution_boundary.py
 src/angee/workflows_agents/tests/test_workflow_agent_steps.py::test_busy_conversation_cleanup_retries_the_whole_cancellation
+src/angee/workflows_agents/tests/test_workflow_agent_steps.py::test_running_cleanup_under_contention_stops_turns_once
+src/angee/workflows_agents/tests/test_turn_stopping_upgrade.py
 src/angee/workflows_celery/tests/test_workflows_celery_concurrency.py
 src/angee/workflows_celery/tests/test_workflows_celery_delivery.py
 tests/test_grant_reconcile.py
@@ -92,6 +94,7 @@ src/angee/agents/tests/test_agent_sessions.py
 src/angee/agents/tests/test_agent_sessions_concurrency.py
 src/angee/agents/tests/test_agent_tools.py
 src/angee/agents/tests/test_turn_fence.py
+src/angee/agents/tests/test_turn_stopping.py
 src/angee/integrate/tests/test_integrate_discovery_concurrency.py
 src/angee/integrate/tests/test_integrate_jwt_bearer.py::test_concurrent_mints_serialize_across_processes_on_postgresql
 src/angee/integrate/tests/test_integrate_oauth_accounts.py::test_concurrent_attaches_bind_one_account_on_postgresql

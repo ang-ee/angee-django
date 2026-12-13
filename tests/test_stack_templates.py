@@ -3356,6 +3356,9 @@ def test_a_product_settings_file_is_a_relative_layer_the_host_declares() -> None
     "render", [_render_dev_stack, _render_dev_docker_stack, _render_local_stack, _render_staging_stack],
 )
 def test_control_worker_and_single_beat_share_the_python_lifecycle(render) -> None:
+    # Source-only template checks collect this module without Django settings.
+    from angee.jobs.celery import app as celery_app
+
     stack = render()
     services, jobs = stack["services"], stack["jobs"]
     general = services["celery-worker"]
@@ -3368,7 +3371,9 @@ def test_control_worker_and_single_beat_share_the_python_lifecycle(render) -> No
     assert command[:7] == [*beat["command"][:6], "worker"]
     assert command[command.index("-Q") + 1] == "control"
     assert get_implementation(command[command.index("--pool") + 1]) is get_implementation("threads")
-    assert command[command.index("--concurrency") + 1] == "2"
+    concurrency = command[command.index("--concurrency") + 1]
+    assert concurrency == "2"
+    assert celery_app.conf.broker_pool_limit > int(concurrency)
     assert "--disable-prefetch" in command
     shared = general["command"]
     assert shared[shared.index("-X") + 1] == "control"

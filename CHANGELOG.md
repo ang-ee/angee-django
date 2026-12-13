@@ -16,13 +16,34 @@ live in code docstrings.
   tool output survives settlement. If the worker cannot serialize an update,
   it keeps earlier pending updates and fails the turn. ACP receives a separate
   terminal status even if a progress event exceeds the transport's integer
-  range. Stop and Close still cancel immediately.
+  range.
   Agents and workflows share `database_timeout` in `angee.base.transactions`,
   alongside `sqlstate`. The existing workflow import still works.
-  **Upgrade** hosts with Agents using the [rolling migration](src/angee/agents/README.md#rolling-upgrade)
-  for `AgentTurn.attempt` and `claim_token`. Measure the PostgreSQL check scan
-  on a populated copy. Migrate before restarting processes in any order.
-  No stack re-render is required.
+  Before upgrading to STOPPING, migrate `AgentTurn.attempt` and `claim_token`
+  and measure the PostgreSQL check scan on a populated copy. The fence
+  requires no stack re-render.
+- **Agent Stop now holds the execution slot until acknowledgement or expiry.**
+  Turn status includes `STOPPING` in Django and GraphQL. Regenerate the host
+  SDL and clients. Runners must call `emit.record_usage` before asynchronous
+  cleanup. Stop keeps confirmed counters and verified progress. Check tool
+  effects before retrying interrupted work. The new control task expires lost
+  claims and repairs ordinary head deliveries. Workflow-owned windows stay
+  bounded. `AgentSession.enqueue_execution` is removed. Post through the
+  session and use `stop_turns` for a batch. New deliveries call
+  `agents.run_session(session_id, turn_id)`. The session-only form remains
+  for pre-upgrade messages until the release after 4b.
+  Recovery uses `statement_deadline` and `atomic_with_lock_timeout` from
+  `angee.base.transactions` to bound new statements and lock waits.
+  **Existing hosts require a coordinated migration.** Apply the 4a fence
+  (`attempt`, `claim_token`) first. Follow the
+  [cutover and recovery runbook](src/angee/agents/README.md#coordinated-upgrade-4b)
+  for the fields, interruption and constraint templates (M1–M3) plus the
+  workflows watch template (W1) on bridge hosts. Skip the normal chained
+  restart. Snapshot the stopped host, run the individual operator jobs
+  and check the verification SQL before starting control, beat, workers
+  and web in order. Templates and verification SQL ship through 3.x
+  and are removed in 4.0. Hosts with the control worker and standalone beat
+  need no stack re-render.
 - **Breaking workflow changes.** `WorkflowRun.objects.reap_interrupted()` and
   `WorkflowRun.interrupt()` are removed. Delete calls to them. Existing
   INTERRUPTED runs remain readable. Graceful interruption settles the worker's

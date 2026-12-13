@@ -24,6 +24,15 @@ for a runtime send. Keep the actual work on its execution queue. For example,
 the checklist recovery task asks for per-model sweeps on the general worker.
 The same split keeps message delivery and webform processing off control.
 
+[Agent turn recovery](../agents/README.md#delivery-and-control) uses one
+serialized `agents.sweep_turns` task for expiry and queue repair on control.
+Inference stays on `celery-worker`. Keep control concurrency (two threads)
+below the host's `CELERY_BROKER_POOL_LIMIT` (default ten) so acquisition has spare capacity.
+Within `bounded_effects`, robust sends capture the phase deadline when registered,
+make one attempt at commit and skip later sends after a failure. Use this only
+where a durable record lets a later tick recover a missed send. Required sends
+and ordinary callers keep the configured broker retry policy.
+
 The stack sets `ANGEE_CONTROL_QUEUE=control` for all Python consumers when
 it renders the control worker. With the setting empty, cancellation and
 ordinary recovery use the default queue and the workflow tick follows

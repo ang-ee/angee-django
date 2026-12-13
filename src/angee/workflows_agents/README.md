@@ -45,18 +45,29 @@ Operator Retry asks again with another turn whose prompt ends with that reason.
 A continued session (input `session`) stays open when the run fails, so the
 retry posts on it, and the reason keeps it from repeating the same prompt.
 
-`AgentSession.post` queues `agents.run_session` after commit. The workflow watches
-that turn and retains its ids in the checkpoint, so waking does not post again.
-Only status changes wake the step; transcript flushes do not. A watch-only
-registration observes the turn without adding an admission trigger source.
-Config `timeout` defaults to the worker task time budget plus two minutes for
-queueing. A pending turn is re-enqueued at most twice, with a fresh deadline for
-each delivery. Celery expiry ends the previous delivery before a replacement
-can execute, so queue backlogs do not accumulate executable copies. First
-observation of a claimed turn (running or awaiting approval) starts a separate
-execution deadline. Exhaustion or a claimed turn past its deadline cancels it as
-the run actor and fails readably. Provider failure and Stop also fail. Operator Retry posts another turn
-on the retained session while it remains open, or starts a new session after cleanup.
+`AgentSession.post` reserves a delivery when the turn reaches the head of
+an idle queue. The workflow watches changes to turn status and keeps the
+session and turn ids in its checkpoint. Transcript updates do not wake the
+step. The watch adds no admission trigger source.
+
+The queue deadline defaults to the worker time budget plus two minutes.
+Every delivery carries the stored `dispatch_expires`, including a first
+send after a predecessor settles. The ordinary repair sweep skips these
+turns. The step calls `redeliver_turn` at most twice with a new window,
+then cancels a still-pending turn and fails. First observation of running
+or legacy awaiting approval starts a separate execution budget. Overrunning
+that budget requests Stop and fails the step. Check for effects before retrying.
+
+On observing `STOPPING`, the step records `stopping_since` once and watches
+for cancellation through the 60-second grace plus 30 seconds. It leaves the
+original deadline alone and starts no execution budget. Cancellation or the
+end of that observation period fails the wait. Operator Retry posts a new
+turn behind any stopping predecessor on an open session, or starts a new
+conversation after closure. Run cleanup closes owned sessions and requests
+Stop once per continued session for just the run's open turns.
+
+Existing hosts must include [W1 in the coordinated upgrade](../agents/README.md#prepare-project-history).
+It latches settled watches and preserves legacy workflow delivery bounds.
 
 The run actor needs `comment` on the agent. Its owner or manager grants the
 `commenter` relation to a named user, including a workflow's service user.
