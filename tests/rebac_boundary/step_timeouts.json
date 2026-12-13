@@ -1,0 +1,6 @@
+{
+  "sites": [
+    "src/angee/workflows_agents/steps.py:AgentCall.timeout unresolved: agent_call_claim()",
+    "src/angee/workflows_checklists/steps.py:RunChecklistItem.timeout 0:02:00"
+  ]
+}
