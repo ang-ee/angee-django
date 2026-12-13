@@ -1,8 +1,4 @@
-"""Reconcile one lifecycle's desired grants across stages and competing writers.
-
-F3b adds this module to ``.github/postgres-selection.txt`` when it removes
-the strict expected-failure markers.
-"""
+"""Reconcile one lifecycle's desired grants across stages and competing writers."""
 
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -13,7 +9,7 @@ from threading import Event
 from unittest.mock import patch
 
 import pytest
-from django.db import OperationalError, connection, transaction
+from django.db import DatabaseError, OperationalError, connection, transaction
 from django.test.utils import CaptureQueriesContext
 from django.utils import timezone
 from psycopg.errors import DeadlockDetected, LockNotAvailable
@@ -32,12 +28,13 @@ from rebac import (
 from rebac.models import PermissionAuditEvent
 from rebac.testing import install_schema
 
-from angee.base.grants import release_grants, write_grants
+from angee.base.grants import GrantStage, reconcile_grants, release_grants, write_grants
 from angee.base.models import GrantOrigin
 from angee.base.signals import pre_grant_write
 from angee.base.testing.fixtures import relationship_storage
 from angee.base.testing.locks import submit, wait_for_lock
 from angee.base.testing.queries import statement_startswith
+from angee.base.transactions import LOCK_NOT_AVAILABLE, sqlstate
 from angee.iam.testing import create_user
 
 MARK = "review:first"
@@ -112,14 +109,11 @@ def notifications():
     pytest.param(None, ORIGIN, id="already-standing"),
     pytest.param(MARK, "tests.renamed", id="audit-reason-only"),
 ])
-@pytest.mark.xfail(strict=True, raises=ImportError, reason="Missing grant reconciliation; owner: F3b")
 def test_satisfied_grants_are_read_only(
     grants, mark, origin, audits, notifications, django_capture_on_commit_callbacks,
 ):
     write_grants(grants=grants, mark=mark, origin=ORIGIN)
     notifications.clear()
-
-    from angee.base.grants import reconcile_grants
 
     with (
         zookie_scope(),
@@ -134,7 +128,6 @@ def test_satisfied_grants_are_read_only(
 
 
 @pytest.mark.parametrize("mark", [pytest.param(None, id="standing"), pytest.param(MARK, id="marked")])
-@pytest.mark.xfail(strict=True, raises=ImportError, reason="Missing grant reconciliation; owner: F3b")
 def test_only_the_difference_is_written_and_audited(
     grants, rows, claims, audits, notifications, mark, django_capture_on_commit_callbacks,
 ):
@@ -144,8 +137,6 @@ def test_only_the_difference_is_written_and_audited(
     retained = rows.filter(resource_id=kept.resource.resource_id)
     retained_claims = GrantOrigin.objects.filter(**{f"{GrantOrigin.relationship_field()}__in": retained})
     before = retained.values().get(), list(retained_claims.values())
-
-    from angee.base.grants import reconcile_grants
 
     with zookie_scope(), django_capture_on_commit_callbacks(execute=True):
         reconcile_grants(lambda stage: stage([kept, added], standing=mark is None), mark=mark, origin=ORIGIN)
@@ -169,7 +160,6 @@ def test_only_the_difference_is_written_and_audited(
     pytest.param(None, MARK, id="already-standing"),
     pytest.param(MARK, None, id="add-standing"),
 ])
-@pytest.mark.xfail(strict=True, raises=ImportError, reason="Missing grant reconciliation; owner: F3b")
 def test_adding_and_removing_only_claims_leaves_the_tuple_untouched(
     grants, rows, claims, audits, notifications, existing, added, django_capture_on_commit_callbacks,
 ):
@@ -180,8 +170,6 @@ def test_adding_and_removing_only_claims_leaves_the_tuple_untouched(
     table = connection.ops.quote_name(rows.model._meta.db_table)
     writes = (f"INSERT INTO {table}", f"UPDATE {table}", f"DELETE FROM {table}")
     retained = OTHER if existing == OTHER else ""
-
-    from angee.base.grants import reconcile_grants
 
     with (
         zookie_scope(),
@@ -202,7 +190,6 @@ def test_adding_and_removing_only_claims_leaves_the_tuple_untouched(
     assert not audits.exists()
 
 
-@pytest.mark.xfail(strict=True, raises=ImportError, reason="Missing grant reconciliation; owner: F3b")
 def test_expiry_alone_changes_the_grant(
     grants, rows, claims, audits, notifications, django_capture_on_commit_callbacks,
 ):
@@ -219,8 +206,6 @@ def test_expiry_alone_changes_the_grant(
     expiring = replace(grant, expires_at=timezone.now() + timedelta(days=1))
     pk = rows.get().pk
 
-    from angee.base.grants import reconcile_grants
-
     with zookie_scope(), django_capture_on_commit_callbacks(execute=True):
         reconcile_grants(lambda stage: stage([expiring]), mark=MARK, origin=ORIGIN)
         assert current_zookie() is not None
@@ -231,10 +216,26 @@ def test_expiry_alone_changes_the_grant(
     assert audits.values_list("kind", "target_repr", "reason").get() == ("rel.grant", str(expiring), ORIGIN)
 
 
-@pytest.mark.xfail(strict=True, raises=ImportError, reason="Missing grant reconciliation; owner: F3b")
-def test_only_marked_reconciliation_requires_system_context(tuples, claims):
-    from angee.base.grants import reconcile_grants
+@pytest.mark.parametrize("standing", [False, True], ids=["both-marked", "standing-then-marked"])
+def test_conflicting_metadata_across_stages_rolls_back_the_attempt(
+    grants, claims, audits, standing, django_capture_on_commit_callbacks,
+):
+    grant = grants[0]
+    expiring = replace(grant, expires_at=timezone.now() + timedelta(days=1))
 
+    def admit(stage: GrantStage) -> None:
+        stage([grant], standing=standing)
+        stage([expiring])
+
+    with zookie_scope(), django_capture_on_commit_callbacks(execute=True):
+        with pytest.raises(ValueError, match="Conflicting metadata"):
+            reconcile_grants(admit, mark=MARK, origin=ORIGIN)
+        assert current_zookie() is None
+    assert claims() == {}
+    assert not audits.exists()
+
+
+def test_only_marked_reconciliation_requires_system_context(tuples, claims):
     grant = tuples[0]
     with actor_context(grant.subject):
         assert not is_sudo()
@@ -244,12 +245,9 @@ def test_only_marked_reconciliation_requires_system_context(tuples, claims):
     assert claims() == {str(grant): set()}
 
 
-@pytest.mark.xfail(strict=True, raises=ImportError, reason="Missing staged reconciliation; owner: F3b")
 def test_earlier_uncontended_standing_stage_does_not_replay_or_keep_the_mark(grants, claims):
     low, _, high = grants
     write_grants(grants=[low], mark=MARK, origin="tests.seed")
-
-    from angee.base.grants import reconcile_grants
 
     attempts = 0
 
@@ -266,12 +264,9 @@ def test_earlier_uncontended_standing_stage_does_not_replay_or_keep_the_mark(gra
 
 
 @pytest.mark.parametrize("early", [True, False])
-@pytest.mark.xfail(strict=True, raises=ImportError, reason="Missing staged reconciliation; owner: F3b")
 def test_return_keeps_the_union_and_only_then_releases_the_rest(grants, claims, early):
     first, second, old = grants
     write_grants(grants=[old], mark=MARK, origin="tests.seed")
-
-    from angee.base.grants import reconcile_grants
 
     def admit(stage):
         stage([first])
@@ -290,12 +285,9 @@ def test_return_keeps_the_union_and_only_then_releases_the_rest(grants, claims, 
     assert claims() == {str(grant): {MARK} for grant in desired}
 
 
-@pytest.mark.xfail(strict=True, raises=ImportError, reason="Missing staged reconciliation; owner: F3b")
 def test_exception_rolls_back_the_whole_operation(grants, claims, audits, django_capture_on_commit_callbacks):
     first, second, old = grants
     write_grants(grants=[old], mark=MARK, origin="tests.seed")
-
-    from angee.base.grants import reconcile_grants
 
     def abort(stage):
         stage([first])
@@ -316,13 +308,10 @@ def test_exception_rolls_back_the_whole_operation(grants, claims, audits, django
     assert not audits.exists()
 
 
-@pytest.mark.xfail(strict=True, raises=ImportError, reason="Missing grant reconciliation; owner: F3b")
 def test_empty_return_preserves_standing_and_other_marked_claims(grants, claims):
     standing, shared, last = grants
     write_grants(grants=grants, mark=MARK, origin="tests.seed")
     write_grants(grants=[shared], mark=OTHER, origin="tests.other")
-
-    from angee.base.grants import reconcile_grants
 
     reconcile_grants(lambda stage: stage([standing], standing=True), origin=ORIGIN)
     assert claims() == {str(standing): {"", MARK}, str(shared): {MARK, OTHER}, str(last): {MARK}}
@@ -330,13 +319,10 @@ def test_empty_return_preserves_standing_and_other_marked_claims(grants, claims)
     assert claims() == {str(standing): {""}, str(shared): {OTHER}}
 
 
-@pytest.mark.xfail(strict=True, raises=ImportError, reason="Missing grant reconciliation; owner: F3b")
 def test_claimless_standing_share_survives_a_marked_release(grants, claims):
     standing, untouched, _ = grants
     write_grants(grants=[standing, untouched], origin="tests.standing")
     assert claims() == {str(standing): set(), str(untouched): set()}
-
-    from angee.base.grants import reconcile_grants
 
     reconcile_grants(lambda stage: stage([standing]), mark=MARK, origin=ORIGIN)
     assert claims() == {str(standing): {"", MARK}, str(untouched): set()}
@@ -348,13 +334,32 @@ def test_claimless_standing_share_survives_a_marked_release(grants, claims):
 @pytest.mark.django_db(transaction=True)
 @pytest.mark.skipif(connection.vendor != "postgresql", reason="Real PostgreSQL row locks are required.")
 class TestConcurrentReconciliation:
+    @pytest.mark.parametrize("release", [None, MARK], ids=["revoke", "release"])
+    def test_explicit_writer_locks_only_affected_tuples_before_the_guard(self, grants, rows, release):
+        added, removed, unrelated = grants
+        write_grants(grants=grants, origin="tests.seed", mark=release)
+        visible = []
+
+        def unlocked_tuples():
+            with transaction.atomic():
+                return set(map(str, rows.select_for_update(of=("self",), skip_locked=True)))
+
+        def observe(**kwargs):
+            contender, _ = submit(pool, unlocked_tuples)
+            visible.append(contender.result(timeout=10))
+
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pre_grant_write.connect(observe)
+            try:
+                assert write_grants(grants=[added], revocations=[removed], release=release, origin=ORIGIN) == 1
+            finally:
+                pre_grant_write.disconnect(observe)
+        assert visible == [{str(unrelated)}]
+
     @pytest.mark.parametrize("order", [
         "same-order", "reversed-inserts", "reversed-stages", "nested-reversed-stages", "final-release",
     ])
-    @pytest.mark.xfail(strict=True, raises=ImportError, reason="Missing staged reconciliation; owner: F3b")
     def test_overlapping_marks_retry_the_whole_operation_on_contention(self, grants, claims, order):
-        from angee.base.grants import reconcile_grants
-
         reverse = order != "same-order"
         nested = order == "nested-reversed-stages"
         existing = order not in ("same-order", "reversed-inserts")
@@ -411,10 +416,7 @@ class TestConcurrentReconciliation:
         assert claims() == expected
 
     @pytest.mark.parametrize("release_first", [True, False], ids=["release-first", "acquire-first"])
-    @pytest.mark.xfail(strict=True, raises=ImportError, reason="Missing grant reconciliation; owner: F3b")
     def test_last_release_and_first_acquisition(self, grants, claims, release_first):
-        from angee.base.grants import reconcile_grants
-
         grant = grants[0]
         write_grants(grants=[grant], mark=MARK, origin="tests.seed")
 
@@ -436,10 +438,7 @@ class TestConcurrentReconciliation:
         assert claims() == {}
 
     @pytest.mark.parametrize("before_write", [False, True], ids=["after-read", "before-write"])
-    @pytest.mark.xfail(strict=True, raises=ImportError, reason="Missing grant reconciliation; owner: F3b")
     def test_standing_insert_between_read_and_write(self, grants, rows, claims, before_write):
-        from angee.base.grants import reconcile_grants
-
         grant = grants[0]
         # Resolve both registry endpoints before the race so only the tuple is missing.
         write_grants(grants=[grant], mark=OTHER, origin="tests.seed")
@@ -473,10 +472,7 @@ class TestConcurrentReconciliation:
         assert claims() == {str(grant): {""}}
 
     @pytest.mark.parametrize("new", [False, True], ids=["unchanged-marks", "new-tuples-same-subject"])
-    @pytest.mark.xfail(strict=True, raises=ImportError, reason="Missing grant reconciliation; owner: F3b")
     def test_independent_marks_do_not_wait_for_each_other(self, grants, claims, new):
-        from angee.base.grants import reconcile_grants
-
         if new:
             low, _, high = grants
             # Intern the common subject before either transaction starts.
@@ -504,14 +500,51 @@ class TestConcurrentReconciliation:
                 contender.result(timeout=10)
         assert claims() == expected
 
+    def test_caught_nowait_conflict_survives_a_query_in_the_aborted_transaction(self, grants, rows, claims):
+        high = replace(grants[0], resource=ObjectRef("projects/project", "4"))
+        write_grants(grants=[*grants, high], origin="tests.standing")
+        conflicts = []
+        followups = []
+
+        def admit(stage: GrantStage) -> None:
+            stage([high])
+            # Each retry prelocks the previously discovered keys. Contend on a fresh lower one.
+            low = grants[len(conflicts)]
+            ready, release = Event(), Event()
+
+            def hold_low():
+                with transaction.atomic():
+                    rows.select_for_update(of=("self",)).get(resource_id=low.resource.resource_id)
+                    ready.set()
+                    assert release.wait(timeout=10)
+
+            holder, _ = submit(pool, hold_low)
+            try:
+                assert ready.wait(timeout=10)
+                stage([low])
+            except OperationalError as error:
+                conflicts.append(error)
+                try:
+                    rows.exists()
+                except DatabaseError as aborted:
+                    followups.append(sqlstate(aborted))
+                    raise
+            finally:
+                release.set()
+                holder.result(timeout=10)
+
+        with ThreadPoolExecutor(max_workers=1) as pool, pytest.raises(OperationalError) as raised:
+            reconcile_grants(admit, mark=MARK, origin=ORIGIN)
+        assert list(map(sqlstate, conflicts)) == [LOCK_NOT_AVAILABLE] * 3
+        assert followups == ["25P02"] * 3
+        assert raised.value is conflicts[-1]
+        assert claims() == {str(grant): set() for grant in (*grants, high)}
+
     @pytest.mark.parametrize("conflict", [LockNotAvailable, DeadlockDetected])
     @pytest.mark.parametrize("exhaust", [False, True], ids=["retry-succeeds", "retry-cap"])
-    @pytest.mark.xfail(strict=True, raises=ImportError, reason="Missing staged reconciliation; owner: F3b")
     def test_caught_stage_failure_retries_and_only_success_records_one_zookie(
         self, grants, rows, claims, audits, conflict, exhaust,
     ):
-        from angee.base.grants import reconcile_grants
-
         standing, marked, _ = grants
         table = connection.ops.quote_name(rows.model._meta.db_table)
         attempts = 0

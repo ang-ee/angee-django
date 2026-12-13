@@ -3,9 +3,9 @@
 A ``kind = "grants"`` resource entry (``entries.GRANT_KIND``) carries flat
 ``{resource, relation, subject}`` rows in ``resource <- relation <- subject``
 direction. This module resolves each row into the REBAC-owned grant tuple shape
-(:class:`rebac.RelationshipTuple`) and commits it through
-:func:`angee.base.grants.write_grants`, which upserts by the natural tuple key — so a
-re-load never duplicates a grant (idempotent, caveat-free for v1).
+(:class:`rebac.RelationshipTuple`) and ensures a standing share through
+:func:`angee.base.grants.reconcile_grants`. Reloading an unchanged fixture
+leaves existing standing shares untouched.
 
 Reference resolution composes the two owners, never re-deriving either:
 
@@ -31,13 +31,11 @@ Reference resolution composes the two owners, never re-deriving either:
 
 from __future__ import annotations
 
-from collections import defaultdict
 from collections.abc import Iterable, Mapping
-from itertools import batched
 from typing import TYPE_CHECKING
 
 from django.core.exceptions import FieldDoesNotExist
-from django.db import connection, models
+from django.db import models
 from rebac import (
     ObjectRef,
     RelationshipTuple,
@@ -46,11 +44,9 @@ from rebac import (
     backend,
     to_subject_ref,
 )
-from rebac.models import active_relationship_model
-from rebac.models.relationship import WIRE_VALUE_FIELDS
 from rebac.schema.walker import find_relation, subject_allowed_by_relation
 
-from angee.base.grants import write_grants
+from angee.base.grants import reconcile_grants
 from angee.base.identity import canonical_subject_ref
 from angee.base.refs import ancestor_object_refs
 from angee.resources.entries import GrantGroup, GrantRow
@@ -81,17 +77,10 @@ def materialize_grant_groups(
     if not resolved:
         return 0, 0
 
-    existing = _existing_grant_keys(resolved.values())
-    new_grants = [grant for key, grant in resolved.items() if key not in existing]
-    skipped = len(resolved) - len(new_grants)
-    # Drive the write off the existence check so an unchanged re-load is a true
-    # no-op: only tuples that are actually missing are written, so a repeat load
-    # touches no rows (no audit entry, no zookie bump) instead of re-upserting
-    # every grant. The shared writer still upserts, so a concurrent insert
-    # between the check and the write stays idempotent.
-    if new_grants:
-        write_grants(grants=new_grants, origin="resources.grants.load")
-    return len(new_grants), skipped
+    created = reconcile_grants(
+        lambda stage: stage(resolved.values(), standing=True), origin="resources.grants.load",
+    )
+    return created, len(resolved) - created
 
 
 def _grant_tuples(
@@ -193,23 +182,6 @@ def _resolve_row(
         return resolve_xref(value, ledger_model, addon_aliases)
     except ValueError as error:
         raise ResourceLoadError(f"{row.entry.display} grant {row.index}: {error}") from error
-
-
-def _existing_grant_keys(grants: Iterable[RelationshipTuple]) -> set[tuple[str, ...]]:
-    """Read native wire identities once per resource-type batch, in either store."""
-
-    resources: dict[str, set[str]] = defaultdict(set)
-    for grant in grants:
-        resources[grant.resource.resource_type].add(grant.resource.resource_id)
-    rows = active_relationship_model().objects.all()
-    max_params = connection.features.max_query_params
-    existing: set[tuple[str, ...]] = set()
-    for resource_type, ids in sorted(resources.items()):
-        batch_size = max_params - 1 if max_params is not None else len(ids)
-        for resource_ids in batched(sorted(ids), batch_size):
-            matches = rows.filter(resource_type=resource_type, resource_id__in=resource_ids).wire_values()
-            existing.update(tuple(row[field] for field in WIRE_VALUE_FIELDS) for row in matches)
-    return existing
 
 
 def _is_literal_ref(value: str) -> bool:

@@ -81,6 +81,7 @@ from angee.base.querysets import MergeableQuerySet, by_key, query_batch_size, ro
 from angee.base.refs import generic_pointer_model
 from angee.base.serialization import canonical_json
 from angee.base.signals import MutedChanges, mute_changes, publish_change
+from angee.base.transactions import is_lock_conflict
 from angee.integrate.errors import IntegrationError
 from angee.integrate.models import IntegrationLifecycle, IntegrationManager
 from angee.integrate.states import LinkStatus, StreamDirection, StreamKind
@@ -1543,23 +1544,6 @@ def _age(record: Any) -> tuple[Any, Any]:
     """
 
     return record.created_at, record.pk
-
-
-_LOCK_CONFLICT_SQLSTATES = frozenset({"40P01", "55P03"})
-"""PostgreSQL's deadlock_detected and lock_not_available: a concurrent write held a row this transaction needed."""
-
-_LOCK_CONFLICT_SQLITE_CODES = frozenset({5, 6})
-"""SQLite's SQLITE_BUSY and SQLITE_LOCKED primary result codes: its lock timeout (it has no deadlock)."""
-
-
-def _lock_conflict(error: Exception) -> bool:
-    """Whether the driver error behind a Django database error is a lock conflict worth retrying."""
-
-    cause = error.__cause__
-    if getattr(cause, "sqlstate", None) in _LOCK_CONFLICT_SQLSTATES:
-        return True
-    code = getattr(cause, "sqlite_errorcode", None)
-    return isinstance(code, int) and code & 0xFF in _LOCK_CONFLICT_SQLITE_CODES
 
 
 def _refusal(error: Exception) -> str:
@@ -3437,7 +3421,7 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         choice (:attr:`BATCH_CONFIRMED_FIELDS`). Each set runs in its own
         transaction and stands alone: a refusal is reported with its reason, a merge
         a lock conflict stops (a deadlock, a lock that was not granted in time,
-        :func:`_lock_conflict`) as ``stopped``, and any other database failure (a
+        :func:`is_lock_conflict`) as ``stopped``, and any other database failure (a
         statement timeout, a lost connection) as ``failed`` with
         :attr:`FAILED_REASON`, its error logged for an operator; the next set still
         runs. More than :attr:`BATCH_SETS` sets refuse the batch.
@@ -3487,7 +3471,7 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
                 except (PermissionDenied, ValidationError) as error:
                     outcomes.append(DuplicateSetOutcome(ids, DuplicateMergeOutcome.REFUSED, reason=_refusal(error)))
                 except DatabaseError as error:
-                    if _lock_conflict(error):
+                    if is_lock_conflict(error):
                         outcomes.append(
                             DuplicateSetOutcome(ids, DuplicateMergeOutcome.STOPPED, reason=self.STOPPED_REASON)
                         )

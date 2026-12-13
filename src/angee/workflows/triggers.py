@@ -43,7 +43,7 @@ from rebac.schema import FieldBinding
 from angee.base.exceptions import exception_text
 from angee.base.fields.implementation import ImplClassField
 from angee.base.fields.text import ModelLabelField
-from angee.base.grants import write_grants
+from angee.base.grants import reconcile_grants
 from angee.base.implementations import ImplBase, resolve_all_impl_classes
 from angee.base.managers import AngeeManager
 from angee.base.models.base import record_display_label
@@ -651,32 +651,19 @@ class TriggerManager[T: Trigger](_TriggerManagerBase[T]):
 
     def reconcile_grants(self, trigger: Any, targets: tuple[DelegationTarget, ...]) -> None:
         """Reconcile this trigger's contributed tuples without dropping shared grants."""
-        old = {DelegationTarget.from_stored(value) for value in trigger.granted_targets}
-        new = set(targets)
+        ordered = sorted(set(targets), key=lambda item: (
+            item.resource.resource_type, str(item.resource.resource_id), item.relation,
+        ))
         workflow = apps.get_model("workflows", "Workflow").system_queryset().get(pk=trigger.workflow_id)
-        user = workflow.sync_service_user()
-        subject = to_subject_ref(user)
-        retained = {
-            DelegationTarget.from_stored(value)
-            for values in self.model.system_queryset().filter(
-                workflow_id=trigger.workflow_id, enabled=True,
-            ).exclude(pk=trigger.pk).values_list("granted_targets", flat=True)
-            for value in values
-        }
-        def order(item: DelegationTarget) -> tuple[str, str, str]:
-            return item.resource.resource_type, str(item.resource.resource_id), item.relation
-
-        with system_context(reason="workflows.trigger_grants"):
-            if new:
-                write_grants(origin="workflows.trigger_grants", grants=[
-                    RelationshipTuple(resource=target.resource, relation=target.relation, subject=subject)
-                    for target in sorted(new, key=order)
-                ])
-            for target in sorted(old - new - retained, key=order):
-                write_grants(origin="workflows.trigger_grants", revocations=[RelationshipTuple(
-                    resource=target.resource, relation=target.relation, subject=subject,
-                )])
-            stored = [target.stored() for target in sorted(new, key=order)]
+        subject = to_subject_ref(workflow.sync_service_user())
+        grants = [
+            RelationshipTuple(resource=target.resource, relation=target.relation, subject=subject)
+            for target in ordered
+        ]
+        origin = "workflows.trigger_grants"
+        with system_context(reason=origin):
+            reconcile_grants(lambda stage: stage(grants), origin=origin, mark=f"workflows.trigger:{trigger.pk}")
+            stored = [target.stored() for target in ordered]
             self.model.system_queryset().filter(pk=trigger.pk).update(granted_targets=stored)
             trigger.granted_targets = stored
 
