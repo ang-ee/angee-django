@@ -373,9 +373,9 @@ def test_channel_noise_subtypes_are_skipped(subtype: str) -> None:
     )
 
 
-@pytest.mark.parametrize("subtype", ["", "me_message", "thread_broadcast", "file_share"])
+@pytest.mark.parametrize("subtype", ["", "me_message", "thread_broadcast", "file_share", "bot_message"])
 def test_supported_message_subtypes_ingest(subtype: str) -> None:
-    """Normal and the three Slack message-bearing subtypes cross the identity boundary."""
+    """Normal and the four Slack message-bearing subtypes cross the identity boundary."""
 
     raw = {"ts": "1.1", "user": "U1", "text": "message"}
     if subtype:
@@ -389,6 +389,29 @@ def test_supported_message_subtypes_ingest(subtype: str) -> None:
     )
     assert message is not None
     assert message.external_id == "C1/1.1"
+
+
+def test_a_bot_message_is_sent_by_its_bot() -> None:
+    """An integration's post (``bot_message``) lands, sent by the bot under its own name."""
+
+    message = parsed_message(
+        {
+            "ts": "1.1",
+            "subtype": "bot_message",
+            "bot_id": "B1",
+            "username": "Deploy Bot",
+            "text": "Deployed <https://example.test|v2>",
+        },
+        conversation={"id": "C1", "name": "general"},
+        team_id="T1",
+        own_id="U0",
+        users={},
+    )
+    assert message is not None
+    assert message.sender is not None
+    assert (message.sender.external_id, message.sender.display_name) == ("T1:B1", "Deploy Bot")
+    assert message.direction == "inbound"
+    assert message.metadata["subtype"] == "bot_message"
 
 
 def test_edited_message_uses_current_text() -> None:

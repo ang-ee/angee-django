@@ -11,7 +11,7 @@ from angee.messaging.backends import MediaItem, ParsedHandle, ParsedMessage, Par
 
 PLATFORM = "slack"
 
-_ALLOWED_SUBTYPES = frozenset({"", "me_message", "thread_broadcast", "file_share"})
+_ALLOWED_SUBTYPES = frozenset({"", "me_message", "thread_broadcast", "file_share", "bot_message"})
 _NOISE_SUBTYPES = frozenset(
     {
         "channel_join",
