@@ -27,7 +27,7 @@ from django.contrib.auth import get_user_model
 from django.contrib.contenttypes.models import ContentType
 from django.core.exceptions import FieldDoesNotExist, ValidationError
 from django.db import IntegrityError, close_old_connections, connection, models, transaction
-from django.db.models.signals import post_save
+from django.db.models.signals import post_init, post_save
 from django.test.utils import CaptureQueriesContext, override_settings
 from rebac import (
     PermissionDenied,
@@ -2313,6 +2313,27 @@ def test_resync_rethreads_and_reconciles_both_thread_counters(channel: Any) -> N
     assert root_thread.last_message_at == b_sent
     # The losing thread emptied out: the recount deletes the husk outright.
     assert not Thread._base_manager.filter(pk=orphan_thread.pk).exists()
+
+
+def test_resync_refuses_to_move_a_message_with_a_hidden_thread(channel: Any) -> None:
+    """A scoped relation cache can hide the thread without clearing its stored key."""
+
+    reply = _parsed("reply", subject="Reply", references=("root",), sent_at=_AT)
+    _ingest([reply], channel=channel)
+    original = Message._base_manager.get(external_id="reply")
+    _ingest([_parsed("root", subject="Root", sent_at=_AT)], channel=channel)
+
+    def hide_thread(instance: Any, **kwargs: Any) -> None:
+        if instance.pk == original.pk:
+            Message._meta.get_field("thread").set_cached_value(instance, None)
+
+    post_init.connect(hide_thread, sender=Message)
+    try:
+        with pytest.raises(PermissionDenied, match="source thread"):
+            _ingest([reply], channel=channel)
+    finally:
+        post_init.disconnect(hide_thread, sender=Message)
+    assert Message._base_manager.get(pk=original.pk).thread_id == original.thread_id
 
 
 def test_resync_rehomes_null_thread_message_and_bumps_winner(channel: Any) -> None:

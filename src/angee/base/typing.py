@@ -25,7 +25,7 @@ from mypy.nodes import (
     TypeInfo,
     Var,
 )
-from mypy.plugin import AttributeContext, ClassDefContext, DynamicClassDefContext, MethodSigContext
+from mypy.plugin import AttributeContext, ClassDefContext, DynamicClassDefContext, MethodContext
 from mypy.plugins.common import add_method_to_class
 from mypy.typeops import make_simplified_union
 from mypy.types import AnyType, CallableType, Instance, NoneType, TypedDictType, TypeType, get_proper_type
@@ -76,7 +76,7 @@ class BasePlugin(CompositionPlugin):
             return partial(self._autoconfig_setting, native=native)
         return native
 
-    def get_method_signature_hook(self, fullname: str) -> Callable[[MethodSigContext], CallableType] | None:
+    def get_method_hook(self, fullname: str) -> Callable[[MethodContext], MypyType] | None:
         class_name, _, method_name = fullname.rpartition(".")
         if method_name in {"get_queryset", "including_trashed", "trashed"}:
             info = self._get_typeinfo_or_none(class_name)
@@ -85,19 +85,32 @@ class BasePlugin(CompositionPlugin):
                 f"angee.base.managers.AngeeManager.{method_name}"
             ):
                 return self._manager_queryset
-        return super().get_method_signature_hook(fullname)
+        return super().get_method_hook(fullname)
 
-    def _manager_queryset(self, ctx: MethodSigContext) -> CallableType:
+    def _manager_queryset(self, ctx: MethodContext) -> MypyType:
         """The trash scopes preserve the factory's queryset class, as native all() does."""
 
-        method = get_proper_type(helpers.analyze_member_access(
-            "all", ctx.type, ctx.context, is_lvalue=False,
-            is_super=False, is_operator=False, original_type=ctx.type,
-            chk=helpers.get_typechecker_api(ctx),
-        ))
+        return self._factory_queryset(ctx, ctx.type) or ctx.default_return_type
+
+    @staticmethod
+    def _factory_queryset(ctx: AttributeContext | MethodContext, manager: MypyType) -> Instance | None:
+        method = get_proper_type(
+            helpers.analyze_member_access(
+                "all",
+                manager,
+                ctx.context,
+                is_lvalue=False,
+                is_super=False,
+                is_operator=False,
+                original_type=manager,
+                chk=helpers.get_typechecker_api(ctx),
+            )
+        )
         if isinstance(method, CallableType):
-            return ctx.default_signature.copy_modified(ret_type=method.ret_type)
-        return ctx.default_signature
+            result = get_proper_type(method.ret_type)
+            if isinstance(result, Instance) and result.type.has_base(fullnames.QUERYSET_CLASS_FULLNAME):
+                return result
+        return None
 
     @staticmethod
     def _whole_setting_types(declaration: TypedDictType, name: str) -> list[MypyType]:
@@ -224,15 +237,8 @@ class BasePlugin(CompositionPlugin):
             "_default_manager", ctx.type, ctx.context, is_lvalue=False,
             is_super=False, is_operator=False, original_type=ctx.type, chk=api,
         )
-        method = get_proper_type(helpers.analyze_member_access(
-            "get_queryset", manager, ctx.context, is_lvalue=False,
-            is_super=False, is_operator=False, original_type=manager, chk=api,
-        ))
-        if isinstance(method, CallableType):
-            result = get_proper_type(method.ret_type)
-            if isinstance(result, Instance) and result.type.has_base(fullnames.QUERYSET_CLASS_FULLNAME):
-                return signature.copy_modified(ret_type=method.ret_type)
-        return ctx.default_attr_type
+        result = self._factory_queryset(ctx, manager)
+        return signature.copy_modified(ret_type=result) if result is not None else ctx.default_attr_type
 
     def get_dynamic_class_hook(self, fullname: str) -> Callable[[DynamicClassDefContext], None] | None:
         if fullname == "angee.base.models.roles.role_anchor":

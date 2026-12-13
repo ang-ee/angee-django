@@ -409,9 +409,9 @@ class Note(HistoryMixin, AuditMixin, AngeeDataModel, concrete=True):
     ) -> None:
         super().validate_persistence(previous, fields=fields, reason=reason)
         with system_context(reason="proposals.note.references"):
-            if self.proposal_id is not None and self.proposal.round_id != self.round_id:
+            if self.proposal is not None and self.proposal.round_id != self.round_id:
                 raise ValidationError({"proposal": "The reference must belong to this round."})
-            if self.topic_id is not None and self.topic.call_id != self.round.call_id:
+            if self.topic is not None and self.topic.call_id != self.round.call_id:
                 raise ValidationError({"topic": "The topic must belong to this round's call."})
 
 
@@ -2203,7 +2203,7 @@ class _ActiveProposalRounds(InstancePrefetch):
             return queryset.none(), lambda row: row.pk, lambda row: None
         project = type(instances[0])
         target = project(pk=models.OuterRef("pk"), converted_from_id=models.OuterRef("converted_from_id"))
-        rounds = queryset.active_for_project(target).scoped().values("pk")[:1]
+        rounds = cast(RoundQuerySet, queryset).active_for_project(target).scoped().values("pk")[:1]
         ids = dict(project.objects.with_actor(reader).filter(
             pk__in=[row.pk for row in instances],
         ).annotate(_active_round_id=models.Subquery(rounds)).values_list("pk", "_active_round_id"))

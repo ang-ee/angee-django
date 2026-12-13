@@ -101,6 +101,13 @@ def bindable(db: None) -> dict[str, Any]:
     }
 
 
+def test_binding_query_preserves_native_field_readability(bindable: dict[str, Any]) -> None:
+    with actor_context(bindable["owner"]):
+        binding = ProjectBinding.objects.bind(project=bindable["project"], target=bindable["drive"])
+        rows = ProjectBinding.objects.readable()
+        assert rows.annotate(target_id=rows.readable("object_id")).get(pk=binding.pk).target_id == binding.object_id
+
+
 def test_binding_create_and_delete_take_share_on_both_ends(bindable: dict[str, Any]) -> None:
     owner, writer, reader, outsider = (bindable[name] for name in ("owner", "writer", "reader", "outsider"))
     project, drive, vault = bindable["project"], bindable["drive"], bindable["vault"]

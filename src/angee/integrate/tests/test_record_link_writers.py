@@ -160,4 +160,6 @@ def test_a_receipt_substantiates_its_own_target_and_its_bound_aggregate_children
         RecordLink.objects.bind_target(other_child, foreign)
     receipt = RecordLink._base_manager.get(pk=source.link.pk)
     assert receipt.statement_target_keys() == {key(source.link), key(child)}
+    receipt.target_object_id = None
+    assert receipt.statement_target_keys() == {key(child)}
     assert RecordLink._base_manager.get(pk=other.pk).statement_target_keys() == {key(other_child)}

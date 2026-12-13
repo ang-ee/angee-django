@@ -307,7 +307,7 @@ def actor_scoped_relation_expression(
     output_field = (
         terminal.target_field if isinstance(terminal, (models.ForeignObject, ForeignObjectRel)) else terminal
     )
-    fallback = models.Value(None)
+    fallback: models.Expression = models.Value(None)
     selected = models.F(field_path) if value is None else value
     # Carry the guarded value through Django's native expression conversion:
     # SQL never implements the public-id codec or conflates an id with a label.
