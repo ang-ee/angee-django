@@ -10,6 +10,19 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **A message attachment lands in its message's parent, never on the drive
+  root.** Inbound attachments used to land ownerless on the default drive root
+  first and were then copied into the message's parent. The drive root holds
+  one row per content hash, so any personal file there with the same bytes (on
+  an upgraded host, every pre-R1 attachment, which the channel owner owned)
+  refused the ingest with "The existing bytes belong to a personal file". The
+  sync or live session then failed on that message on every retry, and no later
+  mail or chat arrived. `ingest_bytes(..., record=message.parent)` now stores
+  the attachment directly where the message lives. An ownerless ingest that
+  meets identical bytes already in its own parent, a record included, returns
+  that row (`created` false) instead of "identical bytes already exist", so a
+  logo repeated in one thread deduplicates. Pre-R1 attachments keep their owner
+  and remain readable as before. No migration.
 - **A task names the parties its source names.** `projects.Participant` is a
   party's involvement in one project or one task (`task` beside a now optional
   `project`; exactly one is set). The task mapping resolves bound `parties`
