@@ -10,6 +10,11 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **Celery beat preserves declared task expiry.** The jobs scheduler now
+  saves `options.expires` from `CELERY_BEAT_SCHEDULE` and passes it to Celery
+  after a database reload. The next beat start updates existing rows in place.
+  Hosts need no migration or stack re-render (`angee stack update`).
+
 - **A task names the parties its source names.** `projects.Participant` is a
   party's involvement in one project or one task (`task` beside a now optional
   `project`; exactly one is set). The task mapping resolves bound `parties`
