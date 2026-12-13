@@ -300,19 +300,23 @@ class HandleQuerySet[HandleT: Handle](MergeableQuerySet[HandleT], AngeeHistoryQu
             return self.none()
         return self.filter(platform=self.model.Platform.EMAIL, normalized_value__endswith="@" + key)
 
-    def confirmed(self, platform: str, value: str) -> Self:
-        """Return matching handles with a confirmed, nonempty party link.
+    def held(self, platform: str, value: str) -> Self:
+        """Return matching handles with a nonempty party link: the party each resolves to, confirmed or not.
 
-        Value comparison follows the platform's persisted normalization rule.
-        Existing filters and actor scope are preserved.
+        A directory or an import that states an address links it to its party
+        without anyone confirming the link (:meth:`confirmed` narrows to those a
+        person or a seed did). Value comparison follows the platform's persisted
+        normalization rule. Existing filters and actor scope are preserved.
         """
 
         return self.filter(
-            platform=platform,
-            normalized_value=self.model.normalize_value(platform, value),
-            party_link_confirmed=True,
-            party__isnull=False,
+            platform=platform, normalized_value=self.model.normalize_value(platform, value), party__isnull=False,
         )
+
+    def confirmed(self, platform: str, value: str) -> Self:
+        """Return the matching handles (:meth:`held`) whose party link is confirmed."""
+
+        return self.held(platform, value).filter(party_link_confirmed=True)
 
     def with_sender_name(self) -> HandleQuerySet[WithAnnotations[HandleT, _HandleSenderName]]:
         """Select each readable handle's confirmed, readable party/envelope name.
@@ -2767,15 +2771,17 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
             )
 
     def propose_directory_match(self, person: Any, other: Any, *, evidence: Sequence[Any]) -> Any | None:
-        """Propose, as the ``directory_match`` rule, that a directory's ``person`` and ``other`` are one person.
+        """Propose, as the ``directory_match`` rule, that a directory's ``person`` and ``other`` are one party.
 
-        Only for what no address links, which the one same-person verb
-        (:meth:`propose_same_person_as_system`) cannot cite and its job would
-        withdraw as unsupported: the person of another record the source merged
-        into the contact (``DirectoryBackend.apply_record``), and an account whose
-        sign-in address the contact states while no handle of theirs carries it
-        (:meth:`ingest_contact`). A pair two people's links to one address tie is
-        the verb's. ``evidence`` names what ties them (the contact's link, then
+        Only for what the one same-person verb (:meth:`propose_same_person_as_system`)
+        cannot cite and its job would withdraw as unsupported: the person of
+        another record the source merged into the contact
+        (``DirectoryBackend.apply_record``), an account whose sign-in address the
+        contact states while no handle of theirs carries it (:meth:`ingest_contact`),
+        and a party a replica's new record may be by its name or an address it
+        holds, of a kind the same-person rule never pairs
+        (:meth:`propose_replica_matches`). A pair two people's links to one address
+        tie is the verb's. ``evidence`` names what ties them (the contact's link, then
         the merged record's link). The pair joins the same-as review
         (:meth:`PartyQuerySet.same_as_pairs`), where a person merges or dismisses
         it. A pair kept separate is not proposed again, and proposing an unchanged
@@ -2799,6 +2805,54 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
                 asserted_by=rule,
                 evidence=[EvidenceReference.of(row) for row in evidence],
             )
+
+    REPLICA_MATCH_LIMIT: ClassVar[int] = 10
+    """The most parties one new replica record is proposed as (:meth:`propose_replica_matches`)."""
+
+    def propose_replica_matches(self, party: Any, *, link: RecordLink, emails: Iterable[str] = ()) -> int:
+        """Propose, as the ``directory_match`` rule, each live party a pull replica's new ``party`` may be.
+
+        A replica record minted ``party`` (:meth:`ingest_linked_party`): a party
+        recorded before the source listed it (a supplier a person named from a
+        bill) may be the same one. A candidate bears ``party``'s display or legal
+        name (:meth:`PartyQuerySet.named`) or holds one of ``emails``
+        (:meth:`HandleQuerySet.held`), is of a kind a merge folds with
+        ``party``'s (its own, or none: ``Party.kind_merge_blocker``), and is named
+        by no other record of ``link``'s stream, which the source keeps apart.
+        At most :attr:`REPLICA_MATCH_LIMIT` of them, in key order, are proposed
+        (:meth:`propose_directory_match`), citing the link, for the same-as review,
+        where a person merges or dismisses each. Named system work; returns how
+        many it proposed.
+        """
+
+        party_model = apps.get_model("parties", "Party")
+        handle_model = apps.get_model("parties", "Handle")
+        names = {party.display_name}
+        if isinstance(party, apps.get_model("parties", "Organization")) and party.legal_name:
+            names.add(party.legal_name)
+        with system_context(reason="parties.directory_match"):
+            parties = party_model.objects.sudo(reason="parties.directory_match")
+            handles = handle_model.objects.sudo(reason="parties.directory_match")
+            matched = Q(pk__in=[])
+            for name in names:
+                matched |= Q(pk__in=parties.named(name).values("pk"))
+            for email in emails:
+                matched |= Q(pk__in=handles.held(handle_model.Platform.EMAIL, email).values("party_id"))
+            candidates = parties.canonical().filter(matched).exclude(pk=party.pk)
+            if (kind := party.concrete_kind) is not None:
+                candidates = candidates.alias(_kind=party_model.concrete_kind_expression()).filter(
+                    Q(_kind=kind) | Q(_kind__isnull=True),
+                )
+            found = list(candidates.order_by("pk")[: self.REPLICA_MATCH_LIMIT])
+            same_source = {
+                row.target_object_id
+                for row in self._naming_links(row.pk for row in found).filter(stream_id=link.stream_id)
+            }
+        proposed = 0
+        for other in found:
+            if str(other.pk) not in same_source and self.propose_directory_match(party, other, evidence=[link]):
+                proposed += 1
+        return proposed
 
     def withdraw_directory_match(self, person: Any, other: Any) -> int:
         """Withdraw the ``directory_match`` rule's proposal that ``person`` and ``other`` are one person.
@@ -3334,17 +3388,18 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
 
         Read in a fixed number of queries whatever the number of sets and members.
         A set merges when it holds two to :attr:`SET_MEMBERS` records, every one
-        readable, live (neither trashed nor merged away) and of one kind (all
-        people or all organizations); none is an account's own person, which a
-        person merges by hand on the compare page; ``actor`` may merge every one in
-        a batch (:meth:`batch_mergeable`); and no two of them were kept apart by a
-        person. With ``certain`` each set must also be a certain pair
-        (:meth:`certain_pairs`). The oldest member survives (the earliest
-        ``created_at``, a source's creation time included: :func:`_age`) and the
-        others fold into it in key order. More than :attr:`BATCH_SETS` sets refuse
-        the batch. ``groupings`` names, per set, the fields a list grouped it by
-        (names only): each that is a text merge field gets a row
-        (:attr:`DuplicateSetPreview.grouping`).
+        readable, live (neither trashed nor merged away) and of one kind, which a
+        member of no kind adopts (``Party.kind_merge_blocker``); none is an
+        account's own person, which a person merges by hand on the compare page;
+        ``actor`` may merge every one in a batch (:meth:`batch_mergeable`); and no
+        two of them were kept apart by a person. With ``certain`` each set must also
+        be a certain pair (:meth:`certain_pairs`). The oldest member of the set's
+        kind survives (the earliest ``created_at``, a source's creation time
+        included: :func:`_age`), so a member of no kind never survives one of a
+        kind, and the others fold into it in key order. More than
+        :attr:`BATCH_SETS` sets refuse the batch. ``groupings`` names, per set, the
+        fields a list grouped it by (names only): each that is a text merge field
+        gets a row (:attr:`DuplicateSetPreview.grouping`).
         """
 
         confirmed = self._confirmed_sets(sets, groupings)
@@ -3359,7 +3414,7 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         digests: Sequence[str] | None = None,
         groupings: Sequence[Sequence[str]] | None = None,
     ) -> list[DuplicateSetOutcome]:
-        """Merge each confirmed set of records into its oldest member as ``actor``'s merge; return every outcome.
+        """Merge each confirmed set into its survivor as ``actor``'s merge; return every outcome.
 
         A set merges exactly as confirmed. Its size, the actor's read of every
         member and the actor's batch permission (:meth:`batch_mergeable`) are
@@ -3374,7 +3429,7 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         :attr:`CHANGED_REASON`, as is a member that changed
         since the person looked (merged elsewhere, trashed, kept apart from another)
         refuses the set rather than shrinking it. Then the others fold into the
-        oldest in key order through ``Party.merge``, whose own permission and guards
+        survivor in key order through ``Party.merge``, whose own permission and guards
         decide, under the person's confirmation of each pair. Values: each record's
         statements move as their sources' own and the provenance ranking decides
         what shows; an empty survivor field takes a merged record's value as a plain
@@ -3526,16 +3581,24 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         )
         review = readable.same_as_pairs(limit=101, parties=pks) if certain and pks else []
         sure = {(pair.left.pk, pair.right.pk) for pair in self.certain_pairs(review, actor=actor)}
+        kinds = apps.get_model("parties", "RelationshipKind").PartyKind
+
+        def kind_of(pk: Any) -> Any:
+            return kinds.PERSON if pk in people else kinds.ORGANIZATION if pk in organizations else None
+
         previews = []
         for ids in confirmed:
-            members = sorted((found[pk] for pk in ids if pk in found), key=_age)
+            # A member of no kind adopts the others' kind (``Party.kind_merge_blocker``), so it never survives them.
+            members = sorted(
+                (found[pk] for pk in ids if pk in found), key=lambda row: (kind_of(row.pk) is None, _age(row)),
+            )
             keys = [row.pk for row in members]
             if admission := self._admission(ids, found, permitted):
                 reason = admission
             elif any(row.is_trashed or row.merged_into_id is not None for row in members):
                 reason = "A record is trashed or already merged into another."
-            elif not (set(keys) <= people.keys() or set(keys) <= organizations):
-                reason = "Only people, or only organizations, merge together."
+            elif kind_refusal := party_model.kind_merge_blocker(kind_of(keys[0]), map(kind_of, keys[1:])):
+                reason = kind_refusal
             elif any(people.get(pk) is not None for pk in keys):
                 reason = "An account's own person is merged by hand, on the compare page."
             elif any((left, right) in kept_apart for left, right in combinations(sorted(keys), 2)):
@@ -4962,8 +5025,10 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         """Land a pull replica on its own Party, keeping its bound subtype through withdrawal.
 
         The replica must run in Integrate's trusted record-application context.
-        It may mint a contact and assert handles through the shared claim policy.
-        Only this link's own target can receive its source assertions. A
+        It may mint a contact and assert handles through the shared claim policy;
+        a party it mints is proposed as each one recorded before by its name or
+        address (:meth:`propose_replica_matches`). Only this link's own target can
+        receive its source assertions. A
         resolved employer is the employment owner’s tracked counterparty,
         taking precedence over the parsed fallback name. A person replica
         without contact coverage withdraws its own contact claim instead of
@@ -4972,17 +5037,23 @@ class PartyManager[PartyT: Party](_PartyManagerBase[PartyT]):
         stream = link.stream
         if stream.direction != StreamDirection.PULL or stream.kind != StreamKind.RECORD_REPLICA:
             raise ValidationError("Linked party ingestion requires a pull replica.")
+        party: Party
         if isinstance(parsed, ParsedOrganization):
             model = apps.get_model("parties", "Organization")
             target = self._linked_party(link, model)
-            return self._ingest_organization(
+            party = self._ingest_organization(
                 parsed, link=link, created_by_id=created_by_id, target=target
             )
-        target = self.contact_person(link)
-        return self._ingest_contact(
-            parsed, link=link, created_by_id=created_by_id, target=target, employer=employer,
-            contact_bound=contact_bound,
-        )
+        else:
+            target = self.contact_person(link)
+            party = self._ingest_contact(
+                parsed, link=link, created_by_id=created_by_id, target=target, employer=employer,
+                contact_bound=contact_bound,
+            )
+        if target is None:
+            # The source lists a party this record has just minted: one recorded before may be it.
+            self.propose_replica_matches(party, link=link, emails=[value for value, _label, _pref in parsed.emails])
+        return party
 
     def _ingest_contact(
         self,

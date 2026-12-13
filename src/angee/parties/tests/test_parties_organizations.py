@@ -751,3 +751,269 @@ def test_contact_notes_retain_local_blank_and_distinguish_null_from_unbound(
         assert contact.get().status == "withdrawn"
         target.refresh_from_db()
         assert target.notes == ""
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        pytest.param(
+            "Main Street 1, 110 00 Praha 1, Czech Republic",
+            ParsedAddress(street="Main Street 1", postal_code="110 00", city="Praha 1", country="CZ"),
+            id="full",
+        ),
+        pytest.param(
+            "Main Street 1\n10115  Berlin",
+            ParsedAddress(street="Main Street 1", postal_code="10115", city="Berlin"),
+            id="full-lines-no-country",
+        ),
+        pytest.param("Prague", ParsedAddress(city="Prague"), id="place"),
+        pytest.param(" Vienna ,  Austria ", ParsedAddress(city="Vienna", country="AT"), id="place-country"),
+        pytest.param("", None, id="blank"),
+        pytest.param("  \t\n ", None, id="whitespace"),
+        pytest.param("North region, available by appointment", None, id="prose"),
+        pytest.param("Springfield, IL", None, id="region-code-is-no-country"),
+        pytest.param("NYC", None, id="abbreviation"),
+        pytest.param("Germany", None, id="country-alone"),
+        pytest.param("Prague / Berlin", None, id="several-places"),
+        pytest.param("Main Street 1, 1012 AB Amsterdam", None, id="postcode-letters"),
+        pytest.param("Example s.r.o., Main Street 1, 110 00 Praha 1", None, id="extra-part"),
+    ],
+)
+def test_address_from_text_reads_only_the_forms_it_knows(text: str, expected: ParsedAddress | None) -> None:
+    """A place, a place and its country, or a street and a postcode-led locality; anything else is no address."""
+
+    assert Address.objects.from_text(text) == expected
+
+
+@pytest.mark.parametrize("kind", ["person", "organization"])
+@pytest.mark.parametrize(
+    ("location", "expected"),
+    [
+        pytest.param(
+            "Main Street 1, 110 00 Praha 1, Czech Republic", ("Main Street 1", "Praha 1", "110 00", "CZ"), id="full"
+        ),
+        pytest.param("Prague", ("", "Prague", "", ""), id="place"),
+        pytest.param("", None, id="blank"),
+        pytest.param("  \t\n ", None, id="whitespace"),
+        pytest.param("North region, available by appointment", None, id="prose"),
+    ],
+)
+def test_linked_party_location_lands_its_address(
+    source: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    kind: str,
+    location: str,
+    expected: tuple[str, str, str, str] | None,
+) -> None:
+    """A location the address owner reads is the party's primary address; its line stays in the notes."""
+
+    monkeypatch.setattr(ManualChannelBackend, "source_kind", SourceKind.IMPORT)
+    mapper = PartyFieldMapping()
+    config = PartyMappingConfig.model_validate({"default_kind": kind})
+    with system_context(reason="tests.linked_party_location"):
+        channel = make_integration("linked-party-location", model=Channel)
+        stream = current_stream(channel, "contacts", kind=StreamKind.RECORD_REPLICA)
+        link = RecordLink.objects.observe(stream, "party")
+        projected = mapper.project(
+            {"display_name": "Located", "location": location}, integration=channel, external_key="party", config=config
+        )
+        target = mapper.apply_record(projected.values, link=link, owner=channel.owner, config=config)
+        target.refresh_from_db()
+        rows = list(
+            Address._base_manager.filter(party_id=target.pk).values_list(
+                "street", "city", "postal_code", "country", "is_primary"
+            )
+        )
+        stated = list(Address.statements.model._base_manager.filter(link=link).values_list("status", flat=True))
+
+    if expected is None:
+        assert rows == []
+        assert stated == []
+    else:
+        assert rows == [(*expected, True)]
+        assert stated == ["asserted"]
+    if location.strip():
+        assert f"Location: {location}" in target.notes
+    else:
+        assert "Location" not in target.notes
+
+
+def test_a_changed_location_moves_the_primary_and_withdraws_the_old_address(
+    source: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A respelled location restates its row; a changed one becomes the primary; a cleared one withdraws it."""
+
+    monkeypatch.setattr(ManualChannelBackend, "source_kind", SourceKind.IMPORT)
+    mapper = PartyFieldMapping()
+    config = PartyMappingConfig(default_kind="organization")
+    with system_context(reason="tests.linked_party_location_change"):
+        channel = make_integration("linked-party-location-change", model=Channel)
+        stream = current_stream(channel, "contacts", kind=StreamKind.RECORD_REPLICA)
+        link = RecordLink.objects.observe(stream, "supplier")
+
+        def sync(location: str) -> Any:
+            projected = mapper.project(
+                {"display_name": "Supplier", "location": location},
+                integration=channel, external_key="supplier", config=config,
+            )
+            return mapper.apply_record(projected.values, link=link, owner=channel.owner, config=config)
+
+        def addresses(party: Any) -> list[tuple[str, str, bool, str]]:
+            return [
+                (row.street, row.city, row.is_primary, row.statements.current().get(link=link).status)
+                for row in Address._base_manager.filter(party_id=party.pk).order_by("pk")
+            ]
+
+        party = sync("Prague")
+        assert addresses(party) == [("", "Prague", True, "asserted")]
+
+        sync("prague")
+        assert addresses(party) == [("", "prague", True, "asserted")]
+
+        sync("Main Street 1, 110 00 Praha 1, Czechia")
+        assert addresses(party) == [
+            ("", "prague", False, "withdrawn"),
+            ("Main Street 1", "Praha 1", True, "asserted"),
+        ]
+        assert list(Address.objects.canonical().filter(party_id=party.pk).values_list("city", flat=True)) == [
+            "Praha 1"
+        ]
+
+        sync("   ")
+        assert addresses(party) == [
+            ("", "prague", False, "withdrawn"),
+            ("Main Street 1", "Praha 1", False, "withdrawn"),
+        ]
+        assert not Address.objects.canonical().filter(party_id=party.pk).exists()
+
+
+def test_a_source_address_fills_only_an_empty_primary(source: SimpleNamespace) -> None:
+    """The first address a source lands fills an empty primary; a live primary is never displaced."""
+
+    office = ParsedAddress(label="office", street="1 Main St", city="Springfield", country="US")
+    depot = ParsedAddress(label="depot", street="9 Dock Rd", city="Springfield", country="US")
+    with system_context(reason="tests.organizations.link"):
+        link = RecordLink.objects.observe(source.organizations, "company-primary")
+    organization = _ingest(source, link, replace(EXAMPLE, addresses=(office, depot)))
+
+    def primaries() -> list[str]:
+        with system_context(reason="tests.organizations.read"):
+            rows = Address._base_manager.filter(party_id=organization.pk, is_primary=True)
+            return list(rows.values_list("label", flat=True))
+
+    assert primaries() == ["office"]
+
+    with system_context(reason="tests.organizations.choose_primary"):
+        Address.objects.create(
+            party_id=organization.pk, label="head office", city="Capital City", is_primary=True,
+            created_by_id=source.owner.pk,
+        )
+    assert primaries() == ["head office"]
+
+    _ingest(source, link, replace(EXAMPLE, addresses=(depot, office)), target=organization)
+    assert primaries() == ["head office"]
+
+    # The person's own address has no source statement to withdraw: it stays live and primary.
+    _ingest(source, link, replace(EXAMPLE, addresses=()), target=organization)
+    assert primaries() == ["head office"]
+
+
+def test_a_withdrawn_primary_address_stops_being_primary(
+    source: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A removed record's address is kept but no longer live, so it is no primary; the record's return restores it."""
+
+    monkeypatch.setattr(ManualChannelBackend, "source_kind", SourceKind.IMPORT)
+    mapper = PartyFieldMapping()
+    config = PartyMappingConfig(default_kind="organization")
+    with system_context(reason="tests.linked_party_location_withdrawal"):
+        channel = make_integration("linked-party-location-withdrawal", model=Channel)
+        stream = current_stream(channel, "contacts", kind=StreamKind.RECORD_REPLICA)
+        link = RecordLink.objects.observe(stream, "supplier")
+        projected = mapper.project(
+            {"display_name": "Supplier", "location": "Vienna, Austria"},
+            integration=channel, external_key="supplier", config=config,
+        )
+        party = mapper.apply_record(projected.values, link=link, owner=channel.owner, config=config)
+        (address,) = Address._base_manager.filter(party_id=party.pk)
+        assert (address.city, address.country, address.is_primary) == ("Vienna", "AT", True)
+
+        mapper.withdraw_record(link)
+        address.refresh_from_db()
+        assert address.statements.current().get(link=link).status == "withdrawn"
+        assert not address.is_primary
+        assert not Address._base_manager.filter(party_id=party.pk, is_primary=True).exists()
+
+        mapper.apply_record(projected.values, link=link, owner=channel.owner, config=config)
+        address.refresh_from_db()
+        assert address.statements.current().get(link=link).status == "asserted"
+        assert address.is_primary
+
+
+def test_a_minted_replica_party_is_proposed_as_each_earlier_party_by_name_or_address(
+    source: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A source lists a supplier a person named from a bill: the review offers the pair, and the pair merges.
+
+    A party of the same name, or holding the record's address, is proposed; one of a kind the record's party
+    cannot merge with, and another record of the same stream, are not.
+    """
+
+    del source
+    monkeypatch.setattr(ManualChannelBackend, "source_kind", SourceKind.IMPORT)
+    mapper = PartyFieldMapping()
+    config = PartyMappingConfig(default_kind="organization")
+
+    def apply(stream: Any, key: str, row: dict[str, Any]) -> Any:
+        link = RecordLink.objects.observe(stream, key)
+        projected = mapper.project(row, integration=stream.integration, external_key=key, config=config)
+        return mapper.apply_record(projected.values, link=link, owner=stream.integration.owner, config=config)
+
+    with system_context(reason="tests.replica_matches"):
+        channel = make_integration("replica-matches", model=Channel)
+        owner = channel.owner
+        stream = current_stream(channel, "contacts", kind=StreamKind.RECORD_REPLICA)
+        named = Party._base_manager.create(display_name="invented  supplier LTD", owner=owner, created_by=owner)
+        addressed = Party._base_manager.create(display_name="Accounts desk", owner=owner, created_by=owner)
+        handle = Handle._base_manager.create(platform="email", value="billing@supplier.example", created_by=owner)
+        Party.objects.assert_handle(addressed, handle, asserted_by=owner)
+        Person._base_manager.create(display_name="Invented Supplier Ltd", owner=owner, created_by=owner)
+        sibling = apply(stream, "sibling", {"display_name": "Invented Supplier Ltd"})
+        supplier = apply(stream, "supplier", {
+            "display_name": "Invented Supplier Ltd", "email": "Billing@supplier.example",
+        })
+
+    review = Party.objects.with_actor(owner).same_as_pairs()
+    paired = {
+        (pair.right if pair.left.pk == supplier.pk else pair.left).pk
+        for pair in review if supplier.pk in {pair.left.pk, pair.right.pk}
+    }
+    assert paired == {named.pk, addressed.pk}
+    assert sibling.pk not in paired
+    assert Organization._base_manager.filter(pk=supplier.pk).exists()
+
+    (outcome,) = Party.objects.merge_duplicates(actor=owner, sets=[[named.public_id, supplier.public_id]])
+    assert (str(outcome.outcome), outcome.survivor.pk) == ("merged", supplier.pk)
+    with system_context(reason="tests.replica_matches"):
+        assert Party._base_manager.get(pk=named.pk).merged_into_id == supplier.pk
+
+
+def test_a_minted_replica_person_is_proposed_as_a_plain_party_of_its_name_never_as_an_organization(
+    source: SimpleNamespace, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    del source
+    monkeypatch.setattr(ManualChannelBackend, "source_kind", SourceKind.IMPORT)
+    mapper = PartyFieldMapping()
+    config = PartyMappingConfig()
+    with system_context(reason="tests.replica_person_matches"):
+        channel = make_integration("replica-person-matches", model=Channel)
+        owner = channel.owner
+        stream = current_stream(channel, "contacts", kind=StreamKind.RECORD_REPLICA)
+        plain = Party._base_manager.create(display_name="Ada Contractor", owner=owner, created_by=owner)
+        Organization._base_manager.create(display_name="Ada Contractor", owner=owner, created_by=owner)
+        link = RecordLink.objects.observe(stream, "ada")
+        projected = mapper.project({"display_name": "Ada Contractor"}, integration=channel, external_key="ada",
+                                   config=config)
+        person = mapper.apply_record(projected.values, link=link, owner=owner, config=config)
+        assert Person._base_manager.filter(pk=person.pk).exists()
+        assert [{pair.left.pk, pair.right.pk} for pair in Party.objects.same_as_pairs()] == [{plain.pk, person.pk}]

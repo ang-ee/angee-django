@@ -400,7 +400,25 @@ class ProjectSetupState(StrEnum):
     COMPLETE = "complete"
 
 
-class ProjectQuerySet[ProjectT: Project](OwnerQuerySet[ProjectT], AngeeHistoryQuerySet[ProjectT]):
+class ParticipantsQuerySet[ModelT: models.Model](models.QuerySet[ModelT]):
+    """Project and task rows read through the parties taking part in them (``Participant``)."""
+
+    def involving_parties(self, parties: Any) -> Self:
+        """The rows any of ``parties`` takes part in, newest first.
+
+        ``parties`` is a lazy Party queryset or a concrete iterable of parties or
+        their keys. Only the row's own participants count: a project is not
+        reached through its tasks. The rows keep this queryset's read scope.
+        """
+
+        relation = cast(models.ManyToOneRel, self.model._meta.get_field("participants"))
+        named = relation.related_model._base_manager.filter(party__in=parties).values(relation.field.attname)
+        return self.filter(pk__in=named).order_by("-created_at", "-pk")
+
+
+class ProjectQuerySet[ProjectT: Project](
+    ParticipantsQuerySet[ProjectT], OwnerQuerySet[ProjectT], AngeeHistoryQuerySet[ProjectT],
+):
     """Project rows with the shared ownership release contract."""
 
     def update(self, **kwargs: Any) -> int:
@@ -782,6 +800,7 @@ class TaskQuerySet[TaskT: Task](
     HierarchyQuerySet[TaskT],
     TaskOrderingQuerySet[TaskT],
     TaskVisibilityQuerySet[TaskT],
+    ParticipantsQuerySet[TaskT],
     MergeableQuerySet[TaskT],
     TrashQuerySet[TaskT],
     OwnerQuerySet[TaskT],
@@ -2158,12 +2177,15 @@ class Task(
         return ("visibility",)
 
     def visibility_audience_label(self) -> str:
-        """Describe the task's declared read audience for its current visibility."""
+        """Describe the task's declared read audience for its current visibility.
+
+        Its participants (``Participant``) are parties a task involves, never readers.
+        """
 
         return (
-            "Project readers and task participants"
+            "Project readers and people with access to this task"
             if self.visibility == self.TaskVisibility.INHERITED
-            else "Task participants"
+            else "People with access to this task"
         )
 
     class TaskStatus(models.TextChoices):
@@ -2311,6 +2333,26 @@ class Task(
                 expected_revision=self.statement_revision,
             )
 
+    def apply_participant(
+        self, *, member: Mapping[str, Any], values: Mapping[str, Any], statement: Any | None,
+    ) -> None:
+        """Keep the party a surviving stance names among this task's participants.
+
+        The party stays while a source or a person still names it. When none
+        does (each source withdrew it, as a changed relation or a removed source
+        record does) or a person's dismissal wins, its participation ends. The
+        kind is a person's to set: a stance keeps an existing row as it is.
+        """
+        del values
+        if statement is not None and statement.snak == statement.StatementSnak.SOME_VALUE:
+            return
+        participants = cast("type[Participant]", type(self)._meta.get_field("participants").related_model)
+        rows = participants.system_queryset().filter(task=self, party_id=member["party"])
+        if statement is None or statement.snak == statement.StatementSnak.NO_VALUE:
+            rows.delete()
+        elif not rows.exists():
+            participants.system_queryset().create(task=self, party_id=member["party"])
+
     statements = StatementRecords(
         link="integrate.RecordLink",
         aspects={
@@ -2325,6 +2367,11 @@ class Task(
             "assignment": Aspect(fields=("assignee",), precedence=STATED_BY),
             "structure": Aspect(
                 fields=("project", "milestone", "parent"), precedence=STATED_BY, apply=apply_structure,
+            ),
+            "participant": Aspect(
+                member={"party": models.ForeignKey("parties.Party", on_delete=models.PROTECT)},
+                precedence=STATED_BY,
+                apply=apply_participant,
             ),
         },
         sqid_prefix="tks_",
@@ -2992,12 +3039,16 @@ class TaskRelation(HistoryMixin, AuditMixin, AngeeDataModel, concrete=True):
 
 
 class Participant(HistoryMixin, AuditMixin, AngeeDataModel, concrete=True):
-    """A party's involvement in a project, never an access grant."""
+    """A party's involvement in exactly one project or task, never an access grant.
+
+    A task's participants follow its ``participant`` statements (``Task.apply_participant``).
+    """
 
     sqid_prefix = "ppt_"
+    merge_identity = (("project", "party"), ("task", "party"))
 
     class ParticipantKind(models.TextChoices):
-        """Ways a party can be involved in a project."""
+        """Ways a party can be involved in a project or task."""
 
         MEMBER = "member", "Member"
         STAKEHOLDER = "stakeholder", "Stakeholder"
@@ -3005,6 +3056,15 @@ class Participant(HistoryMixin, AuditMixin, AngeeDataModel, concrete=True):
 
     project = models.ForeignKey(
         "projects.Project",
+        null=True,
+        blank=True,
+        on_delete=models.CASCADE,
+        related_name="participants",
+    )
+    task = models.ForeignKey(
+        "projects.Task",
+        null=True,
+        blank=True,
         on_delete=models.CASCADE,
         related_name="participants",
     )
@@ -3016,22 +3076,31 @@ class Participant(HistoryMixin, AuditMixin, AngeeDataModel, concrete=True):
     kind = StateField(choices_enum=ParticipantKind, default=ParticipantKind.MEMBER)
 
     class Meta:
-        """Django model options for project participants."""
+        """Django model options for project and task participants."""
 
         abstract = True
-        ordering = ("project", "kind", "sqid")
+        ordering = ("project", "task", "kind", "sqid")
         rebac_resource_type = "projects/participant"
         constraints: ClassVar[list[models.BaseConstraint] | tuple[models.BaseConstraint, ...]] = (
             models.UniqueConstraint(
                 fields=("project", "party"),
                 name="uq_projects_participant_project_party",
             ),
+            models.UniqueConstraint(
+                fields=("task", "party"),
+                name="uq_projects_participant_task_party",
+            ),
+            models.CheckConstraint(
+                condition=Q(project__isnull=False, task__isnull=True) | Q(project__isnull=True, task__isnull=False),
+                name="ck_projects_participant_one_container",
+            ),
         )
 
     def __str__(self) -> str:
         """Return a readable involvement label."""
 
-        return f"{self.party_id} in {self.project_id}"
+        container = f"project {self.project_id}" if self.project_id is not None else f"task {self.task_id}"
+        return f"{self.party_id} in {container}"
 
 
 class ProjectBinding(HistoryMixin, AuditMixin, RecordRefMixin, AngeeDataModel, concrete=True):

@@ -238,6 +238,7 @@ class RunChecklistItem(DecisionStep[ItemInput, ItemOutput, None]):
         try:
             result = record.checklist_record(
                 finding.key, finding.status, finding.detail, evidence=finding.evidence, revision=ctx.input.revision,
+                codes=finding.codes,
             )
         except StaleChecklistRevision:
             return ctx.done(outcome=ItemOutcome.ADVANCED)

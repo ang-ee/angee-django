@@ -22,6 +22,7 @@ is a typed, directed party↔party edge whose vocabulary
 
 from __future__ import annotations
 
+import re
 import unicodedata
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import asdict, replace
@@ -67,7 +68,7 @@ from angee.base.permissions import actor_user_id, instance_actor, reader_queryse
 from angee.base.prefetch import prefetched
 from angee.integrate.mixins import LinkedRecordMixin, StatedRecordMixin
 from angee.integrate.models import Bridge, IntegrationCreateMode
-from angee.parties.backends import DirectoryBackend
+from angee.parties.backends import DirectoryBackend, ParsedAddress
 from angee.parties.connections import ConnectionHandle
 from angee.parties.fields import CountryCodeField, LanguageCodesField
 from angee.parties.managers import (
@@ -737,14 +738,29 @@ class Party(
         self.created_at = moved
         return True
 
+    @staticmethod
+    def kind_merge_blocker(survivor: str | None, merged: Iterable[str | None]) -> str | None:
+        """Why records of the ``merged`` concrete kinds cannot fold into a survivor of kind ``survivor``, or ``None``.
+
+        A person merges only into a person and an organization only into an
+        organization: each kind's own row holds facts the other kind has no place
+        for. A record of no kind (a plain party, such as a supplier a person named
+        from a bill) holds none, so it merges into a survivor of any kind and
+        adopts it: what pointed at it points at the survivor, whose kind it now
+        is. A survivor of no kind takes only records of no kind.
+        """
+
+        if any(kind is not None and kind != survivor for kind in merged):
+            return "Only people, or only organizations, merge together; a party of neither kind merges into either."
+        return None
+
     def validate_merge(self, merged: Sequence[Any]) -> None:
-        """Refuse a pair a person kept apart, and records of different kinds (a person and an organization)."""
+        """Refuse a pair a person kept apart, and records of a kind the survivor is not (:meth:`kind_merge_blocker`)."""
 
         super().validate_merge(merged)
-        kind = self.concrete_kind
+        if refusal := self.kind_merge_blocker(self.concrete_kind, (row.concrete_kind for row in merged)):
+            raise ValidationError(refusal)
         for row in merged:
-            if row.concrete_kind != kind:
-                raise ValidationError("Only people, or only organizations, merge together.")
             if self.same_as.kept_separate(self, row):
                 raise ValidationError("These parties have been marked to stay separate.")
         # The survivor takes every merged record's links: never two live contacts of one pull-only directory.
@@ -1594,10 +1610,68 @@ class Handle(
         return row.confidence if row is not None else None
 
 
+_ADDRESS_PARTS = re.compile(r"[,\n]")
+"""What separates the parts of a free-text address: a comma or a line break."""
+_PLACE_NAME = re.compile(r"[^\W\d_]+(?:[ '’.-]+[^\W\d_]+)*\.?")
+"""A place name: words of letters joined by spaces, hyphens, apostrophes or dots (``St. Gallen``, ``L'Aquila``)."""
+_POSTCODE_LOCALITY = re.compile(
+    r"(?P<postal_code>\d{4,5}|\d{3} \d{2}|\d{2}-\d{3}|\d{4}-\d{3}) (?P<city>(?![A-Z]{1,2}\b)[^\W\d_].*)"
+)
+"""A locality led by its postcode: four or five digits, or the ``110 00``, ``00-950`` and ``1000-001`` shapes.
+
+Its city starts with a letter, never with a token of one or two capitals, which
+is a postcode's own letters (``1012 AB Amsterdam``) rather than a city's name.
+"""
+
+
 class AddressManager[AddressT: Address](StatementSubjectManager[AddressT]):
     """Own normalized, conflict-safe attachment of canonical party addresses."""
 
     components = ("po_box", "extended", "street", "city", "region", "postal_code", "country")
+
+    def from_text(self, text: str) -> ParsedAddress | None:
+        """Read a free-text location as an address; ``None`` when it is not one of the three forms read.
+
+        Its parts are separated by commas or line breaks, each with its whitespace
+        collapsed. The forms are a place name (``Prague``), a place name and its
+        country (``Prague, Czechia``), and a street and a postcode-led locality
+        (``Main Street 1, 110 00 Praha 1``), optionally followed by its country. A
+        place name is words of letters, not all capitals (an abbreviation) and not
+        a country; the country is a name or code the country field reads
+        (:meth:`_country_named`). Anything else, prose and other layouts included,
+        is no address: a free string is ambiguous, so nothing here guesses, and an
+        address is corrected at its source.
+        """
+
+        parts = [part for part in (" ".join(raw.split()) for raw in _ADDRESS_PARTS.split(text)) if part]
+        country = self._country_named(parts[-1]) if len(parts) > 1 else ""
+        if country:
+            parts.pop()
+        if len(parts) == 1:
+            place = parts[0]
+            if _PLACE_NAME.fullmatch(place) and not place.isupper() and not self._country_named(place):
+                return ParsedAddress(city=place, country=country)
+        elif len(parts) == 2 and (locality := _POSTCODE_LOCALITY.fullmatch(parts[1])) is not None:
+            return ParsedAddress(
+                street=parts[0], postal_code=locality["postal_code"], city=locality["city"], country=country
+            )
+        return None
+
+    def _country_named(self, text: str) -> str:
+        """Return the country code the country field reads ``text`` as; ``""`` when it names no country.
+
+        Two letters name none here: region abbreviations (``IL``, ``CO``, ``GA``)
+        are ISO country codes too, so reading them as countries would be a guess.
+        """
+
+        if sum(char.isalpha() for char in text) <= 2:
+            return ""
+        field = self.model._meta.get_field("country")
+        assert isinstance(field, models.Field)
+        try:
+            return field.to_python(text)
+        except ValidationError:
+            return ""
 
     def as_stored(self, address: Any) -> Any:
         """Return a parsed address as its fields store it: a country name becomes its ISO code.
@@ -1657,7 +1731,11 @@ class AddressManager[AddressT: Address](StatementSubjectManager[AddressT]):
         addresses included, so a respelled address updates its row and keeps what
         the source does not carry; an unmatched one is created. ``replaces`` are
         the links of records a merge at the source folded into ``link``'s. Only
-        those links' statements are withdrawn; rows are never deleted.
+        those links' statements are withdrawn; rows are never deleted. A party
+        with no live primary address (live: in ``canonical()``) then takes the
+        first live address ``link`` states as its primary; a live primary is never
+        displaced, and one that stops being live gives the place up
+        (:meth:`Address.apply_resolved`).
         """
 
         stored = list(self.model._base_manager.filter(party_id=party.pk).order_by("pk"))
@@ -1684,6 +1762,14 @@ class AddressManager[AddressT: Address](StatementSubjectManager[AddressT]):
                 subject_id__in=[row.pk for row in landed]
             )
             statements.withdraw(asserted_by, list(removed.values_list("subject_id", flat=True)), link=stating)
+        live = self.canonical().sudo(reason="parties.address.land_addresses").filter(party_id=party.pk)
+        if live.filter(is_primary=True).exists():
+            return
+        fresh = live.in_bulk([row.pk for row in landed])
+        primary = next((fresh[row.pk] for row in landed if row.pk in fresh), None)
+        if primary is not None:
+            primary.is_primary = True
+            primary.save(update_fields=["is_primary", "updated_at"])
 
     def lock_party(self, party_id: Any) -> None:
         """Serialize address writes for one party, including its first address."""
@@ -1883,6 +1969,34 @@ class Address(TrashMixin, PartyAspectMixin, HistoryMixin, AuditMixin, AngeeDataM
         with transaction.atomic():
             type(self).objects.demote_primaries(self)
             super().save(*args, **kwargs)
+
+    def apply_resolved(
+        self,
+        *,
+        aspect: str,
+        member: Mapping[str, Any],
+        values: Mapping[str, Any],
+        statement: Any | None,
+        expected_revision: int | None = None,
+    ) -> None:
+        """Apply the resolved address; one that is no longer live stops being its party's primary.
+
+        Withdrawing every statement of an address keeps its row but leaves it out
+        of ``canonical()``. Its primary flag goes with it, so no reader of the
+        party's primary meets an address nobody states, and the next address a
+        source lands can take the place (:meth:`AddressManager.land_addresses`).
+        """
+
+        super().apply_resolved(
+            aspect=aspect, member=member, values=values, statement=statement, expected_revision=expected_revision
+        )
+        if statement is not None or not self.is_primary:
+            return
+        live = type(self).objects.canonical().sudo(reason="parties.address.primary_integrity")
+        if live.filter(pk=self.pk).exists():
+            return
+        self.is_primary = False
+        self.save(update_fields=["is_primary", "updated_at"])
 
     def __str__(self) -> str:
         """Return a one-line address for Django displays."""

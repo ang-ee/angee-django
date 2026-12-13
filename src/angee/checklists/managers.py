@@ -265,7 +265,11 @@ class _LatestReadable(models.Expression):
             .order_by("pk")
             .values(_item=JSONObject(content_type=models.F("content_type_id"), object_id=models.F("object_id")))
         )
-        columns = {field.attname: models.F(field.attname) for field in model._meta.concrete_fields}
+        columns = {
+            field.attname: _JSONValue(models.F(field.attname)) if isinstance(field, models.JSONField)
+            else models.F(field.attname)
+            for field in model._meta.concrete_fields
+        }
         rows = (
             # Each item's structurally latest result, then the reader's scope: never an older readable one.
             readable.filter(~_superseded(), **record, parent_object_id=models.OuterRef("pk"))
@@ -670,6 +674,11 @@ class ChecklistItemAssessment:
     def recorded_at(self) -> datetime | None:
         return self.result.created_at if self.result is not None else None
 
+    @property
+    def codes(self) -> tuple[str, ...]:
+        """The latest readable result's codes, as recorded: with ``stale``, they describe the earlier content."""
+        return tuple(self.result.codes) if self.result is not None else ()
+
 
 @dataclass(frozen=True)
 class ChecklistGroupAssessment:
@@ -989,12 +998,14 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         *,
         evidence: Iterable[models.Model] = (),
         revision: str | None = None,
+        codes: Iterable[str] = (),
     ) -> ResultT:
         """Record one result for item ``key`` on ``record`` under the ambient actor.
 
         The key must be declared by the record's checklist, and ``status`` must be
         an outcome of :class:`~angee.checklists.contracts.ChecklistStatus`: ``not_checked``
-        is the absence of a result, never one. Each evidence record must have a
+        is the absence of a result, never one. Each of ``codes`` must be declared
+        for the item (:meth:`Checklist.item_codes`). Each evidence record must have a
         canonical identity and be readable by the
         recording actor; actorless recording requires a named system context. The
         result's own ``create`` gate requires the record type's declared write.
@@ -1008,7 +1019,7 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         edit could be stamped as checked content.
         """
 
-        finding = ChecklistFinding(key, status, detail, evidence)
+        finding = ChecklistFinding(key, status, detail, evidence, tuple(codes))
         checklist = self._checklist(record)
         with transaction.atomic():
             # Everything that only reads comes before the record's lock, which may be wider than the record.
@@ -1110,7 +1121,7 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
         target = generic_target(record).lookups(self.model, "parent")
         for finding in findings or (None,):
             fields = {} if finding is None else {
-                "key": finding.key, "status": finding.status, "detail": finding.detail,
+                "key": finding.key, "status": finding.status, "detail": finding.detail, "codes": list(finding.codes),
             }
             candidate = self.model(**target, **fields)
             policy = candidate_relationships(candidate, action)
@@ -1166,13 +1177,18 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
     ) -> list[models.Model]:
         """Check that ``finding`` may be recorded and return its evidence records, each once.
 
-        The item is declared, the status is an outcome, every evidence record has
-        a canonical identity and is readable by the recording actor. It only reads,
-        so a recorder calls it before it takes the record's lock.
+        The item is declared, the status is an outcome, every code is declared for
+        the item, every evidence record has a canonical identity and is readable
+        by the recording actor. It only reads, so a recorder calls it before it
+        takes the record's lock.
         """
 
         if checklist.item(finding.key) is None:
             raise ValidationError({"key": f"{type(record)._meta.label} declares no checklist item {finding.key!r}."})
+        if undeclared := [code for code in finding.codes if code not in checklist.item_codes(finding.key)]:
+            raise ValidationError({
+                "codes": f"{type(record)._meta.label} declares no code {undeclared!r} for item {finding.key!r}.",
+            })
         if finding.status not in ChecklistStatus.values:
             raise ValidationError({"status": f"{finding.status!r} is not a checklist status."})
         if finding.status == ChecklistStatus.NOT_CHECKED:
@@ -1201,6 +1217,7 @@ class ChecklistResultManager[ResultT: ChecklistResult](_ChecklistResultManagerBa
             key=finding.key,
             status=finding.status,
             detail=finding.detail,
+            codes=list(dict.fromkeys(finding.codes)),
             revision=token,
             **generic_target(record).lookups(self.model, "parent"),
         )

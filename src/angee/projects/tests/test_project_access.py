@@ -116,6 +116,7 @@ def test_project_ladders_keep_native_owners_and_navigation_independent(db: Any) 
         activity = ActivityType.objects.create(key="projects-policy-call", name="Call")
         relation = TaskRelation.objects.create(task=task, related_task=private, kind="relates")
         participant = Participant.objects.create(project=project, party=Person.objects.for_user(seats["outsider"]))
+        task_participant = Participant.objects.create(task=private, party=participant.party)
         task_link = Link.objects.create(parent=task, url="https://example.test/spec")
         project_link = Link.objects.create(parent=project, url="https://example.test/home")
         vendor = Vendor.objects.create(slug="projects-policy", display_name="Policy channel")
@@ -171,6 +172,8 @@ def test_project_ladders_keep_native_owners_and_navigation_independent(db: Any) 
         *((relation, action, "assignee", "reader") for action in ("create", "write", "delete")),
         (participant, "read", "reader", "outsider"),
         *((participant, action, "editor", "reader") for action in ("create", "write", "delete")),
+        (task_participant, "read", "task-reader task-owner", "reader"),
+        *((task_participant, action, "task-owner", "task-reader") for action in ("create", "write", "delete")),
         (task_link, "read", "reader", "outsider"),
         (task_link, "write", "assignee", "reader"),
         (project_link, "read", "reader", "outsider"),

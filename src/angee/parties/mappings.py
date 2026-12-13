@@ -65,10 +65,14 @@ _ORGANIZATION_NOTES = (
 
 
 class PartyFieldMapping(FieldMapping):
-    """Land one pull replica on a stable Person or Organization through Parties."""
+    """Land one pull replica on a stable Person or Organization through Parties.
+
+    A ``location`` the address owner reads (``AddressManager.from_text``) is also
+    the replica's address; its line stays in the notes either way.
+    """
 
     key = "party"
-    version = 3
+    version = 4
     target_model = "parties.Party"
     config_model = PartyMappingConfig
     fields: ClassVar[dict[str, Field]] = {
@@ -153,12 +157,8 @@ class PartyFieldMapping(FieldMapping):
 
     @staticmethod
     def _company(integration: Integration, scope: ReplicaPartition | None, key: str) -> Model | None:
-        target = scope.target(integration, key) if scope is not None else None
-        if not isinstance(target, apps.get_model("parties", "Party")):
-            return None
-        if target.is_trashed or target.merged_into_id is not None:
-            return None
-        return concrete_child(target, apps.get_model("parties", "Organization"))
+        target = scope.target(integration, key, apps.get_model("parties", "Party")) if scope is not None else None
+        return concrete_child(target, apps.get_model("parties", "Organization")) if target is not None else None
 
     @staticmethod
     def _contact_points(
@@ -185,11 +185,13 @@ class PartyFieldMapping(FieldMapping):
         name = values.get("display_name") or ""
         emails = self._contact_points(values, "email", ("work_email", "personal_email", "email"))
         phones = self._contact_points(values, "phone", ("work_phone", "personal_phone", "phone"))
+        address = apps.get_model("parties", "Address").objects.from_text(values.get("location") or "")
+        addresses = (address,) if address is not None else ()
         parsed: ParsedContact | ParsedOrganization
         if values["kind"] == "organization":
             parsed = ParsedOrganization(
                 display_name=name, legal_name=values.get("legal_name") or "",
-                domain=values.get("domain") or "", emails=emails, phones=phones,
+                domain=values.get("domain") or "", emails=emails, phones=phones, addresses=addresses,
             )
         else:
             birthday = values.get("birthday")
@@ -204,6 +206,7 @@ class PartyFieldMapping(FieldMapping):
                 birthday=date.fromisoformat(birthday["start"][:10]) if birthday else None,
                 emails=emails,
                 phones=phones,
+                addresses=addresses,
             )
         company_id = values.get("employer")
         employer = (

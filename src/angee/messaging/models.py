@@ -39,7 +39,7 @@ from django.contrib.postgres.indexes import GinIndex
 from django.contrib.postgres.search import SearchVectorField
 from django.core.exceptions import ImproperlyConfigured, ObjectDoesNotExist, ValidationError
 from django.db import models, router, transaction
-from django.db.models.fields.json import KeyTextTransform
+from django.db.models.fields.json import KeyTextTransform, KeyTransform
 from django.db.models.functions import MD5, Coalesce
 from django.utils import timezone
 from django.views.decorators.debug import sensitive_variables
@@ -1901,6 +1901,14 @@ class Message(
                 fields=("delivery_admission_kind", "-id"),
                 condition=~models.Q(delivery_admission_kind=DeliveryAdmission.key),
                 name="ix_message_delivery_admit",
+            ),
+            # ``for_delivery_admission`` finds a policy's copies by their subject: without
+            # the subject keys, each lookup reads every copy of that policy.
+            models.Index(
+                "delivery_admission_kind",
+                KeyTransform("model", KeyTransform("subject", "delivery_admission")),
+                KeyTransform("id", KeyTransform("subject", "delivery_admission")),
+                name="ix_message_admission_subject",
             ),
             models.Index(
                 fields=("id",),

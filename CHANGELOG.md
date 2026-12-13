@@ -10,6 +10,75 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **A task names the parties its source names.** `projects.Participant` is a
+  party's involvement in one project or one task (`task` beside a now optional
+  `project`; exactly one is set). The task mapping resolves bound `parties`
+  within its new `party_source` and states each as the task's `participant`
+  statement, keyed by party; `Task.apply_participant` keeps the participant while
+  a stance names it, so a changed relation or a removed source record withdraws
+  it. The unread `source_parties` projection is gone (task mapping version 3).
+  `Task.objects.involving_parties(parties)` and
+  `Project.objects.involving_parties(parties)` read the rows a party takes part
+  in, newest first, in the caller's scope. A party merge keeps one participation
+  where both parties took part in the same project or task.
+  `ReplicaPartition.target` takes the expected model and returns only a live row
+  of it (not trashed, not merged away), the rule the task and party mappings each
+  repeated. A task's audience label reads "people with access to this task",
+  since its participants are parties, not readers. Hosts make and apply the
+  participant and task statement migrations, and sync the projects permission
+  revision.
+- **A party of neither kind merges into a person or an organization.** A plain
+  party (a supplier a person named from a bill) holds no person's or organization's
+  own facts, so `Party.merge` folds it into a survivor of either kind, which it
+  adopts; a person and an organization still refuse each other, and a survivor of
+  neither kind takes only parties of neither kind. `Party.kind_merge_blocker` is
+  the one rule: the batch merge (`PartyManager.merge_duplicates`) reads it too, and
+  keeps the oldest member of the set's kind, so a plain party never survives a
+  person or an organization, and two plain parties now merge in a batch.
+  `HandleQuerySet.held` returns the handles of an address with the party it
+  resolves to, confirmed or not; `confirmed` narrows it. A pull replica record
+  that mints its party proposes it, as the `directory_match` rule
+  (`PartyManager.propose_replica_matches`), as each live party recorded before by
+  its display or legal name or a held email address, of a kind the two can merge
+  as and named by no other record of the stream, for the same-as review.
+- **Checklist findings carry declared codes.** `ChecklistFinding.codes` names
+  why a finding has its status, for a program to count and branch on; its detail
+  says it to a person. `Checklist.extend(codes=...)` declares, by item key, the
+  codes each item's findings may carry, and under `None` those every item's
+  findings may carry; a donor appends codes to any item. `checklists.E004`
+  reports malformed, duplicate and misplaced codes. `ChecklistResult.codes`
+  stores them: `record`, `record_batch` and `checklist_record(codes=)` refuse a
+  code the checklist does not declare for the item, and the workflow bridge
+  records the finding's codes. `ChecklistItemAssessment.codes` and the GraphQL
+  item's `codes` read them. No status, digest or `CHECKLIST_RULE_VERSION` reads
+  them, so no stored checklist state is assessed again.
+  **Upgrade:** hosts that review their own migration history author the new
+  column (`manage.py makemigrations checklists`) before provisioning; earlier
+  results read no codes.
+
+- **The chatter-kind upgrade adopts parentless chatter threads (#702, #720).** A
+  thread from before threads carried their record, with no channel and exactly one
+  chatter edge, adopts that edge's record as its parent, and its history rows do
+  too. Its family rows (messages, parts, reactions, recipients, message edges,
+  followers, attachments), and those of threads merged into it that carry a
+  record, move to the new canonical access parent as `Thread.merge_fields` moves
+  them; message files move with their messages, or their parts take the file the
+  new parent already holds with the same content. Two edges, a channel, a record
+  that no longer exists, or an access parent that would not exist are all found
+  before any row changes and refused together, naming the first 20 threads and
+  edges of each kind. The `kind` index moves to
+  `chatter_kind_schema`, so PostgreSQL builds it after the data step commits.
+  **Upgrade:** hosts that have not applied `chatter_kind` copy both current
+  templates, in order; hosts that already applied them keep their copies.
+
+- **The universal admin holds the workflow-wide roles (#737).** `workflows/role`
+  admits `angee/role:admin#member` again, and the workflows install grants link
+  `workflows/role:editor` and `workflows/role:runner` to it, so `rebac.W004` no
+  longer warns. Admins already managed every workflow through its `admin`
+  relation, so no permission changes; the editor role still never publishes.
+  **Migration: none**; `rebac sync` (which provision runs) stores the union, then
+  `resources load` writes the two install grants.
+
 - **Policy change: a workflow run's starter may cancel its own run.** The run's
   `cancel` permission admits its starter or a workflow `write` holder, including
   a service user that started it with only `comment`. Immediate and deferred
@@ -404,12 +473,17 @@ live in code docstrings.
   **Upgrade:** after `parent_link`, copy
   `src/angee/messaging/compose_migrations/messaging/chatter_kind.py` into the
   host's messaging history and replace its placeholder with that explicit leaf,
-  before automatic migration authoring or provisioning. It classifies threads
-  (a parentless chatter thread adopts its only chatter edge's record as parent),
-  retains follower receipts and notifications, then removes live chatter edges;
-  reversal recreates those edges with new ids. Keep this template until hosts
-  carrying chatter attachments have crossed the upgrade. Fresh hosts use their
-  initial migrations. No permission grants change.
+  then copy `chatter_kind_schema.py` directly after it (its placeholder names
+  `chatter_kind`), before automatic migration authoring or provisioning. The data
+  step classifies threads (a parentless chatter thread adopts its only chatter
+  edge's record as parent, with its family and history rows), retains follower
+  receipts and notifications, then removes live chatter edges; the schema step
+  then indexes `kind` and adds the chatter constraints. Reversal recreates those
+  edges with new ids. A refused data step names the threads and edges it
+  refuses and changes nothing: give each thread its record or remove the stray
+  edge, then migrate again. Keep these templates until hosts carrying chatter attachments have
+  crossed the upgrade. Fresh hosts use their initial migrations. No permission
+  grants change.
 
 - **Populated pre-R1 hosts cross R1 and the parent rename with templates.** The
   R1 schema templates add columns but carry no data, and the `parent_link`

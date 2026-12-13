@@ -1,0 +1,10 @@
+# The universal admin (angee/role:admin) holds both workflow-wide roles, so its grants
+# flow into them like every other role's. It already manages every workflow through
+# the workflow's own admin relation; these rows keep the role tier complete.
+rows:
+  - resource: workflows/role:editor
+    relation: member
+    subject: angee/role:admin#member
+  - resource: workflows/role:runner
+    relation: member
+    subject: angee/role:admin#member

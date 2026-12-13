@@ -259,7 +259,8 @@ def test_a_set_of_three_folds_into_the_oldest_and_loses_no_value_unpinned(db: No
         ),
         pytest.param(
             lambda owner: [*_organizations(owner), *_people(owner, "Example Ltd", value="ltd@example.com")],
-            "Only people, or only organizations, merge together.", id="mixed-kinds",
+            "Only people, or only organizations, merge together; a party of neither kind merges into either.",
+            id="mixed-kinds",
         ),
     ],
 )
@@ -309,6 +310,58 @@ def test_the_owner_refuses_to_merge_a_person_with_an_organization(db: None) -> N
 
     with actor_context(owner), pytest.raises(ValidationError, match="Only people, or only organizations"):
         Party.objects.get(pk=person.pk).merge(records=[organization.public_id])
+
+
+def test_a_party_of_no_kind_merges_into_a_person_or_an_organization_and_adopts_its_kind(db: None) -> None:
+    """A supplier a person named from a bill is a plain party: it folds into a person or an organization."""
+
+    del db
+    owner = create_user("duplicates-plain")
+    with system_context(reason="duplicates plain parties"):
+        person = Person._base_manager.create(display_name="Ada Example", created_by=owner)
+        organization = Organization._base_manager.create(display_name="Example Ltd", created_by=owner)
+        plain = [Party._base_manager.create(display_name=name, created_by=owner) for name in ("Ada", "Example")]
+        introduced = Party._base_manager.create(display_name="Introduced", introduced_by=plain[1], created_by=owner)
+
+    with actor_context(owner):
+        Party.objects.get(pk=person.pk).merge(records=[plain[0].public_id])
+        Party.objects.get(pk=organization.pk).merge(records=[plain[1].public_id])
+
+    assert _merged_into(*plain) == [person.pk, organization.pk]
+    with system_context(reason="duplicates readback"):
+        assert Party._base_manager.get(pk=introduced.pk).introduced_by_id == organization.pk
+        assert [Party._base_manager.get(pk=row.pk).concrete_kind for row in (person, organization)] == [
+            "person", "organization",
+        ]
+
+
+def test_a_party_of_no_kind_takes_no_person_or_organization(db: None) -> None:
+    """A survivor of no kind has no place for a person's or an organization's own facts."""
+
+    del db
+    owner = create_user("duplicates-plain-survivor")
+    with system_context(reason="duplicates plain survivor"):
+        plain = Party._base_manager.create(display_name="Example", created_by=owner)
+        person = Person._base_manager.create(display_name="Example", created_by=owner)
+
+    with actor_context(owner), pytest.raises(ValidationError, match="a party of neither kind merges into either"):
+        Party.objects.get(pk=plain.pk).merge(records=[person.public_id])
+    assert _merged_into(person) == [None]
+
+
+def test_a_batch_set_with_a_party_of_no_kind_keeps_its_member_of_a_kind(db: None) -> None:
+    """The older plain party adopts the organization's kind: the organization survives, though it is newer."""
+
+    del db
+    owner = create_user("duplicates-plain-batch")
+    with system_context(reason="duplicates plain batch"):
+        plain = Party._base_manager.create(display_name="Example Ltd", created_by=owner)
+        organization = Organization._base_manager.create(display_name="Example Ltd", created_by=owner)
+    assert _created_at(plain) <= _created_at(organization)
+
+    assert _merge(owner, [plain, organization]) == [("merged", organization.pk, "")]
+    assert _merged_into(plain) == [organization.pk]
+    assert _created_at(organization) == _created_at(plain)
 
 
 def _account(kind: str) -> Any:

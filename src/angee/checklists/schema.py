@@ -74,6 +74,8 @@ class ChecklistItemType:
     blocking: bool
     status: str
     detail: str
+    codes: list[str]
+    """Why the item has its status, as the checklist names it for a program; ``detail`` says it to a person."""
     stale: bool
     recorded_at: datetime | None
     evidence: list[ChecklistEvidenceType]
@@ -172,6 +174,7 @@ def _project(record: ChecklistMixin, *, evidence: bool, waiting: bool) -> Checkl
                 blocking=item.blocking,
                 status=item.status,
                 detail=item.detail,
+                codes=list(item.codes),
                 stale=item.stale,
                 recorded_at=item.recorded_at,
                 evidence=[
