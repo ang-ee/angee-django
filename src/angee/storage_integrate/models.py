@@ -6,6 +6,7 @@ import contextlib
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
+from time import monotonic
 from typing import TYPE_CHECKING, Any, ClassVar, Self, cast
 
 from django.apps import apps
@@ -25,7 +26,7 @@ from angee.integrate.models import (
     IntegrationManager,
     IntegrationQuerySet,
 )
-from angee.integrate.sync import current_progress_bridge
+from angee.integrate.sync import current_progress_bridge, sync_cycle_deadline
 from angee.storage import exceptions
 from angee.storage_integrate.mounts import MountBackend, MountBrowseResult, MountEntry, MountLocation
 
@@ -324,11 +325,19 @@ class Mount(Bridge, inherits="integrate.Integration"):
         return cast(MountBackend, self.live_impl)
 
     def _next_sync_at(self, *, now: Any) -> Any:
-        """Keep manual mounts unscheduled unless polling is explicitly enabled."""
+        """Continue a sync that stopped at its time budget at once; otherwise poll only when enabled.
 
-        if not self.config.get("poll_enabled"):
+        A completed run that reported ``budget_exhausted`` left the rest of its
+        source unread, so it is due again now, whether or not the mount polls.
+        Manual mounts otherwise stay unscheduled unless ``poll_enabled``.
+        """
+
+        scheduled = super()._next_sync_at(now=now)
+        if scheduled is None:
             return None
-        return super()._next_sync_at(now=now)
+        if self.sync_stage == self.SyncStage.COMPLETED and self.sync_budget_exhausted:
+            return now
+        return scheduled if self.config.get("poll_enabled") else None
 
     def sync(self) -> int:
         """Reconcile the external source into this mount's storage drive, then close the backend's readers."""
@@ -336,12 +345,23 @@ class Mount(Bridge, inherits="integrate.Integration"):
         drive = self.drive
         if drive is None:
             raise ValidationError({"drive": "The mount requires a storage drive."})
+        deadline = sync_cycle_deadline(self.config, now=monotonic())
         with contextlib.closing(self.backend) as backend:
-            return self._reconcile(backend, drive)
+            return self._reconcile(backend, drive, deadline=deadline)
 
-    def _reconcile(self, backend: MountBackend, drive: Any) -> int:
-        """Mirror the source tree and files into ``drive`` and return the changed-file count."""
+    def _reconcile(self, backend: MountBackend, drive: Any, *, deadline: float) -> int:
+        """Mirror the source tree and files into ``drive`` and return the changed-file count.
 
+        A run that reaches ``deadline`` stops before its next directory or file
+        and reports ``budget_exhausted``; the next run resumes where it stopped,
+        because every file it already placed is unchanged on its File row. Only a
+        complete walk trashes vanished files and prunes folders: a partial one
+        has not seen the rest of the source. A continuation that stops again
+        having placed nothing and scanned no further than the run it continues
+        would repeat forever, so it fails instead.
+        """
+
+        continued_from = self._budget_exhausted_scan()
         try:
             backend.check_source()
         except ValidationError as error:
@@ -368,9 +388,14 @@ class Mount(Bridge, inherits="integrate.Integration"):
             "scanned": 0,
         }
 
-        self._mirror_directories(backend, drive=drive, folder_model=folder_model, cache=folder_cache, counts=counts)
+        stopped = self._mirror_directories(
+            backend, drive=drive, folder_model=folder_model, cache=folder_cache, counts=counts, deadline=deadline
+        )
 
-        for entry in backend.iter_entries():
+        for entry in () if stopped else backend.iter_entries():
+            if monotonic() >= deadline:
+                stopped = True
+                break
             counts["scanned"] += 1
             seen_keys.add(entry.storage_key)
             prior = previous.get(entry.storage_key)
@@ -431,6 +456,13 @@ class Mount(Bridge, inherits="integrate.Integration"):
 
             self._report_batch(counts)
 
+        if stopped:
+            if counts["changed"] == 0 and counts["scanned"] <= continued_from:
+                raise IntegrationError(
+                    "The mount's sync cannot get further within its time budget; raise its sync_time_budget.",
+                )
+            self._report_progress(counts, budget_exhausted=True)
+            return counts["changed"]
         seen_keys.update(backend.observed_keys)
         counts["scanned"] += backend.scan_errors
         counts["errors"] += backend.scan_errors
@@ -553,8 +585,9 @@ class Mount(Bridge, inherits="integrate.Integration"):
         folder_model: Any,
         cache: dict[tuple[str, ...], Any | None],
         counts: dict[str, int],
-    ) -> None:
-        """Ensure a Folder row for every source directory, empty ones included.
+        deadline: float,
+    ) -> bool:
+        """Ensure a Folder row for every source directory, empty ones included; return whether ``deadline`` stopped it.
 
         Runs before the file pass so an empty directory still mirrors into the
         tree, and so each file's parent folder is already resolved in ``cache``.
@@ -568,6 +601,8 @@ class Mount(Bridge, inherits="integrate.Integration"):
         """
 
         for directory in backend.iter_directories():
+            if monotonic() >= deadline:
+                return True
             try:
                 folder_model.objects.ensure_path(
                     drive,
@@ -579,6 +614,7 @@ class Mount(Bridge, inherits="integrate.Integration"):
             except DataError, exceptions.UploadError, OSError, ValidationError:
                 counts["errors"] += 1
                 continue
+        return False
 
     def _entry_folder(
         self, entry: MountEntry, *, drive: Any, folder_model: Any, cache: dict[tuple[str, ...], Any | None]
@@ -596,14 +632,43 @@ class Mount(Bridge, inherits="integrate.Integration"):
         if counts["scanned"] % _PROGRESS_BATCH_SIZE == 0:
             self._report_progress(counts)
 
-    def _report_progress(self, counts: dict[str, int], *, complete: bool = False) -> None:
-        """Publish mount counters through the generic bridge change stream."""
+    def _budget_exhausted_scan(self) -> int:
+        """Return how far the run this one continues scanned, or 0 when it is not a continuation.
+
+        Read before this run reports: the retained ``details`` are still the
+        previous run's, which :attr:`sync_budget_exhausted` no longer shows once
+        this attempt's marker is set.
+        """
+
+        details = self.sync_progress.get("details") if isinstance(self.sync_progress, Mapping) else None
+        if not isinstance(details, Mapping) or details.get("budget_exhausted") is not True:
+            return 0
+        scanned = details.get("scanned")
+        return scanned if isinstance(scanned, int) else 0
+
+    def _report_progress(
+        self, counts: dict[str, int], *, complete: bool = False, budget_exhausted: bool = False
+    ) -> None:
+        """Publish mount counters through the generic bridge change stream.
+
+        ``budget_exhausted`` marks a run that stopped at its time budget
+        (``Bridge.sync_budget_exhausted``), so the mount continues it.
+        """
 
         bridge = current_progress_bridge()
         if bridge is None:
             return
+        if budget_exhausted:
+            message = "Mount sync time budget reached; continuing"
+        else:
+            message = "Mount sync completed" if complete else "Mount sync in progress"
         bridge.report_progress(
             "syncing",
-            message="Mount sync completed" if complete else "Mount sync in progress",
-            details={"backend": self.backend_class, "mode": str(self.mode), **counts},
+            message=message,
+            details={
+                "backend": self.backend_class,
+                "mode": str(self.mode),
+                **counts,
+                **({"budget_exhausted": True} if budget_exhausted else {}),
+            },
         )

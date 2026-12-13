@@ -7,7 +7,7 @@ from django.apps import apps
 from rebac import current_actor, system_context
 
 from angee.base.testing.queries import assert_flat_list_queries
-from angee.graphql.testing.documents import measure_graphql_document
+from angee.graphql.testing.documents import execute_schema, measure_graphql_document
 from angee.graphql.testing.schemas import addon_schema
 from angee.iam.testing import create_user
 from angee.projects import schema as projects_schema
@@ -40,6 +40,15 @@ def test_task_work_keys_are_flat_and_keep_queue_redaction(record_property):
     assert any(value is None for value in expected.values())
     assert any(value is not None for value in expected.values())
     record_property("queries_2_and_12", [read.statements for read in reads])
+
+
+@pytest.mark.django_db
+def test_work_key_requires_a_guarded_queue_expression(monkeypatch, caplog):
+    schema = addon_schema(projects_schema.schemas, "console", work_schema.schemas)
+    monkeypatch.setattr(work_schema, "actor_scoped_relation_expression", lambda *args, **kwargs: None)
+    result = execute_schema(schema, "{ project_tasks { work_key } }", user=create_user("key-reader"))
+    assert result.data is None and result.errors[0].extensions == {"code": "INTERNAL"}
+    assert "ImproperlyConfigured" in caplog.text
 
 
 @pytest.mark.django_db

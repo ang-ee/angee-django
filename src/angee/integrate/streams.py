@@ -46,10 +46,10 @@ from angee.integrate.states import (
 from angee.integrate.sync import (
     current_progress_bridge,
     progress_bridge_context,
+    sync_cycle_deadline,
     sync_deadline,
     sync_deadline_context,
 )
-from angee.jobs.timeouts import task_time_budget
 from angee.provenance.context import changeset, current_changeset
 
 logger = logging.getLogger(__name__)
@@ -1574,8 +1574,7 @@ def sync_bridge(bridge: Any) -> int:
     """
 
     config = bridge.config
-    worker_budget = task_time_budget().total_seconds()
-    deadline = monotonic() + max(0.0, min(worker_budget, float(config.get("sync_time_budget", worker_budget))))
+    deadline = sync_cycle_deadline(config, now=monotonic())
     adapter = bridge.capability_impl
     try:
         # The cycle's deadline is set once: _drain's identity reads and sweep read it, and each
