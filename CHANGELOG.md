@@ -79,7 +79,9 @@ live in code docstrings.
   and lock waits are bounded and all Jobs hosts default to Redis connect and
   socket timeouts of 1 s and 2 s respectively. For external or TLS Redis, tune
   dotted keys such as `CELERY_BROKER_TRANSPORT_OPTIONS.socket_connect_timeout`.
-  Assigning the whole mapping replaces the other bounds. See the
+  Assigning the whole mapping replaces the other bounds. On a process-mode
+  stack, restart the `angee dev` supervisor after the re-render: it cannot
+  load services added while it runs. See the
   [upgrade and rollback steps](src/angee/jobs/README.md#upgrading-a-stack).
 
 - **A task names the parties its source names.** `projects.Participant` is a

@@ -53,13 +53,24 @@ with `--disable-prefetch` and run expired or revoked tasks waiting in the
 threads pool (#10345, #11078). Budget memory and database connections for
 two additional full-application processes per Celery stack.
 
-Remove `control` from any extra queue list. Use
-`angee --root "$ANGEE_ROOT" stack update --template` to render both services.
-Until then the worker layout and routing remain unchanged. Use the operator
-to stop the old worker running beat before starting the new scheduler. Restart
-all Python consumers together so producers and workers agree on queue names.
+Remove `control` from any extra queue list. Preview with
+`angee --root "$ANGEE_ROOT" stack update --template --dry-run` and check the
+diff for inputs and environment the stack set itself (for example worker
+concurrency): a re-render applies the template's answers, so pass `--input`
+for stack-specific values and restore environment the template does not own.
+Then apply it to render both services. Until then the worker layout and
+routing remain unchanged. Use the operator to stop the old worker running beat
+before starting the new scheduler. Restart all Python consumers together so
+producers and workers agree on queue names.
 See [stack lifecycle](../../../docs/howto/getstarted.md#restart-the-running-stack).
 No database migration is required.
+
+**Process-mode stacks.** A running process-compose supervisor (`angee dev`)
+loads only the services it started with; it refuses to start
+`celery-control` and `celery-beat` after the re-render. Restart the supervisor
+to load them. Between stopping the old worker and that restart no scheduler
+runs, so workflow ticks and recovery pause: keep the gap short, or apply the
+re-render while the stack is stopped and start it once.
 
 **Rollback.** An older render removes the only consumer of `control` and
 strands cancellation retries there. Stop new control publications and drain
