@@ -21,10 +21,19 @@ never skip an older one. ``conversations.replies`` is earliest-first, allowing
 each active thread's watermark to advance after every bounded slice. Thread
 parents whose parent/latest-reply timestamp falls outside ``backfill_days`` are
 pruned, which bounds the independent late-reply rescan.
+
+A conversation discovery lists but Slack refuses to read
+(``_UNREADABLE_CONVERSATION_ERRORS``: a DM or channel the token can see but no
+longer read) is skipped for the poll and its refusal kept as
+``conversation.unreadable``; its watermarks stay, so reading resumes where it
+stopped once access returns. A thread whose parent was deleted leaves the reply
+rescan. Token-wide refusals (``invalid_auth``, ``token_revoked``,
+``missing_scope``) and rate limits still fail the poll.
 """
 
 from __future__ import annotations
 
+import logging
 from collections import deque
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -33,6 +42,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from time import monotonic, sleep
 from typing import Any, ClassVar
+from urllib.parse import urlsplit
 
 from slack_sdk import WebClient
 from slack_sdk.errors import SlackApiError
@@ -47,7 +57,7 @@ from slack_sdk.http_retry import (
 from angee.integrate.states import StreamDefinition
 from angee.integrate.streams import CursorInvalid, StreamPage
 from angee.messaging.backends import ChannelBackend, MediaItem, ParsedMessage
-from angee.messaging_integrate_slack.identity import current_message, parsed_message, response_data
+from angee.messaging_integrate_slack.identity import current_message, parsed_message, referenced_users, response_data
 
 _CONVERSATION_TYPES = "public_channel,private_channel,mpim,im"
 _PAGE_LIMIT = 200
@@ -57,10 +67,45 @@ _DEFAULT_MAX_MEDIA_BYTES = 50_000_000
 _DEFAULT_MAX_BATCH_BYTES = 64_000_000
 _MAX_REQUEST_RETRIES = 5
 _MAX_RATE_LIMIT_SLEEP_SECONDS = 60.0
+_UNREADABLE_CONVERSATION_ERRORS = frozenset(
+    {"channel_not_found", "not_in_channel", "channel_is_limited_access", "team_access_not_granted"}
+)
+"""Slack refusals of one conversation's history or replies that leave the token's other conversations readable."""
+_UNKNOWN_USER_ERRORS = frozenset({"user_not_found", "user_not_visible"})
+"""``users.info`` refusals that leave the user unnamed (the raw id stays) without failing the poll."""
+_SLACK_FILE_HOSTS = ("slack.com", "slack-gov.com")
+"""Hosts that may receive the user token: Slack serves a file's bytes only from these and their subdomains."""
+
+logger = logging.getLogger(__name__)
 
 
 class SlackRateLimitError(TimeoutError):
     """Slack kept this poll rate-limited beyond its bounded retry/time budget."""
+
+
+class _ConversationUnreadable(Exception):
+    """Slack refused one conversation's history or replies with a conversation-scoped error."""
+
+    def __init__(self, code: str) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+def _slack_error_code(error: SlackApiError) -> str:
+    return str(response_data(error.response).get("error") or "")
+
+
+@contextmanager
+def _conversation_scope() -> Iterator[None]:
+    """Translate a conversation-scoped Slack refusal; every other API error propagates unchanged."""
+
+    try:
+        yield
+    except SlackApiError as error:
+        code = _slack_error_code(error)
+        if code in _UNREADABLE_CONVERSATION_ERRORS:
+            raise _ConversationUnreadable(code) from error
+        raise
 
 
 class _RateLimitRetryHandler(RateLimitErrorRetryHandler):
@@ -220,19 +265,35 @@ class SlackChannelBackend(ChannelBackend):
         self._page_bound = max(1, page_bound)
         while self._work:
             work = self._work[0]
-            if not work.history_done:
-                batch = self._history_batch(work, deadline=deadline)
+            try:
+                if not work.history_done:
+                    batch = self._history_batch(work, deadline=deadline)
+                    if batch:
+                        return StreamPage(records=batch, cursor=deepcopy(self._cursor), exhausted=False)
+                    if not work.history_done:
+                        continue
+                batch = self._reply_batch(work, deadline=deadline)
                 if batch:
                     return StreamPage(records=batch, cursor=deepcopy(self._cursor), exhausted=False)
-                if not work.history_done:
+                if work.replies:
                     continue
-            batch = self._reply_batch(work, deadline=deadline)
-            if batch:
-                return StreamPage(records=batch, cursor=deepcopy(self._cursor), exhausted=False)
-            if work.replies:
-                continue
+            except _ConversationUnreadable as refusal:
+                self._skip_unreadable(stream.partition, refusal.code)
             self._work.popleft()
         return StreamPage(records=(), cursor=deepcopy(self._cursor), exhausted=True)
+
+    def _skip_unreadable(self, partition: str, code: str) -> None:
+        """Record why this conversation was skipped, warning once per change of refusal."""
+
+        entry = self._conversation_cursor()
+        if entry.get("unreadable") != code:
+            logger.warning(
+                "Slack channel %s cannot read conversation %s (%s); it is skipped until access returns.",
+                self.bridge.pk,
+                partition,
+                code,
+            )
+        entry["unreadable"] = code
 
     def _conversation_work(self, conversation: dict[str, Any]) -> _ConversationWork:
         """Build one conversation plan, including its bounded active-thread set."""
@@ -322,13 +383,14 @@ class SlackChannelBackend(ChannelBackend):
                 channel_id, oldest=oldest, cursor=cursor, latest=last_ts if after_ts else "", deadline=deadline
             )
         except SlackApiError as error:
-            if not cursor or str(response_data(error.response).get("error") or "") != "invalid_cursor":
+            if not cursor or _slack_error_code(error) != "invalid_cursor":
                 raise
             # Only the history pagination state expired; conversation and
             # thread watermarks remain valid in the successor generation.
             retained = deepcopy(self._cursor)
             retained["conversation"].pop("history", None)
             raise CursorInvalid(cursor=retained) from error
+        entry.pop("unreadable", None)
         messages = [dict(raw) for raw in data.get("messages") or () if isinstance(raw, Mapping)]
         target = _latest_timestamp(messages, floor=last_ts)
         return _HistoryPage(
@@ -349,7 +411,7 @@ class SlackChannelBackend(ChannelBackend):
     ) -> Mapping[str, Any]:
         """Call one bounded Slack history page."""
 
-        with self._rate_limit_retry.deadline(deadline):
+        with _conversation_scope(), self._rate_limit_retry.deadline(deadline):
             response = self._client_or_create().conversations_history(
                 channel=channel_id,
                 oldest=oldest,
@@ -383,15 +445,23 @@ class SlackChannelBackend(ChannelBackend):
         while conversation.replies:
             work = conversation.replies[0]
             if work.page is None:
-                with self._rate_limit_retry.deadline(deadline):
-                    response = self._client_or_create().conversations_replies(
-                        channel=channel_id,
-                        ts=work.parent_ts,
-                        oldest=work.oldest,
-                        inclusive=False,
-                        limit=min(_PAGE_LIMIT, self._batch_size() + 1),
-                        cursor=work.cursor or None,
-                    )
+                try:
+                    with _conversation_scope(), self._rate_limit_retry.deadline(deadline):
+                        response = self._client_or_create().conversations_replies(
+                            channel=channel_id,
+                            ts=work.parent_ts,
+                            oldest=work.oldest,
+                            inclusive=False,
+                            limit=min(_PAGE_LIMIT, self._batch_size() + 1),
+                            cursor=work.cursor or None,
+                        )
+                except SlackApiError as error:
+                    if _slack_error_code(error) != "thread_not_found":
+                        raise
+                    # The parent was deleted: its replies are gone with it, so the rescan forgets it.
+                    self._cursor_threads().pop(work.parent_ts, None)
+                    conversation.replies.popleft()
+                    continue
                 data = response_data(response)
                 messages = [dict(raw) for raw in data.get("messages") or () if isinstance(raw, Mapping)]
                 work.page = _HistoryPage(
@@ -481,21 +551,64 @@ class SlackChannelBackend(ChannelBackend):
     def _parse_without_media(
         self,
         raw: Mapping[str, Any],
-        conversation: Mapping[str, Any],
+        conversation: dict[str, Any],
         *,
         deadline: float | None,
     ) -> ParsedMessage | None:
         """Reject transport noise before resolving any attachment bytes."""
 
+        self._read_members(conversation, deadline=deadline)
         return parsed_message(
             raw,
             conversation=conversation,
             team_id=self._team_id(),
             own_id=self._own_id(),
-            users=self._user_cache(deadline=deadline),
+            users=self._user_cache(referenced_users(raw, conversation), deadline=deadline),
+            channels=self._conversations,
         )
 
-    def _user_cache(self, *, deadline: float | None) -> dict[str, dict[str, Any]]:
+    def _read_members(self, conversation: dict[str, Any], *, deadline: float | None) -> None:
+        """Read a group DM's members once per discovery, so its title can name them."""
+
+        if not conversation.get("is_mpim") or "members" in conversation:
+            return
+        members: list[str] = []
+        cursor = ""
+        while True:
+            with _conversation_scope(), self._rate_limit_retry.deadline(deadline):
+                response = self._client_or_create().conversations_members(
+                    channel=str(conversation["id"]), limit=_PAGE_LIMIT, cursor=cursor or None
+                )
+            data = response_data(response)
+            members.extend(str(item) for item in data.get("members") or () if item)
+            cursor = _next_cursor(data)
+            if not cursor:
+                break
+        conversation["members"] = members
+
+    def _user_cache(self, ids: set[str], *, deadline: float | None) -> dict[str, dict[str, Any]]:
+        """Return the ``users.list`` cache, completed by ``users.info`` for ``ids`` it lacks.
+
+        ``users.list`` holds only the workspace's own members; a Slack Connect
+        member of a shared channel or DM is read one at a time. A user Slack will
+        not show is cached as unknown, so it is asked for once per backend.
+        """
+
+        users = self._workspace_users(deadline=deadline)
+        for user_id in sorted(ids - users.keys()):
+            try:
+                with self._rate_limit_retry.deadline(deadline):
+                    response = self._client_or_create().users_info(user=user_id)
+            except SlackApiError as error:
+                if _slack_error_code(error) not in _UNKNOWN_USER_ERRORS:
+                    raise
+                users[user_id] = {}
+                continue
+            user = response_data(response).get("user")
+            users[user_id] = dict(user) if isinstance(user, Mapping) else {}
+        return users
+
+    def _workspace_users(self, *, deadline: float | None) -> dict[str, dict[str, Any]]:
         """Return this serial backend instance's paginated ``users.list`` cache."""
 
         if self._users is not None:
@@ -551,7 +664,7 @@ class SlackChannelBackend(ChannelBackend):
     def _download_file(self, file: Mapping[str, Any], *, cap: int | None = None) -> bytes | None:
         """Stream one private Slack file, reading no more than the configured cap plus one chunk."""
 
-        url = str(file.get("url_private") or "").strip()
+        url = _slack_file_url(file)
         limit = self._max_media_bytes() if cap is None else max(0, min(self._max_media_bytes(), cap))
         try:
             declared_size = int(file.get("size") or 0)
@@ -674,6 +787,23 @@ class SlackChannelBackend(ChannelBackend):
 def _next_cursor(data: Mapping[str, Any]) -> str:
     metadata = data.get("response_metadata")
     return str(metadata.get("next_cursor") or "") if isinstance(metadata, Mapping) else ""
+
+
+def _slack_file_url(file: Mapping[str, Any]) -> str:
+    """Return a file's ``url_private`` only when Slack itself hosts the bytes.
+
+    An external or remote file's ``url_private`` is its third-party location, which
+    must never receive the user token, so it stays an unavailable-media marker.
+    """
+
+    url = str(file.get("url_private") or "").strip()
+    if file.get("is_external") or not url:
+        return ""
+    parts = urlsplit(url)
+    host = (parts.hostname or "").lower()
+    if parts.scheme != "https" or not any(host == item or host.endswith(f".{item}") for item in _SLACK_FILE_HOSTS):
+        return ""
+    return url
 
 
 def _files(raw: Mapping[str, Any]) -> tuple[Mapping[str, Any], ...]:

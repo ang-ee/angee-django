@@ -5658,8 +5658,10 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
         Delegates to ``File.objects.ingest_bytes`` — the storage owner's
         server-side byte intake (draft → write → finalize) — so the attachment
         lands content-addressed and ``Part.file`` resolves. Message files are
-        ownerless occurrences in the message's canonical parent; ``created_by``
-        remains actor attribution.
+        ownerless rows placed directly in the message's canonical parent and
+        deduplicated there, so a user's personal file holding the same bytes
+        elsewhere on the drive never meets this intake; other parents share only
+        the verified blob. ``created_by`` remains actor attribution.
         ``filename`` is the resolved part name (the caller derives one when the
         source gave none); on a content-addressed dedup hit the existing File keeps
         its first name, so the reliable per-message name lives on ``Part.name``.
@@ -5670,15 +5672,13 @@ class MessageManager[MessageT: Message](_MessageManagerBase[MessageT]):
         file_model = apps.get_model("storage", "File")
         if parent is None:
             raise ValidationError("Message attachments require an initialized message parent.")
-        file, created = file_model.objects.ingest_bytes(
+        file, _created = file_model.objects.ingest_bytes(
             parsed.content,
             filename=filename or fallback_attachment_name(parsed.type),
             owner_id=None,
+            record=parent,
         )
-        occurrence = file.occurrence(parent)
-        if created and occurrence.pk != file.pk:
-            file.purge_if_unretained()
-        return occurrence
+        return file
 
     def _write_recipients(
         self, message: Any, rows: Iterable[tuple[Any, str, str, Any]], *, created_by_id: Any,
