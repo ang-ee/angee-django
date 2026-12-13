@@ -5,6 +5,7 @@
 src/angee/workflows/tests/test_workflows_definition.py
 src/angee/workflows/tests/test_workflows_concurrency.py
 src/angee/workflows/tests/test_workflows_execution_boundary.py
+src/angee/workflows_agents/tests/test_workflow_agent_steps.py::test_busy_conversation_cleanup_retries_the_whole_cancellation
 src/angee/workflows_celery/tests/test_workflows_celery_concurrency.py
 src/angee/workflows_celery/tests/test_workflows_celery_delivery.py
 tests/test_impl_concurrency.py

@@ -15,6 +15,7 @@ from celery import Task, shared_task
 from celery.exceptions import Retry
 from django.apps import apps
 from django.db import transaction
+from kombu import Producer
 from rebac import current_evaluator, evaluator_scope
 
 from angee.base.testing.host import render_project_entrypoint
@@ -238,6 +239,29 @@ def test_robust_enqueue_logs_failure_without_suppressing_later_delivery(monkeypa
     assert "Transport temporarily unavailable" in caplog.text
 
 
+@pytest.mark.django_db(transaction=True)
+def test_enqueue_bounds_publish_retries(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Inspect what reaches Kombu, including Celery's policy defaults."""
+    publish = Mock()
+    monkeypatch.setattr(Producer, "publish", publish)
+    enqueue_task("tests.outage", kwargs={})
+    publish.assert_called_once()
+    options = publish.call_args.kwargs
+    assert options["retry"] is True
+    assert options["retry_policy"]["max_retries"] == 1
+    assert options["retry_policy"]["interval_max"] <= 0.2
+
+
+def test_job_transport_bounds_redis_io_without_renaming_the_default_queue() -> None:
+    assert celery_app.conf.task_default_queue == "celery"
+    options = celery_app.conf.broker_transport_options
+    assert 0 < options["socket_connect_timeout"] <= 2
+    assert 0 < options["socket_timeout"] <= 5
+    assert options["max_retries"] <= 1
+    assert options["interval_start"] == 0
+    assert options["interval_step"] == options["interval_max"] == 0.2
+
+
 def test_job_autoconfig_declares_celery_defaults_only() -> None:
     """The framework jobs app owns Celery defaults, not addon task schedules."""
 
@@ -281,7 +305,7 @@ def test_beat_database_schedule_is_owned_by_code(monkeypatch: pytest.MonkeyPatch
 
 
 def test_beat_keeps_its_last_schedule_when_the_database_read_fails(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Embedded beat has no supervisor: a failed re-read must not end it."""
+    """The scheduler continues dispatching through a transient database read failure."""
 
     from django.db.utils import OperationalError
     from django_celery_beat.schedulers import DatabaseScheduler as NativeDatabaseScheduler
@@ -388,7 +412,8 @@ def test_celery_command_loads_declared_roots_before_importing_jobs(
 @pytest.mark.parametrize(
     "arguments",
     [
-        ["worker", "--beat", "--loglevel=INFO"],
+        ["beat", "--loglevel=INFO"],
+        ["worker", "-Q", "control", "--pool", "threads", "--concurrency", "2", "--disable-prefetch"],
         ["worker", "-Q", "whatsapp,telegram", "--pool", "threads", "--concurrency", "16", "--loglevel=INFO"],
     ],
 )

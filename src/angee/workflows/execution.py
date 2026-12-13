@@ -28,14 +28,19 @@ from angee.workflows.scheduling import ExecutionLimits, get_scheduler
 from angee.workflows.states import RecordOperation, StepRunStatus
 from angee.workflows.steps import AttemptRecord, Fail, Retryable, StepMode, Superseded
 from angee.workflows.transactions import (
+    RECOVERY_LOCK_TIMEOUT,
     RETRYABLE_REASONS,
     RETRYABLE_SQLSTATES,
     database_timeout,
     isolate_failure,
+    recovery_deadline,
+    recovery_expired,
     sqlstate,
 )
 
 logger = logging.getLogger(__name__)
+RECOVERY_SECONDS = 10
+"""Stop starting recovery work ten seconds into a tick so overdue delivery gets a turn."""
 TICK_CANDIDATE_LIMIT = 1000
 """Each tick action examines at most 1,000 candidates, including busy runs.
 
@@ -295,23 +300,34 @@ class WorkflowExecutor:
             )
 
     def tick(self) -> dict[str, int]:
-        """Retain the historical tick result and delegate delivery to the scheduler."""
-        redispatched = self.redispatch()
-        return self.recover() | {"redispatched": redispatched}
+        """Recover lifecycle work first. Even a failed prune must allow overdue delivery."""
+        try:
+            recovered = self.recover()
+        finally:
+            redispatched = self.redispatch()
+        return recovered | {"redispatched": redispatched}
 
     def recover(self) -> dict[str, int]:
         """Recover durable workflow lifecycle work independently of task registration.
 
         Schedules record their due occurrences before the trigger ledger drains, so
-        a due occurrence is admitted in the same tick. Occurrence rows past retention
+        new occurrences can be admitted in the same tick. Occurrence rows past retention
         are pruned after the runs that cited them.
         """
         triggers = apps.get_model("workflows", "Trigger").objects
-        return {"woken": self.wake(), "reaped": self.reap(),
-                "decisions": self.wake_decisions(), "runs": self.wake_runs(), "records": self.wake_records(),
-                "scheduled": triggers.record_occurrences(), "drained": triggers.drain(),
-                "pruned": self.run_model.objects.prune(),
-                "pruned_occurrences": apps.get_model("workflows", "TriggerEvent").objects.prune()}
+        phases: dict[str, Callable[[], int]] = {
+            "reaped": self.reap,
+            "woken": self.wake,
+            "decisions": self.wake_decisions,
+            "runs": self.wake_runs,
+            "records": self.wake_records,
+            "scheduled": triggers.record_occurrences,
+            "drained": triggers.drain,
+            "pruned": self.run_model.objects.prune,
+            "pruned_occurrences": apps.get_model("workflows", "TriggerEvent").objects.prune,
+        }
+        with recovery_deadline.set(time.monotonic() + RECOVERY_SECONDS):
+            return {name: 0 if recovery_expired() else phase() for name, phase in phases.items()}
 
     def wake_runs(self, run_id: Any = None) -> int:
         """After-commit delivery and tick recovery share the existing wake transition."""
@@ -337,12 +353,12 @@ class WorkflowExecutor:
         return self._each_candidate(candidates, self.step_model.wake)
 
     def cancel(self, run_id: int, *, actor: SubjectRef | None) -> None:
-        """Deliver an admitted user request or trusted lifecycle cancellation."""
+        """Recheck cancellation authority and leave a busy run tree for a later delivery."""
         scope = system_context(reason="workflows.cancel") if actor is None else nullcontext()
         with scope:
             run = self.run_model.system_queryset().filter(pk=run_id).first()
             if run is not None:
-                self.run_model.objects.cancel(run, actor=actor, timeout=None)
+                self.run_model.objects.cancel(run, actor=actor, timeout=RECOVERY_LOCK_TIMEOUT)
 
     def wake_records(self, *, content_type_id: int | None = None, object_id: Any = None) -> int:
         """Share after-commit delivery and pending-watch tick recovery with every wake kind."""
@@ -358,8 +374,10 @@ class WorkflowExecutor:
         with system_context(reason="workflows.tick"):
             candidates = candidates.in_active_runs()
             for pk, run_id in list(candidates.order_by("pk").values_list("pk", "run_id")[:TICK_CANDIDATE_LIMIT]):
+                if recovery_expired():
+                    break
                 try:
-                    with isolate_failure(f"tick candidate {pk}"):
+                    with isolate_failure(f"tick candidate {pk}", lock_timeout=RECOVERY_LOCK_TIMEOUT):
                         with self.run_model.objects.lock_run(run_id, skip_locked=True) as run:
                             if run is None or run.is_terminal:
                                 continue
