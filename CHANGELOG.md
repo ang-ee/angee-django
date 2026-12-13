@@ -10,6 +10,63 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **A Slack conversation the token cannot read no longer fails the sync.**
+  `conversations.history`, `conversations.replies` or `conversations.members`
+  refusing one conversation (`channel_not_found`, `not_in_channel`,
+  `channel_is_limited_access`, `team_access_not_granted`) skips it for the poll,
+  logs one warning and keeps the refusal in its stream cursor as
+  `conversation.unreadable`; its watermarks stay, so it resumes when access
+  returns. A deleted thread parent (`thread_not_found`) leaves the reply rescan.
+  Token-wide refusals and rate limits still fail the poll. Senders, mentions and
+  titles carry names: a user `users.list` lacks (a Slack Connect member) is read
+  once through `users.info`; `<@U…>`, `<#C…>`, `<!here>` and links render as
+  Slack shows them; a channel is titled `#name`, a DM its peer and a group DM
+  its other members. An integration's post (`bot_message`) lands, sent by the
+  bot under its posted name. A Slack thread reply answers its parent through
+  `in_reply_to`, so it lands with `Message.reply_to`. The user token is sent only
+  to Slack file hosts; an external file (`is_external`, a foreign host) stays a
+  media marker. **Upgrade:** none; rows ingested before keep raw mention text
+  and no reply pointer until their conversation is read again (a stream resync),
+  and a thread keeps a title it already has.
+- **A pre-R1 image drive serves images again.** Before R1, storage's image
+  drive gave every signed-in user read through one stored `viewer` grant to every
+  user (`auth/user:*`); R1 states that audience as the drive's `signed_in`
+  visibility, and `DriveManager.image_drive` refuses a drive that holds any
+  grant. No upgrade removed the old grant, so on every host that provisioned its
+  image drive before R1 each `FileManager.ingest_image` (contact photos, chat
+  avatars, logos) failed with `UploadTargetNotFound`. The
+  `storage/image_drive_audience` template gives each drive holding that grant
+  `signed_in` visibility, the same audience, and deletes the grant; it refuses,
+  naming them, wildcard drive grants R1 has no equivalent for (another relation
+  or subject type, a userset, a caveat or an expiry). `ingest_image`'s error now
+  names both reasons there may be no image drive instead of only a missing
+  default drive.
+  **Upgrade:** a host whose storage ran before R1 archives the database,
+  quiesces web and workers, copies the template to
+  `runtime/storage/migrations/<next>_image_drive_audience.py` after the storage
+  templates it copied for R1 (`parent_link` last), replacing `0000_storage_leaf`
+  with its explicit previous storage migration, and migrates. Hosts without such
+  a grant need not copy it. Fresh hosts provision the image drive with
+  `signed_in` visibility and need nothing.
+
+- **A message attachment lands in its message's parent, never on the drive
+  root.** Inbound attachments used to land ownerless on the default drive root
+  first and were then copied into the message's parent. The drive root holds
+  one row per content hash, so any personal file there with the same bytes (on
+  an upgraded host, every pre-R1 attachment, which the channel owner owned)
+  refused the ingest with "The existing bytes belong to a personal file". The
+  sync or live session then failed on that message on every retry, and no later
+  mail or chat arrived. `ingest_bytes(..., record=message.parent)` now stores
+  the attachment directly where the message lives. An ownerless ingest that
+  meets identical bytes already in its own parent, a record included, returns
+  that row (`created` false) instead of "identical bytes already exist", so a
+  logo repeated in one thread deduplicates. Pre-R1 attachments keep their owner
+  and remain readable as before. No migration.
+- **A mount whose source went away says so.** A sync whose `check_source` refuses
+  (a moved local folder, a missing iPhone backup) now fails with "The mount's
+  source is missing or unreadable; restore it or remove the mount." instead of
+  the generic invalid-configuration refusal. Provisioning still receives the
+  backend's `ValidationError`.
 - **Celery recovery has dedicated capacity.** Land this change after both
   #758 (`feature/beat-expires`), which preserves the workflow tick's 45-second
   expiry, and #759 (`feature/celery-main`), which pins Celery to `0e500e09c40a`.
