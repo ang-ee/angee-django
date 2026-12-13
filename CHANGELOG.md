@@ -10,6 +10,12 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **A reset may keep one cited revision of a lineage.**
+  `Extraction.objects.discard_after(kept_id, ids, actor=...)` discards exactly the
+  revisions newer than `kept_id` and moves the lineage head back to it, under
+  `discard_exact`'s lock, manage authority and native protection. The kept
+  revision and older ones stay unchanged; the next retention allocates the
+  revision after it. `discard_exact` still takes only complete lineages.
 - **A Slack conversation the token cannot read no longer fails the sync.**
   `conversations.history`, `conversations.replies` or `conversations.members`
   refusing one conversation (`channel_not_found`, `not_in_channel`,
