@@ -69,6 +69,12 @@ primary when it has no live one, and never displaces a live primary. An address
 whose every statement is withdrawn keeps its row but stops being primary
 (`Address.apply_resolved`). A pull mapping's free-text location becomes an
 address only in the forms `AddressManager.from_text` reads; it never guesses.
+A party merge moves the merged party's addresses through `AddressManager.merge`
+(`Address.merge_contract`): the kept party keeps its primary, so a moved primary
+becomes a secondary address when it has one, and an address it already holds
+(`AddressManager.identity_key`) folds into its row with every statement
+(`Address.merge_collapse`), the copy left in the trash on the merged party. A
+later landing restates the row the merge left and displaces no live primary.
 
 A party's `created_at` is the earliest time its provenance states. A contact
 carries the time its source says the record was created (`ParsedContact.created_at`,
