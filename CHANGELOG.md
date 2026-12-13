@@ -10,6 +10,27 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **A pre-R1 image drive serves images again.** Before R1, storage's image
+  drive gave every signed-in user read through one stored `viewer` grant to every
+  user (`auth/user:*`); R1 states that audience as the drive's `signed_in`
+  visibility, and `DriveManager.image_drive` refuses a drive that holds any
+  grant. No upgrade removed the old grant, so on every host that provisioned its
+  image drive before R1 each `FileManager.ingest_image` (contact photos, chat
+  avatars, logos) failed with `UploadTargetNotFound`. The
+  `storage/image_drive_audience` template gives each drive holding that grant
+  `signed_in` visibility, the same audience, and deletes the grant; it refuses,
+  naming them, wildcard drive grants R1 has no equivalent for (another relation
+  or subject type, a userset, a caveat or an expiry). `ingest_image`'s error now
+  names both reasons there may be no image drive instead of only a missing
+  default drive.
+  **Upgrade:** a host whose storage ran before R1 archives the database,
+  quiesces web and workers, copies the template to
+  `runtime/storage/migrations/<next>_image_drive_audience.py` after the storage
+  templates it copied for R1 (`parent_link` last), replacing `0000_storage_leaf`
+  with its explicit previous storage migration, and migrates. Hosts without such
+  a grant need not copy it. Fresh hosts provision the image drive with
+  `signed_in` visibility and need nothing.
+
 - **A task names the parties its source names.** `projects.Participant` is a
   party's involvement in one project or one task (`task` beside a now optional
   `project`; exactly one is set). The task mapping resolves bound `parties`
