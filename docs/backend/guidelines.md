@@ -2755,8 +2755,11 @@ bridge advisory lock as polling and delivery settlement.
   verbs cannot clear.
 - **Only a known-broken handshake latches.** A transient failure
   (`angee.integrate.errors.is_transient_failure`: a dropped connection, a DNS or
-  resource error, a crashed session process) is not evidence the account needs
-  repair, so it must never park a live bridge behind the operator's verb.
+  resource error, a crashed session process, a failure processing a received
+  event — `angee.integrate.session.LiveEventError`) is not evidence the account
+  needs repair, so it must never park a live bridge behind the operator's verb.
+  One received item that cannot land is logged and skipped by its session
+  (`LiveChannelSession` skips the message) rather than ending the session.
   `Bridge.record_live_session_failure` owns every live-session failure: it shows
   a transient one on the sync axis and defers the reconciler's restart
   (`live_retry_at`) by the shared doubling backoff. Pairing, the generic repair
