@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import threading
 import time
 import traceback
 from collections.abc import Callable, Iterator
@@ -14,7 +15,7 @@ from typing import Any
 from django.apps import apps
 from django.core.exceptions import ValidationError
 from django.db import OperationalError, connection, transaction
-from django.utils import timezone
+from django.db.models.functions import Now
 from rebac import SubjectRef, actor_context, generic_target, system_context
 from rebac.actors import is_sudo
 
@@ -26,7 +27,7 @@ from angee.provenance.evidence import EvidenceReference, ReferenceAdmissionDenie
 from angee.workflows.context import StepContext
 from angee.workflows.scheduling import ExecutionLimits, get_scheduler
 from angee.workflows.states import RecordOperation, StepRunStatus
-from angee.workflows.steps import AttemptRecord, Fail, Retryable, StepMode, Superseded
+from angee.workflows.steps import AttemptInterrupted, AttemptRecord, Fail, Retryable, StepMode, Superseded
 from angee.workflows.transactions import (
     RETRYABLE_REASONS,
     RETRYABLE_SQLSTATES,
@@ -36,6 +37,9 @@ from angee.workflows.transactions import (
 )
 
 logger = logging.getLogger(__name__)
+FENCE_FIRST_PROBE = 1.0
+"""Minimum seconds for settlement's first database check, even if the local budget ran out."""
+
 TICK_CANDIDATE_LIMIT = 1000
 """Each tick action examines at most 1,000 candidates, including busy runs.
 
@@ -46,6 +50,8 @@ cannot hide later items within this bound; each is independently rechecked.
 
 class WorkflowExecutor:
     """Compose run locks, actor-scoped bodies and conditional row transitions."""
+
+    stopping = threading.Event()
 
     @property
     def run_model(self) -> Any:
@@ -120,13 +126,22 @@ class WorkflowExecutor:
                         attempt = self.step_model.objects.claim(step_run, limits=limits)
                         if attempt is None:
                             return False
+                        horizon = self._horizon(step_run)
                         step = step_run.step
                         actor = run.run_as
                         node = run.version.definition.node(step_run.node_key)
                     ctx = StepContext(
-                        run=run, step_run=step_run, step=step, attempt=attempt, actor=actor,
-                        input=step.parse_input(step_run.input), config=step.parse_config(node.config),
-                        now=attempt.started_at, runner=self, _io_deadline_cap=attempt.started_at + limits.io_budget,
+                        run=run,
+                        step_run=step_run,
+                        step=step,
+                        attempt=attempt,
+                        actor=actor,
+                        input=step.parse_input(step_run.input),
+                        config=step.parse_config(node.config),
+                        now=attempt.started_at,
+                        horizon=horizon,
+                        runner=self,
+                        _io_deadline_cap=attempt.started_at + limits.io_budget,
                     )
                     if step.mode == StepMode.DATABASE:
                         settlement = self._run_body(ctx, limits)
@@ -166,6 +181,11 @@ class WorkflowExecutor:
         The step keeps the resolved message; the attempt's diagnostic error names
         each exception type along its cause chain, and its stacktrace keeps the trace.
         """
+        if isinstance(failure, AttemptInterrupted):
+            return AttemptRecord.interrupted(
+                diagnostic_error=exception_text(failure, diagnostic=True),
+                stacktrace=traceback.format_exc(),
+            )
         retry_reason = failure.reader_reason if isinstance(failure, Retryable) else ""
         database_reason = (
             RETRYABLE_REASONS.get(sqlstate(failure) or "") if isinstance(failure, OperationalError) else None
@@ -216,10 +236,11 @@ class WorkflowExecutor:
             return self._failure(failure, limits)
 
     def _settle_io(self, ctx: StepContext, settlement: AttemptRecord, limits: ExecutionLimits) -> bool:
-        """Retry a fenced result transaction until its claim's current deadline."""
-        while timezone.now() < ctx.step_run.deadline_at:
+        """Always probe the database once. Limit further retries to the remaining claim budget."""
+        first = True
+        while first or time.monotonic() < ctx.horizon:
             try:
-                with self._fenced(ctx.step_run) as current:
+                with self._fenced(ctx, first_probe=first) as current:
                     self.advance(
                         current.run, current, replace(settlement, notes=tuple(ctx.pending_notes)),
                         records=ctx.pending_records, limits=limits,
@@ -228,67 +249,112 @@ class WorkflowExecutor:
             except Superseded:
                 break
             except OperationalError:
-                time.sleep(min(0.05, max(0, (ctx.step_run.deadline_at - timezone.now()).total_seconds())))
+                time.sleep(min(0.05, max(0, ctx.horizon - time.monotonic())))
             except limits.timeout_errors as failure:
                 settlement = self._failure(failure, limits)
+            first = False
         logger.warning("Workflow step %s attempt %s lost its IO settlement fence.", ctx.step_run.pk, ctx.attempt.number)
         return False
 
+    def _horizon(self, step_run: Any) -> float:
+        """Budget conservatively from the start of a single database clock and deadline read."""
+        sampled = time.monotonic()
+        deadline, db_now = (
+            self.step_model._base_manager.filter(pk=step_run.pk)
+            .annotate(
+                db_now=Now(),
+            )
+            .values_list("deadline_at", "db_now")
+            .get()
+        )
+        step_run.deadline_at = deadline
+        return sampled + (deadline - db_now).total_seconds()
+
     @contextmanager
-    def _fenced(self, step_run: Any) -> Iterator[Any]:
-        """Wait for run then step locks within the live claim's remaining time."""
-        remaining = step_run.deadline_at - timezone.now()
-        if remaining <= timedelta():
-            raise Superseded
-        with self.run_model.objects.lock_run(step_run.run_id, timeout=remaining) as run:
-            with system_context(reason="workflows.attempt"), (
-                database_timeout(step_run.deadline_at - timezone.now())
-            ), transaction.atomic():
-                current = self.step_model.objects.fenced(step_run).lock_if_supported(no_key=True).first()
-                if run is None or current is None:
+    def _fenced(self, ctx: StepContext, *, first_probe: bool = False) -> Iterator[Any]:
+        """Lock identity first. Only a fresh statement after both waits can establish liveness."""
+        step_run = ctx.step_run
+        started = time.monotonic()
+        minimum = FENCE_FIRST_PROBE if first_probe else 0.0
+        budget = max(ctx.horizon - started, minimum)
+        with self.run_model.objects.lock_run(step_run.run_id, timeout=timedelta(seconds=budget)) as run:
+            remaining = timedelta(seconds=max(0, budget - (time.monotonic() - started)))
+            with system_context(reason="workflows.attempt"), database_timeout(remaining), transaction.atomic():
+                current = (
+                    self.step_model.objects.filter(
+                        pk=step_run.pk,
+                        run_id=step_run.run_id,
+                    )
+                    .lock_if_supported(no_key=True)
+                    .first()
+                )
+                if run is None or current is None or not self.step_model.objects.fenced(step_run).exists():
                     raise Superseded
                 current.run = run
                 yield current
 
-    def begin_effect(self, step_run: Any) -> None:
-        """Mark the first possible effect under the same row lock used by the reaper."""
-        with self._fenced(step_run) as current:
-            current.attempts.filter(number=step_run.attempt).mark_effect_started()
+    def _check_stopping(self) -> None:
+        if self.stopping.is_set():
+            raise AttemptInterrupted
 
-    def retract_effect(self, step_run: Any) -> None:
+    def checkpoint(self, ctx: StepContext) -> None:
+        """Check a live IO claim at a safe point between external calls."""
+        with self._fenced(ctx):
+            self._check_stopping()
+
+    def begin_effect(self, ctx: StepContext) -> None:
+        """Check for shutdown before writing the marker under the reaper's row lock."""
+        with self._fenced(ctx) as current:
+            self._check_stopping()
+            current.attempts.filter(number=ctx.attempt.number).mark_effect_started()
+
+    def retract_effect(self, ctx: StepContext) -> None:
         """Withdraw the attempt's effect marker under the same lock, for a call that sent nothing."""
-        with self._fenced(step_run) as current:
-            current.attempts.filter(number=step_run.attempt).retract_effect()
+        with self._fenced(ctx) as current:
+            current.attempts.filter(number=ctx.attempt.number).retract_effect()
 
-    def heartbeat(self, step_run: Any, *, until: datetime | None = None) -> None:
-        """Extend a live claim from database time, retaining the context's deadline."""
-        with self._fenced(step_run) as current:
+    def heartbeat(self, ctx: StepContext, *, until: datetime | None = None) -> None:
+        """Publish the database-derived deadline only when the renewal commits."""
+        with self._fenced(ctx) as current:
             if until is None:
-                attempt = current.attempts.get(number=step_run.attempt)
-                until = attempt.started_at + get_scheduler().execution_limits().io_budget
-            if self.step_model.objects.fenced(step_run).extend_deadline(
-                step_run.step.timeout, until=until,
-            ) != 1:
+                until = ctx.attempt.started_at + get_scheduler().execution_limits().io_budget
+            if self.step_model.objects.fenced(ctx.step_run).extend_deadline(ctx.step.timeout, until=until) != 1:
                 raise Superseded
-            step_run.refresh_from_db(fields=["deadline_at"])
+            horizon = self._horizon(current)
 
-    def raise_if_canceled(self, step_run: Any) -> None:
+            def renewed() -> None:
+                ctx.step_run.deadline_at = current.deadline_at
+                ctx.horizon = horizon
+
+            transaction.on_commit(renewed)
+
+    def raise_if_canceled(self, ctx: StepContext) -> None:
         """Cooperatively stop an attempt after cancellation or supersession."""
-        with self._fenced(step_run):
+        with self._fenced(ctx):
             pass
 
     def record(
-        self, step_run: Any, record: Any, *, label: str, operation: str, actor: Any, reference: bool = False,
+        self,
+        ctx: StepContext,
+        record: Any,
+        *,
+        label: str,
+        operation: str,
+        actor: Any,
+        reference: bool = False,
     ) -> Any:
         """Stage an actor-readable canonical reference while the attempt is live."""
-        fresh, = readable_records(
-            (EvidenceReference.of(record),), (actor,), reference=reference, role="evidence",
-            policy=step_run.run.reference_policy if reference else None,
+        (fresh,) = readable_records(
+            (EvidenceReference.of(record),),
+            (actor,),
+            reference=reference,
+            role="evidence",
+            policy=ctx.run.reference_policy if reference else None,
         )
         target = generic_target(fresh)
         if operation not in RecordOperation.values:
             raise ValidationError("Unknown step record operation.")
-        with self._fenced(step_run) as current:
+        with self._fenced(ctx) as current:
             return current.records.model(
                 run=current.run, step_run=current, content_type=target.content_type,
                 object_id=target.object_id, label=label, operation=operation,

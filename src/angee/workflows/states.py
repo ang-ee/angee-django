@@ -88,6 +88,7 @@ class AttemptResult(models.TextChoices):
     FAILED = "failed", "Failed"
     TIMED_OUT = "timed_out", "Timed out"
     SUPERSEDED = "superseded", "Superseded"
+    INTERRUPTED = "interrupted", "Interrupted"
 
 
 class RecordOperation(models.TextChoices):

@@ -2839,9 +2839,9 @@ bridge advisory lock as polling and delivery settlement.
   transition is a `StepRun` verb (`wake`, `reap`) that
   reports whether its run must replan; managers and querysets own row-set verbs
   and act on a locked run only through its verbs (`admit_subject`, `reopen`,
-  `interrupt`, `cancel_owned_work`).
+  `cancel_owned_work`).
 - **Queryset verbs own transitions and companion fields.** `StepRunQuerySet`
-  owns `claim`, `settle`, `to_succeeded`, `fail_attempt`, `to_waiting`,
+  owns `claim`, `settle`, `to_succeeded`, `fail_attempt`, `interrupt_attempt`, `to_waiting`,
   `to_ready` and `cancel_open`. `StepAttemptQuerySet.close` owns attempt closure.
   Conditional updates check the attempt fence. Lifecycle recovery rechecks
   waits and expired claims under `lock_run`. The effect marker and heartbeat

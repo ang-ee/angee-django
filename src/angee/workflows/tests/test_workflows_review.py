@@ -293,8 +293,18 @@ def test_answered_question_can_be_replaced_without_losing_its_run_association(re
     assert run.records.with_actor(actor).filter(object_id=first.pk, content_type__model="decision").exists()
 
     def context(for_run, principal):
-        return StepContext(run=for_run, step_run=step, step=Followup, attempt=None,
-                           input={}, config=None, actor=principal, now=first.answered_at, runner=runner)
+        return StepContext(
+            run=for_run,
+            step_run=step,
+            step=Followup,
+            attempt=None,
+            input={},
+            config=None,
+            actor=principal,
+            now=first.answered_at,
+            horizon=0.0,
+            runner=runner,
+        )
 
     assert context(run, actor).decision(public_id_of(first)).pk == first.pk
     other, other_step = start_review((actor, people, sent, Followup))

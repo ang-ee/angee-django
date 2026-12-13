@@ -6,7 +6,7 @@ import logging
 from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, ClassVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from django.apps import apps
 from django.conf import settings
@@ -80,7 +80,6 @@ from angee.workflows.states import (
     CANCELED_OUTCOME,
     DONE_OUTCOME,
     ERROR_OUTCOME,
-    INTERRUPTED_OUTCOME,
     NAME_MAX_LENGTH,
     AttemptResult,
     RecordOperation,
@@ -100,6 +99,9 @@ from angee.workflows.triggers import (
     TriggerManager,
     TriggerSource,
 )
+
+if TYPE_CHECKING:
+    from angee.workflows.managers import StepRunQuerySet
 
 
 @dataclass(frozen=True)
@@ -168,9 +170,10 @@ class _MapSteps(InstancePrefetch):
     single = False
 
     def related(self, instances: list[Any], queryset: models.QuerySet[Any]) -> tuple[Any, Any, Any]:
-        rows = queryset.none()
+        steps = cast("StepRunQuerySet[StepRun]", queryset)
+        rows = steps.none()
         for step in instances:
-            rows |= queryset.for_map(step.run_id, step.node_key)
+            rows |= steps.for_map(step.run_id, step.node_key)
         return (
             rows.order_by("map_index", "pk"),
             lambda row: (row.run_id, row.node_key),
@@ -854,11 +857,6 @@ class WorkflowRun(ReferenceSource, RecordRefMixin, AngeeDataModel, concrete=True
         self.admit_subject()
         self._write_state(status=str(RunStatus.RUNNING), outcome="", output={})
 
-    def interrupt(self) -> None:
-        """Settle this locked run as interrupted by a process restart and close its open steps."""
-        self._write_state(status=str(RunStatus.INTERRUPTED), outcome=INTERRUPTED_OUTCOME, output={})
-        self.step_runs.cancel_open()
-
     def cancel_owned_work(self, *, actor: Any) -> tuple[bool, int]:
         """Stop this locked run's open work, keeping its terminal facts.
 
@@ -1222,7 +1220,6 @@ class StepRun(AngeeDataModel, concrete=True):
         "workflows.lock_run",
         "workflows.lock_run_tree",
         "workflows.cancel_abandoned",
-        "workflows.reap_interrupted",
         "workflows.reprocess",
         "workflows.retention",
         "workflows.retry_step",

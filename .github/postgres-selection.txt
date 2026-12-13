@@ -16,6 +16,7 @@ src/angee/workflows/tests/test_workflows_publication.py
 src/angee/workflows/tests/test_workflows_testing.py
 tests/test_testing.py
 src/angee/workflows/tests/test_workflows_io.py
+src/angee/workflows/tests/test_attempt_result_upgrade.py
 src/angee/workflows/tests/test_workflows_contract.py
 src/angee/workflows/tests/test_workflows_graphql.py
 src/angee/workflows/tests/test_workflows_fix_round.py

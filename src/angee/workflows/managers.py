@@ -853,7 +853,7 @@ class WorkflowRunQuerySet[T: WorkflowRun](AngeeQuerySet[T]):
         """
         if not is_sudo():
             raise PermissionDenied("Freezing an entire run forest requires named system work.")
-        rows = self.model.system_queryset()
+        rows = cast("WorkflowRunQuerySet[T]", self.model.system_queryset())
         with rows._lock_run_tree(run_ids, owned_only=False, skip_locked=skip_locked, timeout=timeout) as runs:
             yield runs
 
@@ -1079,20 +1079,6 @@ class WorkflowRunManager[T: WorkflowRun](_WorkflowRunManagerBase[T]):
             for child_id in abandoned.order_by("pk").values_list("pk", flat=True):
                 with self.lock_owned_runs(child_id) as children:
                     self._cancel_locked(children, actor=parent.run_as)
-
-    def reap_interrupted(self) -> int:
-        """Settle runs left running across a process restart and close their work."""
-
-        interrupted = 0
-        with system_context(reason="workflows.reap_interrupted"):
-            candidates = list(self.filter(status=RunStatus.RUNNING).order_by("-pk").values_list("pk", flat=True))
-            for run_id in candidates:
-                with self.lock_run(run_id, skip_locked=True) as run:
-                    if run is None or run.status != RunStatus.RUNNING:
-                        continue
-                    run.interrupt()
-                    interrupted += 1
-        return interrupted
 
     def _cancel_locked(self, runs: list[Any], *, actor: Any) -> Cancellation:
         """Cancel open rows in an already-held tree without rewriting terminal facts."""
@@ -1613,6 +1599,25 @@ class StepRunQuerySet[T: StepRun](AngeeQuerySet[T]):
             output={"error": error_field.get_prep_value(error), **transient}, retries=retries,
         )
 
+    def interrupt_attempt(self, step_run: Any) -> int:
+        """Carry consent only across attempts that never started an effect."""
+        began, acknowledged = (
+            step_run.attempts.filter(number=step_run.attempt)
+            .values_list(
+                "effect_started_at",
+                "acknowledged_by_id",
+            )
+            .get()
+        )
+        if began is None:
+            return self.to_ready(acknowledged_by_id=acknowledged)
+        if step_run.run.policy_version.definition.effect_idempotent(step_run.node_key):
+            return self.to_ready()
+        return self.to_waiting(
+            kind=WaitingKind.ERROR,
+            reason="Interrupted after a possible external effect; confirm before running it again.",
+        )
+
     def to_waiting(
         self, *, until: Any = None, state: Any = None, retries: int | None = None,
         kind: WaitingKind = cast(WaitingKind, WaitingKind.TIME), reason: str = "", decision_id: Any = None,
@@ -1740,14 +1745,24 @@ class StepRunManager[T: StepRun](_StepRunManagerBase[T]):
             if self.fenced(step_run).update(awaited_run_id=run_id) != 1:
                 raise Superseded
 
-    def retry_step(self, step_run: Any, *, actor: Any = None, accept_duplicate: bool = False) -> Any:
-        """Retry one failed or operator-waiting node, retaining all settled evidence."""
+    def retry_step(
+        self,
+        step_run: Any,
+        *,
+        actor: Any = None,
+        accept_duplicate: bool = False,
+        expected_attempt: int | None = None,
+    ) -> Any:
+        """Retry a failed or operator-waiting node, binding any consent to the reviewed attempt."""
         with self.run_model.objects.lock_run(step_run.run_id) as run:
             if run is None:
                 raise ValidationError("The workflow run no longer exists.")
             actor = run.require_access("write", actor)
-            if accept_duplicate and actor is None:
-                raise PermissionDenied("A duplicate-effect acknowledgement requires an actor.")
+            if accept_duplicate:
+                if actor is None:
+                    raise PermissionDenied("A duplicate-effect acknowledgement requires an actor.")
+                if expected_attempt is None:
+                    raise ValidationError("expected_attempt is required when accept_duplicate is true.")
             # The authorized run keeps the requester's pin, which its related manager
             # keeps inside system_context; the step rows are read and written elevated,
             # as reopening advances them.
@@ -1755,6 +1770,8 @@ class StepRunManager[T: StepRun](_StepRunManagerBase[T]):
                 steps = run.step_runs.system_context(reason="workflows.retry_step")
                 current = steps.filter(pk=step_run.pk).lock_if_supported(no_key=True).get()
                 current.run = run
+                if accept_duplicate and expected_attempt != current.attempt:
+                    raise ValidationError("The step changed since you reviewed it; review it again.")
                 if blocker := current.retry_blocker:
                     raise ValidationError(blocker)
                 if current.requires_duplicate_acknowledgement and not accept_duplicate:

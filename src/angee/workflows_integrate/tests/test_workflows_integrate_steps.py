@@ -1239,3 +1239,18 @@ def test_a_secret_re_entered_while_the_step_waits_for_the_bridge_lock_holds_its_
         # Admitted on the row as loaded, asked again under the lock: no IO on the re-entered secret.
         assert isinstance(result, Wait)
     ctx.begin_effect.assert_not_called()
+
+
+def test_stream_step_passes_interruption_through(cycle):
+    """Stopping at the stream boundary closes the adapter without a transport retry."""
+    run = cycle.start(StreamStage, {"key": "records", "page_bound": 1})
+    runner.stopping.set()
+    try:
+        assert runner.execute(step_row(run).pk)
+    finally:
+        runner.stopping.clear()
+    step = step_row(run)
+    assert step.status == "ready" and step.retries == 0 and step.page_index == 0
+    attempt = StepAttempt.system_queryset().get(step_run=step)
+    assert attempt.result == "interrupted" and attempt.effect_started_at is None
+    assert cycle.closed and not cycle.extracted

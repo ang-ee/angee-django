@@ -23,7 +23,16 @@ from angee.integrate.states import StreamPhase, SyncFailureKind
 from angee.integrate.streams import advance_stream, begin_stream_cycle, open_stream
 from angee.workflows.context import StepContext
 from angee.workflows.decision_steps import DecisionStep
-from angee.workflows.steps import Retryable, RetryPolicy, Settlement, Step, StepMode, Superseded, Wait
+from angee.workflows.steps import (
+    AttemptInterrupted,
+    Retryable,
+    RetryPolicy,
+    Settlement,
+    Step,
+    StepMode,
+    Superseded,
+    Wait,
+)
 
 
 class StreamReference(BaseModel):
@@ -361,6 +370,7 @@ def bridge_io(ctx: StepContext, bridge: Bridge) -> Iterator[BridgeImpl | Wait]:
         raise Retryable("The bridge host could not be resolved.") from error
     except (
         AdapterContractError,
+        AttemptInterrupted,
         ImproperlyConfigured,
         PermissionDenied,
         ValidationError,

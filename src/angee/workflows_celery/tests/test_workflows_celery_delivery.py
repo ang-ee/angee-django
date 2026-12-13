@@ -338,3 +338,56 @@ def test_io_timeout_preserves_settlement_time_below_both_worker_limits(
     else:
         with pytest.raises(ImproperlyConfigured, match="scheduler's IO budget"):
             resolve_step(BoundedIO.key)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_interrupted_sibling_on_a_terminal_run_stays_dormant(celery_execution, register_step):
+    """Neither commit nor overdue dispatch sends a preserved interruption before an authorized reopen."""
+    actor, sent = celery_execution
+
+    class Sibling(Echo):
+        key = "interrupted_sibling"
+        mode = StepMode.IO
+
+        def run(self, ctx):
+            assert runner.execute(failed.pk)
+            runner.stopping.set()
+            ctx.checkpoint()
+            return ctx.done(ctx.input)
+
+    register_step(Sibling)
+    workflow = load_workflow(
+        {
+            "nodes": {
+                "entry": {"step": "echo", "next": {"done": ["failure", "sibling"]}},
+                "failure": {"step": "reject"},
+                "sibling": {"step": Sibling.key},
+            }
+        },
+        key="terminal_interruption",
+        actor=actor,
+    )
+    run = WorkflowRun.objects.start(workflow, actor=actor)
+    rows = StepRun.system_queryset().filter(run=run)
+    assert runner.execute(rows.get(node_key="entry").pk)
+    failed, sibling = rows.get(node_key="failure"), rows.get(node_key="sibling")
+    sent.clear()
+    try:
+        assert runner.execute(sibling.pk)
+    finally:
+        runner.stopping.clear()
+    run.refresh_from_db()
+    sibling.refresh_from_db()
+    assert run.status == "failed" and sibling.status == "ready"
+    assert StepAttempt.system_queryset().get(step_run=sibling).result == "interrupted"
+    assert not runner.execute(sibling.pk)
+    with system_context(reason="fixtures.load"):
+        StepRun.objects.filter(pk=sibling.pk).update(dispatched_at=Now() - timedelta(minutes=2))
+    assert runner.redispatch() == 0
+    assert all(name != "workflows.execute" for name, _ in sent)
+    StepRun.objects.retry_step(failed, actor=actor)
+    assert runner.redispatch() == 1
+    assert [payload["kwargs"]["step_run_id"] for name, payload in sent if name == "workflows.execute"] == [
+        failed.pk,
+        sibling.pk,
+    ]

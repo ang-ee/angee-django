@@ -10,6 +10,22 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **Breaking workflow changes.** `WorkflowRun.objects.reap_interrupted()` and
+  `WorkflowRun.interrupt()` are removed. Delete calls to them. Existing
+  INTERRUPTED runs remain readable. Graceful interruption settles the worker's
+  IO attempt as INTERRUPTED. Expired claims on active runs are reaped as
+  TIMED_OUT. The production stop signal stays disabled in this release.
+  `StepContext` now requires a `horizon` field. The `WorkflowExecutor` methods
+  `begin_effect`, `retract_effect`, `heartbeat`, `raise_if_canceled` and `record`
+  now take `ctx` in place of `step_run`.
+  Duplicate-effect retry now requires the reviewed attempt number. Reload open
+  consoles before confirming a retry. Old bundles get a GraphQL argument error
+  on that action. Binding reprocess acknowledgement remains a separate follow-up.
+  **Hosts need a migration** to widen `StepAttempt.result` to 11 characters.
+  Run `makemigrations workflows`, migrate, regenerate the SDL and console
+  operations, and restart all workers and mutation servers together. No stack
+  re-render is needed. Once an interrupted attempt is stored, rollback requires
+  a database restore.
 - **A Slack conversation the token cannot read no longer fails the sync.**
   `conversations.history`, `conversations.replies` or `conversations.members`
   refusing one conversation (`channel_not_found`, `not_in_channel`,

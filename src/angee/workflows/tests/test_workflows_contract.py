@@ -30,8 +30,16 @@ def context(step: type[Step]) -> StepContext:
     """Build only contract values; runtime tests obtain claims through the runner."""
 
     return StepContext(
-        run=WorkflowRun(), step_run=StepRun(), step=step, attempt=StepAttempt(),
-        input={}, config=None, actor=None, now=timezone.now(), runner=runner,
+        run=WorkflowRun(),
+        step_run=StepRun(),
+        step=step,
+        attempt=StepAttempt(),
+        input={},
+        config=None,
+        actor=None,
+        now=timezone.now(),
+        horizon=0.0,
+        runner=runner,
     )
 
 
@@ -114,7 +122,7 @@ def test_settlement_json_removes_null_bytes_from_nested_values_and_keys(kind):
     assert (checked.output if kind == "done" else checked.state) == {"name": ["value", {"nested": ""}]}
 
 
-@pytest.mark.parametrize("operation", ["begin_effect", "heartbeat", "raise_if_canceled"])
+@pytest.mark.parametrize("operation", ["begin_effect", "checkpoint", "heartbeat", "raise_if_canceled"])
 def test_io_operations_reject_database_contexts(operation):
     """Mode errors surface before a context can touch execution rows."""
 
