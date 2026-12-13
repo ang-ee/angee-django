@@ -23,6 +23,17 @@ live in code docstrings.
   that row (`created` false) instead of "identical bytes already exist", so a
   logo repeated in one thread deduplicates. Pre-R1 attachments keep their owner
   and remain readable as before. No migration.
+- **A live session survives a message it cannot land.** `LiveChannelSession`
+  logs and skips one queued message whose parse or ingest fails permanently and
+  lands the rest of its batch; a transient failure still restarts the session.
+  An unclassified failure while the task thread processes a received event is
+  raised as the transient `angee.integrate.session.LiveEventError`, so
+  `Bridge.record_live_session_failure` restarts the session on its backoff
+  instead of latching `runtime_status=error` until the operator's repair. Before,
+  one message whose attachment could not be stored parked WhatsApp and Telegram
+  channels for days. **Migration: none.** A bridge already latched by such a
+  failure stays latched until its repair verb (or a disconnect/connect) runs.
+
 - **A task names the parties its source names.** `projects.Participant` is a
   party's involvement in one project or one task (`task` beside a now optional
   `project`; exactly one is set). The task mapping resolves bound `parties`
