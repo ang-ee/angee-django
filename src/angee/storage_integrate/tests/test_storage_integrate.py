@@ -15,7 +15,7 @@ import pytest
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
-from django.db import DataError
+from django.db import DataError, transaction
 from django.test import RequestFactory
 from django.utils import timezone
 from rebac import system_context
@@ -38,6 +38,7 @@ MimeType = apps.get_model("storage", "MimeType")
 Mount = apps.get_model("storage_integrate", "Mount")
 Vendor = apps.get_model("integrate", "Vendor")
 
+models_module = importlib.import_module("angee.storage_integrate.models")
 storage_integrate_schema = importlib.import_module("angee.storage_integrate.schema")
 storage_schema = importlib.import_module("angee.storage.schema")
 
@@ -832,6 +833,55 @@ def test_next_sync_at_requires_poll_enabled(mount_env: SimpleNamespace) -> None:
     mount.config = {**mount.config, "poll_enabled": True}
     mount.poll_interval = 37
     assert mount._next_sync_at(now=now) == now + timedelta(seconds=37)
+
+
+def test_sync_stopped_at_its_time_budget_resumes_without_trashing_unread_files(
+    mount_env: SimpleNamespace,
+    queued_mounts: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run that reaches its deadline stops, keeps unread rows, and is due again until a walk completes."""
+
+    root = mount_env.tmp_path / "budget"
+    root.mkdir()
+    for name in ("a.txt", "b.txt", "z.txt"):
+        _write(root / name, name.encode(), mtime_ns=BASE_MTIME_NS)
+    mount = _connect(mount_env, root, mode=MountMode.REFERENCE, name="Budget")
+    del queued_mounts
+    assert _run_sync(mount) == 3
+
+    (root / "z.txt").unlink()
+    _write(root / "c.txt", b"c.txt", mtime_ns=BASE_MTIME_NS)
+    clock_reads = iter((0.0, 0.0))
+    monkeypatch.setattr(models_module, "monotonic", lambda: next(clock_reads, float("inf")), raising=False)
+    assert _run_sync(mount) == 0
+
+    details = _details(mount)
+    assert details["budget_exhausted"] is True
+    assert (details["scanned"], details["unchanged"]) == (2, 2)
+    rows = _file_map(mount.drive)
+    assert "c.txt" not in rows
+    assert not rows["z.txt"].is_trashed
+    assert mount.sync_stage == mount.SyncStage.COMPLETED
+    assert mount.next_sync_at == mount.last_sync_completed_at
+    with system_context(reason="test mount due"):
+        assert mount.sync_status == mount.SyncStatus.WAITING_TO_RESUME
+        due_now = Mount.objects.due_for_enqueue(timestamp=timezone.now(), stale_before=timezone.now())
+        assert due_now.filter(pk=mount.pk).exists()
+        with transaction.atomic():
+            Mount.objects.select_for_update().get(pk=mount.pk).admit_due_sync(now=timezone.now())
+    mount.refresh_from_db()
+    assert (mount.sync_stage, mount.next_sync_at) == (mount.SyncStage.QUEUED, None)
+
+    monkeypatch.undo()
+    assert _run_sync(mount) == 1
+    rows = _file_map(mount.drive)
+    assert not rows["c.txt"].is_trashed
+    assert rows["z.txt"].is_trashed
+    assert "budget_exhausted" not in _details(mount)
+    assert mount.next_sync_at is None
+    with system_context(reason="test mount status"):
+        assert mount.sync_status == mount.SyncStatus.COMPLETE
 
 
 def test_mount_graphql_connect_sync_list_and_non_admin_reader_denials(
