@@ -324,3 +324,19 @@ def test_record_ingestion_and_draft_check_parent_and_match_content_across_drives
             File.objects.ingest_bytes(PNG_BYTES, filename="denied.png", record=foreign, drive_id=str(drive.sqid))
         with pytest.raises(UploadRecordDenied):
             File.objects.draft(filename="denied.png", record=foreign, drive_id=str(drive.sqid))
+
+
+def test_record_reingest_of_identical_bytes_returns_the_records_row(drive):
+    """An ownerless ingest that meets its own bytes on the same record resolves to that row."""
+
+    with system_context(reason="fixtures.load"):
+        record = Task.objects.create(title="Repeated evidence", owner=drive.alice)
+    with actor_context(drive.alice):
+        first, created = File.objects.ingest_bytes(
+            PNG_BYTES, filename="first.png", record=record, drive_id=str(drive.sqid),
+        )
+        again, created_again = File.objects.ingest_bytes(
+            PNG_BYTES, filename="again.png", record=record, drive_id=str(drive.sqid),
+        )
+    assert created and not created_again
+    assert again.pk == first.pk and again.owner_id is None and again.parent == record

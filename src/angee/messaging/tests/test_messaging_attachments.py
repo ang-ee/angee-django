@@ -223,3 +223,31 @@ def test_attached_files_queryset_classifies_lazily(channel: Any, tmp_path: Path)
     assert set(selected.values_list("pk", flat=True)) == {original.pk, added.pk}
     assert set(scope.attached_files().values_list("pk", flat=True)) == {original.pk, added.pk}
     assert scope.attached_file_skip_counts() == {"signature": 1}
+
+
+def test_attachment_bytes_already_in_a_personal_file_still_ingest(channel: Any, tmp_path: Path) -> None:
+    """An inbound attachment never meets a personal file holding the same bytes on the drive root."""
+
+    File = apps.get_model("storage", "File")
+    with system_context(reason="test messaging attachment beside a personal file"):
+        _storage_drive(tmp_path, owner=channel.owner)
+        personal, _ = File.objects.ingest_bytes(b"Shared logo", filename="logo.png", owner_id=channel.owner.pk)
+    body = ParsedPart(type="multipart/mixed", children=(
+        ParsedPart(name="logo.png", type="image/png", disposition="attachment", content=b"Shared logo"),
+    ))
+    assert _ingest([replace(_parsed("attachment-personal-bytes"), body=body)], channel=channel) == 1
+    with system_context(reason="test messaging attachment beside a personal file read"):
+        message = Message._base_manager.get(external_id="attachment-personal-bytes")
+        attached = Part._base_manager.get(message=message, name="logo.png").file
+        personal.refresh_from_db()
+        root_rows = File._base_manager.filter(
+            drive_id=personal.drive_id, content_hash=personal.content_hash,
+            parent_content_type_id=personal.parent_content_type_id, parent_object_id=personal.parent_object_id,
+        )
+        assert attached.owner_id is None
+        assert (attached.parent_content_type_id, attached.parent_object_id) == (
+            message.parent_content_type_id, message.parent_object_id,
+        )
+        assert attached.blob_id == personal.blob_id
+        assert personal.owner_id == channel.owner.pk
+        assert list(root_rows.values_list("pk", flat=True)) == [personal.pk]
