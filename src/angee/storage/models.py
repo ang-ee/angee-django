@@ -1845,9 +1845,13 @@ class File(
         """Give an ingest owner read reach to the existing row its bytes deduplicated onto.
 
         Ingest deduplicates within one place. A record or message occurrence
-        never gains a second parent through this grant.
+        never gains a second parent through this grant. An ownerless ingest
+        grants nothing, so its hit in the same parent, a record included, is
+        simply that parent's existing row.
         """
 
+        if owner_id is None:
+            return
         with transaction.atomic():
             locked = type(self).system_queryset(lock=("self",)).get(pk=self.pk)
             if not locked.has_place_parent():
