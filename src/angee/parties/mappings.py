@@ -157,12 +157,8 @@ class PartyFieldMapping(FieldMapping):
 
     @staticmethod
     def _company(integration: Integration, scope: ReplicaPartition | None, key: str) -> Model | None:
-        target = scope.target(integration, key) if scope is not None else None
-        if not isinstance(target, apps.get_model("parties", "Party")):
-            return None
-        if target.is_trashed or target.merged_into_id is not None:
-            return None
-        return concrete_child(target, apps.get_model("parties", "Organization"))
+        target = scope.target(integration, key, apps.get_model("parties", "Party")) if scope is not None else None
+        return concrete_child(target, apps.get_model("parties", "Organization")) if target is not None else None
 
     @staticmethod
     def _contact_points(

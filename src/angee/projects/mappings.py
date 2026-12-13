@@ -61,6 +61,7 @@ class TaskMappingConfig(BaseModel):
     date_only_zone: ZoneName = ""
     project_source: ReplicaPartition | None = None
     parent_source: ReplicaPartition | None = None
+    party_source: ReplicaPartition | None = None
     tags: list[str] = ConfigField(default_factory=list)
     review_tags: list[str] = ConfigField(default_factory=list)
 
@@ -102,7 +103,11 @@ def _choice[V](value: Any, options: Mapping[str, V], default: V) -> V:
 
 
 class _ProjectRecordMapping(FieldMapping):
-    """Common assembly and application of complete native statement aspects."""
+    """Common assembly and application of complete native statement aspects.
+
+    A projection's ``members`` names each member aspect's stated keys, as
+    ``{"participant": [{"party": <pk>}]}``; a key it no longer names is withdrawn.
+    """
 
     version = 2
     required_fields = frozenset({"title"})
@@ -158,6 +163,10 @@ class _ProjectRecordMapping(FieldMapping):
                     stated[name] = field.to_python(value)
             target.statements.set(aspect=aspect, values=stated, asserted_by=source, link=link)
             supported.append({"subject": target, "aspect": aspect})
+        for aspect, keys in values.get("members", {}).items():
+            for key in keys:
+                target.statements.set(aspect=aspect, values={}, asserted_by=source, link=link, **key)
+                supported.append({"subject": target, "aspect": aspect, **key})
         target.statements.withdraw_unsupported(source, supported, link=link)
         urls = dict.fromkeys(url for url in (link.source_url, values["url"]) if url)
         links = apps.get_model("projects", "Link").objects
@@ -216,9 +225,14 @@ class ProjectFieldMapping(_ProjectRecordMapping):
 
 
 class TaskFieldMapping(_ProjectRecordMapping):
-    """Translate task facts and preserve optional unresolved references for review."""
+    """Translate task facts and preserve optional unresolved references for review.
+
+    Bound ``parties`` become the task's ``participant`` statements, one per
+    party resolved in ``party_source``.
+    """
 
     key = "task"
+    version = 3
     target_model = "projects.Task"
     config_model = TaskMappingConfig
     text_field = "note"
@@ -261,12 +275,7 @@ class TaskFieldMapping(_ProjectRecordMapping):
     def _target(
         integration: Integration, scope: ReplicaPartition | None, external_key: str, target_label: str,
     ) -> Model | None:
-        target = scope.target(integration, external_key) if scope is not None else None
-        if not isinstance(target, apps.get_model(target_label)):
-            return None
-        if target_label == "projects.Task" and (target.is_trashed or target.merged_into_id is not None):
-            return None
-        return target
+        return scope.target(integration, external_key, apps.get_model(target_label)) if scope is not None else None
 
     def _reference(
         self, integration: Integration, *, values: Any, slot: str, scope: ReplicaPartition | None,
@@ -315,7 +324,6 @@ class TaskFieldMapping(_ProjectRecordMapping):
             due = _source_date(row["due"])
             aspects["schedule"] = {"due_date": due.isoformat() if due is not None else None}
         review: list[dict[str, Any]] = []
-        dependency_digest = ""
         if "project" in row or "parent" in row:
             structure = {
                 "project": self._reference(
@@ -329,7 +337,23 @@ class TaskFieldMapping(_ProjectRecordMapping):
                 "milestone": None,
             }
             aspects["structure"] = structure
-            dependency_digest = canonical_json_sha256([structure, review])
+        members: dict[str, list[dict[str, Any]]] = {}
+        if "parties" in row:
+            parties: set[Any] = set()
+            missing: list[str] = []
+            for key in ReplicaPartition.relation_keys(row["parties"]):
+                party = self._target(integration, config.party_source, key, "parties.Party")
+                if party is None:
+                    missing.append(key)
+                else:
+                    parties.add(party.pk)
+            if missing:
+                review.append({"field": "parties", "reason": "missing", "source_keys": missing})
+            members["participant"] = [{"party": pk} for pk in sorted(parties)]
+        dependency_digest = (
+            canonical_json_sha256([aspects.get("structure"), members, review])
+            if "structure" in aspects or members else ""
+        )
         if any(item["reason"] != "missing" for item in review):
             tags.update(config.review_tags)
         url, url_review = self._optional_url(row.get("source_url"))
@@ -341,5 +365,5 @@ class TaskFieldMapping(_ProjectRecordMapping):
             "tags": sorted(tags),
             "review": review,
             "people": {key: row[key] for key in ("assignee", "requestor") if key in row},
-            "source_parties": row.get("parties") or [],
+            "members": members,
         }, dependency_digest=dependency_digest)

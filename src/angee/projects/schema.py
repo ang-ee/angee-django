@@ -554,13 +554,14 @@ class TaskRelationType(AuthoredRefMixin, AngeeNode):
 
 @strawberry_django.type(Participant)
 class ProjectParticipantType(AuthoredRefMixin, AngeeNode):
-    """GraphQL projection of project involvement, not access."""
+    """GraphQL projection of project or task involvement, not access."""
 
     kind: auto
     created_at: auto
     updated_at: auto
 
     project: ProjectType | None = actor_scoped_to_one("project")
+    task: TaskType | None = actor_scoped_to_one("task")
     party: PartyType | None = actor_scoped_to_one("party")
 
 
@@ -1319,14 +1320,15 @@ _PARTICIPANT_RESOURCE = hasura_model_resource(
     ProjectParticipantType,
     model=Participant,
     name="project_participants",
-    filterable=["id", "project", "party", "kind", "created_at", "updated_at"],
-    sortable=["project", "party", "kind", "created_at", "updated_at"],
+    filterable=["id", "project", "task", "party", "kind", "created_at", "updated_at"],
+    sortable=["project", "task", "party", "kind", "created_at", "updated_at"],
     aggregatable=["id"],
-    groupable=["project", "party", "kind"],
+    groupable=["project", "task", "party", "kind"],
     insertable=["project", "party", "kind"],
     updatable=["kind"],
     field_id_decode={
         "project": public_pk_decoder(Project),
+        "task": public_pk_decoder(Task),
         "party": public_pk_decoder(Party),
     },
     write_backend=AngeeHasuraWriteBackend(Participant, public_id_fields=("project", "party")),

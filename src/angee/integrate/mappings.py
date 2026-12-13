@@ -14,6 +14,8 @@ from pydantic import BaseModel, ConfigDict, TypeAdapter
 from pydantic import Field as ConfigField
 
 from angee.base.implementations import ImplBase
+from angee.base.models.merge import MergeableMixin
+from angee.base.models.trash import TrashMixin
 from angee.base.serialization import canonical_json
 
 if TYPE_CHECKING:
@@ -41,15 +43,26 @@ class ReplicaPartition(BaseModel):
     key: str = ConfigField(min_length=1)
     partition: str = ""
 
-    def target(self, integration: Integration, external_key: str) -> Model | None:
-        """Read the observing target from this partition's current generation."""
+    def target[ModelT: Model](self, integration: Integration, external_key: str, model: type[ModelT]) -> ModelT | None:
+        """Read the observing target from this partition's current generation when it is a live ``model`` row.
+
+        A target of another type, in the trash, or merged into another record
+        is no reference to it.
+        """
         streams = apps.get_model("integrate", "SyncStream").objects
         current = streams.current_for_bridge(integration, key=self.key).filter(partition=self.partition)
         link = (
             apps.get_model("integrate", "RecordLink").objects.live_containers()
             .filter(stream__in=current, external_key=external_key).first()
         )
-        return link.target if link is not None else None
+        target = link.target if link is not None else None
+        if not isinstance(target, model):
+            return None
+        if (isinstance(target, TrashMixin) and target.is_trashed) or (
+            isinstance(target, MergeableMixin) and target.merged_into_id is not None
+        ):
+            return None
+        return target
 
     @staticmethod
     def relation_keys(value: Any) -> list[str]:

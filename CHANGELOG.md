@@ -10,6 +10,23 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **A task names the parties its source names.** `projects.Participant` is a
+  party's involvement in one project or one task (`task` beside a now optional
+  `project`; exactly one is set). The task mapping resolves bound `parties`
+  within its new `party_source` and states each as the task's `participant`
+  statement, keyed by party; `Task.apply_participant` keeps the participant while
+  a stance names it, so a changed relation or a removed source record withdraws
+  it. The unread `source_parties` projection is gone (task mapping version 3).
+  `Task.objects.involving_parties(parties)` and
+  `Project.objects.involving_parties(parties)` read the rows a party takes part
+  in, newest first, in the caller's scope. A party merge keeps one participation
+  where both parties took part in the same project or task.
+  `ReplicaPartition.target` takes the expected model and returns only a live row
+  of it (not trashed, not merged away), the rule the task and party mappings each
+  repeated. A task's audience label reads "people with access to this task",
+  since its participants are parties, not readers. Hosts make and apply the
+  participant and task statement migrations, and sync the projects permission
+  revision.
 - **A party of neither kind merges into a person or an organization.** A plain
   party (a supplier a person named from a bill) holds no person's or organization's
   own facts, so `Party.merge` folds it into a survivor of either kind, which it

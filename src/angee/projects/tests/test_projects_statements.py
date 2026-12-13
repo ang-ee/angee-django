@@ -33,6 +33,9 @@ from angee.provenance.statements import SourceKind
 Channel = apps.get_model("messaging", "Channel")
 Message = apps.get_model("messaging", "Message")
 Milestone = apps.get_model("projects", "Milestone")
+Organization = apps.get_model("parties", "Organization")
+Participant = apps.get_model("projects", "Participant")
+Party = apps.get_model("parties", "Party")
 Person = apps.get_model("parties", "Person")
 Project = apps.get_model("projects", "Project")
 Queue = apps.get_model("work", "Queue")
@@ -622,6 +625,84 @@ def test_pull_mapping_resolves_optional_relations_and_preserves_local_statements
         task.refresh_from_db()
         assert task.title == "Local title"
         assert task_link.target.pk == task.pk
+
+
+def test_pull_mapping_names_the_parties_a_task_involves_and_withdraws_them(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(ManualChannelBackend, "source_kind", SourceKind.IMPORT)
+    owner = _person("party-mapping-owner")
+    mapper = TaskFieldMapping()
+    config = TaskMappingConfig.model_validate({"party_source": {"key": "parties", "partition": "suppliers"}})
+    with system_context(reason="tests.projects.mapping_parties"):
+        channel = make_integration("party-mapping-source", model=Channel)
+        parties = current_stream(channel, "parties", partition="suppliers", kind=StreamKind.RECORD_REPLICA)
+        tasks = current_stream(channel, "tasks", kind=StreamKind.RECORD_REPLICA)
+        plumber, roofer, closed = (
+            Organization.objects.create(display_name=name, owner=owner) for name in ("Plumber", "Roofer", "Closed")
+        )
+        for key, party in (("plumber", plumber), ("roofer", roofer), ("closed", closed)):
+            RecordLink.objects.observe(parties, key, target=party)
+        closed.trash(reason="Closed down")
+        link = RecordLink.objects.observe(tasks, "task")
+        row = {"title": "Fix the leak", "parties": ["roofer", "plumber", "electrician", "closed"]}
+
+        initial = mapper.project(row, integration=channel, external_key="task", config=config)
+        assert initial.values["members"] == {"participant": [{"party": plumber.pk}, {"party": roofer.pk}]}
+        assert initial.values["review"] == [
+            {"field": "parties", "reason": "missing", "source_keys": ["closed", "electrician"]},
+        ]
+        task = mapper.apply_record(initial.values, link=link, owner=owner, config=config)
+        participants = Participant.objects.filter(task=task)
+        assert set(participants.values_list("party_id", "project_id")) == {(plumber.pk, None), (roofer.pk, None)}
+
+        electrician = Organization.objects.create(display_name="Electrician", owner=owner)
+        RecordLink.objects.observe(parties, "electrician", target=electrician)
+        changed = mapper.project(
+            {**row, "parties": ["electrician", "plumber"]}, integration=channel, external_key="task", config=config,
+        )
+        assert changed.dependency_digest != initial.dependency_digest
+        assert mapper.apply_record(changed.values, link=link, owner=owner, config=config).pk == task.pk
+        assert set(participants.values_list("party_id", flat=True)) == {plumber.pk, electrician.pk}
+        stances = Task.statements.model._base_manager.current().filter(subject=task, aspect="participant")
+        assert stances.get(party=roofer).status == "withdrawn"
+
+    with actor_context(owner):
+        task.with_actor(owner).dismiss_statement(aspect="participant", party=plumber)
+    with system_context(reason="tests.projects.mapping_parties.withdraw"):
+        mapper.apply_record(changed.values, link=link, owner=owner, config=config)
+        assert set(participants.values_list("party_id", flat=True)) == {electrician.pk}
+        mapper.withdraw_record(link)
+        assert not participants.exists()
+        imported = stances.filter(source_kind=SourceKind.IMPORT)
+        assert set(imported.values_list("status", flat=True)) == {"withdrawn"}
+
+
+def test_merging_two_parties_a_task_names_leaves_one_participation(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(ManualChannelBackend, "source_kind", SourceKind.IMPORT)
+    owner = _person("party-merge-owner")
+    mapper = TaskFieldMapping()
+    config = TaskMappingConfig.model_validate({"party_source": {"key": "parties", "partition": "suppliers"}})
+    with system_context(reason="tests.projects.mapping_party_merge"):
+        channel = make_integration("party-merge-source", model=Channel)
+        parties = current_stream(channel, "parties", partition="suppliers", kind=StreamKind.RECORD_REPLICA)
+        tasks = current_stream(channel, "tasks", kind=StreamKind.RECORD_REPLICA)
+        kept, duplicate = (Organization.objects.create(display_name="Supplier", owner=owner) for _ in range(2))
+        for key, party in (("kept", kept), ("duplicate", duplicate)):
+            RecordLink.objects.observe(parties, key, target=party)
+        link = RecordLink.objects.observe(tasks, "task")
+        projected = mapper.project(
+            {"title": "Repair", "parties": ["kept", "duplicate"]}, integration=channel, external_key="task",
+            config=config,
+        )
+        task = mapper.apply_record(projected.values, link=link, owner=owner, config=config)
+    with actor_context(owner):
+        Party.objects.get(pk=kept.pk).merge(records=[duplicate.public_id])
+    with system_context(reason="tests.projects.mapping_party_merge.withdraw"):
+        participants = Participant.objects.filter(task=task)
+        assert list(participants.values_list("party_id", flat=True)) == [kept.pk]
+        mapper.withdraw_record(link)
+        assert not participants.exists()
 
 
 def test_multiple_replica_tasks_append_in_their_destination_project_and_sibling_groups(
