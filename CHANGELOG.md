@@ -10,6 +10,11 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **A mount whose source went away says so.** A sync whose `check_source` refuses
+  (a moved local folder, a missing iPhone backup) now fails with "The mount's
+  source is missing or unreadable; restore it or remove the mount." instead of
+  the generic invalid-configuration refusal. Provisioning still receives the
+  backend's `ValidationError`.
 - **A task names the parties its source names.** `projects.Participant` is a
   party's involvement in one project or one task (`task` beside a now optional
   `project`; exactly one is set). The task mapping resolves bound `parties`
