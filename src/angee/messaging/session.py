@@ -137,7 +137,11 @@ class LiveChannelSession(LiveSession):
         return self.live_impl.parse_live_message(self._with_media(message, payload))
 
     def _skipping_refused(self, step: Callable[[], _T], *, what: str) -> _T | None:
-        """Run one message's ``step``; log and skip the message when it fails permanently."""
+        """Run one message's ``step``; log, count and skip the message when it fails permanently.
+
+        The count reaches the session's progress report (``skipped``), so a failure
+        that refuses every message shows on the channel instead of only in the log.
+        """
 
         try:
             return step()
@@ -145,6 +149,7 @@ class LiveChannelSession(LiveSession):
             if is_transient_failure(error):
                 raise
             logger.exception("A live message for channel %s could not be %s; skipping it.", self.bridge.pk, what)
+            self.skipped += 1
             return None
 
     def _in_chunks(self, items: list[Any], land: Callable[[list[Any]], None]) -> bool:

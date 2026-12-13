@@ -1010,6 +1010,8 @@ def test_live_channel_session_skips_a_message_that_cannot_land(
     landed = set(Message._base_manager.filter(channel=channel).values_list("external_id", flat=True))
     assert landed == {"fake/1", "fake/2"}
     assert session.landed == 2
+    channel.refresh_from_db(fields=["sync_progress"])
+    assert (session.skipped, channel.sync_progress["details"]["skipped"]) == (2, 2)
 
 
 @pytest.mark.django_db(transaction=True)
