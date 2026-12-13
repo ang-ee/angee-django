@@ -356,9 +356,12 @@ class Mount(Bridge, inherits="integrate.Integration"):
         and reports ``budget_exhausted``; the next run resumes where it stopped,
         because every file it already placed is unchanged on its File row. Only a
         complete walk trashes vanished files and prunes folders: a partial one
-        has not seen the rest of the source.
+        has not seen the rest of the source. A continuation that stops again
+        having placed nothing and scanned no further than the run it continues
+        would repeat forever, so it fails instead.
         """
 
+        continued_from = self._budget_exhausted_scan()
         backend.check_source()
         file_model = apps.get_model("storage", "File")
         folder_model = apps.get_model("storage", "Folder")
@@ -447,6 +450,10 @@ class Mount(Bridge, inherits="integrate.Integration"):
             self._report_batch(counts)
 
         if stopped:
+            if counts["changed"] == 0 and counts["scanned"] <= continued_from:
+                raise IntegrationError(
+                    "The mount's sync cannot get further within its time budget; raise its sync_time_budget.",
+                )
             self._report_progress(counts, budget_exhausted=True)
             return counts["changed"]
         seen_keys.update(backend.observed_keys)
@@ -617,6 +624,20 @@ class Mount(Bridge, inherits="integrate.Integration"):
 
         if counts["scanned"] % _PROGRESS_BATCH_SIZE == 0:
             self._report_progress(counts)
+
+    def _budget_exhausted_scan(self) -> int:
+        """Return how far the run this one continues scanned, or 0 when it is not a continuation.
+
+        Read before this run reports: the retained ``details`` are still the
+        previous run's, which :attr:`sync_budget_exhausted` no longer shows once
+        this attempt's marker is set.
+        """
+
+        details = self.sync_progress.get("details") if isinstance(self.sync_progress, Mapping) else None
+        if not isinstance(details, Mapping) or details.get("budget_exhausted") is not True:
+            return 0
+        scanned = details.get("scanned")
+        return scanned if isinstance(scanned, int) else 0
 
     def _report_progress(
         self, counts: dict[str, int], *, complete: bool = False, budget_exhausted: bool = False

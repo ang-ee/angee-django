@@ -24,6 +24,7 @@ from angee.base.testing.implementations import assert_selector_repair
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema
 from angee.iam.testing import create_platform_admin
+from angee.integrate.errors import IntegrationError
 from angee.integrate.models import IntegrationLifecycle, IntegrationRuntimeStatus
 from angee.storage import views as storage_views
 from angee.storage_integrate.models import MountMode
@@ -833,6 +834,41 @@ def test_next_sync_at_requires_poll_enabled(mount_env: SimpleNamespace) -> None:
     mount.config = {**mount.config, "poll_enabled": True}
     mount.poll_interval = 37
     assert mount._next_sync_at(now=now) == now + timedelta(seconds=37)
+
+
+def test_a_continuation_that_gets_no_further_fails_instead_of_repeating(
+    mount_env: SimpleNamespace,
+    queued_mounts: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A continuation stopping again with nothing placed and no further scanned fails, unscheduled."""
+
+    root = mount_env.tmp_path / "stuck"
+    root.mkdir()
+    for name in ("a.txt", "b.txt"):
+        _write(root / name, name.encode(), mtime_ns=BASE_MTIME_NS)
+    mount = _connect(mount_env, root, mode=MountMode.REFERENCE, name="Stuck")
+    del queued_mounts
+    assert _run_sync(mount) == 2
+    _write(root / "c.txt", b"c.txt", mtime_ns=BASE_MTIME_NS)
+
+    def stop_after_two_files() -> None:
+        # The run's start, then two files inside the budget; the third check finds it spent.
+        clock_reads = iter((0.0, 0.0, 0.0))
+        monkeypatch.setattr(models_module, "monotonic", lambda: next(clock_reads, float("inf")), raising=False)
+
+    stop_after_two_files()
+    assert _run_sync(mount) == 0
+    assert _details(mount)["budget_exhausted"] is True
+
+    stop_after_two_files()
+    with pytest.raises(IntegrationError), system_context(reason="test stuck continuation"):
+        mount.run_sync(now=timezone.now())
+    mount.refresh_from_db()
+    assert mount.sync_stage == mount.SyncStage.FAILED
+    assert mount.sync_error == "The mount's sync cannot get further within its time budget; raise its sync_time_budget."
+    assert mount.runtime_status == IntegrationRuntimeStatus.ERROR
+    assert mount.next_sync_at is None
 
 
 def test_sync_stopped_at_its_time_budget_resumes_without_trashing_unread_files(
