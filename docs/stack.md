@@ -359,16 +359,22 @@ a column, a default or an index, or dropping `NOT NULL`, is harmless. Apply sche
 changes through the operator's chained restart, which holds the services stopped while
 migrations run; never migrate against serving workers with the setting on.
 
-**A rollback or a DDL statement discards a connection's prepared statements.** A
+**A rollback or a DDL statement can discard a connection's prepared statements.** A
 transaction rollback always does: Django's `connection.rollback()`, which a failed
 outermost `atomic` block runs (a permission denial or an integrity error inside one),
 makes psycopg deallocate every statement the connection prepared. A rollback to a
 savepoint, which a failed nested `atomic` block runs, and an `ALTER` or a `DROP` are
-statements psycopg executes like any other, and they discard only when their text is new
-to the connection: psycopg reads a statement's outcome when it first meets its text.
-Django numbers its savepoints, so a rollback to one is normally a new text; a text met
-before, when the connection had nothing prepared to discard, is itself prepared on its
-next run and discards nothing. Discarded statements pay their planned executions again.
+statements psycopg executes like any other. At Angee's threshold, they discard only
+when the connection has prepared statements and the command is new to psycopg's cache.
+Django numbers its savepoints, so a rollback to one normally has new text. If nothing
+is prepared, psycopg just counts the rollback. Repeating the same text while that
+count remains prepares the rollback itself and discards nothing.
+
+A task that runs each item in a nested `atomic` block normally loses all its prepared
+statements each time it rolls an item back. A discard also clears execution counts,
+so later items pay for planning again until PostgreSQL can reuse a generic plan.
+Count a discard when the psycopg connection's `_prepared._names` is nonempty immediately
+before the rollback and empty immediately afterwards.
 
 **Keep it off behind PgBouncer older than 1.22, or with `max_prepared_statements = 0`, or
 where psycopg runs on a libpq older than 17.** psycopg sends `DEALLOCATE ALL` when it
@@ -402,7 +408,8 @@ then fail:
 **Workers and jobs.** Where the setting reaches them, Celery workers and management jobs
 (the provision job's `migrate` among them) bind parameters on the server and prepare
 repeated statements under psycopg's cap of 100. Their connections close after each task
-or command, so preparing gains them nothing and holds memory while they run. Migrations
+or command, so prepared statements occupy memory without carrying over to the next task,
+and the savepoint rollbacks described above can discard them even sooner. Migrations
 still pass: a statement carrying several commands, as Django's schema editor sends to add
 a foreign-key column, is never prepared, and a single-command DDL statement is prepared
 only if the same text runs twice on one connection, which is harmless. The server-side
