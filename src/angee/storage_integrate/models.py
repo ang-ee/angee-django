@@ -359,7 +359,14 @@ class Mount(Bridge, inherits="integrate.Integration"):
         has not seen the rest of the source.
         """
 
-        backend.check_source()
+        try:
+            backend.check_source()
+        except ValidationError as error:
+            # The owner's own source went away (a moved folder, a missing backup):
+            # say so, rather than the generic invalid-configuration refusal.
+            raise IntegrationError(
+                "The mount's source is missing or unreadable; restore it or remove the mount.",
+            ) from error
         file_model = apps.get_model("storage", "File")
         folder_model = apps.get_model("storage", "Folder")
         previous = self._freshness_map(file_model)

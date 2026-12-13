@@ -24,6 +24,7 @@ from angee.base.testing.implementations import assert_selector_repair
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.graphql.testing.schemas import addon_schema
 from angee.iam.testing import create_platform_admin
+from angee.integrate.errors import IntegrationError
 from angee.integrate.models import IntegrationLifecycle, IntegrationRuntimeStatus
 from angee.storage import views as storage_views
 from angee.storage_integrate.models import MountMode
@@ -803,7 +804,7 @@ def test_run_sync_records_success_and_missing_root_error_telemetry(
     source.unlink()
     root.rmdir()
     failure_now = first_now + timedelta(minutes=1)
-    with pytest.raises(ValidationError), system_context(reason="test missing mount root"):
+    with pytest.raises(IntegrationError), system_context(reason="test missing mount root"):
         mount.run_sync(now=failure_now)
     mount.refresh_from_db()
     assert mount.last_sync_started_at == failure_now
@@ -811,7 +812,7 @@ def test_run_sync_records_success_and_missing_root_error_telemetry(
     assert mount.last_sync_completed_at >= first_now
     assert mount.sync_stage == mount.SyncStage.FAILED
     assert mount.sync_stage == mount.SyncStage.FAILED
-    assert mount.sync_error == "Integration configuration is invalid."
+    assert mount.sync_error == "The mount's source is missing or unreadable; restore it or remove the mount."
     assert mount.runtime_status == IntegrationRuntimeStatus.ERROR
     assert mount.next_sync_at is None
 
