@@ -21,7 +21,8 @@ live in code docstrings.
   titles carry names: a user `users.list` lacks (a Slack Connect member) is read
   once through `users.info`; `<@U…>`, `<#C…>`, `<!here>` and links render as
   Slack shows them; a channel is titled `#name`, a DM its peer and a group DM
-  its other members. A Slack thread reply answers its parent through
+  its other members. An integration's post (`bot_message`) lands, sent by the
+  bot under its posted name. A Slack thread reply answers its parent through
   `in_reply_to`, so it lands with `Message.reply_to`. The user token is sent only
   to Slack file hosts; an external file (`is_external`, a foreign host) stays a
   media marker. **Upgrade:** none; rows ingested before keep raw mention text
