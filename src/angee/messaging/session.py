@@ -15,10 +15,12 @@ import time
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import replace
+from functools import partial
 from typing import Any, Literal, TypeVar, cast, overload
 
 from django.apps import apps
 
+from angee.integrate.errors import is_transient_failure
 from angee.integrate.live import STOP_JOIN_SECONDS
 from angee.integrate.session import LiveSession, PasswordSkipped
 
@@ -89,24 +91,61 @@ class LiveChannelSession(LiveSession):
         return self._in_chunks(reports, land)
 
     def _ingest(self, batch: list[tuple[Any, Any]]) -> bool:
-        """Land one queued batch in bounded chunks (:meth:`_in_chunks`)."""
+        """Land one queued batch in bounded chunks (:meth:`_in_chunks`).
+
+        One message that cannot be parsed or landed is logged and skipped while
+        the rest land: ending the session on it would drop every message queued
+        behind it. The ingest owner commits each message on its own, so a
+        refused chunk is landed again one message at a time (an identical
+        replay is idempotent). A transient failure (a dropped database
+        connection) still propagates: the session restarts on its backoff
+        instead of dropping messages a later attempt could land.
+        """
 
         message_model = apps.get_model("messaging", "Message")
 
-        def land(chunk: list[tuple[Any, Any]]) -> None:
-            parsed = [
-                self.live_impl.parse_live_message(self._with_media(message, payload)) for message, payload in chunk
-            ]
-            landed = message_model.objects.ingest(
+        def ingest(parsed: list[Any]) -> list[Any]:
+            return message_model.objects.ingest(
                 parsed,
                 channel=self.bridge,
                 quote_edges=self.live_impl.quote_edges,
             )
+
+        def land(chunk: list[tuple[Any, Any]]) -> None:
+            parsed = [
+                item
+                for message, payload in chunk
+                if (item := self._skipping_refused(partial(self._parse, message, payload), what="parsed")) is not None
+            ]
+            try:
+                landed = ingest(parsed)
+            except Exception as error:
+                if is_transient_failure(error):
+                    raise
+                landed = []
+                for item in parsed:
+                    landed += self._skipping_refused(partial(ingest, [item]), what=f"landed ({item.external_id})") or ()
             self._after_ingest(chunk, landed)
             self.landed += len(landed)
             self._report(self.pairing)
 
         return self._in_chunks(batch, land)
+
+    def _parse(self, message: Any, payload: Any) -> Any:
+        """Translate one queued vendor message, with its media resolved, into a neutral DTO."""
+
+        return self.live_impl.parse_live_message(self._with_media(message, payload))
+
+    def _skipping_refused(self, step: Callable[[], _T], *, what: str) -> _T | None:
+        """Run one message's ``step``; log and skip the message when it fails permanently."""
+
+        try:
+            return step()
+        except Exception as error:
+            if is_transient_failure(error):
+                raise
+            logger.exception("A live message for channel %s could not be %s; skipping it.", self.bridge.pk, what)
+            return None
 
     def _in_chunks(self, items: list[Any], land: Callable[[list[Any]], None]) -> bool:
         """Land ``items`` in ``INGEST_CHUNK`` slices, checking liveness between them; return whether to go on."""
