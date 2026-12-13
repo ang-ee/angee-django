@@ -19,6 +19,8 @@ that authorizes saving a tracked field; thread reads keep their ``read`` default
 
 from __future__ import annotations
 
+from typing import TYPE_CHECKING, ClassVar, Self
+
 from django.conf import settings
 from django.db import models
 
@@ -30,9 +32,22 @@ from angee.base.models.transitions import StateTransitions, save_state, transiti
 from angee.messaging.models import ThreadedModelMixin
 from angee.provenance.contrib.angee.history import HistoryMixin
 
+if TYPE_CHECKING:
+    from angee.provenance.contrib.angee.managers import AngeeHistoryManager, AngeeHistoryUnscopedManager
 
-# Django materializes compatible managers on these concrete fixture classes.
-class ChatterDoc(SqidMixin, AuditMixin, HistoryMixin, ThreadedModelMixin, AngeeModel):  # type: ignore[misc]
+
+class _TrackedChatter(SqidMixin, AuditMixin, HistoryMixin, ThreadedModelMixin, AngeeModel):
+    """Django binds both managers from the captured history owner on these records."""
+
+    if TYPE_CHECKING:
+        _base_manager: ClassVar[AngeeHistoryUnscopedManager[Self]]
+        _default_manager: ClassVar[AngeeHistoryManager[Self]]
+
+    class Meta:
+        abstract = True
+
+
+class ChatterDoc(_TrackedChatter):
     """A gated document that opts into record chatter with post-access divergence."""
 
     sqid_prefix = "cdc_"
@@ -58,7 +73,7 @@ class ChatterDoc(SqidMixin, AuditMixin, HistoryMixin, ThreadedModelMixin, AngeeM
         return self.title
 
 
-class TrackedRecordParent(SqidMixin, AuditMixin, HistoryMixin, ThreadedModelMixin, AngeeModel):  # type: ignore[misc]
+class TrackedRecordParent(_TrackedChatter):
     """Concrete threaded parent standing in for a materialized ``extends`` target.
 
     Keeps native history and guards ``status`` with a
@@ -110,7 +125,7 @@ class _AbstractTrackedRecordChild(models.Model):
         app_label = "chatterdemo"
 
 
-class TrackedRecordChild(_AbstractTrackedRecordChild, TrackedRecordParent):  # type: ignore[misc]
+class TrackedRecordChild(_AbstractTrackedRecordChild, TrackedRecordParent):
     """A narrow abstract child before its concrete threaded parent.
 
     Native Django MTI inherits the parent's framework columns. A transition save
@@ -126,7 +141,7 @@ class TrackedRecordChild(_AbstractTrackedRecordChild, TrackedRecordParent):  # t
         db_table = "test_chatterdemo_tracked_child"
 
 
-class ThreadedTicket(SqidMixin, AuditMixin, HistoryMixin, ThreadedModelMixin, AngeeModel):
+class ThreadedTicket(_TrackedChatter):
     """Concrete model that opts into record chatter for messaging tests."""
 
     sqid_prefix = "tkt_"
@@ -160,7 +175,7 @@ class ThreadedTicket(SqidMixin, AuditMixin, HistoryMixin, ThreadedModelMixin, An
         return self.title
 
 
-class BroadcastRoom(SqidMixin, AuditMixin, HistoryMixin, ThreadedModelMixin, AngeeModel):
+class BroadcastRoom(_TrackedChatter):
     """A threaded host that opts its chatter into the ``changes(Thread)`` stream.
 
     Stands in for a chat room: ``thread_broadcasts_changes = True`` flips the F-stream

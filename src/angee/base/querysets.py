@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Callable, Iterable, Iterator, Sequence
 from contextvars import ContextVar
 from itertools import batched
-from typing import Any, Self, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Self, TypeVar, cast
 
 from asgiref.sync import sync_to_async
 from django.contrib.contenttypes.models import ContentType
@@ -29,12 +29,18 @@ from angee.base.models.parent_access import PARENT_READ_REASON, ParentAccessMixi
 from angee.base.models.rules import PersistenceRulesQuerySet
 from angee.base.pagination import KeysetOrder, KeysetPage, keyset_signer
 
+if TYPE_CHECKING:
+    from angee.base.managers import AngeeManager
+    from angee.base.models.base import AngeeModel
+
 _ModelT = TypeVar("_ModelT", bound=models.Model)
 _QuerySetT = TypeVar("_QuerySetT", bound=models.QuerySet[Any])
 
 
 class _ParentReadIterable(ModelIterable):
     """Deliver admitted rows as their reader, with native instance field gates."""
+
+    queryset: AngeeQuerySet[models.Model]
 
     def __iter__(self) -> Iterator[models.Model]:
         actor = self.queryset.actor()
@@ -364,6 +370,7 @@ class AngeeQuerySet(
 ):
     """QuerySet API shared by Angee source and runtime models."""
 
+    _prefetch_done: bool
     _parent_permission = "read"
     _parent_reader: Any = None
     _parent_result_actor: Any = None
@@ -448,7 +455,7 @@ class AngeeQuerySet(
     def resolve_expression(self, *args: Any, **kwargs: Any) -> Any:
         return super(AngeeQuerySet, self._parent_evaluation()).resolve_expression(*args, **kwargs)
 
-    def for_parent(self, parent: models.Model, *, actor: Any = None, permission: str = "read") -> Self:
+    def for_parent(self, parent: AngeeModel, *, actor: Any = None, permission: str = "read") -> Self:
         """Bound children to one canonical parent and admit that parent once."""
 
         if not issubclass(self.model, ParentAccessMixin):
@@ -490,7 +497,8 @@ class AngeeQuerySet(
             pointer.ct_field: ContentType.objects.db_manager(self.db).get_for_model(target),
             f"{pointer.fk_field}__in": record_ids,
         })
-        parents = target._default_manager.including_trashed().using(self.db).filter(pk__in=record_ids)
+        manager = cast("AngeeManager", target._default_manager)
+        parents = manager.including_trashed().using(self.db).filter(pk__in=record_ids)
         return rows.through_parent(actor=actor, permission=permission, parents=parents)
 
     def _parent_delivery(self, actor: Any) -> Self:
@@ -506,7 +514,7 @@ class AngeeQuerySet(
         *,
         actor: Any = None,
         permission: str = "read",
-        parents: models.QuerySet | None = None,
+        parents: AngeeQuerySet | None = None,
     ) -> Self:
         """Read through native policy, or an explicitly bounded parent proof.
 

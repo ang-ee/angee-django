@@ -964,6 +964,82 @@ def test_live_channel_session_owns_message_ingest(live_tables: Any) -> None:
     assert session.landed == 1
 
 
+def _chat(external_id: str) -> ParsedMessage:
+    """Return one neutral live chat message in a shared fake thread."""
+
+    return ParsedMessage(
+        external_id=external_id,
+        platform="whatsapp",
+        thread=ParsedThread(external_id="fake/thread-1"),
+        body=ParsedPart(type="text/plain", role="body", text=external_id),
+    )
+
+
+@pytest.mark.django_db(transaction=True)
+def test_live_channel_session_skips_a_message_that_cannot_land(
+    live_tables: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One refused message is logged and skipped; the rest of its batch lands and the session goes on."""
+
+    from angee.messaging.session import LiveChannelSession
+    from angee.storage.exceptions import UploadConflict
+
+    messages = Message.objects
+    ingest = messages.ingest
+
+    def refuse_upload(parsed_messages: list[ParsedMessage], **kwargs: Any) -> Any:
+        # The owner commits each message on its own, so the ones before the refused one land first.
+        for index, parsed in enumerate(parsed_messages):
+            if parsed.external_id == "fake/refused":
+                ingest(parsed_messages[:index], **kwargs)
+                raise UploadConflict("The existing bytes belong to a personal file.")
+        return ingest(parsed_messages, **kwargs)
+
+    def refuse_parse(self: Any, message: ParsedMessage) -> ParsedMessage:
+        if message.external_id == "fake/unparsable":
+            raise ValueError("Unknown vendor message shape.")
+        return message
+
+    monkeypatch.setattr(messages, "ingest", refuse_upload)
+    monkeypatch.setattr(FakeLiveChannelBackend, "parse_live_message", refuse_parse)
+    channel = _live_channel()
+    session = LiveChannelSession(channel, stop_event=threading.Event())
+    batch = [(_chat(external_id), None) for external_id in ("fake/1", "fake/refused", "fake/unparsable", "fake/2")]
+
+    with system_context(reason="fixtures.load"), channel.sync_lock() as acquired:
+        assert acquired
+        assert session._handle("messages", batch) is True
+
+    landed = set(Message._base_manager.filter(channel=channel).values_list("external_id", flat=True))
+    assert landed == {"fake/1", "fake/2"}
+    assert session.landed == 2
+    channel.refresh_from_db(fields=["sync_progress"])
+    assert (session.skipped, channel.sync_progress["details"]["skipped"]) == (2, 2)
+
+
+@pytest.mark.django_db(transaction=True)
+def test_live_channel_session_propagates_a_transient_landing_failure(
+    live_tables: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A dropped database connection is retried by restarting the session, never skipped."""
+
+    from django.db import OperationalError
+
+    from angee.messaging.session import LiveChannelSession
+
+    def drop_connection(parsed_messages: list[ParsedMessage], **kwargs: Any) -> Any:
+        raise OperationalError("server closed the connection unexpectedly")
+
+    monkeypatch.setattr(Message.objects, "ingest", drop_connection)
+    channel = _live_channel()
+    session = LiveChannelSession(channel, stop_event=threading.Event())
+
+    with system_context(reason="fixtures.load"), channel.sync_lock() as acquired:
+        assert acquired
+        with pytest.raises(OperationalError):
+            session._handle("messages", [(_chat("fake/1"), None)])
+
+
 @pytest.mark.django_db(transaction=True)
 def test_live_channel_media_resolution_downloads_once_per_fact(
     live_tables: Any,
@@ -1526,6 +1602,40 @@ def test_a_non_transient_exception_from_the_session_latches_like_a_reported_one(
     assert channel.sync_stage == channel.SyncStage.FAILED
     assert channel.live_retry_at is None
     assert tasks_module.ensure_bridge_sessions() == {"ok": True, "dispatched": 0}
+
+
+@pytest.mark.django_db(transaction=True)
+def test_a_failure_processing_a_received_event_restarts_instead_of_latching(
+    capture_tasks: Sent, live_tables: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Local work on a delivered event is no broken handshake: the session is retried, never parked."""
+
+    from angee.integrate import tasks as tasks_module
+
+    class PoisonedSession(FakeLiveSession):
+        def _connect(self) -> None:
+            self.events.put(("paired", "account-1"))
+            self.events.put(("item", 1))
+            self._stopping.wait(timeout=1)
+            self.events.put(("disconnected", None))
+
+        def _shutdown(self, connection: threading.Thread) -> bool:
+            connection.join(timeout=2)
+            return not connection.is_alive()
+
+        def _handle(self, kind: str, payload: Any) -> bool:
+            raise RuntimeError("landing one item failed")
+
+    monkeypatch.setattr(FakeLiveChannelBackend, "session_class", PoisonedSession)
+    channel = _live_channel("fake-live-poisoned-event")
+    result = tasks_module.run_bridge_session(channel._meta.label_lower, channel.pk)
+    assert result["session_error"] is True
+    channel.refresh_from_db()
+    assert channel.runtime_status == IntegrationRuntimeStatus.OK
+    assert channel.sync_stage == channel.SyncStage.FAILED
+    assert channel.sync_error == "The live session could not process a received 'item' event."
+    assert channel.live_retry_attempts == 1
+    assert tasks_module.ensure_bridge_sessions(_after_live_retry(channel)) == {"ok": True, "dispatched": 1}
 
 
 @pytest.mark.django_db(transaction=True)

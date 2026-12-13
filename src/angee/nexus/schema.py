@@ -75,8 +75,11 @@ def _viewer_ties(side: str, info: strawberry.Info) -> Prefetch:
 
 
 def _viewer_cadences(info: strawberry.Info) -> Prefetch:
+    user_id = _viewer_user_id()
+    rows = Cadence.objects.with_actor(current_actor())
     return Prefetch(
-        "cadences", queryset=Cadence.objects.with_actor(current_actor()).filter(user_id=_viewer_user_id()),
+        "cadences",
+        queryset=rows.filter(user_id=user_id) if user_id is not None else rows.none(),
         to_attr="_viewer_cadences",
     )
 

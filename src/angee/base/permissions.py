@@ -17,6 +17,7 @@ from django.db.models.query import EmptyQuerySet
 from rebac import (
     PermissionDenied,
     SubjectRef,
+    WildcardSubject,
     check_new,
     current_actor,
     current_evaluator,
@@ -144,6 +145,12 @@ def reader_queryset(source: type[models.Model] | RebacQuerySet[Any], actor: Any)
     return (rows.with_actor(actor) if actor is not None else rows).with_action("read")
 
 
+def queryset_reader(source: models.QuerySet[Any]) -> SubjectRef | None:
+    """Prefer the reader pinned by a REBAC scope, then use native relation resolution."""
+    reader = source.actor() if isinstance(source, RebacQuerySet) else None
+    return reader or relation_actor(source)
+
+
 def relation_read_queryset[M: models.Model](
     model: type[M] | RebacQuerySet[M], source: models.QuerySet[Any],
 ) -> RebacQuerySet[M]:
@@ -162,8 +169,7 @@ def relation_read_queryset[M: models.Model](
     if isinstance(source, EmptyQuerySet):
         rows = model if isinstance(model, RebacQuerySet) else require_rebac_queryset(model)
         return rows.none()
-    reader = source.actor() if isinstance(source, RebacQuerySet) else None
-    return reader_queryset(model, reader or relation_actor(source))
+    return reader_queryset(model, queryset_reader(source))
 
 
 def scoped_relation_read[M: models.Model](
@@ -317,15 +323,15 @@ def user_subject_ref(*, user: models.Model | None = None, user_id: Any = None) -
     return SubjectRef.of(_user_subject_type(), str(user_id))
 
 
-def actor_user_id(actor: Any) -> Any | None:
+def actor_user_id(actor: SubjectRef | WildcardSubject | None) -> Any | None:
     """Return ``actor``'s user primary key, or ``None`` when no user backs it.
 
     Model-backed REBAC subjects use the database primary key, so the canonical
     actor id is already the value required by user foreign-key columns.
-    Non-user subjects return ``None``.
+    Wildcard audiences and non-user subjects name no individual user.
     """
 
-    if actor is None or not actor.subject_id:
+    if actor is None or isinstance(actor, WildcardSubject) or actor.subject_id in ("", "*"):
         return None
     if actor.subject_type != _user_subject_type():
         return None

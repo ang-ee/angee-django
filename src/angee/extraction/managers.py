@@ -6,7 +6,7 @@ import logging
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
 from dataclasses import asdict
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 from uuid import uuid4
 
 from django.core.exceptions import PermissionDenied, ValidationError
@@ -921,24 +921,27 @@ class ExtractionManager[ExtractionT: Extraction](EvidenceManager[ExtractionT]):
                 if str(anchor.profile) != profile or anchor.schema_digest != digest:
                     raise ValidationError("The extraction anchor has a different evidence contract.")
                 self._require_head_contract(
-                    anchor, lineage_id=anchor._current_head_lineage_id,
-                    profile=anchor._current_head_profile, schema_digest=anchor._current_head_schema_digest,
+                    cast(ExtractionT, anchor),
+                    lineage_id=anchor._current_head_lineage_id,
+                    profile=anchor._current_head_profile,
+                    schema_digest=anchor._current_head_schema_digest,
                 )
-                head = heads.get(anchor._current_head_id)
-                if head is None:
+                current = heads.get(anchor._current_head_id)
+                if current is None:
                     raise PermissionDenied("Read access to retained evidence and its target is required.")
-                first = retained.get((head.lineage_id, head._contract_anchor_revision))
+                head_attempt = cast(ExtractionT, current)
+                first = retained.get((current.lineage_id, current._contract_anchor_revision))
                 if first is None:
                     raise PermissionDenied("Read access to the retained evidence anchor is required.")
-                authority = self._identity_authority(head, revisions=authorities)
-                if authority is not None and authority.pk != head.pk:
+                authority = self._identity_authority(head_attempt, revisions=authorities)
+                if authority is not None and authority.pk != head_attempt.pk:
                     authority = retained.get((authority.lineage_id, authority.revision))
                     if authority is None:
                         raise PermissionDenied("Read access to the retained identity authority is required.")
                 answers[anchor.pk] = CurrentExtraction(
                     anchor=first,
-                    attempt=head,
-                    current_documents=head.current_document_refs,
+                    attempt=head_attempt,
+                    current_documents=head_attempt.current_document_refs,
                     identity_authority=authority,
                 )
             except (PermissionDenied, ValidationError) as error:

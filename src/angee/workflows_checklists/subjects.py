@@ -12,7 +12,7 @@ from enum import StrEnum
 from functools import partial, reduce
 from inspect import getattr_static
 from operator import attrgetter, or_
-from typing import Any, ClassVar, cast
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from django.apps import apps
 from django.core import checks
@@ -23,6 +23,13 @@ from angee.checklists.contracts import ChecklistWait
 from angee.checklists.models import ChecklistMixin
 from angee.decisions.contracts import DecisionRequest
 from angee.jobs.enqueue import enqueue_task
+
+if TYPE_CHECKING:
+    from rebac import RebacMixin
+
+    class _ChecklistHost(ChecklistMixin, RebacMixin): ...
+else:
+    _ChecklistHost = object
 
 REFRESH_TASK = "workflows_checklists.refresh"
 SWEEP_TASK = "workflows_checklists.sweep"
@@ -36,7 +43,7 @@ class ItemOutcome(StrEnum):
     STALE = "stale"
 
 
-class ChecklistRunSubject:
+class ChecklistRunSubject(_ChecklistHost):
     """A record whose declared checklist items run together in one workflow run per content token.
 
     Place it before ``ChecklistMixin`` and the model base. Declare the installed
