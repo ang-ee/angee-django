@@ -62,6 +62,11 @@ live in code docstrings.
   that row (`created` false) instead of "identical bytes already exist", so a
   logo repeated in one thread deduplicates. Pre-R1 attachments keep their owner
   and remain readable as before. No migration.
+- **A mount whose source went away says so.** A sync whose `check_source` refuses
+  (a moved local folder, a missing iPhone backup) now fails with "The mount's
+  source is missing or unreadable; restore it or remove the mount." instead of
+  the generic invalid-configuration refusal. Provisioning still receives the
+  backend's `ValidationError`.
 - **A task names the parties its source names.** `projects.Participant` is a
   party's involvement in one project or one task (`task` beside a now optional
   `project`; exactly one is set). The task mapping resolves bound `parties`
