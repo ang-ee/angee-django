@@ -94,6 +94,17 @@ live in code docstrings.
   File drafts reject stale record types and work keys require a guarded queue lookup.
   Hosts need no migration or stack re-render (`angee stack update`).
 
+- **A mount sync stops at its time budget and continues.** A large mount no
+  longer runs into the worker's soft time limit and fails: `Mount.sync` stops
+  before its next directory or file at the bridge's cycle deadline
+  (`angee.integrate.sync.sync_cycle_deadline`, the worker's task budget shortened
+  by `sync_time_budget`, which `sync_bridge` now reads too), reports
+  `budget_exhausted`, and skips the trash and folder sweep a partial walk cannot
+  decide. `Mount._next_sync_at` makes such a run due again at once, polling or
+  not, so the due scheduler continues it within a minute; each continuation
+  skips the files earlier runs placed, by their File-owned freshness, until a
+  walk completes. `Bridge.sync_budget_exhausted` is the one read of that report,
+  shared with `Bridge.sync_status`.
 - **A task names the parties its source names.** `projects.Participant` is a
   party's involvement in one project or one task (`task` beside a now optional
   `project`; exactly one is set). The task mapping resolves bound `parties`
