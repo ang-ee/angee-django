@@ -51,6 +51,8 @@ class _CredentialStub:
 
 
 class _BridgeStub:
+    pk = 7
+
     def __init__(self, *, config: dict[str, Any] | None = None) -> None:
         self.config = config or {}
         self.credential = _CredentialStub()
@@ -194,7 +196,7 @@ def test_slack_serial_drain_discovers_and_caches_workspace_lists_once(monkeypatc
         "D1/200.000001",
     ]
     assert {message.thread.external_id for message in messages[:4] if message.thread} == {"C1"}
-    assert {message.in_reply_to for message in messages} == {""}
+    assert [message.in_reply_to for message in messages] == ["", "", "C1/100.000001", "C1/100.000001", ""]
     direct = messages[-1]
     assert direct.direction == "outbound"
     assert direct.thread is not None
@@ -880,6 +882,12 @@ def test_late_reply_below_history_watermark_lands_on_the_next_poll(
     assert thread.modality == Thread.Modality.GROUP
     assert set(Message._base_manager.values_list("message_type", flat=True)) == {Message.MessageKind.CHAT}
     assert Part._base_manager.filter(role=Part.PartRole.BODY).count() == 4
+    parent = Message._base_manager.get(external_id="C1/1784700000.000001")
+    assert set(
+        Message._base_manager.filter(external_id__in=["C1/1784700001.000001", "C1/1784700003.000001"])
+        .values_list("reply_to", flat=True)
+    ) == {parent.pk}
+    assert Message._base_manager.get(external_id="C1/1784700002.000001").reply_to is None
     channel.refresh_from_db()
     assert current_stream(channel, "messages", "C1").cursor == {
         "conversation": {"last_ts": "1784700002.000001"},
@@ -986,3 +994,222 @@ def _slack_error(status: int, headers: Mapping[str, str] | None = None) -> Slack
         data={"ok": False, "error": "ratelimited" if status == 429 else "invalid_auth"},
     )
     return SlackApiError("Slack API failed", response)
+
+
+def _slack_refusal(code: str) -> SlackApiError:
+    response = SimpleNamespace(status_code=200, headers={}, data={"ok": False, "error": code})
+    return SlackApiError("Slack API failed", response)
+
+
+class UnreadableDirectClient(FakeWebClient):
+    """The workspace lists D1, but its history is refused with ``refusal`` until that is cleared."""
+
+    calls: ClassVar[list[tuple[str, dict[str, Any]]]] = []
+    refusal: ClassVar[str] = "channel_not_found"
+
+    def conversations_history(self, **kwargs: Any) -> dict[str, Any]:
+        if kwargs["channel"] == "D1" and self.refusal:
+            self.calls.append(("conversations.history", kwargs))
+            raise _slack_refusal(self.refusal)
+        return super().conversations_history(**kwargs)
+
+
+@pytest.mark.parametrize(
+    "code", ["channel_not_found", "not_in_channel", "channel_is_limited_access", "team_access_not_granted"]
+)
+def test_unreadable_conversation_is_skipped_while_the_others_land(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, code: str
+) -> None:
+    """A conversation Slack refuses to read is recorded and skipped; it resumes when access returns."""
+
+    monkeypatch.setattr(UnreadableDirectClient, "refusal", code)
+    bridge = _BridgeStub()
+    backend = _backend(monkeypatch, UnreadableDirectClient, bridge=bridge)
+    with caplog.at_level("WARNING", logger="angee.messaging_integrate_slack.backend"):
+        landed = [message.external_id for batch in iter(backend.test_pages.next_batch, []) for message in batch]
+        cursors = backend.test_pages.cursors
+        again = _backend(monkeypatch, UnreadableDirectClient, bridge=bridge)
+        again.test_pages = AdapterPages(again, cursors=cursors)
+        assert again.test_pages.next_batch() != []  # C1 again from its own (empty) watermark
+        while again.test_pages.next_batch():
+            pass
+
+    assert "D1/200.000001" not in landed
+    assert "C1/103.000001" in landed
+    assert cursors["D1"] == {"conversation": {"unreadable": code}}
+    assert again.test_pages.cursors["D1"] == {"conversation": {"unreadable": code}}
+    warnings = [record.getMessage() for record in caplog.records]
+    assert len(warnings) == 1  # a conversation that stays unreadable is not reported every poll
+    assert "D1" in warnings[0] and code in warnings[0]
+
+    monkeypatch.setattr(UnreadableDirectClient, "refusal", "")
+    restored = _backend(monkeypatch, UnreadableDirectClient, bridge=bridge)
+    restored.test_pages = AdapterPages(restored, cursors=again.test_pages.cursors)
+    resumed = [message.external_id for batch in iter(restored.test_pages.next_batch, []) for message in batch]
+    assert "D1/200.000001" in resumed
+    assert restored.test_pages.cursors["D1"] == {"conversation": {"last_ts": "200.000001"}}
+
+
+@pytest.mark.parametrize(
+    "code", ["invalid_auth", "token_revoked", "account_inactive", "missing_scope", "access_denied"]
+)
+def test_token_wide_refusal_still_fails_the_poll(monkeypatch: pytest.MonkeyPatch, code: str) -> None:
+    """Only conversation-scoped refusals are skipped; authentication and scope refusals stay failures."""
+
+    monkeypatch.setattr(UnreadableDirectClient, "refusal", code)
+    backend = _backend(monkeypatch, UnreadableDirectClient)
+    with pytest.raises(SlackApiError):
+        while backend.test_pages.next_batch():
+            pass
+
+
+@pytest.mark.django_db(transaction=True)
+def test_sync_succeeds_when_one_listed_conversation_is_unreadable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """One unreadable DM no longer fails the channel's whole sync."""
+
+    class Client(IncrementalWebClient):
+        def users_conversations(self, **_kwargs: Any) -> dict[str, Any]:
+            return {"channels": [{"id": "C1", "name": "general", "is_channel": True}, {"id": "D9", "is_im": True}]}
+
+        def conversations_history(self, **kwargs: Any) -> dict[str, Any]:
+            if kwargs["channel"] == "D9":
+                raise _slack_refusal("channel_not_found")
+            return super().conversations_history(**kwargs)
+
+    IncrementalWebClient.history_calls = []
+    IncrementalWebClient.history_responses = []
+    IncrementalWebClient.reply_calls = []
+    IncrementalWebClient.replies = [
+        {"ts": "1784700001.000001", "thread_ts": "1784700000.000001", "user": "U2", "text": "Reply"}
+    ]
+    monkeypatch.setattr(SlackChannelBackend, "client_class", Client)
+    channel = _slack_channel("slack-unreadable")
+
+    with system_context(reason="test slack unreadable conversation"):
+        assert channel.run_sync(now=datetime(2026, 7, 22, 10, 0, tzinfo=UTC)) == 3
+        channel.refresh_from_db()
+        assert channel.sync_stage != channel.SyncStage.FAILED
+        assert channel.sync_error == ""
+        assert current_stream(channel, "messages", "D9").cursor == {"conversation": {"unreadable": "channel_not_found"}}
+
+
+def test_deleted_thread_parent_leaves_the_reply_rescan(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``thread_not_found`` forgets that thread's watermark instead of failing the conversation."""
+
+    class Client(FakeWebClient):
+        def conversations_history(self, **_kwargs: Any) -> dict[str, Any]:
+            return {"messages": []}
+
+        def conversations_replies(self, **kwargs: Any) -> dict[str, Any]:
+            if kwargs["ts"] == "99.000001":
+                raise _slack_refusal("thread_not_found")
+            return {"messages": [{"ts": "98.000002", "thread_ts": "98.000001", "user": "U1", "text": "Kept"}]}
+
+    backend = _backend(monkeypatch, Client, config={"backfill_days": 100_000})
+    backend.test_pages = AdapterPages(
+        backend, cursors={"C1": {"conversation": {}, "threads": {"98.000001": "98.000001", "99.000001": "99.000001"}}}
+    )
+    landed = [message.external_id for batch in iter(backend.test_pages.next_batch, []) for message in batch]
+
+    assert landed == ["C1/98.000002"]
+    assert backend.test_pages.cursors["C1"]["threads"] == {"98.000001": "98.000002"}
+
+
+@pytest.mark.parametrize(
+    "file",
+    [
+        {"is_external": True, "external_type": "gdrive", "url_private": "https://docs.google.com/document/d/1"},
+        {"url_private": "https://example.com/files/report.pdf"},
+        {"url_private": "http://files.slack.com/insecure.pdf"},
+        {"url_private": "https://files.slack.com.example.com/report.pdf"},
+    ],
+)
+def test_user_token_is_sent_only_to_slack_file_hosts(file: dict[str, Any]) -> None:
+    """An external or foreign-host file stays a marker; the user token never leaves Slack."""
+
+    backend = SlackChannelBackend(_BridgeStub())
+    backend._credential = backend.bridge.credential
+    with mock_transport(lambda request: httpx2.Response(200, content=b"bytes")) as requests:
+        assert backend._download_file({"size": 5, **file}) is None
+    assert requests == []
+
+
+def test_enterprise_file_host_receives_the_token() -> None:
+    backend = SlackChannelBackend(_BridgeStub())
+    backend._credential = backend.bridge.credential
+    with mock_transport(lambda request: httpx2.Response(200, content=b"bytes")) as requests:
+        assert backend._download_file({"url_private": "https://files.acme.enterprise.slack.com/f.pdf"}) == b"bytes"
+    assert requests[0].headers["authorization"] == "Bearer xoxp-user-token"
+
+
+class ConnectWorkspaceClient(FakeWebClient):
+    """A workspace whose DM peer and group-DM member are Slack Connect users missing from ``users.list``."""
+
+    calls: ClassVar[list[tuple[str, dict[str, Any]]]] = []
+
+    def users_conversations(self, **kwargs: Any) -> dict[str, Any]:
+        return {
+            "channels": [
+                {"id": "C1", "name": "general", "is_channel": True},
+                {"id": "D2", "is_im": True, "user": "UX1"},
+                {"id": "G3", "name": "mpdm-ada--grace--ext-1", "is_mpim": True},
+            ]
+        }
+
+    def conversations_history(self, **kwargs: Any) -> dict[str, Any]:
+        texts = {
+            "C1": "Hi <@UX1> and <@U2|grace>, see <#C1|> &amp; <https://example.com/a?b=1&amp;c=2|the doc>; <!here>",
+            "D2": "ping <@UGONE> about <mailto:ada@example.com|ada@example.com>",
+            "G3": "<http://ap.example.com|ap.example.com>",
+        }
+        return {"messages": [{"ts": "300.000001", "user": "UX1", "text": texts[kwargs["channel"]]}]}
+
+    def conversations_members(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("conversations.members", kwargs))
+        return {"members": ["U0", "U2", "UX1"]}
+
+    def users_info(self, **kwargs: Any) -> dict[str, Any]:
+        self.calls.append(("users.info", kwargs))
+        if kwargs["user"] == "UX1":
+            return {"user": {"id": "UX1", "name": "martin", "profile": {"real_name": "Martin K", "display_name": ""}}}
+        raise _slack_refusal("user_not_found")
+
+
+def test_slack_connect_names_titles_and_mentions_resolve(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Senders, mentions and conversation titles carry names, reading users ``users.list`` lacks once."""
+
+    ConnectWorkspaceClient.calls = []
+    backend = _backend(monkeypatch, ConnectWorkspaceClient)
+    messages = {
+        message.thread.external_id: message
+        for batch in iter(backend.test_pages.next_batch, [])
+        for message in batch
+        if message.thread is not None
+    }
+
+    general, direct, group = messages["C1"], messages["D2"], messages["G3"]
+    assert general.sender is not None
+    assert (general.sender.display_name, general.sender.value) == ("Martin K", "@martin")
+    assert general.body is not None and general.body.text == (
+        "Hi @Martin K and @Grace, see #general & the doc (https://example.com/a?b=1&c=2); @here"
+    )
+    assert direct.body is not None and direct.body.text == "ping @UGONE about ada@example.com"
+    assert group.body is not None and group.body.text == "ap.example.com"
+    assert general.thread is not None and general.thread.title == "#general"
+    assert direct.thread is not None and direct.thread.title == "Martin K"
+    assert group.thread is not None and group.thread.title == "Grace, Martin K"
+    looked_up = [kwargs["user"] for name, kwargs in ConnectWorkspaceClient.calls if name == "users.info"]
+    assert sorted(looked_up) == ["UGONE", "UX1"]  # each unknown user is read once
+    assert [name for name, _ in ConnectWorkspaceClient.calls].count("conversations.members") == 1
+
+
+def test_mpim_title_falls_back_to_slack_handle_without_named_members() -> None:
+    message = parsed_message(
+        {"ts": "1.1", "user": "U1", "text": "hi"},
+        conversation={"id": "G1", "name": "mpdm-a--b-1", "is_mpim": True, "members": ["U0"]},
+        team_id="T1",
+        own_id="U0",
+        users={},
+    )
+    assert message is not None and message.thread is not None
+    assert message.thread.title == "mpdm-a--b-1"
