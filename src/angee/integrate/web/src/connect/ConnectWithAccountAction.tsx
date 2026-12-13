@@ -28,8 +28,25 @@ import { useIntegrateT } from "../i18n";
 import { ConnectAccountButton } from "./ConnectAccountButton";
 import { useConnectReturnHref } from "./ConnectOAuthButton";
 
-/** What connecting with one of the session user's accounts asks for: a consumer query's `ConnectWithAccountFields`. */
-export type ConnectWithAccountFacts = DocumentType<typeof ConnectWithAccountFields>;
+/**
+ * What connecting with one of the session user's accounts asks for: a consumer query's `ConnectWithAccountFields`.
+ *
+ * Declared rather than derived: codegen types a fragment on the `ConnectWithAccount`
+ * interface as the union of its implementers, which is empty in a host composing
+ * none of them (calendar, IMAP, mounts), while this action still type-checks there.
+ */
+export interface ConnectWithAccountFacts {
+  oauth_client: string | null;
+  oauth_scopes: string[];
+  accounts: { id: string; display_name: string; blocked_reason: string | null }[];
+}
+
+/** Where the host composes an implementer, the generated fragment type must read as the declared facts. */
+type GeneratedFacts = DocumentType<typeof ConnectWithAccountFields>;
+const generatedFactsAgree: [keyof GeneratedFacts] extends [never]
+  ? true
+  : GeneratedFacts extends ConnectWithAccountFacts ? true : false = true;
+void generatedFactsAgree;
 
 /** The dialog value naming the chosen account's credential. */
 export const CONNECT_WITH_ACCOUNT_FIELD = "credentialId";
