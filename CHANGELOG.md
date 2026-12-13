@@ -10,6 +10,18 @@ live in code docstrings.
 
 ## Unreleased — shared addon contracts, native embeddings and passage search
 
+- **Agent turns can retry saving a result without rerunning the agent.**
+  Each claim binds progress and settlement to one attempt and service user.
+  Retried writes preserve each update and count usage once. Deeply nested
+  tool output survives settlement. If the worker cannot serialize an update,
+  it keeps earlier pending updates and fails the turn. ACP receives a separate
+  terminal status even if a progress event exceeds the transport's integer
+  range. Stop and Close still cancel immediately.
+  **Upgrade** hosts with Agents using the [rolling migration](src/angee/agents/README.md#rolling-upgrade)
+  for `AgentTurn.attempt` and `claim_token`. Measure the PostgreSQL check scan
+  on a populated copy. Migrate before restarting processes in any order.
+  No stack re-render is required.
+
 - **A Slack conversation the token cannot read no longer fails the sync.**
   `conversations.history`, `conversations.replies` or `conversations.members`
   refusing one conversation (`channel_not_found`, `not_in_channel`,

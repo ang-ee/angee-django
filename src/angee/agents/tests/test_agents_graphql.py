@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from datetime import timedelta
 from types import SimpleNamespace
 from typing import Any
+from uuid import uuid4
 
 import httpx2
 import pytest
@@ -1154,7 +1155,7 @@ def test_instance_delete_uses_current_lifecycle_state(db: None, model: type[mode
             if model is Agent:
                 Agent.objects.get(pk=agent.pk).mark_provisioning()
             else:
-                AgentTurn.objects.get(pk=turn.pk).mark_running()
+                AgentTurn.objects.get(pk=turn.pk).mark_running(token=uuid4())
         with pytest.raises(ValidationError):
             stale.delete()
     with system_context(reason="test.agents.stale_delete.verify"):

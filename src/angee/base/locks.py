@@ -1,4 +1,4 @@
-"""Advisory locks for model operations, external work and background tasks.
+"""Transaction-local database limits and advisory locks for model operations and background tasks.
 
 A key names work that must not run twice at once, such as a bridge sync, a
 live session host or a credential refresh. PostgreSQL arbitrates across
@@ -14,10 +14,37 @@ import threading
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
+from datetime import timedelta
 from typing import Protocol
 
 from django.core.exceptions import ImproperlyConfigured
 from django.db import connection
+
+
+def sqlstate(error: Exception) -> str | None:
+    """Read the native database driver's SQLSTATE at one boundary."""
+    # psycopg database errors carry SQLSTATE; other Django DB causes need not.
+    return getattr(error.__cause__, "sqlstate", None)
+
+
+@contextmanager
+def database_timeout(timeout: timedelta, *, setting: str = "statement_timeout") -> Iterator[None]:
+    """Bound each PostgreSQL statement, flooring sub-millisecond limits to 1 ms."""
+    previous = None
+    if connection.vendor == "postgresql":
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT current_setting(%s)", [setting])
+            previous = cursor.fetchone()[0]
+            cursor.execute(
+                "SELECT set_config(%s, %s, true)",
+                [setting, str(max(1, int(timeout.total_seconds() * 1000)))],
+            )
+    try:
+        yield
+    finally:
+        if previous is not None:
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT set_config(%s, %s, true)", [setting, previous])
 
 
 @dataclass(frozen=True)

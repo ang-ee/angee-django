@@ -34,10 +34,12 @@ from rebac.roles import grant as grant_role
 from rebac.roles import revoke as revoke_role
 
 from angee.agents.context import record_view_context
+from angee.agents.models import JournalResult
 from angee.agents.provisioning import ProvisioningError, provision_agent
 from angee.agents.reader_role import RESOURCE_READER_ROLE
 from angee.agents.runners import TurnOutcome
 from angee.agents.sessions import run_next_turn
+from angee.agents.testing import drivers
 from angee.agents.testing.drivers import FakeRunner, tool_call_updates, update_chunk
 from angee.agents_runtime_pydantic.runtime import PydanticAIRuntime
 from angee.agents_runtime_pydantic.toolsets import AngeeToolset, ToolGrantAccess
@@ -427,14 +429,15 @@ class CommentReplyTests(TransactionTestCase):
     @skipUnless(connection.vendor == "postgresql", "Independent PostgreSQL locks required.")
     def test_cancellation_waits_for_settlement_before_removing_turn_watches(self):
         run, session = self.waiting_run()
-        turn = session.claim_turn()
+        claim = drivers.claim(session)
+        turn = claim.turn
         with ThreadPoolExecutor(max_workers=1) as pool:
             with transaction.atomic():
                 AgentSession.system_queryset(lock=("self",)).get(pk=session.pk)
                 contender, pid = submit(pool, lambda: WorkflowRun.objects.cancel(run, actor=self.admin))
                 wait_for_lock(pid, contender)
                 # The worker owns the session; its turn save must still update the watches.
-                session.settle_turn(turn, TurnOutcome(kind="completed", text="Settled before cancellation"))
+                session.settle_turn(claim, TurnOutcome(kind="completed", text="Settled before cancellation"))
             self.assertTrue(contender.result(timeout=10).canceled)
         run.refresh_from_db()
         turn.refresh_from_db()
@@ -459,7 +462,7 @@ class CommentReplyTests(TransactionTestCase):
         run = start_run(self.workflow, actor=self.workflow.user, subject=self.comment, input={"session": session.sqid})
         run_until(run)
         self.assertEqual(self.step(run).status, "waiting", self.step(run).failure_reason)
-        turn = session.claim_turn()
+        turn = drivers.claim(session).turn
         other = session.post("Another session user's queued turn", context={}, actor=self.admin)
         WorkflowRun.objects.cancel(run, actor=self.admin)
         session.refresh_from_db()
@@ -483,7 +486,7 @@ class CommentReplyTests(TransactionTestCase):
 
     def test_deleting_running_conversations_and_turns_still_requires_stop_first(self):
         run, session = self.waiting_run()
-        turn = session.claim_turn()
+        turn = drivers.claim(session).turn
         self.tasks.reset_mock()
         for model, record in ((AgentSession, session), (AgentTurn, turn)):
             with self.subTest(model=model), system_context(reason="fixtures.load"):
@@ -750,18 +753,17 @@ class CommentReplyTests(TransactionTestCase):
 
     def test_transcript_flushes_do_not_wake_or_create_attempts(self):
         run, session = self.waiting_run()
-        turn = session.claim_turn()
+        claim = drivers.claim(session)
         self.assertEqual(runner.wake_records(), 1)
         run_until(run)
         before = self.step(run).attempt
         self.tasks.reset_mock()
-        with actor_context(self.agent.principal_subject()):
-            for text in ("First", "Second", "Third", "Final"):
-                self.assertTrue(turn.append_updates([update_chunk(text)]))
-                self.assertEqual(runner.wake_records(), 0)
+        for text in ("First", "Second", "Third", "Final"):
+            self.assertIs(drivers.append(claim, update_chunk(text)), JournalResult.RUNNING)
+            self.assertEqual(runner.wake_records(), 0)
         self.assertEqual(self.step(run).attempt, before)
         self.assertFalse(any(call.args[0] == "workflows.wake_records" for call in self.tasks.call_args_list))
-        session.settle_turn(turn, TurnOutcome(kind="completed", text="Final"))
+        session.settle_turn(claim, TurnOutcome(kind="completed", text="Final"))
         self.assertEqual(runner.wake_records(), 1)
         run_until(run)
         self.assertEqual(self.step(run).attempt, before + 1)
@@ -784,7 +786,7 @@ class CommentReplyTests(TransactionTestCase):
 
     def test_running_turn_deadline_cancellation_survives_failed_body_rollback(self):
         run, session = self.waiting_run()
-        session.claim_turn()
+        drivers.claim(session)
         self.assertEqual(runner.wake_records(), 1)
         run_until(run)
         self.expire(run)
@@ -796,7 +798,7 @@ class CommentReplyTests(TransactionTestCase):
         self.tasks.reset_mock()
         self.expire(run)
         self.expire(run)
-        session.claim_turn()
+        drivers.claim(session)
         # Simulate a claim immediately before the last queue deadline expires.
         self.expire(run)
         state = self.step(run).state
@@ -812,10 +814,10 @@ class CommentReplyTests(TransactionTestCase):
 
     def test_first_observed_claim_on_approval_starts_a_fresh_execution_deadline(self):
         run, session = self.waiting_run()
-        turn = session.claim_turn()
+        turn = drivers.claim(session).turn
         with system_context(reason="fixtures.load"), transaction.atomic():
             AgentSession.system_queryset(lock=("self",)).get(pk=session.pk)
-            turn.mark_awaiting_approval()
+            drivers.make_parked(turn)
             session.mark_awaiting_approval()
         self.expire(run)
         state = self.step(run).state

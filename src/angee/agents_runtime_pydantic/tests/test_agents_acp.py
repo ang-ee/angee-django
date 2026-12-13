@@ -10,6 +10,7 @@ from datetime import datetime
 from importlib import import_module
 from typing import Any
 
+import msgpack
 import pytest
 from channels.db import database_sync_to_async
 from channels.testing import WebsocketCommunicator
@@ -36,7 +37,7 @@ from rebac import (
 from angee.agents.acp_server import SessionAgent
 from angee.agents.consumers import WebsocketTransport
 from angee.agents.context import render_view_context
-from angee.agents.models import AgentSessionManager, TurnStatus
+from angee.agents.models import AgentSessionManager, JournalBatch, JournalResult, TurnStatus
 from angee.agents.protocol import (
     ACP_PATH,
     PUBLIC_SOURCES_META,
@@ -45,6 +46,7 @@ from angee.agents.protocol import (
 )
 from angee.agents.runners import TurnOutcome
 from angee.agents.tasks import run_session
+from angee.agents.testing import drivers
 from angee.agents.testing.drivers import FakeRunner
 from angee.agents.testing.drivers import runner as runner  # noqa: F401 - shared provider fixture
 from angee.agents.testing.drivers import update_chunk as _chunk
@@ -53,8 +55,8 @@ from angee.agents.testing.schemas import console_schema
 from angee.agents_runtime_pydantic import runner as pydantic_runner
 from angee.agents_runtime_pydantic.runtime import PydanticAIRuntime
 from angee.base.exceptions import RecordAccessSubjectRefused
-from angee.base.serialization import MAX_JSON_DOCUMENT_DEPTH
-from angee.graphql import asgi
+from angee.base.serialization import MAX_JSON_DOCUMENT_DEPTH, canonical_json
+from angee.graphql import asgi, publishing
 from angee.graphql.publishing import connect_publishers, disconnect_publishers
 from angee.graphql.testing.documents import execute_schema, result_data
 from angee.iam.testing import create_platform_admin
@@ -201,6 +203,53 @@ async def _row(session_id: str, owner: Any) -> Any:
 
 def _worker(session: Any) -> asyncio.Task[None]:
     return asyncio.create_task(database_sync_to_async(run_session.run, thread_sensitive=False)(session.pk))
+
+
+@pytest.mark.parametrize("version", [1, 2])
+def test_terminal_status_survives_untransportable_journal(chat, runner, version, monkeypatch):
+    agent, owner, application, _ = chat
+    cookie = _cookie(owner)
+    publishing.connect_change_publishers()
+    broadcast = publishing.broadcast_group
+    rejected = []
+    terminal = []
+
+    def send(group, message):
+        if message.get("model") == AgentTurn._meta.label:
+            try:
+                msgpack.packb(message)
+            except OverflowError:
+                rejected.append(message)
+                return
+            if (message.get("changed_values") or {}).get("status") == "completed":
+                terminal.append(message)
+        broadcast(group, message)
+
+    monkeypatch.setattr(publishing, "broadcast_group", send)
+    runner.during_turn = lambda active, running, emit: emit({**_chunk("OK"), "rawOutput": 2**64})
+    runner.outcome = TurnOutcome(kind="completed", text="OK", output={"n": 2**64})
+
+    async def scenario():
+        peer = Peer(application, agent, cookie, version)
+        await peer.connect()
+        try:
+            sid = await peer.new()
+            request = await peer.prompt(sid, "Large integer")
+            if version == 2:
+                await peer.response(request)
+            session = await _row(sid, owner)
+            await _wait_turn(session)
+            await _worker(session)
+            assert len(rejected) == len(terminal) == 1
+            assert set(terminal[0]["changed_values"]) == {"status", "updated_at"}
+            if version == 1:
+                assert (await peer.response(request))["result"] == {"stopReason": "end_turn"}
+            else:
+                await peer.state("idle", "end_turn")
+        finally:
+            await peer.socket.disconnect()
+
+    asyncio.run(scenario())
 
 
 @pytest.mark.parametrize("version", [1, 2])
@@ -725,13 +774,21 @@ def test_cancel_close_and_live_updates_reach_every_attached_connection(chat: Any
             await first.response(request_id)
         session = await _row(session_id, owner)
         await _wait_turn(session)
-        turn = await database_sync_to_async(session.claim_turn)()
+        claim = await database_sync_to_async(session.claim_turn)()
+        assert claim is not None
 
         def append() -> None:
             with actor_context(agent.principal_subject()):
-                turn.append_updates([{
-                    "sessionUpdate": "tool_call", "toolCallId": "shared", "status": "pending", "title": "Private tool",
-                }])
+                model = type(claim.turn)
+                stored = model._base_manager.values_list("updates", flat=True).get(pk=claim.turn_id)
+                update = {
+                    "sessionUpdate": "tool_call",
+                    "toolCallId": "shared",
+                    "status": "pending",
+                    "title": "Private tool",
+                }
+                batch = JournalBatch(len(stored), (canonical_json(update),))
+                assert model.append_journal(claim, batch) is JournalResult.RUNNING
 
         await database_sync_to_async(append)()
         for peer in (first, second):
@@ -1515,7 +1572,8 @@ def test_v2_pending_cancellation_waits_for_its_own_bracket_live_and_on_resume(ch
         sid = await first.new()
         await first.response(await first.prompt(sid, "Active"))
         session = await _row(sid, owner)
-        active = await database_sync_to_async(session.claim_turn)()
+        claim = await database_sync_to_async(session.claim_turn)()
+        assert claim is not None
         await first.response(await first.prompt(sid, "Cancel queued"))
         queued = await database_sync_to_async(lambda: session.turns.order_by("index").last())()
         await database_sync_to_async(session.cancel_turn)(queued, actor=owner)
@@ -1529,7 +1587,7 @@ def test_v2_pending_cancellation_waits_for_its_own_bracket_live_and_on_resume(ch
         ]
         # The newest row is canceled, but it has not become foreground yet.
         assert not any("stopReason" in u for u in replay.updates)
-        await database_sync_to_async(session.settle_turn)(active, TurnOutcome(kind="completed", text=""))
+        await database_sync_to_async(session.settle_turn)(claim, TurnOutcome(kind="completed", text=""))
         for peer in (first, replay):
             await peer.settlements(2)
             assert [u.get("state", u["sessionUpdate"]) for u in peer.updates] == [
@@ -1665,11 +1723,11 @@ def test_v2_replays_old_journals_with_settled_text_only(chat: Any) -> None:
     session.with_actor(owner).grant_record_access("viewer", participant)
     cookie = _cookie(participant)
     session.post("Historical")
-    turn = session.claim_turn()
+    claim = drivers.claim(session)
+    turn = claim.turn
     stored = [_chunk("Think", thought=True), _chunk(" more", thought=True), _chunk("Hello"), _chunk("!")]
-    with actor_context(agent.principal_subject()):
-        turn.append_updates(stored)
-    session.settle_turn(turn, TurnOutcome(kind="completed", text="Hello!"))
+    assert drivers.append(claim, *stored) is JournalResult.RUNNING
+    session.settle_turn(claim, TurnOutcome(kind="completed", text="Hello!"))
 
     async def scenario() -> None:
         peer = Peer(application, agent, cookie, 2)
@@ -2044,10 +2102,10 @@ def test_follower_query_budget_is_independent_of_history_and_unrelated_turns(
                 for index in range(turn_count)
             ]
         )
-    active = session.post("Current")
-    active = session.claim_turn()
-    unrelated = other.post("Unrelated")
-    unrelated = other.claim_turn()
+    session.post("Current")
+    active = drivers.claim(session)
+    other.post("Unrelated")
+    unrelated = drivers.claim(other)
     measured: list[tuple[int, int]] = []
     original = SessionAgent._db
 
@@ -2071,11 +2129,14 @@ def test_follower_query_budget_is_independent_of_history_and_unrelated_turns(
         monkeypatch.setattr(SessionAgent, "_db", count_reads)
 
         def append() -> None:
-            with actor_context(agent.principal_subject()):
-                unrelated.append_updates([_chunk("Ignore this")])
-                active.append_updates([{
-                    "sessionUpdate": "tool_call", "toolCallId": "budget", "status": "pending", "title": "Private tool",
-                }])
+            assert drivers.append(unrelated, _chunk("Ignore this")) is JournalResult.RUNNING
+            update = {
+                "sessionUpdate": "tool_call",
+                "toolCallId": "budget",
+                "status": "pending",
+                "title": "Private tool",
+            }
+            assert drivers.append(active, update) is JournalResult.RUNNING
 
         await database_sync_to_async(append)()
         for peer in peers:
@@ -2148,9 +2209,7 @@ def test_resume_awaiting_approval_is_idle_without_a_stop_reason(chat: Any, repla
     cookie = _cookie(owner)
     session = AgentSession.objects.start(agent, user=owner, context={})
     session.post("Suspended")
-    turn = session.claim_turn()
-    with system_context(reason="fixtures.load"):
-        turn.mark_awaiting_approval()
+    drivers.make_parked(drivers.claim(session).turn)
 
     async def scenario() -> None:
         peer = Peer(application, agent, cookie, 2)

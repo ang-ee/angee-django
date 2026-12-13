@@ -7,6 +7,9 @@ ANGEE_META_KEY = "angee"
 TURN_FAILED_STOP_REASON = "_angee/failed"
 TURN_FAILURE_CODE = "AGENT_TURN_FAILED"
 TURN_FAILURE_MESSAGE = "The agent turn failed."
+TURN_RUNTIME_FAILURE_MESSAGE = "Agent runtime failed."
+TURN_ACCESS_LOST_MESSAGE = "The agent lost access to the running turn."
+TURN_PROGRESS_UNSAVED_MESSAGE = "The agent's progress could not be saved, so its turn was ended."
 
 
 def message_id(turn: object, part: str) -> str:

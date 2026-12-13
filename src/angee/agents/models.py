@@ -19,8 +19,9 @@ import math
 from collections.abc import Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager, nullcontext
 from copy import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
+from enum import StrEnum
 from itertools import groupby, islice
 from types import MappingProxyType
 from typing import (
@@ -36,6 +37,7 @@ from typing import (
     cast,
     overload,
 )
+from uuid import UUID, uuid4
 
 import yaml
 from acp.schema import ToolCall
@@ -44,7 +46,7 @@ from django.apps import apps
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ImproperlyConfigured, PermissionDenied, ValidationError
-from django.db import models, transaction
+from django.db import DataError, models, transaction
 from django_compose.models import Composable
 from fastmcp.tools import Tool
 from pydantic import AfterValidator, Field, ValidationInfo
@@ -74,7 +76,14 @@ from angee.agents.constants import BUILTIN_MCP_ANGEE as BUILTIN_MCP_ANGEE
 from angee.agents.constants import HOME_AGENT_XREF, InferenceDeploymentApproval
 from angee.agents.context import admitted_view_context
 from angee.agents.grants import session_tool_catalogue, sync_resource_reader_grants
-from angee.agents.protocol import PUBLIC_SOURCES_META, TURN_FAILURE_MESSAGE, message_id
+from angee.agents.protocol import (
+    PUBLIC_SOURCES_META,
+    TURN_ACCESS_LOST_MESSAGE,
+    TURN_FAILURE_MESSAGE,
+    TURN_PROGRESS_UNSAVED_MESSAGE,
+    TURN_RUNTIME_FAILURE_MESSAGE,
+    message_id,
+)
 from angee.agents.reader_role import sync_resource_reader_role
 from angee.agents.resources import AgentResource
 from angee.agents.runners import TurnOutcome
@@ -96,6 +105,7 @@ from angee.base.models.transitions import StateTransitions, save_state, transiti
 from angee.base.permissions import actor_user_id, instance_actor, reader_queryset, require_rebac_queryset
 from angee.base.querysets import AngeeUnscopedQuerySet, ClosedUpdateQuerySet
 from angee.base.refs import RecordRef
+from angee.base.serialization import canonical_json, json_equal, storable_json
 from angee.base.signals import publish_change
 from angee.base.validators import get_type_adapter
 from angee.iam.identity import user_label
@@ -119,6 +129,7 @@ from angee.resources.widgets import resolve_ledger_xref
 if TYPE_CHECKING:
     from typesafe_sdk import Content, Question, SystemOneResponse
 
+    from angee.agents.sessions import TurnStopped
     from angee.integrate.models import Credential
 
 
@@ -428,6 +439,116 @@ ACTIVE_TURN_DELETE_MESSAGE = "An agent turn is still running or awaiting approva
 
 OPEN_TURN_STATUSES = (TurnStatus.PENDING, *ACTIVE_TURN_STATUSES)
 """Unfinished turns canceled when their session closes."""
+
+CLAIM_WRITE_STATUSES = (TurnStatus.RUNNING, TurnStatus.CANCELED)
+"""A matching claim can still write progress after Stop, but only a running turn accepts an answer."""
+
+PERMANENT_DATA_ERRORS = (DataError, ValueError, TypeError, RecursionError)
+"""Payload failures that retrying the same content cannot fix."""
+
+logger = logging.getLogger(__name__)
+journal_logger = logging.getLogger("angee.agents.journal")
+
+
+class JournalResult(StrEnum):
+    """Disposition of a progress batch under the turn lock."""
+
+    RUNNING = "running"
+    STOPPED = "stopped"
+    LOST = "lost"
+    DENIED = "denied"
+    CONFLICT = "conflict"
+    UNSAVED = "unsaved"
+
+
+class SettleResult(StrEnum):
+    """A terminal write, a stopped turn's final journal, or a stale claim."""
+
+    SETTLED = "settled"
+    JOURNAL_ONLY = "journal_only"
+    REFUSED = "refused"
+
+
+@dataclass(frozen=True, slots=True)
+class TurnClaim:
+    """Identity and execution principal of one claimed attempt."""
+
+    turn_id: int
+    session_id: int
+    attempt: int
+    token: UUID = field(repr=False)
+    principal: SubjectRef
+    journal_start: int
+    turn: AgentTurn = field(compare=False, repr=False)
+
+    def __post_init__(self) -> None:
+        if self.attempt < 1 or not isinstance(self.token, UUID):
+            raise ValueError("A turn claim needs a positive attempt and a token.")
+
+    def owns(self, turn: AgentTurn) -> bool:
+        """Match a locked row by primary key, attempt and token."""
+
+        return (turn.pk, turn.attempt, turn.claim_token) == (self.turn_id, self.attempt, self.token)
+
+
+@dataclass(frozen=True, slots=True)
+class JournalBatch:
+    """Frozen JSON updates starting at an absolute offset in the turn journal."""
+
+    start: int
+    items: tuple[str, ...]
+
+
+def _executor_may_write(turn: AgentTurn, claim: TurnClaim) -> bool:
+    """Recheck the service principal and probe a copy so the writer keeps its audited authority."""
+
+    try:
+        with system_context(reason="agents.turn.executor"):
+            principal = turn.session.agent.principal_subject()
+    except ValueError:
+        return False
+    return principal == claim.principal and copy(turn).with_actor(principal).has_access("write")
+
+
+def _log_settle(claim: TurnClaim, result: SettleResult, *, content: bool, size: int | None = None) -> None:
+    """Record committed content separately from refused writes."""
+
+    journal_logger.info(
+        "Agent turn settlement",
+        extra={
+            "turn": claim.turn_id,
+            "attempt": claim.attempt,
+            "result": result.value,
+            "content": content,
+            "bytes": size,
+        },
+    )
+
+
+def _decide(
+    outcome: TurnOutcome | None,
+    stopped: TurnStopped | None,
+    *,
+    authorized: bool,
+    conflict: bool,
+) -> tuple[TurnStatus, str]:
+    """Decide a running turn's outcome after authorization and journal verification."""
+
+    reason = stopped.reason if stopped else None
+    if not authorized or reason == "denied":
+        return TurnStatus.FAILED, TURN_ACCESS_LOST_MESSAGE
+    if conflict or reason in ("conflict", "unsaved"):
+        return TurnStatus.FAILED, TURN_PROGRESS_UNSAVED_MESSAGE
+    if reason == "stop":
+        logger.error("A stopped agent turn is still running at settlement.")
+    if reason is not None or outcome is None:
+        return TurnStatus.FAILED, TURN_RUNTIME_FAILURE_MESSAGE
+    if outcome.kind == "completed":
+        return TurnStatus.COMPLETED, ""
+    if outcome.kind == "needs_approval":
+        return TurnStatus.FAILED, "Tool approvals are not available yet."
+    return TurnStatus.FAILED, outcome.error or TURN_RUNTIME_FAILURE_MESSAGE
+
 
 DEFAULT_SPECIALIST_LIMIT = 25
 MAX_SPECIALIST_LIMIT = 50
@@ -2963,8 +3084,8 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
     """Runtime-neutral conversation whose turns run once, without crash recovery.
 
     A pending turn retained across a rebuild runs first when the user next posts.
-    A session left awaiting approval is released through Stop or Close. If an
-    after-commit settlement signal is lost, the turn stays parked until Stop.
+    Stop or Close releases a session left awaiting approval. If settlement
+    commits but dispatch is lost, the next post wakes the pending queue.
     Delete authority derives from the agent, independently of the session's user.
     """
 
@@ -3208,7 +3329,7 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
         actor = actor or instance_actor(self)
         with transaction.atomic():
             locked = type(self).system_queryset(lock=("self",)).get(pk=self.pk)
-            actor = locked.require_access('write', actor)
+            actor = copy(locked).require_access("write", actor)
             with actor_context(actor) if actor is not None else nullcontext():
                 locked._close_locked()
             self.refresh_from_db()
@@ -3219,7 +3340,10 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
         with system_context(reason="agents.session.close"):
             turns = self.turns.system_context(reason="agents.session.close")
             for turn in turns.lock_if_supported().open().order_by("index"):
-                turn.mark_canceled()
+                if turn.status == TurnStatus.PENDING:
+                    turn.mark_canceled()
+                else:
+                    self._finish_turn(turn, TurnStatus.CANCELED, project=False)
             if self.status != SessionStatus.CLOSED:
                 self.mark_closed()
 
@@ -3233,7 +3357,7 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
         actor = actor or instance_actor(self)
         with transaction.atomic():
             locked = type(self).system_queryset(lock=("self",)).get(pk=self.pk)
-            actor = locked.require_access('write', actor)
+            actor = copy(locked).require_access("write", actor)
             with (
                 actor_context(actor) if actor is not None else nullcontext(),
                 system_context(
@@ -3243,10 +3367,10 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
                 turns = locked.turns.system_context(reason="agents.session.cancel_turn")
                 current = turns.lock_if_supported().get(pk=turn.pk)
                 if current.status in OPEN_TURN_STATUSES:
-                    active = current.status in ACTIVE_TURN_STATUSES
-                    current.mark_canceled()
-                    if active and locked.status != SessionStatus.CLOSED:
-                        locked.sudo(reason="agents.session.cancel_turn").mark_idle()
+                    if current.status == TurnStatus.PENDING:
+                        current.mark_canceled()
+                    else:
+                        locked._finish_turn(current, TurnStatus.CANCELED)
                     locked._enqueue_pending_turn()
                 turn.refresh_from_db()
             self.refresh_from_db()
@@ -3257,82 +3381,170 @@ class AgentSession(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=Tr
         actor = actor or instance_actor(self)
         with transaction.atomic():
             locked = type(self).system_queryset(lock=("self",)).get(pk=self.pk)
-            actor = locked.require_access('write', actor)
+            actor = copy(locked).require_access("write", actor)
             turn = locked.turns.with_actor(actor).active().order_by("index").first()
             if turn is not None:
                 locked.cancel_turn(turn, actor=actor)
             self.refresh_from_db()
 
-    def claim_turn(self) -> Any | None:
-        """Claim the oldest pending turn under the session lock, never an active turn.
-
-        A worker crash or hard time limit leaves a running turn for the user to
-        stop. Duplicate deliveries neither reclaim it nor execute another turn.
-        """
+    def claim_turn(self) -> TurnClaim | None:
+        """Claim the oldest pending turn, refreshing this runner's replay state under the session lock."""
 
         with system_context(reason="agents.session.claim"), transaction.atomic():
             locked = type(self).system_queryset(lock=("self",)).filter(pk=self.pk).first()
-            if locked is None or locked.status == SessionStatus.CLOSED:
-                return None
-            if locked.turns.active().exists():
+            if locked is None or locked.status == SessionStatus.CLOSED or locked.turns.active().exists():
                 return None
             turn = locked.turns.lock_if_supported().filter(status=TurnStatus.PENDING).order_by("index").first()
             if turn is None:
                 if locked.status in (SessionStatus.RUNNING, SessionStatus.AWAITING_APPROVAL):
                     locked.mark_idle()
-            else:
-                turn.mark_running()
-                locked.mark_running()
-                blocker = locked.chat_blocker()
-                if blocker:
-                    locked.settle_turn(
-                        turn,
-                        TurnOutcome(
-                            kind="failed",
-                            error=blocker,
-                        ),
-                    )
-                    turn = None
-            self.refresh_from_db()
-            return turn
+                self.refresh_from_db()
+                return None
 
-    def settle_turn(self, turn: Any, outcome: TurnOutcome) -> None:
-        """Store one still-running turn's outcome and dispatch its next pending turn."""
+            token = uuid4()
+            turn.mark_running(token=token)
+            locked.mark_running()
+            try:
+                with system_context(reason="agents.session.principal"):
+                    principal = locked.agent.principal_subject()
+                blocker = locked.chat_blocker()
+            except ValueError:
+                logger.error("Agent session %s has no service user. Turn %s failed.", locked.pk, turn.pk)
+                blocker = TURN_RUNTIME_FAILURE_MESSAGE
+            if blocker:
+                locked._finish_turn(turn, TurnStatus.FAILED, error=blocker)
+                locked._enqueue_pending_turn()
+                self.refresh_from_db()
+                return None
+
+            self.refresh_from_db()
+            return TurnClaim(
+                turn_id=turn.pk,
+                session_id=locked.pk,
+                attempt=turn.attempt,
+                token=token,
+                principal=principal,
+                journal_start=len(turn.updates or []),
+                turn=turn,
+            )
+
+    def settle_turn(
+        self,
+        claim: TurnClaim,
+        outcome: TurnOutcome | None = None,
+        *,
+        stopped: TurnStopped | None = None,
+        journal: JournalBatch | None = None,
+    ) -> SettleResult:
+        """Commit the final batch and outcome together while the claim still owns its turn."""
 
         with system_context(reason="agents.session.settle"), transaction.atomic():
             locked = type(self).system_queryset(lock=("self",)).filter(pk=self.pk).first()
             if locked is None:
-                return
-            current = locked.turns.lock_if_supported().filter(pk=turn.pk).order_by("pk").first()
-            if current is None or current.status != TurnStatus.RUNNING:
-                return
-            usage = dict(locked.usage or {})
-            for key, value in outcome.usage.items():
-                usage[key] = usage.get(key, 0) + value
-            locked.usage = usage
-            fields = ["usage", "updated_at"]
-            if outcome.kind == "completed":
-                locked.replay_state = outcome.replay_state
-                fields.append("replay_state")
-                current.mark_completed(text=outcome.text, usage=outcome.usage, output=outcome.output)
-                locked.mark_idle()
+                return SettleResult.REFUSED
+            current = (
+                locked.turns.lock_if_supported()
+                .order_by("pk")
+                .filter(pk=claim.turn_id, attempt=claim.attempt, claim_token=claim.token)
+                .first()
+            )
+            if current is None or not claim.owns(current) or current.status not in CLAIM_WRITE_STATUSES:
+                return SettleResult.REFUSED
+
+            authorized = _executor_may_write(current, claim)
+            merged = current.merge_journal(claim, journal) if journal is not None and authorized else None
+            if current.status == TurnStatus.CANCELED:
+                if merged is not None and len(merged) != len(current.updates or []):
+                    current.updates = merged
+                    current.save(update_fields=["updates", "updated_at"])
+                else:
+                    merged = None
+                disposition = SettleResult.JOURNAL_ONLY
+                answer = None
             else:
-                error = (
-                    "Tool approvals are not available yet."
-                    if outcome.kind == "needs_approval"
-                    else outcome.error or "Agent runtime failed."
+                conflict = journal is not None and authorized and merged is None
+                result, error = _decide(outcome, stopped, authorized=authorized, conflict=conflict)
+                answer = outcome if result == TurnStatus.COMPLETED else None
+                locked._finish_turn(
+                    current,
+                    result,
+                    usage=outcome.usage if outcome else {},
+                    updates=merged,
+                    answer=answer,
+                    error=error,
                 )
-                current.mark_failed(error, usage=outcome.usage)
-                locked.mark_error(current.error)
-            locked.save(update_fields=fields)
-            locked._enqueue_pending_turn()
-            self.refresh_from_db()
-            turn.refresh_from_db()
+                locked._enqueue_pending_turn()
+                self.refresh_from_db()
+                disposition = SettleResult.SETTLED
+
+            if journal_logger.isEnabledFor(logging.INFO):
+                size = len(canonical_json(merged).encode()) if merged is not None else None
+                content = answer is not None or size is not None
+                transaction.on_commit(lambda: _log_settle(claim, disposition, content=content, size=size), robust=True)
+            return disposition
+
+    def _finish_turn(
+        self,
+        current: AgentTurn,
+        result: TurnStatus,
+        *,
+        usage: Mapping[str, int] | None = None,
+        updates: list[Any] | None = None,
+        answer: TurnOutcome | None = None,
+        error: str = "",
+        project: bool = True,
+    ) -> None:
+        """Leave the active state, account usage and project this locked session once.
+
+        Save content before the status transition so an untransportable journal
+        cannot suppress the terminal notification. The caller holds both locks
+        in one transaction and owns dispatch.
+        """
+
+        usage = dict(usage or {})
+        fields = []
+        if updates is not None:
+            current.updates = updates
+            fields.append("updates")
+        if result == TurnStatus.COMPLETED:
+            assert answer is not None
+            current.text = storable_json(answer.text)
+            current.output = storable_json(answer.output)
+            fields.extend(("text", "output"))
+        if result != TurnStatus.CANCELED:
+            current.error = storable_json(error)
+            current.usage = usage
+            fields.extend(("error", "usage"))
+        if fields:
+            current.save(update_fields=[*fields, "updated_at"])
+        {
+            TurnStatus.COMPLETED: current.mark_completed,
+            TurnStatus.FAILED: current.mark_failed,
+            TurnStatus.CANCELED: current.mark_canceled,
+        }[result]()
+
+        fields = []
+        if usage:
+            total = dict(self.usage or {})
+            for key, value in usage.items():
+                total[key] = total.get(key, 0) + value
+            self.usage = total
+            fields.append("usage")
+        if answer is not None:
+            self.replay_state = storable_json(answer.replay_state)
+            fields.append("replay_state")
+        if fields:
+            self.save(update_fields=[*fields, "updated_at"])
+        if project and self.status != SessionStatus.CLOSED:
+            if result == TurnStatus.FAILED:
+                self.mark_error(current.error)
+            else:
+                self.mark_idle()
 
     def _enqueue_pending_turn(self) -> None:
         """Send the next delivery on commit when this locked session has queued work.
 
-        The queue is read elevated, also on a session ``require_access`` bound to its caller.
+        Read the queue under system authority, independently of the caller's visibility.
         """
 
         turns = self.turns.system_context(reason="agents.session.enqueue")
@@ -3444,6 +3656,8 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
     context = models.JSONField(default=dict, blank=True, editable=False)
     """Server-retained view context supplied when this message was posted."""
     status = StateField(choices_enum=TurnStatus, default=TurnStatus.PENDING)
+    attempt = models.PositiveIntegerField(default=0, db_default=0)
+    claim_token = models.UUIDField(null=True, blank=True, editable=False)
     updates = models.JSONField(default=list, blank=True)
     text = models.TextField(blank=True)
     output_schema = models.JSONField(null=True, blank=True, editable=False)
@@ -3457,17 +3671,8 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
         status,
         {
             TurnStatus.PENDING: [TurnStatus.RUNNING, TurnStatus.CANCELED],
-            TurnStatus.RUNNING: [
-                TurnStatus.AWAITING_APPROVAL,
-                TurnStatus.COMPLETED,
-                TurnStatus.FAILED,
-                TurnStatus.CANCELED,
-            ],
-            TurnStatus.AWAITING_APPROVAL: [
-                TurnStatus.COMPLETED,
-                TurnStatus.FAILED,
-                TurnStatus.CANCELED,
-            ],
+            TurnStatus.RUNNING: [TurnStatus.COMPLETED, TurnStatus.FAILED, TurnStatus.CANCELED],
+            TurnStatus.AWAITING_APPROVAL: [TurnStatus.CANCELED],
         },
     )
 
@@ -3496,28 +3701,51 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
         if previous is None and not self.accepts_system_reason(reason):
             raise ValidationError("Actor turn creation must use AgentSession.post().")
 
-    def append_updates(self, batch: Sequence[dict[str, Any]]) -> bool:
-        """Check the execution principal, then append under an audited runtime scope."""
+    def merge_journal(self, claim: TurnClaim, batch: JournalBatch) -> list[Any] | None:
+        """Extend the journal only when every overlapping offset holds the same JSON value.
+
+        A lost acknowledgement may leave a committed prefix. Compare numbers by
+        value across jsonb round trips and keep booleans distinct from numbers.
+        """
+
+        stored = self.updates or []
+        if not claim.journal_start <= batch.start <= len(stored):
+            return None
+        # The worker already froze these values with storable_json. Request body limits apply only at ingress.
+        values = [json.loads(item) for item in batch.items]
+        overlap = stored[batch.start :]
+        if len(overlap) > len(values) or not all(json_equal(kept, value) for kept, value in zip(overlap, values)):
+            return None
+        return [*stored, *values[len(overlap) :]]
+
+    @classmethod
+    def append_journal(cls, claim: TurnClaim, batch: JournalBatch) -> JournalResult:
+        """Persist one progress batch for the claim under its executor's authority."""
 
         actor = current_actor()
-        with transaction.atomic():
-            if not type(self).system_queryset().filter(pk=self.pk).exists():
-                return False
-            with lock_binding_targets([self]) as rows:
-                locked = rows[0]
-            with system_context(reason="agents.turn.executor"):
-                executor = locked.session.agent.principal_subject()
-            if actor is None or to_subject_ref(actor) != executor:
-                raise PermissionDenied("Only the session's executor may append runtime updates.")
-            if not locked.with_actor(actor).has_access("write"):
-                return False
-            with system_context(reason="agents.turn.runtime"):
-                if batch and locked.status in (TurnStatus.RUNNING, TurnStatus.CANCELED):
-                    locked.updates = [*(locked.updates or []), *batch]
-                    locked.sudo(reason="agents.turn.runtime").save(update_fields=["updates", "updated_at"])
-                    locked.unsudo()
-                    self.updates = locked.updates
-            return locked.status == TurnStatus.RUNNING
+        if actor is None or to_subject_ref(actor) != claim.principal:
+            raise PermissionDenied("Only the claim's executor may append runtime updates.")
+        try:
+            with transaction.atomic():
+                probe = cls._base_manager.only("pk").get(pk=claim.turn_id)
+                with lock_binding_targets([probe]) as rows:
+                    locked = cast(Self, rows[0])
+                    if not claim.owns(locked) or locked.status not in CLAIM_WRITE_STATUSES:
+                        return JournalResult.LOST
+                    if not _executor_may_write(locked, claim):
+                        return JournalResult.DENIED
+                    merged = locked.merge_journal(claim, batch)
+                    if merged is None:
+                        return JournalResult.CONFLICT
+                    if len(merged) != len(locked.updates or []):
+                        locked.updates = merged
+                        locked.sudo(reason="agents.turn.runtime").save(update_fields=["updates", "updated_at"])
+                    return JournalResult.RUNNING if locked.status == TurnStatus.RUNNING else JournalResult.STOPPED
+        except cls.DoesNotExist:
+            return JournalResult.LOST
+        except PERMANENT_DATA_ERRORS:
+            logger.exception("Agent turn %s attempt %s could not store a journal batch.", claim.turn_id, claim.attempt)
+            return JournalResult.UNSAVED
 
     def public_updates(self, actor: Any, *, after: int = 0) -> Iterator[tuple[int, dict[str, Any]]]:
         """Yield visible updates with zero-based offsets from the original journal.
@@ -3783,48 +4011,25 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
         target=TurnStatus.RUNNING,
         on_success=save_state,
     )
-    def mark_running(self) -> None:
-        """Claim this pending turn for its single runtime execution."""
+    def mark_running(self, *, token: UUID) -> None:
+        """Claim this pending turn as a new attempt with its own token."""
 
+        self.attempt += 1
+        self.claim_token = token
         self.error = ""
-        self.transition_fields = {"error"}
+        self.transition_fields = {"error", "attempt", "claim_token"}
 
-    @transition(
-        status,
-        source=TurnStatus.RUNNING,
-        target=TurnStatus.AWAITING_APPROVAL,
-        on_success=save_state,
-    )
-    def mark_awaiting_approval(self) -> None:
-        """Suspend this turn for deferred tool approval."""
+    @transition(status, source=TurnStatus.RUNNING, target=TurnStatus.COMPLETED, on_success=save_state)
+    def mark_completed(self) -> None:
+        """Publish completion separately from the answer and journal."""
 
-    @transition(
-        status,
-        source=[TurnStatus.RUNNING, TurnStatus.AWAITING_APPROVAL],
-        target=TurnStatus.COMPLETED,
-        on_success=save_state,
-    )
-    def mark_completed(self, *, text: str, usage: Mapping[str, int], output: Any = None) -> None:
-        """Persist the final response projection for a completed turn."""
+        self.transition_fields = {"updated_at"}
 
-        self.text = text
-        self.output = output
-        self.usage = dict(usage)
-        self.error = ""
-        self.transition_fields = {"text", "output", "usage", "error"}
+    @transition(status, source=TurnStatus.RUNNING, target=TurnStatus.FAILED, on_success=save_state)
+    def mark_failed(self) -> None:
+        """Publish failure separately from the diagnostic and journal."""
 
-    @transition(
-        status,
-        source=[TurnStatus.RUNNING, TurnStatus.AWAITING_APPROVAL],
-        target=TurnStatus.FAILED,
-        on_success=save_state,
-    )
-    def mark_failed(self, message: str, *, usage: Mapping[str, int]) -> None:
-        """Persist a runtime-authored failure diagnostic for inspectors."""
-
-        self.error = message
-        self.usage = dict(usage)
-        self.transition_fields = {"error", "usage"}
+        self.transition_fields = {"updated_at"}
 
     @transition(
         status,
@@ -3834,3 +4039,5 @@ class AgentTurn(ImmutableFieldsMixin, AuditMixin, AngeeDataModel, concrete=True)
     )
     def mark_canceled(self) -> None:
         """Cancel this turn without deleting its audit trail."""
+
+        self.transition_fields = {"updated_at"}

@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from typing import Any
+from uuid import uuid4
 
 import pytest
 from django.apps import apps
@@ -10,9 +11,12 @@ from django.core.exceptions import ValidationError
 from django.db import connection, transaction
 from rebac import actor_context, system_context
 
-from angee.agents import provisioning
+from angee.agents import models, provisioning
 from angee.agents.models import SessionStatus, TurnStatus
 from angee.agents.runners import TurnOutcome
+from angee.agents.sessions import run_next_turn
+from angee.agents.testing import drivers
+from angee.agents.testing.drivers import runner as runner  # noqa: F401 - shared provider fixture
 from angee.base.testing.locks import submit, wait_for_lock
 from angee.iam.testing import create_platform_admin
 
@@ -35,7 +39,7 @@ def test_two_simultaneous_claims_claim_exactly_one_turn(session: AgentSession) -
             contender, pid = submit(pool, session.claim_turn)
             wait_for_lock(pid, contender)
             claimed = session.claim_turn()
-            assert claimed is not None and claimed.pk == first.pk
+            assert claimed is not None and claimed.turn_id == first.pk
         assert contender.result(timeout=10) is None
     first.refresh_from_db()
     pending.refresh_from_db()
@@ -126,7 +130,7 @@ def test_creator_delete_waits_for_claim_and_preserves_the_running_turn(session: 
             contender, pid = submit(pool, delete_creator)
             wait_for_lock(pid, contender)
             claimed = conversation.claim_turn()
-            assert claimed is not None and claimed.pk == queued.pk
+            assert claimed is not None and claimed.turn_id == queued.pk
         contender.result(timeout=10)
 
     assert not get_user_model().system_queryset().filter(pk=creator_id).exists()
@@ -176,18 +180,16 @@ def test_start_races_with_in_process_deprovision(session: AgentSession, winner: 
 
 def test_stop_during_an_append_keeps_the_streamed_batch(session: AgentSession) -> None:
     session.post("Stop while saving a tool event")
-    turn = session.claim_turn()
-    assert turn is not None
+    claim = drivers.claim(session)
+    turn = claim.turn
     user = session.user
-    principal = session.agent.principal_subject()
     update = {"sessionUpdate": "tool_call_update", "toolCallId": "call-1", "status": "in_progress"}
     with ThreadPoolExecutor(max_workers=1) as pool:
         with transaction.atomic():
             AgentTurn.system_queryset().select_for_update().get(pk=turn.pk)
             contender, pid = submit(pool, lambda: session.cancel_turn(turn, actor=user))
             wait_for_lock(pid, contender)
-            with actor_context(principal):
-                assert turn.append_updates([update])
+            assert drivers.append(claim, update) is models.JournalResult.RUNNING
         contender.result(timeout=10)
     turn.refresh_from_db()
     session.refresh_from_db()
@@ -198,24 +200,54 @@ def test_stop_during_an_append_keeps_the_streamed_batch(session: AgentSession) -
 
 def test_append_waiting_for_stop_keeps_the_batch_and_reports_cancellation(session: AgentSession) -> None:
     session.post("Save the last tool event after Stop")
-    turn = session.claim_turn()
-    assert turn is not None
-    worker_turn = AgentTurn.objects.get(pk=turn.pk)
-    principal = session.agent.principal_subject()
+    claim = drivers.claim(session)
+    turn = claim.turn
     update = {"sessionUpdate": "tool_call_update", "toolCallId": "call-1", "status": "in_progress"}
 
-    def append() -> bool:
-        with actor_context(principal):
-            return worker_turn.append_updates([update])
+    def append() -> models.JournalResult:
+        return drivers.append(claim, update)
 
     with ThreadPoolExecutor(max_workers=1) as pool:
         with transaction.atomic():
             session.cancel_turn(turn)
             contender, pid = submit(pool, append)
             wait_for_lock(pid, contender)
-        assert contender.result(timeout=10) is False
+        assert contender.result(timeout=10) is models.JournalResult.STOPPED
     turn.refresh_from_db()
     session.refresh_from_db()
     assert turn.status == TurnStatus.CANCELED
     assert turn.updates == [update]
     assert session.status == SessionStatus.IDLE
+
+
+def test_runner_uses_the_session_refreshed_under_the_claim_lock(session, runner):
+    session.post("First")
+    session.post("Second")
+    first = drivers.claim(session)
+    history = [{"reply": "First answer"}]
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with transaction.atomic():
+            session.settle_turn(first, TurnOutcome(kind="completed", text="First answer", replay_state=history))
+            contender, pid = submit(pool, lambda: run_next_turn(session.pk))
+            wait_for_lock(pid, contender)
+        contender.result(timeout=10)
+    assert runner.prompts == ["Second"]
+    assert runner.history == [history]
+
+
+def test_append_rechecks_identity_after_waiting_for_the_turn_lock(session):
+    session.post("Claim replaced during append")
+    claimed = drivers.claim(session)
+
+    def append():
+        with actor_context(claimed.principal):
+            return AgentTurn.append_journal(claimed, models.JournalBatch(0, ('{"n":1}',)))
+
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        with transaction.atomic(), system_context(reason="fixtures.load"):
+            AgentTurn.objects.filter(pk=claimed.turn_id).owner_update(claim_token=uuid4())
+            contender, pid = submit(pool, append)
+            wait_for_lock(pid, contender)
+        assert contender.result(timeout=10) is models.JournalResult.LOST
+    claimed.turn.refresh_from_db()
+    assert claimed.turn.updates == []

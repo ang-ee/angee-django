@@ -5,10 +5,11 @@ from __future__ import annotations
 import logging
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import timedelta
 
-from django.db import connection, transaction
+from django.db import transaction
 
+from angee.base.locks import database_timeout as database_timeout
+from angee.base.locks import sqlstate as sqlstate
 from angee.workflows.steps import Superseded
 
 logger = logging.getLogger(__name__)
@@ -24,32 +25,6 @@ for whoever operates the run.
 """
 RETRYABLE_SQLSTATES = frozenset(RETRYABLE_REASONS)
 """A canceled statement, a deadlock or an unavailable lock: the transaction may succeed when retried."""
-
-
-def sqlstate(error: Exception) -> str | None:
-    """Read the native database driver's SQLSTATE at one boundary."""
-    # psycopg database errors carry SQLSTATE; other Django DB causes need not.
-    return getattr(error.__cause__, "sqlstate", None)
-
-
-@contextmanager
-def database_timeout(timeout: timedelta, *, setting: str = "statement_timeout") -> Iterator[None]:
-    """Bound each PostgreSQL statement, flooring sub-millisecond limits to 1 ms."""
-    previous = None
-    if connection.vendor == "postgresql":
-        with connection.cursor() as cursor:
-            cursor.execute("SELECT current_setting(%s)", [setting])
-            previous = cursor.fetchone()[0]
-            cursor.execute(
-                "SELECT set_config(%s, %s, true)",
-                [setting, str(max(1, int(timeout.total_seconds() * 1000)))],
-            )
-    try:
-        yield
-    finally:
-        if previous is not None:
-            with connection.cursor() as cursor:
-                cursor.execute("SELECT set_config(%s, %s, true)", [setting, previous])
 
 
 @contextmanager

@@ -5,6 +5,7 @@ from typing import Any
 import pytest
 from django.apps import apps
 
+from angee.agents.runners import TurnOutcome
 from angee.workflows.runner import runner
 from angee.workflows.testing.drivers import load_workflow, run_until
 from angee.workflows_agents.tests.test_agent_call import make_agent
@@ -62,8 +63,6 @@ def test_a_conversation_with_an_output_schema_carries_the_answer_object(
 ) -> None:
     """The turn is posted with the schema; the step result carries ``output``, and a turn without one fails."""
 
-    from angee.agents.runners import TurnOutcome
-
     actor, _deliveries = execution
     agent = make_agent(actor)
     workflow = load_workflow(
@@ -80,10 +79,10 @@ def test_a_conversation_with_an_output_schema_carries_the_answer_object(
     run_until(run)
     AgentSession = apps.get_model("agents", "AgentSession")
     session = AgentSession.system_queryset().get(turns__isnull=False)
-    turn = session.claim_turn()
-    assert turn.output_schema == ANSWER_SCHEMA
+    claim = session.claim_turn()
+    assert claim is not None and claim.turn.output_schema == ANSWER_SCHEMA
     text = "" if answer is None else "{}"
-    session.settle_turn(turn, TurnOutcome(kind="completed", text=text or "Plain text", output=answer))
+    session.settle_turn(claim, TurnOutcome(kind="completed", text=text or "Plain text", output=answer))
     runner.wake_records()
     run = run_until(run)
     step = StepRun.system_queryset().get(run=run, node_key="ask")
