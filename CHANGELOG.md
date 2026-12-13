@@ -33,6 +33,23 @@ live in code docstrings.
   one message whose attachment could not be stored parked WhatsApp and Telegram
   channels for days. **Migration: none.** A bridge already latched by such a
   failure stays latched until its repair verb (or a disconnect/connect) runs.
+- **A Slack conversation the token cannot read no longer fails the sync.**
+  `conversations.history`, `conversations.replies` or `conversations.members`
+  refusing one conversation (`channel_not_found`, `not_in_channel`,
+  `channel_is_limited_access`, `team_access_not_granted`) skips it for the poll,
+  logs one warning and keeps the refusal in its stream cursor as
+  `conversation.unreadable`; its watermarks stay, so it resumes when access
+  returns. A deleted thread parent (`thread_not_found`) leaves the reply rescan.
+  Token-wide refusals and rate limits still fail the poll. Senders, mentions and
+  titles carry names: a user `users.list` lacks (a Slack Connect member) is read
+  once through `users.info`; `<@U…>`, `<#C…>`, `<!here>` and links render as
+  Slack shows them; a channel is titled `#name`, a DM its peer and a group DM
+  its other members. A Slack thread reply answers its parent through
+  `in_reply_to`, so it lands with `Message.reply_to`. The user token is sent only
+  to Slack file hosts; an external file (`is_external`, a foreign host) stays a
+  media marker. **Upgrade:** none; rows ingested before keep raw mention text
+  and no reply pointer until their conversation is read again (a stream resync),
+  and a thread keeps a title it already has.
 
 - **A task names the parties its source names.** `projects.Participant` is a
   party's involvement in one project or one task (`task` beside a now optional
